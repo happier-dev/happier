@@ -238,7 +238,7 @@ function createInternalTaskActionSpecs() {
     inputHints: { description: 'Open the saved details of a task you can access, or check whether a plan was saved.', fields: [{ path: 'taskId', title: 'Task id', widget: 'text', required: true }], },
     sideEffectClass: 'read', approval: { result: 'none' }, inputSchema: InternalTaskReadActionInputSchema, outputSchema: InternalTaskReadOutputSchema,
     bindings: { mcpToolName: 'tasks_internal_read' }, cli: { acceptsServerId: true, commands: [{ path: ['tasks', 'internal', 'read'], visibility: 'canonical' }] } },
-  { ...shared, id: 'tasks.internal.share', title: 'Share Happier task', description: 'Grant explicit task access, including notes, links and stored linked Session titles. Sharing grants no access to the linked resources.',
+  { ...shared, id: 'tasks.internal.share', title: 'Share Task', description: 'Grant explicit task access, including notes, links and stored linked Session titles. Sharing grants no access to the linked resources.',
     inputHints: { description: 'Share the task’s notes, links and saved Session titles. Access to linked resources stays separate.', fields: [], },
     approvalPolicy: { agentDefault: 'authority', uiConfirmation: 'direct' },
     sideEffectClass: 'write', changesAccount: true, approval: { result: 'required' }, approvalPresentation: { technicalInputPaths: ['scope'] },

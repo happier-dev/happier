@@ -1,6 +1,7 @@
 import type { ActionFieldLabels } from './en';
 
 export const actionFieldLabelsJa = {
+    "About": "対象",
     "Added": "追加済み",
     "Bindings": "バインディング",
     "Body": "本文",

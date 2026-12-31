@@ -1,4 +1,5 @@
 export const actionFieldLabelsEn = {
+    "About": "About",
     "Added": "Added",
     "Bindings": "Bindings",
     "Body": "Body",

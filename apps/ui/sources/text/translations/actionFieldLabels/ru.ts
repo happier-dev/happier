@@ -1,6 +1,7 @@
 import type { ActionFieldLabels } from './en';
 
 export const actionFieldLabelsRu = {
+    "About": "О чём",
     "Added": "Добавлен",
     "Bindings": "Привязки",
     "Body": "Содержимое",

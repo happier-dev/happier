@@ -504,7 +504,7 @@
     ["teams.archive",{"v":1,"teamId":"3d703df7-5a51-4be7-91ec-dc877ae861ab"}],
     ["teams.billing.checkout.open",{"v":1,"teamId":"team-a"}],
     ["teams.create",{"v":1,"name":"Research","requestKey":"create-research"}],
-    ["teams.credentials.audience.set",{"resourceId":"3d703df7-5a51-4be7-91ec-dc877ae861ab","expectedRevision":1,"allMembersAllowedRoutes":["vendor-native"],"groupGrants":[],"memberGrants":[]},{"allMembersAllowedRoutes":"All members allowed routes"}],
+    ["teams.credentials.audience.set",{"resourceId":"3d703df7-5a51-4be7-91ec-dc877ae861ab","expectedRevision":1,"allMembersAllowedRoutes":["vendor-native"],"groupGrants":[],"memberGrants":[]}],
     ["teams.credentials.create",{"teamId":"299c21a2-4015-40ad-8940-38867c442c2c","resourceId":"67cffe92-bd4e-4b28-8512-706b1cc4ab77","displayName":"Research credential","source":{"v":1,"kind":"provider_connection","connectionId":"provider","connectionSecurityFingerprint":"connection-security:v1:test","credentialSlotId":"api-key"},"sessionUsePolicy":"personal_allowed","brokerPlacement":null,"requestPolicy":null,"allMembersAllowedRoutes":null,"groupGrants":[],"memberGrants":[],"usageLimits":[]},{"source:entry:1":"Credential slot id"}],
     ["teams.credentials.delete",{"resourceId":"c71810d6-0873-401f-9cad-e93a0981e677","expectedRevision":3}],
     ["teams.credentials.externalKeys.create",{"resourceId":"resource-1","teamMembershipId":"membership-1","keyId":"123e4567-e89b-42d3-a456-426614174000","label":{"content":{"t":"plain","v":"CLI key"},"recipients":[]}},{"teamMembershipId":"Team membership"}],

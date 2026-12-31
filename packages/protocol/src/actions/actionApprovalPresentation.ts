@@ -318,6 +318,10 @@ export type ApprovalActionReference =
   | Readonly<{ kind: 'discussion'; id: string }>
   /** An agent started for a Discussion, read by the name that Discussion shows for it. */
   | Readonly<{ kind: 'discussionParticipant'; id: string; discussionId: string }>
+  /** One message of a Discussion, read by its first words. */
+  | Readonly<{ kind: 'discussionMessage'; id: string; discussionId: string }>
+  /** A file in one message of a Discussion, read by its name. */
+  | Readonly<{ kind: 'discussionFile'; id: string; discussionId: string; messageId: string }>
   /** A Task or another source's item on a Board, by the Board's own address for it. */
   | Readonly<{ kind: 'boardTask'; id: string; serverId: string }>
   /** What a Project shares from, read by the Project's name. */
@@ -585,6 +589,12 @@ function describeActionSpecificApprovalReference(actionId: string, field: Action
     const collection = PluginCollectionContractRefV1Schema.safeParse(input.collectionRef);
     return collection.success
       ? { kind: 'collectionItem', id: value, pluginId: collection.data.pluginId, collectionId: collection.data.collectionId } : undefined;
+  }
+  if (actionId.startsWith('discussion.') && isRecord(input) && typeof input.discussionId === 'string') {
+    if (field.path === 'messageId') return { kind: 'discussionMessage', id: value, discussionId: input.discussionId };
+    if (field.path === 'blobId' && typeof input.messageId === 'string') {
+      return { kind: 'discussionFile', id: value, discussionId: input.discussionId, messageId: input.messageId };
+    }
   }
   if (actionId.startsWith('crews.') && field.path === 'crewId') return { kind: 'artifact', id: value };
   // A saved Role is its Artifact; a built-in one has a readable id and is changed through roles.override.*.
@@ -957,6 +967,9 @@ type ApprovalStructuredReferences = Readonly<{
   technicalPaths?: readonly string[];
 }>;
 
+const LEADING_ITEM_MEMBERS = [['teamGroupId', 'approvals.teamFields.group'], ['teamMembershipId', 'teams.credentials.limits.subject.member'],
+  ['accountId', 'shareSheet.person'], ['sessionId', 'widgetAdd.inputLabels.session']] as const;
+
 function appendApprovalStructuredEntries(
   key: string | undefined,
   label: string,
@@ -1001,13 +1014,17 @@ function appendApprovalStructuredEntries(
     output.push({ label: 'common.homeProductName', value: homeId, depth, reference: { kind: 'home', id: homeId } });
     return;
   }
-  const groupId = key === undefined && isRecord(value) && typeof value.teamGroupId === 'string' ? value.teamGroupId : null;
-  const groupReference = groupId !== null ? references?.referenceForField?.(`${references.path}.teamGroupId`, groupId, references.input, value) : undefined;
-  if (groupReference?.kind === 'group' && isRecord(value)) {
-    output.push({ label: 'approvals.teamFields.group', value: null, depth, reference: groupReference });
-    const { teamGroupId: _named, ...members } = value;
-    appendApprovalStructuredMembers(members, depth + 1, output, widgetStructure, references);
-    return;
+  // An item of a list that names whom or what it is about leads with that name, not with its place in the list.
+  const lead = key === undefined && isRecord(value) ? LEADING_ITEM_MEMBERS.find(([member]) => typeof value[member] === 'string') : undefined;
+  if (lead && isRecord(value)) {
+    const [member, leadLabel] = lead;
+    const { [member]: id, ...members } = value;
+    const reference = references?.referenceForField?.(`${references.path}.${member}`, id, references.input, value);
+    if (reference) {
+      output.push({ label: leadLabel, value: reference.kind === 'group' ? null : String(id), depth, reference });
+      appendApprovalStructuredMembers(members, depth + 1, output, widgetStructure, references);
+      return;
+    }
   }
   const selectedOptions = field ? readApprovalSelectedOptions(field, [value], references?.context?.localizeFieldChoice) : undefined;
   if (selectedOptions) {
@@ -1899,7 +1916,7 @@ export function describeApprovalActionFields(input: Readonly<{
       appendApprovalStructuredEntries(undefined, field.title, null, 0, entries, false, { path: field.path, fields: referenceFields,
         input: presentationInput, referenceForField, clearPaths: review.clearInputPaths, absentPaths: review.absentInputPaths });
       rows.push({ kind: 'value', path: field.path, title: field.title, value: 'null', valueFormat: 'clear',
-        ...(entries.length > 1 ? { entries } : {}) });
+        ...(entries.length > 1 ? { entries } : {}), ...(technicalPaths.includes(field.path) ? { technical: true as const } : {}) });
       continue;
     }
     // Text the Action declares for full review reads exactly as it will apply: indentation and last line included.

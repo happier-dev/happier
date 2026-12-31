@@ -293,6 +293,8 @@ export function readActionApprovalSubject(input: ActionApprovalPresentationInput
     if (serviceControl) return serviceControl;
     // A layout change may act on several widgets. Its title describes the change.
     if (input.actionId === HOME_HUB_LAYOUT_UPDATE_ACTION_ID) return undefined;
+    // A new Discussion doesn't exist yet, and those in it are not what it is about.
+    if (input.actionId === 'discussion.create') return undefined;
     const references = describeApprovalActionFields({ ...input, actionArgs: input.actionArgs }).rows.flatMap(row => row.kind === 'value'
         ? [...(row.reference ? [row.reference] : []), ...(row.entries?.flatMap(entry => entry.reference ? [entry.reference] : []) ?? [])]
         : []).filter(reference => reference.kind !== 'replacedDefaults' && !(reference.kind === 'approvalProfile' && reference.id === null)); // These name nothing.

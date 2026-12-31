@@ -186,7 +186,7 @@ export const ARTIFACT_SHARED_FOLDER_ACTION_OPERATIONS_V1 = {
   [action.setGrant]: {
     method: 'PUT', path: folderGrantsPath,
     response: ArtifactSharedFolderGrantsMutationResponseV1Schema, prepared: true,
-    title: 'Grant shared folder access', description: 'Share a folder and eligible documents inside it with a person, Team, or Group.',
+    title: 'Share folder', description: 'Share a folder and eligible documents inside it with a person, Team, or Group.',
   },
   [action.removeGrant]: {
     method: 'DELETE', path: folderGrantsPath,

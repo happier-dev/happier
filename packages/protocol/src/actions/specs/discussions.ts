@@ -108,24 +108,32 @@ export type DiscussionActionSpecsV1 = readonly [
   DiscussionActionSpecV1<'discussion.access.grants.remove'>,
 ];
 
+/** A Doc or design a Discussion is about reads by its title. */
+function readAnchoredArtifact(value: unknown) {
+  const { artifactId } = readRecord(value);
+  return typeof artifactId === 'string' ? { kind: 'artifact' as const, id: artifactId } : undefined;
+}
+
 function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
   const fromChannel = { op: 'eq', path: 'content.externalSource.kind', value: 'channel' } as const;
   // A message reads as its words; only a document proposal keeps the structured value row (audit F11).
-  const contentIsDocProposal = { op: 'eq', path: 'content.kind', value: 'doc_edit_proposal' } as const;
-  const contentIsCanvasComment = { op: 'eq', path: 'content.kind', value: 'canvas_node_comment' } as const;
-  const contentIsMessage = { op: 'not', predicate: contentIsDocProposal } as const;
-  const messageContentFields = (title: string) => [
-    { path: 'content.parts.[].text', title, widget: 'textarea', visibleWhen: contentIsMessage },
-    { path: 'content.parts.[].participant', title: 'Mention', widget: 'json', visibleWhen: contentIsMessage },
-    { path: 'content.parts.[].reference', title: 'Reference', widget: 'json', visibleWhen: contentIsMessage },
-    { path: 'content.parts.[].attachment', title: 'Attachment', widget: 'json', visibleWhen: contentIsMessage },
-    // A comment on a design carries its message one level down.
-    { path: 'content.content.parts.[].text', title, widget: 'textarea', visibleWhen: contentIsCanvasComment },
-    { path: 'content.content.parts.[].participant', title: 'Mention', widget: 'json', visibleWhen: contentIsCanvasComment },
-    { path: 'content.content.parts.[].reference', title: 'Reference', widget: 'json', visibleWhen: contentIsCanvasComment },
-    { path: 'content.content.parts.[].attachment', title: 'Attachment', widget: 'json', visibleWhen: contentIsCanvasComment },
-    { path: 'content.proposal', title, widget: 'json', required: true, visibleWhen: contentIsDocProposal },
-  ] as const;
+  const messageContentFields = (title: string, content = 'content') => {
+    const contentIsDocProposal = { op: 'eq', path: `${content}.kind`, value: 'doc_edit_proposal' } as const;
+    const contentIsCanvasComment = { op: 'eq', path: `${content}.kind`, value: 'canvas_node_comment' } as const;
+    const contentIsMessage = { op: 'not', predicate: contentIsDocProposal } as const;
+    return [
+      { path: `${content}.parts.[].text`, title, widget: 'textarea', visibleWhen: contentIsMessage },
+      { path: `${content}.parts.[].participant`, title: 'Mention', widget: 'json', visibleWhen: contentIsMessage },
+      { path: `${content}.parts.[].reference`, title: 'Reference', widget: 'json', visibleWhen: contentIsMessage },
+      { path: `${content}.parts.[].attachment`, title: 'Attachment', widget: 'json', visibleWhen: contentIsMessage },
+      // A comment on a design carries its message one level down.
+      { path: `${content}.content.parts.[].text`, title, widget: 'textarea', visibleWhen: contentIsCanvasComment },
+      { path: `${content}.content.parts.[].participant`, title: 'Mention', widget: 'json', visibleWhen: contentIsCanvasComment },
+      { path: `${content}.content.parts.[].reference`, title: 'Reference', widget: 'json', visibleWhen: contentIsCanvasComment },
+      { path: `${content}.content.parts.[].attachment`, title: 'Attachment', widget: 'json', visibleWhen: contentIsCanvasComment },
+      { path: `${content}.proposal`, title, widget: 'json', required: true, visibleWhen: contentIsDocProposal },
+    ] as const;
+  };
   return Object.freeze(defineActionSpecs([
   {
     id: 'discussion.second_opinion.start',
@@ -202,6 +210,14 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
     approvalPolicy: { uiConfirmation: 'direct' },
     placements: [],
     surfaces: { ui: true, voice: false, agent: false, mcp: false, cli: false, rpc: false },
+    approvalPresentation: {
+      technicalInputPaths: ['change.equalityToken', 'change.replacesEqualityToken', 'change.reaction.kind'],
+      inputHints: { fields: [
+        { path: 'discussionId', title: 'Discussion', widget: 'text' },
+        { path: 'messageId', title: 'Message', widget: 'text' },
+        { path: 'change', title: 'Change', widget: 'json' },
+      ] },
+    },
     inputSchema: DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.reaction.mutate'],
     outputSchema: DISCUSSION_ACTION_OUTPUT_SCHEMAS_V1['discussion.reaction.mutate'],
     outputFailures: [{ discriminant: 'ok', value: false, codeField: 'errorCode' }],
@@ -329,6 +345,11 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
     outputSchema: DISCUSSION_ACTION_OUTPUT_SCHEMAS_V1['discussion.attachment.remove'],
     inputSchema: DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.attachment.remove'],
+    approvalPresentation: { inputHints: { fields: [
+      { path: 'discussionId', title: 'Discussion', widget: 'text' },
+      { path: 'blobId', title: 'File', widget: 'text' },
+      { path: 'messageId', title: 'Message', widget: 'text' },
+    ] } },
     cli: { acceptsServerId: true, commands: [{ path: ['discussions', 'attachments', 'remove'],
       positionals: ['discussionId', 'messageId', 'blobId'], visibility: 'canonical' }] },
   } satisfies PreNormalizedActionSpec,
@@ -352,6 +373,26 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
         { path: 'title', title: 'Title', widget: 'text', required: true },
         { path: 'firstMessage', title: 'First message', widget: 'json', required: true },
       ],
+    },
+    approvalPresentation: {
+      technicalInputPaths: ['creationLocalId', 'replayOnly', 'expectedItemEncryptionMode', 'participants.[].kind', 'firstMessage.localId', 'firstMessage.reviewedAudience',
+        'anchor.kind', 'anchor.messageId', 'anchor.doc.revision', 'anchor.canvas.revision'],
+      referenceForField: (path, value) => path === 'participants.[].sessionId' || path === 'anchor.sessionId'
+        ? typeof value === 'string' ? { kind: 'session', id: value } : undefined
+        : path === 'participants.[].accountId' ? typeof value === 'string' ? { kind: 'account', id: value } : undefined
+        : path === 'anchor.doc.ref' || path === 'anchor.canvas.ref' ? readAnchoredArtifact(value) : undefined,
+      inputHints: { fields: [
+        { path: 'title', title: 'Title', widget: 'text' },
+        ...messageContentFields('Message', 'firstMessage.content'),
+        { path: 'firstMessage.mentionedAccountIds', title: 'Mentioned people', widget: 'text_list', listSeparator: 'comma' },
+        { path: 'firstMessage.mentionedSessionIds', title: 'Mentioned Sessions', widget: 'text_list', listSeparator: 'comma' },
+        { path: 'anchor', title: 'About', widget: 'json' },
+        { path: 'participants', title: 'Participants', widget: 'json' },
+        { path: 'participants.[].answerPolicy', title: 'How it takes part', widget: 'select', options: [
+          { value: 'when_mentioned', label: 'When mentioned', labelKey: 'botTemplates.roomWhenMentioned' },
+          { value: 'every_message', label: 'Every message', labelKey: 'botTemplates.roomEveryMessage' },
+        ] },
+      ] },
     },
     outputSchema: DISCUSSION_ACTION_OUTPUT_SCHEMAS_V1['discussion.create'],
     inputSchema: DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.create'],
@@ -720,7 +761,7 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'discussion.access.grants.set', executionPlacement: 'account', approvalPolicy: { uiConfirmation: 'direct' }, approval: { result: 'optional', flow: 'deferred' },
-    title: 'Share a discussion',
+    title: 'Share Discussion',
     description: 'Set an explicit resource grant using the shared PrincipalRef and view/edit/admin policy. Source grants remain separate.',
     safety: 'danger', sideEffectClass: 'write', changesAccount: true, placements: [],
     bindings: { mcpToolName: 'discussion_access_grants_set', voiceClientToolName: 'discussion_access_grants_set' },

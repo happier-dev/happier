@@ -1,6 +1,7 @@
 import type { ActionFieldLabels } from './en';
 
 export const actionFieldLabelsEs = {
+    "About": "Sobre",
     "Added": "Añadido",
     "Bindings": "Vínculos",
     "Body": "Cuerpo",

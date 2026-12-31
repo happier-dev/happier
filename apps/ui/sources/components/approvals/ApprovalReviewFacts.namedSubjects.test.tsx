@@ -2,6 +2,7 @@ import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WORK_BOARD_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
 import { TaskResourceV1Schema } from '@happier-dev/protocol/actions/internalTaskActions';
+import { DiscussionExactMessagesResponseV1Schema } from '@happier-dev/protocol/discussions/api';
 import { ProjectSourceV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { buildTriageEntryRouteSegmentV1, INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '@happier-dev/triage-protocol/v1';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
@@ -21,6 +22,7 @@ const { storage } = await import('@/sync/domains/state/storage');
 const { TokenStorage } = await import('@/auth/storage/tokenStorage');
 const { restoreConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
 const { ApprovalReviewFacts } = await import('./ApprovalReviewFacts');
+const { readActionApprovalSubject } = await import('./actionApprovalPresentation');
 
 const discussionId = '5dae718c-7782-4703-856d-6b0bf4c89e98';
 const slot = '426a8f41-f165-4b8f-a628-8bbe3cec17eb';
@@ -28,6 +30,7 @@ const otherSlot = '526a8f41-f165-4b8f-a628-8bbe3cec17eb';
 const sessionId = '287a7444-7a0b-4a53-9f3c-5b1c0e1f7a11';
 const boardId = '3d703df7-5a51-4be7-91ec-dc877ae861ab';
 const taskId = '626a8f41-f165-4b8f-a628-8bbe3cec17eb';
+const blobId = '726a8f41-f165-4b8f-a628-8bbe3cec17eb';
 const sourceId = 'cmsource00000000000000kit';
 const person = { kind: 'account', accountId: 'cmaccount0recipient', name: 'Ada Lovelace', firstName: null, lastName: null, username: null, avatarUrl: null };
 const agent = (participantSlotId: string, name: string, createdAt: number) => ({ participant: { kind: 'model', participantSlotId },
@@ -49,6 +52,11 @@ describe('requests that name what they are about', () => {
             harness.answer(home, `GET /v1/tasks/${ownerAccountId}/${taskId}`, { body: TaskResourceV1Schema.parse({ ownerAccountId, taskId, access: 'edit',
                 encryptionMode: 'plain', encryptedDataKey: null, version: 1, content: { t: 'plain', v: { id: taskId, title, done: false, createdAt: 1, updatedAt: 1 } } }) });
         }
+        harness.answer(home, 'POST /v1/discussions/messages/read', { body: DiscussionExactMessagesResponseV1Schema.parse({ discussions: [{ discussionId,
+            titleContent: { t: 'plain', v: { v: 1, title: 'Kitchen talk' } }, keyContext: { encryptionMode: 'plain', keyReadiness: true, dataEncryptionKey: null },
+            messages: [{ id: 'message-one', discussionId, localId: null, seq: 1, authorAccountId: null, accountActor: null, producerV1: null, mentionedAccountIds: [], createdAt: 1,
+                content: { t: 'plain', v: { v: 1, parts: [{ t: 'text', text: 'Here is the floor plan' }, { t: 'attachment', attachment: { kind: 'file', id: blobId, name: 'floor-plan.pdf',
+                    file: { blobId, mime: 'application/pdf', sizeBytes: 3, sha256: 'a'.repeat(64) } } }] } } }] }] }) });
         if (participants) harness.answer(home, `GET /v1/discussions/${discussionId}/participants`, { body: { discussionId, ownerAccountId: 'viewer', access: 'owner', grants: [], participants } });
         harness.answer(home, `/v1/projects/sources/${sourceId}`, { body: { ok: true, source: ProjectSourceV1Schema.parse({ id: sourceId, name: 'Kitchen shop', revision: 1,
             audience: [], owner: { kind: 'account', accountId: 'viewer' }, createdByAccountId: 'viewer' }), canManage: true } });
@@ -64,7 +72,7 @@ describe('requests that name what they are about', () => {
         return screen;
     }
     const noIds = (text: string) => {
-        for (const id of [slot, otherSlot, sessionId, boardId, taskId, sourceId, person.accountId, discussionId]) expect(text).not.toContain(id);
+        for (const id of [slot, otherSlot, sessionId, boardId, taskId, blobId, sourceId, person.accountId, discussionId]) expect(text).not.toContain(id);
     };
 
     it.each([['reads_only', () => t('session.collaboration.discussion.participants.policyReadsOnly')],
@@ -99,6 +107,65 @@ describe('requests that name what they are about', () => {
         const screen = await read('discussion.participant.remove', { discussionId, participant: { kind: 'model', participantSlotId: slot } }, []);
         await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('approvals.referenceNameUnavailable')));
         noIds(screen.getTextContent());
+    });
+
+    it.each([
+        ['discussion.reaction.mutate', { change: { operation: 'remove', equalityToken: 'A'.repeat(43) } }, []],
+        ['discussion.attachment.remove', { blobId }, ['floor-plan.pdf']],
+    ])('says on which message, by its first words (%s)', async (actionId, change, names) => {
+        const screen = await read(actionId, { discussionId, messageId: 'message-one', ...change });
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Here is the floor plan'));
+        const text = screen.getTextContent();
+        for (const name of names) expect(text).toContain(name);
+        expect(text).not.toMatch(/message-one|Message id|Blob|AAAA|token/i);
+        noIds(text);
+    });
+
+    it('starts a Discussion with its first message and those in it', async () => {
+        const input = { creationLocalId: slot, title: 'Oven', firstMessage: { localId: otherSlot, content: { v: 1, parts: [{ t: 'text', text: 'Which oven?' }] } },
+            participants: [{ kind: 'session', sessionId, answerPolicy: 'every_message' }, { kind: 'account', accountId: person.accountId }] };
+        const text = (await read('discussion.create', input)).getTextContent();
+        // It doesn't exist yet, and nobody in it is what the request is about.
+        expect(readActionApprovalSubject({ actionId: 'discussion.create', actionArgs: input })).toBeUndefined();
+        for (const word of ['Oven', 'Which oven?', 'Oven research', t('botTemplates.roomEveryMessage'), 'Ada Lovelace']) expect(text).toContain(word);
+        expect(text).not.toMatch(/local id|Kind|Parts|every_message|\b[12]\b/i);
+        noIds(text);
+    });
+
+    it('says who receives a Team credential how, in its window’s words and without numbers', async () => {
+        const text = (await read('teams.credentials.audience.set', { resourceId: otherSlot, expectedRevision: 1, allMembersAllowedRoutes: ['brokered', 'direct'],
+            groupGrants: [{ teamGroupId: slot, allowedRoutes: ['vendor-native'] }], memberGrants: [{ teamMembershipId: taskId, allowedRoutes: ['direct'] }] })).getTextContent();
+        for (const word of [t('teams.credentials.audience.everyone'), t('teams.credentials.delivery.brokered'), t('teams.credentials.delivery.direct'),
+            t('teams.credentials.delivery.vendorNative'), t('approvals.teamFields.group'), t('teams.credentials.limits.subject.member')]) expect(text).toContain(word);
+        expect(text).not.toMatch(/brokered|vendor-native|group id|membership id|\b1\b/i);
+        noIds(text);
+    });
+
+    it('says which single person receives a credential that belongs to no Team, and how', async () => {
+        const text = (await read('teams.credentials.audience.set', { resourceId: otherSlot, expectedRevision: 1, allMembersAllowedRoutes: null, groupGrants: [], memberGrants: [],
+            accountGrants: [{ accountId: person.accountId, allowedRoutes: ['direct'] }] })).getTextContent();
+        expect(text).toContain('Ada Lovelace');
+        expect(text).toContain(t('teams.credentials.delivery.direct'));
+        expect(text).not.toMatch(/Account id|\b1\b/);
+        noIds(text);
+    });
+
+    it.each([[{ kind: 'team' }, true, () => t('teams.credentials.audience.everyone')], [{ kind: 'team_member', teamMembershipId: taskId }, false, () => t('teams.credentials.limits.subject.member')]] as const)(
+        'says whether Team automations may use a credential, and never that access is taken away (%s)', async (grant, allowed, who) => {
+            const text = (await read('teams.credentials.audience.set', { resourceId: otherSlot, expectedRevision: 1, allMembersAllowedRoutes: null, groupGrants: [], memberGrants: [],
+                automationScope: { grant, allowed } })).getTextContent();
+            expect(text).toContain(`${t('secrets.catalog.allowTeamAutomations')} ${t(allowed ? 'common.yes' : 'common.no')}`);
+            expect(text).toContain(who());
+            expect(text.split(t('teams.credentials.audience.everyone')).length - 1).toBe(allowed ? 1 : 0);
+            expect(text).not.toMatch(/team_member|\bKind\b/);
+            noIds(text);
+        });
+
+    it('edits a shared item without its own id', async () => {
+        const text = (await read('plugins.collections.shared.put', { collectionRef: { pluginId: 'acme.kitchen', collectionId: 'recipes', schemaVersion: 1, contractDigest: 'a'.repeat(64) }, ownerAccountId: 'viewer', expectedRevision: 1,
+            value: { id: taskId, title: 'Bread' } })).getTextContent();
+        expect(text).toContain('Bread');
+        noIds(text);
     });
 
     it('names whom a message mentions', async () => {

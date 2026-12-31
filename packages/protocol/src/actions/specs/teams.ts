@@ -387,6 +387,7 @@ function teamCredentialApprovalReferences(actionId: TeamCredentialHomeActionIdV1
           return { kind: 'teamCredentialAudience', id: value, resourceId, audience: 'group' };
         }
       }
+      if (path === 'accountGrants.[].accountId') return { kind: 'account', id: value };
       const operand = path.split('.').at(-1);
       const audience = operand === 'teamGroupId' ? 'group' : operand === 'teamMembershipId' ? 'teamMembership' : null;
       if (!audience) return;
@@ -402,7 +403,12 @@ function teamCredentialApprovalReferences(actionId: TeamCredentialHomeActionIdV1
       'replacement.allMembersAllowedRoutes', 'replacement.requestPolicy', 'replacement.custodian.brokerPlacement',
       'replacement.requestPolicy.allowedProtocolKinds', 'replacement.requestPolicy.allowedModelIds', 'replacement.requestPolicy.reasoningEffort',
     ],
-    technicalInputPaths: ['cursor', 'query.cursor', 'limit.id', 'replacement.usageLimitDelta.upserts.[].id',
+    technicalInputPaths: ['cursor', 'query.cursor', 'limit.id',
+      // Saying whether automations may use one grant leaves the audience itself as it is.
+      ...['team', 'team_group', 'team_member'].map(equals => ({ path: 'allMembersAllowedRoutes', when: { path: 'automationScope.grant.kind', equals } })),
+      // The named Group or Member row already says which kind it is.
+      ...['team_group', 'team_member'].map(equals => ({ path: 'automationScope.grant.kind', when: { path: 'automationScope.grant.kind', equals } })),
+      'replacement.usageLimitDelta.upserts.[].id',
       ...['source', 'replacement.custodian.source'].flatMap(path => [`${path}.kind`, `${path}.poolIncarnation`, `${path}.credentialIncarnation`, `${path}.connectionSecurityFingerprint`]),
       ...(createsResource ? ['resourceId'] : []),
       ...(actionId === TEAM_CREDENTIAL_EXTERNAL_KEY_CREATE_ACTION_ID_V1 ? ['keyId'] : [])],
@@ -683,6 +689,22 @@ function createTeamActionSpecs(): TeamActionSpecs {
       approvalChoiceField('replacement.usageLimitDelta.upserts.[].subjectKind', 'Audience', credentialLimitAudienceOptions),
       approvalChoiceField('replacement.usageLimitDelta.upserts.[].period', 'Period', credentialLimitPeriodOptions),
       approvalChoiceField('replacement.usageLimitDelta.upserts.[].metric', 'Usage measure', credentialLimitMetricOptions),
+    ],
+    'teams.credentials.audience.set': [
+      approvalField('resourceId', 'Resource', { required: true }),
+      approvalField('expectedRevision', 'Expected revision', { required: true }),
+      approvalRouteField('allMembersAllowedRoutes', 'Routes for all members'),
+      approvalField('groupGrants', 'Group grants', { widget: 'json' }),
+      approvalRouteField('groupGrants.[].allowedRoutes', 'Delivery policy'),
+      approvalField('memberGrants', 'Member grants', { widget: 'json' }),
+      approvalRouteField('memberGrants.[].allowedRoutes', 'Delivery policy'),
+      // A credential that belongs to no Team goes to single people.
+      approvalField('accountGrants', 'People', { widget: 'json' }),
+      approvalRouteField('accountGrants.[].allowedRoutes', 'Delivery policy'),
+      approvalField('automationScope.allowed', 'Allow Team automations'),
+      { ...approvalRouteField('automationScope.grant.kind', 'Group'), options: [{ value: 'team', label: 'Everyone', labelKey: 'teams.credentials.audience.everyone' }] },
+      approvalField('automationScope.grant.teamGroupId', 'Group'),
+      approvalField('automationScope.grant.teamMembershipId', 'Member'),
     ],
     'teams.credentials.list': [
       TEAM_ID_FIELD,

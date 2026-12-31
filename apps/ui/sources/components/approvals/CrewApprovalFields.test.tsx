@@ -32,7 +32,7 @@ const asked: CrewArtifactV1 = { name: 'Release crew', lead, members: [
     { rowId: 'tests', as: 'session', label: 'Tester', job: 'Run the tests', setup: custom('yolo') },
 ] };
 
-async function openRequest(status: 'open' | 'executed', advance = false) {
+async function openRequest(status: 'open' | 'executed', advance = false, editedRowIds?: readonly string[]) {
     onTestFinished(await installRealActionExecutorModuleLoader());
     const store = createArtifactStoreBoundary({ ownerAccountId: () => 'account', encryptionMode: 'plain' });
     const crewId = '6f1c1b1e-3f0b-4a52-9d2c-2f5b6f8f1a10';
@@ -48,7 +48,8 @@ async function openRequest(status: 'open' | 'executed', advance = false) {
     });
     onTestFinished(served.dispose);
     const request = { actionId: 'crews.update', status, preview: undefined,
-        actionArgs: { crewId, expectedRevision: { headerVersion: 1, bodyVersion: 1 }, crew: asked } } as const;
+        actionArgs: { crewId, expectedRevision: { headerVersion: 1, bodyVersion: 1 }, crew: asked,
+            ...(editedRowIds ? { sessionId: 'session-of-this-crew', editedRowIds } : {}) } } as const;
     if (advance) putCrew({ ...saved, members: [...saved.members,
         { rowId: 'later-review', as: 'session', label: 'Later reviewer', job: 'Review the next release' },
     ] }, 2);
@@ -77,6 +78,12 @@ it('keeps the proposed Crew fields when the saved Crew has since gained a member
     await vi.waitFor(() => expect(screen.getTextContent()).toContain('Tester'), { timeout: 10_000 });
     expect(screen.getTextContent()).not.toContain('Later reviewer');
     expect(screen.getTextContent()).not.toContain(t('crews.changeRemoved'));
+});
+
+it('names the Session edits it saves as the Crew page does, a removed member and one that is gone included', async () => {
+    const screen = await openRequest('open', true, ['review', 'notes', 'row-that-is-gone']);
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('Reviewer, Note taker, ' + t('common.unavailable')), { timeout: 10_000 });
+    expect(screen.getTextContent()).not.toContain('row-that-is-gone');
 });
 
 it('reads a decided Crew change as the members it wrote', async () => {

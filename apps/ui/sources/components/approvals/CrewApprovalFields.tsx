@@ -32,7 +32,7 @@ export function CrewApprovalFields(props: Readonly<{
     const write = React.useMemo(() => {
         const update = actionId === 'crews.update' ? CrewActionInputSchemasV1['crews.update'].safeParse(actionArgs).data : undefined;
         const crew = update?.crew ?? CrewActionInputSchemasV1['crews.create'].safeParse(actionArgs).data?.crew;
-        return crew ? { crew, crewId: update?.crewId ?? null, expectedRevision: update?.expectedRevision ?? null } : null;
+        return crew ? { crew, crewId: update?.crewId ?? null, expectedRevision: update?.expectedRevision ?? null, editedRowIds: update?.editedRowIds ?? [] } : null;
     }, [actionArgs, actionId]);
     // Once decided, the saved Crew already holds the change: the request then reads as the members it wrote.
     const compares = write?.crewId != null && (status === undefined || status === 'open');
@@ -44,9 +44,19 @@ export function CrewApprovalFields(props: Readonly<{
     const changedBasis = compares && result?.ok && !shallow(result.value.revision, write.expectedRevision);
     const loading = compares && result === null;
     const presentation = React.useMemo((): ApprovalFieldsPresentation => {
-        if (!write || changedBasis) return props.presentation;
+        if (!write) return props.presentation;
         const { crew } = write;
         const titleOf = (row: CrewRowV1) => crewRowTitle(row, catalog.entries.find(entry => entry.roleId === row.roleId), catalog.status);
+        // A row whose Session edits this saves reads as the Crew page names it; its id waits in Technical details.
+        const nameEditedRows = (presentation: ApprovalFieldsPresentation): ApprovalFieldsPresentation => {
+            const known = new Map([...(result?.ok ? rowsOf(result.value.crew) : NO_ROWS), ...rowsOf(crew)]);
+            return { ...presentation, rows: presentation.rows.flatMap((row): Row[] => row.kind !== 'value' || row.path !== 'editedRowIds' ? [row]
+                : [{ kind: 'value', path: 'editedRowIds.names', title: row.title, value: write.editedRowIds.map(rowId => {
+                    const edited = known.get(rowId);
+                    return edited ? titleOf(edited) : t('common.unavailable');
+                }).join(', ') }, { ...row, technical: true as const }]) };
+        };
+        if (changedBasis) return nameEditedRows(props.presentation);
         const changes = readCrewRowChangesV1(saved ? rowsOf(saved) : NO_ROWS, rowsOf(crew));
         const rows: Row[] = loading ? [{ kind: 'value', path: 'crew.reading', title: t('crews.crew'), value: t('common.loading') }]
             : [...describeText('crew.name', t('crews.name'), crew.name, saved?.name),
@@ -54,10 +64,10 @@ export function CrewApprovalFields(props: Readonly<{
                 ...changes.flatMap(change => describeMember(change, titleOf,
                     crewRowChangeFacts(change, titleOf, { previous: saved, next: crew }, presentEngine)))];
         // Nothing a person reads differs (an icon, the order): the request's own fields then stay in view.
-        if (rows.length === 0) return props.presentation;
+        if (rows.length === 0) return nameEditedRows(props.presentation);
         return { ...props.presentation, rows: [...props.presentation.rows.map(row => row.kind === 'value'
             && ['crew', 'expectedRevision', 'editedRowIds'].includes(row.path) ? { ...row, technical: true as const } : row), ...rows] };
-    }, [catalog.entries, catalog.status, changedBasis, loading, presentEngine, props.presentation, saved, write]);
+    }, [catalog.entries, catalog.status, changedBasis, loading, presentEngine, props.presentation, result, saved, write]);
     return props.children(presentation);
 }
 

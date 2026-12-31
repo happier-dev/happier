@@ -439,11 +439,12 @@ function readBoardTaskEntry(reference: Extract<ApprovalReference, { kind: 'board
     return entry && isInternalTaskReferenceV1(entry) ? entry : null;
 }
 
-type SharedSubjectReference = Extract<ApprovalReference, { kind: 'collectionItem' | 'artifactSharedFolder' | 'discussionParticipant' | 'projectSource' | 'boardTask' }>;
+type SharedSubjectReference = Extract<ApprovalReference, { kind: 'collectionItem' | 'artifactSharedFolder' | 'discussionParticipant' | 'projectSource' | 'boardTask' | 'discussionMessage' | 'discussionFile' }>;
 
 function isSharedSubjectReference(reference: ApprovalReference | undefined): reference is SharedSubjectReference {
     return reference?.kind === 'collectionItem' || reference?.kind === 'artifactSharedFolder'
-        || reference?.kind === 'discussionParticipant' || reference?.kind === 'projectSource' || reference?.kind === 'boardTask';
+        || reference?.kind === 'discussionParticipant' || reference?.kind === 'projectSource' || reference?.kind === 'boardTask'
+        || reference?.kind === 'discussionMessage' || reference?.kind === 'discussionFile';
 }
 
 /**
@@ -473,6 +474,23 @@ async function readApprovalSharedSubjectName(reference: SharedSubjectReference,
             const at = participants.findIndex(({ participant }) => participant.kind === 'model' && participant.participantSlotId === reference.id);
             return at < 0 ? null : resolveDiscussionParticipantPresentations(participants, accountLifetime.scope.serverId, [],
                 readSessionRecordingVisibility())[at]!.label;
+        }
+        if (reference.kind === 'discussionMessage' || reference.kind === 'discussionFile') {
+            const [{ createDiscussionClient }, { readDiscussionMessagePreview }, { readDiscussionAttachmentPayloadsV1 }] = await Promise.all([
+                import('@/sync/api/discussions/discussionActions'), import('@/components/discussions/discussionTimelineProjection'),
+                import('@happier-dev/protocol/discussions/content')]);
+            const { discussionId } = reference;
+            const messageId = reference.kind === 'discussionFile' ? reference.messageId : reference.id;
+            const read = await createDiscussionClient({ scope: accountLifetime.scope, availability: 'available' }).exactMessages([{ discussionId, messageId }], signal);
+            const content = read.kind === 'succeeded' ? read.value.discussions[0]?.messages[0]?.content ?? null : null;
+            if (!content) return null;
+            if (reference.kind === 'discussionMessage') return readDiscussionMessagePreview(content)?.trim().split('\n', 1)[0] || null;
+            for (const attachment of readDiscussionAttachmentPayloadsV1(content)) {
+                if (attachment.kind === 'file') { if (attachment.file.blobId === reference.id) return attachment.name; continue; }
+                const entry = attachment.entries.find(({ file }) => file.blobId === reference.id);
+                if (entry) return `${attachment.name}/${entry.relativePath}`;
+            }
+            return null;
         }
         if (reference.kind === 'projectSource') {
             const [{ readProjectSourcesCatalog }, { createFrontDoorActionExecute }] = await Promise.all([

@@ -1,6 +1,7 @@
 import type { ActionFieldLabels } from './en';
 
 export const actionFieldLabelsZhHans = {
+    "About": "关于",
     "Added": "已添加",
     "Bindings": "绑定",
     "Body": "正文",

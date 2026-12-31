@@ -1,6 +1,7 @@
 import type { ActionFieldLabels } from './en';
 
 export const actionFieldLabelsPl = {
+    "About": "Dotyczy",
     "Added": "Dodany",
     "Bindings": "Powiązania",
     "Body": "Treść",
