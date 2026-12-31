@@ -174,6 +174,12 @@ same single-node store. The configured user needs visibility into its own
 queries in [`system.processes`](https://clickhouse.com/docs/reference/system-tables/processes)
 and [`system.query_log`](https://clickhouse.com/docs/reference/system-tables/query_log).
 An older insert without a provider-enforced deadline still needs a terminal record.
+Erasure also needs the store's address. If you remove
+`HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL`, events already stored stay there, and
+pending erasures wait until the address is set again.
+Keep it set until you have deleted every Environment that ever stored events here.
+While it is missing, deleting an Environment whose Events are already off, or go
+to a collector now, records no erasure for its earlier events.
 An event retry uses the same query status check. Once the prior insert can no
 longer write, the retry skips stored rows and carries forward the original
 charge for each row it still needs to send.
