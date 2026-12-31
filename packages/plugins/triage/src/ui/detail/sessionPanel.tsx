@@ -183,6 +183,7 @@ export function TriageDetailWholeBody(props: Readonly<{
   entryRef: TriageEntryRefV1;
   sourceInstanceId?: string;
   onUnlinked: () => void | Promise<void>;
+  canUnlink?: boolean;
   tabSelection?: TriageDetailTabSelectionV1;
   pushed?: boolean;
   selectedSessionId?: TriageLinkedSessionProjectionV1['sessionId'] | null;
@@ -219,7 +220,7 @@ export function TriageDetailWholeBody(props: Readonly<{
       </Tabs.Item>
       {props.sessions.length === 0 ? null : <Tabs.Item value="session" title={tabs[1]!.title} glyph="conversations" retention="discard"
         kind="both" companion={TRIAGE_ENTRY_SESSION_COMPANION_V1}>
-        <TriageSessionPanel sessions={props.sessions} entryRef={props.entryRef} onUnlinked={props.onUnlinked}
+        <TriageSessionPanel sessions={props.sessions} entryRef={props.entryRef} onUnlinked={props.onUnlinked} canUnlink={props.canUnlink}
           sourceInstanceId={props.sourceInstanceId}
           selectedSessionId={props.selectedSessionId} onSelectSession={props.onSelectSession} />
       </Tabs.Item>}

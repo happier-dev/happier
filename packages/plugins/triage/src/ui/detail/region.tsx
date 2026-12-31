@@ -2245,6 +2245,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
           entryRef={row.entryRef}
           companionInput={companionInput}
           onUnlinked={rereadLinkedSessions}
+          canUnlink={!isTask || task.edit !== null}
           tabSelection={tabSelection}
           selectedSessionId={selectedSessionId}
           onSelectSession={selectPanelSession}

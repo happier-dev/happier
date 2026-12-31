@@ -121,6 +121,7 @@ function TriageEntrySessionCompanion(): React.ReactElement {
         entryRef={detail.input.observation.entryRef}
         sourceInstanceId={detail.input.instance.instance.sourceInstanceId}
         onUnlinked={detail.refreshLinkedSessions}
+        canUnlink={source?.observation.snapshot.taskCapabilities?.editFields?.length !== 0}
         continuation={{ hasMore: detail.linkedSessionsNextCursor !== undefined,
           pageState: detail.linkedSessionsPageState, onLoadMore: detail.loadMoreLinkedSessions }}
         header="pane"

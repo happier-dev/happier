@@ -9,7 +9,7 @@ import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/
 import type { TriageLinkedSessionProjectionV1 } from '@happier-dev/triage-protocol/v1';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { TriageDetailWholeBody, TriageSessionPanel } from './sessionPanel.js';
+import { TriageDetailWholeBody } from './sessionPanel.js';
 
 /**
  * The Triage entry's live Session (plan 05 §4.6). The host's real Session view is app composition,
@@ -108,12 +108,15 @@ describe('Triage entry Session tab', () => {
     const viewer = await createPluginUiTestkit({
       identity: { instanceId: 'fixture-instance-viewer', mountNonce: 'fixture-mount-viewer' },
       authorPlugin: { id: 'happier.triage', version: '0.0.0' },
-      surface: defineUiSurface(() => <TriageSessionPanel sessions={[LINKED[0]!]} entryRef={ENTRY} onUnlinked={async () => {}} canUnlink={false} />),
+      surface: defineUiSurface(() => <TriageDetailWholeBody sessions={[LINKED[0]!]} entryRef={ENTRY} onUnlinked={async () => {}} canUnlink={false}>
+        <Text value="The source's own detail" />
+      </TriageDetailWholeBody>),
       surfaceContext: createSurfaceContextFixture(),
       adapter: createPluginUiRnwSemanticSurfaceAdapter({ sessions: true, overlays: true }),
       handlers: { readSession: () => null },
     });
     mounted.push(viewer);
+    await act(async () => { await viewer.press(await viewer.getByRole('tab', { name: 'Session' })); });
     await expect(viewer.getByText('It may have been deleted, or it isn’t shared with you.')).resolves.toBeDefined();
     await expect(viewer.queryByRole('button', { name: 'Unlink' })).resolves.toBeUndefined();
   });
