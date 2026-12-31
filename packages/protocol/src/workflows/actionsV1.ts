@@ -51,6 +51,7 @@ import { OPAQUE_CURSOR_SCHEMA } from '../automations/automationActionSpecsV1.js'
 import { AutomationV3RunMutationResponseSchema, isTerminalAutomationRunStateV3 } from '../automations/automationApiV3.js';
 import { AutomationIdV1Schema } from '../automations/automationIdV1.js';
 import { AutomationTriggerIdSchema } from '../automations/automationTriggerIdentity.js';
+import { AutomationOccurrenceKeyV1Schema } from '../automations/automationOccurrenceKeyV1.js';
 import { AutomationScheduleTriggerInputSchema } from '../automations/automationTriggerDefinition.js';
 import { AutomationTriggerDispositionEntryV1Schema, DEFAULT_MAX_TRIGGER_DISPOSITIONS_PER_TRIGGER_V1 } from '../automations/automationTriggerDispositionV1.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
@@ -464,6 +465,8 @@ const WorkflowRunListSelectionV1Schema = lazyZodSchema(() => z.strictObject({
   underSessionId: zMini.optional(preservedBoundedNfcString(191, 'Session ids')),
   automationId: zMini.optional(asProtocolZod(AutomationIdV1Schema)),
   triggerId: zMini.optional(AutomationTriggerIdSchema),
+  /** The admitted occurrence within an exact Workflow. */
+  occurrenceKey: z.optional(AutomationOccurrenceKeyV1Schema),
   /** Opt in to the bounded disposition trail on the first private page of an exact trigger. */
   includeTriggerDispositions: z.optional(z.literal(true)),
   machineId: zMini.optional(WorkflowMachineIdV1Schema),
@@ -478,6 +481,9 @@ function checkWorkflowRunListSelectionV1(
       context.addIssue({ code: 'custom', message: 'Machine control requires an exact Machine and accepts only paging options' });
     }
     return;
+  }
+  if (value.occurrenceKey && !value.automationId) {
+    context.addIssue({ code: 'custom', path: ['occurrenceKey'], message: 'An occurrence requires an exact Workflow' });
   }
   if (value.includeTriggerDispositions && (!value.triggerId || Object.keys(value).some(key =>
     key !== 'triggerId' && key !== 'automationId' && key !== 'limit' && key !== 'includeTriggerDispositions' && key !== 'machineId'))) {

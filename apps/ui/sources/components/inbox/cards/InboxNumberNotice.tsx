@@ -21,8 +21,7 @@ import { CheckToldChart, isToldPastLimit } from '@/components/workflows/checks/C
 import { findMonitoringMetricCheck, monitoringMetricCheckActions, projectMonitoringMetricChecks } from '@/components/workflows/checks/monitoringMetricChecks';
 import { buildNumberCheckHref } from '@/components/workflows/checks/numberCheckRoute';
 import { findHomeCheckLookSet } from '@/components/workflows/checks/homeCheckLook';
-import { useCrossingLooks, type MetricCheckCrossing } from '@/components/workflows/checks/useMetricCheckLooks';
-import { useWorkflowRunWindow } from '@/components/workflows/library/workflowLibraryReads';
+import { useOpenedMetricCheckLook } from '@/components/workflows/checks/useMetricCheckLooks';
 import { useWorkflowTriggerSets } from '@/components/workflows/triggers/useWorkflowTriggerSets';
 import { useHappyAction } from '@/hooks/ui/useHappyAction';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -85,6 +84,7 @@ export const InboxNumberNotice = React.memo(function InboxNumberNotice(props: Re
   checkIdentity?: AutomationTriggerReferenceV1;
   serverId: string;
   phone: boolean;
+  opened: boolean;
   /** The Inbox row and stored notice an Agent is asked about, with what the notice says and where its chart is. */
   itemKey: string;
   noticeId: string;
@@ -108,22 +108,12 @@ export const InboxNumberNotice = React.memo(function InboxNumberNotice(props: Re
   const metric = check?.metric;
   const kind = metric?.state.kind;
   const pause = check?.actions.pause;
-  // The Home starts another Workflow for the crossing it told, and the Run keeps which one that was.
-  const apart = metric?.looksInto?.automationId;
-  const started = useWorkflowRunWindow(`automation:${apart ?? ''}`, { accountLifetime: check?.lifetime ?? null, enabled: apart !== undefined, demanded: check?.presented === true });
   const toldAt = props.curve.points[props.curve.pointIndex]?.periodEnd;
-  const crossings = React.useMemo((): MetricCheckCrossing[] => {
-    if (!metric?.looksInto) return [];
-    if (metric.looksInto.automationId !== undefined) return started.rows.flatMap(({ id, summary }) =>
-      summary?.origin.kind === 'automation' && summary.origin.cause && 'occurredAt' in summary.origin.cause && summary.origin.cause.occurredAt === toldAt
-        ? [{ metric, runId: id, run: summary }] : []);
-    const runId = readNoticeRunId(props.actionRequestId);
-    return runId === null ? [] : [{ metric, runId }];
-  }, [metric, started.rows, toldAt, props.actionRequestId]);
-  const looks = useCrossingLooks(crossings, check?.lifetime ?? null, check?.presented === true);
-  const look = metric && looks.get(metric.key);
-  // Its check already asked an Agent, so there is nothing left to ask here.
-  const askable = !look && !props.asked && isToldPastLimit(props.curve);
+  const followsOnHome = metric?.looksInto?.homeOccurrence !== undefined;
+  const look = useOpenedMetricCheckLook(metric, toldAt ?? null, readNoticeRunId(props.actionRequestId),
+    check?.lifetime ?? null, check?.presented === true && (!followsOnHome || props.opened));
+  // Opening the check follows its configured investigation without asking for another one.
+  const askable = !look && !followsOnHome && !props.asked && isToldPastLimit(props.curve);
   const { binding } = useServerCredentialAccountScopeBinding(askable ? props.serverId : null);
   const [asking, setAsking] = React.useState<Pick<React.ComponentProps<typeof InvestigationStart>, 'lifetime' | 'sources'> | null>(null);
   const endAsking = React.useCallback(() => setAsking(null), []);
@@ -152,7 +142,7 @@ export const InboxNumberNotice = React.memo(function InboxNumberNotice(props: Re
             onPress={(event) => showPauseMetricCheckSheet({ onPause: (until) => pause(check.metric, until), anchor: resolvePressTriggerAnchor(event) })} /> : null}
         {look ? <RoundButton testID={`${testID}.see`} size="small" title={t(look.state === 'looked' ? 'viewChecks.seeFound' : `${n}.openIt`)} onPress={() => onOpenCheck(look.route)} />
           : askable ? <RoundButton testID={`${testID}.ask`} size="small" title={t(`${n}.askWhy`)} disabled={!binding} loading={asking !== null} onPress={ask} />
-          : <RoundButton testID={`${testID}.open`} size="small" title={t(`${n}.openIt`)} onPress={onOpen} />}
+          : <RoundButton testID={`${testID}.open`} size="small" title={t(`${n}.openIt`)} onPress={followsOnHome && checkRoute !== null ? () => onOpenCheck(checkRoute) : onOpen} />}
       </View>
       {asking ? <InvestigationStart {...asking} onEnd={endAsking} /> : null}
     </InboxRowControls>

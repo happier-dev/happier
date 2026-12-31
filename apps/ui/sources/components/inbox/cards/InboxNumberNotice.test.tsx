@@ -4,15 +4,21 @@ import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
+import { AutomationSourceSelectorIdV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceV1';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import { HOME_VIEW_CHECK_REACHED_EVENT_REF_V1, HomeViewCheckLocatorV1Schema } from '@happier-dev/protocol/dataViews/homeViewCheckV1';
+import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
+import { WorkflowRunAutomationOriginV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { AutomationDefinitionDetailSchema } from '@happier-dev/protocol/automations/automationApiV3';
 
 import type { InvestigationSource } from '@/components/inbox/investigation/investigation';
 import { renderScreen } from '@/dev/testkit';
+import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
-import { createWorkflowAutomationDetailFixture } from '@/dev/testkit/harness/workflowAutomationHttpBoundary';
+import { createWorkflowAutomationDetailFixture, createWorkflowAutomationTriggerDetailFixture } from '@/dev/testkit/harness/workflowAutomationHttpBoundary';
 
 // HTTP, credentials and native rendering are the boundaries; the stored notice, its row and the check behind it stay real.
 installDisconnectedServerSocketBoundary();
@@ -40,7 +46,8 @@ const requested: string[] = [];
 /** The curves that are drawn, each under its own notice. */
 const drawnCurves = (screen: Awaited<ReturnType<typeof renderScreen>>) => screen.root
   .findAll((node) => String(node.props.testID ?? '').endsWith('.number.chart') && node.props.curve !== undefined).map((node) => node.props.curve);
-async function home(variant: 'original' | 'same-name' | 'renamed' | 'removed' | 'removed-trigger' = 'original') {
+const INVESTIGATION = 'baskets-investigation';
+async function home(variant: 'original' | 'same-name' | 'renamed' | 'removed' | 'removed-trigger' = 'original', listReport?: (request: unknown) => void) {
   await loadSyncSingletonForTests();
   const { executionRecipe: _recipe, ...stored } = createWorkflowAutomationDetailFixture({ id: BASKETS, revision: 1, triggerId: TRIGGER });
   const automation = AutomationDefinitionDetailSchema.parse({ ...stored, enabled: true, name: variant === 'renamed' ? 'Baskets that are bought today' : BASKETS_NAME, assignments: [],
@@ -54,10 +61,21 @@ async function home(variant: 'original' | 'same-name' | 'renamed' | 'removed' | 
     name: 'Newsletter signups', hostedDataViewArtifactId: 'view-specimen-signups' });
   const automations = variant === 'original' ? [automation, signups] : variant === 'removed' ? [sameView]
     : variant === 'removed-trigger' ? [{ ...automation, triggers: sameView.triggers }] : [automation, sameView];
+  if (listReport) {
+    const definition = createWorkflowAutomationDetailFixture({ id: INVESTIGATION, revision: 1 });
+    const trigger = createWorkflowAutomationTriggerDetailFixture(INVESTIGATION, {
+      triggerId: AutomationTriggerIdSchema.parse('91397ae4-2e96-42f2-a4ef-6dca3f384142'),
+      trigger: { kind: 'pluginEvent', enabled: true, eventRef: HOME_VIEW_CHECK_REACHED_EVENT_REF_V1,
+        sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse('19397ae4-2e96-42f2-a4ef-6dca3f384142'),
+        sourceContractVersion: 1, observationTransport: { kind: 'checkpointedPull' },
+        homeViewCheck: HomeViewCheckLocatorV1Schema.parse({ automationId: BASKETS, triggerId: TRIGGER, viewId: 'view-specimen-baskets', viewRevision: 1 }) },
+    });
+    automations.push(AutomationDefinitionDetailSchema.parse({ ...definition, triggers: [trigger] }));
+  }
   requested.length = 0;
   routerPush.mockClear();
   const account = await restoreServerAccountForTest({ serverUrl: `https://check-notice-${crypto.randomUUID()}.test`, accountId: 'nora',
-    request: async (url) => {
+    request: async (url, init) => {
       const { pathname } = new URL(String(url));
       requested.push(pathname);
       if (pathname === '/health') return json({});
@@ -73,6 +91,16 @@ async function home(variant: 'original' | 'same-name' | 'renamed' | 'removed' | 
         contentKeyFingerprint: null, updatedAt: 0, recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' } });
       if (pathname === '/v2/account/settings') return json({ content: null, version: 0 });
       if (pathname === '/v3/automations' || pathname === '/v3/automations/query') return json({ automations, nextCursor: null });
+      if (listReport && pathname === WORKFLOW_RUN_STORAGE_HTTP_PATH && typeof init?.body === 'string') {
+        const payload = JSON.parse(init.body);
+        if (payload.operation === 'list') {
+          listReport(payload.request);
+          return json({ projection: 'membership', runs: [createWorkflowRunSummaryFixture({
+            id: 'baskets-crossing-report', state: 'dispatch_failed',
+            origin: WorkflowRunAutomationOriginV1Schema.parse({ kind: 'automation', automationId: INVESTIGATION }),
+          })] });
+        }
+      }
       return json({ error: 'route_not_found' }, 404);
     } });
   disposals.push(() => account.dispose());
@@ -122,6 +150,33 @@ it('draws a number’s notice on the numbers it was written with, and lets the p
   expect(opened.searchParams.get('crossing')).toBe(String(baskets.points[baskets.pointIndex].periodEnd));
   const other = buttons('ask').map((id) => id.slice(0, -'.number.ask'.length)).find((id) => !id.endsWith('specimen-baskets'))!;
   expect(await openNoticeRow(screen, other)).toContain('/view-specimen-signups?');
+}, 60_000);
+
+it('reads just the opened Inbox notice’s investigation and opens that report', async () => {
+  const requests: unknown[] = [];
+  await home('original', request => requests.push(request));
+  const { InboxContentList } = await import('../InboxContent');
+  const screen = await renderScreen(<ListPresentationProvider value="page"><InboxStatesSpecimen scene="number" /></ListPresentationProvider>);
+  disposals.push(() => screen.unmount());
+  await waitForHomeGovernance(() => {
+    expect(drawnCurves(screen)).toHaveLength(2);
+    expect(noticeButtons(screen, 'pause')).toEqual([expect.stringContaining('specimen-baskets')]);
+    expect(noticeButtons(screen, 'open')).toEqual([expect.stringContaining('specimen-baskets')]);
+  });
+  expect(requests).toEqual([]);
+
+  const listProps: React.ComponentProps<typeof InboxContentList> = screen.root.find(node => node.props.testID === 'inbox-states.list' && 'model' in node.props).props;
+  const item = listProps.model.items.find(({ source }) => source.id === 'specimen-baskets');
+  if (!item) throw new Error('Expected the baskets notice');
+  await screen.update(<ListPresentationProvider value="page"><InboxContentList {...listProps} focusedItem={item.focus} /></ListPresentationProvider>);
+  await waitForHomeGovernance(() => expect(noticeButtons(screen, 'see')).toEqual([expect.stringContaining('specimen-baskets')]));
+  const [see] = noticeButtons(screen, 'see');
+  if (!see) throw new Error('Expected the investigation report');
+  await screen.pressByTestIdAsync(see);
+  expect(String(routerPush.mock.lastCall?.[0])).toContain('baskets-crossing-report');
+  expect(requests).toEqual([
+    expect.objectContaining({ automationId: INVESTIGATION, occurrenceKey: expect.any(String), projection: 'membership', limit: 1 }),
+  ]);
 }, 60_000);
 
 it.each([

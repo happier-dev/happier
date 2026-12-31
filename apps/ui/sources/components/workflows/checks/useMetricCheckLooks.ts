@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { buildHomeViewCheckReachedOccurrenceV1, type AutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
+import { IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN } from '@happier-dev/protocol/workflows/workflowStarterOriginV1';
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
 import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
@@ -7,20 +9,23 @@ import { useWorkflowAutomationSummaries } from '@/components/workflows/library/u
 import { isTerminalWorkflowRunState } from '@/components/work/status/resolveWorkStatusTone';
 import { useWorkflowInlineRunInvocations } from '@/components/workflows/run/useWorkflowInlineRunControls';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { listWorkflowRuns } from '@/sync/domains/workflows/workflowRunListActions';
 import { createWorkflowInvocationRoute, createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
+import { useWorkflowRun } from '@/sync/store/hooks';
 import { t } from '@/text';
 
-import type { MetricCheckHistory, MetricCheckRow } from './monitoringMetricChecks';
+import { readCrossingEnd } from './numberCheckFacts';
+import type { MetricCheckHistory, MetricCheckReading, MetricCheckRow } from './monitoringMetricChecks';
 
 /** One crossing somebody wants to follow: the check, and the Run with the Agent: the one that told, or for a check of the Home the one it started, with how that one stands. */
-export type MetricCheckCrossing = Readonly<{ metric: MetricCheckRow; runId: string; run?: Pick<WorkflowRunSummaryV1, 'state' | 'attentionRequired'> }>;
+type MetricCheckCrossing = Readonly<{ metric: MetricCheckRow; runId: string; run?: Pick<WorkflowRunSummaryV1, 'state' | 'attentionRequired' | 'starterOrigin'> }>;
 
 const IMPROVE_WORDS = { looking: 'viewChecks.isImproving', looked: 'viewChecks.improved', failed: 'viewChecks.improveStopped' } as const;
 
 const NO_LOOKS: ReadonlyMap<string, MetricCheckLook> = new Map();
 
 /** What became of "Look into it" after a crossing, by check. It is read with the Run and follows it live. */
-export function useCrossingLooks(crossings: readonly MetricCheckCrossing[], lifetime: ServerAccountScopeLifetime | null, enabled: boolean): ReadonlyMap<string, MetricCheckLook> {
+function useCrossingLooks(crossings: readonly MetricCheckCrossing[], lifetime: ServerAccountScopeLifetime | null, enabled: boolean): ReadonlyMap<string, MetricCheckLook> {
     const runIds = React.useMemo(() => crossings.map(({ runId }) => runId), [crossings]);
     const { byRunId } = useWorkflowInlineRunInvocations({ runIds, accountLifetime: lifetime, enabled: enabled && runIds.length > 0 });
     return React.useMemo(() => {
@@ -30,7 +35,7 @@ export function useCrossingLooks(crossings: readonly MetricCheckCrossing[], life
             const run = { kind: 'occurrence', automationId: looksInto?.automationId ?? metric.automationId, runId } as const;
             const failed = started !== undefined && isTerminalWorkflowRunState(started.state) && started.state !== 'succeeded';
             // The Home starts the experiment as a Run of its own, so the Run itself says how it stands.
-            if (looksInto?.improves && looksInto.automationId !== undefined) {
+            if (looksInto?.automationId !== undefined && (looksInto.improves || started?.starterOrigin === IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN)) {
                 if (!started) return [];
                 const state = started.state === 'succeeded' ? 'looked' as const : failed ? 'failed' as const : 'looking' as const;
                 return [[key, { state, improves: true as const, words: t(state === 'looking' && started.attentionRequired ? 'viewChecks.improveAsks' : IMPROVE_WORDS[state]),
@@ -69,4 +74,60 @@ export function useMetricCheckLooks(metrics: readonly MetricCheckRow[], history:
         return last && Date.parse(last.createdAt) >= crossing.at ? [{ metric, runId: last.id, run: last }] : [];
     }), [told, summaries]);
     return useCrossingLooks(crossings, lifetime, enabled);
+}
+
+type OpenedOccurrence = Readonly<{
+    lifetime: ServerAccountScopeLifetime;
+    automationId: string;
+    occurrenceKey: AutomationOccurrenceKeyV1;
+    run: WorkflowRunSummaryV1;
+}>;
+
+/** An opened check or notice selects its own period. Computer notices already name their Run. */
+export function useOpenedMetricCheckLook(
+    metric: MetricCheckRow | undefined, at: number | null, localRunId: string | null,
+    lifetime: ServerAccountScopeLifetime | null, opened: boolean,
+): MetricCheckLook | undefined {
+    const { automationId, homeOccurrence } = metric?.looksInto ?? {};
+    const occurrenceKey = React.useMemo(() => opened && homeOccurrence && at !== null
+        ? buildHomeViewCheckReachedOccurrenceV1({ ...homeOccurrence, at }).occurrenceKey : null,
+    [opened, homeOccurrence, at]);
+    const [found, setFound] = React.useState<OpenedOccurrence | null>(null);
+    React.useEffect(() => {
+        if (!lifetime?.isCurrent() || !automationId || occurrenceKey === null) return;
+        const controller = new AbortController();
+        const retirement = lifetime.onRetire(() => controller.abort());
+        void listWorkflowRuns({
+            projection: 'membership', limit: 1, filter: { automationId, occurrenceKey },
+            accountLifetime: lifetime, signal: controller.signal,
+        }).then(({ runs: [run] }) => {
+            if (controller.signal.aborted || !lifetime.isCurrent()) return;
+            setFound(run ? { lifetime, automationId, occurrenceKey, run } : null);
+        }, () => {
+            if (!controller.signal.aborted) setFound(null);
+        });
+        return () => { controller.abort(); retirement.dispose(); };
+    }, [lifetime, automationId, occurrenceKey]);
+    const matched = found && found.lifetime === lifetime && found.automationId === automationId && found.occurrenceKey === occurrenceKey
+        && lifetime?.isCurrent() ? found.run : undefined;
+    const live = useWorkflowRun(matched?.id, { scope: lifetime?.scope })?.summary;
+    const run = matched && live && live.revision >= matched.revision ? live : matched;
+    const crossings = React.useMemo((): MetricCheckCrossing[] => {
+        if (!metric?.looksInto) return [];
+        if (automationId !== undefined) return run ? [{ metric, runId: run.id, run }] : [];
+        return localRunId === null ? [] : [{ metric, runId: localRunId }];
+    }, [metric, automationId, run, localRunId]);
+    const looks = useCrossingLooks(crossings, lifetime, opened);
+    return metric && looks.get(metric.key);
+}
+
+/** A notice period takes precedence over any current crossing in the history. */
+export function useNumberCheckInvestigation(
+    metric: MetricCheckRow, readings: readonly MetricCheckReading[], crossing: number | null,
+    lifetime: ServerAccountScopeLifetime, opened: boolean,
+): MetricCheckLook | undefined {
+    const reading = React.useMemo(() => crossing === null ? metricCheckCrossing(readings)
+        : readings.findLast(reading => readCrossingEnd(reading) === crossing), [readings, crossing]);
+    const at = crossing ?? (reading ? readCrossingEnd(reading) : null);
+    return useOpenedMetricCheckLook(metric, at, reading?.runId ?? null, lifetime, opened);
 }

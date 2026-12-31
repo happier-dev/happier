@@ -2,7 +2,10 @@
 import { act } from 'react';
 import { expect, it, vi } from 'vitest';
 
-import { createWorkflowInvocationIndexFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { WorkflowRunIdV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { AutomationIdV1Schema } from '@happier-dev/protocol/automations/automationIdV1';
+
+import { createWorkflowAutomationLastRunSummaryFixture, createWorkflowInvocationIndexFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
@@ -55,24 +58,33 @@ it('follows the Agent that looks into the crossing the check told about, and say
 it('follows the Workflow the Home started for its present crossing, and no earlier one', async () => {
     const { summarizeWorkflowAutomationRuns } = await import('@/sync/domains/workflows/workflowRunListActions');
     const summarize = vi.mocked(summarizeWorkflowAutomationRuns);
-    const atHome: MetricCheckRow = { ...metric, looker: 'home', looksInto: { blockId: 'investigate', agentId: null, automationId: 'orders-look' } };
+    summarize.mockClear();
+    const orders = AutomationIdV1Schema.parse('orders-look');
+    const invoices = AutomationIdV1Schema.parse('invoices-look');
+    const atHome: MetricCheckRow = { ...metric, looker: 'home', looksInto: { blockId: 'investigate', agentId: null, automationId: orders } };
+    const other: MetricCheckRow = { ...atHome, key: 'invoices', looksInto: { blockId: 'investigate', agentId: null, automationId: invoices } };
     const day = Date.UTC(2026, 11, 20);
-    const told = new Map([['orders', [reading('good', day, 60), reading('told', day + 1000, 41)]]]);
-    const answer = (createdAt: number, state: 'dispatch_failed' | 'running') => summarize.mockResolvedValue({ remainingAutomationIds: [], automationSummaries: [{ automationId: 'orders-look' as never,
-        lastRun: { id: 'started' as never, state, workflowCustodyState: null, attentionRequired: false, failureUnseen: false, invocationAttentionRequired: false,
-            createdAt: new Date(createdAt).toISOString(), startedAt: new Date(createdAt).toISOString() } }] });
-    answer(day - 1000, 'dispatch_failed');
-    const metrics = [atHome];
-    const before = await renderHook(() => useMetricCheckLooks(metrics, told, lifetime, true));
-    await vi.waitFor(() => expect(summarize).toHaveBeenCalled());
-    await act(async () => {});
-    expect(before.getCurrent().size).toBe(0);
-    await before.unmount();
-    answer(day + 2000, 'dispatch_failed');
-    const later: ServerAccountScopeLifetime = { ...lifetime, scope: { ...scope, accountId: 'mia' } };
-    const hook = await renderHook(() => useMetricCheckLooks(metrics, told, later, true));
-    // The computer never got as far as the Agent, and its Run says why.
-    await vi.waitFor(async () => { await act(async () => {}); expect(hook.getCurrent().get('orders')).toMatchObject({ state: 'failed', route: expect.stringMatching(/started.*automationId=orders-look/u) }); });
+    const told = new Map([
+        ['orders', [reading('good', day, 60), reading('told', day + 1000, 41)]],
+        ['invoices', [reading('good-invoices', day, 60), reading('told-invoices', day + 3000, 41)]],
+    ]);
+    const result = (automationId: typeof orders, createdAt: number, runId: string) => {
+        const created = new Date(createdAt).toISOString();
+        return { automationId, lastRun: createWorkflowAutomationLastRunSummaryFixture({
+            id: WorkflowRunIdV1Schema.parse(runId), state: 'dispatch_failed', createdAt: created, startedAt: created,
+        }) };
+    };
+    summarize.mockResolvedValue({ remainingAutomationIds: [], automationSummaries: [
+        result(orders, day + 2000, 'orders-report'),
+        result(invoices, day + 2500, 'previous-invoices-report'),
+    ] });
+    const metrics = [atHome, other];
+    const hook = await renderHook(() => useMetricCheckLooks(metrics, told, lifetime, true));
+    await vi.waitFor(() => expect(hook.getCurrent().get('orders')).toMatchObject({
+        state: 'failed', route: expect.stringMatching(/orders-report.*automationId=orders-look/u),
+    }));
+    expect(hook.getCurrent().has('invoices')).toBe(false);
+    expect(summarize).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ automationIds: [orders, invoices] }));
     await hook.unmount();
 });
 

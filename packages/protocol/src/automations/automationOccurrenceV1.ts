@@ -1,4 +1,7 @@
-import { isHomeViewCheckReachedEventV1, isPublicHomeViewCheckReachedEvidenceV1 } from '../dataViews/homeViewCheckV1.js';
+import {
+  HOME_VIEW_CHECK_REACHED_EVENT_REF_V1, HomeViewCheckReachedEvidenceV1Schema,
+  isHomeViewCheckReachedEventV1, isPublicHomeViewCheckReachedEvidenceV1, type HomeViewCheckLocatorV1,
+} from '../dataViews/homeViewCheckV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { hmac } from '@noble/hashes/hmac.js';
 import { asProtocolZod } from "../plugins/actions/internalProtocolZodAdapter.js";
@@ -453,6 +456,22 @@ export function deriveAutomationOccurrenceKeyV1(
       occurrenceKeyParts(parsed),
     ),
   );
+}
+
+/** The same public occurrence selects the Run at admission and when opening a check notice. */
+export function buildHomeViewCheckReachedOccurrenceV1(input: Readonly<{
+  source: HomeViewCheckLocatorV1;
+  at: number;
+  triggerId: string;
+  sourceSelectorId: string;
+}>) {
+  const { source, at, triggerId, sourceSelectorId } = input;
+  const evidence = buildAutomationPluginEventOccurrenceEvidenceV1({
+    eventRef: HOME_VIEW_CHECK_REACHED_EVENT_REF_V1, sourceSelectorId, occurredAt: at,
+    occurrenceId: JSON.stringify([source.automationId, source.triggerId, at]),
+    payload: HomeViewCheckReachedEvidenceV1Schema.parse({ ...source, at, reached: true }),
+  });
+  return { evidence, occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence }) };
 }
 
 /** SEP-3415 keeps the original provider timestamp in the Event payload. */

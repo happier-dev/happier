@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { router } from 'expo-router';
+import type { buildHomeViewCheckReachedOccurrenceV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { mergeAbortSignals } from '@happier-dev/protocol/abortSignal';
 import type { WorkflowCheckReadingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
@@ -26,7 +27,7 @@ import { t } from '@/text';
 
 import { lookAtMonitoringMetricNow, readHostedCheckNowSigner, type HostedCheckNowSigner } from './monitoringCheckNow';
 import { isFollowedEvent, readEventCheck } from './eventCheck';
-import { findHomeCheckLookSet, prepareHomeCheckLookRemoval } from './homeCheckLook';
+import { findHomeCheckLookCompanion, prepareHomeCheckLookRemoval } from './homeCheckLook';
 import { buildNumberCheckHref } from './numberCheckRoute';
 import { CHECK_LOOK_STEP_ID } from './viewCheck';
 
@@ -61,7 +62,10 @@ export type MetricCheckRow = Readonly<MetricCheckIdentity & {
     machineId?: string;
     nextLookAt?: number | null;
     /** The step that looks into a crossing, and its Agent where one is named. A check of the Home has it in a Workflow of its own. */
-    looksInto?: Readonly<{ blockId: string; agentId: string | null; automationId?: string }>;
+    looksInto?: Readonly<{
+        blockId: string; agentId: string | null; automationId?: string; improves?: true;
+        homeOccurrence?: Omit<Parameters<typeof buildHomeViewCheckReachedOccurrenceV1>[0], 'at'>;
+    }>;
     lastValue: MetricCheckValue<number>;
     unit: MetricCheckValue<string>;
     limits: MetricCheckValue<readonly MetricCheckLimit[]>;
@@ -117,8 +121,12 @@ export function projectMonitoringMetricChecks(sets: readonly WorkflowTriggerSetV
                 ? [{ blockId: block.id, agentId: block.kind === 'step' ? block.execution?.agentTarget?.identity.localId ?? null : null }]
                 : [])[0] : undefined;
         for (const trigger of set.triggers) {
-            const apart = viewId ? findHomeCheckLookSet(sets, { automationId: set.automationId, triggerId: trigger.id }) : undefined;
-            const look = apart ? { blockId: CHECK_LOOK_STEP_ID, agentId: null, automationId: apart.automationId } : looksInto;
+            const identity = { automationId: set.automationId, triggerId: trigger.id };
+            const companion = viewId ? findHomeCheckLookCompanion(sets, identity) : undefined;
+            const look = companion ? {
+                blockId: CHECK_LOOK_STEP_ID, agentId: null, automationId: companion.set.automationId,
+                homeOccurrence: { triggerId: companion.triggerId, sourceSelectorId: companion.sourceSelectorId, source: companion.source },
+            } : looksInto;
             const deadline = trigger.kind === 'schedule' ? trigger.pausedUntil : undefined;
             const state = set.turnOffPending ? UNAVAILABLE
                 : !set.enabled || !trigger.enabled ? { kind: 'stopped' } as const

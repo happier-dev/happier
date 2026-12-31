@@ -71,6 +71,7 @@ export type WorkflowRunListFilter = Readonly<{
     origin?: 'automation' | 'direct';
     automationId?: string;
     triggerId?: string;
+    occurrenceKey?: WorkflowRunListRequestV1['occurrenceKey'];
     includeTriggerDispositions?: WorkflowRunListRequestV1['includeTriggerDispositions'];
     originSessionId?: string;
     includeActiveWaits?: WorkflowRunListRequestV1['includeActiveWaits'];

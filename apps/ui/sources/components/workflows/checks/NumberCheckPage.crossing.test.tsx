@@ -1,17 +1,24 @@
 import { WORKFLOW_TRIGGER_LIST_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
 import { AutomationDefinitionDetailSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import { AutomationIdV1Schema } from '@happier-dev/protocol/automations/automationIdV1';
+import { AutomationSourceSelectorIdV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceV1';
+import { HOME_VIEW_CHECK_REACHED_EVENT_REF_V1, HomeViewCheckLocatorV1Schema } from '@happier-dev/protocol/dataViews/homeViewCheckV1';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import type { WorkflowCheckReadingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import { WorkflowRunReadingsResultV1Schema } from '@happier-dev/protocol/workflows/workflowRunReadingsV1';
 import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
+import { IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN } from '@happier-dev/protocol/workflows/workflowStarterOriginV1';
 import * as React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit';
+import { createWorkflowDefinitionFixture, createWorkflowRunListStorageFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createProviderSettingsAccountHarness } from '@/dev/testkit/harness/providerSettingsHarness';
-import { createWorkflowAutomationDetailFixture, createWorkflowAutomationHttpBoundary } from '@/dev/testkit/harness/workflowAutomationHttpBoundary';
+import { createWorkflowAutomationDetailFixture, createWorkflowAutomationHttpBoundary, createWorkflowAutomationTriggerDetailFixture } from '@/dev/testkit/harness/workflowAutomationHttpBoundary';
 
 const DAY = 86_400_000;
 const AUTOMATION = 'orders-check';
@@ -41,8 +48,13 @@ function look(end: number, value: number, limit: number, title?: string): Readon
 const LOOKS = Array.from({ length: 201 }, (_, index) => (200 - index) * DAY).map(end =>
     end === B ? look(end, 9, 10, 'Message B') : end === A ? look(end, 12, 15, 'Message A') : look(end, 30, end > A ? 10 : 15)).filter(({ reading }) => reading.period!.from >= DAY);
 const PAGE = 50;
+const INVESTIGATION = AutomationIdV1Schema.parse('orders-investigation');
+const INVESTIGATION_TRIGGER = AutomationTriggerIdSchema.parse('91397ae4-2e96-42f2-a4ef-6dca3f384142');
 
-async function open(params: Record<string, string>) {
+async function open(params: Record<string, string>, investigation?: Readonly<{
+    list: (request: unknown) => Promise<readonly ReturnType<typeof createWorkflowRunSummaryFixture>[]>;
+    readRun?: (request: unknown) => Promise<Awaited<ReturnType<typeof createWorkflowRunListStorageFixture>>>;
+}>) {
     const home = createWorkflowAutomationHttpBoundary();
     for (const check of [{ automationId: AUTOMATION, triggerId: TRIGGER }, SAME_NAME]) {
         const { executionRecipe: _recipe, ...definition } = createWorkflowAutomationDetailFixture({ id: check.automationId, revision: 1, triggerId: check.triggerId });
@@ -52,6 +64,18 @@ async function open(params: Record<string, string>) {
                     series: { kind: 'result', producer: { blockId: 'data-view', scope: { kind: 'current' } }, path: [] } },
                 destination: { connectionId: '38ab58f5-3db7-4e56-8e55-741a57e2cc16', endpoint: { kind: 'direct', audience: 'direct', id: '12345' } } } } }));
     }
+    if (investigation) {
+        const definition = createWorkflowAutomationDetailFixture({ id: INVESTIGATION, revision: 1 });
+        const trigger = createWorkflowAutomationTriggerDetailFixture(INVESTIGATION, {
+            triggerId: INVESTIGATION_TRIGGER,
+            trigger: { kind: 'pluginEvent', enabled: true, eventRef: HOME_VIEW_CHECK_REACHED_EVENT_REF_V1,
+                sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse('19397ae4-2e96-42f2-a4ef-6dca3f384142'),
+                sourceContractVersion: 1, observationTransport: { kind: 'checkpointedPull' },
+                homeViewCheck: HomeViewCheckLocatorV1Schema.parse({ automationId: AUTOMATION, triggerId: TRIGGER, viewId: 'orders-view', viewRevision: 1 }) },
+        });
+        home.rows.set(INVESTIGATION, AutomationDefinitionDetailSchema.parse({ ...definition, triggers: [trigger] }));
+    }
+    const readings = investigation ? [look(B + DAY, 60, 10), ...LOOKS] : LOOKS;
     const features = createRootLayoutFeaturesResponse();
     tryWriteServerEnabledBitInPlace(features, 'workflows', true);
     tryWriteServerEnabledBitInPlace(features, 'automations', true);
@@ -68,12 +92,23 @@ async function open(params: Record<string, string>) {
             'POST /v1/artifacts/read': { select: async body => ({ status: 200, body: { items: (body as { artifactIds: readonly string[] }).artifactIds
                 .map(artifactId => ({ artifactId, ok: false, status: 404, error: 'artifact_not_found', retryable: false })) } }) },
             [`POST ${WORKFLOW_RUN_STORAGE_HTTP_PATH}`]: { select: async body => {
+                if (body && typeof body === 'object' && 'operation' in body && body.operation === 'list') {
+                    if (investigation && 'request' in body && body.request && typeof body.request === 'object') {
+                        if ('occurrenceKey' in body.request) {
+                            return { status: 200, body: { projection: 'membership', runs: await investigation.list(body.request) } };
+                        }
+                        if ('runIds' in body.request && investigation.readRun) {
+                            return { status: 200, body: await investigation.readRun(body.request) };
+                        }
+                    }
+                    return { status: 404, body: { error: 'not_found' } };
+                }
                 const { triggerIds, page } = body as { triggerIds: readonly string[]; page?: { cursor?: string } };
                 const from = Number(page?.cursor ?? 0);
                 if (page) pages.push(page.cursor ?? 'first');
                 return { status: 200, body: WorkflowRunReadingsResultV1Schema.parse({
-                    readingsByTriggerId: Object.fromEntries(triggerIds.map(id => [id, id === TRIGGER ? LOOKS.slice(from, from + PAGE) : [look(A, 3, 5, 'Message of the other check')]])),
-                    ...(page ? { page: triggerIds[0] === TRIGGER && from + PAGE < LOOKS.length ? { nextCursor: String(from + PAGE) } : {} } : {}),
+                    readingsByTriggerId: Object.fromEntries(triggerIds.map(id => [id, id === TRIGGER ? readings.slice(from, from + PAGE) : [look(A, 3, 5, 'Message of the other check')]])),
+                    ...(page ? { page: triggerIds[0] === TRIGGER && from + PAGE < readings.length ? { nextCursor: String(from + PAGE) } : {} } : {}),
                 }) };
             } },
         },
@@ -83,7 +118,7 @@ async function open(params: Record<string, string>) {
     const screen = await renderScreen(<NumberCheckPage />);
     await waitForHomeGovernance(() => expect(screen.findByTestId('number-check.results')).not.toBeNull());
     const curve = () => screen.root.findAll(node => node.props.testID === 'number-check.crossing.chart' && node.props.curve !== undefined)[0]?.props.curve;
-    return { screen, pages, curve };
+    return { screen, pages, curve, refresh: () => screen.update(<NumberCheckPage />) };
 }
 
 it('opens at the crossing of an older alert, and at the newest one from that one’s alert', async () => {
@@ -106,6 +141,72 @@ it('opens at the crossing of an older alert, and at the newest one from that one
     const pushed = new URL(String(router.spies.push.mock.lastCall?.[0]), 'https://app.test');
     expect(Object.fromEntries(pushed.searchParams)).toMatchObject({ automation: AUTOMATION, trigger: TRIGGER, crossing: String(B) });
     await newest.screen.unmount();
+}, 90_000);
+
+it('opens the report of the second drop when the first reply arrives late after recovery', async () => {
+    const first = createDeferred<void>();
+    const requests: unknown[] = [];
+    const result = (crossing: string) => createWorkflowRunSummaryFixture({
+        id: `report-${crossing}`, origin: { kind: 'automation', automationId: INVESTIGATION }, state: 'dispatch_failed',
+    });
+    const check = await open({ crossing: String(A) }, { list: async request => {
+        requests.push(request);
+        if (requests.length === 1) {
+            await first.promise;
+            return [result('first')];
+        }
+        return [result('second')];
+    } });
+    try {
+        await waitForHomeGovernance(() => expect(requests).toHaveLength(1));
+        route.params = { ...route.params, crossing: String(B) };
+        await check.refresh();
+        await waitForHomeGovernance(() => expect(check.screen.findByTestId('number-check.look')).not.toBeNull());
+        expect(requests).toEqual([
+            expect.objectContaining({ automationId: INVESTIGATION, occurrenceKey: expect.any(String), projection: 'membership', limit: 1 }),
+            expect.objectContaining({ automationId: INVESTIGATION, occurrenceKey: expect.any(String), projection: 'membership', limit: 1 }),
+        ]);
+        expect(requests[0]).not.toEqual(requests[1]);
+        first.resolve();
+        await check.refresh();
+        await check.screen.pressByTestIdAsync('number-check.look');
+        expect(String(router.spies.push.mock.lastCall?.[0])).toContain('report-second');
+        expect(requests).toHaveLength(2);
+    } finally { first.resolve(); await check.screen.unmount(); }
+}, 90_000);
+
+it('follows the exact improvement Run live on the open check', async () => {
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const { refreshWorkflowRunById } = await import('@/sync/engine/workflows/refreshWorkflowRun');
+    const initial = createWorkflowRunSummaryFixture({
+        id: 'orders-improvement', ownerAccountId: 'owner-account', origin: { kind: 'automation', automationId: INVESTIGATION },
+        starterOrigin: IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN,
+    });
+    const settled = createWorkflowRunSummaryFixture({ ...initial, state: 'succeeded', revision: 2, workflowCustodyState: 'settled' });
+    const response = await createWorkflowRunListStorageFixture({
+        runs: [settled],
+        definition: createWorkflowDefinitionFixture({ blocks: [{ kind: 'wait', id: 'confirm', document: { text: 'Continue', references: [], attachments: [] } }] }),
+    });
+    const lookups: unknown[] = [];
+    const exactRunReads: unknown[] = [];
+    const check = await open({ crossing: String(B) }, {
+        list: async request => { lookups.push(request); return [initial]; },
+        readRun: async request => { exactRunReads.push(request); return response; },
+    });
+    try {
+        await waitForHomeGovernance(() => expect(check.screen.getTextContent()).toContain('An Agent is trying to improve it'));
+        expect(lookups).toEqual([expect.objectContaining({ automationId: INVESTIGATION, occurrenceKey: expect.any(String), limit: 1 })]);
+        expect(exactRunReads).toEqual([]);
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected the opened check’s Account');
+        await React.act(async () => {
+            await refreshWorkflowRunById(initial.id, { accountLifetime: lifetime, fence: lifetime });
+        });
+        expect(check.screen.getTextContent()).toContain('An Agent tried to improve it');
+        expect(check.screen.getTextContent()).not.toContain('An Agent is trying to improve it');
+        expect(exactRunReads).toEqual([expect.objectContaining({ runIds: [initial.id] })]);
+        expect(lookups).toHaveLength(1);
+    } finally { await check.screen.unmount(); }
 }, 90_000);
 
 it.each([['from Monitoring', {}], ['at a crossing it no longer keeps', { crossing: String(DAY / 2) }]] as const)('shows the check as it stands %s', async (_from, params) => {

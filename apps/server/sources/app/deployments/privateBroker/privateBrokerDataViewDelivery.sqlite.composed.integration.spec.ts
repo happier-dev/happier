@@ -47,6 +47,8 @@ import {
 } from '@happier-dev/protocol/dataViews/brokerDataViewDeliveryV1';
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { HOSTED_DATA_VIEW_PUBLISH_PATH_V1, HOSTED_DATA_VIEW_REMOVE_PATH_V1, HOSTED_DATA_VIEW_RESULT_PATH_V1, HostedDataViewReadResultV1Schema } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
+import { buildHomeViewCheckReachedOccurrenceV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
+import { HomeViewCheckLocatorV1Schema } from '@happier-dev/protocol/dataViews/homeViewCheckV1';
 import { WorkflowRunReadingsResultV1Schema } from '@happier-dev/protocol/workflows/workflowRunReadingsV1';
 import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { HOSTED_DATA_VIEW_DELIVER_ACTION_ID_V1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionIdsV1';
@@ -2574,10 +2576,8 @@ it.each([
             const privateSource = { ...alertOperand.source, definition: { ...alertOperand.source.definition,
                 statement: { ...alertOperand.source.definition.statement,
                     sql: alertOperand.source.definition.statement.sql.replace(firstPeriod, privatePeriod)
-                        .replace('hours IN (0, 1) THEN 13 ELSE 2', encryptionMode === 'plain'
-                            ? 'hours IN (0, 1, 3, 4, 6, 8, 9, 11) THEN 2 ELSE 13'
-                            : 'hours IN (0, 1, 3, 4, 6, 7) THEN 2 ELSE 13')
-                        .replace('generate_series(-100, 3)', encryptionMode === 'plain' ? 'generate_series(-100, 13)' : 'generate_series(-100, 7)') } } };
+                        .replace('hours IN (0, 1) THEN 13 ELSE 2', 'hours IN (0, 1, 3, 4, 6, 8, 9, 11) THEN 2 ELSE 13')
+                        .replace('generate_series(-100, 3)', 'generate_series(-100, 13)') } } };
             const privateOperand = { view: { id: randomUUID(), revision: 1 },
                 source: privateSource, delivery: { ...alertOperand.delivery,
                     ...(encryptionMode === 'plain' ? { includeFacts: true } : {}),
@@ -2758,7 +2758,7 @@ it.each([
             });
             expect(paused.statusCode, paused.body).toBe(200);
             expect(paused.json()).toMatchObject({ triggers: [{ enabled: false, nextRunAt: null }] });
-            const resumedAt = stillLowAt + (encryptionMode === 'plain' ? 2 : 1) * editedSchedule.everyMs;
+            const resumedAt = stillLowAt + 2 * editedSchedule.everyMs;
             vi.setSystemTime(resumedAt);
             await runAutomationScheduleWorkerPass({ now: new Date(resumedAt) });
             expect(await db.automationRun.count({ where: { automationId: privateAutomationId, scheduledAt: new Date(resumedAt) } })).toBe(0);
@@ -2777,14 +2777,18 @@ it.each([
                     conditionFingerprint: prior?.conditionFingerprint, lastDeliveredAt: expect.any(Number) } } });
             expect((await inbox()).length).toBe(beforeStillLow + 1);
 
+            const catchUpPeriods = [resumedAt - 2 * hour, resumedAt];
+            expect(retainedJobs.get(resumed.permission.ref.permissionId)).toHaveProperty('result.crossings', catchUpPeriods);
             if (encryptionMode === 'plain') {
-                const catchUpPeriods = [resumedAt - 2 * hour, resumedAt];
-                expect(retainedJobs.get(resumed.permission.ref.permissionId)).toHaveProperty('result.crossings', catchUpPeriods);
                 expect(retainedJobs.get(resumed.permission.ref.permissionId)).toHaveProperty('result.facts', expect.arrayContaining([
                     expect.objectContaining({ value: 2, periodEnd: catchUpPeriods[0] }),
                     expect.objectContaining({ value: 2, periodEnd: catchUpPeriods[1] }),
                 ]));
                 expect(await investigationPeriods(investigationId)).toEqual([resumedAt]);
+            } else {
+                const privateCatchUp = retainedJobs.get(resumed.permission.ref.permissionId);
+                expect(privateCatchUp).not.toHaveProperty('result.metricCurve');
+                expect(privateCatchUp).not.toHaveProperty('result.facts');
             }
             const sqlAfterOriginal = postgresBoundary.calls;
             const retainedReplay = await submitPrivate(resumed.permission.ref, resumed.input, resumedAt);
@@ -2810,38 +2814,68 @@ it.each([
             }
             expect(postgresBoundary.calls).toBe(sqlAfterOriginal);
 
-            let latestApproval = resumed;
-            let changedAt = resumedAt + hour;
+            await runDue(privateAutomationId, resumedAt + hour, 'succeeded');
+            const recoveredAt = resumedAt + 4 * hour;
+            const latestApproval = await renew(resumed.permission, resumed.saved, recoveredAt, privateOperand, privateSchedule);
+            await withdraw(resumed.permission);
+            const inboxBeforeCatchUpRecovery = (await inbox()).map(({ id }) => id);
+            const phonesBeforeCatchUpRecovery = phoneAlerts().length;
+            await runDue(privateAutomationId, recoveredAt, 'succeeded');
+            const recoveredCrossing = recoveredAt - hour;
+            const catchUp = retainedJobs.get(latestApproval.permission.ref.permissionId);
+            expect(catchUp).toHaveProperty('result.crossings', [recoveredCrossing]);
+            expect(catchUp).toHaveProperty('result.reading', expect.objectContaining({ outcome: 'good', period: { from: recoveredCrossing, to: recoveredAt } }));
+            expect(phoneAlerts().slice(phonesBeforeCatchUpRecovery)).toHaveLength(1);
+            expect(readPushTapRouteV1(phoneAlerts().at(-1)?.data)).toMatchObject({
+                topic: 'notify_me', data: { crossing: recoveredCrossing },
+            });
+            const writtenNotices = (await inbox()).filter(({ id }) => !inboxBeforeCatchUpRecovery.includes(id));
+            expect(writtenNotices).toHaveLength(1);
+            const newNotice = readNoticeBody((await openNotice(writtenNotices[0]!)).body);
             if (encryptionMode === 'plain') {
-                await runDue(privateAutomationId, resumedAt + hour, 'succeeded');
-                expect(await investigationPeriods(investigationId)).toEqual([resumedAt]);
-
-                const recoveredAt = resumedAt + 4 * hour;
-                latestApproval = await renew(resumed.permission, resumed.saved, recoveredAt, privateOperand, privateSchedule);
-                await withdraw(resumed.permission);
-                const inboxBeforeCatchUpRecovery = (await inbox()).map(({ id }) => id);
-                const phonesBeforeCatchUpRecovery = phoneAlerts().length;
-                await runDue(privateAutomationId, recoveredAt, 'succeeded');
-                const crossing = recoveredAt - hour;
-                const catchUp = retainedJobs.get(latestApproval.permission.ref.permissionId);
-                expect(catchUp).toHaveProperty('result.crossings', [crossing]);
-                expect(phoneAlerts().slice(phonesBeforeCatchUpRecovery)).toHaveLength(1);
-                expect(readPushTapRouteV1(phoneAlerts().at(-1)?.data)).toMatchObject({
-                    topic: 'notify_me', data: { crossing },
-                });
-                const writtenNotices = (await inbox()).filter(({ id }) => !inboxBeforeCatchUpRecovery.includes(id));
-                expect(writtenNotices).toHaveLength(1);
-                const newNotice = readNoticeBody((await openNotice(writtenNotices[0]!)).body);
-                expect(newNotice.metricCurve?.points[newNotice.metricCurve.pointIndex]).toMatchObject({ periodEnd: crossing, value: 2 });
+                expect(newNotice.metricCurve?.points[newNotice.metricCurve.pointIndex]).toMatchObject({ periodEnd: recoveredCrossing, value: 2 });
                 expect(catchUp).toHaveProperty('result.facts', expect.arrayContaining([
-                    expect.objectContaining({ periodEnd: crossing, value: 2 }),
+                    expect.objectContaining({ periodEnd: recoveredCrossing, value: 2 }),
                 ]));
                 expect(catchUp).toHaveProperty('result.facts', expect.not.arrayContaining([
                     expect.objectContaining({ periodEnd: recoveredAt }),
                 ]));
                 expect(await investigationPeriods(investigationId)).toEqual([resumedAt]);
-                changedAt = recoveredAt + hour;
+                if (!investigationId || !firstBadInvestigationId) throw new Error('Expected two linked checks');
+                const admitted = await db.automationRun.findFirstOrThrow({
+                    where: { automationId: investigationId, causeOccurredAt: new Date(resumedAt) },
+                    select: { id: true, occurrenceKey: true },
+                });
+                const companionTrigger = await db.automationTrigger.findFirstOrThrow({
+                    where: { automationId: investigationId, kind: 'pluginEvent' },
+                });
+                const source = HomeViewCheckLocatorV1Schema.parse({ automationId: privateAutomationId, triggerId: privateTriggerId,
+                    viewId: armedPrivate.viewArtifactId, viewRevision: privateOperand.view.revision });
+                const keyAt = (at: number) => buildHomeViewCheckReachedOccurrenceV1({
+                    source, at, triggerId: companionTrigger.id, sourceSelectorId: companionTrigger.sourceSelectorId ?? '',
+                }).occurrenceKey;
+                const occurrenceKey = keyAt(resumedAt);
+                expect(admitted.occurrenceKey).toBe(occurrenceKey);
+                const listOccurrence = async (automationId: string, occurrenceKey: string, deviceToken: string) => {
+                    const response = await api.inject({
+                        method: 'POST', url: WORKFLOW_RUN_STORAGE_HTTP_PATH,
+                        headers: { authorization: `Bearer ${deviceToken}` },
+                        payload: { operation: 'list', request: { automationId, occurrenceKey, projection: 'membership', limit: 1 }, pageByteLimit: 16000 },
+                    });
+                    expect(response.statusCode, response.body).toBe(200);
+                    return response.json().runs;
+                };
+                expect(await listOccurrence(investigationId, keyAt(resumedAt - 2 * hour), token)).toEqual([]);
+                expect(await listOccurrence(investigationId, occurrenceKey, token)).toMatchObject([{ id: admitted.id }]);
+                const secondDevice = await createAccountTokenForTests(accountId, { kind: 'account', authority: 'present_user', signIn: 'new' });
+                expect(await listOccurrence(investigationId, occurrenceKey, secondDevice)).toMatchObject([{ id: admitted.id }]);
+                expect(await listOccurrence(firstBadInvestigationId, occurrenceKey, token)).toEqual([]);
+            } else {
+                expect(catchUp).not.toHaveProperty('result.facts');
+                expect(catchUp).not.toHaveProperty('result.metricCurve');
+                expect(newNotice).not.toHaveProperty('metricCurve');
             }
+            const changedAt = recoveredAt + hour;
             const changed = await renew(latestApproval.permission, latestApproval.saved, changedAt,
                 { ...privateOperand, delivery: { ...privateOperand.delivery,
                     condition: { ...privateOperand.delivery.condition, threshold: 14 } } }, privateSchedule);
@@ -2879,7 +2913,7 @@ it.each([
                 ...(encryptionMode === 'plain' ? { reason: 'database_connection_unavailable' } : {}) };
             expect.soft(failedReply).toHaveProperty('details.reading', failedReading);
             expect.soft(await readEvents(failedLook.id)).toEqual([
-                { type: 'hosted_data_view_alert_reading', payload: { reading: { ...failedReading, told: false } } },
+                { type: 'hosted_data_view_alert_observation', payload: { sealed: expect.any(String), reading: { ...failedReading, told: false } } },
             ]);
         } finally {
             vi.useRealTimers();

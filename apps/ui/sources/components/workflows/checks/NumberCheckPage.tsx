@@ -62,7 +62,7 @@ import { findMonitoringMetricCheck, monitoringMetricCheckActions, useMonitoringM
 import { readCrossingEnd, readNumberCheckDays, readNumberCheckFacts } from './numberCheckFacts';
 import { buildNumberCheckHref, readNumberCheckCrossing } from './numberCheckRoute';
 import { checkMessageOf, readHomeSendTo, withHomeChannel } from './useCheckEdit';
-import { useMetricCheckLooks } from './useMetricCheckLooks';
+import { useNumberCheckInvestigation } from './useMetricCheckLooks';
 import { useOpenedHomeCheck } from './useHomeCheck';
 import { NUMBER_CHECK_LOOKS, useNumberCheckLooks } from './useNumberCheckLooks';
 import { readCheckedViewId, readHomeCheckImproveSetup, readViewChecks, type CheckUnit, type ViewCheckRecord } from './viewCheck';
@@ -121,8 +121,10 @@ function SavedNumberCheck(props: Readonly<{ metric: MetricCheckRow; lifetime: Se
     const name = metric.name ?? viewTitle ?? null;
     const named = React.useMemo(() => ({ ...metric, name }), [metric, name]);
     const read = React.useMemo(() => new Map([[metric.key, looks.readings]]), [metric.key, looks.readings]);
-    const crossingLooks = useMetricCheckLooks(shown, read, lifetime, presented);
-    const row = React.useMemo(() => metricCheckListRows(lifetime.scope, [named], read, crossingLooks)[0]!, [lifetime, named, read, crossingLooks]);
+    const investigation = useNumberCheckInvestigation(metric, looks.readings, props.crossing, lifetime, presented);
+    const currentLook = props.crossing === null ? investigation : undefined;
+    const row = React.useMemo(() => metricCheckListRows(lifetime.scope, [named], read,
+        currentLook ? new Map([[metric.key, currentLook]]) : undefined)[0]!, [lifetime, named, read, metric.key, currentLook]);
     const byComputer = record?.kind === 'window' && record.looker === 'computer' ? record : null;
     const machine = useServerScopedMachineLabel(serverId, byComputer?.machineId ?? null);
     const channels = useNotifyMeChannelOptions(byComputer !== null && byComputer.value.sendTo.length > 0, lifetime);
@@ -137,6 +139,7 @@ function SavedNumberCheck(props: Readonly<{ metric: MetricCheckRow; lifetime: Se
     }, [lifetime, hostedSigner, viewId, automationId, triggerId, name]);
     return <MetricCheckActionsContext.Provider value={actions}>
         <NumberCheckDetail row={row} looks={looks} crossing={props.crossing}
+            crossingLook={props.crossing === null ? undefined : investigation}
             onOpenCrossing={crossing => router.push(buildNumberCheckHref({ automationId, triggerId, serverId, crossing }))}
             record={record} sealed={sealed} viewTitle={viewId ? viewTitle ?? metricCheckTitle(named) : null} looker={machine}
             channelOptions={channels.result?.kind === 'ready' ? channels.result.options : []}
@@ -172,10 +175,11 @@ export function NumberCheckDetail(props: Readonly<{
     onOpenView: (() => void) | null;
     onOpenWorkflow: () => void;
     /** The Agent's own work on the crossing. */
+    crossingLook?: MetricCheckLook;
     onOpenLook: (route: MetricCheckLook['route']) => void;
     nowMs?: number;
 }>) {
-    const { row, looks } = props;
+    const { row, looks, crossingLook } = props;
     const { metric, readings, look } = row;
     const styles = stylesheet;
     const nowMs = props.nowMs ?? Date.now();
@@ -288,6 +292,10 @@ export function NumberCheckDetail(props: Readonly<{
         </View></ItemGroup> : seeking ? looks.failed ? <ItemGroup surface="none"><View style={styles.aligned}><SurfaceStateCard testID="number-check.crossing-failed" kind="error" size="line" title={t('viewChecks.notRead')}
             action={{ label: t('common.retry'), onPress: () => void looks.read(NUMBER_CHECK_LOOKS) }} /></View></ItemGroup>
             : <ItemGroup surface="none" testID="number-check.crossing-loading">{/* As high as the message with its chart, or the short one without. */}<SkeletonRows rows={facts.sealed ? 1 : 5} /></ItemGroup> : null}
+        {crossingLook ? <PageNotice testID="number-check.crossing-look" tone="neutral" iconName="eye"
+            title={crossingLook.words} action={{ testID: 'number-check.look',
+                label: t(crossingLook.state === 'looked' ? 'viewChecks.seeFound' : 'common.open'),
+                onPress: () => props.onOpenLook(crossingLook.route) }} /> : null}
         {noLook ? <ItemGroup surface="none"><View style={styles.aligned}><SurfaceStateCard testID="number-check.no-look" kind="error" size="line" title={noLook} /></View></ItemGroup> : null}
         {paused || (stopped && !readyToSaveAgain) ? <PageNotice testID={`number-check.${kind}`} tone="neutral" iconName={paused ? 'pause-circle' : 'stop-circle'}
             title={(paused ? pausedUntil : null) ?? word(metric)} description={t(paused ? 'viewChecks.pausedLine' : 'viewChecks.stoppedForGood')}

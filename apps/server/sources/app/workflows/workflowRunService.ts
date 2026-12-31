@@ -2446,6 +2446,7 @@ function workflowRunActivityWhere(): Prisma.AutomationRunWhereInput {
 export async function listWorkflowRuns(params: PageOptions & Readonly<{
     accountId: string; runId?: string; origin?: "automation" | "direct"; states?: readonly WorkflowRunState[]; attention?: "required";
     starter?: WorkflowRunListRequestV1['starter'];
+    occurrenceKey?: WorkflowRunListRequestV1['occurrenceKey'];
     starterOrigin?: WorkflowStarterOriginV1;
     subjectIndex?: WorkflowRunTriageSubjectIndexV1;
     runIds?: readonly string[];
@@ -2500,6 +2501,7 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
         ...(addressed ? { addressedSummaries: true } : {}),
         origin: params.origin ?? null, states: [...(params.states ?? [])].sort(), attention: params.attention ?? null, originSessionId: params.originSessionId ?? null, targetSessionId: params.targetSessionId ?? null, underSessionId: params.underSessionId ?? null, automationId: params.automationId ?? null, machineId: params.machineId ?? null,
         ...(params.triggerId ? { triggerId: params.triggerId } : {}),
+        ...(params.occurrenceKey ? { occurrenceKey: params.occurrenceKey } : {}),
         ...(params.starter ? { starter: params.starter } : {}),
         ...(params.starterOrigin === undefined ? {} : { starterOrigin: params.starterOrigin }),
         ...(params.includeActiveWaits ? { includeActiveWaits: true } : {}),
@@ -2538,6 +2540,7 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
         ...(params.originSessionId ? { originSessionId: params.originSessionId } : {}),
         ...(params.originDiscussionId ? { originDiscussionId: params.originDiscussionId } : {}),
         ...(params.automationId ? { automationId: params.automationId } : {}),
+        ...(params.occurrenceKey ? { occurrenceKey: params.occurrenceKey } : {}),
         ...(params.machineId ? { assignments: { some: { machineId: params.machineId } } } : {}),
         AND: [
             ...(params.triggerId ? [{ OR: [

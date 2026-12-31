@@ -70,8 +70,17 @@ function findHomeCheckLookTrigger(set: WorkflowTriggerSetV1, check: HomeCheckIde
 }
 
 /** The Home has no Agent. What looks into its check is a saved Workflow whose trigger names that check. */
+export function findHomeCheckLookCompanion(sets: readonly WorkflowTriggerSetV1[], check: HomeCheckIdentity) {
+    for (const set of sets) {
+        const trigger = findHomeCheckLookTrigger(set, check);
+        if (trigger?.kind === 'pluginEvent' && trigger.homeViewCheck) {
+            return { set, triggerId: trigger.id, sourceSelectorId: trigger.sourceSelectorId, source: trigger.homeViewCheck };
+        }
+    }
+}
+
 export function findHomeCheckLookSet(sets: readonly WorkflowTriggerSetV1[], check: HomeCheckIdentity): WorkflowTriggerSetV1 | undefined {
-    return sets.find(set => findHomeCheckLookTrigger(set, check));
+    return findHomeCheckLookCompanion(sets, check)?.set;
 }
 
 function readHomeCheckLookTarget(set: WorkflowTriggerSetV1 | undefined) {

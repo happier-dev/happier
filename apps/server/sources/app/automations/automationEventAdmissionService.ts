@@ -1,5 +1,5 @@
 import {
-    HOME_VIEW_CHECK_REACHED_EVENT_REF_V1, HomeViewCheckReachedEvidenceV1Schema,
+    HOME_VIEW_CHECK_REACHED_EVENT_REF_V1,
     isHomeViewCheckReachedEventV1, type HomeViewCheckLocatorV1,
 } from '@happier-dev/protocol/dataViews/homeViewCheckV1';
 import { homeViewCheckSubjectKey, homeViewCheckSubjectKind, readStoredHomeViewCheckTrigger } from './homeViewCheckTrigger';
@@ -23,7 +23,7 @@ import { AutomationTriggerIdSchema, type AutomationTriggerId } from '@happier-de
 import type { AutomationOverlapPolicyV1 } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import { DEPLOYMENT_RECEIPT_EVENT_REFS_V1, DeploymentReceiptChangedEventV1Schema, isDeploymentReceiptEventSourceV1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
-import { AutomationOccurrenceEvidenceEqualityTagV1Schema, buildAutomationPluginEventOccurrenceEvidenceV1, deriveAutomationOccurrenceKeyV1, isAutomationEventOccurredAtEvidenceV1, type AutomationOccurrenceKeyV1, type AutomationPluginEventOccurrenceEvidenceV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
+import { AutomationOccurrenceEvidenceEqualityTagV1Schema, buildAutomationPluginEventOccurrenceEvidenceV1, buildHomeViewCheckReachedOccurrenceV1, deriveAutomationOccurrenceKeyV1, isAutomationEventOccurredAtEvidenceV1, type AutomationOccurrenceKeyV1, type AutomationPluginEventOccurrenceEvidenceV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { isAutomationTriggerEvidenceCiphertextV1 } from '@happier-dev/protocol/automations/automationEventTriggerEvidence';
 import { isValidPluginJsonSchemaValue } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
@@ -177,13 +177,10 @@ export async function admitHomeViewCheckCrossingInTx(params: {
             && stored.homeViewCheck.viewId === source.viewId && stored.homeViewCheck.viewRevision === source.viewRevision;
     });
     const starts = triggers.map(trigger => {
-        const payload = HomeViewCheckReachedEvidenceV1Schema.parse({ ...source, at, reached: true });
         const triggerId = AutomationTriggerIdSchema.parse(trigger.id);
-        const evidence = buildAutomationPluginEventOccurrenceEvidenceV1({
-            eventRef, sourceSelectorId: trigger.sourceSelectorId ?? '', occurredAt: at,
-            occurrenceId: JSON.stringify([source.automationId, source.triggerId, at]), payload,
+        const { evidence, occurrenceKey } = buildHomeViewCheckReachedOccurrenceV1({
+            source, at, triggerId, sourceSelectorId: trigger.sourceSelectorId ?? '',
         });
-        const occurrenceKey = deriveAutomationOccurrenceKeyV1({ triggerId, evidence });
         return { trigger, occurrenceKey, admission: {
             automationId: trigger.automationId, now,
             queuedRunDisposition: resolveWorkflowOverlapAdmissionV1({
