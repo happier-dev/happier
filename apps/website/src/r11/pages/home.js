@@ -743,7 +743,7 @@ if (intro.pending) {
 // Every download count on the page reads the same live total /download does; the baked-in number stays if the stats host is unreachable.
 fetchDownloadTotal().then((n) => {
   const text = n.toLocaleString('en');
-  document.querySelectorAll('.tile-n b').forEach((b) => { if (b.nextElementSibling?.textContent === 'downloads') b.textContent = text; });
+  document.querySelectorAll('[data-downloads]').forEach((b) => { b.textContent = text; });
   document.querySelectorAll('.dla__count').forEach((c) => { c.textContent = `${text} downloads`; });
 });
 window.__r5 = window.__r6 = { field, stage, dusk, sky, layoutHero, marks, intro };

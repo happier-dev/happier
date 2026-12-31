@@ -1,7 +1,5 @@
-import { DOWNLOAD_TOTAL, LICENSE_URL } from '../../../data/downloads';
-import { NAMED_AGENTS } from '../../agentRoster';
 import { ALPHA_MODE, alphaCtaHTML } from '../../engines/alpha-shim.js';
-import { scenesHTML } from '../../home/html.js';
+import { scenesHTML, stampsHTML } from '../../home/html.js';
 
 // The calls to action in the hero and the closing dusk: rendered here while the alpha is not out, so they hold their space
 // from the first paint (home.js paints the same markup again; after launch it fills the slots with the visitor's downloads).
@@ -153,14 +151,6 @@ export const STYLE = `
   .shot { position: relative; overflow: hidden; aspect-ratio: var(--ar, 1.6); border-radius: inherit; }
   .shot img { position: absolute; max-width: none; height: auto; width: calc(100% / var(--cw, 1)); left: calc(-100% * var(--cx, 0) / var(--cw, 1)); top: calc(-100% * var(--cy, 0) / var(--ch, 1)); }
 
-  /* ── Proof: facts on a rule, straight under the hero ───────────────────────────────────────────────────────── */
-  .proof .page { padding-block: 40px 0; border-top: 0; }
-  .proof .ruled__in { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-  .tile-n { display: flex; flex-direction: column; gap: 4px; padding: 22px var(--gut) 24px; transition: background-color .2s; }
-  .tile-n:hover { background: var(--fill); }
-  .tile-n b { font-weight: 400; font-size: clamp(30px, 2.8vw, 40px); letter-spacing: -0.035em; line-height: 1.1; font-variant-numeric: tabular-nums; }
-  .tile-n span { font-size: 13.5px; color: var(--fg-2); }
-
   /* ── The FAQ opens and closes smoothly (its look is home-scenes.css) ────────────────────────────────────────────── */
   @media (prefers-reduced-motion: no-preference) {
     @supports selector(::details-content) {
@@ -179,9 +169,6 @@ export const STYLE = `
   .dusk .lede { margin-inline: auto; }
 
   /* ── Tablet and phone: recomposed ──────────────────────────────────────────────────────────────────────── */
-  @media (max-width: 1000px) {
-    .proof .ruled__in { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  }
   @media (max-width: 680px) {
     :root { --band: 88px; --frame-inset: 8px; --frame-top: 68px; }
     .frame { border-radius: 20px; }
@@ -189,9 +176,6 @@ export const STYLE = `
     .hero__copy { padding-top: clamp(24px, 5svh, 48px); }
     .hero h1 { margin-top: 18px; }
     .hero__sub { font-size: 16px; }
-    .proof .page { padding-top: 24px; }
-    .proof .ruled__in { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    .tile-n:last-child { grid-column: 1 / -1; }
     .dusk { padding-block: 96px 120px; }
   }
   /* Headline: "Run <agent>" keeps its fixed-height line; "Everywhere you go." carries the live site's vertical gradient. */
@@ -333,15 +317,9 @@ export const HTML = `<div class="rails" aria-hidden="true"><i></i></div>
     </div>
   </section>
 
-  <!-- Proof. The download count starts from data/downloads.ts; pages/home.js replaces it with the live one. -->
-  <section class="s proof" aria-label="Happier in numbers">
-    <div class="page"><div class="flush"><div class="ruled"><div class="ruled__in">
-      <a class="tile-n" href="/agents"><b>${NAMED_AGENTS.length}</b><span>coding agents, one inbox</span></a>
-      <a class="tile-n" href="https://github.com/happier-dev/happier/releases" target="_blank" rel="noopener"><b>${DOWNLOAD_TOTAL.toLocaleString('en')}</b><span>downloads</span></a>
-      <a class="tile-n" href="${LICENSE_URL}" target="_blank" rel="noopener"><b>MIT</b><span>client apps</span></a>
-      <a class="tile-n" href="/security"><b>E2EE</b><span>on encrypted Accounts</span></a>
-    </div></div></div></div>
-  </section>
+  <!-- Happier in six stamps. The download count starts from data/downloads.ts; pages/home.js replaces it with the live one. -->
+  <link rel="stylesheet" href="/r11/styles/home/stamps.css">
+  <section class="proof" id="in-short" data-scene="stamps" aria-label="Happier in short">${stampsHTML()}</section>
   ${scenesHTML()}
   <!-- Closing: the same planet, low on the horizon, and the downloads once more -->
   <section class="dusk" id="dusk" data-sky="ember" aria-labelledby="dusk-h">${ALPHA_MODE ? '<span class="sc__at" id="get-started"></span><span class="sc__at" id="apps"></span>' : ''}

@@ -15,10 +15,10 @@ export const html = ({ id, more }) => `<div class="mo" aria-hidden="true"></div>
   <div class="wl__up" aria-hidden="true"></div>
   <div class="wl__do"><button type="button" class="wl__en" aria-pressed="false">Read them all in English</button></div>`;
 
-/** Pixels a second, neighbours in opposite directions; the width a column takes, with its gap; tiles in a column, enough for the tallest section. */
-const PACE = 5, WIDE = 300, TALL = 11;
+/** Pixels a second, neighbours in opposite directions; the width a column takes, with its gap; tiles in a column, enough for the tallest section; how long a pointer rests before a tile answers, in ms. */
+const PACE = 5, WIDE = 300, TALL = 11, REST = 220;
 export function mount(el) {
-  const wall = el.querySelector('.mo'), up = el.querySelector('.wl__up'), all = el.querySelector('.wl__en'), box = wall.parentElement; let english = false, held = -1, card = null, columns = [];
+  const wall = el.querySelector('.mo'), up = el.querySelector('.wl__up'), all = el.querySelector('.wl__en'), box = wall.parentElement; const title = el.querySelector('.sc__h'); let english = false, held = -1, card = null, columns = [], rest = 0;
   const turn = (root) => { for (const input of root.querySelectorAll('input')) input.checked = english; };
   /** As many columns as fit. Each starts somewhere else in the list, so nobody stands beside themselves, and holds its tiles twice, so it has no end. */
   const lay = () => {
@@ -36,7 +36,12 @@ export function mount(el) {
     const a = one.getBoundingClientRect(), b = up.getBoundingClientRect(), w = copy.offsetWidth, h = copy.offsetHeight;
     copy.style.left = `${Math.max(12, Math.min(b.width - w - 12, a.left - b.left + a.width / 2 - w / 2)).toFixed(0)}px`; copy.style.top = `${Math.max(0, a.top - b.top + a.height / 2 - h / 2).toFixed(0)}px`;
   };
-  wall.addEventListener('pointerover', (e) => { const one = e.target.closest('.said'); if (one && e.pointerType === 'mouse') raise(one); }); wall.addEventListener('click', (e) => { const one = e.target.closest('.said'); if (one) { e.preventDefault(); raise(one); } });
+  /** Only a tile somebody can see answers: not where the ground fades out behind the words, at the edges and around the button. */
+  const seen = (e) => { const r = wall.getBoundingClientRect(), y = e.clientY - r.top, words = title.getBoundingClientRect(); return y > 110 && r.height - y > 150 && !(e.clientY < words.bottom + 20 && Math.abs(e.clientX - r.left - r.width / 2) < Math.min(500, r.width * 0.4)); };
+  /** And only when the pointer stays on it: nothing jumps up on the way to somewhere else. */
+  wall.addEventListener('pointermove', (e) => { clearTimeout(rest); const one = e.target.closest('.said'); if (one && e.pointerType === 'mouse' && seen(e)) rest = setTimeout(raise, REST, one); });
+  wall.addEventListener('pointerleave', () => clearTimeout(rest));
+  wall.addEventListener('click', (e) => { const one = e.target.closest('.said'); e.preventDefault(); if (one && seen(e)) raise(one); });
   up.addEventListener('pointerleave', down); box.addEventListener('pointerleave', down);
   all.onclick = () => { english = !english; all.setAttribute('aria-pressed', String(english)); turn(box); };
   new ResizeObserver(lay).observe(wall); lay();

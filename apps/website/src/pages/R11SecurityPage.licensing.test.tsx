@@ -20,7 +20,7 @@ it('links the Security page and its footer to the published licensing guide', ()
 it('links the front page licence tile to the published licensing guide', () => {
     const markup = renderToStaticMarkup(<App path="/" />);
     const page = new DOMParser().parseFromString(markup, 'text/html');
-    const licenceTile = [...page.querySelectorAll<HTMLAnchorElement>('main .tile-n')]
+    const licenceTile = [...page.querySelectorAll<HTMLAnchorElement>('main .proof a')]
         .find(link => link.querySelector('b')?.textContent === 'MIT');
 
     expect(licenceTile?.href).toBe('https://github.com/happier-dev/happier/blob/main/legal/LICENSING.md');

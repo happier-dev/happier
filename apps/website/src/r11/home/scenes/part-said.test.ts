@@ -12,6 +12,8 @@ async function lines() {
     vi.stubGlobal('IntersectionObserver', class { observe() {} });
     vi.stubGlobal('ResizeObserver', class { observe() {} });
     vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(1230); // a desktop: a phone shows fewer columns
+    // The section is 1230 wide and 1400 high, its words stand at 100 to 400.
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) { return this.matches('.sc__h') ? new DOMRect(305, 100, 620, 300) : new DOMRect(0, 0, 1230, 1400); });
     vi.resetModules();
     const { html, mount } = (await (import('./said.js') as Promise<unknown>)) as Scene;
     document.body.innerHTML = `<section>${html({ id: 'what-people-say', more: '' })}</section>`;
@@ -31,8 +33,18 @@ it('reads everybody in English, also whoever comes to the front later', async ()
     const section = await lines();
     section.querySelector<HTMLButtonElement>('.wl__en')!.click();
     expect([...section.querySelectorAll<HTMLInputElement>('.wl input, .mo input')].every((box) => box.checked)).toBe(true);
-    section.querySelector('.mo .said:has(input)')!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    section.querySelector('.mo .said:has(input)')!.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: 60, clientY: 500 }));
     expect(section.querySelector<HTMLInputElement>('.wl__up input')!.checked).toBe(true);
+});
+
+it('leaves tiles alone that nobody can see: behind the words, at the edges and around the button', async () => {
+    const section = await lines(), tile = section.querySelector('.mo .said')!, front = section.querySelector('.wl__up')!;
+    for (const [clientX, clientY] of [[615, 250], [60, 40], [615, 1340]]) {
+        tile.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX, clientY }));
+        expect(front.childElementCount, `${clientX}, ${clientY}`).toBe(0);
+    }
+    tile.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: 60, clientY: 250 }));
+    expect(front.childElementCount).toBe(1);
 });
 
 it('links every quote to its source, uses none from Discord, translates every language but English, and has every picture it names', async () => {

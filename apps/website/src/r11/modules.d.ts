@@ -116,6 +116,7 @@ declare module '*.js' {
     export function homeTreeHTML(): string;
     // home/html.js and home/mount.js: Home's scenes, prerendered, then started when they come near.
     export function scenesHTML(): string;
+    export function stampsHTML(): string;
     export function mountScenes(root?: ParentNode): void;
     export function draw(section: Element, html: (words: { id: string; more: string }) => string): void;
     // A live scene (home/scenes, scenes/<page>): its settled markup, and what moves it in its section.

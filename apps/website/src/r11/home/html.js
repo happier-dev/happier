@@ -66,6 +66,7 @@ import { html as talk } from './scenes/talk.js';
 import { html as guest } from './scenes/guest.js';
 import { html as firstDay } from './scenes/first-day.js';
 import { html as people } from './scenes/people.js';
+import { html as stamps } from './scenes/stamps.js';
 import { html as oldComputers } from './scenes/old-computers.js';
 
 const PAGES = FEATURE_GROUPS.flatMap((g) => g.items), ARROW = '<span aria-hidden="true">→</span>';
@@ -163,6 +164,9 @@ export function light(html) {
   }
   return out + html.slice(from);
 }
+
+/** What stands between the opening and the first scene. */
+export const stampsHTML = () => light(stamps());
 
 const anchors = (ids = []) => ids.map((id) => `<span class="sc__at" id="${id}"></span>`).join('');
 const sectionHTML = ({ name, id, was, html, more }) => (name === 'map'
