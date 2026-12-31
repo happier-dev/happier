@@ -248,6 +248,20 @@ describe('what a Test step starts from', () => {
   const unfinished = (id: string): WorkflowBlock => ({ ...step(id) as Extract<WorkflowBlock, { kind: 'step' }>,
     document: { text: '', references: [], attachments: [] } });
 
+  it('plans the matching count against exact earlier producers in the selected round', () => {
+    const { draft } = makeDraft([{
+      kind: 'loop', id: 'rounds', repetition: { kind: 'count', count: { kind: 'literal', value: 3 } },
+      body: [step('producer'), { ...step('consumer') as Extract<WorkflowBlock, { kind: 'step' }>,
+        input: [{ kind: 'loop_trailing_count', producer: { blockId: 'producer', scope: { kind: 'current' } },
+          path: [], equals: 'yes' }],
+      }],
+    }]);
+    const round = (index: number) => [{ kind: 'iteration' as const, blockId: 'rounds', index }];
+    expect(listWorkflowTestStepResultReads(draft, { blockId: 'consumer', scope: round(2) })).toEqual(
+      [2, 1, 0].map(index => ({ occurrencePath: { blockId: 'producer', scope: round(index) }, optional: true })),
+    );
+  });
+
   it('lists required and optional earlier reads from its fields and containers', () => {
     const current = (blockId: string) => ({ blockId, scope: { kind: 'current' as const } });
     const { draft } = makeDraft([step('files'), step('gate'), step('note'), step('check'), {

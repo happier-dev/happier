@@ -385,7 +385,7 @@ function workflowLoopBodyScope(loop: Extract<WorkflowBlock, { kind: 'loop' }>, p
 }
 
 /** Enclosing invocation lists ordered from the root to the consumer's own list. */
-function locateWorkflowConsumerLevels(
+export function locateWorkflowConsumerLevels(
   draft: WorkflowEditorDraft,
   consumerBlockId: WorkflowReferenceConsumerTarget,
   consumer: WorkflowReferenceConsumer = {},

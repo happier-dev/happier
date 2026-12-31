@@ -463,6 +463,35 @@ describe('occurrence-seeded workflow execution', () => {
     expect({ result, calls }).toEqual({ result: { state: 'succeeded' }, calls: [['second', ['first:1']]] });
   });
 
+  it.each([{ oldest: 'yes', count: 3 }, { oldest: 'no', count: 2 }])(
+    'counts $count matching trailing results from exact pins without a source Run', async ({ oldest, count }) => {
+      const loop = { kind: 'loop', id: 'rounds', repetition: { kind: 'count', count: { kind: 'literal', value: 3 } },
+        body: [step('first'), step('consumer', [{
+          kind: 'loop_trailing_count', producer: previous.producer, path: [], equals: 'yes',
+        }])],
+      } satisfies WorkflowDefinitionV1['blocks'][number];
+      const workflow = definition([{
+        kind: 'parallel', id: 'work', failurePolicy: 'collect_outcomes',
+        branches: [{ id: 'one', blocks: [loop] }, { id: 'two', blocks: [step('other')] }],
+      }]);
+      const round = (index: number): WorkflowInvocationPathV1['scope'] => [
+        { kind: 'branch', blockId: 'work', branchId: 'one' },
+        { kind: 'iteration', blockId: 'rounds', index },
+      ];
+      const calls: unknown[] = [];
+      const target = coordinator(undefined, async ({ step, input, beforeInputAdmission }) => {
+        await beforeInputAdmission();
+        calls.push([step.id, input.values]);
+        return { kind: 'completed', result: 'new' };
+      });
+      const result = await target.run({ runId: targetRunId, definition: workflow, inputs: {}, executionSeed: {
+        kind: 'test_step', fromOccurrencePath: { blockId: 'consumer', scope: round(2) },
+        mockOutputs: [oldest, 'yes', 'yes'].map((output, index) => ({ occurrencePath: { blockId: 'first', scope: round(index) }, output })),
+      } });
+      expect({ result, calls }).toEqual({ result: { state: 'succeeded' }, calls: [['consumer', [count]]] });
+    },
+  );
+
   it('distinguishes the same Test Step in separate child calls', async () => {
     const childRef = 'builtin:seed-child';
     const child = definition([step('first'), step('second', [{ ...previous }]), step('third')]);

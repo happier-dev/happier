@@ -1118,10 +1118,14 @@ function createResolutionRuntime(
       let count = 0;
       const firstIndex = loop.index - (selected.previous ? 1 : 0);
       for (let index = firstIndex; index >= 0; index -= 1) {
-        const body = index === loop.index ? loopFrame
+        const mock = seed?.kind === 'test_step' ? seed.readMock({
+          blockId: reference.producer.blockId,
+          scope: [...loopFrame.parent!.scope, { kind: 'iteration', blockId: loop.blockId, index }],
+        }) : undefined;
+        const body = mock !== undefined || index === loop.index ? loopFrame
           : await readWorkflowLoopBodyFrame({ runId, store, frame: loopFrame, index });
         if (!body) break;
-        const record = await resolveWorkflowProducerInFrame({ runId, store, frame: body, blockId: reference.producer.blockId });
+        const record = mock ?? await resolveWorkflowProducerInFrame({ runId, store, frame: body, blockId: reference.producer.blockId });
         try {
           const value = await readInvocationResultPath(record, reference.path, store, frame, sessionContext, undefined, authoredProducer);
           const projected = target && valuePath ? projectWorkflowComparisonOperand(value, target.block, valuePath) : value;
