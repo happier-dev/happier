@@ -366,7 +366,7 @@ async function readConnectedAccountModelCatalogFromSource(input: Omit<ConnectedA
       };
       observations.set(selection, observed);
     }
-    const observed = selection ? observations.get(selection) ?? null : poolTeamModels ? {
+    const observed: ReturnType<typeof projectConnectedAccountObservation> = selection ? observations.get(selection) ?? null : poolTeamModels ? {
       rows: poolTeamModels.filter(model => model.availability === 'available'
         && pluginJsonValuesEqual(model.application, application)).map(({ descriptor }) => ({ descriptor, catalog: { stale: false } })),
       candidate: false,

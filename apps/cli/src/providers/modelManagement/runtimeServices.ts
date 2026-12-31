@@ -1029,7 +1029,8 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
               const projection = result.status === 'fulfilled' ? result.value.projection : undefined;
               if (result.status === 'fulfilled' && result.value.current) {
                 groups.push(...result.value.projection.groups);
-                const refreshFailure = result.value.projection.refreshFailure;
+                const read = result.value.projection;
+                const refreshFailure = 'refreshFailure' in read ? read.refreshFailure : undefined;
                 if (refreshFailure) retainedFailures.push({
                   error: { ...refreshFailure, connectedAccountTarget: target },
                 });
