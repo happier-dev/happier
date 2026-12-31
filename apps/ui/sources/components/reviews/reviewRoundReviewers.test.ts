@@ -2,6 +2,8 @@ import { expect, it } from 'vitest';
 import { ExecutionRunPublicStateSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { createReviewRecordPortV1, projectReviewRoundReviewerOutcomeV1, ReviewArtifactBodyV1Schema, type ReviewArtifactTransportV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { projectReviewRunReasonV1, ReviewReviewerOutcomeV1Schema } from '@happier-dev/protocol/reviews/reviewPublicationEvidence';
+import type { ReviewTryItReportV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
+import { buildReviewTryItReportFixture } from '@/dev/testkit/fixtures/reviewTryIt';
 import settledRound from '@/dev/testkit/fixtures/settledReviewRound.json';
 import historicalRound from '@/dev/testkit/fixtures/historicalReviewRound.json';
 import twoStepRound from '@/dev/testkit/fixtures/twoStepPartialReviewRound.json';
@@ -46,6 +48,19 @@ it('shows the Codex HTTP status on both the Run and the settled Review', async (
   expect(summary).toContain('HTTP 404');
   expect(presentExecutionRunFailure(error)?.message).toContain('HTTP 404');
   expect(reviewer?.reason).toBe(summary);
+});
+
+it('says how a tester’s checks ended when it could check nothing, and only an unread result couldn’t be read', async () => {
+  const { t } = await import('@/text');
+  const round = ReviewArtifactBodyV1Schema.parse(historicalRound).rounds[0]!;
+  const reviewerId = round.reviewerIds[0]!;
+  const reasonOf = (tryIt?: ReviewTryItReportV1) => projectReviewRoundReviewers({ ...round, reviewerOutcomes: [
+    { reviewerId, outcome: 'failed', reason: { reviewOutcome: 'failed' }, ...(tryIt ? { tryIt } : {}) }] }, undefined)[0]?.reason;
+  const report = buildReviewTryItReportFixture({ story: 'blocked', recording: 'unavailable' });
+  const blocked = { ...report, steps: report.steps.filter(step => step.scenarioId === 'share') };
+  expect(reasonOf(blocked)).toBe(t('reviewWalkthrough.detail.appCheckFact', { results: [t('reviewWalkthrough.detail.tryIt.groupBlocked', { count: 1 })] }));
+  expect(reasonOf({ ...report, steps: [] })).toBe(t('reviewWalkthrough.detail.reasonNoResult'));
+  expect(reasonOf()).toBe(t('reviewWalkthrough.detail.reasonNoResult'));
 });
 
 it('uses the typed Provider key refusal when the Run also carries a generic HTTP status', () => {

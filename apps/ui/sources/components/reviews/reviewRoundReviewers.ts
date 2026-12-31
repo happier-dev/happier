@@ -21,6 +21,8 @@ import { isUncausedFailureCode, resolveActionExecutionFailureMessage } from '@/s
 import { presentProviderError } from '@/providers/connection/errorPresentation';
 import { t } from '@/text';
 import { reviewStateLabel } from './list/reviewStateLabel';
+import { projectTryItExpectations, testersOf } from './tryIt/tryItReport';
+import { tryItFact } from './tryIt/tryItWords';
 
 type ReviewRound = ReviewArtifactV1['rounds'][number];
 
@@ -186,9 +188,10 @@ function readReviewerRuntimeIssue(reason: ReviewerReason | undefined, agentId?: 
 /**
  * Why a reviewer didn't finish, in words, from its settled reason (P02 887367bc64d): the runtime issue or run error
  * through the run-failure owner's words ("Usage limit reached"), else how its run or its publishing ended. One map for
- * the notice and the Runs row, so a person can tell whether Retry will help.
+ * the notice and the Runs row, so a person can tell whether Retry will help. A tester whose report was read and that
+ * could check nothing says how its checks ended (`tried`), never that its result couldn't be read.
  */
-export function reviewRoundReviewerReasonWords(reason: ReviewerReason | undefined, agentId?: AgentId | null): string | null {
+export function reviewRoundReviewerReasonWords(reason: ReviewerReason | undefined, agentId?: AgentId | null, tried?: string | null): string | null {
   if (!reason) return null;
   // Stopping a round withdraws its reviewers' own work, so the code saved beside it is how, not a cause.
   if (reason.run === 'cancelled') return t('reviewWalkthrough.detail.reasonStopped');
@@ -225,7 +228,7 @@ export function reviewRoundReviewerReasonWords(reason: ReviewerReason | undefine
   if (reason.run === 'launch_failed') return t('reviewWalkthrough.detail.reasonLaunchFailed');
   if (reason.materialization) return t('reviewWalkthrough.detail.reasonFindingsNotSaved');
   if (reason.reviewOutcome === 'partial') return t('reviewWalkthrough.detail.reasonStoppedEarly');
-  if (reason.reviewOutcome === 'failed' || reason.reviewOutcome === 'unavailable') return t('reviewWalkthrough.detail.reasonNoResult');
+  if (reason.reviewOutcome === 'failed' || reason.reviewOutcome === 'unavailable') return tried ?? t('reviewWalkthrough.detail.reasonNoResult');
   return null;
 }
 
@@ -490,7 +493,8 @@ function endedReviewer(reviewer: ReviewRoundReviewerOutcomeV1, identity: ReturnT
   return {
     reviewerId: reviewer.reviewerId, ...identity,
     // A stopped reviewer's outcome already says so; it has no further cause and no failure.
-    outcome: reviewer.outcome, reason: reviewer.outcome === 'cancelled' ? null : reviewRoundReviewerReasonWords(reviewer.reason, identity.agentId),
+    outcome: reviewer.outcome, reason: reviewer.outcome === 'cancelled' ? null : reviewRoundReviewerReasonWords(reviewer.reason, identity.agentId,
+      tryItFact(projectTryItExpectations(testersOf([reviewer])))),
     ...(issue && presentSessionAgentAuthRequired(issue) ? { signInIssue: issue } : {}),
     ...(reviewer.outcome !== 'completed' && reviewerEngineStopped(reviewer.reason) ? { engineStopped: true as const } : {}),
     // The outer refusal keeps the Agent's own typed cause beside it, for the row's Details, unless it names the same code.

@@ -42,7 +42,7 @@ const FULL_OID = /^[0-9a-f]{40,64}$/i;
 
 /**
  * What a Review read, as its page's facts line says it: a branch, commit or revision-range comparison by its refs
- * ("04996b5 vs main", in the code face, a full sha shortened; "vs main" when the title already names the branch),
+ * ("04996b5 vs main", in the code face, a full sha shortened on either side; "vs main" when the title already names the branch),
  * through the comparison label owner; the whole repository and a pull request by their subject word. A comparison with no
  * refs (a working tree, a Session) says nothing: its mark and title already say the kind, and the generic word would
  * lead the line with "Changes" (J5 N7).
@@ -54,9 +54,13 @@ export function reviewSubjectFact(kind: ReviewSubjectKindV1, source: ScmComparis
   if (kind === 'comparison' && source && (source.kind === 'branch' || source.kind === 'commit' || source.kind === 'revisionRange')) {
     // A named head ("billing/fix", "HEAD") is the Review's title already, and the record keeps no resolved head id:
     // the fact says only the base it was compared with. A head that is a commit id reads short ("04996b5 vs main").
-    if (source.kind === 'branch' && !FULL_OID.test(source.head)) return { text: t('scmComparison.scope.againstBase', { base: source.base }), mono: true };
-    const named = source.kind === 'branch' ? { ...source, head: formatCodeCommitShortOid(source.head) } : source;
-    return { text: resolveSessionScmReviewComparisonLabel(named), mono: true };
+    if (source.kind === 'branch') {
+      const base = FULL_OID.test(source.base) ? formatCodeCommitShortOid(source.base) : source.base;
+      return { text: FULL_OID.test(source.head)
+        ? resolveSessionScmReviewComparisonLabel({ ...source, head: formatCodeCommitShortOid(source.head), base })
+        : t('scmComparison.scope.againstBase', { base }), mono: true };
+    }
+    return { text: resolveSessionScmReviewComparisonLabel(source), mono: true };
   }
   return kind === 'comparison' ? null : { text: reviewSubjectLabel(kind), mono: false };
 }
