@@ -55,6 +55,7 @@ import {
 } from '@/daemon/browser/extensionBridge/extensionCdpControlTransport';
 import { SESSION_STARTUP_RECONCILIATION_FAILED, SessionStartedSuccessReportSchema } from './sessions/sessionStartedReportSchema';
 import { ExternalSessionOperationSocketResponseErrorCodeV1Schema } from '@happier-dev/protocol/sessions/external/operationActionsV1';
+import { SessionRetainedCopyFactV1Schema, type SessionRetainedCopyFactV1 } from '@happier-dev/protocol/sessions/creation/sessionRetainedCopyV1';
 import {
   ExternalSessionPersistedTakeoverPreflightError,
   ExternalSessionTakeoverHomeRefusal,
@@ -723,6 +724,7 @@ type SpawnNonceCorrelationRecord = Readonly<{
   status: 'pending' | 'success' | 'error';
   sessionId?: string;
   sessionCreationOutcome?: SessionCreationOutcome;
+  retainedCopy?: SessionRetainedCopyFactV1;
   errorCode?: SpawnSessionErrorCode;
   errorMessage?: string;
   agentId?: string;
@@ -737,7 +739,7 @@ type SpawnNonceAdmissionResult =
   | { type: 'pending' }
   | ({ type: 'error' } & Pick<Extract<SpawnSessionResult, { type: 'error' }>,
       'errorCode' | 'errorMessage' | 'sessionId' | 'agentId' | 'errorDetail'>)
-  | { type: 'success'; sessionId: string; sessionCreationOutcome?: SessionCreationOutcome };
+  | { type: 'success'; sessionId: string; sessionCreationOutcome?: SessionCreationOutcome; retainedCopy?: SessionRetainedCopyFactV1 };
 
 // Success remains shape-compatible with released runners; failure is a strict
 // terminal counterpart on the same authenticated callback and carries no
@@ -1232,6 +1234,7 @@ export function createDaemonControlApp({
     spawnNonce: string,
     sessionId: string,
     sessionCreationOutcome?: SessionCreationOutcome,
+    retainedCopy?: SessionRetainedCopyFactV1,
   ): void => {
     const normalizedNonce = spawnNonce.trim();
     const normalizedSessionId = sessionId.trim();
@@ -1244,6 +1247,7 @@ export function createDaemonControlApp({
       status: 'success',
       sessionId: normalizedSessionId,
       ...(sessionCreationOutcome ? { sessionCreationOutcome } : {}),
+      ...((retainedCopy ?? current?.retainedCopy) ? { retainedCopy: retainedCopy ?? current?.retainedCopy } : {}),
       updatedAtMs: nowMs,
       expiresAtMs: nowMs + spawnNonceSuccessTtlMs,
     });
@@ -1311,6 +1315,7 @@ export function createDaemonControlApp({
         ...(current.sessionCreationOutcome
           ? { sessionCreationOutcome: current.sessionCreationOutcome }
           : {}),
+        ...(current.retainedCopy ? { retainedCopy: current.retainedCopy } : {}),
       };
     }
     if (current?.status === 'pending') {
@@ -1354,7 +1359,8 @@ export function createDaemonControlApp({
     const record = spawnNonceCorrelationByNonce.get(spawnNonce);
     if (record?.status === 'success' && isCanonicalSessionId(record.sessionId)) {
       return { success: true, status: 'success', sessionId: record.sessionId,
-        ...(record.sessionCreationOutcome ? { sessionCreationOutcome: record.sessionCreationOutcome } : {}) };
+        ...(record.sessionCreationOutcome ? { sessionCreationOutcome: record.sessionCreationOutcome } : {}),
+        ...(record.retainedCopy ? { retainedCopy: record.retainedCopy } : {}) };
     }
     if (record?.status === 'error' && record.errorCode && record.errorMessage) {
       return { success: true, status: 'error', errorCode: record.errorCode, errorMessage: record.errorMessage,
@@ -4699,6 +4705,7 @@ export function createDaemonControlApp({
           success: z.boolean(),
           sessionId: z.optional(z.string()),
           sessionCreationOutcome: z.optional(SessionCreationOutcomeSchema),
+          retainedCopy: z.optional(SessionRetainedCopyFactV1Schema),
           approvedNewDirectoryCreation: z.optional(z.boolean())
         }),
         202: z.object({
@@ -4756,6 +4763,7 @@ export function createDaemonControlApp({
             ...(nonceAdmission.sessionCreationOutcome
               ? { sessionCreationOutcome: nonceAdmission.sessionCreationOutcome }
               : {}),
+            ...(nonceAdmission.retainedCopy ? { retainedCopy: nonceAdmission.retainedCopy } : {}),
             approvedNewDirectoryCreation: true,
           };
         }
@@ -4816,6 +4824,7 @@ export function createDaemonControlApp({
             spawnNonce,
             result.sessionId,
             result.sessionCreationOutcome,
+            result.retainedCopy,
           );
         }
         return {
@@ -4824,6 +4833,7 @@ export function createDaemonControlApp({
           ...(result.sessionCreationOutcome
             ? { sessionCreationOutcome: result.sessionCreationOutcome }
             : {}),
+          ...(result.retainedCopy ? { retainedCopy: result.retainedCopy } : {}),
           approvedNewDirectoryCreation: true
         };
       

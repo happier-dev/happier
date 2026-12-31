@@ -21,6 +21,7 @@ import { supportsMachineSessionSpawnProtocolVersionV1 } from '@happier-dev/proto
 import type { BackendTargetRefV2, MachinePoolSelectionOriginV1, SessionCreationCorrespondenceV1, SessionCreationTagV1, SessionSpawnNewInitialInputDispositionV1, SessionSpawnSourceContextV1, SessionOrganizationPlacementV1, SpawnSessionNonceResolution, PluginSessionInputAttachmentV1, RawIngressStructuredInputV1, SessionForkFilesNotCopiedV1 } from '@happier-dev/protocol';
 import { readSessionModelSelectionProviderConnectionId, type SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import type { SessionSpawnNewInitialInputV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import type { SessionRetainedCopyFactV1 } from '@happier-dev/protocol/sessions/creation/sessionRetainedCopyV1';
 import type { SessionCreationHostContinuationV1 } from '@happier-dev/protocol/actions/executor/types';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -761,6 +762,7 @@ async function createSeededSpawnedSession(args: Readonly<{
   initialInput: SessionSpawnNewInitialInputDispositionV1;
   session?: SessionSummary;
   filesNotCopied?: SessionForkFilesNotCopiedV1;
+  retainedCopy?: SessionRetainedCopyFactV1;
   attestedContext?: SessionAttestedContextV1;
 }>> {
   const { params, seededCreation } = args;
@@ -803,6 +805,7 @@ async function createSeededSpawnedSession(args: Readonly<{
   // Workers use their own Profile, including an explicit or implicit no-Profile choice.
   if (isWorker) delete replayMetadata.profileId;
   let filesNotCopied = readForkFilesNotCopied(seededCreation.metadata);
+  let retainedCopy: SessionRetainedCopyFactV1 | undefined;
   let organizationPlacement: SessionOrganizationPlacementV1 = params.organizationPlacement
     ?? { folderId: null, tagIds: [] };
   const { birth, initialInput } = await commitPreparedSessionBirthV1({
@@ -973,6 +976,7 @@ async function createSeededSpawnedSession(args: Readonly<{
           { sessionId, spawnResponse },
         );
       }
+      retainedCopy = spawnResponse.retainedCopy;
     },
     submitInitialInput: async ({ sessionId, value: { created } }) => {
       const correlation = { sessionId, operationId: params.launchOperationId };
@@ -1033,6 +1037,7 @@ async function createSeededSpawnedSession(args: Readonly<{
     organizationPlacement,
     initialInput,
     ...(filesNotCopied ? { filesNotCopied } : {}),
+    ...(retainedCopy ? { retainedCopy } : {}),
     ...(accountEncryptionCurrentness
       ? {
         session: summarizeSessionRecord({
@@ -1054,6 +1059,7 @@ export async function createSpawnedSession(
   initialInput: SessionSpawnNewInitialInputDispositionV1;
   session?: SessionSummary;
   filesNotCopied?: SessionForkFilesNotCopiedV1;
+  retainedCopy?: SessionRetainedCopyFactV1;
   attestedContext?: SessionAttestedContextV1;
 }>> {
   return await withSharedMachineRpcTransport(() => createSpawnedSessionInTransportScope(params));
@@ -1068,6 +1074,7 @@ async function createSpawnedSessionInTransportScope(
   initialInput: SessionSpawnNewInitialInputDispositionV1;
   session?: SessionSummary;
   filesNotCopied?: SessionForkFilesNotCopiedV1;
+  retainedCopy?: SessionRetainedCopyFactV1;
   attestedContext?: SessionAttestedContextV1;
 }>> {
   const exactMachineId = typeof params.machineId === 'string'
@@ -1407,6 +1414,7 @@ async function createSpawnedSessionInTransportScope(
       await prepareCommittedSessionContent(params, {
         sessionId: existing.id, disposition: 'rejoined', metadataRevision: existing.metadataVersion,
       });
+      let retainedCopy: SessionRetainedCopyFactV1 | undefined;
       if (needsInitialRunner && params.resumeOnly !== true && !params.deferLaunch) {
         if (!params.beforeLaunch) {
           await ensureSessionMachineAccessKeyBinding({
@@ -1436,6 +1444,7 @@ async function createSpawnedSessionInTransportScope(
           throw createCodedError('Session retry changed its committed Session', 'creation_conflict',
             { sessionId: existing.id });
         }
+        retainedCopy = settled.retainedCopy;
         const current = await fetchSessionById({ reason: 'session-control', token: params.credentials.token, sessionId: existing.id,
           ...(params.authorizeRequest ? { resolveAuthorizationHeaders: params.authorizeRequest } : {}),
           ...(params.signal ? { signal: params.signal } : {}) });
@@ -1508,6 +1517,7 @@ async function createSpawnedSessionInTransportScope(
         organizationPlacement,
         initialInput,
         ...(filesNotCopied ? { filesNotCopied } : {}),
+        ...(retainedCopy ? { retainedCopy } : {}),
         session: summarizeSessionRecord({
           credentials: params.credentials,
           accountEncryptionMode: accountEncryptionCurrentness.mode,
@@ -1844,7 +1854,7 @@ async function createSpawnedSessionInTransportScope(
   }
   const settledSpawn = await awaitSpawnedSessionId({
     result: acceptedWithoutSessionId
-      ? { type: 'success', spawnNonce, sessionIdStatus: 'pending' }
+      ? { type: 'success', spawnNonce, sessionIdStatus: 'pending', retainedCopy: spawnResponseRecord?.retainedCopy }
       : spawnResponse,
     spawnNonce,
     resolveSpawnSessionByNonce,
@@ -1932,6 +1942,7 @@ async function createSpawnedSessionInTransportScope(
   if (params.accountEncryptionCurrentness === null) {
     return { disposition: sessionCreationOutcome.disposition, sessionId,
       organizationPlacement: sessionCreationOutcome.organizationPlacement,
+      ...(settledSpawn.retainedCopy ? { retainedCopy: settledSpawn.retainedCopy } : {}),
       initialInput: await submitInitialInput(undefined, sessionCreationOutcome.disposition) };
   }
   const fetchTimeoutMs = resolvePositiveIntFromEnv('HAPPIER_SESSION_SPAWN_FETCH_TIMEOUT_MS', DEFAULT_SPAWNED_SESSION_FETCH_TIMEOUT_MS);
@@ -1971,6 +1982,7 @@ async function createSpawnedSessionInTransportScope(
       disposition: sessionCreationOutcome.disposition,
       sessionId,
       organizationPlacement: sessionCreationOutcome.organizationPlacement,
+      ...(settledSpawn.retainedCopy ? { retainedCopy: settledSpawn.retainedCopy } : {}),
       initialInput,
     };
   }
@@ -2045,6 +2057,7 @@ async function createSpawnedSessionInTransportScope(
     sessionId,
     ...(attestedContext.success ? { attestedContext: attestedContext.data } : {}),
     organizationPlacement: sessionCreationOutcome.organizationPlacement,
+    ...(settledSpawn.retainedCopy ? { retainedCopy: settledSpawn.retainedCopy } : {}),
     initialInput,
     ...(filesNotCopied ? { filesNotCopied } : {}),
     ...(metadataViews

@@ -35,6 +35,7 @@ import { persistSessionProjectFilesOrigin, retainImplicitManagedProjectFilesOrig
 import { retainPresetRoleOnResume } from '@/daemon/sessions/retainPresetRoleOnResume';
 import { readScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 import type { SessionProjectFilesOriginV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import type { SessionRetainedCopyFactV1 } from '@happier-dev/protocol/sessions/creation/sessionRetainedCopyV1';
 import type { WorkspaceManifest } from '@happier-dev/protocol/workspaces/manifestSchema';
 import type { SpawnFailureLimitsReader } from '@/processes/spawnFailure/classifySpawnFailure';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
@@ -1547,6 +1548,7 @@ export async function executeSpawnSessionRequest(
             const sessionTargetRunnerExit = new Promise<void>(resolve => { settleSessionTargetRunnerExit = resolve; });
             let sessionTarget: Extract<Awaited<ReturnType<typeof prepareSessionTargetPlacement>>, { ok: true }> | undefined;
             let sessionTargetWorkspace: Readonly<{ hostRoot: string; targetRoot: string }> | undefined;
+            let sessionTargetRetainedCopy: SessionRetainedCopyFactV1 | undefined;
             let sessionTargetBaseline: WorkspaceManifest | null | undefined;
             let sessionTargetOrigin: SessionProjectFilesOriginV1 | undefined;
             let sessionTargetGitCheckoutPath: string | undefined;
@@ -2366,7 +2368,7 @@ export async function executeSpawnSessionRequest(
                                 ? { sourceExecutionIdentity: preparedAgentIsolationIdentity.requesterNativeIdentity.requesterIdentity,
                                     sourceHomeServerIdentityId: preparedAgentIsolationIdentity.requesterNativeIdentity.requesterIdentity.homeServerIdentityId } : {}) };
                     };
-                    const launch = await deliverSessionTargetLaunch({ target: sessionTarget.target, sessionKey: sessionTarget.sessionKey,
+                    const { retainedCopy, ...launch } = await deliverSessionTargetLaunch({ target: sessionTarget.target, sessionKey: sessionTarget.sessionKey,
                         sessionId: diagnosticSessionId,
                         runnerEnvironment: extraEnvForChild, onSessionEnd: sessionTarget.onSessionEnd,
                         providerEnvironmentKeys: [...new Set([...(spawnEnvironment.providerEnvKeys ?? []),
@@ -2380,6 +2382,9 @@ export async function executeSpawnSessionRequest(
                             targetRoot: effectiveOptionsForSpawn.managedTargetPlacement.workspaceRoot },
                         ...(projectFiles === null ? {} : { projectFiles: { selection: projectFiles,
                             ...(retainedOrigin ? { retainedCopyRoot: retainedOrigin.targetWorkspace.rootPath } : {}),
+                            ...(retainedOrigin && isManagedWorkspaceRefV2(retainedOrigin.targetWorkspace)
+                                && retainedOrigin.targetWorkspace.managedId === managedPlacement.managedId
+                                ? { retainedCopyOrigin: retainedOrigin.sourceWorkspace } : {}),
                             ...(retainedGitCheckout?.targetWorkspace.kind === 'managed'
                                 && retainedGitCheckout.targetWorkspace.managedId === managedPlacement.managedId
                                 ? { retainedGitCheckoutPath: retainedGitCheckout.checkoutPath } : {}),
@@ -2443,6 +2448,7 @@ export async function executeSpawnSessionRequest(
                         agentCliInstall: { env: params.processEnv ?? process.env },
                         signal: targetPreparationSignal });
                     sessionTargetWorkspace = launch.workspace;
+                    sessionTargetRetainedCopy = retainedCopy;
                     if (sessionTargetGitCheckoutPath && projectFiles?.kind === 'git_clone'
                         // Without a controller, the computer itself is the checkout's address.
                         && committedRecipe?.managedCreation?.controller && launchExistingSessionId && launchSessionAttachPayload) {
@@ -2915,7 +2921,8 @@ export async function executeSpawnSessionRequest(
             await reportTemplateAcceptedVersionAfterLaunch({ result: spawnResult,
                 requester: requesterRuntime?.bootstrap, ownerMetadata: launchSessionAttachPayload?.snapshot?.ownerMetadata,
                 signal: preparationSignal });
-            return spawnResult;
+            return spawnResult.type === 'success' && sessionTargetRetainedCopy
+                ? { ...spawnResult, retainedCopy: sessionTargetRetainedCopy } : spawnResult;
         } catch (error) {
             if (!childLaunchSubmitted) await rollbackManagedAllocation();
             const creationRefusal = readSessionCreationTerminalSpawnErrorDetail(error);

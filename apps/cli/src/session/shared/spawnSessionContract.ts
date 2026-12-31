@@ -5,6 +5,7 @@ import type { ActionExecutorContext } from '@happier-dev/protocol';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { SessionIdSchema, TurnIdSchema } from '@happier-dev/protocol/sessions/idsV1';
 import { SessionOrganizationPlacementV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { SessionRetainedCopyFactV1Schema, type SessionRetainedCopyFactV1 } from '@happier-dev/protocol/sessions/creation/sessionRetainedCopyV1';
 import { SPAWN_SESSION_ERROR_CODES, SpawnSessionErrorCodeSchema, normalizeSpawnSessionErrorDetail } from '@happier-dev/protocol/spawnSession';
 import type { SessionSpawnLaunchErrorV1 } from '@happier-dev/protocol/spawnSession';
 import { SessionRuntimeFailureCauseV1Schema, type SessionWorkspaceFailureCodeV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
@@ -323,6 +324,7 @@ export type SpawnSessionResult =
       sessionIdStatus?: 'pending' | 'available';
       /** Host-only result of adopting a runner whose controls already serve this Session. */
       adoptedExistingRunner?: true;
+      retainedCopy?: SessionRetainedCopyFactV1;
       /** Exact immediate `POST /v1/sessions` transaction fact, when observed. */
       sessionCreationOutcome?: SessionCreationOutcome;
     }
@@ -445,6 +447,7 @@ export const SpawnSessionNonceControlResponseSchema = z.object({
   status: z.enum(['success', 'error', 'pending', 'not_found']),
   sessionId: z.optional(z.string()),
   sessionCreationOutcome: z.optional(SessionCreationOutcomeSchema),
+  retainedCopy: z.optional(asHostProtocolZod(SessionRetainedCopyFactV1Schema)),
   errorCode: z.optional(SpawnSessionErrorCodeSchema),
   errorMessage: z.optional(z.string()),
   agentId: z.optional(z.string()),

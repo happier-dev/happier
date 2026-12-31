@@ -1,6 +1,7 @@
 /** Canonical settlement policy for accept-then-async session spawning. */
 
 import { SessionIdSchema } from './idsV1.js';
+import { SessionRetainedCopyFactV1Schema, type SessionRetainedCopyFactV1 } from './creation/sessionRetainedCopyV1.js';
 import {
   SessionOrganizationPlacementV1Schema,
   type SessionOrganizationPlacementV1,
@@ -19,14 +20,14 @@ export type SpawnSessionCreationOutcome = Readonly<{
 }>;
 
 export type SpawnSessionNonceResolution =
-  | { status: 'success'; sessionId: string; sessionCreationOutcome?: SpawnSessionCreationOutcome }
+  | { status: 'success'; sessionId: string; sessionCreationOutcome?: SpawnSessionCreationOutcome; retainedCopy?: SessionRetainedCopyFactV1 }
   | { status: 'error'; errorCode: SpawnSessionErrorCode; errorMessage: string; sessionId?: string; agentId?: string; errorDetail?: SpawnSessionErrorDetail }
   | { status: 'pending' }
   | { status: 'not_found' }
   | { status: 'unsupported' };
 
 export type SettleSpawnSessionNonceResult =
-  | { status: 'success'; sessionId: string; sessionCreationOutcome?: SpawnSessionCreationOutcome }
+  | { status: 'success'; sessionId: string; sessionCreationOutcome?: SpawnSessionCreationOutcome; retainedCopy?: SessionRetainedCopyFactV1 }
   | { status: 'error'; errorCode: SpawnSessionErrorCode; errorMessage: string; sessionId?: string; agentId?: string; errorDetail?: SpawnSessionErrorDetail }
   | { status: 'timeout' }
   | { status: 'not_found' }
@@ -82,10 +83,12 @@ export function normalizeSpawnSessionNonceResolution(value: unknown): SpawnSessi
     const sessionId = typeof record.sessionId === 'string' ? record.sessionId.trim() : '';
     if (!sessionId) return { status: 'not_found' };
     const parsedOutcome = parseSpawnSessionCreationOutcome(record.sessionCreationOutcome);
+    const retainedCopy = SessionRetainedCopyFactV1Schema.safeParse(record.retainedCopy);
     return {
       status: 'success',
       sessionId,
       ...(parsedOutcome ? { sessionCreationOutcome: parsedOutcome } : {}),
+      ...(retainedCopy.success ? { retainedCopy: retainedCopy.data } : {}),
     };
   }
   return { status: 'not_found' };
@@ -172,6 +175,7 @@ export async function settleSpawnSessionNonce(params: Readonly<{
           ...(resolution.sessionCreationOutcome
             ? { sessionCreationOutcome: resolution.sessionCreationOutcome }
             : {}),
+          ...(resolution.retainedCopy ? { retainedCopy: resolution.retainedCopy } : {}),
         };
       }
     }

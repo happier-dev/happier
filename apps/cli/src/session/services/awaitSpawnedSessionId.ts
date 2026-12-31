@@ -1,6 +1,7 @@
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { normalizeSpawnSessionNonceResolution } from '@happier-dev/protocol/sessions/spawnSessionNonce';
 import type { SpawnSessionCreationOutcome, SpawnSessionErrorDetail, SpawnSessionNonceResolution } from '@happier-dev/protocol';
+import { SessionRetainedCopyFactV1Schema, type SessionRetainedCopyFactV1 } from '@happier-dev/protocol/sessions/creation/sessionRetainedCopyV1';
 
 import { SPAWN_SESSION_ERROR_CODES } from '@/session/shared/spawnSessionContract';
 import { logger } from '@/ui/logger';
@@ -16,7 +17,7 @@ export type SpawnSessionNonceResolver = (
 ) => Promise<SpawnSessionNonceResolution>;
 
 export type AwaitSpawnedSessionIdResult =
-  | { type: 'success'; sessionId: string; sessionCreationOutcome?: SpawnSessionCreationOutcome }
+  | { type: 'success'; sessionId: string; sessionCreationOutcome?: SpawnSessionCreationOutcome; retainedCopy?: SessionRetainedCopyFactV1 }
   | { type: 'error'; errorCode: string; errorMessage: string; sessionId?: string; agentId?: string; errorDetail?: SpawnSessionErrorDetail };
 
 export type AbandonSpawnedSessionResult =
@@ -37,6 +38,7 @@ function readSpawnResult(result: unknown): Readonly<{
   sessionId?: string;
   spawnNonce?: string;
   sessionCreationOutcome?: SpawnSessionCreationOutcome;
+  retainedCopy?: SessionRetainedCopyFactV1;
 }> | Extract<AwaitSpawnedSessionIdResult, { type: 'error' }> {
   if (!result || typeof result !== 'object') {
     return { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.UNEXPECTED, errorMessage: 'Unrecognized spawn result envelope' };
@@ -50,10 +52,12 @@ function readSpawnResult(result: unknown): Readonly<{
       sessionId,
       sessionCreationOutcome: value.sessionCreationOutcome,
     });
+    const retainedCopy = SessionRetainedCopyFactV1Schema.safeParse(value.retainedCopy);
     return {
       type: 'success',
       ...(sessionId ? { sessionId } : {}),
       ...(spawnNonce ? { spawnNonce } : {}),
+      ...(retainedCopy.success ? { retainedCopy: retainedCopy.data } : {}),
       ...(normalizedResolution.status === 'success' && normalizedResolution.sessionCreationOutcome
         ? { sessionCreationOutcome: normalizedResolution.sessionCreationOutcome }
         : {}),
@@ -92,6 +96,7 @@ export async function awaitSpawnedSessionId(params: Readonly<{
     return {
       type: 'success',
       sessionId: result.sessionId,
+      ...(result.retainedCopy ? { retainedCopy: result.retainedCopy } : {}),
       ...(result.sessionCreationOutcome
         ? { sessionCreationOutcome: result.sessionCreationOutcome }
         : {}),
@@ -139,13 +144,15 @@ export async function awaitSpawnedSessionId(params: Readonly<{
     );
   });
   switch (settled.status) {
-    case 'success': return {
-      type: 'success',
-      sessionId: settled.sessionId,
-      ...(settled.sessionCreationOutcome
-        ? { sessionCreationOutcome: settled.sessionCreationOutcome }
-        : {}),
-    };
+    case 'success': {
+      const retainedCopy = settled.retainedCopy ?? result.retainedCopy;
+      return {
+        type: 'success',
+        sessionId: settled.sessionId,
+        ...(retainedCopy ? { retainedCopy } : {}),
+        ...(settled.sessionCreationOutcome ? { sessionCreationOutcome: settled.sessionCreationOutcome } : {}),
+      };
+    }
     case 'error': {
       const normalizedFailure = normalizeSpawnSessionNonceResolution(settled);
       return {

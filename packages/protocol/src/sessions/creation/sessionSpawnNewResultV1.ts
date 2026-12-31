@@ -22,6 +22,7 @@ import { asProtocolZod } from "../../plugins/actions/internalProtocolZodAdapter.
 import { SessionFollowSourceKeyPreparationResultV1Schema } from '../follow/sessionFollowSourceKeyPreparationV1.js';
 import { SessionAttestedContextV1Schema } from './sessionAttestedContextV1.js';
 import { SessionSpawnLaunchErrorV1Schema } from './sessionSpawnLaunchErrorV1.js';
+import { SessionRetainedCopyFactV1Schema } from './sessionRetainedCopyV1.js';
 import { isSpawnSessionWebhookTimeout, SPAWN_SESSION_ERROR_CODES } from './spawnSessionErrorCode.js';
 import { ActionOperationAddressV1Schema } from '../../actions/operations/addressV1.js';
 import {
@@ -168,6 +169,7 @@ export const SessionSpawnNewResultV1Schema = lazyZodSchema(() => z.union([
     /** Persisted birth facts, including when a creation key rejoins an existing Session. */
     attestedContext: z.optional(exactAnswerPart(SessionAttestedContextV1Schema)),
     filesNotCopied: z.optional(SessionForkFilesNotCopiedV1Schema),
+    retainedCopy: z.optional(SessionRetainedCopyFactV1Schema),
     worktreeInclude: z.optional(ScmWorktreeIncludeSummarySchema),
     sourceKeyPreparation: z.optional(SessionFollowSourceKeyPreparationResultV1Schema),
     agentUpdate: z.optional(SessionAgentUpdateNoticeV1Schema),

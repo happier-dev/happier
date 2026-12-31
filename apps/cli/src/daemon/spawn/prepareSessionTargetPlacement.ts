@@ -35,6 +35,11 @@ import type { WorkspaceContentPolicyV1 } from '@happier-dev/protocol';
 import type { WorkspaceAddressV1, WorkspaceAddressV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { registerManagedWorkspaceTarget, registerSessionTargetWorkspace } from '@/daemon/sessions/sessionTargetWorkspaces';
 import { normalizeScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
+import { summarizeScmChanges } from '@happier-dev/protocol/scm';
+import type { SessionRetainedCopyFactV1 } from '@happier-dev/protocol/sessions/creation/sessionRetainedCopyV1';
+import { notRepositoryResponse, runScmRoute } from '@/scm/rpc/dispatch';
+import type { ScmBackend } from '@/scm/types';
+import { runWithHolderWorkspaceSource } from '@/workspaces/source/holderWorkspaceSource';
 
 export type OpenManagedSessionTarget = (request: ManagedSessionTargetRequest) => Promise<ManagedSessionTarget>;
 
@@ -410,6 +415,8 @@ export async function deliverSessionTargetLaunch(input: Readonly<{
     projectFiles?: Readonly<{ selection?: SessionProjectFilesV1; activeServerDir: string;
         /** The copy this Session was given at its creation. It holds the person's work, so a reopened Session goes on there. */
         retainedCopyRoot?: string;
+        /** The origin recorded for that exact retained checkout. */
+        retainedCopyOrigin?: WorkspaceAddressV2;
         /** The Git checkout this Session recorded in this target. It holds the person's work, so a reopened Session goes on there. */
         retainedGitCheckoutPath?: string;
         resolveScmRegistry?(signal: AbortSignal): Promise<ScmBackendRegistry>;
@@ -434,7 +441,7 @@ export async function deliverSessionTargetLaunch(input: Readonly<{
     /** This Machine's environment for staging a release for the target (managed tools root, GitHub token); GitHub is the boundary. */
     agentCliInstall?: Readonly<{ env?: NodeJS.ProcessEnv; deps?: Parameters<typeof installAgentCliForTarget>[0]['deps'] }>;
     signal?: AbortSignal;
-}>): Promise<SessionTargetLaunch & Required<Pick<SessionTargetLaunch, 'workspace'>>> {
+}>): Promise<SessionTargetLaunch & Required<Pick<SessionTargetLaunch, 'workspace'>> & Readonly<{ retainedCopy?: SessionRetainedCopyFactV1 }>> {
     const signal = input.signal ?? new AbortController().signal;
     if (input.requestAuthMaterializedRoot) {
         throw refusal('connected_service_target_unsupported', 'This Agent credential is served on this Machine only and cannot reach a Session target');
@@ -501,6 +508,7 @@ export async function deliverSessionTargetLaunch(input: Readonly<{
     };
 
     let workspace: NonNullable<SessionTargetLaunch['workspace']>;
+    let retainedCopy: SessionRetainedCopyFactV1 | undefined;
     let executablePath: string | undefined;
     const parallelPreparation = Boolean(command && (input.projectFiles || !archiveRoot));
     const overlapAgentHome = parallelPreparation && !archiveRoot;
@@ -515,7 +523,7 @@ export async function deliverSessionTargetLaunch(input: Readonly<{
             ...(overlapAgentHome ? [prepareEmptyAgentHome()] : []),
         ] as const;
         try {
-            [{ workspace }, executablePath] = await Promise.all(work);
+            [{ workspace, retainedCopy }, executablePath] = await Promise.all(work);
         } catch (error) {
             // Cancel the transfers and wait for the already-issued mkdir before Session cleanup.
             stop.abort(error);
@@ -525,7 +533,7 @@ export async function deliverSessionTargetLaunch(input: Readonly<{
             throw error;
         }
     } else {
-        ({ workspace } = await prepareSessionTargetWorkspace(input, signal));
+        ({ workspace, retainedCopy } = await prepareSessionTargetWorkspace(input, signal));
     }
     signal.throwIfAborted();
 
@@ -591,7 +599,7 @@ export async function deliverSessionTargetLaunch(input: Readonly<{
     if (!targetLifetime.aborted) {
         void input.target.exec(sweepEndedSessionsCommand(sessions, input.target.helperPath), targetLifetime).catch(() => undefined);
     }
-    return { executables, env, ...(providerEnvironmentKeys?.length ? { providerEnvironmentKeys } : {}),
+    return { executables, env, ...(providerEnvironmentKeys?.length ? { providerEnvironmentKeys } : {}), ...(retainedCopy ? { retainedCopy } : {}),
         workspace, runtimeHome: base, lockPath: posix.join(base, '.live'), lockExecutable: input.target.helperPath };
 }
 
@@ -608,10 +616,11 @@ async function startsInHomeFolderOnly(files: NonNullable<Parameters<typeof deliv
 export async function prepareSessionTargetWorkspace(
     input: Pick<Parameters<typeof deliverSessionTargetLaunch>[0], 'target' | 'workspace' | 'projectFiles' | 'sessionKey'>,
     signal: AbortSignal,
-): Promise<Readonly<{ workspace: NonNullable<SessionTargetLaunch['workspace']>; directory: string }>> {
+): Promise<Readonly<{ workspace: NonNullable<SessionTargetLaunch['workspace']>; directory: string; retainedCopy?: SessionRetainedCopyFactV1 }>> {
     signal.throwIfAborted();
     let workspace = input.workspace;
     let copiedDirectory: string | undefined;
+    let retainedCopy: SessionRetainedCopyFactV1 | undefined;
     if (input.projectFiles && input.projectFiles.selection?.kind !== 'none'
         && !await startsInHomeFolderOnly(input.projectFiles, workspace.hostRoot)) {
         if (input.projectFiles.selection?.kind === 'sync' && !input.projectFiles.prepareSync) {
@@ -653,7 +662,9 @@ export async function prepareSessionTargetWorkspace(
                 .inspectManagedWorkspaceSyncSeedTarget({ target: input.target, targetPath: keptRoot, signal }) === 'reused') {
                 workspace = { hostRoot: sourceWorkspace.rootPath, targetRoot: keptRoot };
                 assertSessionTargetWorkspaceUnambiguous(workspace);
-                return { workspace, directory: workspace.targetRoot };
+                retainedCopy = input.projectFiles.selection?.kind === 'sync' ? undefined
+                    : await readRetainedCopy(input, keptRoot, signal);
+                return { workspace, directory: workspace.targetRoot, ...(retainedCopy ? { retainedCopy } : {}) };
             }
             workspace = { hostRoot: sourceWorkspace.rootPath, targetRoot: targetRootPath };
             // The SOURCE owner carries admitted original-Machine bytes; the
@@ -680,6 +691,7 @@ export async function prepareSessionTargetWorkspace(
             workspace = materialized.workspace;
             if (input.projectFiles.selection?.kind !== 'sync') copiedDirectory = materialized.targetRoot;
             if (materialized.outcome === 'copied') input.projectFiles.onWorkspaceSeed?.(materialized.baseline ?? null);
+            else if (input.projectFiles.selection?.kind !== 'sync') retainedCopy = await readRetainedCopy(input, workspace.targetRoot, signal);
         }
         if (input.projectFiles.selection?.kind === 'sync') {
             const materialized = await input.projectFiles.prepareSync!({ sourceRootPath: workspace.hostRoot, targetRootPath: workspace.targetRoot,
@@ -692,7 +704,42 @@ export async function prepareSessionTargetWorkspace(
         }
     }
     assertSessionTargetWorkspaceUnambiguous(workspace);
-    return { workspace, directory: copiedDirectory ?? workspace.targetRoot };
+    return { workspace, directory: copiedDirectory ?? workspace.targetRoot, ...(retainedCopy ? { retainedCopy } : {}) };
+}
+
+async function readRetainedCopy(
+    input: Pick<Parameters<typeof deliverSessionTargetLaunch>[0], 'target' | 'projectFiles'>,
+    folder: string,
+    signal: AbortSignal,
+): Promise<SessionRetainedCopyFactV1> {
+    const observedAtMs = Date.now();
+    let revision: SessionRetainedCopyFactV1['revision'] = null;
+    let localChangeCount: SessionRetainedCopyFactV1['localChangeCount'] = null;
+    try {
+        const gitMarker = await input.target.exec(`if [ -e ${safeBashSingleQuote(posix.join(folder, '.git'))} ]; then printf git; fi`, signal);
+        if (gitMarker.status === 0 && gitMarker.stdout === 'git') {
+            const registry = await input.projectFiles?.resolveScmRegistry?.(signal);
+            const status = await runWithHolderWorkspaceSource({ target: input.target, rootPath: folder, signal }, () => {
+                const request = { cwd: folder, detail: 'summary' as const };
+                return runScmRoute<typeof request, Awaited<ReturnType<ScmBackend['statusSnapshot']>>>({
+                    request, workingDirectory: folder, registry, signal,
+                    onNonRepository: () => notRepositoryResponse(),
+                    runWithBackend: ({ context, selection }) => selection.backend.kind === 'git'
+                        ? selection.backend.statusSnapshot({ context, request }) : Promise.resolve(notRepositoryResponse()),
+                });
+            });
+            if (status.success && status.snapshot) {
+                revision = status.snapshot.branch.headOid ?? null;
+                localChangeCount = summarizeScmChanges(status.snapshot.entries, status.snapshot.totals).changedFiles;
+            }
+        }
+    } catch {
+        signal.throwIfAborted();
+        logger.debug('[managed] Retained copy Git details unavailable');
+    }
+    return { folder, revision, localChangeCount, observedAtMs, seededAtMs: null,
+        origin: folder === input.projectFiles?.retainedCopyRoot ? input.projectFiles.retainedCopyOrigin ?? null : null,
+        comparison: 'unknown' };
 }
 
 type AgentCliRelease = Readonly<{ root: string; files: ReadonlyArray<string>; command: string }>;

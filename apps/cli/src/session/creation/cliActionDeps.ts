@@ -1932,6 +1932,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           ...(agentReadiness ? { agentUpdate: agentReadiness.agentUpdate } : {}),
           ...(created.attestedContext ? { attestedContext: created.attestedContext } : {}),
           ...(created.filesNotCopied ? { filesNotCopied: created.filesNotCopied } : {}),
+          ...(created.retainedCopy ? { retainedCopy: created.retainedCopy } : {}),
         };
         if (!manager) return committed;
         const preparation = await prepareSourceKeyAfterCommit({ effectActionId: 'session.spawn_new',
