@@ -216,7 +216,7 @@ const confidentialRequest: BrowserAutomationSecretFillRequestV1 = {
 
 function confidentialBoundary(nativeObservation?: 'not_observable' | 'unknown') {
   const listeners = new Set<BrowserSidecarCdpEventSubscriber>();
-  const state = { generation: 3, documentId: 'document', origin: 'https://example.test', fieldId: 41,
+  const state = { generation: 3, loadingState: 'ready' as 'idle' | 'loading' | 'ready' | 'failed', documentId: 'document', origin: 'https://example.test', fieldId: 41,
     focused: true, allowFocus: true, inserted: false, failInsert: false, submitted: false, controlId: 51, stableLocator: '#password', viewOpen: true,
     empty: false, originalConnected: true, duplicateField: false, duplicateSubmit: false,
     beforeCommand: (_method: string, _params?: Record<string, unknown>) => {} };
@@ -314,7 +314,7 @@ function confidentialBoundary(nativeObservation?: 'not_observable' | 'unknown') 
   const contextCapture: BrowserSidecarContextCaptureSurface = { ...surface,
     subscribeCdpEvents: listener => { listeners.add(listener); return () => { listeners.delete(listener); }; },
     resolvePageHandle: () => state.viewOpen ? HANDLE : null,
-    getNavigationState: () => ({ navigationGeneration: state.generation, loadingState: 'ready', canGoBack: false, canGoForward: false }) };
+    getNavigationState: () => ({ navigationGeneration: state.generation, loadingState: state.loadingState, canGoBack: false, canGoForward: false }) };
   // Malformed source facts are a boundary fixture, not a widening of the production carrier type.
   if (nativeObservation) Object.defineProperty(contextCapture, 'resolveNativeObservation', {
     value: (requestedView: typeof view) => requestedView?.browserSessionId === view.browserSessionId
@@ -1028,6 +1028,25 @@ describe('control adapter automation transport bridge', () => {
     expect(await bridge.readFocusedCredentialTarget?.(view)).toEqual(expected);
     state.stableLocator = '';
     expect(await bridge.readFocusedCredentialTarget?.(view)).toBeUndefined();
+  });
+
+  it('names and fills a field of an installed browser, which reports no loading state, but not of a loading page', async () => {
+    const { bridge, state } = confidentialBoundary();
+    state.loadingState = 'idle';
+    expect(await bridge.readFocusedCredentialTarget?.(view)).toMatchObject({ documentId: 'document', field: confidentialRequest.field });
+    const target = await bridge.prepareConfidentialFill?.(confidentialRequest);
+    if (!target || 'status' in target) throw new Error('Expected supported confidential target');
+    expect(await target.fill(new TextEncoder().encode('fixture-credential-unique'))).toEqual({ status: 'filled', code: 'filled' });
+    await target.finish();
+
+    const loading = confidentialBoundary();
+    loading.state.loadingState = 'loading';
+    expect(await loading.bridge.readFocusedCredentialTarget?.(view)).toBeUndefined();
+    const refused = await loading.bridge.prepareConfidentialFill?.(confidentialRequest);
+    if (!refused || 'status' in refused) throw new Error('Expected supported confidential target');
+    expect(await refused.fill(new TextEncoder().encode('fixture-credential-unique'))).toEqual({ status: 'refused', code: 'target_changed' });
+    expect(loading.state.inserted).toBe(false);
+    await refused.finish();
   });
 
   it('keeps observation unsafe across clearing, navigation, raw destruction events and generic retirement', async () => {

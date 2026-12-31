@@ -58,6 +58,7 @@ export type BrowserSidecarCdpControlTransport = Readonly<{
         method: string;
         params?: Record<string, unknown>;
         agentPointer?: BrowserCdpInputPoint;
+        confidential?: true;
     }>): Promise<unknown>;
     dispatchBrowserCommand(input: BrowserSidecarCdpCommandScope & Readonly<{
         method: string;

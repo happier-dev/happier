@@ -300,12 +300,15 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
     'browserSessionId' | 'viewId' | 'tabId' | 'frameId' | 'documentId' | 'navigationGeneration' | 'origin' | 'field'>;
   type Refusal = Extract<SecretFillSettlementV1, { status: 'refused' }>;
 
+  // The installed browser reports 'idle': its document identity and origin are still proven on every read.
+  const documentSettled = (state: string | undefined) => state === 'ready' || state === 'idle';
+
   function currentCredentialHandle(target: CredentialTarget): BrowserSidecarCdpPageHandle | null {
     if (!contextCapture || !input.adapter.ownsView(target)) return null;
     const handle = contextCapture.resolvePageHandle(target);
     const navigation = contextCapture.getNavigationState?.(target);
     return handle?.targetId === target.tabId && navigation?.navigationGeneration === target.navigationGeneration
-      && navigation.loadingState === 'ready' ? handle : null;
+      && documentSettled(navigation.loadingState) ? handle : null;
   }
 
   function findFrame(tree: unknown, frameId: string): Record<string, unknown> | null {
@@ -416,12 +419,12 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
             return settlement = signal?.aborted ? { status: 'canceled', code: 'canceled' }
               : { status: 'refused', code: 'target_changed' };
           }
-          // The service's input owner serializes this CDP sequence. D46 accepts the residual
-          // verify→insert micro-race; no await or page script carrying material intervenes here.
+          // The service's input owner serializes this sequence. The installed browser records
+          // the tab hold before delivery. D46 accepts the residual verify→insert micro-race.
           text = new TextDecoder('utf-8', { fatal: true }).decode(value);
           parameters = { text };
           issued = true;
-          await dispatchPageCommand(handle, 'Input.insertText', parameters);
+          await dispatchPageCommand(handle, 'Input.insertText', parameters, {}, { confidential: true });
           return settlement = { status: 'filled', code: 'filled' };
         } catch (error) {
           return settlement = issued && !isBrowserSidecarCdpCommandNotDispatched(error) ? { status: 'unknown', code: 'delivery_unknown' }
@@ -491,13 +494,13 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
   async function readFocusedCredentialTarget(view: BrowserAutomationViewRef, requestedLocator?: ParsedLocator): Promise<CredentialTarget | undefined> {
     const handle = contextCapture?.resolvePageHandle(view);
     const navigation = contextCapture?.getNavigationState?.(view);
-    if (!handle || !navigation || navigation.loadingState !== 'ready' || !input.adapter.ownsView(view)) return undefined;
+    if (!handle || !navigation || !documentSettled(navigation.loadingState) || !input.adapter.ownsView(view)) return undefined;
     const objects: string[] = [];
     const current = () => {
       const bound = contextCapture?.resolvePageHandle(view);
       const state = contextCapture?.getNavigationState?.(view);
       return input.adapter.ownsView(view) && bound?.targetId === handle.targetId && bound?.sessionId === handle.sessionId
-        && state?.navigationGeneration === navigation.navigationGeneration && state.loadingState === 'ready';
+        && state?.navigationGeneration === navigation.navigationGeneration && documentSettled(state.loadingState);
     };
     try {
       const tree = record(await dispatchPageCommand(handle, 'Page.getFrameTree'));
@@ -572,7 +575,7 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
     method: string,
     params?: Record<string, unknown>,
     context: BrowserAutomationAdapterExecutionContext = {},
-    agentPointer?: BrowserCdpInputPoint,
+    inputFacts?: Readonly<{ agentPointer?: BrowserCdpInputPoint; confidential?: true }>,
   ): Promise<unknown> {
     if (!contextCapture) return undefined;
     if (context.signal?.aborted) throw new DOMException('Browser automation canceled', 'AbortError');
@@ -588,7 +591,7 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
       ...handle,
       method,
       ...(params ? { params } : {}),
-      ...(agentPointer ? { agentPointer } : {}),
+      ...inputFacts,
     });
   }
 
@@ -937,7 +940,7 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
       try {
         // Once sent, an abort cannot retract CDP input. Await its acknowledgement, then stop at
         // the next checkpoint. Dropping this promise on abort would free admission too early.
-        const result = await dispatchPageCommand(handle, method, params, effectScope, agentPointer);
+        const result = await dispatchPageCommand(handle, method, params, effectScope, { agentPointer });
         if (method === 'Input.dispatchMouseEvent' && params?.type === 'mouseReleased') heldInput.mouse = null;
         if (method === 'Input.dispatchKeyEvent' && params?.type === 'keyUp') heldInput.key = null;
         return result;

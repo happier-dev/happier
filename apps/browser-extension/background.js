@@ -7,6 +7,9 @@ export const KEEPALIVE_ALARM_NAME = 'happier-debugger-keepalive';
 export const RECONNECT_ALARM_NAME = 'happier-reconnect';
 const TAB_GROUP_RECENT_STEP_MS = 60_000;
 const STORAGE_SESSION_KEY = 'happierAttachedTabsV1';
+// A tab ID is unique within this browser session. Its flag outlives debugger attachments.
+const CONFIDENTIAL_TAB_KEY_PREFIX = 'happierConfidentialTab:';
+const confidentialTabKey = (tabId) => CONFIDENTIAL_TAB_KEY_PREFIX + tabId;
 const AGENT_POINTER_STORAGE_KEY = 'happierShowAgentPointer';
 /** `true` from a connection until the person presses Disconnect, then `false` until they press Reconnect. */
 const STAY_CONNECTED_STORAGE_KEY = 'happierStayConnected';
@@ -126,6 +129,8 @@ export function createExtensionController(chromeApi) {
   // The persisted ownerSessionId is a Browser group key. sessionId belongs to CDP.
   /** @type {Map<number, { tabId: number, targetId: string, sessionId: string, ownerSessionId: string, attachmentId?: string, viewId: string, captureSessionId?: string, groupId: number, mine: boolean, suspended?: 'setup' | 'move' | 'departure' }>} */
   const attachedTabs = new Map();
+  /** @type {Map<number, Promise<void> | null>} A write to settle before attaching, or a flag restored from storage. */
+  const confidentialTabs = new Map();
   /** Attach requests per tab, oldest first. A pending creation has a key until Chrome assigns its tab ID. */
   const tabsBeingAttached = new Map();
   const pausedTabs = new Map();
@@ -233,9 +238,22 @@ export function createExtensionController(chromeApi) {
     }
   }
 
+  function markConfidentialTab(tabId) {
+    const existing = confidentialTabs.get(tabId);
+    if (existing !== undefined) return existing;
+    const persisted = chromeApi.storage.session.set({ [confidentialTabKey(tabId)]: true });
+    confidentialTabs.set(tabId, persisted);
+    return persisted;
+  }
+
   async function restoreAttachedTabs() {
     if (!chromeApi.storage?.session) return;
-    const data = await chromeApi.storage.session.get(STORAGE_SESSION_KEY);
+    const data = await chromeApi.storage.session.get(null);
+    for (const [key, value] of Object.entries(data)) {
+      if (value === true && key.startsWith(CONFIDENTIAL_TAB_KEY_PREFIX)) {
+        confidentialTabs.set(Number(key.slice(CONFIDENTIAL_TAB_KEY_PREFIX.length)), null);
+      }
+    }
     const entries = Array.isArray(data?.[STORAGE_SESSION_KEY]) ? data[STORAGE_SESSION_KEY] : [];
     const skipped = new Map();
     attachedTabs.clear();
@@ -399,7 +417,8 @@ export function createExtensionController(chromeApi) {
   }
 
   function skipTab(group, tab, reason) {
-    const title = (typeof tab.title === 'string' && tab.title.trim()) || 'new';
+    // Chrome names a page without a title after its address, which may hold the filled text.
+    const title = (!confidentialTabs.has(tab.id) && typeof tab.title === 'string' && tab.title.trim()) || 'new';
     group.skippedTabs.set(tab.id, { tabId: tab.id, title, reason });
   }
 
@@ -557,6 +576,7 @@ export function createExtensionController(chromeApi) {
       browser: supportsCdpAutomation ? 'chromium' : 'firefox',
       capabilities: {
         cdpAutomation: supportsCdpAutomation,
+        confidentialText: supportsCdpAutomation && Boolean(chromeApi.storage?.session),
         activeTabCapture: true,
       },
       // Reconnect keeps the original address during a move. The worker refuses its commands until rollback.
@@ -895,6 +915,8 @@ export function createExtensionController(chromeApi) {
     tabId, ownerSessionId, viewId, captureSessionId, groupId, mine, attachmentId = crypto.randomUUID(), attachment,
   }) {
     const { signal, groups } = attachment;
+    const confidentialMark = confidentialTabs.get(tabId);
+    if (confidentialMark) await confidentialMark;
     signal.throwIfAborted();
     assertSessionTabGroupLifecycle(groups);
     await chromeApi.debugger.attach({ tabId }, '1.3');
@@ -978,6 +1000,7 @@ export function createExtensionController(chromeApi) {
       ...(record.attachmentId ? { attachmentId: record.attachmentId } : {}),
       ...(record.viewId ? { viewId: record.viewId } : {}),
       mine: record.mine,
+      ...(confidentialTabs.has(record.tabId) ? { confidentialityHeld: true } : {}),
     };
   }
 
@@ -1168,6 +1191,7 @@ export function createExtensionController(chromeApi) {
     };
 
     let cdpTarget;
+    const confidentialText = kind === 'cdp_command' && message.method === 'Input.insertText' && message.confidential === true;
     try {
       if (kind === 'open_tab') {
         if (!supportsCdpAutomation) {
@@ -1403,6 +1427,14 @@ export function createExtensionController(chromeApi) {
           }
         }
         assertCommandAttachment(cdpTarget);
+        if (confidentialText) {
+          if (!chromeApi.storage?.session) {
+            replyError('adapter_unavailable', 'Browser session storage is unavailable.');
+            return;
+          }
+          await markConfidentialTab(cdpTarget.tabId);
+          assertCommandAttachment(cdpTarget);
+        }
         const result = await chromeApi.debugger.sendCommand(
           { tabId: cdpTarget.tabId },
           message.method,
@@ -1421,7 +1453,7 @@ export function createExtensionController(chromeApi) {
         else if (mouse?.type === 'mouseWheel') recordStep(cdpTarget, 'scroll');
         else if (message.method === 'Input.insertText'
           || (message.method === 'Input.dispatchKeyEvent' && message.params?.type !== 'keyUp')) recordStep(cdpTarget, 'type');
-        replyOk(result ?? {});
+        replyOk(confidentialText ? {} : result ?? {});
         return;
       }
 
@@ -1436,7 +1468,8 @@ export function createExtensionController(chromeApi) {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       if (cdpTarget && isPendingDebuggerDetach(cdpTarget, message)) return;
-      replyError(error instanceof EndedTabAttachment ? error.code : 'bridge_command_failed', message);
+      replyError(error instanceof EndedTabAttachment ? error.code : 'bridge_command_failed',
+        confidentialText ? 'Confidential browser input could not be completed.' : message);
     }
   }
 
@@ -1805,6 +1838,16 @@ export function createExtensionController(chromeApi) {
       }));
     }
 
+    if (chromeApi.tabs?.onCreated) {
+      chromeApi.tabs.onCreated.addListener(onceRestored((tab) => {
+        if (typeof tab.id !== 'number' || !confidentialTabs.has(tab.openerTabId)) return;
+        // Remember the opener now. Group changes and explicit attachment can arrive while storage is settling.
+        void markConfidentialTab(tab.id)?.catch(() => {
+          // Attachment also waits for this write and will refuse if it failed.
+        });
+      }));
+    }
+
     if (chromeApi.tabs?.onUpdated) {
       chromeApi.tabs.onUpdated.addListener(onceRestored((tabId, changeInfo, tab) => {
         if (changeInfo.status === 'loading' || 'url' in changeInfo) {
@@ -1864,6 +1907,11 @@ export function createExtensionController(chromeApi) {
     if (chromeApi.tabs?.onRemoved) {
       chromeApi.tabs.onRemoved.addListener(onceRestored((tabId) => {
         tabConsoleErrors.delete(tabId);
+        if (confidentialTabs.delete(tabId)) {
+          void chromeApi.storage.session.remove(confidentialTabKey(tabId)).catch(() => {
+            console.warn('Happier could not remove a closed tab’s confidential flag.');
+          });
+        }
         if (unskipTab(tabId)) {
           publishTabGroups();
           void persistDetachedTabs();

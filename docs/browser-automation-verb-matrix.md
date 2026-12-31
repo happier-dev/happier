@@ -818,6 +818,17 @@ descriptor. The former descriptor-only password-page projection is replaced by t
 snapshot used for ordinary agent observation. This is development source behavior;
 the complete SavedSecret/Remember journey still needs validation on the loaded daemon.
 
+Installed Chrome reports an idle navigation state. The same document, origin and field checks
+still apply. Before inserting a Saved Secret, the extension saves a boolean against the tab ID
+in Chrome session storage. Reconnecting, resuming the extension worker, handing back a tab or
+attaching it to a new view restores the existing observation hold before the view is published.
+View discovery hides the page address during the hold, including a GET result after Hand back.
+When Chrome reports that a held tab opened another tab, the new tab inherits its own flag before
+attachment. Closing a tab removes its flag. Chrome clears session storage on browser shutdown
+or extension disable. Reloading or updating the extension also clears the flag, and a new attach
+asks the person as usual. The daemon requires an extension that advertises confidential text
+support before it sends the insert command.
+
 Native desktop annotation and recording captures use the same source-owned,
 presence-only password-field probe before reading pixels. Only an explicit
 `false` probe result permits capture; missing, malformed or failed results deny

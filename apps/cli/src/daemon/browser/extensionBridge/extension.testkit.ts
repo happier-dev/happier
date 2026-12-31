@@ -1,10 +1,12 @@
 import { vi } from 'vitest';
 
+type MockTab = { id: number; url: string; title: string; groupId: number; windowId: number; openerTabId?: number };
+
 export function createMockChrome() {
   const storageSession = new Map<string, unknown>();
   const alarmListeners: Array<(alarm: { name: string }) => void> = [];
   const storageLocal = new Map<string, unknown>();
-  const tabs = new Map<number, { id: number; url: string; title: string; groupId: number; windowId: number }>();
+  const tabs = new Map<number, MockTab>();
   const groups = new Map<number, { id: number; title: string; color: string }>();
   const alarms = new Map<string, { periodInMinutes?: number; delayInMinutes?: number }>();
   let nextTabId = 10;
@@ -14,11 +16,17 @@ export function createMockChrome() {
   const connectListeners: Array<(port: unknown) => void> = [];
   const debuggerDetachListeners: Array<(source: { tabId?: number }, reason: string) => void> = [];
   const debuggerEventListeners: Array<(source: { tabId?: number }, method: string, params?: unknown) => void> = [];
+  const tabCreatedListeners: Array<(tab: MockTab) => void> = [];
   const tabUpdatedListeners: Array<(tabId: number, changeInfo: Record<string, unknown>, tab: Record<string, unknown>) => void> = [];
   const tabRemovedListeners: Array<(tabId: number) => void> = [];
   const nativePortMessageListeners: Array<(msg: unknown) => void> = [];
   const nativePortDisconnectListeners: Array<() => void> = [];
   const postedNativeMessages: unknown[] = [];
+
+  function emitTabCreated(tab: MockTab): void {
+    tabs.set(tab.id, tab);
+    tabCreatedListeners.forEach(fn => fn(tab));
+  }
 
   const nativePort = {
     postMessage: vi.fn((msg: unknown) => {
@@ -79,7 +87,7 @@ export function createMockChrome() {
       create: vi.fn(async ({ url }: { url: string; active?: boolean }) => {
         const id = nextTabId++;
         const tab = { id, url, title: 'New Tab', groupId: -1, windowId: 1 };
-        tabs.set(id, tab);
+        emitTabCreated(tab);
         return tab;
       }),
       get: vi.fn(async (tabId: number) => {
@@ -111,6 +119,9 @@ export function createMockChrome() {
       }),
       query: vi.fn(async (query: { groupId?: number } = {}) => [...tabs.values()]
         .filter(tab => query.groupId === undefined || tab.groupId === query.groupId)),
+      onCreated: {
+        addListener: (fn: (tab: MockTab) => void) => tabCreatedListeners.push(fn),
+      },
       onUpdated: {
         addListener: (fn: (tabId: number, changeInfo: Record<string, unknown>, tab: Record<string, unknown>) => void) =>
           tabUpdatedListeners.push(fn),
@@ -139,7 +150,7 @@ export function createMockChrome() {
     debugger: {
       attach: vi.fn(async (_target: { tabId: number }, _requiredVersion: string) => {}),
       detach: vi.fn(async (_target: { tabId: number }) => {}),
-      sendCommand: vi.fn(async (_target: { tabId: number }, method: string): Promise<Record<string, unknown>> => {
+      sendCommand: vi.fn(async (_target: { tabId: number }, method: string, _params?: Record<string, unknown>): Promise<Record<string, unknown>> => {
         if (method === 'Emulation.setFocusEmulationEnabled') return {};
         if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'main-frame' } } };
         if (method === 'Page.createIsolatedWorld') {
@@ -169,7 +180,8 @@ export function createMockChrome() {
     },
     storage: {
       session: {
-        get: vi.fn(async (key: string) => ({ [key]: storageSession.get(key) })),
+        get: vi.fn(async (key: string | null) => key === null ? Object.fromEntries(storageSession) : { [key]: storageSession.get(key) }),
+        remove: vi.fn(async (key: string) => { storageSession.delete(key); }),
         set: vi.fn(async (obj: Record<string, unknown>) => {
           for (const [k, v] of Object.entries(obj)) storageSession.set(k, v);
         }),
@@ -230,9 +242,10 @@ export function createMockChrome() {
     /** Chrome stops the idle extension worker: its listeners go, while tabs, session storage and the badge stay. */
     stopWorker: () => {
       for (const listeners of [groupUpdatedListeners, connectListeners, debuggerDetachListeners, debuggerEventListeners,
-        tabUpdatedListeners, tabRemovedListeners, alarmListeners, nativePortMessageListeners, nativePortDisconnectListeners]) listeners.length = 0;
+        tabCreatedListeners, tabUpdatedListeners, tabRemovedListeners, alarmListeners, nativePortMessageListeners, nativePortDisconnectListeners]) listeners.length = 0;
       chrome.runtime.onMessage.addListener.mockClear();
     },
+    emitTabCreated,
     emitTabRemoved: (tabId: number) => { tabs.delete(tabId); tabRemovedListeners.forEach((fn) => fn(tabId)); },
     emitTabUpdated: (tabId: number, changeInfo: Record<string, unknown>) => {
       const tab = tabs.get(tabId) ?? { id: tabId, url: 'https://example.com', groupId: -1 };

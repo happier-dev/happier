@@ -114,6 +114,7 @@ export type ExtensionBridgeTabLifecycleEvent = Readonly<{
   viewId?: string;
   url?: string;
   mine?: boolean;
+  confidentialityHeld?: true;
   reason?: 'user_revoked' | 'debugger_detached' | 'group_exit' | 'tab_closed' | 'view_closed';
 }>;
 
@@ -125,6 +126,7 @@ export type ExtensionBridgeAttachedTabInventoryItem = Readonly<{
   viewId?: string;
   url?: string;
   mine?: boolean;
+  confidentialityHeld?: true;
 }>;
 
 export type ExtensionBridgeConnectionEvent =
@@ -166,6 +168,7 @@ type BridgeConnection = {
   tabGroups: readonly BrowserBridgeTabGroupSummaryV1[];
   browserName?: 'Chromium' | 'Firefox';
   supportsCdpAutomation?: boolean;
+  supportsConfidentialText?: boolean;
 };
 
 export type ExtensionCdpControlTransport = Omit<BrowserSidecarCdpEventCapableTransport, 'openPage' | 'dispatchPageCommand'> & Readonly<{
@@ -428,6 +431,8 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
       connection.browserName = message.browser === 'chromium' ? 'Chromium'
         : message.browser === 'firefox' ? 'Firefox' : undefined;
       connection.supportsCdpAutomation = isRecord(message.capabilities) && message.capabilities.cdpAutomation === true;
+      connection.supportsConfidentialText = connection.supportsCdpAutomation
+        && isRecord(message.capabilities) && message.capabilities.confidentialText === true;
       connection.tabGroups = connection.supportsCdpAutomation ? parseTabGroups(message.tabGroups) : [];
       if (beside && !connection.supportsCdpAutomation) {
         connection.write({ kind: 'bridge_ready', machineLabel: readMachineLabel() });
@@ -463,6 +468,7 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
             ...(typeof entry.attachmentId === 'string' ? { attachmentId: entry.attachmentId } : {}),
             ...(typeof entry.url === 'string' ? { url: entry.url } : {}),
             ...(typeof entry.mine === 'boolean' ? { mine: entry.mine } : {}),
+            ...(entry.confidentialityHeld === true ? { confidentialityHeld: true } : {}),
           });
         }
       }
@@ -566,6 +572,7 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
         ...(typeof message.attachmentId === 'string' ? { attachmentId: message.attachmentId } : {}),
         ...(typeof message.url === 'string' ? { url: message.url } : {}),
         ...(typeof message.mine === 'boolean' ? { mine: message.mine } : {}),
+        ...(message.confidentialityHeld === true ? { confidentialityHeld: true } : {}),
         ...(event === 'detached' ? { reason } : {}),
       };
       for (const listener of [...lifecycleListeners]) {
@@ -717,6 +724,9 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
     },
     async dispatchPageCommand(input) {
       assertCustody(input);
+      if (input.confidential && activeConnection?.supportsConfidentialText !== true) {
+        throw new BrowserSidecarCdpTransportError('cdp_unavailable', 'Browser bridge cannot retain confidential text protection.', 'not_dispatched');
+      }
       // Re-enabling Page for diagnostics also replaces Chrome's chooser event setting.
       const params = input.method === 'Page.enable'
         ? { ...input.params, enableFileChooserOpenedEvent: true }
@@ -732,6 +742,7 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
           method: input.method,
           ...(params ? { params } : {}),
           ...(input.agentPointer ? { agentPointer: input.agentPointer } : {}),
+          ...(input.confidential ? { confidential: true } : {}),
         },
         { ...input, targetId },
       );

@@ -161,6 +161,7 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
   featureGate?: Pick<BrowserDaemonFeatureGate, 'isEnabled'>;
   readSessionBrowserPolicy?: (sessionId: string) => Promise<AdmittedSessionBrowserPolicyV1 | null>;
   resolveInputControl?: (view: BrowserDaemonControlViewIdentity) => SurfaceInputControl | undefined;
+  restoreConfidentiality?: (view: BrowserDaemonControlViewIdentity) => void;
   /** Whether any registered browser shows this view now. */
   ownsView?: (view: BrowserDaemonControlViewIdentity) => boolean;
 }>): ExtensionBridgeControlAdapter {
@@ -221,10 +222,18 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
     showAddress(view, readSidecarFrameAddress(frame));
   }
 
-  function bindView(binding: BoundExtensionView): BoundExtensionView {
+  function streamedTabTarget(view: BrowserDaemonControlViewIdentity): BrowserViewTargetV1 {
+    const { browserSessionId, viewId } = view;
+    return { kind: 'streamedBrowser', targetId: viewId, streamId: browserViewKey(view), daemonView: { browserSessionId, viewId } };
+  }
+
+  function bindView(binding: BoundExtensionView, confidentialityHeld?: boolean): BoundExtensionView {
     const view: BoundExtensionView = {
       ...binding, frameId: undefined, navigationEvent: undefined,
-      currentUrl: binding.currentUrl ?? (binding.target.kind === 'externalUrl' ? binding.target.url : undefined),
+      target: confidentialityHeld ? streamedTabTarget(binding) : binding.target,
+      currentUrl: confidentialityHeld
+        ? undefined
+        : binding.currentUrl ?? (binding.target.kind === 'externalUrl' ? binding.target.url : undefined),
     };
     if (view.handle.sessionId) {
       view.opened = BrowserViewOpenedEventV1Schema.parse({
@@ -241,6 +250,7 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
         },
       });
     }
+    if (confidentialityHeld) input.restoreConfidentiality?.(view);
     viewsByKey.set(browserViewKey(view), view);
     endedViews.delete(browserViewKey(view));
     emitLifecycle({ browserSessionId: view.browserSessionId, viewId: view.viewId, type: 'bound' });
@@ -340,6 +350,7 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
     sessionId?: string;
     url?: string;
     platform?: BrowserPlatformV1;
+    confidentialityHeld?: true;
   }>): Readonly<{ browserSessionId: string; viewId: string }> {
     const browserSessionId = tabInput.browserSessionId;
     for (const bound of viewsByKey.values()) {
@@ -349,7 +360,9 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
         ...(tabInput.attachmentId ? { attachmentId: tabInput.attachmentId } : {}),
       };
       if (tabInput.sessionId && bound.handle.sessionId !== tabInput.sessionId) {
-        bindView({ ...bound, handle: { ...bound.handle, sessionId: tabInput.sessionId } });
+        bindView({ ...bound, handle: { ...bound.handle, sessionId: tabInput.sessionId } }, tabInput.confidentialityHeld);
+      } else if (tabInput.confidentialityHeld) {
+        input.restoreConfidentiality?.(bound);
       }
       return { browserSessionId, viewId: bound.viewId };
     }
@@ -366,14 +379,13 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
       identity = allocateExtensionViewIdentity(browserSessionId, tabInput);
     }
     const { viewId } = identity;
-    const key = browserViewKey(identity);
     const url = BrowserHttpUrlV1Schema.safeParse(tabInput.url);
     bindView({
       browserSessionId: tabInput.browserSessionId,
       viewId,
       target: url.success
         ? { kind: 'externalUrl', targetId: `ext:${tabInput.targetId}`, url: url.data }
-        : { kind: 'streamedBrowser', targetId: viewId, streamId: key, daemonView: identity },
+        : streamedTabTarget(identity),
       platform: tabInput.platform ?? 'desktop',
       ...(identity === replay || (identity !== named && identity.viewId !== attachment.viewId) ? { targetAlias: true } : {}),
       handle: {
@@ -382,7 +394,7 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
         ...(tabInput.sessionId ? { sessionId: tabInput.sessionId } : {}),
       },
       navigationGeneration: 0,
-    });
+    }, tabInput.confidentialityHeld);
     return identity;
   }
 
@@ -407,6 +419,7 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
         ...(event.attachmentId ? { attachmentId: event.attachmentId } : {}),
         ...(event.sessionId ? { sessionId: event.sessionId } : {}),
         ...(event.url ? { url: event.url } : {}),
+        confidentialityHeld: event.confidentialityHeld,
       });
       return;
     }
@@ -454,6 +467,7 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
           ...(item.attachmentId ? { attachmentId: item.attachmentId } : {}),
           ...(item.sessionId ? { sessionId: item.sessionId } : {}),
           ...(item.url ? { url: item.url } : {}),
+          confidentialityHeld: item.confidentialityHeld,
         });
       }
     }
@@ -595,7 +609,7 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
   }
 
   /** The tab stays open in its group and keeps serving the agent, under its own name. */
-  function rehomeView(bound: BoundExtensionView): BrowserDaemonControlViewIdentity {
+  function rehomeView(bound: BoundExtensionView, confidentialityHeld?: boolean): BrowserDaemonControlViewIdentity {
     const identity = allocateExtensionViewIdentity(bound.browserSessionId, bound.handle, bound.viewId);
     const { targetAlias: _releasedAlias, ...retained } = bound;
     const target = bound.target.kind === 'streamedBrowser'
@@ -604,7 +618,7 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
     bindView({
       ...retained, ...identity, target,
       ...(identity.viewId !== extensionAttachmentViewId(bound.handle) ? { targetAlias: true } : {}),
-    });
+    }, confidentialityHeld);
     return identity;
   }
 
@@ -613,8 +627,9 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
     endedViews.delete(key);
     const bound = viewsByKey.get(key);
     if (!bound) return;
+    const confidentialityHeld = input.resolveInputControl?.(bound)?.hasConfidentialityHold();
     unbindView(bound, true);
-    rehomeView(bound);
+    rehomeView(bound, confidentialityHeld);
   }
 
   function subscribeViewLifecycle(listener: (event: BrowserDaemonViewLifecycleEvent) => void): () => void {
@@ -643,6 +658,7 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
           viewId: command.viewId,
         });
         const replaced = viewsByKey.get(browserViewKey(command));
+        const replacedHold = replaced && input.resolveInputControl?.(replaced)?.hasConfidentialityHold();
         if (replaced) unbindView(replaced);
         const bound = bindView({
           browserSessionId: command.browserSessionId,
@@ -658,7 +674,7 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
             await input.bridge.closeTab({ ...scope, ...replaced.handle });
           } catch (error) {
             const failure = mapBridgeErrorToCommandFailure(command.commandId, error).error;
-            const retained = failure.code === 'tab_still_open' ? rehomeView(replaced) : replaced;
+            const retained = failure.code === 'tab_still_open' ? rehomeView(replaced, replacedHold) : replaced;
             cleanupFailure = { viewId: retained.viewId, error: failure };
           }
         }

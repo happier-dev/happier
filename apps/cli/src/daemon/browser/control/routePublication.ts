@@ -236,6 +236,7 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
         featureGate: browserDaemonFeatureGate,
         readSessionBrowserPolicy: readExtensionBridgeSessionPolicy,
         resolveInputControl: resolveBrowserInputControl,
+        restoreConfidentiality: browserAutomationOwners.restoreConfidentiality,
         ownsView: (view) => browserControlBroker.ownsView(view),
       })
     : null;
