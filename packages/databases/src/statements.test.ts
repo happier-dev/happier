@@ -38,3 +38,25 @@ describe('Console statement boundaries', () => {
         }
     });
 });
+
+it.each([
+    ['bigquery', 'SELECT @day AS d, @day AS e', ['@day']],
+    ['bigquery', 'SELECT @from, @from, ?', ['@from', '?']],
+    ['bigquery', `SELECT '?' , "a@b", \`x?@y\``, []],
+    ['duckdb', 'SELECT $1, $1', ['$1']],
+    ['duckdb', 'SELECT ?, ?', ['?', '?']],
+    ['duckdb', 'SELECT ?1, ?1', ['?1']],
+    ['duckdb', 'SELECT $day, $DAY', ['$day']],
+    ['duckdb', 'SELECT $2, ?1', ['?1', '$2']],
+    ['duckdb', 'SELECT /* outer /* ? */ $inside */ $1', ['$1']],
+    ['duckdb', 'SELECT $tag$ ? $name $tag$', []],
+    ['bigquery', "SELECT @day, 'incomplete", []],
+    ['duckdb', "SELECT $day, 'incomplete", []],
+    ['clickhouse', 'SELECT ?', []],
+    ['other-plugin-engine', 'SELECT ?', []],
+] as const)('projects %s fields without rewriting %s', (engine, sql, placeholders) => {
+    const [statement, extra] = databaseConsoleStatementsV1(sql, engine);
+    expect(extra).toBeUndefined();
+    expect(statement).toMatchObject({ start: 0, end: sql.length });
+    expect(statement?.parameterSlots.map(slot => slot.placeholder)).toEqual(placeholders);
+});

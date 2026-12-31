@@ -1,4 +1,4 @@
-import { bigQueryParameterSlots, databaseConsoleStatementsV1, type DatabaseStatementParameterSlotV1 } from '@happier-dev/databases/statements';
+import { databaseConsoleStatementsV1, type DatabaseStatementParameterSlotV1 } from '@happier-dev/databases/statements';
 import type { DatabaseValueV1 } from '@happier-dev/plugin-sdk/database';
 
 /** A definition names an actual slot. Raw SQL operands also carry unused native positions. */
@@ -11,14 +11,13 @@ export function nativeStatementParameters(
     return Array.from(indexed, value => value ?? { type: 'text', value: '' });
 }
 
-export function savedQueryParameterKey({ index, placeholder }: DatabaseStatementParameterSlotV1, engine: string): number | string {
-    return engine === 'postgresql' || placeholder.startsWith('?') ? index : placeholder;
+export function savedQueryParameterKey({ index, placeholder, name }: DatabaseStatementParameterSlotV1, engine: string): number | string {
+    return name ?? (engine === 'postgresql' || engine === 'duckdb' || placeholder.startsWith('?') ? index : placeholder);
 }
 
 export function savedQueryParameterKeys(sql: string, engine: string, count: number): readonly (number | string | undefined)[] {
-    const slots = engine === 'sqlite' ? databaseConsoleStatementsV1(sql, engine)[0]?.parameterSlots
-        : engine === 'bigquery' ? bigQueryParameterSlots(sql) : undefined;
-    if (engine === 'sqlite' || engine === 'bigquery') {
+    if (engine === 'sqlite' || engine === 'bigquery' || engine === 'duckdb') {
+        const slots = databaseConsoleStatementsV1(sql, engine)[0]?.parameterSlots;
         return Array.from({ length: count }, (_, position) => {
             const slot = slots?.[position];
             return slot && savedQueryParameterKey(slot, engine);

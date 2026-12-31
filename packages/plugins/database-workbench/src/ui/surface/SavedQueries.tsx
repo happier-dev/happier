@@ -54,7 +54,6 @@ import {
   canAttestSavedQuery,
   isOwnSavedQuery,
   listedSavedQueryRevisions,
-  retainBigQueryParameters,
   savedQueryRowKey,
   listSavedQueries,
   listSavedQueryTeams,
@@ -305,11 +304,7 @@ export function SaveQueryFlow(
       ...(value ? { defaultValue: value } : {}),
     };
   });
-  // BigQuery has no editable Console slots. Keep applicable definitions supplied by the saved revision.
-  const parameters = slots.length === 0 && saved && savedSql !== undefined
-    ? descriptor.engine === 'bigquery' ? retainBigQueryParameters(savedSql, statement, saved.parameters)
-      : statement === savedSql ? saved.parameters : slotParameters
-    : slotParameters;
+  const parameters = slots.length === 0 && saved && statement === savedSql ? saved.parameters : slotParameters;
   const team = Array.isArray(teams)
     ? teams.find((candidate) => candidate.id === audience)
     : undefined;

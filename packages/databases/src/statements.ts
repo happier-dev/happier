@@ -42,24 +42,23 @@ export function databaseConsoleStatementsV1(sql: string, engine: string, options
             return { ...range, parameterSlots: projectDatabaseParameterSlots(sql, engine, tokens, start, cursor) };
         });
     }
-    return [{ ...providerStatementRange(sql), parameterSlots: [] }];
+    const range = providerStatementRange(sql);
+    if (engine === 'bigquery' || engine === 'duckdb') {
+        try {
+            const { tokens } = scanSqlStatements(sql, engine);
+            return [{ ...range, parameterSlots: projectDatabaseParameterSlots(sql, engine, tokens) }];
+        } catch (error) {
+            if (!(error instanceof DatabaseStatementError)) throw error;
+            // A provider can still read syntax this Console projection does not understand.
+        }
+    }
+    return [{ ...range, parameterSlots: [] }];
 }
 
 export function postgresqlStatementRanges(sql: string): readonly DatabaseStatementRange[] {
     const ranges: DatabaseStatementRange[] = [];
     psqlInputScanner('statements', { statement: range => ranges.push(range) }).write(sql, true);
     return ranges;
-}
-
-/** Read BigQuery bind identities for saved definitions while leaving statement admission to BigQuery. */
-export function bigQueryParameterSlots(sql: string): readonly DatabaseStatementParameterSlotV1[] | undefined {
-    try {
-        const { tokens } = scanSqlStatements(sql, 'bigquery');
-        return projectDatabaseParameterSlots(sql, 'bigquery', tokens);
-    } catch (error) {
-        if (error instanceof DatabaseStatementError) return undefined;
-        throw error;
-    }
 }
 
 /** Contributed engines own their parser. Keep the editor draft intact for that parser. */

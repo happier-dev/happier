@@ -1005,7 +1005,7 @@ describe('saved queries in the Console', () => {
       sql: 'SELECT @period AS period, @region AS region, @limit_value AS row_limit',
       aliasEdit: 'SELECT @period AS selected_period, @region AS region, @limit_value AS row_limit',
       placeholderEdit: "SELECT @`region` AS region, @period AS selected_period, @category AS category, '''it's @limit_value''' AS row_limit",
-      retained: [1, 0], added: [], positional: false,
+      retained: [1, 0], added: [{ name: 'category' }], positional: false,
     },
     {
       dialect: 'SQLite named', address: undefined,
@@ -1294,6 +1294,7 @@ describe('saved queries in the Console', () => {
   });
 
   it.each(['duckdb', 'bigquery'] as const)('runs a typed saved %s question through its provider', async (engine) => {
+    const placeholder = engine === 'bigquery' ? '@day' : '$1';
     const requests: unknown[] = [];
     let address = 'bigquery://fixture@fixture-project?location=EU';
     if (engine === 'duckdb') {
@@ -1307,16 +1308,17 @@ describe('saved queries in the Console', () => {
         expect(url.origin).toBe('https://bigquery.googleapis.com');
         if (url.pathname.endsWith('/jobs') && init.method === 'POST') {
           const body = JSON.parse(String(init.body));
-          if (body.configuration?.dryRun) return Response.json({ statistics: { query: { statementType: "SELECT" } } });
+          if (body.configuration?.dryRun) return Response.json({ statistics: { query: { statementType: 'SELECT' } } });
           requests.push(body);
-          return Response.json({ error: { errors: [{ reason: 'bytesBilledLimitExceeded' }] } }, { status: 400 });
+          const reason = body.configuration?.query.query === 'SELECT @from, @from, ?' ? 'invalidQuery' : 'bytesBilledLimitExceeded';
+          return Response.json({ error: { errors: [{ reason }] } }, { status: 400 });
         }
         throw new Error('Unexpected BigQuery request');
       });
       cleanups.push(async () => { vi.unstubAllGlobals(); });
     }
     const remote = await daemon(undefined, true, address, engine === 'duckdb' ? duckDbEngine : bigQueryEngine);
-    const { control, instance, targetKey } = await mountConsole({
+    const { control, page, instance, targetKey } = await mountConsole({
       sql: '', remote, holdSqliteConnection: true,
       descriptor: { ...connectionDescriptor(), engine },
     });
@@ -1325,48 +1327,89 @@ describe('saved queries in the Console', () => {
     const expected = (sql: string, value: string, result: unknown, moved = false) => {
       if (engine === 'bigquery') {
         expect(requests.splice(0)).toMatchObject([{ configuration: { query: {
-          query: sql, parameterMode: 'POSITIONAL',
-          queryParameters: [{ parameterType: { type: 'INT64' }, parameterValue: { value } }],
+          query: sql, parameterMode: 'NAMED',
+          queryParameters: [{ name: 'day', parameterType: { type: 'INT64' }, parameterValue: { value } }],
         } } }]);
       } else {
         expect(result).toMatchObject({ ok: true, results: [{ rows: [{ cells: [
-          ...(moved ? [integer('1')] : []), integer(value),
+          ...(moved ? [integer('1')] : []), integer(value), integer(value),
         ] }] }] });
       }
     };
-    const run = (input: JsonValue) => remote.invoke(databaseActionLocalIdV1(DATABASE_STATEMENT_RUN_ACTION_ID_V1), input);
-    const read = SavedDatabaseQueryReadResultV1Schema;
-    const ref = ({ ownerAccountId, rowId, revision }: ReturnType<typeof read.parse>) => ({ ownerAccountId, rowId, revision });
-    const save = async (sql: string, value: string, editing?: ReturnType<typeof ref>) => read.parse(await remote.invoke(
-      SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1, {
-        label: 'Typed question', connectionRef, sql, parameters: [{ name: '?1', defaultValue: integer(value) }],
-        ...(editing ? { previous: editing } : {}),
-      },
-    ));
-    const reopenAndRun = async (query: ReturnType<typeof read.parse>) => {
-      await act(async () => console.newQuery());
-      const saved = read.parse(await remote.invoke(SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1, ref(query)));
-      const sql = saved.sql;
-      if (sql === undefined) throw new Error('Expected the saved SQL');
-      await act(async () => console.openSaved({ ...saved, sql }));
-      await settle();
+
+    const run = async () => {
       await act(async () => control.press('Run'));
       await settle();
-      return console.execution.get('run').result;
+      return console.execution.get('run');
     };
-    // These contributed dialects do not expose positional parameter fields in the Console.
-    // Send the typed inputs via the same Actions that serve the Workbench.
-    const sql = engine === 'duckdb' ? 'SELECT CAST(? AS BIGINT) AS answer' : 'SELECT ? AS answer';
-    await act(async () => console.setText(sql));
-    expected(sql, '7', await run({ operation: 'statement.run', mode: 'read', target: { kind: 'connection', ...connectionRef }, statement: { sql, parameters: [integer('7')] } }));
-    const saved = await save(sql, '7');
-    expected(sql, '7', await reopenAndRun(saved));
-    expected(sql, '9', await run({ operation: 'statement.run', mode: 'read', savedQuery: ref(saved), parameters: [integer('9')] }));
-    const movedSql = sql.replace('SELECT ', 'SELECT 1 AS marker, ');
-    await act(async () => console.setText(movedSql));
-    const moved = await save(movedSql, '9', ref(saved));
-    expect(moved.revision).toBe(saved.revision + 1);
-    expected(movedSql, '9', await reopenAndRun(moved), true);
+    const read = SavedDatabaseQueryReadResultV1Schema;
+    const save = async (first = false) => {
+      await page.press(await page.getByRole('button', { name: 'Save query' }));
+      await settle();
+      if (first) await act(async () => typeInto('Name', 'Typed question'));
+      await act(async () => control.press('Save query'));
+      await settle();
+      return read.parse(console.saved.get('saved'));
+    };
+    const reopen = async ({ ownerAccountId, rowId, revision }: ReturnType<typeof read.parse>) => {
+      await act(async () => console.newQuery());
+      const saved = read.parse(await remote.invoke(SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1, { ownerAccountId, rowId, revision }));
+      if (saved.sql === undefined) throw new Error('Expected the saved SQL');
+      const sql = saved.sql;
+      await act(async () => console.openSaved({ ...saved, sql }));
+      await settle();
+    };
+    const originalSql = `SELECT ${placeholder} AS answer, ${placeholder} AS again`;
+    const movedSql = originalSql.replace('SELECT ', 'SELECT 1 AS marker, ');
+    const edit = async (sql: string) => {
+      await act(async () => console.setText(sql));
+      await settle();
+    };
+    const field = `Value of ${placeholder}`;
+    await edit(originalSql);
+    await page.getByRole('textbox', { name: field });
+    await page.press(await page.getByRole('button', { name: `Type of ${placeholder}: text` }));
+    await settle();
+    await page.press(await page.getByRole('menuitemradio', { name: 'integer' }));
+    await settle();
+    await act(async () => typeInto(field, '7'));
+    expected(originalSql, '7', (await run()).result);
+    const first = await save(true);
+    await reopen(first);
+    expected(originalSql, '7', (await run()).result);
+    await act(async () => typeInto(field, '9'));
+    expected(originalSql, '9', (await run()).result);
+    await edit(movedSql);
+    const moved = await save();
+    expect(moved.revision).toBe(first.revision + 1);
+    await reopen(moved);
+    expected(movedSql, '9', (await run()).result, true);
+
+    await edit(movedSql.replace(' AS answer', ' AS cleared_answer'));
+    await act(async () => typeInto(field, ''));
+    expect((await run()).error?.code).toBe('invalid_parameters');
+    expect(requests).toEqual([]);
+    const cleared = await save();
+    expect(cleared.parameters).toEqual([{ name: engine === 'bigquery' ? 'day' : placeholder }]);
+    await reopen(cleared);
+    expect((await run()).error?.code).toBe('database_saved_query_parameter_missing');
+    expect(requests).toEqual([]);
+
+    if (engine === 'bigquery') {
+      await act(async () => console.newQuery());
+      const mixed = 'SELECT @from, @from, ?';
+      await edit(mixed);
+      await act(async () => typeInto('Value of @from', 'left'));
+      await act(async () => typeInto('Value of ?', 'right'));
+      expect((await run()).result).toMatchObject({ ok: false });
+      expect(requests.splice(0)).toMatchObject([{ configuration: { query: {
+        query: mixed, parameterMode: 'NAMED',
+        queryParameters: [
+          { name: 'from', parameterValue: { value: 'left' } },
+          { parameterValue: { value: 'right' } },
+        ],
+      } } }]);
+    }
   });
 
   it.each([
