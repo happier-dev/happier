@@ -18,16 +18,44 @@ import type { ReturnedResultsItem } from './ReturnedResults';
 export type FinishedReviewRound = Readonly<{
     key: string;
     reference: ReturnedReviewReference;
+    /** What `reference.fact` says, in its parts. */
+    kind: string;
+    /** Null while the Review has one round. */
+    round: string | null;
+    outcome: string | null;
+    subject?: NonNullable<OpenedReviewListRow['rounds']>[number]['subject'];
     at: number;
     /** The conversation whose work was reviewed. */
     sessionId: string | null;
     route: ReturnType<typeof reviewViewRoute>;
 }>;
 
-type FinishedReviews = Readonly<{ rounds: readonly FinishedReviewRound[]; loading: boolean; failed: boolean; retry: () => void }>;
+/** A Review that needs this person: an answer asked of them, or findings to decide. */
+export type WaitingReview = Readonly<{
+    key: string;
+    icon: ReturnedReviewReference['icon'];
+    title: string;
+    /** What it asks first: a phone cuts the line's end. The mark shows the kind, `label` says it. */
+    facts: readonly string[];
+    label: string;
+    at: number;
+    route: ReturnType<typeof reviewViewRoute>;
+}>;
 
-const NO_ROUNDS: readonly FinishedReviewRound[] = Object.freeze([]);
-const NO_IDS: readonly string[] = Object.freeze([]);
+/** The Reviews of one place, parted once: what waits for this person, and the rounds that came back. */
+export type PlacedReviews = Readonly<{
+    waiting: readonly WaitingReview[];
+    /** All that wait, also those not shown here. */
+    waitingCount: number;
+    rounds: readonly FinishedReviewRound[];
+    /** False until the Home said which Reviews there are: one of them may be asking. */
+    known: boolean;
+    loading: boolean;
+    failed: boolean;
+    retry: () => void;
+}>;
+
+const NO_ROWS: readonly OpenedReviewListRow[] = Object.freeze([]);
 const NO_REQUEST = Object.freeze({ limit: 1 });
 
 type CameBackItem = ReturnedResultsItem & Required<Pick<ReturnedResultsItem, 'cameBack'>>;
@@ -38,68 +66,94 @@ export function newestCameBack(results: readonly CameBackItem[], reviews: readon
     return [...results, ...reviews].sort((left, right) => right.cameBack.at - left.cameBack.at).slice(0, limit);
 }
 
-function readFinishedRounds(row: OpenedReviewListRow, serverId: string): FinishedReviewRound[] {
+const readKind = () => t('detailsSurface.review.title');
+const readRoundWord = (row: OpenedReviewListRow, ordinal: number) => row.currentRoundOrdinal > 1
+    ? t('reviewWalkthrough.detail.round', { round: ordinal }) : null;
+
+/** The finished rounds of one Review, newest first. While somebody's answer is owed, the newest round isn't back yet. */
+export function readFinishedRounds(row: OpenedReviewListRow, serverId: string): FinishedReviewRound[] {
     // A Review this device can't open says only how its newest round stands.
-    const rounds = row.rounds ?? [{ ordinal: row.currentRoundOrdinal, state: row.state, finishedAt: row.finishedAt }];
-    const kind = t('detailsSurface.review.title');
-    // Only people's answers are open and nothing was found: Needs you asks for them, nothing came back yet.
-    const unanswered = row.counts.total === 0 && (row.needsYou.requestedVerdict || row.needsYou.waitingForRequiredPerson === true);
-    return rounds.flatMap(({ ordinal, state, finishedAt }) => {
+    const rounds: NonNullable<OpenedReviewListRow['rounds']> = row.rounds ?? [{ ordinal: row.currentRoundOrdinal, state: row.state, finishedAt: row.finishedAt }];
+    const kind = readKind();
+    const answerOwed = row.needsYou.needsYou || row.needsYou.waitingForRequiredPerson === true;
+    return rounds.flatMap(({ ordinal, state, finishedAt, subject }) => {
         if ((state !== 'completed' && state !== 'partial') || finishedAt === null) return [];
         const current = ordinal === row.currentRoundOrdinal;
-        if (current && unanswered) return [];
-        const outcome = current ? reviewRowFact(row)?.label : null;
+        if (current && answerOwed) return [];
+        // The list has the outcome of the newest round alone.
+        const outcome = current ? reviewRowFact(row)?.label ?? null : null;
+        const round = readRoundWord(row, ordinal);
         return [{
             key: `review:${row.reviewId}:${ordinal}`,
             reference: { kind: 'review' as const, icon: reviewSubjectIcon(row), title: row.openedTitle || kind,
-                fact: joinHappierFacts(row.openedTitle ? kind : null,
-                    row.currentRoundOrdinal > 1 ? t('reviewWalkthrough.detail.round', { round: ordinal }) : null, outcome) },
+                fact: joinHappierFacts(row.openedTitle ? kind : null, round, outcome) },
+            kind,
+            round,
+            outcome,
+            ...(subject ? { subject } : {}),
             at: finishedAt,
             sessionId: row.sourceSessionId ?? null,
             route: reviewViewRoute(row.reviewId, { serverId, roundOrdinal: ordinal }),
         }];
-    });
+    }).sort((left, right) => right.at - left.at);
 }
 
-function useFinishedRounds(serverId: string, list: ReturnType<typeof useReviewList>): FinishedReviews {
-    const { items, error, status, refresh } = list;
-    const rounds = React.useMemo(() => items?.length
-        ? items.flatMap(row => readFinishedRounds(row, serverId)).sort((left, right) => right.at - left.at) : NO_ROUNDS, [items, serverId]);
-    const retry = React.useCallback(() => { void refresh(); }, [refresh]);
-    // A Home without Reviews has none to miss.
-    return { rounds, loading: status === 'loading', failed: error !== null && error.kind !== 'unsupported', retry };
-}
-
-/** The finished Reviews of one conversation's work. */
-export function useSessionFinishedReviews({ serverId, sessionId }: SessionAddress, { enabled, limit }: Readonly<{ enabled: boolean; limit: number }>): FinishedReviews {
-    const scope = useActiveServerAccountScope(serverId);
-    const list = useReviewList({ sourceSessionId: sessionId, limit, includeRoundEvidence: true }, { scope, enabled });
-    return useFinishedRounds(serverId, list);
-}
-
-/**
- * The finished Reviews of a Project's conversations. The Home doesn't know which conversations a Project holds: the
- * newest Reviews' own facts say it here, and only the few that are shown are opened.
- */
-export function useProjectFinishedReviews({ serverId, belongs, enabled, limit }: Readonly<{
-    serverId: string;
-    belongs: (sessionId: string) => boolean;
-    enabled: boolean;
-    limit: number;
-}>): FinishedReviews {
-    const scope = useActiveServerAccountScope(serverId);
-    const newest = useReviewList({ limit: REVIEW_LIST_PAGE_LIMIT_DEFAULT_V1 }, { scope, enabled });
-    const ids = React.useMemo(() => newest.items?.filter(({ sourceSessionId }) => sourceSessionId && belongs(sourceSessionId))
-        .slice(0, limit).map(({ reviewId }) => reviewId) ?? NO_IDS, [belongs, limit, newest.items]);
-    const list = useReviewList(ids.length > 0 ? { reviewIds: [...ids], limit, includeRoundEvidence: true } : NO_REQUEST,
-        { scope, enabled: enabled && ids.length > 0 });
-    const opened = useFinishedRounds(serverId, list);
-    const { refresh, status, error } = newest;
-    const { retry } = opened;
+function readWaitingReview(row: OpenedReviewListRow, serverId: string): WaitingReview {
+    const kind = readKind();
+    const facts = [reviewRowFact(row)?.label, readRoundWord(row, row.currentRoundOrdinal)].filter(fact => fact != null);
     return {
-        rounds: ids.length > 0 ? opened.rounds : NO_ROUNDS,
-        loading: status === 'loading' || (ids.length > 0 && opened.loading),
-        failed: (error !== null && error.kind !== 'unsupported') || (ids.length > 0 && opened.failed),
-        retry: React.useCallback(() => { void refresh(); retry(); }, [refresh, retry]),
+        key: `review:${row.reviewId}`,
+        icon: reviewSubjectIcon(row),
+        title: row.openedTitle || kind,
+        facts,
+        label: joinHappierFacts(row.openedTitle, kind, ...facts),
+        at: row.updatedAt,
+        route: reviewViewRoute(row.reviewId, { serverId }),
     };
+}
+
+type PlacedReviewsOptions = Readonly<{ enabled: boolean; limit: number }>;
+
+/** The newest Reviews' own facts say what waits and what is over; only the few that are shown are opened. */
+function usePlacedReviews(serverId: string, sourceSessionId: string | undefined, belongs: ((sessionId: string) => boolean) | undefined,
+    { enabled, limit }: PlacedReviewsOptions): PlacedReviews {
+    const scope = useActiveServerAccountScope(serverId);
+    const { items, status, error, refresh } = useReviewList({ limit: REVIEW_LIST_PAGE_LIMIT_DEFAULT_V1,
+        ...(sourceSessionId === undefined ? {} : { sourceSessionId }) }, { scope, enabled });
+    const here = React.useMemo(() => !belongs ? items ?? NO_ROWS
+        : items?.filter(row => row.sourceSessionId && belongs(row.sourceSessionId)) ?? NO_ROWS, [belongs, items]);
+    const ids = React.useMemo(() => {
+        const waits = here.filter(row => row.needsYou.needsYou);
+        const others = here.filter(row => !row.needsYou.needsYou);
+        return [...waits.slice(0, limit), ...others.slice(0, limit)].map(row => row.reviewId);
+    }, [here, limit]);
+    const shows = ids.length > 0;
+    const opened = useReviewList(shows ? { reviewIds: ids, limit: ids.length, includeRoundEvidence: true } : NO_REQUEST, { scope, enabled: enabled && shows });
+    const rows = shows ? opened.items ?? NO_ROWS : NO_ROWS;
+    const placed = React.useMemo(() => ({
+        waiting: rows.filter(row => row.needsYou.needsYou).map(row => readWaitingReview(row, serverId)),
+        rounds: rows.flatMap(row => readFinishedRounds(row, serverId)).sort((left, right) => right.at - left.at),
+    }), [rows, serverId]);
+    const waitingCount = React.useMemo(() => here.reduce((count, row) => count + Number(row.needsYou.needsYou), 0), [here]);
+    // A Home without Reviews has none to miss.
+    const unsupported = error?.kind === 'unsupported';
+    const readAgain = opened.refresh;
+    return {
+        ...placed,
+        waitingCount,
+        known: unsupported || (items !== null && error === null),
+        loading: status === 'loading' || (shows && opened.status === 'loading'),
+        failed: (error !== null && !unsupported) || (shows && opened.error !== null && opened.error.kind !== 'unsupported'),
+        retry: React.useCallback(() => { void refresh(); void readAgain(); }, [readAgain, refresh]),
+    };
+}
+
+/** The Reviews of one conversation's work. */
+export function useSessionReviews({ serverId, sessionId }: SessionAddress, options: PlacedReviewsOptions): PlacedReviews {
+    return usePlacedReviews(serverId, sessionId, undefined, options);
+}
+
+/** The Reviews of a Project's conversations. The Home doesn't know which conversations a Project holds: the caller does. */
+export function useProjectReviews({ serverId, belongs, ...options }: Readonly<{ serverId: string; belongs: (sessionId: string) => boolean }> & PlacedReviewsOptions): PlacedReviews {
+    return usePlacedReviews(serverId, undefined, belongs, options);
 }

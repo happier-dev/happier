@@ -267,6 +267,8 @@ describe('What came back in a Project', () => {
         reviews = [
             { reviewId: 'other-shop', sourceSessionId: 'elsewhere', rounds: [{ state: 'completed', finishedAt: 9 }] },
             { reviewId: 'letter', sourceSessionId: 'here', rounds: [{ state: 'completed', finishedAt: 1 }, { state: 'completed', finishedAt: 3 }] },
+            { reviewId: 'asked', sourceSessionId: 'here', rounds: [{ state: 'completed', finishedAt: 4, asksYou: true }] },
+            { reviewId: 'asked-elsewhere', sourceSessionId: 'elsewhere', rounds: [{ state: 'completed', finishedAt: 4, asksYou: true }] },
         ];
         const { ProjectSinceYouWereHereWidgetBody } = await import('@/components/projects/widgets/ProjectSinceYouWereHereWidgetBody');
         const page = await renderScreen(<ProjectSinceYouWereHereWidgetBody target={{ kind: 'project', projectKey: 'anchor', checkout: workspaceRef }} serverId={serverId} testID="since" />);
@@ -274,8 +276,12 @@ describe('What came back in a Project', () => {
             await vi.waitFor(() => expect(page.findByTestId('since.cameBack.review:letter:2')).not.toBeNull());
             expect(page.findByTestId('since.cameBack.review:letter:1')).not.toBeNull();
             expect(page.findByTestId('since.cameBack.review:other-shop:1')).toBeNull();
+            expect(page.findByTestId('since.needsYou.review:asked')).not.toBeNull();
+            expect(page.findByTestId('since.needsYou.review:asked-elsewhere')).toBeNull();
+            expect(page.findByTestId('since.cameBack.review:asked:1')).toBeNull();
+            expect(page.findByTestId('since.empty')).toBeNull();
             // Only the Reviews that are shown are opened.
-            expect(reviewReads.filter(read => read.includeRoundEvidence !== undefined || read.reviewIds).map(read => read.reviewIds)).toEqual([['letter']]);
+            expect(reviewReads.filter(read => read.includeRoundEvidence !== undefined || read.reviewIds).map(read => read.reviewIds)).toEqual([['asked', 'letter']]);
         } finally { await page.unmount(); }
     });
 });

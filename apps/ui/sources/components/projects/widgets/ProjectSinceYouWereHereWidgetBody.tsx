@@ -22,7 +22,8 @@ import { readReturnedArtifactReference } from '@/components/results/returnedResu
 import { useReturnedRunsRead } from '@/components/results/returnedRunName';
 import { useReturnedResults, type ReturnedResultsScope } from '@/components/results/useReturnedResults';
 import { ResultSheet, ReturnedResults } from '@/components/results/ReturnedResults';
-import { newestCameBack, useProjectFinishedReviews } from '@/components/results/useFinishedReviews';
+import { newestCameBack, useProjectReviews } from '@/components/results/useFinishedReviews';
+import { WaitingReviewCard } from '@/components/results/WaitingReviewCard';
 import { KeptPagesSection } from '@/components/sessions/board/kept/KeptPagesGroup';
 import { useKeptPages } from '@/components/sessions/board/kept/useKeptPages';
 import { OverviewGroup, OverviewRowCard } from '@/components/sessions/companion/overview/OverviewGroup';
@@ -89,7 +90,7 @@ function Groups({ workspaceRef, scope, presented, testID }: Readonly<{
     const shown = React.useMemo(() => results.rows.slice(0, GROUP_ROWS), [results.rows]);
     useReturnedRunsRead(shown, presented);
     const keptHere = React.useCallback((sessionId: string) => belongsToProject({ serverId, sessionId }), [belongsToProject, serverId]);
-    const reviews = useProjectFinishedReviews({ serverId, belongs: keptHere, enabled: presented, limit: GROUP_ROWS });
+    const reviews = useProjectReviews({ serverId, belongs: keptHere, enabled: presented, limit: GROUP_ROWS });
     const items = React.useMemo(() => newestCameBack(shown.map(row => ({
         key: row.key,
         testID: `${testID}.cameBack.${row.key}`,
@@ -114,7 +115,10 @@ function Groups({ workspaceRef, scope, presented, testID }: Readonly<{
     useWidgetFrameResourceActivity(waiting);
     const failed = failedSources.length > 0 || results.failed || reviews.failed;
     const repeats = useFailureRepeats(didntWork, navigate, presented);
-    const empty = needsYou.length + repeats.rows.length + kept.entries.length + items.length === 0;
+    const waitingCount = needsYou.length + reviews.waitingCount;
+    // A Review counts as soon as the Home names it; its row comes once it is opened. No heading stands alone until then.
+    const asks = waitingCount > GROUP_ROWS || needsYou.length + reviews.waiting.length > 0;
+    const empty = waitingCount + repeats.rows.length + kept.entries.length + items.length === 0;
     const lastVisit = useLastProjectVisit(scope, presented);
     useWidgetFrameBodyCaption(lastVisit === null ? false : describeVisit(lastVisit, Date.now()));
     const [allFailures, showAllFailures] = React.useState(false);
@@ -127,16 +131,17 @@ function Groups({ workspaceRef, scope, presented, testID }: Readonly<{
     const failures = allFailures ? repeats.rows : repeats.rows.slice(0, GROUP_ROWS);
     return (
         <View testID={testID} style={[styles.groups, phone && styles.groupsOnPhone]}>
-            {needsYou.length > 0 ? (
+            {asks ? (
                 <OverviewGroup testID={`${testID}.needsYou`} title={describeWorkStatusBucket('needs_you')} history={history}>
-                    {needsYou.length > GROUP_ROWS ? (
+                    {waitingCount > GROUP_ROWS ? (
                         // Many questions are answered in the Inbox: one card keeps what else happened in sight.
                         <OverviewRowCard><InboxWorkRow testID={`${testID}.needsYou.inbox`} mark={<Icon name="tray" size={18} />}
-                            title={t('sessionCompanion.overview.waitInInbox', { count: needsYou.length })} onPress={() => navigate('/inbox')}
+                            title={t('sessionCompanion.overview.waitInInbox', { count: waitingCount })} onPress={() => navigate('/inbox')}
                             trailingAccessory={<Icon name="caret-right" size={15} color={theme.colors.text.primary} />} /></OverviewRowCard>
-                    ) : <QuestionsLeftToYou serverId={serverId} groups={waitingWork}>{needsYou.map(row => <ResultSheet key={rowKey(row)}><WaitingRow row={row} serverId={serverId} navigate={navigate} /></ResultSheet>)}</QuestionsLeftToYou>}
+                    ) : <><QuestionsLeftToYou serverId={serverId} groups={waitingWork}>{needsYou.map(row => <ResultSheet key={rowKey(row)}><WaitingRow row={row} serverId={serverId} navigate={navigate} /></ResultSheet>)}</QuestionsLeftToYou>
+                        {reviews.waiting.map(review => <WaitingReviewCard key={review.key} review={review} testID={`${testID}.needsYou.${review.key}`} />)}</>}
                 </OverviewGroup>
-            ) : waiting || failedSources.length > 0 || failures.length > 0 ? null : (
+            ) : waiting || waitingCount > 0 || failedSources.length > 0 || reviews.failed || failures.length > 0 ? null : (
                 // Said only once every source answered, and never above a failure. Earlier answers stay one press away.
                 <OverviewGroup testID={`${testID}.empty`} title={t('sessionCompanion.overview.nothingNeedsYou')} history={history}>
                     {empty && !failed ? <Text variant="body" style={styles.quiet}>{lastVisit === null ? t('sessionCompanion.overview.nothingHappened')
@@ -144,7 +149,7 @@ function Groups({ workspaceRef, scope, presented, testID }: Readonly<{
                 </OverviewGroup>
             )}
             {failures.length > 0 ? (
-                <OverviewGroup testID={`${testID}.didntWork`} title={t('sessionCompanion.overview.didntWork')} history={needsYou.length > 0 ? undefined : history}
+                <OverviewGroup testID={`${testID}.didntWork`} title={t('sessionCompanion.overview.didntWork')} history={asks ? undefined : history}
                     all={failures.length < repeats.rows.length ? {
                         testID: `${testID}.didntWork.all`, label: t('sessionCompanion.overview.showAll', { count: repeats.rows.length }),
                         onPress: () => showAllFailures(true),

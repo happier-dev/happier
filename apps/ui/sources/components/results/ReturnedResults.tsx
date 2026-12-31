@@ -127,7 +127,7 @@ function ReturnedResultRow({ item, serverId, divided, layout, pictures, origin }
     const versionInLine = layout === 'cards' && version !== undefined && version > 1 ? t('artifacts.browser.history.version', { n: version }) : null;
     // What its maker checked says more than what kind of thing it is.
     const checked = unavailable || problem ? null : describeResultChecks('checks' in reference ? reference.checks : undefined);
-    return <ResultRow testID={item.testID} icon={icon} entry={entry} plain={!kept && reference.kind !== 'workspace_file'} pictures={pictures} title={title} divided={divided} problem={Boolean(problem)}
+    return <ResultRow testID={item.testID} icon={icon} entry={entry} plain={!kept && reference.kind !== 'workspace_file' && reference.kind !== 'review'} pictures={pictures} title={title} divided={divided} problem={Boolean(problem)}
         version={layout === 'sheet' ? version : undefined}
         checked={checked}
         fact={unavailable ? t('common.unavailable') : problem ?? joinHappierFacts(versionInLine, checked ? null : audience ?? fact, origin)} open={press && open ? { label: open, onPress: press } : undefined} />;

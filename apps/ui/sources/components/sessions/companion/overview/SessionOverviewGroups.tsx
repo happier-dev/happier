@@ -12,7 +12,8 @@ import { allResultsRoute } from '@/components/results/allResultsRoute';
 import { readReturnedArtifactReference } from '@/components/results/returnedResult';
 import { useReturnedResults, type ReturnedResultsScope } from '@/components/results/useReturnedResults';
 import { ResultSheet, ReturnedResults } from '@/components/results/ReturnedResults';
-import { newestCameBack, useSessionFinishedReviews } from '@/components/results/useFinishedReviews';
+import { newestCameBack, useSessionReviews, type PlacedReviews } from '@/components/results/useFinishedReviews';
+import { WaitingReviewCard } from '@/components/results/WaitingReviewCard';
 import { KeptPagesGroup } from '@/components/sessions/board/kept/KeptPagesGroup';
 import { createSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
 import { useSessionWorkSources, type SessionWorkSources } from '@/components/sessions/work/sessionWorkSources';
@@ -73,12 +74,13 @@ export const SessionOverviewGroups = React.memo(function SessionOverviewGroups(p
     const { summary } = props;
     const approvals = summary.rows.find(row => row.kind === 'approvals')?.count ?? 0;
     const ownAsks = summary.needsYou ? 1 + summary.needsYou.moreCount : 0;
-    const waiting = needsYou.length + approvals + ownAsks;
+    const reviews = useSessionReviews(address, { enabled: props.demanded, limit: CAME_BACK_ROWS });
+    const waiting = needsYou.length + approvals + ownAsks + reviews.waiting.length;
     const runsUnavailable = work?.managedRuns.refreshFailed;
-    // Said only once the runs answered ("idle": this Home has none to ask for): an unread one may hold a question. The
+    // Said only once the Reviews and the runs answered ("idle": this Home has none to ask for): an unread one may hold a question. The
     // Session's own status can know of a question before its words are read.
     const sessionWaits = summary.status !== null && readSessionPresentationStateWorkStatusV1(summary.status.state).bucket === 'needs_you';
-    const nothingWaits = waiting === 0 && !sessionWaits && !runsUnavailable && (work?.managedRuns.phase === 'loaded' || work?.managedRuns.phase === 'idle');
+    const nothingWaits = waiting === 0 && !sessionWaits && reviews.known && reviews.waitingCount === 0 && !runsUnavailable && (work?.managedRuns.phase === 'loaded' || work?.managedRuns.phase === 'idle');
     // Earlier answers stay one press away, on whichever group comes first. A failure is never under a line that reassures.
     const history = { testID: `${testID}-history`, label: t('inbox.work.history.open'), onPress: () => router.push(decisionHistoryRoute(address) as never) };
 
@@ -99,6 +101,7 @@ export const SessionOverviewGroups = React.memo(function SessionOverviewGroups(p
                                 startsFolded={index > 0 || ownAsks > 0} /></QuestionSendGroup>
                             : cardOf(item);
                     })}
+                    {reviews.waiting.map(review => <WaitingReviewCard key={review.key} review={review} testID={`${testID}-needs-you:${review.key}`} />)}
                 </OverviewGroup>
             ) : nothingWaits && didntWork.length === 0 ? <OverviewGroup testID={`${testID}-nothing-waits`} title={t('sessionCompanion.overview.nothingNeedsYou')} history={history} /> : null}
             {didntWork.length > 0 ? (
@@ -107,7 +110,7 @@ export const SessionOverviewGroups = React.memo(function SessionOverviewGroups(p
                 </OverviewGroup>
             ) : null}
             <KeptPagesGroup serverId={address.serverId} sessionId={address.sessionId} enabled={props.demanded} pictures="small" testID={`${testID}-kept`} />
-            <CameBackGroup address={address} demanded={props.demanded} testID={`${testID}-came-back`} />
+            <CameBackGroup address={address} reviews={reviews} demanded={props.demanded} testID={`${testID}-came-back`} />
             {ongoing.length > 0 || runsUnavailable ? (
                 <OverviewGroup testID={`${testID}-in-progress`} title={t('inbox.actionOperations.sections.inProgress')}>
                     {ongoing.map(item => cardOf(item))}
@@ -130,11 +133,10 @@ function useOverviewOpeners(address: SessionAddress, work: SessionWorkSources | 
 }
 
 /** Kept results and finished Reviews of this conversation, newest first, each opening the edition or round that is meant. */
-function CameBackGroup({ address, demanded, testID }: Readonly<{ address: SessionAddress; demanded: boolean; testID: string }>) {
+function CameBackGroup({ address, reviews, demanded, testID }: Readonly<{ address: SessionAddress; reviews: PlacedReviews; demanded: boolean; testID: string }>) {
     const router = useRouter();
     const scope = React.useMemo((): ReturnedResultsScope => ({ kind: 'session', ...address }), [address]);
     const { rows, failed, retry } = useReturnedResults(scope, { enabled: demanded, reuseCurrent: true });
-    const reviews = useSessionFinishedReviews(address, { enabled: demanded, limit: CAME_BACK_ROWS });
     const items = React.useMemo(() => newestCameBack(rows.slice(0, CAME_BACK_ROWS).map(row => ({
         key: row.key,
         testID: `${testID}:${row.key}`,

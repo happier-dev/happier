@@ -455,8 +455,9 @@ describe('Session Overview groups', () => {
         reviewRounds = {
             letter: [{ state: 'completed', finishedAt: 1 }, { state: 'completed', finishedAt: 3 }],
             prices: [{ state: 'completed', finishedAt: 4 }, { state: 'running', finishedAt: null }],
-            // Its reviewer is the reader: nothing came back yet, Needs you asks for it.
+            // The person's answer is still owed: these two wait, they didn't come back.
             labels: [{ state: 'completed', finishedAt: 5, asksYou: true }],
+            boxes: [{ state: 'completed', finishedAt: 6, toDecide: 2 }],
         };
         const rows = ['review:prices:1', 'review:letter:2', returnedId, 'review:letter:1'].map(key => `overview-came-back:${key}`);
         const frame = (demanded: boolean) => <runtime.Wrapper><Groups demanded={demanded} /></runtime.Wrapper>;
@@ -465,8 +466,14 @@ describe('Session Overview groups', () => {
             await flushHookEffects();
             expect(reviewReads).toEqual([]);
             await screen.update(frame(true));
-            await vi.waitFor(() => expect(testIdsInOrder(screen, [...rows, 'overview-came-back:review:prices:2', 'overview-came-back:review:labels:1'])).toEqual(rows));
-            expect(reviewReads).toMatchObject([{ sourceSessionId: leadId }]);
+            await vi.waitFor(() => expect(testIdsInOrder(screen, [...rows, 'overview-came-back:review:prices:2', 'overview-came-back:review:labels:1', 'overview-came-back:review:boxes:1'])).toEqual(rows));
+            // The Session's Reviews, then the few that are shown.
+            expect(reviewReads).toMatchObject([{ sourceSessionId: leadId }, { reviewIds: ['labels', 'boxes', 'letter', 'prices'] }]);
+            expect(testIdsInOrder(screen, ['overview-needs-you:review:labels', 'overview-needs-you:review:boxes', rows[0]!]))
+                .toEqual(['overview-needs-you:review:labels', 'overview-needs-you:review:boxes', rows[0]]);
+            expect(screen.findByTestId('overview-nothing-waits')).toBeNull();
+            await screen.pressByTestIdAsync('overview-needs-you:review:labels');
+            expect(router.push).toHaveBeenLastCalledWith(reviewViewRoute('labels', { serverId: runtime.serverId }));
             expect(screen.getTextContent(screen.findByTestId(rows[1]!)!)).toContain('Look at letter');
             expect(screen.getTextContent(screen.findByTestId(rows[1]!)!)).toContain(t('reviewWalkthrough.detail.round', { round: 2 }));
             await screen.pressByTestIdAsync(rows[3]!);
@@ -483,10 +490,13 @@ describe('Session Overview groups', () => {
         try {
             await vi.waitFor(() => expect(screen.findByTestId('overview-came-back-failed-action')).not.toBeNull());
             expect(screen.findByTestId(`overview-came-back:${returnedId}`)).not.toBeNull();
+            // An unread Review may be asking.
+            expect(screen.findByTestId('overview-nothing-waits')).toBeNull();
             reviewStatus = 200;
             await screen.pressByTestIdAsync('overview-came-back-failed-action');
             await vi.waitFor(() => expect(screen.findByTestId('overview-came-back:review:letter:1')).not.toBeNull());
             expect(screen.findByTestId('overview-came-back-failed-action')).toBeNull();
+            await vi.waitFor(() => expect(screen.findByTestId('overview-nothing-waits')).not.toBeNull());
         } finally { await screen.unmount(); }
     });
 
@@ -577,7 +587,7 @@ describe('Session Overview groups', () => {
             session(leadId), session('failed-helper', { latestTurnStatus: 'completed', latestTurnStatusObservedAt: now }),
         ]);
         let observed: SessionWorkSources | undefined;
-        const screen = await renderScreen(<runtime.Wrapper><Groups onSources={value => { observed = value; }} /></runtime.Wrapper>);
+        const screen = await renderScreen(<runtime.Wrapper><Groups demanded onSources={value => { observed = value; }} /></runtime.Wrapper>);
         const ids = ['overview-nothing-waits', 'overview-didnt-work', 'overview-history'];
         try {
             await vi.waitFor(() => expect(observed?.managedRuns.phase).toBe('loaded'));
@@ -591,14 +601,14 @@ describe('Session Overview groups', () => {
     it('says nothing about what waits while the Session itself waits for an answer that is not read yet', async () => {
         storage.getState().applySessions([session(leadId)]);
         let observed: SessionWorkSources | undefined;
-        const withStatus = (state: 'action_required' | 'ready') => <runtime.Wrapper><Groups status={{ state, statusText: '', quiet: false }}
+        const withStatus = (state: 'action_required' | 'ready') => <runtime.Wrapper><Groups demanded status={{ state, statusText: '', quiet: false }}
             onSources={value => { observed = value; }} /></runtime.Wrapper>;
         const screen = await renderScreen(withStatus('action_required'));
         try {
             await vi.waitFor(() => expect(observed?.managedRuns.phase).toBe('loaded'));
             expect(screen.findByTestId('overview-nothing-waits')).toBeNull();
             await screen.update(withStatus('ready'));
-            expect(screen.findByTestId('overview-nothing-waits')).not.toBeNull();
+            await vi.waitFor(() => expect(screen.findByTestId('overview-nothing-waits')).not.toBeNull());
         } finally { await screen.unmount(); }
     });
 
