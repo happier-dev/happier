@@ -5150,6 +5150,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     items: readonly Readonly<{ prepared: PreparedMediaGroup['prepared']; originalFile?: File }>[],
     target: DesignLayerInsertTarget,
     onPlaced: () => void,
+    keepRetry: (retry: () => Promise<void>) => void,
   ): Promise<readonly string[] | undefined> {
     const groups: PreparedMediaGroup[] = [];
     const canStageFile = repo && input.hostApi?.version?.().actionFileUploads;
@@ -5169,7 +5170,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         : undefined;
       groups.push({ prepared, pickedFile, additionalLayers });
     }
-    return insertPreparedMedia(groups, target, { onPlaced });
+    return insertPreparedMedia(groups, target, { onPlaced, keepRetry });
   }
 
   type PreparedMediaGroup = Readonly<{
@@ -5181,7 +5182,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   async function insertPreparedMedia(
     groups: readonly PreparedMediaGroup[],
     target?: DesignLayerInsertTarget,
-    { workAssetId, onPlaced }: { workAssetId?: string | undefined; onPlaced?: () => void } = {},
+    { workAssetId, onPlaced, keepRetry }: {
+      workAssetId?: string | undefined; onPlaced?: () => void; keepRetry?: (retry: () => Promise<void>) => void;
+    } = {},
   ): Promise<readonly string[] | undefined> {
     if (!editable() || groups.length === 0) return;
     const frameId = target?.frameId ?? Object.keys(work.frames)[0];
@@ -5192,8 +5195,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     let frameBasis = work.frames[frameId];
     const inserted: string[] = [];
     let offset = 0;
-    // Retry replays this write starting at the first unacknowledged group.
-    await enqueue(async (snapshot, refuse, retrying) => {
+    // Both Retry controls resume this write at the first unacknowledged group.
+    const write: SaveWrite = async (snapshot, refuse, retrying) => {
       while (offset < groups.length && editable() && !stopped()) {
         const ids = await placeGroup(frameId, groups[offset]!, snapshot, refuse, retrying);
         if (!ids?.length) return;
@@ -5203,8 +5206,15 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         frameBasis = snapshot.frames[frameId];
       }
       if (offset === groups.length) onPlaced?.();
-    });
+    };
+    await enqueue(write);
     if (offset === groups.length) return inserted;
+    if (inserted.length) keepRetry?.(async () => {
+      const failure = await pending;
+      if (offset === groups.length || stopped()) return;
+      if (failure?.retry?.writes.some(job => job.write === write)) await retrySave(failure.retry);
+      else await enqueue(write, false, undefined, { retrying: true });
+    });
     if (onPlaced) throw new Error(inserted.length
       ? say('plugins.design.ui.layersWereImportedBeforeThe', '{count} layers were imported before the next asset could be placed.', { count: inserted.length })
       : say('plugins.design.ui.theAssetsCouldNotBePlaced', 'The assets could not be placed in this design.'));

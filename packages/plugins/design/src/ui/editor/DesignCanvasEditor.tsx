@@ -351,7 +351,8 @@ export type DesignCanvasEditorProps = Readonly<{
     signal: AbortSignal;
     executeAction: DesignAssetImportExecuteAction;
     onOpenPack?: OpenDesignAssetPack;
-    onImport(items: DesignAssetImportSelection['items'], target: DesignLayerInsertTarget, onPlaced: () => void): Promise<readonly string[] | undefined>;
+    onImport(items: DesignAssetImportSelection['items'], target: DesignLayerInsertTarget, onPlaced: () => void,
+      keepRetry: (retry: () => Promise<void>) => void): Promise<readonly string[] | undefined>;
   }>;
   onImportRepoFolder?: (path: string, svgMode: DesignSvgImportMode, onImported: () => void) => Promise<void>;
   chooseRepoFolderImport?: (signal: AbortSignal) => Promise<DesignCanvasEditorProps['onImportRepoFolder']>;
@@ -1993,7 +1994,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
         <DesignAssetImportPicker key={mediaReview?.item.prepared.layerTree.roots[0]} signal={props.importAssets.signal}
           defaultMode={mediaReview ? 'editable' : 'keep-original'} {...(mediaReview ? { initialItem: mediaReview.item } : {})}
           executeAction={props.importAssets.executeAction} onOpenPack={props.importAssets.onOpenPack}
-          onImport={({ items }, onPlaced) => placeMedia(target => props.importAssets!.onImport(items, target, onPlaced),
+          onImport={({ items }, onPlaced, keepRetry) => placeMedia(target => props.importAssets!.onImport(items, target, onPlaced, keepRetry),
             { atFrameRoot: !mediaReview, target: mediaReview?.target })}
           onImportPlaced={() => {
             closeAssetImport();

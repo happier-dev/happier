@@ -2552,7 +2552,7 @@ it('never shows schema or runtime text for a deleted system or a file the browse
     await vi.waitFor(() => expect(moved.root.querySelector('[role=alert]')?.textContent).toBe('The Figma file could not be imported.'));
 });
 
-it('closes the Studio import sheet when the page Retry places the remaining assets', async () => {
+it.each(['page Retry', 'picker confirmation'])('places each asset once after partial Studio import via %s', async entry => {
     const { root, context, lifetime, work, artifact, discussions, retry } = studioFixture(1440);
     let bytes = encodeDesignPackageV1({ snapshot: JSON.stringify(work), assets: [], fontFaces: [] });
     let head = artifact.revision;
@@ -2620,7 +2620,7 @@ it('closes the Studio import sheet when the page Retry places the remaining asse
     expect(sheet()).not.toBeNull();
     expect(retry.hidden).toBe(false);
 
-    await act(async () => retry.click());
+    await act(async () => (entry === 'page Retry' ? retry : submit).click());
     expect(attempts).toEqual([names.slice(0, 1), names.slice(0, 2), names.slice(0, 2), names]);
     expect(placedAssets(bytes)).toEqual(names);
     expect(sheet()).toBeNull();
