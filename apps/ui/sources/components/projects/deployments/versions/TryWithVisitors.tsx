@@ -46,7 +46,7 @@ export function tryTitle(plan: TestPlan | null): string {
 const timeWords = (weeks: number) => weeks === 2 ? t('visitorVersions.twoWeeks') : weeksWords(weeks).replace(String(weeks), countWord(weeks));
 
 /** From a flag: the two versions, who gets the new one while it runs, and when there is an answer. */
-export const TryWithVisitors = React.memo(function TryWithVisitors({ version, tried, few, share, ruleId, continuedShareRuleId, participation, others, plan, groups, dates, weeksWithHalf, disabled, onHalf }: Readonly<{
+export const TryWithVisitors = React.memo(function TryWithVisitors({ version, tried, few, share, ruleId, continuedShareRuleId, participation, groupWords, others, plan, groups, dates, weeksWithHalf, disabled, onHalf }: Readonly<{
     version: DeploymentVersionView;
     tried: TriedFlag;
     few: boolean;
@@ -54,6 +54,7 @@ export const TryWithVisitors = React.memo(function TryWithVisitors({ version, tr
     ruleId: string | null;
     continuedShareRuleId: string | undefined;
     participation: number;
+    groupWords: string | null;
     others: readonly DeploymentVersionView[];
     plan: TestPlan | null;
     /** The groups the app has named. */
@@ -92,7 +93,7 @@ export const TryWithVisitors = React.memo(function TryWithVisitors({ version, tr
                 {side(tried.changed, t('visitorVersions.newOne'), few ? t('visitorVersions.byName') : t('visitorVersions.ofHundred', { count: then }))}
             </View>
             {few ? <>{words}<View style={styles.middle}><RoundButton testID="visitor-start.half" size="small" display="secondary" title={t('visitorVersions.tryLetIn', { count: HALF })} disabled={disabled} onPress={onHalf} /></View></> : null}
-            <TestAudience version={version} ruleId={ruleId} continuedShareRuleId={continuedShareRuleId} newShare={few ? null : share} participation={participation} others={others} compared />
+            <TestAudience version={version} ruleId={ruleId} continuedShareRuleId={continuedShareRuleId} newShare={few ? null : share} participation={participation} groupWords={groupWords} others={others} compared />
             {few ? null : <View style={styles.answer}>
                 {words}
                 {production && weeksWithHalf !== null ? <View><TextLinkButton testID="visitor-start.half" size="body" tone="strong" label={t('visitorVersions.tryHalf', { time: timeWords(weeksWithHalf) })} disabled={disabled} onPress={onHalf} /></View> : null}

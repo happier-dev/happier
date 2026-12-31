@@ -10,10 +10,10 @@ import { hasChosen } from './flagPlaces';
 import { ShareBar } from './ShareBar';
 import { shareDuringTest } from './testAudienceShare';
 import { useNarrowPage } from './useNarrowPage';
-import { audienceWords, ruleWords } from './versionWords';
+import { audienceWords, ruleWords, sentenceStart } from './versionWords';
 
 /** For a flag that becomes a test: who sees the new one now, who will, and that the other Environments stay. */
-export const TestAudience = React.memo(function TestAudience({ version, ruleId, continuedShareRuleId, newShare, participation, others, compared = false }: Readonly<{
+export const TestAudience = React.memo(function TestAudience({ version, ruleId, continuedShareRuleId, newShare, participation, groupWords, others, compared = false }: Readonly<{
     version: DeploymentVersionView;
     /** The rule the test runs on. */
     ruleId: string | null;
@@ -22,6 +22,8 @@ export const TestAudience = React.memo(function TestAudience({ version, ruleId, 
     /** Null while nobody takes part beside those who have it now. */
     newShare: number | null;
     participation: number;
+    /** The groups the test is for, by name. How many of all visitors they are, nobody knows here. */
+    groupWords: string | null;
     others: readonly DeploymentVersionView[];
     /** Says how many more or fewer get it than now. */
     compared?: boolean;
@@ -46,6 +48,7 @@ export const TestAudience = React.memo(function TestAudience({ version, ruleId, 
         <View testID="visitor-start.audience" style={styles.root}>
             {row('now', t('visitorVersions.audienceNow'), chosen && now === 0 ? 'chosen' : now, off ? t('visitorVersions.startOffNow') : audienceWords(version))}
             {newShare === null ? row('then', t('visitorVersions.audienceThen'), 'chosen', audienceWords(version), t('visitorVersions.sameAsNow'))
+                : groupWords ? row('then', t('visitorVersions.audienceThen'), 'chosen', `${sentenceStart(groupWords)}: ${t('visitorVersions.ofHundred', { count: then ?? newShare })}`, off ? t('visitorVersions.startOffRest') : undefined)
                 : then !== null || !tested ? row('then', t('visitorVersions.audienceThen'), then ?? newShare, t('visitorVersions.ofHundred', { count: then ?? newShare }), compared ? difference : off ? t('visitorVersions.startOffRest') : chosen ? t('visitorVersions.chosenKeep') : undefined)
                 : row('then', t('visitorVersions.audienceThen'), 'chosen', `${ruleWords(tested, version)}: ${t('visitorVersions.ofHundred', { count: newShare })}`, off ? t('visitorVersions.startOffRest') : undefined)}
             {others.map((other) => row(other.environmentId, other.environmentName, null, t('visitorVersions.staysAsIs')))}

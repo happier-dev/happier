@@ -438,7 +438,14 @@ describe('a test with visitors', () => {
         const again = await open({ ...before, serving: { ...before.serving, test: { id: 'test-1', ruleId: 'share', round: 1, allocationRevision: 1, state: 'stopped', startedAtMs: 1, newVisitorsUntilMs: null, resultOnMs: null,
             endedAtMs: 2, keptVersionId: null, shares: [...input.shares], participation: 10 } } });
         expect(again.getTextContent()).toContain(t('visitorVersions.takePartOfHundred', { count: 10 }));
+        standardCleanup();
 
+        // Nobody knows here how many of all visitors a group is, so its number stands beside its name.
+        const trade = await open({ ...before, serving: { ...before.serving, rules: [{ id: 'all', kind: 'everyone', versionId: 'original', off: false }],
+            test: { id: 'test-1', ruleId: 'all', round: 1, allocationRevision: 1, state: 'stopped', startedAtMs: 1, newVisitorsUntilMs: null, resultOnMs: null,
+                endedAtMs: 2, keptVersionId: null, shares: [...input.shares], groupIds: ['trade'] } } },
+        { numbers: { ...numbers, groups: [{ id: 'trade', name: 'Trade customers' }] } });
+        expect(trade.getTextContent()).toContain('Trade customers: ' + t('visitorVersions.ofHundred', { count: 10 }));
         standardCleanup();
 
         const half = await open(createVisitorVersion({ audience }));
