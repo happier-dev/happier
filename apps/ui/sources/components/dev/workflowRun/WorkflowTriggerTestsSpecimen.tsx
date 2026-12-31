@@ -1,6 +1,7 @@
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import * as React from 'react';
 
+import { firstMonthlySpendingLimit } from '@/components/sessions/stayInCharge/spendingLimitTerms';
 import { useControlledWorkflowEditorDraftStore } from '@/components/workflows/editor/workflowEditorDraftStore';
 import { WorkflowEditorBody, type WorkflowEditorView } from '@/components/workflows/screens/WorkflowEditorBody';
 import { WorkflowTriggerSection } from '@/components/workflows/triggers/WorkflowTriggerSection';
@@ -8,7 +9,7 @@ import { EMPTY_WORKFLOW_TRIGGER_DRAFT, type WorkflowTriggerDraft } from '@/compo
 import { createMachineFixture, createMachineMetadataFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createWorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 
-const SCENES = ['nightly', 'pullRequest', 'gone', 'test'] as const;
+const SCENES = ['nightly', 'limit', 'pullRequest', 'gone', 'test'] as const;
 type Scene = (typeof SCENES)[number];
 export const isWorkflowTriggerTestsScene = (scene: string | undefined): scene is Scene => SCENES.some(known => known === scene);
 
@@ -23,7 +24,8 @@ const savedSet = (scene: Scene) => ({ automationId: 'set', revision: 1, enabled:
     target: { kind: 'workflow', ref: REF, ...(scene === 'gone'
         ? { testSelection: { kind: 'exact', tests: [{ blockId: 't4' }, { blockId: 't1' }, { blockId: 'deleted' }] } } : {}) },
     triggers: [{ id: 'nightly', revision: 1, enabled: true, createdAt: 1, updatedAt: 1, nextRunAt: null, triggerDefinitionEnvelope: null,
-        kind: 'schedule', schedule: { kind: 'cron', scheduleExpr: '0 2 * * *', everyMs: null, timezone: null } }] }) as unknown as WorkflowTriggerSetV1;
+        kind: 'schedule', schedule: { kind: 'cron', scheduleExpr: '0 2 * * *', everyMs: null, timezone: null } }],
+    ...(scene === 'limit' ? { context: { spendingLimits: { nightly: firstMonthlySpendingLimit('money_billed', -new Date().getTimezoneOffset()) } } } : {}) }) as unknown as WorkflowTriggerSetV1;
 const PULL_REQUEST = { clientId: 'pr', trigger: { kind: 'pluginEvent', enabled: true, sourceInstanceId: 'shop', sourceConfig: {}, displayLabel: 'A pull request opens in acme/shop', observationTransport: { kind: 'durablePush', endpointMaterializationRef: { machineId: 'machine-1' } },
     eventRef: { pluginId: 'happier.scm.forge.github', localId: 'automation/pull-request-opened-v1' } } } as unknown as WorkflowTriggerDraft['adds'][number];
 
@@ -40,7 +42,8 @@ export function WorkflowTriggerTestsSpecimen(props: Readonly<{ scene: Scene }>) 
         ? { ...EMPTY_WORKFLOW_TRIGGER_DRAFT, adds: [PULL_REQUEST] } : EMPTY_WORKFLOW_TRIGGER_DRAFT);
     const [view, setView] = React.useState<WorkflowEditorView>('steps');
     const section = { testIDPrefix: 'workflow-editor', set, draft: triggers, onChangeDraft: setTriggers, status: 'ready', onRetry: () => {},
-        whereTarget: WHERE, whereSummary: null, inputs: [], definitionSource: draftStore } as const;
+        whereTarget: WHERE, whereSummary: null, inputs: [], definitionSource: draftStore,
+        ...(props.scene === 'limit' ? { workflowDefinitionId: REF } : {}) } as const;
     return (
         <WorkflowEditorBody draftStore={draftStore} onChange={setDraft as never} machineName="MacBook Pro" projectTarget={WHERE}
             projectMachines={[MACHINE]} onChangeProjectTarget={() => {}} composerScope={{ kind: 'machine', machineId: MACHINE.id }}

@@ -3,7 +3,7 @@ import { useLocalSearchParams } from 'expo-router';
 import * as React from 'react';
 import { ScrollView, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
-import type { AutomationTriggerDispositionEntryV1 } from '@happier-dev/protocol/automations/automationTriggerDispositionV1';
+import { WORK_SPENDING_LIMIT_REACHED_V1, type AutomationTriggerDispositionEntryV1 } from '@happier-dev/protocol/automations/automationTriggerDispositionV1';
 
 import { BrowserTargetSwitcher, type BrowserTargetChoice } from '@/components/browser/surfaces/BrowserTargetSwitcher';
 import { SessionRunningProgramsPill, type SessionRunningProgramItem } from '@/components/sessions/localServices/SessionRunningProgramsPill';
@@ -14,6 +14,7 @@ import { ItemList } from '@/components/ui/lists/ItemList';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import type { WorkflowRunWindow } from '@/components/workflows/library/workflowLibraryReads';
+import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 
 const NOOP = () => {};
 
@@ -105,6 +106,22 @@ const HISTORY_WINDOW: WorkflowRunWindow = {
     loadMoreFailed: false,
     retry: async () => undefined,
     loadMore: async () => undefined,
+};
+
+/** A daily schedule whose monthly limit held back its newest time. */
+const LIMIT_HISTORY_WINDOW: WorkflowRunWindow = {
+    ...HISTORY_WINDOW,
+    serverId: 'specimen',
+    triggerDispositions: [],
+    rows: (['skipped', 'succeeded', 'succeeded'] as const).map((state, day) => {
+        const updatedAt = Date.now() - day * 24 * 60 * 60_000 - 5 * 60_000;
+        const at = new Date(updatedAt).toISOString();
+        const summary = createWorkflowRunSummaryFixture({
+            id: `limit-${day}`, state, createdAt: at, updatedAt: at, finishedAt: at,
+            ...(state === 'skipped' ? { errorCode: WORK_SPENDING_LIMIT_REACHED_V1 } : { startedAt: at }),
+        });
+        return { id: summary.id, revision: summary.revision, updatedAt, summary, metadata: null, automation: null };
+    }),
 };
 
 const RUNNING_PROGRAMS: readonly SessionRunningProgramItem[] = [
@@ -216,6 +233,20 @@ export function BrowserWorkflowsSpecimen() {
                             triggerId="trig-invoices"
                             triggerName="File new invoices"
                             read={HISTORY_WINDOW}
+                        />
+                    </View>
+                </View>
+            ) : null}
+
+            {show('history-limit') ? (
+                <View style={styles.section} testID="dev-scene-history-limit">
+                    <Text style={styles.heading}>Scene 2 · A time its monthly limit held back</Text>
+                    <View style={styles.surface}>
+                        <WorkflowTriggerRunHistoryContent
+                            automationId="auto-invoices"
+                            triggerId="trig-invoices"
+                            triggerName="Daily report"
+                            read={LIMIT_HISTORY_WINDOW}
                         />
                     </View>
                 </View>

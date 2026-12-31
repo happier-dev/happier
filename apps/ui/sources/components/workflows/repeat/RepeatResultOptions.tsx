@@ -64,7 +64,7 @@ export function RepeatResultOptions(props: Readonly<{
     if (props.facts.length === 0 && !props.more) return null;
     const summary = [...props.facts.map(fact => fact.short), props.moreSummary].filter(Boolean).join(', ');
     return <View style={styles.options}>
-        <HappierDisclosureToggle testID={`${props.testID}.options`} size="body" label={t('repeatResult.options')} open={open} onPress={() => setOpen(value => !value)}
+        <HappierDisclosureToggle testID={`${props.testID}.options`} size="body" labelEmphasis="strong" label={t('repeatResult.options')} open={open} onPress={() => setOpen(value => !value)}
             caret={disclosure.renderCaret(open)} focusColor={disclosure.focusColor} {...(open || !summary ? {} : { summary })} />
         {open ? <View style={styles.facts}>
             {props.sources?.length ? <FactRow testID={`${props.testID}.fact-sources`} icon={<Icon name="file-text" size={18} color={theme.colors.text.secondary} />}
@@ -88,7 +88,7 @@ function FactRow(props: Readonly<{ testID: string; icon: React.ReactNode; title:
 
 const styles = StyleSheet.create((theme) => ({
     options: { marginTop: theme.space.s12 },
-    facts: { paddingLeft: 22, paddingTop: theme.space.s8, gap: theme.space.s12 },
+    facts: { paddingLeft: theme.space.s20, paddingTop: theme.space.s20, gap: theme.space.s12 },
     fact: { flexDirection: 'row', gap: 11 },
     words: { flex: 1, minWidth: 0 },
     quiet: { color: theme.colors.text.secondary },

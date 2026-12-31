@@ -101,6 +101,15 @@ it('says what the saved schedule used this month, read once per Options open', a
     await screen.pressByTestIdAsync('selected.options');
     await waitForHomeGovernance(() => expect(said()).toBe(t('stayInCharge.limitUsedUnread')));
 
+    // An amount that may not be exact says itself what that means, so the general sentence isn't said a second time.
+    const notCounted = t('stayInCharge.limitMonthlyNotCounted');
+    expect(screen.getTextContent()).toContain(notCounted);
+    answer = () => Response.json({ amount: { units: '2140000', scale: 0 }, bound: 'partial' });
+    await screen.pressByTestIdAsync('selected.options');
+    await screen.pressByTestIdAsync('selected.options');
+    await waitForHomeGovernance(() => expect(said()).toBe(t('stayInCharge.limitUsedPartial', { amount: t('stayInCharge.limitUsedTokens', { amount: of }) })));
+    expect(screen.findByTestId('selected-limit-not-counted')).toBeNull();
+
     // Tokens say nothing about a limit in money.
     await screen.update(rows({ ...savedLimit, basis: 'money_billed', unit: 'cost_usd', amount: '5' }));
     expect(screen.findByTestId('selected-limit-used')).toBeNull();

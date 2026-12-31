@@ -140,9 +140,9 @@ function limitPausedSet(limit: ScheduleLimit): WorkflowTriggerSetV1 {
   const now = new Date();
   const until = new Date(now.getFullYear(), now.getMonth() + 1, 1).getTime();
   return WorkflowTriggerSetV1Schema.parse({ automationId: 'marketing', revision: 1, enabled: true, health: 'available',
-    triggers: [{ id: 'monthly-report', revision: 1, enabled: true, createdAt: 1, updatedAt: 1, kind: 'schedule', nextRunAt: until,
+    triggers: [{ id: 'monthly-report', revision: 1, enabled: true, createdAt: 1, updatedAt: 1, kind: 'schedule', triggerDefinitionEnvelope: null, nextRunAt: until,
       pausedUntil: until, pauseSource: 'spending_limit', schedule: { kind: 'cron', scheduleExpr: '0 9 * * 1#1', everyMs: null, timezone: 'Europe/Zurich' } }],
-    context: { spendingLimits: { 'monthly-report': limit } } });
+    context: { executionTarget: { kind: 'session' }, spendingLimits: { 'monthly-report': limit } } });
 }
 
 const FORMS: Readonly<Record<SavedScene, TriggerFormValue>> = {
@@ -192,6 +192,8 @@ export function TriggerPopoverSpecimen(props: Readonly<{ scene: Scene; approvals
   const custody = useSpecimenCustody(props.scene);
   const [limit, setLimit] = React.useState(() => props.scene === 'limit-none' ? null
     : firstMonthlySpendingLimit('money_billed', -new Date().getTimezoneOffset()));
+  // The limit as saved: with an Account signed in, Options asks its Home what the schedule used, else says it can't be read.
+  const [savedLimit] = React.useState(limit);
   const pausedSet = props.scene === 'limit-paused' && limit ? limitPausedSet(limit) : null;
   const approvals = props.approvals ?? {};
   const [saved] = React.useState(() => props.scene === 'pull-request' ? pullRequestForm(approvals)
@@ -251,7 +253,8 @@ export function TriggerPopoverSpecimen(props: Readonly<{ scene: Scene; approvals
                 onToggleEnabled: { enabled: true, onPress: noop },
                 onDelete: noopAsync,
               })}
-          afterRows={props.scene.startsWith('limit') ? when => <ScheduleSpendingLimit testID="trigger-popover-specimen" when={when} limit={limit} onChange={setLimit} /> : undefined}
+          afterRows={props.scene.startsWith('limit') ? when => <ScheduleSpendingLimit testID="trigger-popover-specimen" when={when} limit={limit} onChange={setLimit}
+            usageSource={savedLimit ? { automationId: 'marketing', triggerId: 'monthly-report', savedLimit } : undefined} /> : undefined}
           workflowOptions={[]}
           hostComplete={project !== null}
           showThen={!sends}

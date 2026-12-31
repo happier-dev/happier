@@ -91,13 +91,18 @@ function OpenScheduleSpendingUsage({
 
     const words = state.status === 'ready' ? describeMonthlySpendingUsed(state.used, state.bound, limit)
         : t(state.status === 'loading' ? 'common.loading' : 'stayInCharge.limitUsedUnread');
+    const notCounted = t('stayInCharge.limitMonthlyNotCounted');
     // The longest answer holds the place, so nothing below moves when the read settles.
-    const longest = [t('stayInCharge.limitUsedUnread'), t('stayInCharge.limitUsedUnknown'),
+    const longest = [`${t('stayInCharge.limitUsedUnread')}\n${notCounted}`, `${t('stayInCharge.limitUsedUnknown')}\n${notCounted}`,
         describeMonthlySpendingUsed(Number(limit.amount), 'partial', limit)]
         .reduce((a, b) => b.length > a.length ? b : a);
     return <View>
-        <Text style={[styles.line, styles.place]} aria-hidden>{longest}</Text>
-        <Text testID={testID} style={[styles.line, styles.used]}>{words}</Text>
+        <Text variant="body" style={[styles.line, styles.place]} aria-hidden>{longest}</Text>
+        <View style={styles.used}>
+            <Text testID={`${testID}-used`} variant="body" style={styles.line}>{words}</Text>
+            {state.status === 'ready' && state.bound === 'partial' ? null
+                : <Text testID={`${testID}-not-counted`} variant="body" style={styles.line}>{notCounted}</Text>}
+        </View>
     </View>;
 }
 
@@ -124,10 +129,16 @@ export function ScheduleSpendingLimit(props: Readonly<{
     const words = limit ? describeMonthlySpendingLimit(limit) : null;
     const savedLimit = usageSource?.savedLimit;
     const usageScope = usageSource?.accountLifetime?.scope;
+    const usage = usageSource && savedLimit?.period.kind === 'month' && savedLimit.basis === limit?.basis ? <OpenScheduleSpendingUsage
+        key={JSON.stringify([usageScope?.serverId, usageScope?.accountId, usageSource.automationId, usageSource.triggerId,
+            savedLimit.basis, savedLimit.period.timeZoneOffsetMinutes])}
+        automationId={usageSource.automationId} triggerId={usageSource.triggerId} accountLifetime={usageSource.accountLifetime}
+        basis={savedLimit.basis} timeZoneOffsetMinutes={savedLimit.period.timeZoneOffsetMinutes}
+        testID={`${props.testID}-limit`} limit={limit} /> : null;
     // The trigger editor is no modal card, so nothing above it brings the shared disclosure its theme.
     return <CorePluginUiPresentationScope inherit><View style={props.flush ? styles.flush : styles.options}>
         <RepeatResultOptions testID={props.testID} facts={computerTime} moreSummary={words} more={<View>
-            <FieldSelect testID={`${props.testID}-limit`} title={t('stayInCharge.limitMonthly')} selectedId={limit?.basis ?? 'none'}
+            <FieldSelect listsNames testID={`${props.testID}-limit`} title={t('stayInCharge.limitMonthly')} selectedId={limit?.basis ?? 'none'}
                 items={[{ id: 'none', title: t('stayInCharge.limitMonthlyNone') },
                     ...BASES.map(basis => ({ id: basis.id, title: t(basis.title), ...('what' in basis ? { subtitle: t(basis.what) } : {}) }))]}
                 onSelect={id => {
@@ -137,23 +148,20 @@ export function ScheduleSpendingLimit(props: Readonly<{
                 }} />
             {limit ? <>
                 <WorkSpendingLimitAmount testID={`${props.testID}-limit`} limit={limit} words={words ?? ''} onChange={onChange} />
-                <Text style={styles.line}>{t('stayInCharge.limitMonthlyLine')}</Text>
+                <View style={styles.notes}>
+                    <Text variant="body" style={styles.line}>{t('stayInCharge.limitMonthlyLine')}</Text>
+                    {usage ?? <Text variant="body" style={styles.line}>{t('stayInCharge.limitMonthlyNotCounted')}</Text>}
+                </View>
             </> : null}
-            {limit && usageSource && savedLimit?.period.kind === 'month' && savedLimit.basis === limit.basis ? <OpenScheduleSpendingUsage
-                key={JSON.stringify([usageScope?.serverId, usageScope?.accountId, usageSource.automationId, usageSource.triggerId,
-                    savedLimit.basis, savedLimit.period.timeZoneOffsetMinutes])}
-                automationId={usageSource.automationId} triggerId={usageSource.triggerId} accountLifetime={usageSource.accountLifetime}
-                basis={savedLimit.basis} timeZoneOffsetMinutes={savedLimit.period.timeZoneOffsetMinutes}
-                testID={`${props.testID}-limit-used`} limit={limit} /> : null}
         </View>} />
     </View></CorePluginUiPresentationScope>;
 }
 
 const styles = StyleSheet.create(theme => ({
-    // On the edge its neighbours' rows start on.
-    options: { paddingHorizontal: theme.space.s16, paddingBottom: theme.space.s8 },
+    options: { paddingBottom: theme.space.s8 },
     // Its host's own row gap stands above it already.
     flush: { marginTop: -theme.space.s12 },
+    notes: { gap: theme.space.s8 },
     line: { color: theme.colors.text.secondary },
     place: { opacity: 0 },
     used: { position: 'absolute', top: 0, left: 0, right: 0 },
