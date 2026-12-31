@@ -429,7 +429,7 @@ function ArtifactDocumentView(props: React.ComponentProps<typeof ArtifactView> &
     const result = openedVersion === undefined ? null : <>
         {unreachable}
         {content}
-        <ResultAccepted acceptance={body.result && 'acceptance' in body.result ? body.result.acceptance : undefined} bodyVersion={openedVersion} />
+        <ResultAccepted acceptance={body.result && 'acceptance' in body.result ? body.result.acceptance : undefined} bodyVersion={openedVersion} actionsFollow={!pinned} />
         {pinned ? null : resultActions}
         <ArtifactResultFacts {...facts} earlier={earlier !== null} openThreadList={openThreadList} />
         {openedVersion === undefined ? null : <ResultChecks checks={artifact.provenance?.checks} bodyVersion={openedVersion}
