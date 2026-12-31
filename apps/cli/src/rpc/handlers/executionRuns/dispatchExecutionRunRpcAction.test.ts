@@ -21,6 +21,10 @@ import type { CliServerFeaturesSnapshot } from '@/features/featureDecisionServic
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { SESSION_HELPER_RUN_CHOICE_V1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
+import { logger } from '@/ui/logger';
+import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
+import { buildExecutionRunActionDraftInputForUi } from '../../../../../ui/sources/sync/domains/actions/buildExecutionRunActionDraftInputForUi';
 import { ActionExecuteResultSchema, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -265,6 +269,117 @@ it('preserves the Restricted Session owner on a Run’s later turn', () => {
   const rpcSessionAuthorization = { kind: 'session.write', sessionId, authority: 'sessionOwner' } as const;
   expect(readRpcRunRequestedBy(host, { callerAuthority: 'present_user', rpcSessionAuthorization, actingAccountId: accountId }))
     .toMatchObject({ requester: { serverId, accountId }, persona: { serverId, sessionId } });
+});
+
+it.each(['codex', 'claude'] as const)('admits the untouched %s handoff on a Restricted computer', async agent => {
+  const diagnostics = vi.spyOn(logger, 'debug');
+  onTestFinished(() => diagnostics.mockRestore());
+  const sessionId = 'sess_1';
+  const accountId = 'restricted-session-owner';
+  const backendTarget = { kind: 'agent', identity: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES[agent] } as const;
+  const teamCredentialModel = {
+    kind: 'team_credential_provider_model', resourceId: 'loan', teamId: 'lender-team',
+    expectedResourceRevision: 7, deliveryMode: 'brokered', modelId: 'lender-model',
+    agentTargetKey: buildBackendTargetKeyV2(backendTarget),
+  } as const;
+  const start = vi.fn<ExecutionRunHostBridgeContract['start']>(async () => ({
+    runId: 'run_started', callId: 'call_started', sidechainId: 'sidechain_started', status: 'running', startedAtMs: 1,
+  }));
+  let sessionPermissionMode: 'default' | 'read-only' = 'default';
+  const options = {
+    manager: createExecutionRunBridgeWithRun({ start, readAppliedRunSelection: async () => ({
+      status: 'applied', backendTarget, permissionMode: sessionPermissionMode, connectedServices: null,
+      modelId: teamCredentialModel.modelId, teamCredentialModel,
+    }) }),
+    context: { sessionId, cwd: '/workspace', serverId: 'home', guestSessionRequesterAccountId: accountId, runtimeAccountId: 'computer-owner',
+      readHomeServerIdentityId: () => 'home',
+      readProtectedRunSettings: async () => projectProtectedSessionRunSettings({
+        settings: accountSettingsParse({}), settingsWithheld: true,
+      }) },
+    policy: resolveExecutionRunPolicy(),
+    isExecutionRunsEnabled: () => true,
+  } satisfies Parameters<typeof createExecutionRunRpcActionExecutor>[0];
+  const runner = createExecutionRunRpcActionExecutor(options);
+  const caller = { surface: 'rpc', authority: 'present_user', actingAccountId: accountId, defaultSessionId: sessionId,
+    rpcSessionAuthorization: { kind: 'session.write', sessionId, authority: 'sessionOwner' } } as const;
+  const app = createActionExecutor({
+    ...createExecutionRunRpcActionDeps(options),
+    executionRunStart: async (_sessionId, request) => {
+      const result = await runner.execute('execution.run.ensure_or_start', JSON.parse(JSON.stringify({
+        runId: null, resume: false, start: request,
+      })), caller);
+      return result.ok ? result.result : result;
+    },
+  });
+  const draft = buildExecutionRunActionDraftInputForUi({
+    actionId: 'subagents.delegate.start', sessionId, defaultBackendTarget: backendTarget,
+    defaultBackendId: agent, instructions: '', extra: { notifyParentOnCompletion: false },
+  });
+  const outcome = await app.execute('subagents.delegate.start', { ...draft, instructions: 'Hand off this task.' },
+    { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, defaultSessionId: sessionId });
+  const selectionDiagnostics = diagnostics.mock.calls
+    .filter(([message]) => message === '[ExecutionRun] Session selection mismatch')
+    .map(([, field]) => field);
+  expect(outcome, JSON.stringify({
+    fields: selectionDiagnostics,
+    errorCode: outcome.ok ? (outcome.result as { results?: { errorCode?: string }[] }).results?.[0]?.errorCode : outcome.errorCode,
+  })).toMatchObject({ ok: true, result: { results: [{ ok: true }] } });
+  expect(start).toHaveBeenCalledWith(expect.objectContaining({ intent: 'delegate' }), expect.objectContaining({
+    appliedSessionSelection: expect.objectContaining({
+      modelId: teamCredentialModel.modelId, teamCredentialModel,
+    }),
+  }));
+  const direct = await runner.execute('execution.run.start', {
+    intent: 'delegate', backendTarget, instructions: 'Hand off directly.', retentionPolicy: 'ephemeral',
+    runClass: 'bounded', ioMode: 'request_response',
+  }, caller);
+  expect(direct).toMatchObject({ ok: true, result: { runId: 'run_started' } });
+
+  const helper = await runner.execute('execution.run.start', {
+    ...SESSION_HELPER_RUN_CHOICE_V1, backendTarget, instructions: 'Hand off from the Session Agent.',
+    childSelection: 'agentDefault',
+  }, {
+    surface: 'agent', authority: 'account_automation', defaultSessionId: sessionId, callerPermissionMode: 'default',
+    causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
+    actionCaller: CURRENT_SESSION_AGENT_START_CONTEXT.caller,
+    agentStartContext: { ...CURRENT_SESSION_AGENT_START_CONTEXT, callerPermissionCeiling: 'default' },
+    admittedRestrictedSessionRunStart: {
+      accountId, sessionId, targetKey: buildBackendTargetKeyV2(backendTarget),
+      inheritsSessionAgent: true, agentStartAdmission: { workDepth: 1 },
+    },
+  });
+  expect(helper, JSON.stringify(helper)).toMatchObject({ ok: true, result: { runId: 'run_started' } });
+  // The host launches a same-Agent helper with the applied Session selection, not the Agent's Account default.
+  expect(start.mock.calls[2]?.[0]).toMatchObject({ childSelection: undefined, admittedAccountId: accountId });
+
+  const otherAgent = agent === 'codex' ? 'claude' : 'codex';
+  for (const [field, differentSelection] of [
+    ['backendTarget', { backendTarget: { kind: 'agent', identity: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES[otherAgent] } }],
+    ['modelId', { modelId: 'other-model' }],
+    ['teamCredentialModel', { teamCredentialModel: { ...teamCredentialModel, resourceId: 'other-loan' } }],
+  ] as const) {
+    const mismatch = await runner.execute('execution.run.start', {
+      intent: 'delegate', backendTarget, instructions: 'Hand off directly.',
+      retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response', ...differentSelection,
+    }, caller);
+    expect(mismatch).toMatchObject({ ok: false, errorCode: 'execution_run_selection_mismatch' });
+    expect(diagnostics).toHaveBeenLastCalledWith('[ExecutionRun] Session selection mismatch', { field });
+  }
+  expect(start).toHaveBeenCalledTimes(3);
+
+  // The untouched delegate default never widens the Session; its owner can still choose a wider mode.
+  sessionPermissionMode = 'read-only';
+  const inReadOnlySession = await app.execute('subagents.delegate.start', { ...draft, instructions: 'Hand off this task.' },
+    { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, defaultSessionId: sessionId });
+  expect(inReadOnlySession).toMatchObject({ ok: true, result: { results: [{ ok: true }] } });
+  expect(start.mock.calls[3]?.[0]).toMatchObject({ permissionMode: 'read_only' });
+  for (const [sent, started] of [['workspace_write', 'read_only'], ['yolo', 'yolo']] as const) {
+    await expect(runner.execute('execution.run.start', {
+      intent: 'delegate', backendTarget, instructions: 'Hand off directly.', permissionMode: sent,
+      retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+    }, caller)).resolves.toMatchObject({ ok: true });
+    expect(start.mock.lastCall?.[0]).toMatchObject({ permissionMode: started });
+  }
 });
 
 describe('execution-run RPC Action settings provider', () => {

@@ -1160,12 +1160,20 @@ describe('createActionExecutor (inventory/discovery)', () => {
         backendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
         permissionMode: 'workspace_write',
         launchOrigin: presentUserActionLaunchOrigin,
-        intentInput: expect.objectContaining({
-          backendTargetKey: 'agent:claude',
-        }),
       }),
       expect.objectContaining({ authority: 'present_user', surface: 'ui' }),
     );
+    expect(vi.mocked(deps.executionRunStart).mock.calls[0]?.[1]).not.toHaveProperty('intentInput');
+  });
+
+  it('carries a named Task when delegating', async () => {
+    const deps = createDeps();
+    const res = await createActionExecutor(deps).execute('subagents.delegate.start', {
+      sessionId: 'session_1', backendTargetKeys: ['agent:claude'], instructions: 'Delegate this task.', taskId: 'task_1',
+    });
+
+    expect(res.ok).toBe(true);
+    expect(vi.mocked(deps.executionRunStart).mock.calls[0]?.[1]?.intentInput).toEqual({ taskId: 'task_1' });
   });
 
   it('threads per-target connectedServices selections through delegate fanout starts', async () => {

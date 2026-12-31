@@ -2201,9 +2201,11 @@ export function createExecutionRunRpcActionExecutor(
         const refuse = () => ({ ...refuseActionOnSessionWithoutRequesterSignInV1(),
           details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated') });
         const request = readRecord(input);
-        const start = readRecord(request.start);
+        const directStart = actionId === EXECUTION_RUN_START_ACTION_ID_V1;
+        const wrappedStart = actionId === EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1 && !request.runId && request.resume !== true;
+        const start = directStart ? request : readRecord(request.start);
         const sessionId = host.sessionId;
-        if (actionId !== EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1 || !sessionId || request.runId || request.resume === true
+        if ((!directStart && !wrappedStart) || !sessionId
           || !isPresentSessionOwnerRunRequest(host, callerContext) || callerContext.agentAuthoredContent
           || callerContext.contentFromAnotherPerson || callerContext.actionRequestAttributionV1
           || callerContext.admittedSessionRunStarter
@@ -2226,7 +2228,7 @@ export function createExecutionRunRpcActionExecutor(
         if (!selected.ok) return selected;
         appliedSessionSelection = selected.selection;
         brokeredSessionRequesterAccountId = guestRequester;
-        input = { ...request, start: selected.input };
+        input = directStart ? selected.input : { ...request, start: selected.input };
       }
       if (actionId === EXECUTION_RUN_START_ACTION_ID_V1 && callerContext && starter?.useSessionSelection) {
         const sessionId = host.sessionId;

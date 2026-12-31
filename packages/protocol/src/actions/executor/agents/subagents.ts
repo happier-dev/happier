@@ -166,7 +166,7 @@ export async function dispatchAgentsSubagents1(inv: Pick<CoreInvocation, 'action
             notifyParentOnCompletion,
             ...runIntentInput
           } = data;
-          const { capabilitySelection, codingPromptBehaviorOverrides, ...delegateIntentInput } = runIntentInput;
+          const { capabilitySelection, codingPromptBehaviorOverrides } = runIntentInput;
           const display = actionId === 'subagents.delegate.start' ? data.display : undefined;
           const workspaceChoice = intent === 'delegate' && data.workspaceChoice !== undefined
             ? SharedRunWorktreePlacementV1Schema.safeParse(data.workspaceChoice) : undefined;
@@ -178,6 +178,14 @@ export async function dispatchAgentsSubagents1(inv: Pick<CoreInvocation, 'action
               const targetSelection = connectedSelections.selections.get(startKey)!;
               const connectedServices = targetSelection.bindings;
               const connectedServicesDefaultServiceIds = targetSelection.defaultServiceIds;
+              // Delegate launch choices already have their own fields. Only a named Task is delegate intent data.
+              const intentInput = data.intent && data.intent !== intent
+                ? undefined
+                : intent === 'voice_agent'
+                  ? data.intentInput
+                  : intent === 'plan'
+                    ? { ...runIntentInput, ...(backendTargetKey === undefined ? {} : { backendTargetKey }) }
+                    : typeof data.taskId === 'string' ? { taskId: data.taskId } : undefined;
               const actionRequestId = executionRunDispatchOpts?.actionRequestId;
               const attachedTaskStart = intent === 'delegate' && ctx.workStartPreferencesV1?.saveAsTasks === 'always';
               return startExecutionRunWithSelection(
@@ -239,13 +247,7 @@ export async function dispatchAgentsSubagents1(inv: Pick<CoreInvocation, 'action
                     : {}),
                   ...(data.presetSecretReferences ? { presetSecretReferences: data.presetSecretReferences } : {}),
                   ...(data.requiredMachineSecretNames ? { requiredMachineSecretNames: data.requiredMachineSecretNames } : {}),
-                  ...(!data.intent || data.intent === intent
-                    ? intent === 'voice_agent'
-                      // Voice owns a closed two-role input; generic launch fields are not its intent data.
-                      ? (data.intentInput !== undefined ? { intentInput: data.intentInput } : {})
-                      : { intentInput: { ...(intent === 'plan' ? runIntentInput : delegateIntentInput),
-                        ...(backendTargetKey === undefined ? {} : { backendTargetKey }) } }
-                    : {}),
+                  ...(intentInput === undefined ? {} : { intentInput }),
                 },
                 { ...executionRunDispatchOpts,
                   ...(attachedTaskStart && index > 0 && actionRequestId

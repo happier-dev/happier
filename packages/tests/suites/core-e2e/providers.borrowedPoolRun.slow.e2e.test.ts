@@ -34,6 +34,7 @@ import { writeExecutableShim } from '../../../../apps/cli/src/testkit/fs/executa
 import { sessionExecutionRunGet } from '../../../../apps/ui/sources/sync/ops/sessionExecutionRuns';
 import { buildExecutionRunActionDraftInputForUi } from '../../../../apps/ui/sources/sync/domains/actions/buildExecutionRunActionDraftInputForUi';
 import { resolveRowlessExecutionRunStartOptions } from '../../../../apps/ui/sources/components/sessions/runs/launcher/resolveRowlessExecutionRunStartOptions';
+import { writeFakeCodexAppServerScript } from '../../src/testkit/codexAppServerRemoteHarness';
 import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
 import { fetchJson } from '../../src/testkit/http';
 import { ensureProductionIrohNodeAddon, stageProductionIrohNodeAddonForConsumer } from '../../src/testkit/iroh/productionIrohNodeAddon';
@@ -44,12 +45,12 @@ import { waitForAssistantMessageContaining } from '../../src/testkit/providers/s
 import { createRunDirs } from '../../src/testkit/runDir';
 import { addFriend, fetchAccountId, setUsername } from '../../src/testkit/socialFriends';
 import { waitFor } from '../../src/testkit/timing';
+import { runCliJson } from '../../src/testkit/uiE2e/cliJson';
+import { resolveExecutionRunNotifyParentDefaultV1 } from '@happier-dev/protocol/execution/runs/executionRunNotifyParentDefaultV1';
 
 const run = createRunDirs({ runLabel: 'providers-borrowed-pool-run' });
 const service = { pluginId: 'happier.provider.openrouter', localId: 'openrouter-api-key' };
 const purpose = { consumer: { pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' }, purpose: 'openrouter-upstream' };
-const agentTarget = { kind: 'agent', identity: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.pi } as const;
-const agentTargetKey = buildBackendTargetKeyV2(agentTarget);
 const modelId = 'standin-1';
 const upstreamReply = 'The lender model answered the attached Run.';
 const fingerprint = (credential: string) => 'sha256:' + createHash('sha256').update(credential).digest('hex');
@@ -83,11 +84,27 @@ async function prepareInstalledPi(testDir: string): Promise<NodeJS.ProcessEnv> {
   return { ...toolsEnv, HAPPIER_PI_PATH: path };
 }
 
-it.each(['full', 'restricted'] as const)('uses the requester’s borrowed pool model for an attached Run on a %s computer', async accessClass => {
+it.each([
+  { agent: 'pi', accessClass: 'full', protocol: 'openai-chat', endpointTemplateId: 'cliproxyapi-openai-chat' },
+  { agent: 'pi', accessClass: 'restricted', protocol: 'openai-chat', endpointTemplateId: 'cliproxyapi-openai-chat' },
+  { agent: 'codex', accessClass: 'restricted', protocol: 'openai-responses', endpointTemplateId: 'cliproxyapi-openai-responses' },
+  { agent: 'claude', accessClass: 'restricted', protocol: 'anthropic', endpointTemplateId: 'cliproxyapi-anthropic' },
+] as const)('uses the requester’s borrowed pool model for a $agent Run on a $accessClass computer', async ({
+  agent, accessClass, protocol, endpointTemplateId,
+}) => {
   onTestFinished(installPersonFirstUseAnswerBoundary());
   onTestFinished(installPersonTransientConfirmationBoundary());
-  const testDir = run.testDir(accessClass);
-  const piEnv = await prepareInstalledPi(testDir);
+  const testDir = run.testDir(`${agent}-${accessClass}`);
+  const agentTarget = { kind: 'agent', identity: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES[agent] } as const;
+  const agentTargetKey = buildBackendTargetKeyV2(agentTarget);
+  const agentEnv: NodeJS.ProcessEnv = agent === 'pi' ? await prepareInstalledPi(testDir) : {};
+  if (agent === 'codex') {
+    const executable = await writeFakeCodexAppServerScript({
+      dir: testDir, requestLogPath: join(testDir, 'codex-requests.jsonl'), answerFromConfiguredResponses: true,
+    });
+    Object.assign(agentEnv, { HAPPIER_CODEX_PATH: executable, HAPPIER_CODEX_APP_SERVER_BIN: executable,
+      HAPPIER_CODEX_BACKEND_MODE: 'appServer' });
+  }
   const lenderKey = `sk-or-v1-lender-${randomUUID()}`;
   const machineOwnerKey = `sk-or-v1-machine-owner-${randomUUID()}`;
   const parentPrompt = `Confirm the parent’s borrowed model. ${randomUUID()}`;
@@ -154,7 +171,7 @@ it.each(['full', 'restricted'] as const)('uses the requester’s borrowed pool m
 
   const preload = await writeConnectedAccountTlsProxyPreload(testDir, vendor, ['openrouter.ai'], 'happier-cliproxyapi-managed');
   const daemon = { env: {
-    ...piEnv,
+    ...agentEnv,
     NODE_OPTIONS: `${fixture.sourceOptions} --import ${preload}`,
     HTTPS_PROXY: vendor.url, https_proxy: vendor.url, HTTP_PROXY: vendor.url, http_proxy: vendor.url,
     NO_PROXY: '127.0.0.1,localhost', no_proxy: '127.0.0.1,localhost',
@@ -221,10 +238,10 @@ it.each(['full', 'restricted'] as const)('uses the requester’s borrowed pool m
     [buildQualifiedPluginContributionKey(service)]: { source: 'connected', selection: 'group', groupId },
   } } as const;
   const application = projectManagedProviderBrokerApplication({ registry: readCurrentContributionRegistry(),
-    implementationIdentity: purpose.consumer, agentTargetKey, protocol: 'openai-chat', endpointTemplateId: 'cliproxyapi-openai-chat' });
-  if (!application) throw new Error('Missing Pi OpenRouter Provider application');
+    implementationIdentity: purpose.consumer, agentTargetKey, protocol, endpointTemplateId });
+  if (!application) throw new Error(`Missing ${agent} OpenRouter Provider application`);
 
-  await requester.withPersonActionClient(async (execute, compose) => {
+  await requester.withPersonActionClient(async (execute, compose, openSession) => {
     let choice: SessionModelRef | null = null;
     await waitFor(async () => {
       const offered = TeamCredentialResourceEntitledPageV1Schema.parse(await action(execute, 'teams.credentials.entitled.list', {
@@ -260,11 +277,53 @@ it.each(['full', 'restricted'] as const)('uses the requester’s borrowed pool m
     const parentRequests = vendor.entries().filter(request => request.method === 'POST' && request.body.includes(parentPrompt));
     expect(parentRequests.map(request => request.authorizationFingerprint)).toEqual([fingerprint(lenderKey)]);
 
-    const launchOrigin = { kind: 'session', sessionId, draftCorrelationId: randomUUID() } as const;
     const appDraft = buildExecutionRunActionDraftInputForUi({
-      actionId: 'subagents.delegate.start', sessionId, defaultBackendTarget: agentTarget, defaultBackendId: 'pi',
-      instructions: '', extra: { notifyParentOnCompletion: false },
+      actionId: 'subagents.delegate.start', sessionId, defaultBackendTarget: agentTarget, defaultBackendId: agent,
+      instructions: '', extra: { notifyParentOnCompletion: agent !== 'pi' && resolveExecutionRunNotifyParentDefaultV1({
+        runClass: 'bounded', accountDefault: false,
+      }) },
     });
+    if (agent !== 'pi') {
+      let opened: Awaited<ReturnType<typeof openSession>> | undefined;
+      await waitFor(async () => {
+        opened = await openSession(sessionId);
+        return true;
+      }, { context: 'open the newly created Session in the App' });
+      onTestFinished(() => opened?.close());
+      const handoffPrompt = `Hand off this task with a short reply. ${randomUUID()}`;
+      const launchOrigin = { kind: 'session', sessionId, draftCorrelationId: randomUUID() } as const;
+      const handoff = await execute('subagents.delegate.start', { ...appDraft, instructions: handoffPrompt }, {
+        defaultSessionId: sessionId, executionRunTargetMachineId: machine.target.machineId,
+        executionRunLaunchOrigin: launchOrigin, actionRequestId: launchOrigin.draftCorrelationId,
+      });
+      const handoffCode = handoff.ok
+        ? (handoff.result as { results?: { errorCode?: string }[] }).results?.[0]?.errorCode : handoff.errorCode;
+      expect(handoff, handoffCode).toMatchObject({ ok: true, result: { results: [{ ok: true, result: { runId: expect.any(String) } }] } });
+      await waitFor(() => {
+        const requests = vendor.entries().filter(request => request.method === 'POST' && request.body.includes(handoffPrompt));
+        expect(requests.map(request => request.authorizationFingerprint)).toEqual([fingerprint(lenderKey)]);
+        return true;
+      }, { context: 'borrowed model answering Hand off a task', timeoutMs: 60_000 });
+      if (agent === 'codex') {
+        const cliPrompt = `Run this task from the terminal. ${randomUUID()}`;
+        const cli = await runCliJson({
+          testDir, cliHomeDir: catalogMachine.homeDir, serverUrl: fixture.actionServerApiUrl, webappUrl: baseUrl,
+          label: 'borrowed-pool-run-start', env: catalogMachine.cliEnv,
+          launchOptions: { preferSourceEntrypoint: true, skipSharedDepsBuild: true }, acceptedExitCodes: [1],
+          args: ['session', 'run', 'start', sessionId, '--intent', 'delegate', '--agent', agent, '--instructions', cliPrompt, '--json'],
+        });
+        expect(cli, JSON.stringify(cli.error)).toMatchObject({ ok: true, data: { runId: expect.any(String) } });
+        await waitFor(() => {
+          const requests = vendor.entries().filter(request => request.method === 'POST' && request.body.includes(cliPrompt));
+          expect(requests.map(request => request.authorizationFingerprint)).toEqual([fingerprint(lenderKey)]);
+          return true;
+        }, { context: 'borrowed model answering session run start', timeoutMs: 60_000 });
+      }
+      expect(vendor.entries().some(request => request.method === 'POST'
+        && request.authorizationFingerprint === fingerprint(machineOwnerKey))).toBe(false);
+      return;
+    }
+    const launchOrigin = { kind: 'session', sessionId, draftCorrelationId: randomUUID() } as const;
     const appStartOptions = resolveRowlessExecutionRunStartOptions({
       choice: { backendTarget: agentTarget, targetKey: agentTargetKey, backendId: 'pi', agentId: 'pi',
         title: 'Pi', disabled: false },

@@ -28,7 +28,7 @@ import { deriveAdmittedDetachedReviewIdV1 } from '@happier-dev/protocol/reviews/
 import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation, isTypedTerminalCommand } from '@happier-dev/protocol/actions/invocationAuthority';
-import { isAdmittedReviewStartBindingV1, refuseActionOnSessionWithoutRequesterSignInV1, SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
+import { isAdmittedReviewStartBindingV1, isSessionWithoutRequesterSignInCauseV1, refuseActionOnSessionWithoutRequesterSignInV1, SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { isOriginalAccountActionCustody, isOriginalOwnAccountActionCustody, isProvenLimitedTokenReview, readProvenLimitedApiToken } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext, readRequesterReviewKey, readScopedRunSignIns } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readRetainedVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
@@ -549,6 +549,12 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
       foreignTargetOnly: 'run_content', detachedWorkObservation, ...(opts?.signal ? { signal: opts.signal } : {}) });
     if (!sent) return null;
     if (sent.ok) return { result: sent.result };
+    // A Restricted computer can receive an inherited start on the Session channel.
+    // The signed route has proved there was no effect and the Run needs no Account material.
+    if (sent.effectAttempted === false && isSessionWithoutRequesterSignInCauseV1(sent.failureCause)
+      && isAttachedExecutionRunStartV1(actionId, input) && 'intent' in input
+      && (input.intent === 'delegate' || input.intent === 'agent')
+      && !startsSessionRunOnPersonsAccountV1(actionId, input)) return null;
     const refusal = projectExecutionRunMachineAdmissionFailure(sent);
     if (actionId !== 'execution.run.start') return { result: refusal };
     return { result: { ...refusal, details: withExecutionRunStartFailureDetails(sent.details,
