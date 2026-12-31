@@ -273,6 +273,9 @@ async function shareDraft(custodian?: Readonly<{ accountId: string; displayName:
         startSpeaking() {
             setVoiceSessionSnapshot({ ...snapshot, status: 'connected', mode: 'speaking' });
         },
+        startListening() {
+            setVoiceSessionSnapshot({ ...snapshot, status: 'connected', mode: 'listening' });
+        },
         disconnectVoice() {
             setVoiceSessionSnapshot({ ...snapshot, status: 'disconnected', canStop: false });
         },
@@ -1830,6 +1833,60 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         await draft.personSpeaks();
         expect(await draft.fill('#subject', 'Kickoff notes')).toMatchObject({ ok: true });
         expect(document.querySelector<HTMLInputElement>('#subject')!.value).toBe('Kickoff notes');
+    });
+
+    it('stops a pending Browser edit from the listening Glance and takes the next request', async () => {
+        const { VoiceGlance } = await import('@/components/voice/presence/VoiceGlance');
+        const { useVoiceReadAloud } = await import('@/components/voice/presence/VoiceReadAloud');
+        const { useVoiceSurfaceModel } = await import('@/components/voice/surface/useVoiceSurfaceModel');
+        const { publishSharedVoiceSayState, readSharedVoiceSayState } = await import('../backends/tts/localVoiceSayStore');
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const { restoreConnectionToActiveServer, disconnectActiveServerConnection } = await import('@/sync/runtime/orchestration/connectionManager');
+        const credentials = await TokenStorage.getCredentials();
+        if (!credentials) throw new Error('Expected credentials for the shared Browser Home');
+        await restoreConnectionToActiveServer(credentials);
+        onTestFinished(() => disconnectActiveServerConnection());
+        const action = 'browser.automation.setValue';
+        await home.setActionPolicy(draft.serverId, action, 'voice', 'ask');
+        draft.startListening();
+        function Glance() {
+            const model = useVoiceSurfaceModel({ variant: 'sidebar' });
+            const readAloud = useVoiceReadAloud();
+            return model ? <VoiceGlance model={model} readAloud={readAloud} presentation="companion" /> : null;
+        }
+        const subject = document.querySelector<HTMLInputElement>('#subject')!;
+        const pageInput = vi.fn();
+        subject.addEventListener('input', pageInput);
+        const glance = await renderScreen(<Glance />);
+        try {
+            await act(async () => {
+                expect(await draft.fill('#subject', 'Stopped draft')).toMatchObject({ ok: true, kind: 'approval_request_created' });
+                publishSharedVoiceSayState('speaking');
+            });
+            const askedStep = 'voice-browser-work-step-asked';
+            await vi.waitFor(() => expect(glance.findByTestId(askedStep)).not.toBeNull());
+            await glance.pressByTestIdAsync('voice-glance-transport-read-aloud-stop');
+            await vi.waitFor(() => expect(readSharedVoiceSayState()).toBe('idle'));
+            expect(glance.findByTestId(askedStep)).not.toBeNull();
+
+            await glance.pressByTestIdAsync('voice-browser-work-cancel');
+            await vi.waitFor(() => expect(draft.work.read()?.phase).toBe('cancelled'));
+            const artifacts = home.artifacts(draft.serverId);
+            await vi.waitFor(() => expect(JSON.parse(artifacts.readPlainBody(artifacts.list()[0]!.id)!).status).toBe('canceled'));
+            expect(subject.value).toBe('');
+            expect(pageInput).not.toHaveBeenCalled();
+
+            await home.setActionPolicy(draft.serverId, action, 'voice', 'allowed');
+            await act(async () => {
+                await draft.personSpeaks();
+                expect(await draft.fill('#subject', 'New draft')).toMatchObject({ ok: true });
+            });
+            expect(subject.value).toBe('New draft');
+            expect(pageInput).toHaveBeenCalled();
+        } finally {
+            await glance.unmount();
+            publishSharedVoiceSayState('idle');
+        }
     });
 
     const value = (id: string) => document.querySelector<HTMLInputElement>(id)!.value;

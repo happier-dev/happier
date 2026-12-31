@@ -30,11 +30,12 @@ class HostedVoiceSocket extends XaiVoiceWebSocket {
 export async function openHostedVoiceCall(
     environment: Awaited<ReturnType<typeof createOpenAiVoiceRuntimeEnvironment>>,
     exactSpeech = true,
+    socketType?: typeof XaiVoiceWebSocket,
 ) {
     const speaker = new TestVoiceAudioContext();
     const browser = installVoiceWebRtcBrowserBoundary({ createAudioContext: () => speaker as unknown as AudioContext });
     const capture = vi.spyOn(realtimeMicSession, 'createRealtimeMicSession').mockImplementation(browser.createMicSession);
-    vi.stubGlobal('WebSocket', class extends HostedVoiceSocket {
+    vi.stubGlobal('WebSocket', socketType ?? class extends HostedVoiceSocket {
         protected override supportsExactSpeech = exactSpeech;
     });
     XaiVoiceWebSocket.instances.length = 0;

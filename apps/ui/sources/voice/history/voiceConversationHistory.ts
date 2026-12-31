@@ -18,7 +18,13 @@ import { isVoiceTranscriptHistorySessionMetadata } from '@/voice/persistence/voi
 
 /** A demand-only projection of the existing Session list; never loads bodies or invents complete coverage. */
 export function readVoiceConversationHistory(state: Pick<StorageState, 'sessions' | 'sessionListRowsByServerId'> & Partial<Pick<StorageState, 'sessionPending'>>,
-    options?: Readonly<{ serverId: string; coverageComplete?: boolean; sessionIds?: ReadonlySet<string>; isSessionVisible?: SessionRecordingVisibility }>) {
+    options?: Readonly<{
+        serverId: string;
+        coverageComplete?: boolean;
+        sessionIds?: ReadonlySet<string>;
+        isSessionVisible?: SessionRecordingVisibility;
+        runningOnly?: boolean;
+    }>) {
     let readableDisplays = true;
     const conversations = new Map<string, Readonly<{
         address: Readonly<{ serverId: string; sessionId: string }>;
@@ -32,7 +38,7 @@ export function readVoiceConversationHistory(state: Pick<StorageState, 'sessions
         if (options && !areServerProfileIdentifiersEquivalent(serverId, options.serverId)) continue;
         const pageRows = options?.sessionIds ? [...options.sessionIds].map(id => rows[id]) : Object.values(rows);
         for (const row of pageRows) {
-            if (!row) continue;
+            if (!row || (options?.runningOnly && row.active !== true)) continue;
             if (!isSessionAccessOwner(row.access, row.accessLevel)) continue;
             if (row.metadata === null || row.metadataUnavailable === true) readableDisplays = false;
             const address = normalizeSessionAddress(options?.serverId ?? serverId, row.id);
@@ -60,7 +66,7 @@ export function readVoiceConversationHistory(state: Pick<StorageState, 'sessions
         const row = readSessionListRowForServerId(state.sessionListRowsByServerId, address.serverId, address.sessionId);
         // The Session-list owner may have a newer display than the last opened body.
         if (row && isSessionListRenderableNewerThanSession(row, session)) continue;
-        if (!isSessionAccessOwner(session.access, session.accessLevel)) {
+        if (!isSessionAccessOwner(session.access, session.accessLevel) || (options?.runningOnly && session.active !== true)) {
             conversations.delete(sessionAddressKey(address));
             continue;
         }

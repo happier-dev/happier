@@ -722,6 +722,9 @@ Session messaging in 0.3 development uses that same front door. Send writes
 observation or `return` for an answer that can come back after observation ends.
 The predecessor boolean `wait` is accepted at ingress, but cannot be combined
 with `reply`. A caller timeout ends observation without cancelling admitted work.
+The `session_reply_timeout` details retain the original admission and include
+the committed `inputMessageRef` when receipt was observed, or
+`waitingBehindBlockedMessage: true` when the caller observed an earlier blocker.
 Pass, failure, cancellation and a terminal turn without a result are distinct
 outcomes, not inferred from silence. `session.message.reply` fulfills the exact
 named input rather than choosing a new destination; `session.update.post`

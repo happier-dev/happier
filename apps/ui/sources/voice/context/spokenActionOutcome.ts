@@ -7,6 +7,7 @@ import { voiceSendAskWhichSession } from '@happier-dev/protocol/actions/executor
 import { ScmOperationOutcomeSchema } from '@happier-dev/protocol/scm/operationOutcome';
 import { ApprovalRequestStatusSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { SessionInputEnqueueResultV1Schema, SessionMessageSendActionResultV1Schema, type SessionMessageSendResultV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { SessionMessageRefV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageRefV1';
 import { SessionSpawnNewActionResultV1Schema, type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
@@ -91,11 +92,17 @@ function readSendPresentation(body: Record<string, unknown>) {
   };
 }
 
-export function readSessionSendReplyTimeoutAdmission(result: unknown) {
+export function readSessionSendReplyTimeout(result: unknown) {
   const failure = record(result);
   if (failure?.ok !== false || failure.errorCode !== 'session_reply_timeout') return undefined;
-  const admission = SessionInputEnqueueResultV1Schema.safeParse(record(failure.details)?.admission).data;
-  return admission?.status === 'accepted' ? admission : undefined;
+  const details = record(failure.details);
+  const admission = SessionInputEnqueueResultV1Schema.safeParse(details?.admission).data;
+  if (admission?.status !== 'accepted' && admission?.status !== 'alreadyAccepted') return undefined;
+  return {
+    admission,
+    inputMessageRef: SessionMessageRefV1Schema.safeParse(details?.inputMessageRef).data,
+    waitingBehindBlockedMessage: details?.waitingBehindBlockedMessage === true,
+  };
 }
 
 export function readDeliveredAnswerSessionAddress(result: unknown): SessionAddress | undefined {
@@ -127,7 +134,7 @@ export function resolveOpenRequestOutcome(result: unknown, browserOnly = false):
 
 /** Use the existing exact readout for outcomes that Voice can say directly. */
 export function readActionReadoutDisposition(result: unknown): 'told' | 'end' | undefined {
-  if (readSessionSendReplyTimeoutAdmission(result)) return 'told';
+  if (readSessionSendReplyTimeout(result)) return 'told';
   const envelope = record(result);
   if (envelope?.ok !== true) return;
   const { body } = readOwnerOutput(envelope);
@@ -184,6 +191,7 @@ function describeSessionSend(
   title: string | undefined,
   blocked = false,
   includeRecipient = false,
+  afterAdmission?: string,
 ): string {
   const nameRecipient = (text: string) => includeRecipient ? `${title}: ${text}` : text;
   switch (message.status) {
@@ -192,10 +200,10 @@ function describeSessionSend(
       const queued = message.status === 'accepted'
         ? t('voiceSurface.sessionSendQueued', { title })
         : t('voiceSurface.sessionSendAlreadyQueued', { title });
-      const admission = blocked ? [title && `${queued}.`, t('voiceSurface.sessionSendBehindBlockedMessage')].filter(Boolean).join(' ') : queued;
-      return 'startFailure' in message
-        ? `${admission}${blocked ? ' ' : '. '}${describeResumeFailure(message.startFailure)}`
-        : admission;
+      const reason = blocked ? t('voiceSurface.sessionSendBehindBlockedMessage') : undefined;
+      const startFailure = 'startFailure' in message ? describeResumeFailure(message.startFailure) : undefined;
+      if (!reason && !startFailure && !afterAdmission) return queued;
+      return [(!reason || title || afterAdmission) && `${queued}.`, reason, startFailure, afterAdmission].filter(Boolean).join(' ');
     }
     case 'held': return nameRecipient(describeHeldMessage(message));
     case 'rejected': return nameRecipient(describeUnsentMessage(message.code));
@@ -273,8 +281,12 @@ export function resolveSpokenActionOutcome(
   if (envelope?.ok === false && (envelope.errorCode ?? envelope.code) === 'approval_rejected') return t('voiceSurface.requestDeclined');
   let send: ReturnType<typeof readSendPresentation> | undefined;
   if (resolveVoiceExecutionSpec(entry.t, entry.args)?.id === SESSION_MESSAGE_SEND_ACTION_ID_V1) {
-    if (readSessionSendReplyTimeoutAdmission(entry.result)) {
-      return `${t('session.askRecord.sent')}. ${t('session.askRecord.noAnswerYet')}`;
+    const timeout = readSessionSendReplyTimeout(entry.result);
+    if (timeout) {
+      const noAnswer = t('session.askRecord.noAnswerYet');
+      return timeout.inputMessageRef
+        ? `${t('session.askRecord.sent')}. ${noAnswer}`
+        : describeSessionSend(timeout.admission, undefined, timeout.waitingBehindBlockedMessage, false, noAnswer);
     }
     // No answer follows these, so they are said whether or not Voice waited for one.
     if (isVoiceSendRecipientQuestion(entry.result)) {

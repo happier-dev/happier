@@ -226,6 +226,8 @@ export type WaitForSessionInputResult =
         | Extract<SessionMessageReplyMutationResultV1, { ok: false }>['error']
         | 'result_read_failed';
       candidates?: string[];
+      /** Receipt observed before the reply wait ended. */
+      inputMessageRef?: SessionMessageRefV1;
       /** The typed cause of an observation that could not be read, such as an ended Home reply wait. */
       failureCause?: ActionFailureCauseV1;
     }>;
@@ -1564,6 +1566,7 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
   const removed = new AbortController();
   const { signal, dispose } = mergeAbortSignals([params.signal, removed.signal]);
   let events: SessionEventSource | undefined;
+  let inputMessageRef: SessionMessageRefV1 | undefined;
   try {
     const sessionTarget = params.resolvedSessionTarget && params.resolvedSessionTarget.sessionId === params.idOrPrefix
       ? params.resolvedSessionTarget
@@ -1657,7 +1660,13 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
       ? await waitForCurrentPromptDelivery({ ...deliveryParams, readReply })
       : await waitForCurrentPromptDelivery(deliveryParams);
     if (removed.signal.aborted) return { ok: false, code: 'session_not_found' };
-    if (params.signal?.aborted) return { ok: false, code: 'cancelled' };
+    if (promptDelivery.kind === 'materialized') {
+      inputMessageRef = SessionMessageRefV1Schema.parse({ kind: 'session',
+        session: { serverId, sessionId: sessionTarget.sessionId }, messageId: promptDelivery.message.id });
+    }
+    if (params.signal?.aborted) {
+      return { ok: false, code: 'cancelled', ...(inputMessageRef ? { inputMessageRef } : {}) };
+    }
     if (promptDelivery.kind === 'rejected') return { ok: false, code: promptDelivery.code };
     if (promptDelivery.kind === 'resume_failed') {
       const { result, sendResult } = projectResumeFailedPromptDelivery(promptDelivery.issue, localId);
@@ -1739,11 +1748,11 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
     if (outcome.kind !== 'missing') await observeSettledWorkflowTurn();
     const replyOutcome = originalReply?.status === 'available' ? originalReply.progress.outcome : undefined;
     if (outcome.kind === 'missing') {
-      if (params.signal?.aborted) return { ok: false, code: 'cancelled' };
+      if (params.signal?.aborted) return { ok: false, code: 'cancelled', inputMessageRef };
       const awaitingReply = originalReply?.status === 'available' && !replyOutcome;
       if (observation?.kind !== 'snapshot' && (awaitingReply || params.scope === 'user')
         && acceptedDeadlineMs !== null && Date.now() >= acceptedDeadlineMs) {
-        return { ok: false, code: 'session_reply_timeout' };
+        return { ok: false, code: 'session_reply_timeout', inputMessageRef };
       }
     }
     const acceptedTurnId = originalReply?.status === 'available' ? originalReply.progress.acceptedTurnId : undefined;
@@ -1758,8 +1767,7 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
       sessionId: sessionTarget.sessionId,
       localId,
       ...(startupFailureMessage ? { startupFailureMessage } : {}),
-      inputMessageRef: SessionMessageRefV1Schema.parse({ kind: 'session',
-        session: { serverId, sessionId: sessionTarget.sessionId }, messageId: promptDelivery.message.id }),
+      inputMessageRef,
       ...(originalReply?.status === 'none' ? { replyObservation: 'no_obligation' as const } : {}),
       ...(replyOutcome ? { replyOutcome } : {}),
       ...(outcome.kind === 'pending_send_tool' ? { pendingSendToolOutcome: outcome.outcome } : {}),
@@ -1769,7 +1777,9 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
     };
   } catch (error) {
     if (removed.signal.aborted) return { ok: false, code: 'session_not_found' };
-    if (params.signal?.aborted) return { ok: false, code: 'cancelled' };
+    if (params.signal?.aborted) {
+      return { ok: false, code: 'cancelled', ...(inputMessageRef ? { inputMessageRef } : {}) };
+    }
     if (parseActionExecuteFailure(error)) throw error;
     const refusal = params.observeReply ? readReplyWaitAuthorizationRefusal(error) : undefined;
     return { ok: false, code: refusal ?? 'result_read_failed',

@@ -93,6 +93,7 @@ let disconnect: (() => Promise<void>) | undefined;
 const events: string[] = [];
 const approvalArtifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
 let directSendEntered = createDeferred<void>();
+let replyTimeoutOutcome: 'queued' | 'already queued' | 'blocked' | 'delivered';
 const sessionSends: Array<Extract<ReturnType<typeof SessionSendMessageInputSchema.parse>, { message: string }> & { localId: string }> = [];
 type TurnReply = { assistantText: string; actions: VoiceAssistantAction[]; speechSegments?: string[] };
 let turnReplies: (index: number, message: string) => TurnReply = () => ({ assistantText: 'Done.', actions: [] });
@@ -236,6 +237,7 @@ describe('sendVoiceTextTurn native-session transcript ownership', () => {
     approvalArtifacts.clear();
     directSendEntered = createDeferred<void>();
     sessionSends.length = 0;
+    replyTimeoutOutcome = 'queued';
     turnIndex = 0;
     rejectStart = false;
     handledHttpStatus = 200;
@@ -258,7 +260,15 @@ describe('sendVoiceTextTurn native-session transcript ownership', () => {
         sessionSends.push({ ...send, localId });
         if (conversationModeState.current === 'direct_session') directSendEntered.resolve();
         const admission = SessionMessageSendResultV1Schema.parse({ status: 'accepted', localId });
-        if (send.reply === 'wait') return { ok: false, errorCode: 'session_reply_timeout', error: 'session_reply_timeout', details: { admission } };
+        if (send.reply === 'wait') return {
+          ok: false, errorCode: 'session_reply_timeout', error: 'session_reply_timeout',
+          details: {
+            admission: replyTimeoutOutcome === 'already queued' ? { status: 'alreadyAccepted', localId } : admission,
+            ...(replyTimeoutOutcome === 'blocked' ? { waitingBehindBlockedMessage: true } : {}),
+            ...(replyTimeoutOutcome === 'delivered' ? { inputMessageRef: { kind: 'session',
+              session: { serverId: account.homes.voice!.id, sessionId: send.sessionId }, messageId: 'harbour-input' } } : {}),
+          },
+        };
         return admission;
       },
       failure: outcome => ActionExecuteFailureSchema.safeParse(outcome).data ?? null,
@@ -919,7 +929,13 @@ describe('sendVoiceTextTurn native-session transcript ownership', () => {
     expectNoSyntheticTranscript();
   });
 
-  it.each(['Local', 'direct service'] as const)('reports an admitted send with a pending reply through %s', async via => {
+  it.each([
+    { via: 'Local', outcome: 'queued' },
+    { via: 'Local', outcome: 'delivered' },
+    { via: 'direct service', outcome: 'already queued' },
+    { via: 'direct service', outcome: 'blocked' },
+  ] as const)('reports a reply timeout through $via when the input is $outcome', async ({ via, outcome }) => {
+    replyTimeoutOutcome = outcome;
     const { sendVoiceTextTurn } = await loadSendVoiceTextTurnWithProductionBinding();
     const { t } = await import('@/text');
     const serverId = account.homes.voice!.id;
@@ -928,8 +944,13 @@ describe('sendVoiceTextTurn native-session transcript ownership', () => {
     storage.getState().applySessions([target]);
     sessionMetadata.replaceSession(target.id);
     const input = { sessionTitle: 'Harbour', message: 'What failed?', reply: 'wait' as const };
-    const pending = `${t('session.askRecord.sent')}. ${t('session.askRecord.noAnswerYet')}`;
-    const failure = { ok: false, errorCode: 'session_reply_timeout', details: { admission: { status: 'accepted' } } };
+    const disposition = outcome === 'delivered' ? t('session.askRecord.sent')
+      : outcome === 'already queued' ? t('voiceSurface.sessionSendAlreadyQueued', {})
+        : t('voiceSurface.sessionSendQueued', {});
+    const blockedReason = outcome === 'blocked' ? `${t('voiceSurface.sessionSendBehindBlockedMessage')} ` : '';
+    const pending = `${disposition}. ${blockedReason}${t('session.askRecord.noAnswerYet')}`;
+    const failure = { ok: false, errorCode: 'session_reply_timeout',
+      details: { admission: { status: outcome === 'already queued' ? 'alreadyAccepted' : 'accepted' } } };
 
     if (via === 'direct service') {
       const { createVoiceToolHandlers } = await import('@/voice/tools/handlers');

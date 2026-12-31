@@ -1712,7 +1712,7 @@ export function createBundledRealtimeProviderRuntime(
       },
       async continueResponse(responseId, signal, turnOrigin, personTurnSeq, hostText, continueAfterReadout, awaitingSessionReply) {
         abortIfRequested(signal);
-        const result = runtime!.captureFollowUp(responseId);
+        const result = runtime!.captureFollowUp(responseId, personTurnSeq);
         const toolNames = toolNamesByResponseId.get(responseId) ?? [];
         toolNamesByResponseId.delete(responseId);
         await config.beforeToolContinuation?.(responseId, signal);

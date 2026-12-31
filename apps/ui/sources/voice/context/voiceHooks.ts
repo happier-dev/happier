@@ -51,7 +51,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { resolveVoiceSessionLabel } from '@/voice/context/resolveVoiceSessionLabel';
 import { t } from '@/text';
 import { registerVoiceAgentRequestHook } from './voiceHooksRegistry';
-import { readDeliveredAnswerSessionAddress, readSessionSendReplyTimeoutAdmission } from './spokenActionOutcome';
+import { readDeliveredAnswerSessionAddress, readSessionSendReplyTimeout } from './spokenActionOutcome';
 
 /**
  * Centralized voice assistant hooks for multi-session context updates.
@@ -537,7 +537,7 @@ export const voiceHooks = {
     const attemptId = getVoiceSessionAttemptId();
     return (result: unknown) => {
       if (!attemptId || attemptId !== getVoiceSessionAttemptId() || !account.isCurrent()) return;
-      const admission = readSessionSendReplyTimeoutAdmission(result) ?? SessionMessageSendResultV1Schema.safeParse(result).data;
+      const admission = readSessionSendReplyTimeout(result)?.admission ?? SessionMessageSendResultV1Schema.safeParse(result).data;
       if (admission?.status !== 'accepted') return;
       const key = voiceSessionWatchKey(address);
       const watch = voiceAttemptSessionWatches.get(key);

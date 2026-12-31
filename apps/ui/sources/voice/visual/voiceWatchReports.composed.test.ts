@@ -743,16 +743,19 @@ describe('a Session watched by speaking', () => {
                 item_id: playback.id, transcript: confirmation });
             call.endReply('watch-confirmation');
             const repliesAtPlayback = call.replyRequests();
+            const spokenTextsAtPlayback = call.spokenTexts();
 
             const next = call.personSays('Wait, one more thing.');
             await vi.waitFor(() => {
                 const end = call.sent().find(event => event.item?.call_id === 'end')?.item.output;
                 expect(JSON.parse(end ?? '{}')).toMatchObject({ errorCode: 'tool_cancelled' });
-                expect(call.replyRequests()).toBeGreaterThan(repliesAtPlayback);
+                expect(call.replyRequests()).toBe(repliesAtPlayback + 1);
             });
             call.beginReply(next);
             call.endReply(next);
             await settled();
+            expect(call.replyRequests()).toBe(repliesAtPlayback + 1);
+            expect(call.spokenTexts()).toEqual(spokenTextsAtPlayback);
             expect(call.forcedWords()).toEqual([confirmation]);
             expect(followWrites()).toHaveLength(1);
             expect(getVoiceSessionSnapshot().status).toBe('connected');
@@ -1317,7 +1320,7 @@ describe('a Session watched by speaking', () => {
                 } else {
                     call.endReply('waiting');
                 }
-                const pending = `${t('session.askRecord.sent')}. ${t('session.askRecord.noAnswerYet')}`;
+                const pending = `${t('voiceSurface.sessionSendQueued', {})}. ${t('session.askRecord.noAnswerYet')}`;
                 await vi.waitFor(() => expect(call.spokenTexts()).toContainEqual(expect.stringContaining(pending)));
                 call.beginReply('send_returned');
                 if (spokenReplies === 'always') {

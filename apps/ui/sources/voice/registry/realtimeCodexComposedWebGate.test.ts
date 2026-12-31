@@ -7,6 +7,10 @@ import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import * as realtimeMicSession from '@/voice/runtime/mic/createRealtimeMicSession';
 import { createDeferred, waitForTestEvent } from '@/dev/testkit';
+import {
+  GLOBAL_VOICE_AGENT_STARTUP_INSTRUCTIONS_ID,
+  GLOBAL_VOICE_AGENT_STARTUP_INSTRUCTIONS_REVISION,
+} from '@happier-dev/agents';
 import { acceptHostedVoiceProcessing } from '@happier-dev/protocol/voice/settings/providerSelection';
 import { translateVoiceReadiness } from '@/voice/settings/panels/voiceProviderReadinessPresentation';
 import { resolveVoiceMachineErrorKind } from '@/voice/runtime/machine/voiceMachineError';
@@ -56,7 +60,6 @@ import {
 } from '@happier-dev/protocol/sessions/sessionConsumptionV1';
 import { parseToken } from '@/utils/auth/parseToken';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
-import { encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
 import { buildSystemSessionMetadataV1 } from '@happier-dev/protocol/sessions/control/contract';
 import { SessionCurrentProjectionRecordV1Schema } from '@happier-dev/protocol/sessions/listing/response';
 import { SessionOwnerCompatibilityViewV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -282,9 +285,8 @@ describe('realtime_codex normal web composed gate', () => {
   let daemonMachines: Record<string, ReturnType<typeof createMachineFixture>>;
   let globalCreationSettings = storage.getState().settings;
 
-  const machineRow = (id: string) => ({
-    ...createPlainMachineRowFixture({ id, accountId: 'codex-composed-account' }),
-    ...(daemonMachines[id] ? { metadata: encodePlainMachineStoredContent(daemonMachines[id]!.metadata) } : {}),
+  const machineRow = (id: string) => createPlainMachineRowFixture({
+    id, accountId: 'codex-composed-account', machine: daemonMachines[id],
   });
 
   const restoreGlobalCreationAccount = async (settings = storage.getState().settings) => {
@@ -1698,34 +1700,18 @@ describe('realtime_codex normal web composed gate', () => {
         },
       },
     });
-    daemonMachines = { [globalMachine.id]: globalMachine };
+    const offlineMachine = createMachineFixture({
+      id: 'machine-offline',
+      active: false,
+      activeAt: 0,
+    });
+    daemonMachines = { [globalMachine.id]: globalMachine, [offlineMachine.id]: offlineMachine };
     storage.setState((current) => ({
       ...current,
       settings: settingsParse({
         ...settingsDefaults,
         ...normalizeVoiceSettingsLocalDelta({ voice: acceptHostedVoiceProcessing(voice) }, settingsDefaults),
       }),
-      sessions: {
-        ...current.sessions,
-        // Production's cold-resume proof is deliberately false. This exact
-        // candidate must not be inspected or reused while resolving Global.
-        'hidden-never-reused': createSessionFixture({
-          id: 'hidden-never-reused',
-          active: true,
-          encryptionMode: 'plain',
-          metadata: {
-            machineId: globalMachine.id,
-            path: '/Users/global/.happier/codex-global-voice',
-            host: 'global.test.local',
-            flavor: 'codex',
-            connectedServices,
-            systemSessionV1: { v: 1, key: 'voice_conversation', hidden: true },
-            voiceConversationScopeV1: { v: 1, kind: 'voice_home' },
-            voiceAgentStartupInstructionsV1: { v: 1, id: 'voice-global', revision: 1 },
-          },
-          permissionMode: 'safe-yolo',
-        }),
-      },
     }) as never);
     globalCreationSettings = storage.getState().settings;
     await sync.refreshMachines();
@@ -1758,7 +1744,7 @@ describe('realtime_codex normal web composed gate', () => {
       const sessionId = spawnedSessionIds[events.filter(event => event.startsWith('spawn:')).length];
       if (!sessionId) throw new Error('unexpected trusted Global spawn');
       const spawn = SessionSpawnNewInputV2Schema.parse(input.payload);
-      const { directory, initialVoiceConversation, agentSessionStartupInstructionsV1 } = spawn;
+      const { directory, initialVoiceConversation, agentSessionStartupInstructionsV1, permissionMode } = spawn;
       // The daemon commits Voice birth metadata with creation. The first
       // response models a daemon that created a row without that commit.
       const birthMetadata = sessionId === 'hidden-global-failed' ? {} : buildVoiceConversationBirthMetadataV1({
@@ -1781,9 +1767,9 @@ describe('realtime_codex normal web composed gate', () => {
           host: 'global.test.local',
           flavor: 'codex',
           connectedServices,
+          permissionMode,
           ...birthMetadata,
         },
-        permissionMode: spawn.permissionMode,
       });
       sessionHttp.replaceSession(sessionId);
       expect(storage.getState().sessions[sessionId]).toBeUndefined();
@@ -1861,6 +1847,33 @@ describe('realtime_codex normal web composed gate', () => {
       expect(readSessionOwnerMetadataView(storage.getState().sessions['hidden-global-failed']!)).toMatchObject({
         systemSessionV1: { v: 1, key: 'voice_conversation_retired', hidden: true },
       });
+      for (const machine of [globalMachine, offlineMachine]) {
+        const sessionId = `stopped-on-${machine.id}`;
+        daemonSessions[sessionId] = createSessionFixture({
+          id: sessionId,
+          serverId: activeServerId,
+          createdAt: machine.id === offlineMachine.id ? 3 : 2,
+          active: false,
+          encryptionMode: 'plain',
+          metadata: {
+            machineId: machine.id,
+            path: '/daemon/managed/previous-carrier',
+            host: 'global.test.local',
+            flavor: 'codex',
+            connectedServices,
+            permissionMode: 'safe-yolo',
+            systemSessionV1: { v: 1, key: 'voice_conversation', hidden: true },
+            voiceConversationScopeV1: { v: 1, kind: 'voice_home' },
+            voiceAgentStartupInstructionsV1: {
+              v: 1,
+              id: GLOBAL_VOICE_AGENT_STARTUP_INSTRUCTIONS_ID,
+              revision: GLOBAL_VOICE_AGENT_STARTUP_INSTRUCTIONS_REVISION,
+            },
+          },
+        });
+        await sync.ensureSessionVisibleForMessageRoute(sessionId, { serverId: activeServerId, hydrateMessages: false });
+        expect(storage.getState().sessions[sessionId]?.active).toBe(false);
+      }
       registerVoiceAdapters([runtime.adapter]);
       expect(storage.getState().settings.voice.executionMachine).toEqual({ mode: 'fixed', machineId: globalMachine.id });
       const starting = runtime.adapter.start({
@@ -1888,7 +1901,8 @@ describe('realtime_codex normal web composed gate', () => {
       expect(events.indexOf('spawn:hidden-global-ready')).toBeLessThan(
         events.indexOf('inspect:hidden-global-ready'),
       );
-      expect(events).not.toContain('inspect:hidden-never-reused');
+      expect(events).not.toContain('inspect:stopped-on-machine-global');
+      expect(events).not.toContain('inspect:stopped-on-machine-offline');
       expect(events.indexOf('spawn:hidden-global-ready')).toBeLessThan(
         events.indexOf('start:hidden-global-ready'),
       );
@@ -1899,6 +1913,25 @@ describe('realtime_codex normal web composed gate', () => {
         status: 'terminal',
         event: { kind: 'terminal', reason: 'stopped' },
       });
+
+      await expect(runtime.adapter.resolveConversationBinding?.({
+        controlSessionId: host.globalVoiceSessionId,
+        requestedTargetSessionAddress: null,
+        settings: storage.getState().settings,
+      })).resolves.toMatchObject({
+        conversationSessionAddress: { serverId: activeServerId, sessionId: 'hidden-global-ready' },
+      });
+      // An explicit Continue still addresses the stopped conversation, where
+      // Codex's existing cold-resume prerequisite applies.
+      await expect(runtime.adapter.resolveConversationBinding?.({
+        controlSessionId: host.globalVoiceSessionId,
+        requestedTargetSessionAddress: null,
+        settings: storage.getState().settings,
+        conversationSelection: {
+          kind: 'continue',
+          conversationSessionAddress: { serverId: activeServerId, sessionId: 'stopped-on-machine-global' },
+        },
+      })).rejects.toMatchObject({ code: 'VOICE_AGENT_STARTUP_INSTRUCTIONS_UNSUPPORTED' });
 
       await expect(runtime.adapter.resolveConversationBinding?.({
         controlSessionId: 'codex-direct-session',

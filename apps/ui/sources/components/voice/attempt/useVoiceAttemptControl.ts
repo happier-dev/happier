@@ -958,9 +958,9 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
         return executeControl('ui.voice_global.turn_control', { expectedAttempt, control: 'interrupt' }, 'VoiceAttemptControl.interrupt');
     }, [canBargeIn, executeControl, expectedAttempt]);
     const onCancelTurn = React.useCallback(() => {
-        if (!canCancelTurn || !expectedAttempt) return;
+        if (!expectedAttempt) return;
         return executeControl('ui.voice_global.turn_control', { expectedAttempt, control: 'cancel' }, 'VoiceAttemptControl.cancel');
-    }, [canCancelTurn, executeControl, expectedAttempt]);
+    }, [executeControl, expectedAttempt]);
     const refusalReasonKey = startAdmission.refusal?.reasonKey;
     const refusalRecoveryAction = startAdmission.refusal?.recoveryAction;
     const recoverStart = React.useCallback(() => {

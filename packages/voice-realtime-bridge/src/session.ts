@@ -260,15 +260,13 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
         return;
       }
       const toolMessages = group.calls.map(call => group.results.get(call.id)!);
-      const answeredLater = freshQuestion && history.slice(historyIndex).some(message => message.role === 'assistant');
-      if (!answeredLater) {
-        if (toolMessages.length === 1 && !freshQuestion) {
-          try {
-            allowsSilentContinuation = record(JSON.parse(toolMessages[0]!.content)).status === VOICE_REALTIME_AWAITING_SESSION_REPLY;
-          } catch { /* Ordinary tool outputs do not have to be JSON. */ }
-        }
-        responseReady = true;
+      if (toolMessages.length === 1 && !freshQuestion) {
+        try {
+          allowsSilentContinuation = record(JSON.parse(toolMessages[0]!.content)).status === VOICE_REALTIME_AWAITING_SESSION_REPLY;
+        } catch { /* Ordinary tool outputs do not have to be JSON. */ }
       }
+      // The client decides whether to request a reply to the settled result.
+      responseReady = true;
       history.splice(historyIndex, 0, ...toolMessages);
       pendingTools.delete(anchor);
     }

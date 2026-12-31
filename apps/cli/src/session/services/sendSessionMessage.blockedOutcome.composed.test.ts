@@ -195,17 +195,20 @@ describe('Send preserves the effect uncertainty of blocked accepted input', () =
     { target: 'session', reason: 'local command settled', uncertain: false, providerRefusal: true, startupRefusal: true,
       materializedBeforeRefusal: true, localCommand: true },
     { target: 'session', reason: 'provider_rejected_before_acceptance', uncertain: false, earlierBlocked: true },
+    { target: 'session', reason: 'Voice waits behind a provider-rejected input', uncertain: false, earlierBlocked: true, voice: true },
     { target: 'session', reason: 'delivery_outcome_uncertain', uncertain: true, earlierBlocked: true, canSendAsNew: true },
     { target: 'session', reason: 'delivery_outcome_uncertain', uncertain: true, earlierBlocked: true, canSendAsNew: false },
     { target: 'session', reason: 'provider_unavailable_before_acceptance', uncertain: false, earlierBlocked: true,
       providerRefusal: true, startupRefusal: true },
+    { target: 'session', reason: 'received without a reply', uncertain: false, deliveredNoReply: true },
     { target: 'session', reason: 'runtime_config_blocked', uncertain: false, runtimeConfigBlock: true },
     { target: 'session', reason: 'runtime_config_blocked', uncertain: false, runtimeConfigBlock: true, runtimeConfigCause: true },
     { target: 'session', reason: 'session_input_target_unavailable', uncertain: false },
     { target: 'execution_run', reason: 'session_input_target_unavailable', uncertain: false },
     { target: 'execution_run', reason: 'session_input_target_unavailable', uncertain: false, missingRun: true },
   ] as const)('$target: projects $reason (committed refusal: $committedRefusal, during read: $refusalDuringRead)', async row => {
-    const { target, reason, uncertain } = row;
+    const { target, uncertain } = row;
+    const reason = 'voice' in row ? 'provider_rejected_before_acceptance' : row.reason;
     const inputDeliveryIssue: SessionRuntimeIssueV1 | undefined = 'committedRefusal' in row ? {
       v: 1, scope: 'primary_session', status: 'failed',
       code: 'exactWithdrawal' in row ? 'session_team_credential_binding_rejected' : 'team_access_removed',
@@ -284,7 +287,7 @@ describe('Send preserves the effect uncertainty of blocked accepted input', () =
     app.post(replyPath, async () => ({ v: 1, ok: true, progress: { ...providerReply, disposition: 'inline' } }));
     app.get(`/v2/sessions/${sessionId}/messages/reply-capability`, async () => ({ v: 1, protocolVersions: [1] }));
     app.get(pendingPath, async () => {
-      if ('localCommand' in row) return { pending: [] };
+      if ('localCommand' in row || 'deliveredNoReply' in row) return { pending: [] };
       if ('earlierBlocked' in row) return { pending: [
         { localId: earlierId, status: 'queued', position: 0, messageRole: 'user', personMessageAt: 1,
           requestedAction: { v: 1, kind: 'steer_if_active' }, deliveryState: 'blocked', deliveryBlockedReason: reason,
@@ -319,13 +322,13 @@ describe('Send preserves the effect uncertainty of blocked accepted input', () =
       const settlementResult = {
         status: 'failed', localId, code: 'session_input_turn_failed', runtimeIssueV1: inputDeliveryIssue,
       };
-      const sent = 'earlierBlocked' in row ? null : await send(true, localId);
-      if (!providerIssue && !('runtimeConfigBlock' in row) && !('earlierBlocked' in row)) expect(sent).toMatchObject({ ok: false, code: 'wait_failed', admissionResult });
+      const sent = 'earlierBlocked' in row || 'deliveredNoReply' in row ? null : await send(true, localId);
+      if (!providerIssue && !('runtimeConfigBlock' in row) && !('earlierBlocked' in row) && !('deliveredNoReply' in row)) expect(sent).toMatchObject({ ok: false, code: 'wait_failed', admissionResult });
       if (missingRunIssue) {
         expect.soft(sent).toMatchObject({ ok: false, message: expect.stringContaining('This Run'),
           settlementResult: { status: 'failed', runtimeIssueV1: missingRunIssue } });
       }
-      if (missingRunIssue || inputDeliveryIssue || providerIssue || 'runtimeConfigBlock' in row || 'earlierBlocked' in row) {
+      if (missingRunIssue || inputDeliveryIssue || providerIssue || 'runtimeConfigBlock' in row || 'earlierBlocked' in row || 'deliveredNoReply' in row) {
         const credentials = { token: 'requester', encryption: null };
         const deps = createCliActionDeps({
           credentials, token: credentials.token, mode: 'plain', ctx: null, sessionId, serverHttpBaseUrl: origin,
@@ -337,15 +340,16 @@ describe('Send preserves the effect uncertainty of blocked accepted input', () =
             return { status: 'accepted', localId: admitted.localId };
           },
         });
+        const surface = 'voice' in row ? 'voice' : 'cli';
         const executor = createActionExecutor({
           ...deps,
           readActionsSettings: () => ActionsSettingsV1Schema.parse({
-            v: 1, approvalWaivedSurfaces: { [SESSION_MESSAGE_SEND_ACTION_ID_V1]: ['cli'] },
+            v: 1, approvalWaivedSurfaces: { [SESSION_MESSAGE_SEND_ACTION_ID_V1]: [surface] },
           }),
         });
         const execute = (reply: 'none' | 'wait', inputId: string) => runWithServerHttpBaseUrl(origin, () => executor.execute(SESSION_MESSAGE_SEND_ACTION_ID_V1,
           { sessionId, localId: inputId, message: 'Run pwd', reply, timeoutSeconds: 1, ...(recipient ? { recipient } : {}), ...('earlierBlocked' in row ? {} : { requestedAction: { v: 1, kind: 'send_now' } }) },
-          { surface: 'cli', authority: 'present_user', defaultSessionId: sessionId }));
+          { surface, authority: 'present_user', defaultSessionId: sessionId }));
         const control = await execute('none', 'action-admission-control');
         expect(control, JSON.stringify(control)).toMatchObject({ ok: true, result: {
           status: 'accepted', localId: 'action-admission-control',
@@ -360,9 +364,17 @@ describe('Send preserves the effect uncertainty of blocked accepted input', () =
           expect(action).toMatchObject({ ok: false,
             errorCode: 'startupBlocked' in row ? reason : 'session_input_turn_failed', error: startupReason,
             details: { runtimeIssueV1: providerIssue } });
+        } else if ('deliveredNoReply' in row) {
+          expect(action).toMatchObject({ ok: false, errorCode: 'session_reply_timeout', details: {
+            admission: { status: 'accepted', localId },
+            inputMessageRef: { kind: 'session', session: { sessionId }, messageId: 'committed-input' },
+          } });
         } else if ('earlierBlocked' in row) {
           expect(action).toMatchObject({ ok: false, errorCode: 'session_reply_timeout',
-            error: expect.stringContaining(earlierId), details: { admission: { status: 'accepted', localId } } });
+            error: expect.stringContaining(earlierId), details: {
+              admission: { status: 'accepted', localId }, waitingBehindBlockedMessage: true,
+            } });
+          expect(action).not.toHaveProperty('details.inputMessageRef');
           if ('canSendAsNew' in row) {
             const command = (name: string) => `happier session pending ${name} --session-id ${sessionId} --local-id ${earlierId}`;
             expect(action).toMatchObject({ error: expect.stringContaining(command('mark-handled')) });
@@ -383,7 +395,7 @@ describe('Send preserves the effect uncertainty of blocked accepted input', () =
           });
         }
       }
-      if (!recipient && !providerIssue && !('runtimeConfigBlock' in row) && !('earlierBlocked' in row)) {
+      if (!recipient && !providerIssue && !('runtimeConfigBlock' in row) && !('earlierBlocked' in row) && !('deliveredNoReply' in row)) {
         for (const observeReply of [false, true]) {
           expect(await runWithServerHttpBaseUrl(origin, () => waitForSessionInputResult({
             credentials: { token: 'requester', encryption: null }, idOrPrefix: sessionId,

@@ -930,6 +930,7 @@ async function ensureVoiceConversationSessionForVoiceHomeUnguarded(
     conversationSelection = await resolveVoiceConversationSelection({
         settings: storage.getState().settings,
         conversationSelection,
+        runningHomeConversationOnly: requirements !== null,
         signal,
     });
     assertVoiceConversationAccountCurrent(accountLifetime);
@@ -949,21 +950,20 @@ async function ensureVoiceConversationSessionForVoiceHomeUnguarded(
             const machineId = normalizeNonEmptyString(metadata?.machineId);
             if (!machineId) throw Object.assign(new Error('session_unavailable'), { code: 'session_unavailable' });
             const resolved = await resolveVoiceHomeConversationSessionRequirements(requirements, machineId, signal);
-            if (stableJsonStringify(metadata?.voiceAgentStartupInstructionsV1) !== stableJsonStringify(GLOBAL_VOICE_AGENT_STARTUP_INSTRUCTIONS_MARKER)
-                || !matchesVoiceConversationExecutionSelection({ state: storage.getState(), sessionId: retained.sessionId,
+            const state = storage.getState();
+            const stopped = state.sessions[retained.sessionId]?.active !== true;
+            if ((stopped && (implicitSelection || !resolved.coldResumeStartupInstructionsEffective))
+                || stableJsonStringify(metadata?.voiceAgentStartupInstructionsV1) !== stableJsonStringify(GLOBAL_VOICE_AGENT_STARTUP_INSTRUCTIONS_MARKER)
+                || !matchesVoiceConversationExecutionSelection({ state, sessionId: retained.sessionId,
                     backendTarget: resolved.backendTarget, connectedServices: resolved.connectedServices, permissionMode: resolved.permissionIntent })) {
                 if (!implicitSelection) {
                     throw Object.assign(new Error('voice_agent_startup_instructions_unsupported'), { code: 'VOICE_AGENT_STARTUP_INSTRUCTIONS_UNSUPPORTED' });
                 }
-                // A default Home Start may discover a Local Voice carrier in
-                // history. Native providers require their own Agent recipe;
-                // only an explicitly selected conversation must be continued.
+                // Implicit native Start can join a carrier while it is still running
+                // with the requested recipe. Either can change while preparing it.
                 conversationSelection = { kind: 'new', creationKey: createUiSessionSpawnUserAttemptId() };
                 onConversationSelection?.(conversationSelection);
                 retained = null;
-            }
-            if (retained && !resolved.coldResumeStartupInstructionsEffective && storage.getState().sessions[retained.sessionId]?.active !== true) {
-                throw Object.assign(new Error('voice_agent_startup_instructions_unsupported'), { code: 'VOICE_AGENT_STARTUP_INSTRUCTIONS_UNSUPPORTED' });
             }
         }
         signal.throwIfAborted();

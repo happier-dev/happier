@@ -3517,6 +3517,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
 
   it.each([
     'after readout', 'after an overtaken readout is spoken', 'after an overtaken readout fails',
+    'after a held send is refused', 'after a held send is refused following Stop',
     'while waiting', 'beside an independent question', 'after a lost Session receipt',
     'after a lost Session receipt without a committed reply', 'with a reply during lost receipt recovery',
     'with a reply after uncertainty was spoken', 'with a Local reply during lost receipt recovery',
@@ -3539,8 +3540,20 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     const local = order === 'with a Local reply during lost receipt recovery';
     const splitReceipt = order === 'while waiting on two Sessions with one uncertain';
     const wait = order === 'while waiting' || splitReceipt;
+    const stoppedBeforeRefusal = order === 'after a held send is refused following Stop';
+    const heldRefusal = order === 'after a held send is refused' || stoppedBeforeRefusal;
     const overtakenReadout = order === 'after an overtaken readout is spoken' || order === 'after an overtaken readout fails';
-    const mixed = order !== 'after readout' && !wait && !overtakenReadout;
+    const mixed = order !== 'after readout' && !wait && !overtakenReadout && !heldRefusal;
+    // LIVE-14/r1h.json stores frame types and transcript/argument labels, with carrier IDs omitted.
+    const live = {
+      send: 'Please send the copper note to Willow Plan.',
+      tool: 'sendSessionMessage',
+      weather: 'What is the weather like?',
+      forecast: 'The weather is sunny.',
+      ask: 'What became of the copper note?',
+      refusal: 'No. The copper note was not sent.',
+    };
+
     const lateReply = order === 'with a reply during lost receipt recovery' || local;
     const replyAfterUncertainty = order === 'with a reply after uncertainty was spoken';
     const losesReceipt = order === 'after a lost Session receipt' || order === 'after a lost Session receipt without a committed reply'
@@ -3558,7 +3571,9 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     const describeSend = await createExternalActionAccountHttpBoundary({ ...scope, actionId: 'action.spec.get',
       execute: () => ({ actionSpec: actionSpecToActionDefinitionV1(getActionSpec('session.message.send'),
         { surface: 'ui', includeOutputSchema: true }) }) });
+    const refusal = { errorCode: 'target_unavailable', error: 'Willow Plan is unavailable.' };
     const send = await createExternalActionAccountHttpBoundary({ ...scope, actionId: 'session.message.send',
+      failure: result => result === refusal ? refusal : null,
       async execute(input, { requestId }) {
         const message = SessionSendMessageInputSchema.parse(input);
         if (!('message' in message) || typeof message.sessionId !== 'string' || !requestId) {
@@ -3571,6 +3586,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
         inputsByReplyPath.set(`/v2/sessions/${sessionId}/messages/by-local-id/${encodeURIComponent(localId)}/reply`, inputReply);
         if (order === 'after readout') return { status: 'accepted', localId };
         await heldReply.promise;
+        if (heldRefusal) return refusal;
         if (overtakenReadout) return { status: 'accepted', localId };
         machineAnswered.resolve();
         if (hasCommittedReply || (splitReceipt && sessionId === 'willow-plan')) committedReply = inputReply;
@@ -3679,7 +3695,56 @@ describe('realtime_openai source-composed WebRTC gate', () => {
         vi.stubGlobal('document', Object.assign(new EventTarget(), { visibilityState: 'visible' }));
       }
     }
-    const call = await openHostedVoiceCall(environment).catch(error => {
+    const spokenByBridge: string[] = [];
+    const capturedSpeech: string[] = [];
+    let disposeBridge: (() => void) | undefined;
+    let socketType: typeof XaiVoiceWebSocket | undefined;
+    if (heldRefusal) {
+      const { randomUUID } = await import('node:crypto');
+      const { EventEmitter } = await import('node:events');
+      const { openVoiceSession } = await import('../../../../../packages/voice-realtime-bridge/src/session');
+      const { defaultVoiceBridgeLimits } = await import('../../../../../packages/voice-realtime-bridge/src/limits');
+      socketType = class extends XaiVoiceWebSocket {
+        private readonly wire = new EventEmitter();
+
+        override send(frame: string) {
+          super.send(frame);
+          disposeBridge ??= openVoiceSession(this.wire as Parameters<typeof openVoiceSession>[0], 'live-14', 'conversation', {
+            async *llm(messages) {
+              const question = messages.findLast(message => message.role === 'user')?.content;
+              if (question === live.send) {
+                yield { calls: [{ id: 'copper-send', type: 'function', function: {
+                  name: live.tool, arguments: JSON.stringify({ sessionTitle: 'Willow Plan', message: 'Copper note' }),
+                } }] };
+              } else if (question === live.weather) {
+                yield { text: live.forecast };
+              } else {
+                expect(messages.find(message => message.role === 'tool' && message.tool_call_id === 'copper-send')?.content)
+                  .toContain('"errorCode":"target_unavailable"');
+                yield { text: live.refusal };
+              }
+              yield { usage: { input: 20, output: 5, cached: 0 } };
+            },
+            stt(emit, options) {
+              const finish = () => {
+                const text = capturedSpeech.shift();
+                if (text) emit({ type: 'final', text });
+              };
+              return { append: () => { if (options?.detectTurns) finish(); }, commit: finish, close() {} };
+            },
+            tts: { async *synthesize() { yield Buffer.alloc(4800); } },
+          }, defaultVoiceBridgeLimits, (type, fields) => {
+            if (type === 'response.output_audio_transcript.done' && fields && 'transcript' in fields) {
+              spokenByBridge.push(String(fields.transcript));
+            }
+            this.emit('message', { data: JSON.stringify({ ...fields, type, event_id: randomUUID() }) });
+          }, code => { throw new Error(code); });
+          this.wire.emit('message', Buffer.from(frame));
+        }
+      };
+    }
+    const call = await openHostedVoiceCall(environment, true, socketType).catch(error => {
+      disposeBridge?.();
       clock?.mockRestore();
       throw error;
     });
@@ -3688,6 +3753,48 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       const { settings } = storage.getState();
       storage.setState({ settings: { ...settings, voice: { ...settings.voice,
         spokenReplies: 'always', privacy: { ...settings.voice.privacy, shareSessionSummary: true, shareRecentMessages: true } } } });
+      if (heldRefusal) {
+        const playReply = async (texts: string[]) => {
+          const index = texts.length - 1;
+          await vi.waitFor(() => {
+            expect(spokenByBridge).toEqual(texts);
+            expect(call.speaker.sources[index]?.start).toHaveBeenCalled();
+          });
+          call.speaker.sources[index]!.onended?.();
+        };
+        const speak = (words: string) => {
+          capturedSpeech.push(words);
+          call.speaker.emitInput(Float32Array.from({ length: 2400 }, (_, index) => 0.19 * Math.sin(index / 10)));
+        };
+        await vi.waitFor(() => expect(call.speaker.processor.onaudioprocess).not.toBeNull());
+        speak(live.send);
+        await vi.waitFor(() => expect(requests).toEqual([
+          expect.objectContaining({ sessionId: 'willow-plan', message: 'Copper note' }),
+        ]));
+        if (stoppedBeforeRefusal) {
+          const lifecycle = getVoiceSessionLifecycleController()!;
+          await lifecycle.interrupt(lifecycle.getSnapshot().sessionId!);
+        }
+        speak(live.weather);
+        await playReply([live.forecast]);
+
+        heldReply.resolve();
+        await vi.waitFor(() => {
+          const output = call.sent().find(event => event.item?.call_id === 'copper-send')?.item.output;
+          expect(output && JSON.parse(output)).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
+        });
+        if (stoppedBeforeRefusal) {
+          await vi.waitFor(() => expect(getVoiceSessionSnapshot().mode).toBe('listening'));
+          expect(spokenByBridge).toEqual([live.forecast]);
+          speak(live.ask);
+        }
+        await playReply([live.forecast, live.refusal]);
+        await vi.waitFor(() => expect(getVoiceSessionSnapshot().mode).toBe('listening'));
+        await settleHostedVoiceEvents();
+        expect(spokenByBridge).toEqual([live.forecast, live.refusal]);
+        expect(requests).toHaveLength(1);
+        return;
+      }
       const replyRequests = call.replyRequests();
       const words = wait
         ? 'Ask Willow Plan for the build status and Cedar Plan for the test status.'
@@ -3927,7 +4034,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       heldReply.resolve();
       releaseReplyRead.resolve();
       clock?.mockRestore();
-      await call.close();
+      try { await call.close(); } finally { disposeBridge?.(); }
     }
   });
 

@@ -231,7 +231,7 @@ export type VoiceConversationController = Readonly<{
    */
   isTurnQuiet(inputClosed?: boolean, followUpTo?: string): boolean;
   /** The results of this reply's tools have just entered the conversation. They need a reply of their own. */
-  captureFollowUp(responseId: string): VoiceToolFollowUp;
+  captureFollowUp(responseId: string, personTurnSeq?: number): VoiceToolFollowUp;
   /** Whether the person still waits to hear something: the reply to their own words, or what a tool found out. */
   isAnswerOwed(): boolean;
   /** A reply that the person hasn't stopped is asked for, being made or waiting on a tool. */
@@ -1653,13 +1653,21 @@ export function createVoiceConversationController(
     current.replyAwaited = true;
   };
 
-  const captureFollowUp = (responseId: string): VoiceToolFollowUp => {
+  const captureFollowUp = (responseId: string, personTurnSeq?: number): VoiceToolFollowUp => {
     const attempt = current;
     const besideAnother = [...attempt?.responseInputs.keys() ?? []].some(id => id !== responseId);
     const begun = attempt?.repliesBegun;
     const followUp: VoiceToolFollowUp = Object.freeze({
       isUntold: () => !!attempt && owns(attempt) && attempt.untoldResults.has(followUp),
-      isOvertaken: () => besideAnother || attempt?.repliesBegun !== begun,
+      isOvertaken: () => {
+        if (besideAnother || attempt?.repliesBegun !== begun) return true;
+        if (!attempt || personTurnSeq === undefined) return false;
+        const turn = attempt.currentTurnInput;
+        const turnSeq = turn?.personTurnSeq ?? turn?.speechTurnSeq;
+        // Pending speech can still take over this continuation until a reply has been requested for it.
+        return !!turn && turnSeq !== undefined && turnSeq !== personTurnSeq
+          && (attempt.replyAwaited || turn !== attempt.pendingResponseInput || turn.answered === true);
+      },
       noteTold: () => { attempt?.untoldResults.delete(followUp); },
     });
     attempt?.untoldResults.add(followUp);

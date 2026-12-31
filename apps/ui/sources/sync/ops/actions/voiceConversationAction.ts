@@ -477,14 +477,16 @@ export async function executeVoiceConversationAction(
                     if (current.voice.status !== 'connected') return unavailable('voice_cancel_unavailable');
                     const canCancelReply = current.capabilities?.cancelResponse === 'immediate'
                         && (current.voice.mode === 'thinking' || current.voice.mode === 'speaking');
-                    if (!canCancelReply) {
+                    if (canCancelReply) {
+                        await voiceSessionManager.interrupt(sessionId);
+                    } else {
                         const attemptId = current.voice.attemptId;
                         const feature = attemptId ? await getRegisteredVoiceVisualFeature(attemptId) : null;
                         if (!voiceSessionManager.matchesAttempt(attemptId) || !feature?.available || !feature.canStopSharedWork()) {
                             return unavailable('voice_cancel_unavailable');
                         }
+                        await feature.controlSharedWork('stop');
                     }
-                    await voiceSessionManager.interrupt(sessionId);
                 }
                 break;
             case 'ui.voice_global.hold_begin':

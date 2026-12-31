@@ -81,14 +81,15 @@ export const VoiceBrowserWorkCard = React.memo(function VoiceBrowserWorkCard({ o
     const scope = useStorage(state => state.profileScope);
     const current = useVoiceBrowserWork(scope ?? null);
     const canApproveBySpeech = useSettingsSelector(selectVoiceCanApproveRequests, ['voice']);
-    return current ? <VoiceBrowserWorkView {...current} canApproveBySpeech={canApproveBySpeech} onStop={onStop} stopBeside={stopBeside} /> : null;
+    return current ? <VoiceBrowserWorkView work={current.work} state={current.state} canApproveBySpeech={canApproveBySpeech}
+        onStop={current.canStopSharedWork() ? onStop : undefined} stopBeside={stopBeside} /> : null;
 });
 
 export function VoiceBrowserWorkView({ work, state, canApproveBySpeech, onStop, stopBeside }: Readonly<{
     work: Pick<VoiceBrowserWork, 'pause' | 'resume' | 'takeOver' | 'handBack' | 'decide'>;
     state: VoiceBrowserWorkState;
     canApproveBySpeech: boolean;
-    onStop(): void;
+    onStop?: () => void;
     /** A Stop beside this card does the same, so the card needs none. */
     stopBeside?: boolean;
 }>) {
@@ -141,7 +142,7 @@ export function VoiceBrowserWorkView({ work, state, canApproveBySpeech, onStop, 
             size="small"
             approve={{ label: t('common.send'), testID: `${TESTID}-send`, onPress: () => run(work.decide(review.id, 'approve', 'tap', review.form)) }}
             reject={{ label: t('common.edit'), testID: `${TESTID}-edit`, onPress: takeOver }}
-            dismiss={{ label: t('common.cancel'), testID: `${TESTID}-cancel`, onPress: onStop }}
+            dismiss={onStop ? { label: t('common.cancel'), testID: `${TESTID}-cancel`, onPress: onStop } : undefined}
         /> : null}
         {phase !== 'review' || hold === 'taken' ? <View style={styles.actions}>
             {hold === 'taken' && phase !== 'sending'
@@ -154,12 +155,12 @@ export function VoiceBrowserWorkView({ work, state, canApproveBySpeech, onStop, 
             {(phase === 'working' || phase === 'sending') && !hold
                 ? <RoundButton size="small" display="secondary" testID={`${TESTID}-take`} title={t('browserPresence.takeControl')} onPress={takeOver} />
                 : null}
-            {!stopBeside && (phase === 'working' || phase === 'sending')
+            {onStop && !stopBeside && (phase === 'working' || phase === 'sending')
                 ? <RoundButton size="small" display="inverted" testID={`${TESTID}-cancel`} title={t('common.stop')} onPress={onStop} /> : null}
             {!hold && (phase === 'refused' || phase === 'unconfirmed')
                 ? <RoundButton size="small" display="secondary" testID={`${TESTID}-edit`}
                     title={t(phase === 'refused' ? 'common.edit' : 'browserPresence.takeControl')} onPress={takeOver} /> : null}
-            {phase === 'refused' || (phase === 'review' && !stopBeside)
+            {onStop && (phase === 'refused' || (phase === 'review' && !stopBeside))
                 ? <RoundButton size="small" display="inverted" testID={`${TESTID}-cancel`} title={t('common.cancel')} onPress={onStop} /> : null}
         </View> : null}
     </View>;

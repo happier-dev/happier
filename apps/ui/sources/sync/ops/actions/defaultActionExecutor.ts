@@ -397,7 +397,8 @@ import { ScopeActionInputSchemas } from '@happier-dev/protocol/actions/scopeActi
 import { requireOneShotAccountSettingsMutationApplied } from '@/sync/engine/settings/syncSettings';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { isVoiceWatchActionId } from '@happier-dev/protocol/actions/voiceConversationActionIdsV1';
-import { isVoiceDictationActionId, isVoiceHistoryActionId, VoiceConversationActionInputSchemas, voiceDictationOperation } from '@happier-dev/protocol/actions/voiceConversationActionFamily';
+import { isVoiceDictationActionId, isVoiceHistoryActionId, VoiceConversationActionInputSchemas, voiceDictationOperation,
+  type VoiceDictationActionId, type VoiceDictationActionResult } from '@happier-dev/protocol/actions/voiceConversationActionFamily';
 import { admittedAccountActionRequester, areServerAccountScopesEqual, type AdmittedAccountActionRequester, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { resolveAgentIdForPermissionUi } from '@/agents/catalog/resolve';
@@ -1088,6 +1089,11 @@ function deferActionPort<T>(create: () => T): () => T {
   readSessionMemoryEnabled?: ActionExecutorDeps['readSessionMemoryEnabled'];
   /** Attempt-local UI port; policy admission remains in the canonical executor. */
   uiCurrentContextAction?: ActionExecutorDeps['uiCurrentContextAction'];
+  mountedDictationField?: Readonly<{
+    actionId: VoiceDictationActionId;
+    commandId: string;
+    invoke: (context: ActionExecutorContext) => Promise<VoiceDictationActionResult>;
+  }>;
   /** Mounted device-setting lifetime guard, evaluated at the admitted persistence boundary. */
   beforeLocalSettingCommit?: () => void;
   /** Optional delivery leaf used by a surface that needs specialized ingress semantics. */
@@ -3916,7 +3922,13 @@ function deferActionPort<T>(create: () => T): () => T {
           return { ok: false, errorCode: 'voice_unavailable', error: 'voice_unavailable' };
         }
       }
-      if (actionId.startsWith('ui.voice_global.dictation.')) {
+      if (isVoiceDictationActionId(actionId)) {
+        const field = opts?.mountedDictationField;
+        // A person's field control already names its recipient. Field-less invocations
+        // still resolve through the current UI context.
+        if (field && context.surface === 'ui' && context.authority === 'present_user'
+          && field.actionId === actionId && input && typeof input === 'object'
+          && 'commandId' in input && input.commandId === field.commandId) return await field.invoke(context);
         const result = await executeCurrentUiContextAction({ actionId, input, context });
         return result.ok ? result.result : result;
       }

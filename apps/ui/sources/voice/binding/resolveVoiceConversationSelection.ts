@@ -14,11 +14,11 @@ import { readVoiceSessionOwnerMetadataFromState } from '@/voice/shared/readVoice
 import { resolveVoiceExecutionMachineSelectionFromState } from '@/voice/settings/executionMachine';
 import type { VoiceConversationSelection } from './voiceConversationBindingTypes';
 
-function readLastVoiceConversation(machineId?: string) {
+function readLastVoiceConversation(machineId?: string, runningOnly?: boolean) {
     const scope = getActiveServerAccountScope();
     if (!scope) return null;
     const state = storage.getState();
-    return readVoiceConversationHistory(state, { serverId: scope.serverId })
+    return readVoiceConversationHistory(state, { serverId: scope.serverId, runningOnly })
         .conversations.find(conversation => conversation.canContinue !== false
             && (machineId === undefined
                 // A row that was never on screen names its Machine only in its opened owner display.
@@ -26,20 +26,23 @@ function readLastVoiceConversation(machineId?: string) {
                     ?? resolveDisplayMachineIdForSessionFromState({ state, ...conversation.address })) === machineId)) ?? null;
 }
 
-/** Default Start and passive Global readers share the Account Session-list identity. */
+/** Passive Global readers can display stopped conversations from the Account Session list. */
 export function readLastVoiceConversationAddress(machineId?: string): SessionAddress | null {
     return readLastVoiceConversation(machineId)?.address ?? null;
 }
 
 /** The same conversation for a Start, which can come before the list or its Sessions are loaded, as after a page reload. */
-async function loadLastVoiceConversationAddress(target: string | SessionAddress, signal = new AbortController().signal): Promise<SessionAddress | null> {
+async function loadLastVoiceConversationAddress(
+    target: string | SessionAddress,
+    { runningOnly, signal = new AbortController().signal }: Readonly<{ runningOnly?: boolean; signal?: AbortSignal }>,
+): Promise<SessionAddress | null> {
     const scope = getActiveServerAccountScope();
     if (!scope) return null;
     if (typeof target !== 'string' && !areServerProfileIdentifiersEquivalent(target.serverId, scope.serverId)) return null;
     // A list row can omit the owner facts needed to decide whether to reuse it.
     const loaded = new Set<string>();
     const readLast = () => {
-        if (typeof target === 'string') return readLastVoiceConversation(target);
+        if (typeof target === 'string') return readLastVoiceConversation(target, runningOnly);
         const state = storage.getState();
         return readVoiceConversationHistory(state, { serverId: target.serverId }).conversations.find(conversation => {
             if (conversation.canContinue === false) return false;
@@ -74,6 +77,7 @@ export async function resolveVoiceConversationSelection(input: Readonly<{
     conversationSelection?: VoiceConversationSelection;
     requestedConversationSessionAddress?: SessionAddress | null;
     requestedSessionRootAddress?: SessionAddress | null;
+    runningHomeConversationOnly?: boolean;
     signal?: AbortSignal;
 }>): Promise<VoiceConversationSelection> {
     if (input.conversationSelection) return input.conversationSelection;
@@ -87,7 +91,9 @@ export async function resolveVoiceConversationSelection(input: Readonly<{
             ...storage.getState(), settings: input.settings,
         });
         const target = input.requestedSessionRootAddress ?? (executionMachine?.kind === 'none' ? null : executionMachine?.machineId);
-        const address = target ? await loadLastVoiceConversationAddress(target, input.signal) : null;
+        const address = target ? await loadLastVoiceConversationAddress(target, {
+            runningOnly: input.runningHomeConversationOnly, signal: input.signal,
+        }) : null;
         if (address) return { kind: 'continue', conversationSessionAddress: address };
     }
     return { kind: 'new', creationKey: createUiSessionSpawnUserAttemptId() };

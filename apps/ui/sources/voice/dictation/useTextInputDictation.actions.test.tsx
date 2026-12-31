@@ -56,7 +56,7 @@ const { publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orch
 const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
 const { resolveRuntimeFeatureDecision } = await import('@/sync/domains/features/featureDecisionInputs');
 const { MainAppTabStateProvider } = await import('@/components/navigation/mobile/chrome/MainAppTabStateProvider');
-const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+const { AppPaneProvider, useAppPaneContext } = await import('@/components/appShell/panes/AppPaneProvider');
 const { CurrentUiContextProvider, useOptionalCurrentUiContextReader, usePublishCurrentUiContext } = await import('@/components/appShell/currentUiContext/CurrentUiContextProvider');
 const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
 const { createCurrentUiContextVoiceToolPort } = await import('@/components/appShell/currentUiContext/currentUiContextVoiceToolPort');
@@ -179,10 +179,22 @@ describe('mounted field Dictation Actions', () => {
             usePublishCurrentUiContext(enrichment);
             return null;
         }
+        const { createSessionBoardDetailsTab } = await import('@/components/sessions/panes/details/sessionDetailsTabBuilders');
+        const { useCurrentUiContextLocalCommands } = await import('@/components/appShell/currentUiContext/CurrentUiContextCommands');
+        let dispatchPane!: ReturnType<typeof useAppPaneContext>['dispatch'];
+        let setMenuOpen!: React.Dispatch<React.SetStateAction<boolean>>;
+        function OverlayControls() {
+            dispatchPane = useAppPaneContext(value => value.dispatch);
+            const [menuOpen, setOpen] = React.useState(false);
+            setMenuOpen = setOpen;
+            useCurrentUiContextLocalCommands(menuOpen ? [{ key: 'beside-menu', title: 'Beside menu',
+                invoke: () => ({ ok: true, result: null }) }] : [], { foregroundOverlay: true });
+            return null;
+        }
         const wrapper = ({ children }: React.PropsWithChildren) => <InjectedAuthProvider credentials={credentials}>
             <MainAppTabStateProvider><AppPaneProvider><ModalProvider><CurrentUiContextProvider><ActionPort />
                 <PluginSurfaceFocusEligibilityProvider active currentUiContextActive>
-                    <PageContext />{children}
+                    <PageContext /><OverlayControls />{children}
                 </PluginSurfaceFocusEligibilityProvider>
             </CurrentUiContextProvider></ModalProvider></AppPaneProvider></MainAppTabStateProvider>
         </InjectedAuthProvider>;
@@ -218,6 +230,33 @@ describe('mounted field Dictation Actions', () => {
         if (!initial.ok) throw new Error('Mounted page context unavailable');
         expect(CurrentUiContextSnapshotV1Schema.parse(initial.result).entity).toEqual(pageEntity);
         const previousStart = CurrentUiContextSnapshotV1Schema.parse(initial.result).commands[0]!.id;
+        // Both surfaces leave the field visible, while their commands own the foreground.
+        permission = 'granted';
+        for (const beside of ['pane', 'menu'] as const) {
+            await act(async () => {
+                if (beside === 'menu') setMenuOpen(true);
+                else {
+                    dispatchPane({ type: 'activateScope', scopeId: 'session:words' });
+                    dispatchPane({ type: 'openDetailsTab', scopeId: 'session:words', tab: createSessionBoardDetailsTab(), openAs: 'pinned' });
+                }
+            });
+            const context = await execute('ui.current_context.read', {}, ui);
+            expect(context.ok).toBe(true);
+            if (beside === 'pane') expect(context).toMatchObject({ result: { navigation: { area: 'workspace' } } });
+            else expect(context).toMatchObject({ result: { commands: [expect.objectContaining({ title: 'Beside menu' })] } });
+            if (context.ok) expect(CurrentUiContextSnapshotV1Schema.parse(context.result).commands.map(command => command.id)).not.toContain(previousStart);
+            await act(async () => { await field.getCurrent().onPress(); });
+            expect(voiceDictationController.getSnapshot()).toMatchObject({ sessionId: 'mounted-field', status: 'listening' });
+            if (voiceDictationController.getSnapshot().status === 'listening') {
+                await act(async () => { await field.getCurrent().onDiscard(); });
+            }
+            await act(async () => {
+                if (beside === 'menu') setMenuOpen(false);
+                else dispatchPane({ type: 'closeDetails', scopeId: 'session:words' });
+            });
+        }
+        recording.starts = 0; recording.stops = 0;
+        permission = 'prompt';
         await act(async () => { focused = field.getCurrent().other.onFocus(); });
         expect(await focused).toBe(true);
         expect(await execute('ui.voice_global.dictation.start', { commandId: previousStart }, ui))

@@ -1636,8 +1636,8 @@ it('completes a silent continuation of a Session reply wait without retrying', a
 
 it.each([
   { ok: true, output: '{"ok":true,"status":"accepted"}', readout: 'The message was queued.' },
-  { ok: false, output: '{"ok":false,"errorCode":"session_not_found"}', readout: 'The message could not be sent.' },
-])('answers a new question before relaying the pending send result once (ok: $ok)', async ({ output, readout }) => {
+  { ok: false, output: '{"ok":false,"errorCode":"target_unavailable"}', readout: 'The message could not be sent.' },
+])('answers a new question before relaying the pending send result once (ok: $ok)', async ({ ok, output, readout }) => {
   const requests: bridgeModule.Message[][] = [];
   const call = {
     id: 'send', providerId: 'provider-send', type: 'function' as const,
@@ -1650,7 +1650,9 @@ it.each([
     async *mediaModel(messages) {
       requests.push(structuredClone(messages));
       if (requests.length === 1) yield { calls: [call], providerParts };
-      else yield { text: 'It is sunny.' };
+      else if (requests.length === 2) yield { text: 'It is sunny.' };
+      else if (!ok && requests.length === 3) yield { text: readout };
+      else yield { text: 'Ready to run the checks.' };
       yield { usage: { input: 20, output: 5, cached: 0 } };
     },
   });
@@ -1679,20 +1681,28 @@ it.each([
     client.send({ type: 'conversation.item.create', item: {
       type: 'function_call_output', call_id: call.id, output,
     } });
-    client.send({ type: 'conversation.item.create', item: {
-      id: 'receipt', type: 'force_message', role: 'assistant',
-      content: [{ type: 'output_text', text: readout }],
-    } });
+    if (ok) {
+      client.send({ type: 'conversation.item.create', item: {
+        id: 'receipt', type: 'force_message', role: 'assistant',
+        content: [{ type: 'output_text', text: readout }],
+      } });
+    } else {
+      client.send(create);
+    }
     const receipt = await client.event('response.done', event => ![sent.response.id, weather.response.id].includes(event.response.id));
     expect(receipt.response.output[0]?.content?.[0]?.transcript).toBe(readout);
     expect(f.synthesis).toEqual(['It is sunny.', readout]);
-    expect(requests).toHaveLength(2);
+    client.send(create);
+    client.send({ type: 'output_audio_buffer.clear' });
+    await client.event('output_audio_buffer.cleared');
+    expect(requests).toHaveLength(ok ? 2 : 3);
+    expect(f.synthesis).toEqual(['It is sunny.', readout]);
 
     client.send(user);
     client.send(create);
     await client.event('response.done', event => ![sent.response.id, weather.response.id, receipt.response.id].includes(event.response.id));
-    expect(requests[2]?.filter(message => message.role === 'tool')).toEqual([{ ...toolResult, content: output }]);
-    expect(requests[2]?.slice(0, 4)).toEqual([
+    expect(requests.at(-1)?.filter(message => message.role === 'tool')).toEqual([{ ...toolResult, content: output }]);
+    expect(requests.at(-1)?.slice(0, 4)).toEqual([
       ...requests[1]!.slice(0, 2),
       { ...toolResult, content: output },
       { role: 'user', content: 'What is the weather like?' },

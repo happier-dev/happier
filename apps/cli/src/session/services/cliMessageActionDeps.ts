@@ -22,6 +22,7 @@ import { SessionInputAdmissionRejectionCodeV1Schema } from '@happier-dev/protoco
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1, RawIngressStructuredInputV1Schema, hasRawSessionAttachmentSelectionV1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { readSessionInputForgeEvidenceV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
+import type { SessionMessageRefV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageRefV1';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { SESSION_HOST_LOST_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { SessionPendingMessageComposerAdmissionPrepareResponseV1Schema } from '@happier-dev/protocol/sessions/userMessageRpc';
@@ -720,6 +721,7 @@ export function createCliMessageActionDeps(
           catch { /* Accepted input and original progress survive an unavailable observer. */ }
         };
         let earlierBlocked: ObservedEarlierBlockedPendingMessage | null = null;
+        let inputMessageRef: SessionMessageRefV1 | undefined;
         const failObservation = async (code: string, runtimeIssueV1?: SessionRuntimeIssueV1,
           failureCause?: ActionFailureCauseV1, startupFailureMessage?: string) => {
           const errorCode = code === 'cancelled' && deadline?.expired() && !signal?.aborted
@@ -730,8 +732,14 @@ export function createCliMessageActionDeps(
             : errorCode === 'not_authenticated' ? NOT_AUTHENTICATED_MESSAGE
               : errorCode === 'session_reply_timeout' ? describeReplyTimeout(sessionId, earlierBlocked)
                 : startupFailureMessage ?? errorCode;
+          const delivery = inputMessageRef ? { inputMessageRef }
+            : earlierBlocked ? { waitingBehindBlockedMessage: true } : undefined;
           return { ok: false as const, errorCode, error, ...(failureCause ? { failureCause } : {}),
-            details: { admission, ...(runtimeIssueV1 ? { runtimeIssueV1 } : {}) } };
+            details: {
+              admission,
+              ...(runtimeIssueV1 ? { runtimeIssueV1 } : {}),
+              ...(errorCode === 'session_reply_timeout' ? delivery : undefined),
+            } };
         };
         const accountPending = sentAsPerson || context?.accountPendingSessionId === sent.sessionId;
         const executionBinding = context?.externalActionExecutionAuthorization?.binding;
@@ -742,6 +750,8 @@ export function createCliMessageActionDeps(
             ...(context?.surface === 'cli' ? {
               includeStartupFailureMessage: true,
               observePublisherLoss: true,
+            } : {}),
+            ...(context?.surface === 'cli' || context?.surface === 'voice' ? {
               observeEarlierBlocked: blocked => { earlierBlocked = blocked; },
             } : {}),
             ...(resolvedSendSessionTarget && replyCredentials === params.credentials
@@ -757,6 +767,7 @@ export function createCliMessageActionDeps(
             ...(sendServerFeaturesSnapshot ? { serverFeaturesSnapshot: sendServerFeaturesSnapshot } : {}),
             ...(observationSignal ? { signal: observationSignal } : {}),
           });
+          inputMessageRef = observed.inputMessageRef;
           if (!observed.ok) return await failObservation(observed.code, undefined, observed.failureCause);
           if (observed.blockedSend && observed.result.kind === 'failed'
             && observed.result.runtimeIssueV1?.code === 'execution_run_not_found') {

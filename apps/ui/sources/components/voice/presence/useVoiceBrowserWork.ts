@@ -9,9 +9,14 @@ const noSubscription = () => () => {};
 const readNothing = () => null;
 
 /** What the running Voice attempt is doing in the Browser tab it was given, or nothing. */
-export function useVoiceBrowserWork(scope: ServerAccountScope | null): Readonly<{ work: VoiceBrowserWork; state: VoiceBrowserWorkState }> | null {
-    const work = useVoiceVisualFeature(scope)?.browserWork ?? null;
+export function useVoiceBrowserWork(scope: ServerAccountScope | null): Readonly<{
+    work: VoiceBrowserWork;
+    state: VoiceBrowserWorkState;
+    canStopSharedWork(): boolean;
+}> | null {
+    const feature = useVoiceVisualFeature(scope);
+    const work = feature?.browserWork ?? null;
     const read = work?.read ?? readNothing;
     const state = React.useSyncExternalStore(work?.subscribe ?? noSubscription, read, read);
-    return work && state ? { work, state } : null;
+    return feature && work && state ? { work, state, canStopSharedWork: feature.canStopSharedWork } : null;
 }
