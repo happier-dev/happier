@@ -33,7 +33,7 @@ function controls(): SessionAuthoringControls {
         permissionModeOrder: ['default', 'read-only'],
         permissionModeSelection: 'default',
         effectivePermissionPolicy: { effectiveMode: 'default', reasons: [], notes: [] },
-        effectivePermissionLabel: 'Default', permissionChipLabel: 'Default',
+        effectivePermissionLabel: 'Default', permissionChipLabel: 'Default', permissionFromNextMessageNote: null,
         effectiveModelPolicy: describeEffectiveModelMode({ agentType: 'claude', selectedModelId: null, metadata: null }),
         selectedModelLabel: null, appliedModelPresentation: null, modelApplyTiming: '', modelNotes: [],
         canEnterCustomModel: false, shouldShowModelOptionDescriptions: false, selectedModelForControls: null,

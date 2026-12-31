@@ -10038,7 +10038,8 @@ describe('SessionView (direct sessions)', () => {
     syncSubmitMessageSpy.mockClear();
     syncSubmitMessageSpy.mockRejectedValueOnce(new Error('Send reply lost'));
     await act(async () => { await findAgentInput(screen).props.onSend(); });
-    const localId: unknown = syncSubmitMessageSpy.mock.calls[0]?.[0]?.localId;
+    const sent = syncSubmitMessageSpy.mock.calls[0]?.[0] as { localId?: unknown } | undefined;
+    const localId = sent?.localId;
     if (typeof localId !== 'string') throw new Error('Expected an outbound message ID');
     const input = {
       content: { type: 'text', text: 'keep these words in Pending' },
