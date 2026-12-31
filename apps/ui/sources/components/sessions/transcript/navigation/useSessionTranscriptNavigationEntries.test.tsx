@@ -175,6 +175,17 @@ describe('useSessionTranscriptNavigationEntries', () => {
         expect(rendered.getCurrent().isLoaded).toBe(true);
     });
 
+    it('can continue paging the transcript after the server rejects the turn projection', async () => {
+        fetchUserMessageHistoryPageMock.mockResolvedValue({ status: 'unsupported' });
+        const { useSessionTranscriptNavigationEntries } = await import('./useSessionTranscriptNavigationEntries');
+        const rendered = await renderHook(() => useSessionTranscriptNavigationEntries('session-1'));
+        await drainRemoteHistoryPaging();
+
+        expect(fetchUserMessageHistoryPageMock).toHaveBeenCalled();
+        expect(rendered.getCurrent().hasEarlierTranscript).toBe(true);
+        expect(rendered.getCurrent().historyComplete).toBe(false);
+    });
+
     it('refreshes entries when a pin is written through a writer that is not the navigation toggle', async () => {
         const { useSessionTranscriptNavigationEntries } = await import('./useSessionTranscriptNavigationEntries');
         const { savePersistedSessionMessagePins } = await import('@/sync/domains/state/sessionMessagePinsPersistence');

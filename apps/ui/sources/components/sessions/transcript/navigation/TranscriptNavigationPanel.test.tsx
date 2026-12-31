@@ -102,6 +102,34 @@ function inPaneHeaderHost(panel: React.ReactElement): React.ReactElement {
 }
 
 describe('TranscriptNavigationPanel', () => {
+    it('can load earlier turns even when the loaded history has no navigation entries', async () => {
+        standardCleanup();
+        const { TranscriptNavigationPanel } = await import('./TranscriptNavigationPanel');
+        const onLoadEarlier = vi.fn();
+        const renderPanel = (hasEarlierTranscript: boolean) => (
+            <TranscriptNavigationPanel
+                sessionId="s1"
+                entries={[]}
+                activeEntryId={null}
+                historyComplete={!hasEarlierTranscript}
+                hasEarlierTranscript={hasEarlierTranscript}
+                onLoadEarlier={onLoadEarlier}
+                onEntryPress={() => {}}
+                testIDPrefix="nav"
+            />
+        );
+        const screen = await renderScreen(renderPanel(true));
+
+        expect(Boolean(screen.findByTestId('nav-empty'))).toBe(false);
+        await screen.pressByTestIdAsync('nav-load-earlier-action');
+        expect(onLoadEarlier).toHaveBeenCalledOnce();
+
+        standardCleanup();
+        const exhausted = await renderScreen(renderPanel(false));
+        expect(exhausted.findByTestId('nav-load-earlier-action')).toBeNull();
+        expect(exhausted.findByTestId('nav-empty')).toBeTruthy();
+    });
+
     it('keeps the active work indicator on the newest turn when filtering pinned turns', async () => {
         standardCleanup();
         const { TranscriptNavigationPanel } = await import('./TranscriptNavigationPanel');

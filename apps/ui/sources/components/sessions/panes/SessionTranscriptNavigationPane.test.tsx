@@ -2,7 +2,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { invokeTestInstanceHandler, renderScreen, createRootLayoutFeaturesResponse, createSessionFixture, createSessionMessagesFixture, createToolCallMessageFixture } from '@/dev/testkit';
+import { createDeferred, invokeTestInstanceHandler, renderScreen, createRootLayoutFeaturesResponse, createSessionFixture, createSessionMessagesFixture, createToolCallMessageFixture } from '@/dev/testkit';
 import { installNavigationCommonModuleMocks } from '@/components/ui/navigation/navigationTestHelpers';
 import { DEFAULT_SESSION_CAPABILITIES } from '@happier-dev/protocol/features/payload/capabilities/sessionCapabilities';
 import type { Message } from "@happier-dev/session-core/messages";
@@ -127,6 +127,51 @@ describe('SessionTranscriptNavigationPane', () => {
         expect(screen.getTextContent()).toContain('Run the tests');
     });
 
+    it('retries the next outline page from All without paging the full transcript', async () => {
+        const { SessionTranscriptNavigationPane } = await import('./SessionTranscriptNavigationPane');
+        const { SessionMessagesPageV1Schema } = await import('@happier-dev/protocol');
+        const { sync } = await import('@/sync/sync');
+        storage.setState({
+            sessions: { 'session-1': createSessionFixture({ id: 'session-1', serverId: runtime.serverId, seq: 10 }) },
+            sessionMessages: {},
+        });
+        const prompt = (seq: number, text: string) => ({
+            id: `prompt-${seq}`, seq, localId: null, createdAt: seq * 1000,
+            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text } } },
+        });
+        const outlineCursors: Array<string | null> = [];
+        const olderTranscriptCursors: string[] = [];
+        request.mockImplementation(async (url) => {
+            const path = new URL(String(url));
+            if (path.pathname !== '/v1/sessions/session-1/messages') return undefined;
+            const before = path.searchParams.get('beforeSeq');
+            if (path.searchParams.get('projection') === 'turns') {
+                outlineCursors.push(before);
+                if (outlineCursors.length === 1) return new Response(null, { status: 500 });
+                return Response.json(SessionMessagesPageV1Schema.parse({
+                    messages: [prompt(1, 'Oldest prompt')], hasMore: false, nextBeforeSeq: null,
+                }));
+            }
+            if (before) olderTranscriptCursors.push(before);
+            return Response.json(SessionMessagesPageV1Schema.parse({
+                messages: before ? [prompt(1, 'Oldest prompt')] : [prompt(10, 'Recent prompt')],
+                hasMore: !before, nextBeforeSeq: before ? null : 10,
+            }));
+        });
+        expect(await sync.ensureSessionVisibleForMessageRoute('session-1', {
+            serverId: runtime.serverId, forceRefresh: true, awaitMessageHydration: true,
+        })).toMatchObject({ kind: 'available' });
+
+        const screen = await renderScreen(<runtime.Wrapper><SessionTranscriptNavigationPane sessionId="session-1" testIDPrefix="nav" /></runtime.Wrapper>);
+        await vi.waitFor(() => expect(outlineCursors).toEqual(['10']));
+        expect(screen.getTextContent()).not.toContain('Oldest prompt');
+        await screen.pressByTestIdAsync('nav-load-earlier-action');
+        await vi.waitFor(() => expect(outlineCursors).toEqual(['10', '10']));
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Oldest prompt'));
+        expect(screen.findByTestId('nav-load-earlier-action')).toBeNull();
+        expect(olderTranscriptCursors).toEqual([]);
+    });
+
     it('loads older questions, approvals and failures after the outline reaches its beginning', async () => {
         const { SessionTranscriptNavigationPane } = await import('./SessionTranscriptNavigationPane');
         const { SessionMessagesPageV1Schema } = await import('@happier-dev/protocol');
@@ -160,11 +205,21 @@ describe('SessionTranscriptNavigationPane', () => {
                 prompt(seq, text),
             ];
         };
+        const olderPageStarted = createDeferred<void>();
+        const heldOlderPage = createDeferred<Response>();
+        let olderAttempts = 0;
         request.mockImplementation(async (url) => {
             const path = new URL(String(url));
             if (path.pathname !== '/v1/sessions/session-1/messages') return undefined;
             const outline = path.searchParams.get('projection') === 'turns';
             const older = path.searchParams.has('beforeSeq');
+            if (!outline && older) {
+                olderAttempts += 1;
+                if (olderAttempts === 1) {
+                    olderPageStarted.resolve();
+                    return heldOlderPage.promise;
+                }
+            }
             return Response.json(SessionMessagesPageV1Schema.parse({
                 messages: outline ? [prompt(1, 'Older prompt')] : older ? turn(1, 'Older prompt', 'canceled') : turn(6, 'Recent prompt', 'approved'),
                 hasMore: !outline && !older,
@@ -187,6 +242,21 @@ describe('SessionTranscriptNavigationPane', () => {
         await screen.pressByTestIdAsync('nav-filter:questions');
         expect(screen.getTextContent()).toContain('Recent prompt');
         expect(screen.getTextContent()).not.toContain('Older prompt');
+        const existingPage = sync.loadOlderMessages('session-1');
+        try {
+            await olderPageStarted.promise;
+            await screen.pressByTestIdAsync('nav-load-earlier-action');
+            expect(screen.findByTestId('nav-loading-earlier')).toBeTruthy();
+            expect(screen.findByTestId('nav-load-earlier-action')).toBeNull();
+            expect(olderAttempts).toBe(1);
+        } finally {
+            await act(async () => {
+                heldOlderPage.resolve(new Response(null, { status: 500 }));
+                await existingPage;
+            });
+        }
+        expect(screen.findByTestId('nav-loading-earlier')).toBeNull();
+        expect(screen.findByTestId('nav-load-earlier-action')).toBeTruthy();
         await screen.pressByTestIdAsync('nav-load-earlier-action');
         await vi.waitFor(() => {
             expect(screen.getTextContent()).toContain('Older prompt');

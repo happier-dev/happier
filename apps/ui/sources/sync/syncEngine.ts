@@ -1690,7 +1690,7 @@ class Sync {
       private sessionMessagesHasMoreOlderByKey = new Map<string, boolean>();
       private sessionMessagesFetchLatestInFlightByKey = new Map<string, Promise<'loaded' | 'not_ready'>>();
       private sessionMessagesFetchedLatestByKey = new Map<string, number>();
-      private sessionMessagesLoadingOlderByKey = new Set<string>();
+      private sessionMessagesLoadingOlderByKey = new Map<string, Promise<TranscriptOlderPageLoadResult>>();
       private deferredMessagesFetchSessionIds = new Set<string>();
       private sessionMessagesLoadingNewerByKey = new Set<string>();
       private sessionMessagesPaginationSupportedByKey = new Map<string, boolean>();
@@ -13223,7 +13223,7 @@ class Sync {
 
     private hasUserOlderLoadInFlight(sessionId: string): boolean {
         const prefix = `${sessionId}:`;
-        for (const key of this.sessionMessagesLoadingOlderByKey) {
+        for (const key of this.sessionMessagesLoadingOlderByKey.keys()) {
             if (key.startsWith(prefix)) {
                 return true;
             }
@@ -13525,8 +13525,6 @@ class Sync {
           const afterSeq = hasLoadedMessages ? this.readSessionMessagesCatchUpAfterSeq(sessionId) : 0;
           const sessionSeqHint = this.readSessionMessagesRemoteSeqHint(sessionId);
 
-          const viewport = this.getSessionViewport(sessionId);
-          const isPinned = viewport?.isPinned ?? true;
           const offlineForMs = this.readSocketOfflineDurationMsForTranscript(sessionId);
           // A read can settle after another reconnect. Credit only the gap it started after.
           const offlineCatchUp = offlineForMs > 0 && this.lastSocketDisconnectedAtMs == null
@@ -13692,10 +13690,12 @@ class Sync {
               return;
           }
 
+            const isFollowingLiveTail = () => (this.getSessionViewport(sessionId)?.isPinned ?? true)
+                && !this.getSessionTargetWindowState(sessionId).isWindowMode;
             const decision = decideMessageCatchUpPolicy({
                 isForeground: this.isForeground && !this.pauseController.isPaused(),
                 isSessionVisible: resolveSessionLiveConsumption(sessionId, read.serverId).isFullContentConsumer,
-                isPinned,
+                isPinned: isFollowingLiveTail(),
                 materializedMaxSeq: afterSeq,
                 sessionSeqHint,
                 offlineForMs,
@@ -13703,6 +13703,7 @@ class Sync {
                 hasDeferredNewer: this.hasDeferredNewerMessages(sessionId),
                 thresholds: {
                     largeGapSeq: this.syncTuning.messageLargeGapSeq,
+                    incrementalPageSize: SESSION_MESSAGES_PAGE_SIZE,
                     maxIncrementalPagesOnResume: this.syncTuning.messageMaxIncrementalPagesOnResume,
                     forceSnapshotOfflineMs: this.syncTuning.messageForceSnapshotOfflineMs,
                 },
@@ -13718,8 +13719,7 @@ class Sync {
               read.isSessionKnown(sessionId) && pageOptions.isCurrent()
           );
           const canRefreshLiveTail = () => (
-              (this.getSessionViewport(sessionId)?.isPinned ?? true)
-              && !this.getSessionTargetWindowState(sessionId).isWindowMode
+              isFollowingLiveTail()
               && this.isForeground
               && !this.pauseController.isPaused()
               && resolveSessionLiveConsumption(sessionId, read.serverId).isFullContentConsumer
@@ -13879,7 +13879,7 @@ class Sync {
                   this.sessionMessagesFetchedLatestByKey.delete(key);
               }
           }
-          for (const key of [...this.sessionMessagesLoadingOlderByKey]) {
+          for (const key of this.sessionMessagesLoadingOlderByKey.keys()) {
               if (key.startsWith(prefix)) {
                   this.sessionMessagesLoadingOlderByKey.delete(key);
               }
@@ -14400,6 +14400,21 @@ class Sync {
           );
       }
 
+      private trackOlderMessagesPage(
+          key: string,
+          sessionId: string,
+          load: () => Promise<TranscriptOlderPageLoadResult>,
+      ): Promise<TranscriptOlderPageLoadResult> {
+          const pending = Promise.resolve().then(load).finally(() => {
+              const active = this.sessionMessagesLoadingOlderByKey.get(key);
+              if (active && active !== pending) return;
+              this.sessionMessagesLoadingOlderByKey.delete(key);
+              this.replayDeferredMessagesFetch(sessionId);
+          });
+          this.sessionMessagesLoadingOlderByKey.set(key, pending);
+          return pending;
+      }
+
       private async loadOlderMessagesForChain(params: Readonly<{
           sessionId: string;
           scope: SessionMessagesScope;
@@ -14440,11 +14455,13 @@ class Sync {
                       };
                   }
                   const loadingKey = `${params.sessionId}:direct`;
-                  if (this.sessionMessagesLoadingOlderByKey.has(loadingKey)) {
+                  const pending = this.sessionMessagesLoadingOlderByKey.get(loadingKey);
+                  if (pending) {
                       return {
                           loaded: 0,
                           hasMore: this.externalSessionHasMoreOlderBySessionId.get(params.sessionId) ?? true,
                           status: 'in_flight',
+                          pending,
                       };
                   }
 
@@ -14460,120 +14477,118 @@ class Sync {
                       return { loaded: 0, hasMore: knownHasMore ?? false, status: 'not_ready' };
                   }
 
-                  this.sessionMessagesLoadingOlderByKey.add(loadingKey);
-                  try {
-                      const serverScopeIsCurrent = this.createServerScopeGuard();
-                      const acceptedWindow = this.externalSessionTailStateBySessionId.get(params.sessionId);
-                      const shouldContinue = () => {
-                          if (!serverScopeIsCurrent()) return false;
-                          if (this.externalSessionTailStateBySessionId.get(params.sessionId) !== acceptedWindow) return false;
-                          if (this.isExternalSessionTranscriptAuthorityFenced(params.sessionId, authorityKey)) {
-                              return false;
-                          }
-                          const currentSession = storage.getState().sessions[params.sessionId] ?? null;
-                          if (!currentSession) return false;
-                          return externalSessionTranscriptAuthorityKey(
-                              this.resolveTranscriptAuthority(
-                                  currentSession,
-                                  readExternalSessionLinkFromSession(currentSession),
-                              ),
-                          ) === authorityKey;
-                      };
-                      const requestedLimit =
-                          typeof params.limit === 'number' && Number.isFinite(params.limit)
-                              ? resolveSessionMessagesPageSize({ limit: params.limit })
-                              : null;
-                      const page = await this.withSessionRequestLifetime(undefined, signal => readOutsideConversationPage({
-                          machineId: externalSessionLink.machineId,
-                          agentId: externalSessionLink.agentId,
-                          remoteSessionId: externalSessionLink.remoteSessionId,
-                          source: externalSessionLink.source,
-                          direction: 'older',
-                          cursor,
-                          ...(session?.currentStorageState === 'machine_only'
-                              && deriveLinkFromHostedMetadata(readSessionOwnerMetadataView(session), { requireExactSource: true })
-                              ? { retainedSessionId: params.sessionId } : {}),
-                          ...(requestedLimit !== null ? { maxItems: requestedLimit } : {}),
-                      }, this.getOutsideConversationReadOptions(params.sessionId, transcriptAuthority, signal)));
-                      if (!shouldContinue()) {
-                          return { loaded: 0, hasMore: knownHasMore ?? true, status: 'not_ready' };
-                      }
-
-                      if (!page.ok) {
-                          storage.getState().setSessionTranscriptLoadIssue(params.sessionId, projectExternalSessionTranscriptReadFailure(page));
-                          throw new ExternalSessionTranscriptRpcError(page);
-                      }
-
-                      // Discontinuity admission runs BEFORE normalization, row application and the
-                      // cursor commit. `truncated` means the provider could not serve history
-                      // continuous with the cursor we asked from — a physical source replacement or
-                      // rotation — so the returned rows are NOT older history for the accepted
-                      // transcript. Splicing them in and committing their `nextCursor` would publish
-                      // replacement data as if it were the session's own past and permanently
-                      // strand the real prefix behind an unaccounted cursor.
-                      //
-                      // Apply zero rows, keep the accepted cursor, and delegate to the SAME
-                      // replacement hydration the tail catch-up already uses.
-                      // The accepted tail state retains this recovery intent while
-                      // detached; it is distinct from a replaced-authority fence.
-                      if (page.truncated === true) {
-                          this.markExternalSessionTranscriptRecoveryRequired(params.sessionId);
-                          await this.fetchExternalSessionMessages(params.sessionId, externalSessionLink, {
-                              mode: 'replace',
-                          });
-                          return {
-                              loaded: 0,
-                              hasMore: this.externalSessionHasMoreOlderBySessionId.get(params.sessionId)
-                                  ?? knownHasMore
-                                  ?? true,
-                              status: 'not_ready',
+                  const serverScopeIsCurrent = this.createServerScopeGuard();
+                  const acceptedWindow = this.externalSessionTailStateBySessionId.get(params.sessionId);
+                  return this.trackOlderMessagesPage(loadingKey, params.sessionId, async () => {
+                      try {
+                          const shouldContinue = () => {
+                              if (!serverScopeIsCurrent()) return false;
+                              if (this.externalSessionTailStateBySessionId.get(params.sessionId) !== acceptedWindow) return false;
+                              if (this.isExternalSessionTranscriptAuthorityFenced(params.sessionId, authorityKey)) {
+                                  return false;
+                              }
+                              const currentSession = storage.getState().sessions[params.sessionId] ?? null;
+                              if (!currentSession) return false;
+                              return externalSessionTranscriptAuthorityKey(
+                                  this.resolveTranscriptAuthority(
+                                      currentSession,
+                                      readExternalSessionLinkFromSession(currentSession),
+                                  ),
+                              ) === authorityKey;
                           };
-                      }
+                          const requestedLimit =
+                              typeof params.limit === 'number' && Number.isFinite(params.limit)
+                                  ? resolveSessionMessagesPageSize({ limit: params.limit })
+                                  : null;
+                          const page = await this.withSessionRequestLifetime(undefined, signal => readOutsideConversationPage({
+                              machineId: externalSessionLink.machineId,
+                              agentId: externalSessionLink.agentId,
+                              remoteSessionId: externalSessionLink.remoteSessionId,
+                              source: externalSessionLink.source,
+                              direction: 'older',
+                              cursor,
+                              ...(session?.currentStorageState === 'machine_only'
+                                  && deriveLinkFromHostedMetadata(readSessionOwnerMetadataView(session), { requireExactSource: true })
+                                  ? { retainedSessionId: params.sessionId } : {}),
+                              ...(requestedLimit !== null ? { maxItems: requestedLimit } : {}),
+                          }, this.getOutsideConversationReadOptions(params.sessionId, transcriptAuthority, signal)));
+                          if (!shouldContinue()) {
+                              return { loaded: 0, hasMore: knownHasMore ?? true, status: 'not_ready' };
+                          }
 
-                      const sourceMessageIds = this.readExternalSessionSourceMessageIds(page.items, externalSessionLink);
-                      if (opaqueGap && page.hasMore === true && page.nextCursor === cursor
-                          && applyTailDiscontinuityOpaqueOlderPage({
-                              prev: opaqueGap, pageMessageIds: sourceMessageIds, pageMaterializedMessageIds: [], nextCursor: cursor,
-                          }) !== null) {
-                          console.error('Failed to load older external session messages: page cursor did not advance');
-                          return { loaded: 0, hasMore: true, status: 'not_ready' };
-                      }
-                      const normalizedMessages = normalizeExternalSessionTranscriptMessages(page.items, {
-                          agentId: externalSessionLink.agentId,
-                          remoteSessionId: externalSessionLink.remoteSessionId,
-                      });
-                      let changedMessageIds: readonly string[] = [];
-                      if (normalizedMessages.length > 0) {
-                          changedMessageIds = this.applyMessages(params.sessionId, normalizedMessages, { notifyVoice: false, olderPage: true }).changed;
-                      }
-                      if (opaqueGap) {
-                          const nextGap = applyTailDiscontinuityOpaqueOlderPage({
-                              prev: opaqueGap, pageMessageIds: sourceMessageIds,
-                              pageMaterializedMessageIds: this.readExternalSessionPageMaterializedIds(params.sessionId, normalizedMessages, changedMessageIds),
-                              nextCursor: page.hasMore ? page.nextCursor ?? null : null,
+                          if (!page.ok) {
+                              storage.getState().setSessionTranscriptLoadIssue(params.sessionId, projectExternalSessionTranscriptReadFailure(page));
+                              throw new ExternalSessionTranscriptRpcError(page);
+                          }
+
+                          // Discontinuity admission runs BEFORE normalization, row application and the
+                          // cursor commit. `truncated` means the provider could not serve history
+                          // continuous with the cursor we asked from — a physical source replacement or
+                          // rotation — so the returned rows are NOT older history for the accepted
+                          // transcript. Splicing them in and committing their `nextCursor` would publish
+                          // replacement data as if it were the session's own past and permanently
+                          // strand the real prefix behind an unaccounted cursor.
+                          //
+                          // Apply zero rows, keep the accepted cursor, and delegate to the SAME
+                          // replacement hydration the tail catch-up already uses.
+                          // The accepted tail state retains this recovery intent while
+                          // detached; it is distinct from a replaced-authority fence.
+                          if (page.truncated === true) {
+                              this.markExternalSessionTranscriptRecoveryRequired(params.sessionId);
+                              await this.fetchExternalSessionMessages(params.sessionId, externalSessionLink, {
+                                  mode: 'replace',
+                              });
+                              return {
+                                  loaded: 0,
+                                  hasMore: this.externalSessionHasMoreOlderBySessionId.get(params.sessionId)
+                                      ?? knownHasMore
+                                      ?? true,
+                                  status: 'not_ready',
+                              };
+                          }
+
+                          const sourceMessageIds = this.readExternalSessionSourceMessageIds(page.items, externalSessionLink);
+                          if (opaqueGap && page.hasMore === true && page.nextCursor === cursor
+                              && applyTailDiscontinuityOpaqueOlderPage({
+                                  prev: opaqueGap, pageMessageIds: sourceMessageIds, pageMaterializedMessageIds: [], nextCursor: cursor,
+                              }) !== null) {
+                              console.error('Failed to load older external session messages: page cursor did not advance');
+                              return { loaded: 0, hasMore: true, status: 'not_ready' };
+                          }
+                          const normalizedMessages = normalizeExternalSessionTranscriptMessages(page.items, {
+                              agentId: externalSessionLink.agentId,
+                              remoteSessionId: externalSessionLink.remoteSessionId,
                           });
-                          this.commitSessionTailDiscontinuity(params.sessionId, nextGap);
-                          const hasMore = nextGap ? nextGap.walkCursor !== null : knownHasMore ?? false;
-                          return { loaded: normalizedMessages.length, hasMore, status: hasMore ? 'loaded' : 'no_more' };
+                          let changedMessageIds: readonly string[] = [];
+                          if (normalizedMessages.length > 0) {
+                              changedMessageIds = this.applyMessages(params.sessionId, normalizedMessages, { notifyVoice: false, olderPage: true }).changed;
+                          }
+                          if (opaqueGap) {
+                              const nextGap = applyTailDiscontinuityOpaqueOlderPage({
+                                  prev: opaqueGap, pageMessageIds: sourceMessageIds,
+                                  pageMaterializedMessageIds: this.readExternalSessionPageMaterializedIds(params.sessionId, normalizedMessages, changedMessageIds),
+                                  nextCursor: page.hasMore ? page.nextCursor ?? null : null,
+                              });
+                              this.commitSessionTailDiscontinuity(params.sessionId, nextGap);
+                              const hasMore = nextGap ? nextGap.walkCursor !== null : knownHasMore ?? false;
+                              return { loaded: normalizedMessages.length, hasMore, status: hasMore ? 'loaded' : 'no_more' };
+                          }
+
+                          this.externalSessionOlderCursorBySessionId.set(params.sessionId, page.nextCursor ?? null);
+                          this.externalSessionHasMoreOlderBySessionId.set(params.sessionId, page.hasMore === true);
+
+                          return {
+                              loaded: normalizedMessages.length,
+                              hasMore: page.hasMore === true,
+                              status: page.hasMore === true ? 'loaded' : 'no_more',
+                          };
+                      } catch (error) {
+                          console.error('Failed to load older direct session messages:', error);
+                          // A FAILED read, not an empty page: rows and the accepted older cursor are
+                          // untouched, so the reader must see the failure and be able to retry it.
+                          return { loaded: 0, hasMore: knownHasMore ?? true, status: 'retryable_error' };
                       }
-
-                      this.externalSessionOlderCursorBySessionId.set(params.sessionId, page.nextCursor ?? null);
-                      this.externalSessionHasMoreOlderBySessionId.set(params.sessionId, page.hasMore === true);
-
-                      return {
-                          loaded: normalizedMessages.length,
-                          hasMore: page.hasMore === true,
-                          status: page.hasMore === true ? 'loaded' : 'no_more',
-                      };
-                  } catch (error) {
-                      console.error('Failed to load older direct session messages:', error);
-                      // A FAILED read, not an empty page: rows and the accepted older cursor are
-                      // untouched, so the reader must see the failure and be able to retry it.
-                      return { loaded: 0, hasMore: knownHasMore ?? true, status: 'retryable_error' };
-                  } finally {
-                      this.sessionMessagesLoadingOlderByKey.delete(loadingKey);
-                      this.replayDeferredMessagesFetch(params.sessionId);
-                  }
+                  });
               }
               if (transcriptAuthority?.kind === 'unavailable') {
                   return { loaded: 0, hasMore: false, status: 'not_ready' };
@@ -14586,11 +14601,13 @@ class Sync {
               sidechainId: params.sidechainId,
           });
 
-          if (this.sessionMessagesLoadingOlderByKey.has(pagingKey)) {
+          const pending = this.sessionMessagesLoadingOlderByKey.get(pagingKey);
+          if (pending) {
               return {
                   loaded: 0,
                   hasMore: this.sessionMessagesHasMoreOlderByKey.get(pagingKey) ?? true,
                   status: 'in_flight',
+                  pending,
               };
           }
 
@@ -14631,101 +14648,99 @@ class Sync {
               return { loaded: 0, hasMore: knownHasMore ?? true, status: 'not_ready' };
           }
 
-          this.sessionMessagesLoadingOlderByKey.add(pagingKey);
           const session = storage.getState().sessions[params.sessionId] ?? null;
           const sessionEncryptionMode = session?.encryptionMode === 'plain' ? 'plain' : 'e2ee';
-          try {
-              return await this.withSessionTranscriptRead<TranscriptOlderPageLoadResult>(params.sessionId, async read => {
-              const pageOptions = read.pageOptions;
-              const result = await fetchAndApplyOlderMessages({
-                  sessionId: params.sessionId,
-                  serverId: read.serverId,
-                  sessionEncryptionMode,
-                  beforeSeq,
-                  limit: resolveSessionMessagesPageSize({ limit: params.limit }),
-                  scope: params.scope,
-                  sidechainId: params.sidechainId ?? null,
-                  getSessionEncryption: (id) => read.encryption?.getSessionEncryption(id) ?? null,
-                  isSessionKnown: read.isSessionKnown,
-                  request: read.request,
-                  sessionReceivedMessages: this.sessionReceivedMessages,
-                  applyMessages: (sid, messages) => this.applyMessages(sid, messages, { notifyVoice: false }),
-                  ...pageOptions,
-                  log,
-              });
+          return this.trackOlderMessagesPage(pagingKey, params.sessionId, async () => {
+              try {
+                  return await this.withSessionTranscriptRead<TranscriptOlderPageLoadResult>(params.sessionId, async read => {
+                  const pageOptions = read.pageOptions;
+                  const result = await fetchAndApplyOlderMessages({
+                      sessionId: params.sessionId,
+                      serverId: read.serverId,
+                      sessionEncryptionMode,
+                      beforeSeq,
+                      limit: resolveSessionMessagesPageSize({ limit: params.limit }),
+                      scope: params.scope,
+                      sidechainId: params.sidechainId ?? null,
+                      getSessionEncryption: (id) => read.encryption?.getSessionEncryption(id) ?? null,
+                      isSessionKnown: read.isSessionKnown,
+                      request: read.request,
+                      sessionReceivedMessages: this.sessionReceivedMessages,
+                      applyMessages: (sid, messages) => this.applyMessages(sid, messages, { notifyVoice: false }),
+                      ...pageOptions,
+                      log,
+                  });
 
-              // The page pipeline can return its missing-session sentinel after
-              // decrypt. Do not reinterpret that empty page as terminal history:
-              // delete-wins must leave pagination and deferred state absent.
-              if (!read.isSessionKnown(params.sessionId) || !pageOptions.isCurrent()) {
-                  return { loaded: 0, hasMore: knownHasMore ?? true, status: 'not_ready' };
-              }
+                  // The page pipeline can return its missing-session sentinel after
+                  // decrypt. Do not reinterpret that empty page as terminal history:
+                  // delete-wins must leave pagination and deferred state absent.
+                  if (!read.isSessionKnown(params.sessionId) || !pageOptions.isCurrent()) {
+                      return { loaded: 0, hasMore: knownHasMore ?? true, status: 'not_ready' };
+                  }
 
-              if (result.page.messages.length === 0) {
+                  if (result.page.messages.length === 0) {
+                      this.updateSessionMessagesPaginationFromPage(
+                          params.sessionId,
+                          { scope: params.scope, sidechainId: params.sidechainId ?? null },
+                          result.page,
+                          { allowHasMoreInference: true },
+                      );
+                      if (tailDiscontinuity !== null) {
+                          const nextDiscontinuity = this.advanceSessionTailDiscontinuityFromOlderPage(
+                              params.sessionId, tailDiscontinuity, result.page,
+                          );
+                          if (nextDiscontinuity !== null) {
+                              return { loaded: 0, hasMore: true, status: 'loaded' };
+                          }
+                      }
+                      if (normalizedBeforeSeqOverride !== null) {
+                          const currentBeforeSeq = this.sessionMessagesBeforeSeqByKey.get(pagingKey);
+                          this.sessionMessagesBeforeSeqByKey.set(
+                              pagingKey,
+                              typeof currentBeforeSeq === 'number'
+                                  ? Math.min(currentBeforeSeq, normalizedBeforeSeqOverride)
+                                  : normalizedBeforeSeqOverride,
+                          );
+                      }
+                      const hasMore = this.sessionMessagesHasMoreOlderByKey.get(pagingKey) ?? false;
+                      return {
+                          loaded: 0,
+                          hasMore,
+                          status: hasMore ? 'loaded' : 'no_more',
+                      };
+                  }
+
                   this.updateSessionMessagesPaginationFromPage(
                       params.sessionId,
                       { scope: params.scope, sidechainId: params.sidechainId ?? null },
                       result.page,
                       { allowHasMoreInference: true },
                   );
+
                   if (tailDiscontinuity !== null) {
                       const nextDiscontinuity = this.advanceSessionTailDiscontinuityFromOlderPage(
                           params.sessionId, tailDiscontinuity, result.page,
                       );
                       if (nextDiscontinuity !== null) {
-                          return { loaded: 0, hasMore: true, status: 'loaded' };
+                          // The hole is still open: more older content exists by construction.
+                          return { loaded: result.applied, hasMore: true, status: 'loaded' };
                       }
                   }
-                  if (normalizedBeforeSeqOverride !== null) {
-                      const currentBeforeSeq = this.sessionMessagesBeforeSeqByKey.get(pagingKey);
-                      this.sessionMessagesBeforeSeqByKey.set(
-                          pagingKey,
-                          typeof currentBeforeSeq === 'number'
-                              ? Math.min(currentBeforeSeq, normalizedBeforeSeqOverride)
-                              : normalizedBeforeSeqOverride,
-                      );
-                  }
+
                   const hasMore = this.sessionMessagesHasMoreOlderByKey.get(pagingKey) ?? false;
-                  return {
-                      loaded: 0,
-                      hasMore,
-                      status: hasMore ? 'loaded' : 'no_more',
-                  };
-              }
-
-              this.updateSessionMessagesPaginationFromPage(
-                  params.sessionId,
-                  { scope: params.scope, sidechainId: params.sidechainId ?? null },
-                  result.page,
-                  { allowHasMoreInference: true },
-              );
-
-              if (tailDiscontinuity !== null) {
-                  const nextDiscontinuity = this.advanceSessionTailDiscontinuityFromOlderPage(
-                      params.sessionId, tailDiscontinuity, result.page,
-                  );
-                  if (nextDiscontinuity !== null) {
-                      // The hole is still open: more older content exists by construction.
-                      return { loaded: result.applied, hasMore: true, status: 'loaded' };
+                  if (hasMore === false) {
+                      return { loaded: result.applied, hasMore: false, status: 'no_more' };
                   }
-              }
 
-              const hasMore = this.sessionMessagesHasMoreOlderByKey.get(pagingKey) ?? false;
-              if (hasMore === false) {
-                  return { loaded: result.applied, hasMore: false, status: 'no_more' };
+                  return { loaded: result.applied, hasMore, status: 'loaded' };
+                  });
+              } catch (error) {
+                  console.error('Failed to load older messages:', error);
+                  // A FAILED read, not an empty page: `beforeSeq` and the applied rows are
+                  // untouched, so the reader must see the failure and be able to retry it.
+                  return { loaded: 0, hasMore: knownHasMore ?? true, status: 'retryable_error' };
               }
-
-              return { loaded: result.applied, hasMore, status: 'loaded' };
-              });
-          } catch (error) {
-              console.error('Failed to load older messages:', error);
-              // A FAILED read, not an empty page: `beforeSeq` and the applied rows are
-              // untouched, so the reader must see the failure and be able to retry it.
-              return { loaded: 0, hasMore: knownHasMore ?? true, status: 'retryable_error' };
-          } finally {
-              this.sessionMessagesLoadingOlderByKey.delete(pagingKey);
-              this.replayDeferredMessagesFetch(params.sessionId);
-          }
+          });
       }
 
       public async loadOlderMessages(sessionId: string, options?: LoadOlderMessagesOptions): Promise<TranscriptOlderPageLoadResult> {

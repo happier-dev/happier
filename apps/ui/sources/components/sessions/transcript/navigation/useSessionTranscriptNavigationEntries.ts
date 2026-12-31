@@ -13,6 +13,7 @@ import type { TranscriptNavigationNamedRows } from '@/components/sessions/transc
 import type { TranscriptNavigationEntry } from '@/components/sessions/transcript/navigation/transcriptNavigationTypes';
 import { useTranscriptRootMessages } from '@/components/sessions/transcript/items/useTranscriptRootMessages';
 import { useUserMessageHistoryRemoteEntries } from '@/hooks/session/useUserMessageHistory';
+import { getSessionStorageKind } from '@/sync/domains/session/sessionStorageKind';
 import {
     readPersistedSessionMessagePins,
     readSessionMessagePinsRevision,
@@ -23,7 +24,7 @@ import {
     type PersistedSessionMessagePinV1,
 } from "@happier-dev/session-core/pins";
 import type { Message } from "@happier-dev/session-core/messages";
-import { useActiveServerAccountScope, useSessionDisplayNameProjections } from '@/sync/store/hooks';
+import { useActiveServerAccountScope, useSessionDisplayNameProjections, useSessionSelector } from '@/sync/store/hooks';
 import { projectSessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
 import { useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
@@ -42,8 +43,8 @@ export type SessionTranscriptNavigationEntriesState = Readonly<{
     /** The outline has reached the start of the displayed transcript. */
     historyComplete: boolean;
     hasEarlierTranscript: boolean;
-    /** Asks the history owner for its next earlier page (the reader's "Load earlier turns"). */
-    requestEarlierHistory: () => void;
+    /** Continues the hosted outline when it covers the whole transcript. */
+    requestEarlierHistory: ReturnType<typeof useUserMessageHistoryRemoteEntries>['requestNextPage'] | null;
 }>;
 
 /** Enough prior anchors for the rail/panel to feel complete without downloading whole sessions. */
@@ -154,9 +155,12 @@ export function useSessionTranscriptNavigationEntriesFromMessages(params: Readon
     // window happened to have materialized (observed live: 3 markers, and 0 on a sibling, where
     // the rail needs 2 to appear at all). The turn projection covers only this session.
     // The transcript pager supplies ancestor context above the fork divider.
+    const storageKind = useSessionSelector(sessionId, transcriptSource.serverId, getSessionStorageKind);
     const transcriptNavigationRemoteHistory = useUserMessageHistoryRemoteEntries({
+        enabled: storageKind === 'persisted',
         initialBeforeSeq: transcriptNavigationRemoteBeforeSeq,
         sessionId,
+        serverId: transcriptSource.serverId,
         turnProjection: true,
     });
     const transcriptNavigationRemoteMessages = React.useMemo(() => (
@@ -178,6 +182,8 @@ export function useSessionTranscriptNavigationEntriesFromMessages(params: Readon
     );
     const requestRemoteHistoryNextPage = transcriptNavigationRemoteHistory.requestNextPage;
     const remoteHistoryHasMore = transcriptNavigationRemoteHistory.hasMore;
+    const canUseOutline = !forkedTranscriptEnabled && transcriptNavigationRemoteHistory.available;
+    const remoteHistoryComplete = !remoteHistoryHasMore && transcriptNavigationRemoteHistory.failure === null;
     const remoteHistoryPagesLoaded = transcriptNavigationRemoteHistory.pagesLoaded;
 
     // Bounded continuation: keep pulling older pages until navigation holds enough prior turns,
@@ -252,9 +258,9 @@ export function useSessionTranscriptNavigationEntriesFromMessages(params: Readon
         transcriptNavigationEntries,
         // A fork can still have inherited turns after its own turn projection is exhausted.
         historyComplete: transcriptHistory.isLoaded
-            && (!transcriptHistory.hasOlder || (!forkedTranscriptEnabled && !remoteHistoryHasMore)),
+            && (!transcriptHistory.hasOlder || (canUseOutline && remoteHistoryComplete)),
         hasEarlierTranscript: transcriptHistory.isLoaded && transcriptHistory.hasOlder,
-        requestEarlierHistory: requestRemoteHistoryNextPage,
+        requestEarlierHistory: canUseOutline ? requestRemoteHistoryNextPage : null,
     };
 }
 
