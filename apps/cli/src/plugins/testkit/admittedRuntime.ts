@@ -10,7 +10,6 @@ import {
     type PluginRuntimeRegistryLease,
 } from '@/plugins/runtime/reload/controller';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
-import { getDaemonRuntimeContributionRegistry } from '@/plugins/projection/registry/builtIn/daemonRuntimeSnapshot';
 import { resolveExecutablePluginRuntimeRegistry, type ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { loadVerifiedPluginModule } from '@/plugins/runtime/loadPluginModule';
 import {
@@ -76,14 +75,16 @@ export async function retireAdmittedPluginRuntimeRegistry(params: Readonly<{
     registry: ResolvedExecutablePluginRuntimeRegistry;
     happyHomeDir?: string;
     generationAuthority?: RuntimeOptions['generationAuthority'];
-    contributes?: RuntimeOptions['contributes'];
+    retainCatalog?: boolean;
 }>) {
     if (!params.controller.isRuntimeRegistryCurrent(params.registry)) return;
     await params.controller.adoptPreparedRuntimeRegistry({
         registry: await resolveExecutablePluginRuntimeRegistry({
             happyHomeDir: params.happyHomeDir,
             pluginIds: [],
-            contributes: params.contributes ?? createResolvedContributionRegistry({}),
+            // Resolve the shared catalog against the Home's current committed sources.
+            contributes: params.retainCatalog ? undefined : createResolvedContributionRegistry({}),
+            accountStorageDependencies: { readCredentials: async () => null },
             // The retirement view has no Account work of its own.
             scopedActionRuntime: { credentials: null, actionsSettingsProvider: createActionSettingsProvider() },
             // Keep the fixture's isolated declarations paired with their
@@ -110,10 +111,6 @@ export async function createAdmittedPluginRuntimeFixture(params: Readonly<{
     const controller = params.controller ?? createPluginReloadController({ happyHomeDir });
     const ownsController = params.controller === undefined;
     const incumbent = controller.getState().activeRegistry;
-    // Leave the process-wide catalog readable after retiring fixture executables.
-    const sharedDeclarations = controller === pluginReloadController
-        ? incumbent?.declarationContributes ?? incumbent?.contributes ?? getDaemonRuntimeContributionRegistry()
-        : undefined;
     const developmentRoots = params.developmentRoots ?? createDaemonPluginDevelopmentRootsOwner({
         happyHomeDir,
         // These fixtures consume product-build membership for exact first-party
@@ -209,7 +206,7 @@ export async function createAdmittedPluginRuntimeFixture(params: Readonly<{
                             await retireAdmittedPluginRuntimeRegistry({
                                 controller, registry: lease.registry, happyHomeDir,
                                 generationAuthority: params.runtimeOptions?.generationAuthority,
-                                contributes: sharedDeclarations,
+                                retainCatalog: controller === pluginReloadController && !params.runtimeOptions?.generationAuthority,
                             });
                         }
                     }
