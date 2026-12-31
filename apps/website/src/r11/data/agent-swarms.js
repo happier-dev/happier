@@ -71,7 +71,7 @@ export default {
         ['Change anything first', 'The people, the checks, or <a href="/features/goals">when it counts as done</a>. Or <a href="/features/tasks#start">save the tasks</a> for tomorrow.'],
         ['A small job stays small', 'One session can do it alone and bring in a crew when the work splits.'],
         ['Already in the middle of it?', '<a href="/use-cases/orchestration">Make a running session the lead</a> and put your other sessions under it.'],
-        ['Or start from an issue', 'Choose Orchestrate this on it. The lead starts with a plan that several agents looked at.'],
+        ['Or start from an issue', 'Choose Orchestrate this on it. Add reviewers, and each drafts a plan from the issue at the same time.'],
       ], more('/use-cases/plan-to-accepted-work', 'Follow one job from plan to accepted work')),
     },
 
