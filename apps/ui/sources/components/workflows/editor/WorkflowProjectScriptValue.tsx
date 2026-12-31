@@ -1,16 +1,16 @@
 import * as React from 'react';
 import { ProjectScriptSelectionV1Schema } from '@happier-dev/protocol/actions/projectScriptRunInputV1';
+import { inputOptionValueKey } from '@happier-dev/protocol/inputs';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { WorkflowActionFieldBindingV1 } from '@happier-dev/protocol/workflows/workflowLeafV1';
 import { WorkspaceAddressV1Schema } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 
-import { readProjectScriptName } from '@/components/projects/projectSetup/projectScriptPresentation';
+import { describeProjectCommandSource, readProjectScriptName } from '@/components/projects/projectSetup/projectScriptPresentation';
 import type { AuthoringComposerScope } from '@/components/sessions/authoring/ScopedAuthoringComposer';
 import { ValueFieldSelect } from '@/components/ui/forms/ValueFieldSelect';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { t } from '@/text';
 
-import { projectScriptMenuItems } from '../suite/SuiteScriptField';
 import type { SuitePlace } from '../suite/suiteStartingStateSources';
 import { useSuiteRead } from '../suite/useSuiteRead';
 import { useSuiteStartingStateSources } from '../suite/useSuiteStartingStateSources';
@@ -19,6 +19,10 @@ import { WorkflowLiteralInput } from './WorkflowStepDataEditor';
 
 const isUnset = (binding: WorkflowActionFieldBindingV1 | undefined) =>
     binding === undefined || (binding.kind === 'literal' && binding.value === '');
+
+function scriptId(selection: NonNullable<ReturnType<typeof ProjectScriptSelectionV1Schema.safeParse>['data']>): string {
+    return selection.kind === 'native' ? `native:${inputOptionValueKey(selection.source)}` : `script:${selection.name}`;
+}
 
 /** The one project the step runs in: its own Checkout, or the Workflow's project while that is not filled in. */
 function readStepPlace(checkout: WorkflowActionFieldBindingV1 | undefined, scope: AuthoringComposerScope | undefined, activeServerId: string | undefined): SuitePlace | null {
@@ -46,36 +50,49 @@ export function WorkflowProjectScriptValue(props: Readonly<{
     const activeLifetime = useActiveServerAccountScopeLifetime(editorLifetime === undefined);
     const lifetime = editorLifetime === undefined ? activeLifetime : editorLifetime;
     const sources = useSuiteStartingStateSources(readStepPlace(checkout, props.composerScope, lifetime?.scope.serverId), null, false);
-    const scripts = useSuiteRead(sources?.readScripts ?? null);
-    const selection = ProjectScriptSelectionV1Schema.safeParse(value);
-    // A script of the project's own files is stored with its file; typed over as a name, it would be another script.
-    const fromFile = selection.success && selection.data.kind === 'native';
-    const saved = fromFile ? value as JsonValue : readProjectScriptName(value) ?? value as JsonValue;
+    const scripts = useSuiteRead(sources?.readProjectScripts ?? null);
+    const choices = React.useMemo(() => {
+        if (scripts.value === null) return [];
+        return [
+            ...scripts.value.named.map(({ name, command }) => {
+                const selection = { kind: 'named', name } as const;
+                return { id: scriptId(selection), title: name, subtitle: command ?? undefined, selection };
+            }),
+            ...scripts.value.detected.map(({ source }) => {
+                const selection = { kind: 'native', source } as const;
+                const description = describeProjectCommandSource(source);
+                return { id: scriptId(selection), title: description.reference, subtitle: description.badge ?? undefined, selection };
+            }),
+        ];
+    }, [scripts.value]);
+    const selection = ProjectScriptSelectionV1Schema.safeParse(value).data;
+    const savedName = readProjectScriptName(value);
+    // A native selection keeps its source when the field switches to text editing.
+    const fromFile = selection?.kind === 'native';
+    const saved = fromFile ? value as JsonValue : savedName ?? value as JsonValue;
 
-    if (sources === null || scripts.error !== null || scripts.value?.length === 0) return (
-        <WorkflowLiteralInput rowId={`${props.testID}-input-0`} value={saved} onChange={next => onChange({
+    if (sources === null || scripts.error !== null || (scripts.value !== null && choices.length === 0)) return (
+        <WorkflowLiteralInput rowId={`${props.testID}-input-0`} value={saved} displayLabel={savedName} onChange={next => onChange({
             // A name is what people type; a whole selection can still be written as it is stored.
             selection: next === '' || (typeof next === 'object' && next !== null) ? next : { kind: 'named', name: String(next) },
         })} />
     );
-    const savedText = readProjectScriptName(value) ?? (typeof saved === 'string' ? saved : JSON.stringify(saved));
-    const listed = scripts.value?.some(script => script.name === savedText) === true;
+    const savedText = savedName ?? (typeof saved === 'string' ? saved : JSON.stringify(saved));
+    const selectedId = selection ? scriptId(selection) : savedText === '' ? null : `script:${savedText}`;
+    const listed = choices.some(choice => choice.id === selectedId);
     return (
         <ValueFieldSelect testID={`${props.testID}-script`} label={props.label} fill placeholder={t('common.choose')} searchPlaceholder={t('common.search')}
-            selectedId={savedText === '' ? null : `script:${savedText}`}
-            invalid={!fromFile && scripts.value !== null && savedText !== '' && !listed}
+            selectedId={selectedId}
+            invalid={!fromFile && scripts.value !== null && selectedId !== null && !listed}
             emptyLabel={scripts.value === null ? null : undefined}
             footerNote={scripts.value === null ? { icon: 'clock', text: t('common.loading') } : undefined}
-            items={[
-                ...(savedText === '' || listed ? [] : [{ id: `script:${savedText}`, title: savedText }]),
-                ...projectScriptMenuItems(scripts.value ?? []),
-            ]}
+            items={selectedId === null || listed ? choices : [{ id: selectedId, title: savedText }, ...choices]}
             onSelect={id => {
-                const script = scripts.value?.find(entry => `script:${entry.name}` === id);
+                const script = choices.find(entry => entry.id === id);
                 if (!script) return;
                 // The name means something only in this project, so a step without a Checkout gets the one it was chosen from.
                 const { workspace } = sources.context;
-                onChange({ selection: { kind: 'named', name: script.name },
+                onChange({ selection: script.selection,
                     ...(isUnset(checkout) && workspace?.kind === 'literal' ? { workspace: workspace.value } : {}) });
             }} />
     );

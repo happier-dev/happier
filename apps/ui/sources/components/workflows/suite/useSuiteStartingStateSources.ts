@@ -5,6 +5,7 @@ import { isProjectServiceDeclarationTargetIdV1 } from '@happier-dev/protocol/loc
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm';
 import { resolveWorkspaceSubpathV1 } from '@happier-dev/protocol/workspaces';
+import type { ProjectDefinitionDetectionV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestV1';
 import type { WorkflowActionLeafV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import * as React from 'react';
 
@@ -46,7 +47,7 @@ import { HappyError } from '@/utils/errors/errors';
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
 import { requestOpenResource } from '@/utils/url/openResource';
 
-import type { SuiteDatabaseChoice, SuitePlace, SuiteStartingStateSources } from './suiteStartingStateSources';
+import type { SuiteDatabaseChoice, SuitePlace, SuiteRead, SuiteScriptChoice, SuiteStartingStateSources } from './suiteStartingStateSources';
 
 const TEST_DATA_SKILL = pluginSkillIdV1({ pluginId: 'happier.qa', localId: 'qa-test-data' });
 const unavailable = (code: string) => new HappyError(t('common.requestFailed'), true, { code });
@@ -111,8 +112,15 @@ async function readDatabaseParents(lifetime: ServerAccountScopeLifetime,
     return { linkedParentId: input.providerIdentity.providerEnvironment, ...page };
 }
 
+type StartingStateSources = SuiteStartingStateSources & Readonly<{
+    readProjectScripts: SuiteRead<Readonly<{
+        named: readonly SuiteScriptChoice[];
+        detected: ProjectDefinitionDetectionV1['entries'];
+    }>>;
+}>;
+
 /** The live reads of a suite's pickers; `databases` keeps the plugins that can branch one at hand. Null while nobody chose the computer and folder the suite runs in. */
-export function useSuiteStartingStateSources(place: SuitePlace | null, accountLifetime: ServerAccountScopeLifetime | null | undefined, databases: boolean): SuiteStartingStateSources | null {
+export function useSuiteStartingStateSources(place: SuitePlace | null, accountLifetime: ServerAccountScopeLifetime | null | undefined, databases: boolean): StartingStateSources | null {
     const serverId = place?.serverId ?? null;
     const machineId = place?.machineId ?? null;
     const directory = place?.directory.trim() || null;
@@ -120,7 +128,7 @@ export function useSuiteStartingStateSources(place: SuitePlace | null, accountLi
     usePluginAccountAvailabilityDemand(binding?.scope ?? null, databases);
     const { executeValue } = useMountedActionExecution(serverId);
     const machineName = useMachineDisplayNamesById([machineId ?? undefined], { serverId: serverId ?? undefined })[machineId ?? ''] ?? null;
-    return React.useMemo((): SuiteStartingStateSources | null => {
+    return React.useMemo((): StartingStateSources | null => {
         if (serverId === null || machineId === null || directory === null || !binding) return null;
         const filesystemScope = { machineId, rootPath: directory, serverId };
         const readProjectText = async (path: string, signal: AbortSignal) => {
@@ -153,6 +161,17 @@ export function useSuiteStartingStateSources(place: SuitePlace | null, accountLi
             const definition = readProjectEffectiveDefinition(inspection);
             if (definition.kind !== 'available') throw unavailable(definition.code);
             return { inspection, manifest: definition.value.effectiveManifest };
+        };
+        const readProjectScripts: StartingStateSources['readProjectScripts'] = async signal => {
+            const project = await inspectProject(signal);
+            if (!project) return { named: [], detected: [] };
+            const { inspection, manifest } = project;
+            const named = Object.entries(manifest?.scripts ?? {}).map(([name, script]) => {
+                const described = describeProjectCommandSource(script.source, findProjectInvocation(inspection, script.source));
+                return { name, command: described.command, source: described.badge };
+            });
+            // The Scripts inspection already projects the detected scripts shown on the Project page.
+            return { named, detected: inspection.detection.entries };
         };
         const readServiceTargets = async () => {
             const key = { machineId, serverId, scope: 'workspace', workspaceRoot: directory, accountId: binding.scope.accountId, credentialKey: binding.credentialKey } as const;
@@ -191,15 +210,8 @@ export function useSuiteStartingStateSources(place: SuitePlace | null, accountLi
                         : []);
                 } finally { account.dispose(); }
             },
-            readScripts: async signal => {
-                const project = await inspectProject(signal);
-                if (!project) return [];
-                const { inspection, manifest } = project;
-                return Object.entries(manifest?.scripts ?? {}).map(([name, script]) => {
-                    const described = describeProjectCommandSource(script.source, findProjectInvocation(inspection, script.source));
-                    return { name, command: described.command, source: described.badge };
-                });
-            },
+            readProjectScripts,
+            readScripts: async signal => (await readProjectScripts(signal)).named,
             readServices: async () => (await readServiceTargets()).filter(target => target.actions.includes('start')).map(target => ({
                 id: target.id, name: target.title, command: target.commandPreview ?? null,
                 input: Object.fromEntries(Object.entries(buildLocalServiceLauncherStartRequest({ target, machineId }))

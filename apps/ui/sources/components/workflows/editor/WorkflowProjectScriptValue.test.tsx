@@ -66,21 +66,27 @@ afterEach(async () => {
 });
 
 /** Each project has its own script, so a list read from the wrong one shows. */
-function answerProjects() {
+const packageScript = { kind: 'native', tool: 'package_script', file: 'package.json', target: 'test' } as const;
+
+function answerProjects(options: { withoutManifest?: boolean; detected?: boolean; name?: string } = {}) {
     homes.answer(homeId, 'POST /v1/actions/projects.inspect', { select: body => {
         const envelope = ExternalActionRequestEnvelopeV1Schema.parse(body);
         const { workspace } = envelope.input as { workspace: { rootPath: string } };
-        const name = workspace.rootPath === '/repo' ? 'db:reset' : 'docs:build';
+        const name = options.name ?? (workspace.rootPath === '/repo' ? 'db:reset' : 'docs:build');
         const manifest = { version: 1, scripts: { [name]: { execution: 'portable', source: { kind: 'command', command: `pnpm ${name}` } } } };
         return { body: ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, actionId: 'projects.inspect', requestId: envelope.requestId, execution: { ok: true,
             result: ProjectDefinitionInspectOutputSchema.parse({ revision: 'one', importCandidates: [],
-                detection: { entries: [], toolchains: [], devcontainers: [], coverage: 'complete', diagnostics: [] },
-                definition: { basis: { kind: 'present', hash: 'a'.repeat(64) }, document: { status: 'valid', diagnostics: [], manifest } },
-                effectiveDefinition: { effectiveManifest: manifest, origins: [] } }) } }) };
+                detection: { entries: options.detected ? [{ usage: 'script', source: packageScript }] : [],
+                    toolchains: [], devcontainers: [], coverage: 'complete', diagnostics: [] },
+                ...(options.withoutManifest
+                    ? { definition: { basis: { kind: 'absent' }, document: null }, effectiveDefinition: { effectiveManifest: null, origins: [] } }
+                    : { definition: { basis: { kind: 'present', hash: 'a'.repeat(64) }, document: { status: 'valid', diagnostics: [], manifest } },
+                        effectiveDefinition: { effectiveManifest: manifest, origins: [] } }) }) } }) };
     } });
 }
 
 const checkout = (id: string, rootPath: string) => ({ kind: 'literal' as const, value: { serverId, workspaceId: id, machineId: PLACE.machineId, rootPath } });
+const native = { kind: 'literal', value: { kind: 'native', source: packageScript } } as const;
 const named = (name: string) => ({ kind: 'literal' as const, value: { kind: 'named', name } });
 
 async function openStep(input: WorkflowActionLeafV1['input']) {
@@ -119,6 +125,44 @@ it('lists the scripts of the step\'s own Checkout and leaves that as it is', asy
     await vi.waitFor(() => expect(step.titles()).toEqual(['docs:build']));
     await chooseDropdownMenuItem(step.screen, MENU, 'script:docs:build');
     expect(step.savedStep()).toMatchObject({ input: { selection: named('docs:build'), workspace } });
+});
+
+it('chooses a detected package script when the Checkout has no project file', async () => {
+    answerProjects({ withoutManifest: true, detected: true });
+    const step = await openStep({ selection: { kind: 'literal', value: '' } });
+    await vi.waitFor(() => expect(step.titles()).toEqual(['package.json#test']));
+    const [option] = step.menu()!.props.items;
+    await chooseDropdownMenuItem(step.screen, MENU, option.id);
+    expect(step.savedStep()).toMatchObject({ input: { selection: native, workspace: checkout('checkout-a', '/repo') } });
+    await vi.waitFor(() => expect(step.menu()?.props.selectedId).toBe(option.id));
+});
+
+it('keeps named and detected scripts with the same label as separate choices', async () => {
+    const name = 'package.json#test';
+    answerProjects({ detected: true, name });
+    const workspace = checkout('checkout-a', '/repo');
+    const step = await openStep({ workspace, selection: native });
+    await vi.waitFor(() => expect(step.titles()).toEqual([name, name]));
+    const { items, selectedId } = step.menu()!.props;
+    const namedOption = items.find((item: { id: string }) => item.id !== selectedId);
+    expect(namedOption).toBeDefined();
+    await chooseDropdownMenuItem(step.screen, MENU, namedOption.id);
+    expect(step.savedStep()).toMatchObject({ input: { workspace, selection: named(name) } });
+    await chooseDropdownMenuItem(step.screen, MENU, selectedId);
+    expect(step.savedStep()).toMatchObject({ input: { workspace, selection: native } });
+});
+
+it.each(['empty project', 'unreadable project'] as const)('shows a saved native script by name and keeps it through focus and blur: %s', async reason => {
+    if (reason === 'empty project') answerProjects({ withoutManifest: true });
+    else homes.answer(homeId, 'POST /v1/actions/projects.inspect', { status: 503, body: { error: 'unavailable' } });
+    const step = await openStep({ selection: native });
+    await vi.waitFor(() => expect(step.typed()?.props.value).toBe('package.json#test'));
+    await act(async () => step.typed()!.props.onFocus());
+    expect(JSON.parse(step.typed()!.props.value)).toEqual(native.value);
+    await act(async () => step.typed()!.props.onBlur());
+    expect(step.typed()!.props.value).toBe('package.json#test');
+    expect(step.onChange).not.toHaveBeenCalled();
+    expect(step.savedStep()).toMatchObject({ input: { selection: native } });
 });
 
 it.each(['unreadable project', 'Checkout from an input'] as const)('takes a typed name: %s', async reason => {
