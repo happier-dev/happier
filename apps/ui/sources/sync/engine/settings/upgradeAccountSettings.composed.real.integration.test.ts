@@ -1478,13 +1478,13 @@ describe.each(['plain', 'e2ee'] as const)('the GitHub account 0.2 used by itself
     const choice = (accountId: string) => ({ purpose: { consumer: { pluginId: 'happier.scm.forge.github', localId: 'github' }, purpose: 'authentication' },
         target: { kind: 'account', account: { service: { pluginId: 'happier.scm.forge.github', localId: 'github-account' }, accountId } } });
     /** One stored account, in the form 0.2 left it or as 0.3 connects one. */
-    async function connectGithub(account: TestAccount, profileId: string, stored: 'released' | 'expired' | 'connected in 0.3' = 'released', savedAt = new Date()) {
+    async function connectGithub(account: TestAccount, profileId: string, stored: 'released' | 'expired' | 'connected in 0.3' = 'released', savedAt = new Date(), createdAt = savedAt) {
         const credentialRevision = `csr_${randomBytes(24).toString('base64url')}`;
         const metadata = stored === 'connected in 0.3'
             ? { v: 4, storage: 'stored_envelope_v1', values: { kind: 'token', displayName: 'octocat', scopes: [] }, credentialRevision }
             : { ...(mode === 'plain' ? { v: 3, storage: 'plain_json_v1' } : { v: 2, format: 'account_scoped_v1' }), kind: 'token', providerAccountId: '1', credentialRevision,
                 ...(stored === 'expired' ? { health: { v: 1, status: 'needs_reauth', reconnectRequired: true, lastRefreshFailureKind: 'invalid_grant' } } : {}) };
-        await db.serviceAccountToken.create({ data: { accountId: account.id, vendor: 'github', profileId, token: bytes(8), metadata, updatedAt: savedAt,
+        await db.serviceAccountToken.create({ data: { accountId: account.id, vendor: 'github', profileId, token: bytes(8), metadata, createdAt, updatedAt: savedAt,
             ...resolveLegacyServiceAccountTokenIdentityFields({ serviceId: 'github', profileId, credentialKind: 'token' }) } });
     }
     const readChoices = async (account: TestAccount) => {
@@ -1561,9 +1561,11 @@ describe.each(['plain', 'e2ee'] as const)('the GitHub account 0.2 used by itself
 
     it('uses the one saved last of those that still work', async () => {
         const account = await createAccount(mode);
-        await connectGithub(account, 'work', 'released', new Date('2026-12-03'));
-        await connectGithub(account, 'private', 'released', new Date('2026-12-02'));
-        await connectGithub(account, 'old', 'expired', new Date('2026-12-04'));
+        // Neither the first nor the last one created.
+        await connectGithub(account, 'first', 'released', new Date('2026-12-02'), new Date('2026-11-01'));
+        await connectGithub(account, 'work', 'released', new Date('2026-12-04'), new Date('2026-11-02'));
+        await connectGithub(account, 'private', 'released', new Date('2026-12-03'), new Date('2026-11-03'));
+        await connectGithub(account, 'old', 'expired', new Date('2026-12-05'), new Date('2026-11-04'));
         await writeVersions(account, [settings]);
         expect(await open(account)).toMatchObject({ failure: null, bindings: [choice('work')] });
     }, timeout);

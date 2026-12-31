@@ -99,8 +99,8 @@ describe("GET /v1/account/profile content-only ETag (excluding timestamp)", () =
 
     it("names the GitHub account 0.2 used by itself until the Account has a row of choices", async () => {
         const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" }, select: { id: true } });
-        const connect = async (profileId: string, savedAt: string, values: Record<string, unknown>) => db.serviceAccountToken.create({ data: {
-            accountId: account.id, vendor: "github", profileId, token: new Uint8Array([1]), updatedAt: new Date(savedAt),
+        const connect = async (profileId: string, createdAt: string, savedAt: string, values: Record<string, unknown>) => db.serviceAccountToken.create({ data: {
+            accountId: account.id, vendor: "github", profileId, token: new Uint8Array([1]), createdAt: new Date(createdAt), updatedAt: new Date(savedAt),
             ...createLegacyCredentialFixtureIdentity({ serviceId: "github", profileId }),
             metadata: { v: 3, storage: "plain_json_v1", kind: "token", credentialRevision: `csr_${"a".repeat(32)}`, ...values } } });
         const token = await createAccountTokenForTests(account.id, { kind: "account", authority: "present_user" });
@@ -108,12 +108,12 @@ describe("GET /v1/account/profile content-only ETag (excluding timestamp)", () =
             const read = async (query = "?includeRepairCandidates=1") => (await app.inject({ method: "GET", url: `/v1/account/profile${query}`,
                 headers: { authorization: `Bearer ${token}` } })).json().releasedGithubAccountId;
             expect(await read()).toBeUndefined();
-            await connect("new", "2026-12-09", { v: 4, storage: "stored_envelope_v1", values: { kind: "token", displayName: "octocat", scopes: [] }, kind: undefined });
-            await connect("expired", "2026-12-08", { health: { v: 1, status: "needs_reauth", reconnectRequired: true } });
+            await connect("new", "2026-11-01", "2026-12-09", { v: 4, storage: "stored_envelope_v1", values: { kind: "token", displayName: "octocat", scopes: [] }, kind: undefined });
+            await connect("expired", "2026-11-02", "2026-12-08", { health: { v: 1, status: "needs_reauth", reconnectRequired: true } });
             expect(await read()).toBeUndefined();
-            // The one created first was saved again last, as 0.2 ordered them.
-            await connect("work", "2026-12-05", {});
-            await connect("private", "2026-12-04", {});
+            // 0.2 took the one saved last, not the first of the list, which is the oldest.
+            await connect("private", "2026-11-03", "2026-12-04", {});
+            await connect("work", "2026-11-04", "2026-12-05", {});
             expect(await read()).toBe("work");
             expect(await read("")).toBeUndefined();
             await db.userKVStore.create({ data: { accountId: account.id, key: buildConnectedAccountCatalogPhysicalKeyV1("purposes"),
