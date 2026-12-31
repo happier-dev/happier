@@ -38,7 +38,13 @@ export async function persistAccountE2eeMaterialCustody(params: Readonly<{
     const { credentials, captured, expectedCredentials = credentials } = params;
     if (!holdsAccountE2eeMaterial(credentials)) return false;
     if (credentials === expectedCredentials && readAccountE2eeCustody(credentials) === params.custody) return true;
-    const next = withAccountE2eeCustody(credentials, params.custody, params.encryptionOffAtMs);
+    const savedEncryptionOffAtMs = credentials.encryptionOffAtMs;
+    const encryptionOffAtMs = params.encryptionOffAtMs ?? (
+        params.custody === 'active' && readAccountE2eeCustody(credentials) === 'historical'
+            ? Math.max(Date.now(), (savedEncryptionOffAtMs ?? -1) + 1)
+            : undefined
+    );
+    const next = withAccountE2eeCustody(credentials, params.custody, encryptionOffAtMs);
     captured.prepareCredentialAdoption?.(next);
     try {
         const result = await params.persistCredentials(next, {

@@ -101,7 +101,8 @@ export async function reactivateKeptAccountKeys(currentness: AccountEncryptionCu
   if (!stored || readAccountE2eeCustody(stored.credentials) !== 'historical') return;
   const { holdsCurrentAccountKeys } = await import('@/daemon/sessionEncryption/ownMachineAccountKeys');
   if (await holdsCurrentAccountKeys(currentness, { ...stored.credentials, accountE2eeCustody: undefined })) {
-    await writeAccountE2eeCustodyForServerId(stored.serverId, stored.credentials.token, 'active');
+    const nextStatementAtMs = Math.max(Date.now(), (stored.credentials.encryptionOffAtMs ?? -1) + 1);
+    await writeAccountE2eeCustodyForServerId(stored.serverId, stored.credentials.token, 'active', nextStatementAtMs);
   }
 }
 

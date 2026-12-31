@@ -3,6 +3,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } from '@happier-dev/protocol';
+import { createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 
@@ -26,6 +27,7 @@ async function withHome<T>(run: (modules: Awaited<ReturnType<typeof load>>) => P
 }
 async function load() {
   return {
+    admission: await import('./accountModeAdmission'),
     persistence: await import('@/persistence'),
     mode: await import('./accountEncryptionMode'),
     currentness: await import('./accountEncryptionCurrentness'),
@@ -147,6 +149,34 @@ describe('CLI Account mode downgrade pin', () => {
       expect(await m.persistence.readStoredCredentialsForServerId(configuration.activeServerId))
         .toMatchObject({ token: bob, encryption: null });
       await expect(reads(bob, m).mode()).resolves.toEqual({ kind: 'resolved', mode: 'plain' });
+    });
+  });
+
+  it('refreshes the saved statement time when kept current keys become active again', async () => {
+    await withHome(async m => {
+      vi.useFakeTimers({ now: 1000 });
+      try {
+        const bearer = token('reactivate');
+        const secret = new Uint8Array(32).fill(8);
+        await m.persistence.writeCredentialsLegacy({ token: bearer, secret });
+        const { configuration } = await import('@/configuration');
+        await expect(m.persistence.writeAccountE2eeCustodyForServerId(configuration.activeServerId, bearer, 'historical', 2000)).resolves.toBe(true);
+        const stored = await m.persistence.readStoredCredentialsForServerId(configuration.activeServerId);
+        if (!stored) throw new Error('Expected stored credentials');
+        const currentness = (await createAccountEncryptionCurrentnessRequestFixture(stored)()).data;
+        vi.setSystemTime(1500);
+
+        await m.admission.reactivateKeptAccountKeys(currentness, bearer);
+
+        await expect(m.persistence.readStoredCredentialsForServerId(configuration.activeServerId)).resolves.toMatchObject({
+          encryption: { type: 'legacy', secret }, encryptionOffAtMs: expect.any(Number),
+        });
+        const reactivated = await m.persistence.readStoredCredentialsForServerId(configuration.activeServerId);
+        expect(reactivated?.accountE2eeCustody).toBeUndefined();
+        expect(reactivated?.encryptionOffAtMs).toBeGreaterThan(2000);
+      } finally {
+        vi.useRealTimers();
+      }
     });
   });
 
