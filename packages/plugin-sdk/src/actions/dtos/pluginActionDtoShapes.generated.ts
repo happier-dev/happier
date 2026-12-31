@@ -1747,16 +1747,6 @@ export type ActionDtoShape_06791dc9a22e795d = [
 export type ActionDtoShape_068b7f84de5ed692 = [
     ActionDtoShape_a0b56e7501295877 | ActionDtoShape_0964ad6f75e375ec | ActionDtoShape_2815b86ae5a715a1 | ActionDtoShape_71ccb10d58b19a5d
 ][0];
-export type ActionDtoShape_06978d7166887e1b = [
-    {
-        environmentId: string;
-        key: string;
-        revision: number;
-        testId?: string | undefined;
-        round?: number | undefined;
-        allocationRevision?: number | undefined;
-    }
-][0];
 export type ActionDtoShape_069a4d94556731ab = [
     undefined | ActionDtoShape_0ac60f83702c3050[]
 ][0];
@@ -43635,6 +43625,18 @@ export type ActionDtoShape_a0f42faaffe5a485 = [
         id: string;
         labelKey: string;
         fieldLabelKey: string;
+    }
+][0];
+export type ActionDtoShape_a0f461f2cbb646aa = [
+    {
+        environmentId: string;
+        key: string;
+        revision: number;
+        testId?: string | undefined;
+        round?: number | undefined;
+        allocationRevision?: number | undefined;
+        endsAtMs?: number | undefined;
+        readingAt?: string | undefined;
     }
 ][0];
 export type ActionDtoShape_a0f683b42afc7bd9 = [

@@ -3957,6 +3957,10 @@ export type PluginActionWorkflowBlockV1<Input extends boolean = false> = Input e
         then: "continue" | "stop";
         steps?: readonly PluginActionWorkflowBlockV1<true>[] | undefined;
     }> | undefined;
+    metricReaction?: undefined | {
+        name: string;
+        notifyBlockId: string;
+    };
     name?: string | undefined;
     execution?: undefined | {
         allowedTools?: string[] | undefined;
@@ -6234,6 +6238,10 @@ export type PluginActionWorkflowBlockV1<Input extends boolean = false> = Input e
         then: "continue" | "stop";
         steps?: readonly PluginActionWorkflowBlockV1[] | undefined;
     }> | undefined;
+    metricReaction?: undefined | {
+        name: string;
+        notifyBlockId: string;
+    };
     name?: string | undefined;
     execution?: undefined | {
         allowedTools?: string[] | undefined;
@@ -7715,6 +7723,7 @@ export type PluginActionWorkflowIngressBlockV1 = (Omit<Readonly<{
     workflowRef: string;
     id: string;
     onFailure?: ActionDtoShape_e9a1f2aae4b71bc9;
+    metricReaction?: ActionDtoShape_99aa22ca640cb740;
     name?: string | undefined;
     execution?: ActionDtoShape_2d5b3f09ed8ba287;
     onlyWhen?: PluginActionWorkflowConditionV1 | undefined;
