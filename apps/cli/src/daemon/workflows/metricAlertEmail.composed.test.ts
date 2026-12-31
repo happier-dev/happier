@@ -585,6 +585,27 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
           const result = await storage.commitFact(fact);
           const pendingCrossing = runId === 'crossing-refused' && result.blockId === '$root'
             && fact.alertConditionStates?.notice?.reaction?.evidence;
+          if (!interrupted && pendingCrossing) {
+            // Persist the observation at the interruption boundary, before Notify can settle it.
+            const binding = { v: 1 as const, purpose: 'invocation_progress' as const, accountId, runId,
+              recordId: result.recordId, sequence: '0', parentRecordId: null, memberOrdinal: '0', attempt: '0' };
+            const runDataKey = randomBytes(32);
+            const envelope = sealWorkflowProgressStoredEnvelopeV1({
+              ...(mode === 'e2ee' ? { mode, runDataKey, randomBytes } : { mode }), binding,
+              progress: { kind: 'happier.workflow-progress.v1', blockKind: 'root', invocationPath: result.path,
+                attempt: '0', logicalInvocationRecordId: result.recordId,
+                alertConditionStates: result.alertConditionStates,
+                ...(result.checkReading ? { checkReading: result.checkReading } : {}),
+              },
+            });
+            expect(openWorkflowProgressStoredEnvelopeV1({ mode, binding, envelope,
+              ...(mode === 'e2ee' ? { runDataKey } : {}),
+            })).toMatchObject({ kind: 'available', content: {
+              alertConditionStates: { notice: { reaction: { evidence: pendingCrossing, untold: { copy: {
+                kind: 'threshold', latest: { value: String(pendingCrossing.value) },
+              } } } } },
+            } });
+          }
           if (!interrupted && (pendingCrossing || ((beforeResume || stopsAfterDelivery) && result.blockId === 'notice'
             && result.lifecycle === 'completed' && result.execution?.kind === 'action'))) {
             interrupted = true;

@@ -3667,13 +3667,14 @@ async function executeBlockBody(
             });
             const threshold = condition.kind === 'threshold'
               ? { side: condition.direction, limit: String(condition.threshold) } : undefined;
+            const secondThreshold = condition.kind === 'threshold' && reading.kind === 'severe' && condition.severeThreshold !== undefined
+              ? { side: condition.direction, limit: String(condition.severeThreshold) } : undefined;
             noticeCopy = {
               kind: reading.kind === 'recovery' ? 'recovery' : threshold ? 'threshold' : 'alert',
               latest: toNoticeReading(reading),
               earlier: folded.earlierReadings.map(toNoticeReading),
-              threshold,
-              secondThreshold: condition.kind === 'threshold' && reading.kind === 'severe' && condition.severeThreshold !== undefined
-                ? { side: condition.direction, limit: String(condition.severeThreshold) } : undefined,
+              ...(threshold ? { threshold } : {}),
+              ...(secondThreshold ? { secondThreshold } : {}),
               clock: 'local',
             };
           }
