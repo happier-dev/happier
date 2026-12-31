@@ -3775,7 +3775,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     repo.refreshing = true;
     render();
     try {
-      await pending;
+      const retry = (await pending)?.retry;
       if (!root || input.signal.aborted || (!recovering && repo.failure)) return;
       const current = await readRepoDesignEditor(input.executeAction, repo.ref, input.signal);
       if (!root || input.signal.aborted) return;
@@ -3788,9 +3788,13 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       work = current.work;
       if (draft) layerHistory.record({ checkoutRefresh: draft });
       observeLibraries();
-      const undo = layerHistory.peek('undo');
-      input.onStatus(undo && 'checkoutRefresh' in undo
-        ? say('plugins.design.ui.loadedTheLatestFromThe', 'Loaded the latest from the checkout. Undo can restore your draft.') : '');
+      if (retry?.writes.length) {
+        showSaveRetry(retry);
+      } else {
+        const undo = layerHistory.peek('undo');
+        input.onStatus(undo && 'checkoutRefresh' in undo
+          ? say('plugins.design.ui.loadedTheLatestFromThe', 'Loaded the latest from the checkout. Undo can restore your draft.') : '');
+      }
     } catch (cause) {
       const message = await checkoutRefreshFailureMessage(cause);
       if (!root || input.signal.aborted) return;

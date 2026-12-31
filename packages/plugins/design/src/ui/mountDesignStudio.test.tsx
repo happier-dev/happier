@@ -1647,11 +1647,35 @@ it.each(['save the draft', 'save a draft under a new full lock', 'edit a sibling
     if (pictureReadFails) {
       await vi.waitFor(() => expect(presentations).toContainEqual(expect.objectContaining({ errorCode: 'source_unavailable' })));
       expect(picture()).toBe(`data:image/png;base64,${originalPhoto}`);
+      const retry = () => studio.root.querySelector<HTMLButtonElement>('#retry')!;
+      expect(retry().hidden).toBe(false);
+      holdReceipt = false;
       checkoutOffline = false;
+      const writes = () => studio.executeAction.mock.calls.filter(([id]) =>
+        id === DESIGN_ACTION_IDS.pages || id === DESIGN_ACTION_IDS.edit);
+      const savedRoots = (await readCheckout()).work.roots;
+      expect(savedRoots).toHaveLength(initialWork.roots.length + 1);
       await openMore(studio.root);
       await act(async () => button(studio.root, 'Refresh checkout').click());
       await vi.waitFor(() => expect(picture()).toBe(`data:image/png;base64,${replacementPhoto}`));
-      expect((await readCheckout()).work.roots).toHaveLength(initialWork.roots.length + 1);
+      expect(writes().map(([id]) => id)).toEqual([DESIGN_ACTION_IDS.pages]);
+
+      await setRepoHeadline(studio.root, 'Edit waiting after Refresh');
+      expect(writes().map(([id]) => id)).toEqual([DESIGN_ACTION_IDS.pages]);
+      expect(retry().hidden, 'The edit is waiting for an actionable Retry').toBe(false);
+      const completed = Promise.withResolvers<{ result: Promise<JsonValue | null> }>();
+      observeLayerWrite = completed.resolve;
+      await act(async () => {
+        retry().click();
+        await expect((await completed.promise).result).resolves.toMatchObject({ verdict: 'committed' });
+      });
+      observeLayerWrite = undefined;
+      expect(writes().map(([id]) => id)).toEqual([DESIGN_ACTION_IDS.pages, DESIGN_ACTION_IDS.edit]);
+      expect((await readCheckout()).work.roots).toEqual(savedRoots);
+      await studio.unmount();
+      studio = await openStudio();
+      expect(repoHeadline(studio.root).textContent).toBe('Edit waiting after Refresh');
+      expect(picture()).toBe(`data:image/png;base64,${replacementPhoto}`);
       return;
     }
     await vi.waitFor(() => expect(picture()).toBeUndefined());
