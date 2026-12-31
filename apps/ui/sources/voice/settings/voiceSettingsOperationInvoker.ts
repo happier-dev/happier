@@ -187,7 +187,7 @@ export async function invokeVoiceSettingsOperation(operation: VoiceSettingsOpera
             const { readLocalNeuralVoiceCatalog } = await import('@/voice/kokoro/assets/readLocalNeuralVoiceCatalog');
             const { projectVoiceSettingsCatalogList } = await import('./panels/realtime/voiceCatalog');
             const catalog = await readLocalNeuralVoiceCatalog({ config: tts.localNeural,
-                originMachineId: machineId, signal: context.signal });
+                originMachineId: machineId, requireFresh: operation === 'tts_catalog_retry', signal: context.signal });
             return current() ? completed({ rows: projectVoiceSettingsCatalogList(catalog.rows, true) }) : { status: 'cancelled' };
         }
         if (operation === 'tts_test' || operation === 'tts_preview') {

@@ -32,6 +32,8 @@ const { previewLocalNeuralTts, localNeuralTtsPreviewController } = await import(
 const { voiceSettingsParse, readLocalConversationVoiceSettings } = await import('@/sync/domains/settings/voiceSettings');
 const { resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
 const { normalizeVoiceSettingsLocalDelta } = await import('@/sync/domains/settings/voiceSettingsPersistence');
+const { captureDaemonVoiceModelCatalogObservation } = await import('@/voice/settings/panels/modelCatalog/daemonVoiceModelCatalogObservation');
+const { readLocalNeuralVoiceCatalog } = await import('@/voice/kokoro/assets/readLocalNeuralVoiceCatalog');
 const initialSettings = storage.getState().settings;
 const initialMachines = storage.getState().machines;
 const initialMachineLists = storage.getState().machineListByServerId;
@@ -334,5 +336,85 @@ describe('local model Session voice consumption', () => {
     await cancelled;
     expect(encodedAudio.start).not.toHaveBeenCalled();
     expect(localNeuralTtsPreviewController.read()).toBeNull();
+  });
+
+  it('reuses the canonical daemon voice model observation across streamed Kokoro clauses and skips extra status RPCs', async () => {
+    const statusCalls = () => machineRpc.mock.calls.filter(
+      ([req]) => req?.method === 'daemon.inference.models.status',
+    ).length;
+
+    // Cold first clause populates the canonical observation once; clauses 2 and 3 reuse it (1 RPC total, not 3).
+    for (let i = 0; i < 3; i += 1) {
+      const res = beginSpeak(null, () => true, 1.2, 'af_heart');
+      await res.pending;
+      expect(res.failed).not.toHaveBeenCalled();
+      expect(res.applied).toHaveBeenCalledWith(expect.objectContaining({ value: 'af_heart', displayName: 'Heart' }));
+    }
+    expect(statusCalls()).toBe(1);
+
+    // Explicit invalidation (e.g. install/uninstall) forces a fresh status RPC on the next clause.
+    captureDaemonVoiceModelCatalogObservation('tts-machine').invalidate();
+    const afterInvalidate = beginSpeak('am_adam', () => true, 1.2, 'af_heart');
+    await afterInvalidate.pending;
+    expect(afterInvalidate.failed).not.toHaveBeenCalled();
+    expect(afterInvalidate.applied).toHaveBeenCalledWith(expect.objectContaining({ value: 'am_adam', displayName: 'Adam' }));
+    expect(statusCalls()).toBe(2);
+
+    // Explicit Settings retry (requireFresh: true) always performs a live daemon read.
+    const cfg = readLocalConversationVoiceSettings(voiceSettingsParse({ providerId: 'local_conversation' }));
+    await readLocalNeuralVoiceCatalog({
+      config: { ...cfg.tts.localNeural, assetId: 'kokoro-82m-v1.0-onnx-q8-wasm', execution: 'daemon', voiceId: 'af_heart' },
+      originMachineId: 'tts-machine',
+      resolvedExecution: 'daemon',
+      requireFresh: true,
+    });
+    expect(statusCalls()).toBe(3);
+  });
+
+  it('issues zero daemon status RPCs when warmDaemonVoiceInference already populated the canonical observation', async () => {
+    const statusCalls = () => machineRpc.mock.calls.filter(
+      ([req]) => req?.method === 'daemon.inference.models.status',
+    ).length;
+    captureDaemonVoiceModelCatalogObservation('tts-machine').observeModels(statusReply.models);
+
+    for (let i = 0; i < 3; i += 1) {
+      const res = beginSpeak(i === 1 ? 'am_adam' : null, () => true, 1.2, 'af_heart');
+      await res.pending;
+      expect(res.failed).not.toHaveBeenCalled();
+      expect(res.applied).toHaveBeenCalledWith(expect.objectContaining(
+        i === 1 ? { value: 'am_adam', displayName: 'Adam' } : { value: 'af_heart', displayName: 'Heart' },
+      ));
+    }
+    const removed = await speak('removed');
+    expect(removed.failed).toHaveBeenCalledWith(expect.objectContaining({ kind: 'tts_failed', reason: 'voice_missing' }));
+    expect(statusCalls()).toBe(0);
+  });
+
+  it('does not return an empty catalog or reuse errored snapshots when a concurrent warm supersedes a cold read', async () => {
+    const coldRead = createDeferred<unknown>();
+    const coldStarted = createDeferred<void>();
+    answerStatus = () => { coldStarted.resolve(); return coldRead.promise; };
+
+    const pendingSpeak = beginSpeak('am_adam', () => true, 1.2, 'af_heart');
+    await coldStarted.promise;
+
+    // Concurrent warmDaemonVoiceInferenceOnVoiceHomeAttach publishes the pack while our read is in flight.
+    captureDaemonVoiceModelCatalogObservation('tts-machine').observeModels(statusReply.models);
+    coldRead.resolve(statusReply);
+    await pendingSpeak.pending;
+
+    expect(pendingSpeak.failed).not.toHaveBeenCalled();
+    expect(pendingSpeak.applied).toHaveBeenCalledWith(expect.objectContaining({ value: 'am_adam', displayName: 'Adam' }));
+
+    // A snapshot carrying a non-null errorCode must never be reused even if stale statuses remain present.
+    const observation = captureDaemonVoiceModelCatalogObservation('tts-machine');
+    observation.publish({ ...observation.getSnapshot(), errorCode: 'machine_unreachable' });
+    const callsBefore = machineRpc.mock.calls.filter(([req]) => req?.method === 'daemon.inference.models.status').length;
+    answerStatus = async () => statusReply;
+    const afterError = beginSpeak('am_adam', () => true, 1.2, 'af_heart');
+    await afterError.pending;
+    const callsAfter = machineRpc.mock.calls.filter(([req]) => req?.method === 'daemon.inference.models.status').length;
+    expect(callsAfter).toBe(callsBefore + 1);
+    expect(afterError.failed).not.toHaveBeenCalled();
   });
 });
