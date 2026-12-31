@@ -35,7 +35,7 @@ import { createWorkflowEditorDraft } from '../../../../apps/ui/sources/sync/doma
 import { createWorkflowRunListRowRoute, readWorkflowRunTarget } from '../../../../apps/ui/sources/sync/domains/workflows/workflowRunRoute';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
-import { createIsolatedFakeClaudeControlShim } from '../../src/testkit/fakeClaude';
+import { createIsolatedFakeClaudeControlShim, fakeClaudeFixturePath } from '../../src/testkit/fakeClaude';
 import { joinSessionStart } from '../../src/testkit/joinSessionStart';
 import { bindSessionMcpAgent, settleReviewedSessionMcpAction } from '../../src/testkit/sessionMcpAgent';
 import { addFriend, fetchAccountId, setUsername } from '../../src/testkit/socialFriends';
@@ -56,7 +56,7 @@ describe('FIN saved Workflow journeys through UI Actions and a real daemon', () 
   let ui: Awaited<ReturnType<typeof connectUiPersonActionClient>> | undefined;
   let account: Awaited<ReturnType<Fixture['createAccount']>>;
   let machine: Awaited<ReturnType<Fixture['enrollDaemon']>>;
-  async function startFixture() {
+  async function startFixture(daemonEnv: Readonly<Record<string, string>> = {}) {
     fixture = await startProjectDaemonFixture({ testDir: run.testDir(randomUUID()),
       dbProvider: 'sqlite',
       serverEnv: { ...process.env,
@@ -65,7 +65,7 @@ describe('FIN saved Workflow journeys through UI Actions and a real daemon', () 
     account = await fixture.createAccount('FIN author');
     await fixture.claimHomeOwner(account);
     machine = await fixture.enrollDaemon(account, { env: { ...process.env,
-      HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1', HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1' } });
+      HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1', HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1', ...daemonEnv } });
     ui = await connectUiPersonActionClient({ serverUrl: fixture!.actionServerApiUrl,
       accountSecret: account.auth.accountSigningSeed });
     // enrollDaemon already waits for the daemon owner's control-ready signal.
@@ -705,7 +705,8 @@ HTTPServer(('127.0.0.1', ${listener.port}), Handler).serve_forever()
     }
   });
 
-  itWithDaemon('FD1-1 saves the flaky-test Check first starter and opens a quiet Run without starting the Agent branch', async () => {
+  it('FD1-1 saves the flaky-test Check first starter and opens a quiet Run without starting the Agent branch', async () => {
+    await startFixture({ HAPPIER_CLAUDE_PATH: fakeClaudeFixturePath() });
     const starter = WORKFLOW_STARTER_EXAMPLES_V1.find(({ key }) => key === 'check-first-flaky-test-evidence');
     if (!starter) throw new Error('The flaky-test starter is missing');
     const saved = WorkflowDefinitionCreateResultV1Schema.parse(await act('workflow.definition.create', {
@@ -715,9 +716,8 @@ HTTPServer(('127.0.0.1', ${listener.port}), Handler).serve_forever()
       runId: randomUUID(), executionTarget: { kind: 'session' }, inputs: { flakes: [] },
       source: { kind: 'saved', definitionId: saved.definitionId, revision: saved.revision },
     }));
-    await approveHeldAction(runId, 'check');
-    expect(await act('workflow.run.wait', { runId, conditions: ['terminal'] }))
-      .toMatchObject({ observation: 'terminal', run: { id: runId, state: 'skipped', skippedReason: 'no_work' } });
+    const terminal = await act('workflow.run.wait', { runId, conditions: ['terminal'] });
+    expect(terminal).toMatchObject({ observation: 'terminal', run: { id: runId, state: 'skipped', skippedReason: 'no_work' } });
     const history = WorkflowRunListResultV1Schema.parse(await act('workflow.run.list', { sourceArtifactId: saved.definitionId }));
     expect(history.runs).toEqual([expect.objectContaining({ id: runId, state: 'skipped', skippedReason: 'no_work' })]);
     const invocations = WorkflowInvocationListResultV1Schema.parse(await act('workflow.run.invocations.list', {
