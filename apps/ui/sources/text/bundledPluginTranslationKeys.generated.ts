@@ -12321,6 +12321,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.returned.accepted'
     | 'plugins.triage.tasks.returned.acceptedBy'
     | 'plugins.triage.tasks.returned.acceptedYou'
+    | 'plugins.triage.tasks.returned.askChange'
     | 'plugins.triage.tasks.returned.back'
     | 'plugins.triage.tasks.returned.by'
     | 'plugins.triage.tasks.returned.changed'
@@ -12328,8 +12329,15 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.returned.look'
     | 'plugins.triage.tasks.returned.merged'
     | 'plugins.triage.tasks.returned.newer'
+    | 'plugins.triage.tasks.returned.notSent'
+    | 'plugins.triage.tasks.returned.notSentGone'
+    | 'plugins.triage.tasks.returned.noteMissing'
     | 'plugins.triage.tasks.returned.seeChanges'
+    | 'plugins.triage.tasks.returned.sendBack'
+    | 'plugins.triage.tasks.returned.sendTo'
+    | 'plugins.triage.tasks.returned.unsure'
     | 'plugins.triage.tasks.returned.waitsForMerge'
+    | 'plugins.triage.tasks.returned.whatChange'
     | 'plugins.triage.tasks.review.addedAtSave'
     | 'plugins.triage.tasks.review.findings.one'
     | 'plugins.triage.tasks.review.findings.other'
@@ -25006,6 +25014,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.returned.accepted",
   "plugins.triage.tasks.returned.acceptedBy",
   "plugins.triage.tasks.returned.acceptedYou",
+  "plugins.triage.tasks.returned.askChange",
   "plugins.triage.tasks.returned.back",
   "plugins.triage.tasks.returned.by",
   "plugins.triage.tasks.returned.changed",
@@ -25013,8 +25022,15 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.returned.look",
   "plugins.triage.tasks.returned.merged",
   "plugins.triage.tasks.returned.newer",
+  "plugins.triage.tasks.returned.notSent",
+  "plugins.triage.tasks.returned.notSentGone",
+  "plugins.triage.tasks.returned.noteMissing",
   "plugins.triage.tasks.returned.seeChanges",
+  "plugins.triage.tasks.returned.sendBack",
+  "plugins.triage.tasks.returned.sendTo",
+  "plugins.triage.tasks.returned.unsure",
   "plugins.triage.tasks.returned.waitsForMerge",
+  "plugins.triage.tasks.returned.whatChange",
   "plugins.triage.tasks.review.addedAtSave",
   "plugins.triage.tasks.review.findings.one",
   "plugins.triage.tasks.review.findings.other",

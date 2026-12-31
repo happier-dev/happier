@@ -18646,7 +18646,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `projects.setup.set`
 
-**Change Project setup** — Accept or detach one reviewed Shared setup, or edit private setup overrides. Preserves personal bindings and never grants execution consent.
+**Change Project setup** — Accept or detach one reviewed Shared setup, edit private setup overrides, or add variable names with &#123;"kind":"addVariableNames","names":["BUILD_KEY"]&#125;. New declarations are optional secrets. Inherited declarations keep their kind and requirement status. Keeps personal bindings. Approval grants no execution consent.
 
 - Safety: `safe`; side effect: `write`.
 - Approval: `required` result; `blocking` flow.

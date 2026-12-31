@@ -115,6 +115,9 @@ export type InventoryActionInputById = {
             sourceId: string;
             expectedSelection?: ActionDtoShape_5d01c753bb9629f4;
         } | {
+            kind: 'addVariableNames';
+            names: string[];
+        } | {
             kind: 'detach';
         } | {
             kind: 'personal';
@@ -378,6 +381,11 @@ export type InventoryActionResultById = {
         currentRevision?: 'absent' | number | undefined;
         details?: unknown;
         failureCause?: ActionFailureCauseV1 | undefined;
+    } | {
+        ok: true;
+        revision: number;
+        addedNames: string[];
+        alreadyPresentNames: string[];
     } | {
         ok: true;
         row: ActionDtoShape_6f92d3e1e56c3538;

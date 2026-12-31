@@ -3380,6 +3380,7 @@
 | `./protocol` | `TRIAGE_TASKS_READ_ORIGIN_ERROR_ACTION_LOCAL_ID_V1` | value | any |
 | `./protocol` | `TodoAcceptanceActorV1ProtocolSchema` | value | any |
 | `./protocol` | `TodoAssigneeV1ProtocolSchema` | value | any |
+| `./protocol` | `TodoBeforeTakeV1ProtocolSchema` | value | any |
 | `./protocol` | `TodoClaimAttemptBindingV1ProtocolSchema` | value | any |
 | `./protocol` | `TodoClaimMutationV1ProtocolSchema` | value | any |
 | `./protocol` | `TodoClaimObservationV1` | type | any |
@@ -3452,6 +3453,7 @@
 | `./protocol` | `hasTodoEarlierWorkV1` | value | any |
 | `./protocol` | `internalTaskLocalRefV1` | value | any |
 | `./protocol` | `internalTaskOwnerAccountIdV1` | value | any |
+| `./protocol` | `isDiscussionTaskChangeRequestV1` | value | any |
 | `./protocol` | `isInternalTaskReferenceV1` | value | any |
 | `./protocol` | `isMachineRequestReachabilityFailureV1` | value | any |
 | `./protocol` | `isMachineTransferReachabilityFailureCodeV1` | value | any |
@@ -3459,6 +3461,7 @@
 | `./protocol` | `isPortableRelativePath` | value | any |
 | `./protocol` | `isReadyDeploymentPreviewDomainV1` | value | any |
 | `./protocol` | `isStrictPluginJsonValue` | value | any |
+| `./protocol` | `makeTodoGiveBackTakeKeyV1` | value | any |
 | `./protocol` | `parseSavedSecretRefV1` | value | any |
 | `./protocol` | `pluginJsonValuesEqual` | value | any |
 | `./protocol` | `previousGrowthGscWindow` | value | any |
