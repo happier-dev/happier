@@ -55,7 +55,7 @@ describe('template generated secrets through canonical Saved Secret creation', (
         try {
             const credentials = await fixture.deps.readCredentialsFn?.();
             if (!credentials) throw new Error('Fixture credentials unavailable');
-            const common = { audience: {}, expectedScopeKey: resolveAccountSettingsScopeKey(credentials),
+            const common = { audience: {}, expectedScopeKey: fixture.inHome(() => resolveAccountSettingsScopeKey(credentials)),
                 signal: new AbortController().signal, readCredentials: async () => credentials };
             const source = { services: { web: { image: 'supabase/app:fixture', environment: {
                 ANON_KEY: '${anon_key}', SERVICE_ROLE_KEY: '${service_role_key}', JWT_SECRET: '${jwt_secret}',
@@ -107,7 +107,7 @@ describe('template generated secrets through canonical Saved Secret creation', (
         try {
             const credentials = await fixture.deps.readCredentialsFn?.();
             if (!credentials) throw new Error('Fixture credentials unavailable');
-            const common = { audience: {}, expectedScopeKey: resolveAccountSettingsScopeKey(credentials),
+            const common = { audience: {}, expectedScopeKey: fixture.inHome(() => resolveAccountSettingsScopeKey(credentials)),
                 signal: new AbortController().signal, readCredentials: async () => credentials };
             await fixture.inHome(() => withDeploymentTemplateGeneratedSecretsForHost(async create => {
                 for (const phase of ['build', 'runtime'] as const) await create({ ...common, phase,
