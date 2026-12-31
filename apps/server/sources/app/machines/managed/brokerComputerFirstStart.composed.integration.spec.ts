@@ -171,7 +171,7 @@ const base64 = (bytes: Uint8Array) => encodeBase64(bytes, 'base64url');
 
 async function startHttpsTestTransport(app: Pick<FastifyInstance, 'listen' | 'server'>,
     cleanups: Array<() => void | Promise<void>>, hostname = '127.0.0.1',
-    dropAnswer?: (path: string, status: number) => boolean, dropRequest?: (path: string) => boolean) {
+    dropAnswer?: (path: string, status: number) => boolean | Promise<boolean>, dropRequest?: (path: string) => boolean) {
     const existing = app.server.address();
     const upstreamOrigin = existing && typeof existing !== 'string'
         ? `http://127.0.0.1:${existing.port}`
@@ -192,8 +192,8 @@ async function startHttpsTestTransport(app: Pick<FastifyInstance, 'listen' | 'se
             response.end('{}');
             return;
         }
-        const upstream = requestHttp(new URL(request.url, upstreamOrigin), { method: request.method, headers: request.headers }, incoming => {
-            if (dropAnswer?.(request.url!, incoming.statusCode ?? 503)) {
+        const upstream = requestHttp(new URL(request.url, upstreamOrigin), { method: request.method, headers: request.headers }, async incoming => {
+            if (await dropAnswer?.(request.url!, incoming.statusCode ?? 503)) {
                 incoming.resume();
                 response.writeHead(502, { 'content-type': 'application/json' });
                 response.end('{}');
@@ -226,7 +226,7 @@ describe('a Broker-made computer\'s first start', () => {
         contentRoot: Uint8Array;
         /** The daemon takes its Run. Reaching the coordinator is the first step starting. */
         run(): Promise<Readonly<{ directory?: unknown; result: unknown; accounts?: unknown }>>;
-    }>) => Promise<void>, stepAccounts: readonly QualifiedConnectedAccountRef[] = [], mode: 'legacy' | 'schedule' | 'schedule-delete' | 'schedule-spending-skip' | 'manual' | 'manual-renew' | 'manual-input-wake' | 'manual-start-interrupted' | 'manual-pending-deadline' | 'manual-pending-pause-reply' | 'manual-pending-unused' | 'manual-chosen-stop' | 'manual-idle-stop' | 'manual-delete' | 'manual-long' | 'manual-early' | 'manual-lost' | 'manual-refused' | 'manual-ordinary' | 'manual-wake-absent' | 'manual-wake-unconfirmed' | 'manual-wake-interrupted' | 'manual-terms' | 'manual-ssh-restart' = 'legacy', accountMode: 'e2ee' | 'plain' = 'e2ee') {
+    }>) => Promise<void>, stepAccounts: readonly QualifiedConnectedAccountRef[] = [], mode: 'legacy' | 'schedule' | 'schedule-delete' | 'schedule-spending-skip' | 'manual' | 'manual-renew' | 'manual-input-wake' | 'manual-start-interrupted' | 'manual-pending-deadline' | 'manual-pending-pause-reply' | 'manual-pending-unused' | 'manual-chosen-stop' | 'manual-idle-stop' | 'manual-delete' | 'manual-long' | 'manual-early' | 'manual-lost' | 'manual-lost-computer' | 'manual-lost-computer-expired' | 'manual-refused' | 'manual-ordinary' | 'manual-wake-absent' | 'manual-wake-unconfirmed' | 'manual-wake-interrupted' | 'manual-review-wake-reply' | 'manual-review-stale-stop' | 'manual-review-start-reply' | 'manual-review-fallback' | 'manual-review-provider-archived-get' | 'manual-terms' | 'manual-ssh-restart' = 'legacy', accountMode: 'e2ee' | 'plain' = 'e2ee') {
         await withConfiguredDaemonTestHome({ prefix: 'happier-broker-creation-setup-guest-' }, async () => {
             const homeId = `srv_${'r'.repeat(32)}`;
             const harness = await createLightSqliteHarness({
@@ -256,6 +256,12 @@ describe('a Broker-made computer\'s first start', () => {
             let daemonStartAttempts = 0;
             const realSsh = mode === 'manual-ssh-restart';
             let droppedAnswer = false;
+            let cutWakeReply = false;
+            let stopReplyCut = false;
+            let providerStoppedAt: number | undefined;
+            let delayReplyFor: string | undefined;
+            const replyArrived = Promise.withResolvers<void>();
+            const releaseReply = Promise.withResolvers<void>();
             let cutRenewal: 'request' | 'reply' | undefined;
             let readProviderRenewals = () => 0;
             const rejectedRentalStatuses: number[] = [];
@@ -351,7 +357,7 @@ describe('a Broker-made computer\'s first start', () => {
                     env: await readHomeConfigEnv(), continuityStore, visibility: 'authenticated',
                 }) });
                 accountRoutes(app);
-                if (mode === 'manual-ordinary') artifactsRoutes(app);
+                if (mode === 'manual-ordinary' || mode === 'manual-wake-interrupted') artifactsRoutes(app);
                 if (mode === 'manual-input-wake') {
                     changesRoutes(app);
                     sessionRoutes(app);
@@ -507,18 +513,38 @@ describe('a Broker-made computer\'s first start', () => {
                                 }
                                 if (token === `Bearer key-of-${fallbackProvider.id}`) attemptedProviders.push(fallbackProvider.id);
                             }
-                            return web.request(url, init);
+                            const response = await web.request(url, init);
+                            if (mode === 'manual-review-provider-archived-get' && (!init?.method || init.method === 'GET')
+                                && /^\/api\/v1\/sandboxes\/[^/]+$/u.test(path) && response.ok && !stopReplyCut) {
+                                const body = await response.clone().json();
+                                if (body.sandbox?.state === 'archived' && typeof body.sandbox.stoppedAt === 'string') {
+                                    providerStoppedAt = Date.parse(body.sandbox.stoppedAt);
+                                    stopReplyCut = true;
+                                    throw new TypeError('Connection closed after the provider archived the computer');
+                                }
+                            }
+                            return response;
                         },
                         resolveProviderAddresses: async () => ['1.1.1.1'],
                     });
                     closeBroker.push(() => broker.close());
-                    const origin = await startHttpsTestTransport(broker.app, closeBroker, '127.0.0.1', (path, status) => {
+                    const origin = await startHttpsTestTransport(broker.app, closeBroker, '127.0.0.1', async (path, status) => {
+                        if (path === delayReplyFor && status === (mode === 'manual-review-fallback' ? 409 : 200)) {
+                            delayReplyFor = undefined;
+                            replyArrived.resolve();
+                            await releaseReply.promise;
+                        }
+                        if (cutWakeReply && path === BROKER_JOBS_PATH_V1 && status === 200) {
+                            cutWakeReply = false;
+                            return true;
+                        }
                         if (path === BROKER_RENTAL_HOME_PATH_V1 && cutRenewal === 'reply' && status === 200) {
                             cutRenewal = undefined;
                             return true;
                         }
                         if (path === BROKER_JOBS_PATH_V1 && status === 403) rejectedRentalStatuses.push(status);
-                        if (mode !== 'manual-lost' || droppedAnswer || path !== BROKER_JOBS_PATH_V1 || status !== 200) return false;
+                        if ((mode !== 'manual-lost' && mode !== 'manual-lost-computer' && mode !== 'manual-lost-computer-expired')
+                            || droppedAnswer || path !== BROKER_JOBS_PATH_V1 || status !== 200) return false;
                         droppedAnswer = true;
                         return true;
                     }, path => {
@@ -611,7 +637,7 @@ describe('a Broker-made computer\'s first start', () => {
                             ref: { service: { pluginId: offered.provider.pluginId, localId: realSsh ? 'hetzner-account' : 'boat-account' }, accountId: offered.id },
                             authenticationModeId: 'token', destination: null, ownerSigningPublicKey: operatorSigningPublicKey,
                             settings: { rental: { authority: mode === 'manual-refused' ? 'team' : 'operator', provider: offered, maxRunMs: maxLeaseSeconds * 1_000,
-                                maxStorageMs: mode === 'manual-ordinary' ? 3 * 24 * 60 * 60_000 : maxLeaseSeconds * 1_000,
+                                maxStorageMs: mode === 'manual-ordinary' || mode === 'manual-wake-interrupted' ? 3 * 24 * 60 * 60_000 : maxLeaseSeconds * 1_000,
                                 ...(realSsh ? { presetLaunches: [{ size: 'small', digest: digestBrokerRentalPresetLaunchV1(launch) }] } : {}) } } } satisfies BrokerEntryHeaderV1;
                         const sealedSecret = await sealBrokerEntrySecret(key, createBrokerEntrySealContextV1(header, key.keyId),
                             { credentialValues: { token: realSsh ? nativeToken : `key-of-${offered.id}` }, configurationValues: {} });
@@ -635,6 +661,7 @@ describe('a Broker-made computer\'s first start', () => {
                             web.sandboxes.delete(sandbox[0]);
                         },
                         loseProviderConnection: () => { web.state.isDown = true; },
+                        readProviderPauses: () => web.calls.filter(call => call.startsWith('POST /api/v1/sandboxes/') && call.endsWith('/stop')).length,
                         readProviderWakes: () => web.calls.filter(call => call.startsWith('POST /api/v1/sandboxes/') && call.endsWith('/resume')).length,
                     };
                 }
@@ -654,7 +681,7 @@ describe('a Broker-made computer\'s first start', () => {
                 };
                 async function proveManualAppStart() {
                     const { key, origin, receiptPublicKey, enrolledEntries, store, providerResourceIds, editTerms,
-                        loseProviderComputer, loseProviderConnection, readProviderWakes } = await prepareBrokerProviders();
+                        loseProviderComputer, loseProviderConnection, readProviderPauses, readProviderWakes } = await prepareBrokerProviders();
                     const homeHost = 'home.example.test';
                     const homeOrigin = docker ? await (async () => {
                         const tls = await createEphemeralTlsServerFixture({ additionalDnsNames: [homeHost] });
@@ -745,11 +772,14 @@ describe('a Broker-made computer\'s first start', () => {
                     const requestId = randomUUID();
                     const hearingSince = Date.now();
                     let slotsFreed = 0;
+                    let scheduledSweep: { now: number; nextAt: number | undefined } | undefined;
                     const sweep = async () => {
                         const errors: unknown[] = [];
-                        await sweepHomeBrokerRentalLeases({ homeId, signal: new AbortController().signal,
-                            now: new Date(), hearingSince, retryDelayMs: 1_000, onSlotFreed: () => { slotsFreed += 1; },
+                        const now = new Date();
+                        const nextAt = await sweepHomeBrokerRentalLeases({ homeId, signal: new AbortController().signal,
+                            now, hearingSince, retryDelayMs: 1_000, onSlotFreed: () => { slotsFreed += 1; },
                             onError: error => errors.push(error), readRunEnds: readBrokerComputersOfEndedRuns });
+                        scheduledSweep = { now: now.getTime(), nextAt };
                         return errors;
                     };
                     const realNow = Date.now.bind(Date);
@@ -778,7 +808,10 @@ describe('a Broker-made computer\'s first start', () => {
                         const wallet = await readWallet();
                         return wallet.availableIncluded + wallet.availablePurchased;
                     };
-                    const isChosenStop = mode === 'manual-pending-deadline' || mode === 'manual-pending-pause-reply';
+                    const lateFirstSweep = mode === 'manual-lost-computer-expired';
+                    const lostComputer = mode === 'manual-lost-computer' || lateFirstSweep;
+                    const balanceBeforeStart = lostComputer ? await readWalletBalance() : undefined;
+                    const isChosenStop = mode === 'manual-pending-deadline' || mode === 'manual-pending-pause-reply' || mode === 'manual-review-provider-archived-get';
                     const chosenStop = isChosenStop ? Date.now() + 45 * 60_000 : undefined;
                     let signedEnd: number | undefined;
                     let pressedManagedId: string;
@@ -795,7 +828,7 @@ describe('a Broker-made computer\'s first start', () => {
                             ...(job ? { brokerRental: job } : {}),
                         };
                         const acquire = async () => {
-                            if (mode === 'manual' || interruptedStart || isChosenStop || mode === 'manual-pending-unused') {
+                            if (mode === 'manual' || (mode === 'manual-review-start-reply' || mode === 'manual-review-fallback') || interruptedStart || isChosenStop || lostComputer || mode === 'manual-pending-unused') {
                                 const { executeManagedMachineNativeAction } = await import('../../../../../ui/sources/sync/api/machines/managedMachineOrigination');
                                 const result = await executeManagedMachineNativeAction({
                                     account: firstAccount, actionId: MANAGED_ACQUIRE_ACTION_ID_V1, input,
@@ -821,7 +854,13 @@ describe('a Broker-made computer\'s first start', () => {
                                 expect(await sweep()).toEqual([]);
                                 expect(await sweep()).toEqual([]);
                                 expect(readNativeState(id)).toBe('archived');
-                                expect([await currentHolds(), providerResourceIds().length]).toEqual([1, 1]);
+                                expect(providerResourceIds()).toHaveLength(1);
+                                expect(await db.hostedSandboxLease.findUniqueOrThrow({ where: { id: hold.id } }))
+                                    .toMatchObject({ status: 'hibernated', settledCredits: 0 });
+                                expect(slotsFreed).toBe(1);
+                                advance(signedEnd! - 1_000);
+                                expect(await sweep()).toEqual([]);
+                                expect(readNativeState(id)).toBe('archived');
                                 advance(signedEnd! + 1);
                                 expect(await sweep()).toEqual([]);
                             } else {
@@ -832,30 +871,54 @@ describe('a Broker-made computer\'s first start', () => {
                             expect([await currentHolds(), providerResourceIds().length]).toEqual([0, 0]);
                             return;
                         }
-                        ({ managedId: pressedManagedId } = await acquire());
-                        const retained = await createManagedMachineActionClient({ request: firstAccount.request })
-                            .execute(MANAGED_GET_ACTION_ID_V1, { homeId, managedId: pressedManagedId });
-                        expect(retained).toMatchObject({ machine: { brokerRentalPending: true, creationRequestId: requestId },
-                            brokerRental: { job: { press: { request: { operationId: requestId } } },
-                                answer: { managedId: pressedManagedId, sealedAnswer: expect.any(String) } } });
-                        expect(guestMachineRegistrations).toEqual([]);
-                        if (interruptedStart) {
-                            const startFailure = await settleUiBrokerRentalEnrollment({ account: firstAccount, managedId: pressedManagedId })
-                                .catch((error: unknown) => error);
-                            expect(startFailure).toMatchObject({ code: expect.any(String) });
-                            expect(daemonStartAttempts, `App failed at ${guestStage}: ${String(startFailure)} (${completionRefusal ?? 'no HTTP refusal'}; ${guestEnrollmentFailure ?? 'no enrollment error'})`).toBe(1);
-                            expect(guestMachineRegistrations).toHaveLength(1);
-                            expect(await db.machine.findUniqueOrThrow({ where: { id: guestMachineRegistrations[0] } }))
-                                .toMatchObject({ active: false });
-                        }
-                        if (chosenStop !== undefined) {
-                            const { executeManagedMachineNativeAction } = await import('../../../../../ui/sources/sync/api/machines/managedMachineOrigination');
-                            expect(await executeManagedMachineNativeAction({ account: firstAccount,
-                                actionId: MANAGED_RETENTION_UPDATE_ACTION_ID_V1,
-                                context: { surface: 'ui', authority: 'present_user', actionRequestId: randomUUID() },
-                                input: { homeId, managedId: pressedManagedId, expectedIntentRevision: retained.machine.intentRevision,
-                                    retention: { kind: 'deadline', at: chosenStop, effect: 'stop' }, wakeOnAcceptedMessage: false } }))
-                                .toMatchObject({ ok: true });
+                        if (lostComputer) {
+                            await expect(acquire()).rejects.toThrow();
+                            expect(droppedAnswer).toBe(true);
+                            pressedManagedId = deriveHomeBrokerRentalManagedIdV1(homeId, accountId, requestId, 1);
+                            expect(readNativeState(pressedManagedId)).toBe('ready');
+                            expect(guestMachineRegistrations).toEqual([]);
+                        } else {
+                            if (mode === 'manual-review-start-reply' || mode === 'manual-review-fallback') {
+                                delayReplyFor = BROKER_JOBS_PATH_V1;
+                                const admission = acquire();
+                                try {
+                                    await Promise.race([replyArrived.promise, admission.then(() => { throw new Error('Start reply was not held'); })]);
+                                    expect(await sweep()).toEqual([]);
+                                } finally {
+                                    releaseReply.resolve();
+                                }
+                                const { managedId } = await admission;
+                                expect(await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: managedId } }))
+                                    .toMatchObject({ status: 'running' });
+                                expect(await currentHolds()).toBe(1);
+                                expect(providerResourceIds()).toHaveLength(1);
+                                return;
+                            }
+                            ({ managedId: pressedManagedId } = await acquire());
+                            const retained = await createManagedMachineActionClient({ request: firstAccount.request })
+                                .execute(MANAGED_GET_ACTION_ID_V1, { homeId, managedId: pressedManagedId });
+                            expect(retained).toMatchObject({ machine: { brokerRentalPending: true, creationRequestId: requestId },
+                                brokerRental: { job: { press: { request: { operationId: requestId } } },
+                                    answer: { managedId: pressedManagedId, sealedAnswer: expect.any(String) } } });
+                            expect(guestMachineRegistrations).toEqual([]);
+                            if (interruptedStart) {
+                                const startFailure = await settleUiBrokerRentalEnrollment({ account: firstAccount, managedId: pressedManagedId })
+                                    .catch((error: unknown) => error);
+                                expect(startFailure).toMatchObject({ code: expect.any(String) });
+                                expect(daemonStartAttempts, `App failed at ${guestStage}: ${String(startFailure)} (${completionRefusal ?? 'no HTTP refusal'}; ${guestEnrollmentFailure ?? 'no enrollment error'})`).toBe(1);
+                                expect(guestMachineRegistrations).toHaveLength(1);
+                                expect(await db.machine.findUniqueOrThrow({ where: { id: guestMachineRegistrations[0] } }))
+                                    .toMatchObject({ active: false });
+                            }
+                            if (chosenStop !== undefined) {
+                                const { executeManagedMachineNativeAction } = await import('../../../../../ui/sources/sync/api/machines/managedMachineOrigination');
+                                expect(await executeManagedMachineNativeAction({ account: firstAccount,
+                                    actionId: MANAGED_RETENTION_UPDATE_ACTION_ID_V1,
+                                    context: { surface: 'ui', authority: 'present_user', actionRequestId: randomUUID() },
+                                    input: { homeId, managedId: pressedManagedId, expectedIntentRevision: retained.machine.intentRevision,
+                                        retention: { kind: 'deadline', at: chosenStop, effect: 'stop' }, wakeOnAcceptedMessage: false } }))
+                                    .toMatchObject({ ok: true });
+                            }
                         }
                     } finally {
                         firstAccount.dispose();
@@ -899,25 +962,44 @@ describe('a Broker-made computer\'s first start', () => {
                             const resources = providerResourceIds();
                             const renewals = readProviderRenewals();
                             expect(resources).toHaveLength(1);
+                            const readPausedAt = async () => {
+                                const { rows: [rental] } = await store.database.query<{ paused_at: string }>(
+                                    'SELECT paused_at FROM broker_rental WHERE managed_id = $1', [pressedManagedId]);
+                                expect(rental?.paused_at).not.toBeNull();
+                                return Number(rental?.paused_at);
+                            };
+                            let pausedAt: number | undefined;
+                            if (mode === 'manual-review-provider-archived-get') {
+                                expect(await sweep()).toHaveLength(1);
+                                expect(stopReplyCut).toBe(true);
+                                expect(readNativeState(pressedManagedId)).toBe('archived');
+                                expect((await readHold()).status).toBe('running');
+                                pausedAt = providerStoppedAt!;
+                                advance(pausedAt + 20 * 60_000);
+                            }
                             if (mode === 'manual-pending-pause-reply') {
                                 cutRenewal = 'reply';
                                 expect(await sweep()).toHaveLength(1);
                                 expect(cutRenewal).toBeUndefined();
                                 expect(readNativeState(pressedManagedId)).toBe('archived');
                                 expect((await readHold()).status).toBe('running');
-                                advance(firstExpiry + 1);
+                                pausedAt = await readPausedAt();
+                                advance(pausedAt + 20 * 60_000);
                             }
                             expect(await sweep()).toEqual([]);
+                            pausedAt ??= await readPausedAt();
                             expect(guestMachineRegistrations).toEqual([]);
                             expect(readNativeState(pressedManagedId)).toBe('archived');
                             expect(providerResourceIds()).toEqual(resources);
                             expect(slotsFreed).toBe(1);
                             const parked = await readHold();
                             expect(parked).toMatchObject({ status: 'hibernated', expiresAt: activeHold.expiresAt });
-                            const awakeSeconds = Math.ceil((parked.endedAt!.getTime() - firstHold.startedAt!.getTime()) / 1000);
+                            const awakeSeconds = Math.ceil((pausedAt - firstHold.startedAt!.getTime()) / 1000);
                             const debit = sandboxCreditsForAwakeSeconds(awakeSeconds, firstHold.resourceTier);
                             const balanceAfter = balanceBefore + firstHold.reservedCredits - debit;
                             expect(await readWalletBalance()).toBe(balanceAfter);
+                            expect(parked.endedAt).toEqual(new Date(pausedAt));
+                            expect(parked.settledCredits).toBe(debit);
                             expect(await sweep()).toEqual([]);
                             expect(await readHold()).toEqual(parked);
                             expect(await readWalletBalance()).toBe(balanceAfter);
@@ -939,6 +1021,80 @@ describe('a Broker-made computer\'s first start', () => {
                     await settleInitialHomeReadsForTest();
                     const secondAccount = await captureLazyActionAccountContext(second.serverId);
                     try {
+                        const expectDeletionWarning = async (deleteAt: number, failFirstWrite = false) => {
+                            const { readAccountNoticeListHeader } = await import('../../../../../ui/sources/sync/domains/artifacts/usageNoticeArtifacts');
+                            const readDeletionUpdates = async () => {
+                                const page = await secondAccount.readOpenedArtifactListPage({ kinds: [ACCOUNT_NOTICE_ARTIFACT_KIND_V1] });
+                                return page.items.flatMap(artifact => {
+                                    const header = readAccountNoticeListHeader(artifact, accountId);
+                                    if (header?.source.kind !== 'host' || header.source.topic !== 'managed_computer'
+                                        || header.source.cause !== 'stopped_files_delete') return [];
+                                    const item = projectAccountNoticeInboxItemV1({ artifactId: artifact.id,
+                                        serverId: second.serverId, createdAt: artifact.createdAt, header, pageRoute: '/inbox' });
+                                    return [{ id: artifact.id, source: header.source, view: item?.view }];
+                                });
+                            };
+                            const warnAt = readStoppedComputerFilesDeletionWarningAt(deleteAt);
+                            advance(warnAt - 1);
+                            expect(await sweep()).toEqual([]);
+                            expect(await readDeletionUpdates()).toEqual([]);
+                            advance(warnAt);
+                            if (failFirstWrite) {
+                                await db.$executeRawUnsafe(`CREATE TRIGGER "fail_deletion_warning" BEFORE INSERT ON "Artifact"
+                                    BEGIN SELECT RAISE(ABORT, 'injected notice write failure'); END`);
+                                try {
+                                    await sweep();
+                                    expect(await readDeletionUpdates()).toEqual([]);
+                                    expect(scheduledSweep?.nextAt).toBe(scheduledSweep!.now + 1_000);
+                                } finally {
+                                    await db.$executeRawUnsafe('DROP TRIGGER "fail_deletion_warning"');
+                                }
+                                advance(scheduledSweep!.nextAt!);
+                            }
+                            expect(await sweep()).toEqual([]);
+                            const updates = await readDeletionUpdates();
+                            expect(updates).toEqual([{
+                                id: expect.any(String), view: 'updates', source: {
+                                    kind: 'host', topic: 'managed_computer', cause: 'stopped_files_delete',
+                                    target: { kind: 'managed_machine', id: pressedManagedId }, deleteAt,
+                                },
+                            }]);
+                            expect(await sweep()).toEqual([]);
+                            expect(await readDeletionUpdates()).toEqual(updates);
+                        };
+                        if (lostComputer) {
+                            const readHold = () => db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: pressedManagedId } });
+                            const hold = await readHold();
+                            expect(hold.status).toBe('reserved');
+                            expect(await readWalletBalance()).toBeLessThan(balanceBeforeStart!);
+                            const read = () => createManagedMachineActionClient({ request: secondAccount.request })
+                                .execute(MANAGED_GET_ACTION_ID_V1, { homeId, managedId: pressedManagedId });
+                            if (lateFirstSweep) advance(hold.expiresAt.getTime() + 1);
+                            expect(await sweep()).toEqual([]);
+                            const { rows: [saved] } = await store.database.query<{ result: { result: unknown } }>(
+                                'SELECT operation.result FROM broker_operation AS operation JOIN broker_rental AS rental'
+                                + ' ON operation.operation_id = rental.start_operation_id WHERE rental.managed_id = $1', [pressedManagedId],
+                            );
+                            expect(saved?.result.result).toMatchObject({
+                                managedId: pressedManagedId, endsAt: null, sealedAnswer: expect.any(String),
+                            });
+                            const admitted = { job: { press: { request: { operationId: requestId } } },
+                                answer: saved!.result.result };
+                            expect(await read()).toMatchObject({ brokerRental: admitted });
+                            expect(guestMachineRegistrations).toEqual([]);
+                            if (!lateFirstSweep) {
+                                advance(hold.expiresAt.getTime() + 1);
+                                expect(await sweep()).toEqual([]);
+                            }
+                            expect(await read()).toMatchObject({ brokerRental: admitted,
+                                machine: { hostedLifecycle: { state: 'stopped', deleteAt: expect.any(Number) } } });
+                            expect(await readHold()).toMatchObject({ status: 'hibernated', settledCredits: 0 });
+                            expect(await readWalletBalance()).toBe(balanceBeforeStart);
+                            expect(slotsFreed).toBe(1);
+                            expect(readNativeState(pressedManagedId)).toBe('archived');
+                            expect(providerResourceIds()).toHaveLength(1);
+                            return;
+                        }
                         const { rows: proof } = await store.database.query(
                             'SELECT account_id, installation, press_operation_id FROM broker_rental WHERE managed_id = $1', [pressedManagedId],
                         );
@@ -1122,12 +1278,33 @@ describe('a Broker-made computer\'s first start', () => {
                             expect(await sweep()).toEqual([]);
                             expect(await readHold()).toMatchObject({ status: 'running', expiresAt: renewed.expiresAt });
                             await hearBusyComputerAt(renewedExpiry + 1);
-                            expect(await sweep()).toEqual([]);
-                            expect(await sweep()).toEqual([]);
+                            const pausesBefore = readProviderPauses();
+                            cutRenewal = 'reply';
+                            expect(await sweep()).toEqual([expect.objectContaining({ code: 'broker_operation_outcome_uncertain' })]);
                             expect(readNativeState(pressedManagedId)).toBe('archived');
-                            expect((await readHold()).status).toBe('hibernated');
-                            const { read } = await rentalControls(secondAccount, pressedManagedId);
-                            expect((await read()).machine.startRefusal).toBe('insufficient_credits');
+                            expect((await readHold()).status).toBe('running');
+                            expect(readProviderPauses()).toBe(pausesBefore + 1);
+                            await hearBusyComputerAt(renewedExpiry + 120_000);
+                            expect(await sweep()).toEqual([]);
+                            const stopped = await readHold();
+                            expect(stopped.status).toBe('hibernated');
+                            expect(slotsFreed).toBe(1);
+                            const { read, press } = await rentalControls(secondAccount, pressedManagedId);
+                            expect((await read()).machine).toMatchObject({
+                                startRefusal: 'insufficient_credits', hostedLifecycle: { state: 'stopped' },
+                            });
+                            const wallet = await readWallet();
+                            expect(await sweep()).toEqual([]);
+                            expect(await readHold()).toEqual(stopped);
+                            expect(await readWallet()).toEqual(wallet);
+                            expect(slotsFreed).toBe(1);
+                            expect(readProviderPauses()).toBe(pausesBefore + 1);
+                            await inTx(tx => recordSandboxCreditEntryInTx(tx, {
+                                accountId, kind: 'purchased', credits: 10_000, key: 'broker-manual-start-restored-credit',
+                            }));
+                            vi.stubEnv('HAPPIER_COMPUTE_ACCESS', JSON.stringify({ who: 'everyone' }));
+                            expect(await press(MANAGED_POWER_SET_ACTION_ID_V1, 'resume')).toMatchObject({ ok: true });
+                            expect(readNativeState(pressedManagedId)).toBe('ready');
                         } else if (mode === 'manual-long') {
                             const firstExpiry = lease.expiresAt.getTime();
                             expect(firstExpiry).toBeLessThan(signedEnd!);
@@ -1202,6 +1379,48 @@ describe('a Broker-made computer\'s first start', () => {
                             expect(await sweep()).toEqual([]);
                             expect(providerResourceIds()).toEqual([]);
                             expect(await db.hostedSandboxLease.findUniqueOrThrow({ where: { id: lease.id } })).toMatchObject({ status: 'settled' });
+                        } else if (mode === 'manual-review-wake-reply' || mode === 'manual-review-stale-stop') {
+                            const { read, press } = await rentalControls(secondAccount, pressedManagedId);
+                            const readHold = () => db.hostedSandboxLease.findUniqueOrThrow({ where: { id: lease.id } });
+                            expect(await press(MANAGED_POWER_SET_ACTION_ID_V1, 'stop')).toMatchObject({ ok: true });
+                            if (mode === 'manual-review-stale-stop') {
+                                delayReplyFor = BROKER_RENTAL_HOME_PATH_V1;
+                                const older = sweep();
+                                try {
+                                    await Promise.race([replyArrived.promise, older.then(() => { throw new Error('Stop reply was not held'); })]);
+                                    expect(await sweep()).toEqual([]);
+                                    expect((await readHold()).status).toBe('hibernated');
+                                    advance(Date.now() + 10_000);
+                                    expect(await press(MANAGED_POWER_SET_ACTION_ID_V1, 'resume')).toMatchObject({ ok: true });
+                                    expect((await readHold()).status).toBe('running');
+                                } finally {
+                                    releaseReply.resolve();
+                                }
+                                expect(await older).toEqual([]);
+                            } else {
+                                expect(await sweep()).toEqual([]);
+                                expect((await readHold()).status).toBe('hibernated');
+                                cutWakeReply = true;
+                                advance(Date.now() + 10_000);
+                                const wokeAt = Date.now();
+                                expect(await press(MANAGED_POWER_SET_ACTION_ID_V1, 'resume')).toMatchObject({ ok: false });
+                                expect(cutWakeReply).toBe(false);
+                                const reservedWake = await readHold();
+                                const replyReturnedAt = Date.now();
+                                expect(reservedWake.status).toBe('reserved');
+                                advance(wokeAt + 20 * 60_000);
+                                expect(await sweep()).toEqual([]);
+                                const recoveredWake = await readHold();
+                                expect(recoveredWake).toMatchObject({
+                                    status: 'running', fenceToken: reservedWake.fenceToken,
+                                    expiresAt: reservedWake.expiresAt,
+                                });
+                                expect(recoveredWake.startedAt?.getTime()).toBeGreaterThanOrEqual(wokeAt);
+                                expect(recoveredWake.startedAt?.getTime()).toBeLessThanOrEqual(replyReturnedAt);
+                            }
+                            expect(readNativeState(pressedManagedId)).toBe('ready');
+                            expect((await read()).machine.hostedLifecycle).toMatchObject({ state: 'running' });
+                            expect((await readHold()).status).toBe('running');
                         } else if (mode === 'manual-wake-interrupted') {
                             const { read, press } = await rentalControls(secondAccount, pressedManagedId);
                             const readHold = () => db.hostedSandboxLease.findUniqueOrThrow({ where: { id: lease.id } });
@@ -1225,6 +1444,9 @@ describe('a Broker-made computer\'s first start', () => {
                             expect(readNativeState(pressedManagedId)).toBe('archived');
                             expect((await readHold()).status).toBe('hibernated');
                             expect(await readWallet()).toEqual(wallet);
+                            const lifecycle = (await read()).machine.hostedLifecycle;
+                            expect(lifecycle).toMatchObject({ state: 'stopped', deleteAt: expect.any(Number) });
+                            await expectDeletionWarning(lifecycle!.deleteAt!, true);
                             expect(await press(MANAGED_POWER_SET_ACTION_ID_V1, 'resume')).toMatchObject({ ok: true });
                             expect(readNativeState(pressedManagedId)).toBe('ready');
                         } else if (mode === 'manual-wake-absent' || mode === 'manual-wake-unconfirmed') {
@@ -1442,33 +1664,7 @@ describe('a Broker-made computer\'s first start', () => {
                             const deleteAt = Number(stopped?.paused_at) + stopped!.retention.storageMs;
                             expect((await read()).machine).toMatchObject({ hostedLifecycle: { state: 'stopped', deleteAt } });
                             expect(await db.accountPushToken.count({ where: { accountId } })).toBe(0);
-                            const { readAccountNoticeListHeader } = await import('../../../../../ui/sources/sync/domains/artifacts/usageNoticeArtifacts');
-                            const readDeletionUpdates = async () => {
-                                const page = await secondAccount.readOpenedArtifactListPage({ kinds: [ACCOUNT_NOTICE_ARTIFACT_KIND_V1] });
-                                return page.items.flatMap(artifact => {
-                                    const header = readAccountNoticeListHeader(artifact, accountId);
-                                    if (header?.source.kind !== 'host' || header.source.topic !== 'managed_computer'
-                                        || header.source.cause !== 'stopped_files_delete') return [];
-                                    const item = projectAccountNoticeInboxItemV1({ artifactId: artifact.id,
-                                        serverId: second.serverId, createdAt: artifact.createdAt, header, pageRoute: '/inbox' });
-                                    return [{ id: artifact.id, source: header.source, view: item?.view }];
-                                });
-                            };
-                            const warnAt = readStoppedComputerFilesDeletionWarningAt(deleteAt);
-                            advance(warnAt - 1);
-                            expect(await sweep()).toEqual([]);
-                            expect(await readDeletionUpdates()).toEqual([]);
-                            advance(warnAt);
-                            expect(await sweep()).toEqual([]);
-                            const updates = await readDeletionUpdates();
-                            expect(updates).toEqual([{
-                                id: expect.any(String), view: 'updates', source: {
-                                    kind: 'host', topic: 'managed_computer', cause: 'stopped_files_delete',
-                                    target: { kind: 'managed_machine', id: pressedManagedId }, deleteAt,
-                                },
-                            }]);
-                            expect(await sweep()).toEqual([]);
-                            expect(await readDeletionUpdates()).toEqual(updates);
+                            await expectDeletionWarning(deleteAt);
                             expect(await press(MANAGED_POWER_SET_ACTION_ID_V1, 'resume')).toMatchObject({ ok: true });
                             expect(await sweep()).toEqual([]);
                             expect(await sweep()).toEqual([]);
@@ -1956,7 +2152,15 @@ describe('a Broker-made computer\'s first start', () => {
         await onBrokerGuest(async () => {}, [], 'manual-early');
     }, 120_000);
 
-    it('keeps the lost-Start rental hold through the provider pause and releases it after deletion', async () => {
+    it.each(['manual-review-wake-reply', 'manual-review-stale-stop', 'manual-review-start-reply'] as const)('independent rental review (%s)', async mode => {
+        await onBrokerGuest(async () => {}, [], mode);
+    }, 120_000);
+
+    it.each(['manual-review-fallback', 'manual-review-provider-archived-get'] as const)('independent rental boundary (%s)', async mode => {
+        await onBrokerGuest(async () => {}, [], mode);
+    }, 120_000);
+
+    it('independent rental review releases a lost finite Start hold at the provider pause', async () => {
         await onBrokerGuest(async () => {}, [], 'manual-lost');
     }, 120_000);
 
@@ -2081,4 +2285,12 @@ describe('a Broker-made computer\'s first start', () => {
             expect(await sealHeldRunSignIns(grant)).toBeUndefined();
         }, [work, renewed, withdrawn, neverAllowed, signedOut, unreadable]);
     }, 120_000);
+    it('recovers the lost first Start reply when another App opens and keeps the files after expiry', async () => {
+        await onBrokerGuest(async () => {}, [], 'manual-lost-computer');
+    }, 120_000);
+
+    it('recovers the lost first Start reply and preserves storage on the first sweep after expiry', async () => {
+        await onBrokerGuest(async () => {}, [], 'manual-lost-computer-expired');
+    }, 120_000);
+
 });

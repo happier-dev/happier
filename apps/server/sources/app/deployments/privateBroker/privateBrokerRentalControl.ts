@@ -17,6 +17,7 @@ import {
     MANAGED_DELETE_ACTION_ID_V1, MANAGED_INSPECT_ACTION_ID_V1, MANAGED_POWER_SET_ACTION_ID_V1,
     MANAGED_RETENTION_UPDATE_ACTION_ID_V1,
 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { ManagedBrokerRentalAnswerV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { AcquireResultV1Schema, MANAGED_NATIVE_NO_MATCH_V1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { resolveMachineRetentionNativeIntentV1, resolveMachineWakeNativeIntentV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import { isPluginError } from '@happier-dev/protocol/plugins/errorPredicate';
@@ -33,11 +34,11 @@ import { admitBrokerAccount, inBrokerTransaction, isBrokerAccountClosed } from '
 import { admitBrokerPress } from './privateBrokerJobs';
 import { admitPrivateBrokerRentalPerson } from './privateBrokerPermissions';
 import {
-    abandonBrokerRentalEntry, confirmBrokerRentalGone, confirmBrokerRentalNeverOrdered, listBrokerRentalEntryVersions, listUnconfirmedBrokerRentalEntry, readAccountBrokerRentals,
+    abandonBrokerRentalEntry, confirmBrokerRentalGone, confirmBrokerRentalNeverOrdered, deriveBrokerRentalAttemptId, listBrokerRentalEntryVersions, listUnconfirmedBrokerRentalEntry, readAccountBrokerRentals,
     readBrokerRentals, recordBrokerRentalNative, type BrokerRentalRow,
 } from './privateBrokerRentalStore';
 import {
-    BROKER_RENTAL_HOME_PATH_V1, BrokerRentalAbandonmentV1Schema, BrokerRentalCloseInputV1Schema, BrokerRentalControlV1Schema, BrokerRentalHomeControlV1Schema, BrokerRentalTermsV1Schema,
+    BROKER_RENTAL_HOME_PATH_V1, BrokerRentalAbandonmentV1Schema, BrokerRentalCloseInputV1Schema, BrokerRentalControlV1Schema, BrokerRentalHomeControlSuccessV1Schema, BrokerRentalHomeControlV1Schema, BrokerRentalTermsV1Schema,
 } from './privateBrokerRentalWire';
 import type { BrokerRentalSettings, openRentalProvider } from './privateBrokerRentals';
 import type { BrokerEntryRow, BrokerPinnedEntryRow, connectPrivateBrokerStore } from './privateBrokerStore';
@@ -46,7 +47,7 @@ import { brokerFailure, brokerUnavailable, brokerUncertain, runConsumedPrivateBr
 type Store = Awaited<ReturnType<typeof connectPrivateBrokerStore>>;
 type Control = ReturnType<typeof BrokerRentalControlV1Schema.parse>;
 type SignedControl = Control | ReturnType<typeof BrokerRentalCloseInputV1Schema.parse>;
-type HomeControl = Pick<ReturnType<typeof BrokerRentalHomeControlV1Schema.parse>, 'command' | 'lease' | 'expiredStart'> | { command: 'account-close' };
+type HomeControl = Pick<ReturnType<typeof BrokerRentalHomeControlV1Schema.parse>, 'command' | 'lease' | 'start' | 'wake'> | { command: 'account-close' };
 type Command = SignedControl | HomeControl;
 const actionByCommand = {
     inspect: MANAGED_INSPECT_ACTION_ID_V1, lookup: MANAGED_INSPECT_ACTION_ID_V1, delete: MANAGED_DELETE_ACTION_ID_V1,
@@ -262,15 +263,52 @@ export function createBrokerRentalControl(store: Store, settings: BrokerRentalSe
     async function homeControl(homeId: string, ids: readonly string[], control: HomeControl, signal: AbortSignal) {
         if (!ids.length) return { ok: true as const, result: { rentals: [] } };
         const rentals = await readBrokerRentals(store.pool, homeId, ids);
+        const { start, wake } = control.command === 'due' ? control : {};
+        const readAnswer = async (operationId: string) => (await store.readOutcome(operationId))?.result;
         if (rentals.length !== ids.length) {
-            if (control.command === 'due' && control.expiredStart && ids.length === 1
-                && await confirmBrokerRentalNeverOrdered(store.pool, homeId, ids[0]!, control.expiredStart)) {
+            if (start && Date.now() < start.expiresAt) {
+                return { ok: true as const, result: { rentals: [{ managedId: ids[0]!, nextAt: start.expiresAt }] } };
+            }
+            if (start && ids.length === 1
+                && await confirmBrokerRentalNeverOrdered(store.pool, homeId, ids[0]!, start)) {
                 return { ok: true as const, result: { rentals: [{ managedId: ids[0]!, availability: 'absent' }] } };
             }
             return brokerUnavailable();
         }
+        const rental = rentals[0];
+        let startAnswer: ReturnType<typeof ManagedBrokerRentalAnswerV1Schema.parse> | undefined;
+        if (start) {
+            if (!rental || rental.account_id !== start.accountId || rental.press_operation_id !== start.operationId
+                || rental.start_operation_id !== deriveBrokerRentalAttemptId(homeId, start.accountId, start.operationId, start.entryIndex)) {
+                return brokerUnavailable();
+            }
+            if (rental.retention.kind === 'computer' && !rental.gone && !rental.abandoned) {
+                const outcome = BrokerJobSuccessV1Schema.safeParse(await readAnswer(rental.start_operation_id)).data;
+                const answer = outcome && ManagedBrokerRentalAnswerV1Schema.safeParse(outcome.result).data;
+                if (answer?.managedId === rental.managed_id && answer.endsAt === null) startAnswer = answer;
+            }
+            if (Date.now() < start.expiresAt) {
+                // A definite refusal still belongs to the Start trying its signed fallback.
+                return { ok: true as const, result: { rentals: [{ managedId: rental.managed_id, nextAt: start.expiresAt }], startAnswer } };
+            }
+        }
+        if (wake && rental) {
+            if (rental.lease_id === wake.lease.id && Number(rental.ends_at) === wake.lease.endsAt
+                && rental.paused_at === null && !rental.gone && !rental.abandoned) {
+                const answer = BrokerRentalHomeControlSuccessV1Schema.safeParse(await readAnswer(wake.operationId)).data;
+                const recovered = answer?.result.rentals[0];
+                if (recovered?.managedId === rental.managed_id && 'startedAt' in recovered && recovered.startedAt !== undefined) {
+                    return { ok: true as const, result: { rentals: [recovered] } };
+                }
+            }
+            if (Date.now() < wake.lease.endsAt) {
+                return { ok: true as const, result: { rentals: [{ managedId: rental.managed_id, nextAt: wake.lease.endsAt }] } };
+            }
+            control = { command: 'pause' };
+        }
         const entries = await store.readEntries([...new Set(rentals.map(row => row.entry_digest))], { standingRental: true });
-        return runBatch(rentals, new Map(entries.map(row => [row.entry_digest, row])), control, signal);
+        const result = await runBatch(rentals, new Map(entries.map(row => [row.entry_digest, row])), control, signal);
+        return startAnswer && result.ok ? { ...result, result: { ...result.result, startAnswer } } : result;
     }
 
     async function runBatch(rentals: readonly BrokerRentalRow[], entries: ReadonlyMap<string, BrokerEntryRow>, input: Command, signal: AbortSignal) {
@@ -380,10 +418,18 @@ export function createBrokerRentalControl(store: Store, settings: BrokerRentalSe
         const provider = await open(settings, entry, rental.provider);
         if (!provider) return brokerFailure('credential_unavailable');
         const { provisioner, invoke } = openManagedMachineProviderEffectHost({ ...provider, fetch: settings.fetchProvider ?? fetch, signal });
+        const intents = provisioner.retention?.supportedIntents ?? [];
+        const stop = resolveMachineRetentionNativeIntentV1('stop', intents);
         const renewal = (recorded: number, ends: number) =>
             resolveHostedStoppedStorageRenewalAt(provisioner.retention?.deletionNotices, recorded, ends) ?? ends;
-        const nextAt = pausedAt !== null && deleteAt !== null ? renewal(Number(rental.storage_refreshed_at ?? pausedAt), deleteAt) : deleteAt;
-        if (checkingRetention && renewThrough === undefined && (nextAt === null || Date.now() < nextAt)) return success({ deleteAt, nextAt });
+        const parked = (recorded: number, ends: number, refreshed: number) => success({
+            availability: 'present', power: stop === 'suspend' ? 'suspended' : 'stopped',
+            pausedAt: recorded, deleteAt: ends, nextAt: renewal(refreshed, ends),
+        });
+        if (checkingRetention && pausedAt !== null && deleteAt !== null) {
+            const recorded = Number(rental.storage_refreshed_at ?? pausedAt);
+            if (now < renewal(recorded, deleteAt)) return parked(pausedAt, deleteAt, recorded);
+        }
         let native = rental.native_result;
         if ((!native || native.kind === 'pending' || native.kind === 'unknown') && provisioner.reconciliation?.action) {
             native = AcquireResultV1Schema.parse(await invoke(provisioner.reconciliation.action, native?.kind === 'pending'
@@ -414,8 +460,6 @@ export function createBrokerRentalControl(store: Store, settings: BrokerRentalSe
         if (observation.availability !== 'present') return brokerUncertain();
         const { power } = observation;
         const stopped = power === 'stopped' || power === 'suspended';
-        const intents = provisioner.retention?.supportedIntents ?? [];
-        const stop = resolveMachineRetentionNativeIntentV1('stop', intents);
         if (command === 'inspect' || command === 'lookup') return success({ availability: 'present', power, deleteAt });
         const powerSet = provisioner.actions.power;
         const setPower = async (intent: NonNullable<ReturnType<typeof resolveMachineWakeNativeIntentV1> | ReturnType<typeof resolveMachineRetentionNativeIntentV1>>, deadlineAt?: number) => {
@@ -463,7 +507,7 @@ export function createBrokerRentalControl(store: Store, settings: BrokerRentalSe
             return success({ availability: 'present', power, deleteAt, nextAt: confirmed,
                 ...(result.renewAt === undefined || confirmed === renewThrough ? {} : { renewAt: Math.floor(result.renewAt) }) });
         }
-        if (checkingRetention && renewThrough === undefined && deleteAt !== null) {
+        if (checkingRetention && pausedAt !== null && deleteAt !== null) {
             const wake = resolveMachineWakeNativeIntentV1(power, intents);
             if (!stop || (stopped && !wake)) return brokerUnavailable();
             // The previous refresh can have woken the machine before its answer was lost.
@@ -474,12 +518,11 @@ export function createBrokerRentalControl(store: Store, settings: BrokerRentalSe
             const refreshedAt = Date.now();
             await store.pool.query('UPDATE broker_rental SET storage_refreshed_at = $2 WHERE managed_id = $1 AND NOT gone AND NOT abandoned',
                 [rental.managed_id, refreshedAt]);
-            return success({ availability: 'present', power: stop === 'suspend' ? 'suspended' : 'stopped',
-                deleteAt, nextAt: renewal(refreshedAt, deleteAt) });
+            return parked(pausedAt, deleteAt, refreshedAt);
         }
         const waking = command === 'wake';
         if (command === 'run-finished' && (rental.retention.kind !== 'run'
-            || provisioner.billing?.stoppedBilling !== 'not-billed')) return success({ availability: 'present', power, deleteAt, nextAt: deleteAt });
+            || provisioner.billing?.stoppedBilling !== 'not-billed')) return success({ deleteAt, nextAt: deleteAt });
         const intent = waking ? resolveMachineWakeNativeIntentV1(power, intents) : stop;
         if ((waking && power !== 'running') || (!waking && !stopped)) {
             if (!intent) return brokerUnavailable();
@@ -489,12 +532,14 @@ export function createBrokerRentalControl(store: Store, settings: BrokerRentalSe
         if (waking) {
             await store.pool.query('UPDATE broker_rental SET paused_at = NULL, storage_refreshed_at = NULL, ends_at = $2 WHERE managed_id = $1',
                 [rental.managed_id, input.lease.endsAt]);
-            return success({ availability: 'present', power: 'running', deleteAt: rental.retention.kind === 'run' ? deleteAt : null });
+            return success({ availability: 'present', power: 'running', deleteAt: rental.retention.kind === 'run' ? deleteAt : null, startedAt: Date.now() });
         }
-        const recorded = pausedAt ?? Date.now();
+        // The provider's absolute stopped-storage deadline is based on its own stop time.
+        const deletionNotice = stopped ? observation.deletionNotices?.find(notice => notice.at !== undefined) : undefined;
+        const observedStopAt = deletionNotice?.at === undefined ? undefined : deletionNotice.at - deletionNotice.rule.afterMs;
+        const recorded = pausedAt ?? (observedStopAt !== undefined && observedStopAt > 0 ? observedStopAt : Date.now());
         await store.pool.query('UPDATE broker_rental SET paused_at = $2 WHERE managed_id = $1 AND paused_at IS NULL', [rental.managed_id, recorded]);
         const ends = rental.retention.kind === 'run' ? rental.retention.endsAt : recorded + rental.retention.storageMs;
-        return success({ availability: 'present', power: stop === 'suspend' ? 'suspended' : 'stopped',
-            deleteAt: ends, nextAt: renewal(Number(rental.storage_refreshed_at ?? recorded), ends) });
+        return parked(recorded, ends, Number(rental.storage_refreshed_at ?? recorded));
     }
 }

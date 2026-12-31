@@ -229,7 +229,8 @@ export async function settleActiveHostedSandboxLeaseForMachineInTx(
         unusable: enrolled ? isNeverReportedMachine(enrolled) : false,
         fenceToken: lease.fenceToken,
         endedAt: input.endedAt,
-        status: lease.status === 'running' ? input.activeStatus : 'failed',
+        status: lease.status === 'running' || (input.activeStatus === 'hibernated' && input.confirmedProviderResource !== undefined)
+            ? input.activeStatus : 'failed',
         confirmedAbsent: input.confirmedAbsent,
     }, { skipReadback: true });
 }

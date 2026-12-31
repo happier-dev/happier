@@ -16,6 +16,8 @@ import { routeHomeBrokerRentalHold } from '@/app/deployments/privateBroker/admit
 import { recordHomeBrokerRentalLease } from '@/app/deployments/privateBroker/homeBrokerRentalLifecycle';
 import { readPrivateDeploymentBrokerOrigin, submitPrivateBrokerRequestWithStatus } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 import { acquireAccountSessionOwnerMetadataFenceInTx } from '@/app/encryption/accountSessionOwnerMetadataFence';
+import { beginHostedSandboxLeaseInTx, sandboxReserveTx } from '@/app/sandboxes/sandboxLedger';
+import { readBrokerRentalLeaseResource } from '@/app/sandboxes/homeComputeProviderStorage';
 import { readCurrentAccountPqBindingInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { normalizeHttpUrl, resolveConfiguredCanonicalServerUrl, resolveConfiguredPublicServerUrl } from '@/app/serverUrls/effectiveServerUrls';
 import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
@@ -24,9 +26,9 @@ import { warn } from '@/utils/logging/log';
 import { requireManagedEnrollmentRowInTx } from './managedMutations';
 import { cancelManagedCreationInTx } from './managedRead';
 import { NEVER_REPORTED_MACHINE } from './managedMachineProjection';
-import { acquireManagedMachinePublicationAccountsInTx, inManagedMachinePublicationTx, invalidateManagedMachineInTx,
-    ManagedMachineError, readManagedAdmissionState, readManagedBrokerRental,
-    readManagedEnrollmentAccountId, readManagedJsonEqualityOperand, readManagedMachineInTx, sameManagedInput } from './managedRows';
+import { acquireManagedMachinePublicationAccountsInTx, invalidateManagedMachineInTx,
+    ManagedMachineError, recordManagedBrokerRentalAnswer, readManagedAdmissionState, readManagedBrokerRental,
+    readManagedEnrollmentAccountId, readManagedMachineInTx, sameManagedInput } from './managedRows';
 import { issueRestrictedBrokerRentalEnrollmentInTx } from './restrictedControllerEnrollment';
 
 type RentalJob = BrokerRentalManagedReadV1['job'];
@@ -121,24 +123,7 @@ export async function submitManagedBrokerRental(input: Readonly<{
         emitHostedPresetWake({ kind: 'lifecycle' });
     }
     if (!confirmed || !answer) throwRentalRefusal(routed.response);
-    await inManagedMachinePublicationTx({ homeId, managedId: answer.managedId }, async tx => {
-        const row = await tx.managedMachine.findUnique({ where: { homeId_admittedActionRequestId: {
-            homeId, admittedActionRequestId: requestId,
-        } } });
-        if (!row || row.id !== answer.managedId || row.custodianAccountId !== accountId) throw new ManagedMachineError('request_conflict');
-        const admitted = readManagedAdmissionState(row.admittedInput);
-        if (admitted.brokerRentalAnswer) {
-            if (!sameManagedInput(admitted.brokerRentalAnswer, answer)) throw new ManagedMachineError('request_conflict');
-            return;
-        }
-        const updated = await tx.managedMachine.updateMany({
-            where: { id: row.id, intentRevision: row.intentRevision, desired: 'start', allocation: 'unsubmitted',
-                creationState: 'active', archivedAt: null, admittedInput: { equals: readManagedJsonEqualityOperand(row.admittedInput) } },
-            data: { allocation: 'bound', admittedInput: { ...admitted, brokerRentalAnswer: answer } },
-        });
-        if (updated.count !== 1) throw new ManagedMachineError('request_conflict');
-        await invalidateManagedMachineInTx(tx, row);
-    }, { intent: 'serializing', transactionClass: 'managed-machine-broker-rental-answer' });
+    await recordManagedBrokerRentalAnswer({ homeId, requestId, accountId, answer });
 }
 
 export async function enrollManagedBrokerRental(input: Readonly<{
@@ -188,14 +173,26 @@ export async function enrollManagedBrokerRental(input: Readonly<{
             const context = await readEnrollmentContext(tx, job);
             const expiresAt = Math.min(deadline, answer.endsAt ?? deadline);
             if (expiresAt <= Date.now()) throw new ManagedMachineError('enrollment_retired');
-            if (action.kind === 'issue-machine-plain' && context.kind === 'machine-plain') {
-                return issueRestrictedBrokerRentalEnrollmentInTx(tx, { row, expiresAt, ...action });
+            const issue = action.kind === 'issue-machine-plain' && context.kind === 'machine-plain'
+                ? issueRestrictedBrokerRentalEnrollmentInTx(tx, { row, expiresAt, ...action })
+                : action.kind === 'issue' && context.kind === 'machine'
+                    ? issueRestrictedBrokerRentalEnrollmentInTx(tx, { row, expiresAt, ...action, accountBinding: context.accountBinding })
+                    : null;
+            if (!issue) throw new ManagedMachineError('permission_denied');
+            const issued = await issue;
+            if (answer.endsAt === null) {
+                const hold = await tx.hostedSandboxLease.findUnique({ where: { managedMachineId: row.id } });
+                if (hold?.status === 'reserved') {
+                    // A recovered answer leaves the original hold alone until an App continues enrollment.
+                    const startedAt = new Date();
+                    const resource = readBrokerRentalLeaseResource(hold.resource);
+                    if (!resource || hold.expiresAt <= startedAt) throw new ManagedMachineError('enrollment_retired');
+                    await beginHostedSandboxLeaseInTx(tx, { leaseId: hold.id, fenceToken: hold.fenceToken,
+                        providerResourceId: row.id, startedAt, resource });
+                }
             }
-            if (action.kind === 'issue' && context.kind === 'machine') {
-                return issueRestrictedBrokerRentalEnrollmentInTx(tx, { row, expiresAt, ...action, accountBinding: context.accountBinding });
-            }
-            throw new ManagedMachineError('permission_denied');
-        }, { transactionClass: 'managed-machine-broker-rental-enrollment' });
+            return issued;
+        }, { ...sandboxReserveTx, transactionClass: 'managed-machine-broker-rental-enrollment' });
     }
 
     const registration = action.kind === 'complete' ? action.registration : undefined;

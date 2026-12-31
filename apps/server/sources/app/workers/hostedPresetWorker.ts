@@ -1576,8 +1576,10 @@ async function runHostedLifecycleSweep(input: Readonly<{
                 considerRetry();
             }
         }));
-        if (stoppedFilesNotices.length > 0 && !input.signal.aborted) {
-            void reportStoppedComputerFilesDeletionNotices(stoppedFilesNotices);
+        if (stoppedFilesNotices.length > 0 && !input.signal.aborted
+            && !await reportStoppedComputerFilesDeletionNotices(stoppedFilesNotices)
+            && stoppedFilesNotices.some(({ deleteAt }) => leaseNow + input.retryDelayMs < deleteAt)) {
+            consider(now + input.retryDelayMs);
         }
         after = page.length === hostedLifecyclePageSize ? page.at(-1)?.id : undefined;
     } while (after && !input.signal.aborted);

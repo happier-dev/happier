@@ -740,6 +740,30 @@ export async function inManagedMachinePublicationTx<T>(
     }, { transactionClass: admission?.transactionClass, isolationLevel: admission?.isolationLevel });
 }
 
+export async function recordManagedBrokerRentalAnswer(input: Readonly<{
+    homeId: string; requestId: string; accountId: string; answer: ReturnType<typeof ManagedBrokerRentalAnswerV1Schema.parse>;
+}>) {
+    const { homeId, requestId, accountId, answer } = input;
+    await inManagedMachinePublicationTx({ homeId, managedId: answer.managedId }, async tx => {
+        const row = await tx.managedMachine.findUnique({ where: { homeId_admittedActionRequestId: {
+            homeId, admittedActionRequestId: requestId,
+        } } });
+        if (!row || row.id !== answer.managedId || row.custodianAccountId !== accountId) throw new ManagedMachineError('request_conflict');
+        const admitted = readManagedAdmissionState(row.admittedInput);
+        if (admitted.brokerRentalAnswer) {
+            if (!sameManagedInput(admitted.brokerRentalAnswer, answer)) throw new ManagedMachineError('request_conflict');
+            return;
+        }
+        const updated = await tx.managedMachine.updateMany({
+            where: { id: row.id, intentRevision: row.intentRevision, desired: 'start', allocation: 'unsubmitted',
+                creationState: 'active', archivedAt: null, admittedInput: { equals: readManagedJsonEqualityOperand(row.admittedInput) } },
+            data: { allocation: 'bound', admittedInput: { ...admitted, brokerRentalAnswer: answer } },
+        });
+        if (updated.count !== 1) throw new ManagedMachineError('request_conflict');
+        await invalidateManagedMachineInTx(tx, row);
+    }, { intent: 'serializing', transactionClass: 'managed-machine-broker-rental-answer' });
+}
+
 /** The existing unique enrollment association is the ordinary Machine fact owner. */
 export async function readMachineDevcontainerChildInTx(tx: Tx, machineId: string): Promise<DevcontainerChildProjectionV1 | null> {
     return (await readMachineDevcontainerChildrenInTx(tx, [machineId])).get(machineId) ?? null;

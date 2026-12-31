@@ -1776,12 +1776,12 @@ it.each([
                 const { managedId } = allocated;
                 const pause = await toBroker(BROKER_RENTAL_HOME_PATH_V1, { homeId, command: 'pause', managedIds: [managedId] });
                 expect(pause.status, await pause.clone().text()).toBe(200);
-                const { rentals: [{ deleteAt }] } = z.object({
-                    rentals: z.tuple([z.object({ deleteAt: z.int(), power: z.literal('stopped') })]),
+                const { rentals: [{ deleteAt, pausedAt }] } = z.object({
+                    rentals: z.tuple([z.object({ deleteAt: z.int(), pausedAt: z.int(), power: z.literal('stopped') })]),
                 }).parse(BrokerJobSuccessV1Schema.parse(await pause.json()).result);
                 const due = await toBroker(BROKER_RENTAL_HOME_PATH_V1, { homeId, command: 'due', managedIds: [managedId] });
                 expect(BrokerJobSuccessV1Schema.parse(await due.json()).result).toEqual({ rentals: [
-                    { managedId, deleteAt, nextAt: expect.any(Number) },
+                    { managedId, availability: 'present', power: 'stopped', pausedAt, deleteAt, nextAt: expect.any(Number) },
                 ] });
 
                 // Restore the Home records left when this funded computer parked.

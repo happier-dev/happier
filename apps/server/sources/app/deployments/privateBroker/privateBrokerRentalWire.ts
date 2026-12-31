@@ -4,6 +4,7 @@ export { MANAGED_ACQUIRE_ACTION_ID_V1 as BROKER_RENTAL_START_ACTION } from '@hap
 import { BrokerJobV1Schema, type BrokerEntryHeaderV1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { BrokerRentalManagedIdsV1Schema as managedIds } from '@happier-dev/protocol/broker/brokerRentalCloseV1';
 import { DeploymentBrokerAccountCloseV1Schema } from '@happier-dev/protocol/deployments/deploymentBrokerGrantV1';
+import { ManagedBrokerRentalAnswerV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { BrokerHomeComputeTermsV1Schema } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 export { BrokerHomeComputeTermsV1Schema as BrokerRentalTermsV1Schema } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 
@@ -40,10 +41,29 @@ export const BrokerRentalAccountCloseV1Schema = z.extend(DeploymentBrokerAccount
 export const BrokerRentalHomeControlV1Schema = z.strictObject({
     homeId: z.string(), command: z.enum(['pause', 'run-finished', 'due']), managedIds,
     lease: z.optional(BrokerRentalLeaseV1Schema),
-    expiredStart: z.optional(z.strictObject({
+    start: z.optional(z.strictObject({
         accountId: z.string(), operationId: z.uuid(), entryIndex: z.int().check(z.nonnegative()), expiresAt: positiveDate,
     })),
-}).check(z.refine(input => (!input.lease && !input.expiredStart) || (input.command === 'due' && input.managedIds.length === 1)));
+    wake: z.optional(z.strictObject({ operationId: z.uuid(), lease: BrokerRentalLeaseV1Schema })),
+}).check(z.refine(input => {
+    const controls = [input.lease, input.start, input.wake].filter(Boolean).length;
+    return controls === 0 || (controls === 1 && input.command === 'due' && input.managedIds.length === 1);
+}));
+const lifecycleDates = { nextAt: z.optional(z.nullable(positiveDate)), deleteAt: z.optional(z.nullable(positiveDate)) };
+
+const lifecycleResult = z.strictObject({ rentals: z.array(z.union([
+    z.strictObject({ managedId: z.uuid(), availability: z.literal('present'), power: z.enum(['stopped', 'suspended']),
+        pausedAt: positiveDate, deleteAt: positiveDate, nextAt: positiveDate }),
+    z.strictObject({ managedId: z.uuid(), availability: z.literal('present'), power: z.literal('running'),
+        ...lifecycleDates, renewAt: z.optional(positiveDate), startedAt: z.optional(positiveDate) }),
+    z.strictObject({ managedId: z.uuid(), availability: z.optional(z.enum(['absent', 'pending'])), ...lifecycleDates }),
+])) });
+
+export const BrokerRentalHomeControlSuccessV1Schema = z.strictObject({
+    ok: z.literal(true),
+    result: z.union([lifecycleResult, z.extend(lifecycleResult, { startAnswer: ManagedBrokerRentalAnswerV1Schema })]),
+});
+
 export const BROKER_RENTAL_HOME_PATH_V1 = '/internal/v1/broker/rentals/lifecycle';
 
 export const BrokerRentalAbandonmentV1Schema = z.strictObject({

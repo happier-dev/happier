@@ -1,6 +1,6 @@
 import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { BrokerJobSuccessV1Schema, type BrokerJobV1 } from '@happier-dev/protocol/broker/brokerJobV1';
+import type { BrokerJobV1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { deriveHomeBrokerRentalManagedIdV1, type BrokerRentalStartV1 } from '@happier-dev/protocol/broker/brokerRentalStartV1';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { PRIVATE_PROVISION_BROKER_MAX_LEASE_SECONDS_V1 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
@@ -16,7 +16,7 @@ import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { warn } from '@/utils/logging/log';
 
 import { recordHomeBrokerRentalLease } from './homeBrokerRentalLifecycle';
-import { BrokerRentalControlV1Schema } from './privateBrokerRentalWire';
+import { BrokerRentalControlV1Schema, BrokerRentalHomeControlSuccessV1Schema } from './privateBrokerRentalWire';
 import { brokerFailure, brokerUnavailable } from './runPrivateBrokerOperation';
 
 function readTerminalRentalRefusal(resource: unknown) {
@@ -157,16 +157,16 @@ export async function projectHomeBrokerRentalControl(job: BrokerJobV1, response:
             }
         }
     }
-    const result = BrokerJobSuccessV1Schema.safeParse(response.body).data?.result;
-    if (control.command === 'wake' && result && typeof result === 'object' && 'rentals' in result && Array.isArray(result.rentals)) {
-        const [rental] = result.rentals;
-        if (rental && typeof rental === 'object' && 'power' in rental && rental.power === 'running') {
+    if (control.command === 'wake') {
+        const rental = BrokerRentalHomeControlSuccessV1Schema.safeParse(response.body).data?.result.rentals[0];
+        if (rental && rental.managedId === control.managedIds[0] && 'power' in rental && rental.power === 'running') {
             try {
                 const hold = await db.hostedSandboxLease.findFirst({ where: { id: control.lease.id,
                     managedMachineId: control.managedIds[0], accountId: job.press.request.requester.accountId,
                     status: 'reserved', expiresAt: new Date(control.lease.endsAt) },
                 select: { id: true, fenceToken: true, managedMachineId: true } });
-                if (hold) await recordHomeBrokerRentalLease(job.press.request.homeId, hold, true, job.press.request.operationId);
+                if (hold) await recordHomeBrokerRentalLease(job.press.request.homeId, hold, true, job.press.request.operationId,
+                    rental.startedAt === undefined ? undefined : new Date(rental.startedAt));
             } catch {
                 warn({ module: 'home-broker-rental' }, 'Could not record the Broker-confirmed rental Wake');
             }
