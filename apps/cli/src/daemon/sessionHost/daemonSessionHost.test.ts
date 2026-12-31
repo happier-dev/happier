@@ -3261,7 +3261,7 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
     { update: 'macOS current launcher update', launcher: '/Users/alice/.happier/cli/current/happier' },
     { update: 'macOS bin launcher update', launcher: '/Users/alice/.happier/bin/happier' },
     { update: 'direct source cut', launcher: null },
-  ])('lets a stale host finish a running answer after a $update before it hands over', { timeout: 120_000 }, async ({ launcher }) => {
+  ])('keeps a running answer on the old host and starts a fresh host after a $update and another daemon restart', { timeout: 120_000 }, async ({ launcher }) => {
     // The Agent has no holder that a newer host could adopt: ending the host would cut its answer.
     let answering = true;
     let reads = 0;
@@ -3284,29 +3284,37 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
     for (const socket of hostSockets) socket.destroy();
     const updated = await createHarness(undefined, undefined, undefined, !launcher
       ? { HAPPIER_SOURCE_RUNTIME_LOADED_FILES: join(testHome, 'loaded.txt') } : {});
-    const reattached = { trackingKey: a.record.trackingKey, pid: a.record.pid, happySessionId: a.record.happySessionId,
-      startedBy: 'daemon' as const, processStartTimeMs: 1_000,
-      processCommand: launcher ? `"${launcher}" session-host` : HOST_COMMAND,
-      reattachedFromDiskMarker: true, spawnOptions: { directory: testHome },
-      ...(launcher ? { happySessionMetadataFromLocalWebhook: createTestMetadata({ version: '0.2.29' }) } : {}),
-    } as TrackedSession;
-    updated.tracked.set(reattached.trackingKey, reattached);
+    const source = resolvePath(__dirname, '../../index.ts');
+    const processCommand = launcher ? `"${launcher}" session-host` : `bun "${source}" session-host`;
+    const currentIdentity = resolveEntrypointIdentityFromLaunchSpec(launcher
+      ? { runtime: 'bun', filePath: launcher, args: ['daemon', 'start-sync'] }
+      : { runtime: 'bun', filePath: source, args: ['daemon', 'start-sync'] });
+    const trackingKey = a.record.trackingKey;
+    await writeSessionMarker({
+      trackingKey, happySessionId: 'session-a', pid: a.record.pid, startedBy: 'daemon', cwd: testHome,
+      processStartTimeMs: 1_000, processCommand,
+      metadata: createTestMetadata({ version: launcher ? '0.2.29' : configuration.currentCliVersion }),
+    });
+    const reattach = async (daemon: Awaited<ReturnType<typeof createHarness>>) => {
+      const marker = await readSessionMarker(trackingKey);
+      if (!marker) throw new Error('Expected the daemon to have saved the running Session');
+      const tracked = buildTrackedSessionFromMarker({ marker, startedByFallback: 'daemon', reattachedFromDiskMarker: true,
+        spawnOptions: { directory: testHome } });
+      const watched = Promise.withResolvers<void>();
+      daemon.tracked.set(tracked.trackingKey, tracked);
+      expect(daemon.adoptReattached([tracked], session =>
+        resolveTrackedProcessVersionState(session, currentIdentity) !== 'stale', watched.resolve)).toBe(1);
+      await watched.promise;
+      return tracked;
+    };
 
-    // Both installed commands can name the same launcher after the update. Direct source
-    // handover instead uses the loaded-files guard even if the callback accepts the host.
-    const currentIdentity = launcher
-      ? resolveEntrypointIdentityFromLaunchSpec({ runtime: 'bun', filePath: launcher, args: ['daemon', 'start-sync'] })
-      : null;
-    expect(updated.adoptReattached([reattached], session =>
-      !currentIdentity || resolveTrackedProcessVersionState(session, currentIdentity) !== 'stale')).toBe(1);
+    // An installed update changes the reported version. A direct-source cut can leave
+    // both the package version and the launch path unchanged.
+    const reattached = await reattach(updated);
+    expect(resolveSessionRunnerRuntimeState({
+      sessionId: 'session-a', tracked: reattached, currentIdentity,
+    }).versionState).toBe(launcher ? 'stale' : 'unknown');
     expect(updated.sessionHost.isCurrentHostProcess?.(process.pid)).toBe(false);
-    if (currentIdentity) {
-      expect(resolveSessionRunnerRuntimeState({ sessionId: 'session-a', tracked: reattached, currentIdentity }).versionState).toBe('stale');
-      const current = {
-        ...reattached, happySessionMetadataFromLocalWebhook: createTestMetadata({ version: configuration.currentCliVersion }),
-      };
-      expect(resolveTrackedProcessVersionState(current, currentIdentity)).toBe('unknown');
-    }
 
     // Asked to hand over, the host reads its Sessions' work (this daemon asks for no live work itself).
     await vi.waitFor(() => expect(reads).toBeGreaterThan(0), { timeout: 20_000 });
@@ -3319,17 +3327,41 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
     expect(updated.sessionHost.isRunning?.()).toBe(false);
     expect(updated.sessionHost.isCurrentHostProcess?.(process.pid)).toBe(false);
 
+    for (const socket of hostSockets) socket.destroy();
+    // The next daemon can start without the optional source loaded-files trace.
+    const restarted = await createHarness(undefined, undefined, undefined, { HAPPIER_SOURCE_RUNTIME_LOADED_FILES: undefined });
+    const observed = await reattach(restarted);
+    expect(await readLocalSessionHostLiveWork({ hostPid: observed.pid, trackingKey })).toMatchObject({ session: 'active' });
+
+    const requestedNewHost = Promise.withResolvers<void>();
+    const startHost = census.startHost!;
+    census.startHost = async () => {
+      requestedNewHost.resolve();
+      // The process fixture can serve only one host endpoint at a time.
+      await oldHost.host.whenEnded;
+      return await startHost();
+    };
+    const newSession = restarted.spawnSession('session-b');
+    await Promise.race([
+      requestedNewHost.promise,
+      newSession.then(() => { throw new Error('The old Session host took the new start'); }),
+    ]);
+    expect(first.hostedLaunches).toHaveLength(1);
+    expect(oldHost.exit).not.toHaveBeenCalled();
+    expect(restarted.exits).toEqual([]);
+
     answering = false;
     workChanged();
     await vi.waitFor(() => expect(oldHost.exit).toHaveBeenCalledWith(SESSION_HOST_HANDOVER_EXIT_CODE), { timeout: 20_000 });
-    await reattached.hostedSession!.observed;
-    expect(updated.exits.map(({ exit }) => exit.reason)).toEqual(['process-exited']);
-    const b = await updated.spawnSession('session-b');
-    expect(b.result).toMatchObject({ type: 'success', sessionId: 'session-b' });
+    await observed.hostedSession!.observed;
+    expect(restarted.exits.map(({ exit }) => [exit.trackingKey, exit.reason])).toContainEqual([trackingKey, 'process-exited']);
+    expect((await newSession).result).toMatchObject({ type: 'success', sessionId: 'session-b' });
+    expect(restarted.hostedLaunches).toHaveLength(1);
     expect(census.hostLaunches - launchesBeforeUpdate).toBe(1);
     answered.resolve();
     first.releaseAll();
     updated.releaseAll();
+    restarted.releaseAll();
   });
 
   describe('a host whose hand-over hangs after it gave up its endpoint', () => {

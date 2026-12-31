@@ -9932,15 +9932,17 @@ Sessions and applies recorded Stops and Archives, then asks it to hand over
 (`/v1/session-host/handover`). The runner reports its loaded CLI version on startup
 and terminal updates. The daemon keeps that version in the local Session marker,
 so a re-opened conversation can keep its birth version without making a current
-host look stale after another daemon restart. The old host goes on until the live work of all its
-Sessions is settled and none of their Runs is working. Until then messages, Stop
-and approvals keep working there, and new Sessions start in a current host. Each
-Session reports its changes through `bindHostedSessionLiveWork` and
-`bindHostedSessionActiveRuns`; the host reads again on each report and when a
-Session ends, without a deadline. A host whose Sessions are never all settled at
-the same moment, or that holds a Session whose live work stays unknown, therefore
-keeps the older version until that Session ends. Once all are settled, the host stops
-admitting, removes its descriptor, pauses the attached holders and flushes the
+host look stale after another daemon restart. As soon as the host accepts handover,
+it refuses new Sessions using the existing closing response. If a replacement
+daemon selects that host, the refusal sends the start to a fresh host. The old
+host continues serving messages, Stop and approvals until the live work of all
+its Sessions is settled and none of their Runs is working. Each Session reports
+its changes through `bindHostedSessionLiveWork` and `bindHostedSessionActiveRuns`.
+The host reads again on each report and when a Session ends, without a deadline.
+A host whose Sessions are never all settled at the same moment, or that holds a
+Session whose live work stays unknown, therefore keeps the older version until
+that Session ends. Once all are settled, the host removes its descriptor, pauses
+the attached holders and flushes the
 Session transcript writers before closing the channels
 (`handOverSessionHolderClients`). It exits with
 `SESSION_HOST_HANDOVER_EXIT_CODE` (75) and leaves the Agents running. The daemon

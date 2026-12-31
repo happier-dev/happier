@@ -196,7 +196,7 @@ export async function startSessionHost(params: Readonly<{
     if (accountRevocation && sessions.size === 0) termination.requestTermination(accountRevocation.event);
   };
   const addSession = (request: SessionHostAddRequest): Promise<SessionHostCommandEnd> => {
-    if (closing) throw new SessionHostClosingError('The session host is ending');
+    if (closing || handoverRequested) throw new SessionHostClosingError('The session host is ending');
     if (sessions.has(request.trackingKey)) throw new Error('This Session is already hosted');
     disconnectIdleReclaim();
     let resolveEnded!: (end: SessionHostCommandEnd) => void;
