@@ -261,7 +261,7 @@ import { DomainStateLine } from './DeploymentDomainRow';
 import { readPlatformResourceName } from './platformTargetLink';
 import { useProjectAccountRows } from '@/sync/domains/workspaces/projectAccountRows';
 import { pinProjectService } from '@/sync/ops/actions/projectWorkspaceActions';
-import { resolveActionExecutionFailureMessage, resolveActionExecutionFailureTitle } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { isHomeUnreachableFailureCode, resolveActionExecutionFailureMessage, resolveActionExecutionFailureTitle } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 
 const DeploymentSecretRequests = React.lazy(() => import('./DeploymentSecretRequests').then(module => ({ default: module.DeploymentSecretRequests })));
 const DeploymentVariablesPanel = React.lazy(() => import('./DeploymentVariablesPanel').then(module => ({ default: module.DeploymentVariablesPanel })));
@@ -2791,7 +2791,10 @@ export function DeployOutcomeBanner(
 function refusalConsequence(code: string): string | undefined {
   if (code === 'outcome_unknown') return t('projects.deployments.unknownBody');
   if (code === 'deployment_failed' || code === 'cancelled') return undefined;
-  return t('projects.deployments.nothingChanged');
+  const unchanged = t('projects.deployments.nothingChanged');
+  return isHomeUnreachableFailureCode(code)
+    ? resolveActionExecutionFailureMessage({ ok: false, errorCode: code }, unchanged) ?? unchanged
+    : unchanged;
 }
 
 const styles = StyleSheet.create((theme) => ({
