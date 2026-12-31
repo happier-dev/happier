@@ -54,19 +54,26 @@ const LOADING_SESSION_BACKGROUND_TASK_ACTIVITY: SessionBackgroundTaskActivity = 
     isLoading: true,
 });
 
+type MountedInventory = {
+    readers: number;
+    records: readonly SessionBackgroundTaskRecordV1[] | null;
+    pendingRead: Readonly<{ key: string; records: Promise<readonly SessionBackgroundTaskRecordV1[]> }> | null;
+};
+
 /**
  * The newest records any mounted reader holds, per session.
  *
  * Kept only while a reader is mounted: that reader refreshes them on every transition, and without
  * one they would go stale unnoticed.
  */
-const mountedInventoryBySessionId = new Map<string, {
-    readers: number;
-    records: readonly SessionBackgroundTaskRecordV1[] | null;
-}>();
+const mountedInventoryBySessionId = new Map<string, MountedInventory>();
+
+function readMountedInventory(sessionId: string): MountedInventory {
+    return mountedInventoryBySessionId.get(sessionId) ?? { readers: 0, records: null, pendingRead: null };
+}
 
 function retainMountedInventory(sessionId: string): () => void {
-    const inventory = mountedInventoryBySessionId.get(sessionId) ?? { readers: 0, records: null };
+    const inventory = readMountedInventory(sessionId);
     inventory.readers += 1;
     mountedInventoryBySessionId.set(sessionId, inventory);
     return () => {
@@ -75,8 +82,31 @@ function retainMountedInventory(sessionId: string): () => void {
     };
 }
 
+/**
+ * Read the session's records, joining a read that is already pending for the same `key`.
+ *
+ * The key names the transition and the connection the read answers for, so a newer one supersedes a
+ * pending read: the older page can then no longer replace the newer records.
+ */
+function refreshMountedInventory(
+    sessionId: string,
+    key: string,
+): Promise<readonly SessionBackgroundTaskRecordV1[]> {
+    const inventory = readMountedInventory(sessionId);
+    if (inventory.pendingRead?.key === key) return inventory.pendingRead.records;
+    const records = listSessionBackgroundTaskRecords({ sessionId }).then((next) => {
+        if (inventory.pendingRead === pendingRead) inventory.records = next;
+        return next;
+    }).finally(() => {
+        if (inventory.pendingRead === pendingRead) inventory.pendingRead = null;
+    });
+    const pendingRead: MountedInventory['pendingRead'] = { key, records };
+    inventory.pendingRead = pendingRead;
+    return records;
+}
+
 function readInitialSnapshot(sessionId: string): BackgroundTaskSnapshot {
-    const records = mountedInventoryBySessionId.get(sessionId)?.records ?? null;
+    const { records } = readMountedInventory(sessionId);
     return { sessionId, records: records ?? NO_RECORDS, settled: records !== null };
 }
 
@@ -134,11 +164,9 @@ export function useSessionBackgroundTaskActivity(params: Readonly<{
             });
         };
         let cancelled = false;
-        void listSessionBackgroundTaskRecords({ sessionId })
+        void refreshMountedInventory(sessionId, `${activityRevision ?? ''}:${connectionGeneration ?? ''}`)
             .then((next) => {
                 if (cancelled) return;
-                const inventory = mountedInventoryBySessionId.get(sessionId);
-                if (inventory) inventory.records = next;
                 settle(next);
             })
             .catch(() => {

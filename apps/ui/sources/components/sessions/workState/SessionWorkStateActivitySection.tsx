@@ -4,6 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { Text } from '@/components/ui/text/Text';
+import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 import { AgentActivitySurface } from '@/components/sessions/agentActivity/surface/AgentActivitySurface';
 import {
@@ -211,8 +212,7 @@ const styles = StyleSheet.create((theme) => ({
         paddingVertical: 8,
     },
     loadingText: {
-        fontSize: 13,
-        fontWeight: '500',
+        ...Typography.rowMeta(),
         color: theme.colors.text.secondary,
     },
     moreRow: {
