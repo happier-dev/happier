@@ -161,8 +161,8 @@ export type WorkStatusInput =
         word: string;
     }> }>
     | Readonly<{ kind: 'worker_update'; facts: Readonly<{
-        update: WorkerUpdateV1;
-        /** A needs-you notice the transcript has moved past: told in the past tense, no longer asking. */
+        update: Pick<WorkerUpdateV1, 'workerKind' | 'ownerState' | 'wake'>;
+        /** A needs-you notice the transcript has moved past, or whose ask is over: told in the past tense, no longer asking. */
         earlier?: boolean;
     }> }>
     | Readonly<{ kind: 'workflow_run'; facts: WorkflowFacts & Readonly<{

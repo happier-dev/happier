@@ -65,11 +65,11 @@ import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreferenc
 const STOP_MARKER_FRESH_MS = 30_000;
 import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import { WorkerUpdateCard } from '@/components/sessions/work/WorkerUpdateCard';
-import { useSessionDisplayNameSource } from '@/sync/domains/state/storage';
+import { useSessionDisplayNameSource, useSessionListRenderableWithServerScope } from '@/sync/domains/state/storage';
 import { sessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
 import type { SessionFollowInputV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import { describeFollowInputLine, describeFollowInputSource } from './followInputWords';
-import { describeWorkerUpdateState } from '@/components/work/status/resolveWorkStatusTone';
+import { resolveWorkStatusTone, type WorkStatusPresentation } from '@/components/work/status/resolveWorkStatusTone';
 import { workStatusWordStyle } from '@/components/work/status/workStatusTreatment';
 import { followInputNeedsYou } from '@/sync/domains/session/input/hostAuthoredInput';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -120,6 +120,20 @@ export function TranscriptHostWakeNotice(props: Readonly<{ count: number }>) {
 }
 
 /**
+ * What a followed ask reads as now: null when it never asked, past once its Session's list row waits for
+ * nobody. A source this device holds no row for (no access, another Home, a Run) keeps asking.
+ */
+function useFollowAsk(input: SessionFollowInputV1, serverId?: string | null): Readonly<{ over: boolean; status: WorkStatusPresentation }> | null {
+    const asks = followInputNeedsYou(input);
+    const row = useSessionListRenderableWithServerScope(serverId,
+        asks && 'sourceSessionId' in input.original ? input.original.sourceSessionId : '');
+    if (!asks) return null;
+    const over = row?.hasPendingPermissionRequests === false && row.hasPendingUserActionRequests === false;
+    return { over, status: resolveWorkStatusTone({ kind: 'worker_update', facts: {
+        update: { workerKind: 'session', ownerState: 'needs_input', wake: 'needs_you' }, earlier: over } }) };
+}
+
+/**
  * Pending Follow identifies its source; the composer owns the waiting count. A worker that needs the
  * person says so with the shared worker state word, so a stopped lead is never the only place the ask hides.
  */
@@ -136,13 +150,12 @@ export function TranscriptFollowSourceNotice(props: Readonly<{
     const sourceSessionId = 'sourceSessionId' in original ? original.sourceSessionId : '';
     const source = useSessionDisplayNameSource(sourceSessionId, props.serverId);
     const title = sessionDisplayTitle(source, props.serverId);
-    const needsYou = followInputNeedsYou(props.followInput);
+    const ask = useFollowAsk(props.followInput, props.serverId);
     // What needs the person stands beside the name.
-    const message = needsYou ? describeFollowInputSource(props.followInput, title)
+    const message = ask ? describeFollowInputSource(props.followInput, title)
         : describeFollowInputLine(props.followInput, title, undefined);
     return <TranscriptEventRow event={{ type: 'message', message }}
-        noticeState={needsYou
-            ? describeWorkerUpdateState({ workerKind: 'session', ownerState: 'needs_input', wake: 'needs_you' }) : undefined}
+        noticeState={ask?.status}
         noticeCount={props.count}
         messageId={props.messageId} sessionId={props.sessionId} serverId={props.serverId} createdAt={props.createdAt} />;
 }
@@ -158,8 +171,9 @@ export function TranscriptFollowSourceAction(props: Readonly<{
     style?: React.ComponentProps<typeof RoundButton>['style'];
 }>) {
     const transcriptSource = useSessionTranscriptSource();
+    const ask = useFollowAsk(props.followInput, props.serverId);
     const { original } = props.followInput;
-    const href = followInputNeedsYou(props.followInput) && 'sourceSessionId' in original
+    const href = ask && !ask.over && 'sourceSessionId' in original
         ? buildScopedSessionRouteHref({ sessionId: original.sourceSessionId, serverId: props.serverId }) : null;
     if (!href || !transcriptSource.navigate) return null;
     const navigate = transcriptSource.navigate;
@@ -558,7 +572,7 @@ type TranscriptEventRowProps = {
     followDeliveryProjection?: FollowDeliveryProjectionV1;
     createdAt?: number;
     /** A state word on its own line under the notice, in its tone (a queued Follow whose worker needs the person). */
-    noticeState?: string;
+    noticeState?: WorkStatusPresentation;
     /** Several queued updates from one source read as this one notice: how many it stands for. */
     noticeCount?: number;
     /** What follows the notice in its text column: a recovery the row's owner presents (a refused turn's next step). */
@@ -882,7 +896,7 @@ function TranscriptEventRowContent(props: TranscriptEventRowProps & Readonly<{ c
                         {props.noticeCount && props.noticeCount > 1
                             ? <Text style={styles.noticeCount}>{` ${t('sessionWork.workerUpdate.andMore', { count: props.noticeCount - 1 })}`}</Text> : null}
                     </Text>
-                    {props.noticeState ? <Text style={[workStatusWordStyle('attention'), styles.noticeState]}>{props.noticeState}</Text> : null}
+                    {props.noticeState ? <Text style={[workStatusWordStyle(props.noticeState.tone), styles.noticeState]}>{props.noticeState.word}</Text> : null}
                     {detailText ? (
                         <Text selectable style={styles.detailText} testID={testID ? `${testID}-detail` : undefined}>
                             {detailText}

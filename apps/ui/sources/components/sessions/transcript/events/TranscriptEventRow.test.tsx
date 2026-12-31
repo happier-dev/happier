@@ -6,7 +6,7 @@ import { SESSION_FOLLOW_WAKE_EVENT_MESSAGE } from '@happier-dev/protocol/session
 
 import { renderScreen } from '@/dev/testkit';
 import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
-import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createSessionFixture, createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { preloadTranslationsForSettings, setPreferredLanguageFromSettings, t } from '@/text';
 import { formatMoment } from '@/utils/datetime/formatMoment';
 import { normalizeRawMessage, RawRecordSchema, type AgentEvent } from "@happier-dev/session-core/raw";
@@ -286,6 +286,22 @@ describe('TranscriptEventRow', () => {
             expect(screen.getTextContent()).toContain(t('runs.openSession'));
             await screen.pressByTestIdAsync('open');
             expect(workerUpdateRouter.push).toHaveBeenCalledWith('/session/worker?serverId=home-b');
+        });
+
+        it('tells the ask in the past once the worker waits for nobody, and asks again when it does', async () => {
+            const publish = (waiting: boolean) => act(() => storage.getState().mergeSessionListRowsForServerScope('home-b', [
+                createSessionListRenderableSessionFixture({ id: 'asking-worker', serverId: 'home-b', active: true,
+                    hasPendingPermissionRequests: waiting, hasPendingUserActionRequests: false }),
+            ]));
+            publish(true);
+            const screen = await render(SessionFollowInputV1Schema.parse({ ...needsYou, original: { ...needsYou.original, sourceSessionId: 'asking-worker' } }) as typeof needsYou);
+            expect(screen.getTextContent()).toContain(t('sessionWork.workerUpdate.state.needsYou'));
+            publish(false);
+            expect(screen.getTextContent()).toContain(t('sessionWork.workerUpdate.state.neededYou'));
+            expect(screen.getTextContent()).not.toContain(t('sessionWork.workerUpdate.state.needsYou'));
+            expect(screen.getTextContent()).not.toContain(t('runs.openSession'));
+            publish(true);
+            expect(screen.getTextContent()).toContain(t('sessionWork.workerUpdate.state.needsYou'));
         });
 
         it('keeps an ordinary queued Follow as source identity alone', async () => {
