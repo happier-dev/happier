@@ -1800,7 +1800,7 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
     // Navigation consumes the pager's result; it does not own another exhaustion cache.
     useCommittedTranscriptRef(observeOlderLoadResultRef, olderPagination.observeLoadResult);
     useCommittedTranscriptRef(hasMoreOlderRef, olderPagination.hasMore);
-    const historyStartReached = !targetWindowActive && !olderPagination.hasMore;
+    const historyStartReached = !olderPagination.hasMore && targetWindowHostFacts.gaps.older === null;
     const itemRenderer = useTranscriptItemRenderer({
         buildRowShellSignature,
         expandedToolCallsAnchorMessageIds,
