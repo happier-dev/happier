@@ -107,9 +107,15 @@ function createRealCaptureBoundary(input: Readonly<{
             createNativeFileRecording: () => createVoiceFileRecording(sdk),
             createRecorder: () => {
                 let uri: string | null = null;
+                let requestedStop = false;
                 return { get uri() { return uri; },
                     prepareToRecordAsync: async () => { preparing.resolve(); await input.prepare?.(); }, pause() {}, record() {},
-                    stop: async () => { uri = await finalizeRecording(); } };
+                    // Like the web recorder: teardown's second stop returns while the first still finalizes.
+                    stop: async () => {
+                        if (requestedStop) return;
+                        requestedStop = true;
+                        uri = await finalizeRecording();
+                    } };
             },
         }),
     });
