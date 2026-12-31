@@ -97,6 +97,12 @@ function discussionFailure(outcome: Exclude<DiscussionClientOutcome<unknown>, { 
     return { ok: false, errorCode: 'approval_required', error: 'approval_required', details: { artifactId: outcome.artifactId } };
 }
 
+/** The Home's own refusal about access to a Session, whole: its code and, when the Home names one, its cause. */
+const accessFailure = (error: SessionAccessApiError): ConsultationFailure => ({
+    ok: false, errorCode: error.code, error: error.code,
+    ...(error.failureCause ? { failureCause: error.failureCause } : {}),
+});
+
 type Dispatch = { route: ConsultationRoute } | { failure: ConsultationFailure; route?: ConsultationRoute };
 
 async function readSessionOwner(scope: ServerAccountScope, sessionId: string): Promise<{ accountId: string } | { failure: ConsultationFailure }> {
@@ -104,7 +110,7 @@ async function readSessionOwner(scope: ServerAccountScope, sessionId: string): P
         const { owner } = await createSessionAccessClient({ scope, sessionId, availability: 'available' }).list();
         return owner;
     } catch (error) {
-        return { failure: failure(error instanceof SessionAccessApiError ? error.code : 'request_failed') };
+        return { failure: error instanceof SessionAccessApiError ? accessFailure(error) : failure('request_failed') };
     }
 }
 
@@ -230,10 +236,7 @@ async function shareConsultationSources(
             if (!saveConsultationRecord(withGrant, persisted !== null)) return failure('consultation_storage_unavailable');
             if (!sameConsultationOccurrences(record, current)) return failure('consultation_changed');
         } catch (error) {
-            if (error instanceof SessionAccessApiError) return {
-                ok: false, errorCode: error.code, error: error.code,
-                ...(error.failureCause ? { failureCause: error.failureCause } : {}),
-            };
+            if (error instanceof SessionAccessApiError) return accessFailure(error);
             if (error instanceof SessionAccessApprovalPendingError) return {
                 ok: false, errorCode: 'approval_required', error: 'approval_required', details: { artifactId: error.artifactId },
             };

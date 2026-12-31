@@ -23,6 +23,12 @@ import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/
 import type { AskConsultationInput, Consultation } from './askSomebodyTypes';
 import { readAskedRequest } from './askedRequest';
 import { createConsultationActions } from './consultationActions';
+import { consultationFailureLabel } from './consultationFailureLabel';
+import { giveFailureLabel } from './giveQuestions';
+import { discussionFailureLabel } from '@/components/discussions/discussionFailureLabel';
+import { presentSessionAccessReason } from '@/components/sessions/access/presentSessionAccessFailure';
+import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { t } from '@/text';
 import { readConsultationRecord } from './consultationState';
 import { useConsultationAdvice } from './useConsultationAdvice';
 import { useQuestionConsultations } from './useQuestionConsultations';
@@ -244,6 +250,12 @@ it('asks one of the person’s own Sessions, which answers because it is mention
 /** The posts to a route; its query only says what this App understands. */
 const isPostTo = (row: Readonly<{ method: string; path: string }>, end: string) => row.method === 'POST' && row.path.split('?')[0]!.endsWith(end);
 
+it('says why the asking Session refused a giving, as its own Action does', () => {
+    const failure = { errorCode: 'machine_unreachable', failureCause: { phase: 'execution' as const, errorClass: 'RpcError' } };
+    expect(giveFailureLabel(failure, 'Sam')).toBe(presentActionExecutionFailure({ ok: false, error: failure.errorCode, ...failure }, t('askSomebody.failed')).reason);
+    expect(giveFailureLabel(failure, 'Sam')).not.toBe(discussionFailureLabel(failure.errorCode));
+});
+
 it("lets the owner of somebody else's Bot into the Discussion the Bot reads, and sends nothing while the owner is unknown", async () => {
     const { serverId, scope, input } = await fixture();
     answerDiscussionThreadForTests(homes, serverId, { loseCreate: false, loseFirstRejoin: false });
@@ -252,6 +264,9 @@ it("lets the owner of somebody else's Bot into the Discussion the Bot reads, and
     homes.answer(serverId, 'POST /v2/sessions/access-grants/list', { status: 403, body: { error: 'session_access_forbidden' } });
     const refused = await createConsultationActions(scope).ask(ask);
     expect(refused).toMatchObject({ ok: false, consultation: { state: 'failed' } });
+    // The Home's own reason, not a general one about Discussions.
+    if (refused.ok) throw new Error('Expected the refusal');
+    expect(consultationFailureLabel(refused.failure)).toBe(presentSessionAccessReason('session_access_forbidden').message);
     expect(homes.requestsFor('/v1/discussions').filter(row => row.method === 'POST')).toHaveLength(0);
     answerSessionOwner(serverId, 'human-sam');
     homes.answer(serverId, 'POST /v1/discussions/committed-thread/participants/invite', { body: {
