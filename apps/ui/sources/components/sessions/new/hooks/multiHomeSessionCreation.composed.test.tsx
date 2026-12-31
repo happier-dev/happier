@@ -1028,7 +1028,7 @@ describe('multi-Home Session creation composition', () => {
         } finally { await hook.unmount(); }
     });
 
-    it('offers a controller copy for an attached SSH Project through Where', async () => {
+    it.each([false, true])('copies an attached SSH Project from Where with a shared destination selected: %s', async (sharedDestination) => {
         const coreHttp = await createDraftSurfaceCoreHttpBoundary();
         sessionHttpBoundary = url => coreHttp(new URL(url).pathname);
         ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA('managed-project-controller-copy'));
@@ -1039,13 +1039,20 @@ describe('multi-Home Session creation composition', () => {
         const scope = { serverId: homeAScopeId, accountId: 'account-a' };
         const controller = createMachineFixture({ id: 'controller', activeAt: Date.now() });
         const target = { serverId: homeAScopeId, machineId: controller.id };
+        const sharedMachine = createMachineFixture({
+            id: 'shared-copy-destination', activeAt: Date.now(), isShared: true,
+            access: { custodian: { accountId: 'owner-account', displayName: 'Owner' },
+                role: 'use', resourceMode: 'plain', accessState: 'ready' },
+        });
+        const machines = [controller, sharedMachine];
+        const destination = sharedDestination ? { ...target, machineId: sharedMachine.id } : target;
         const workspace = {
             v: 2 as const, kind: 'managed' as const, serverId: homeAScopeId,
             workspaceId: 'ssh-project-checkout', managedId: 'ssh-guest', rootPath: '/guest/project',
             controller: { machineId: controller.id, installationId: 'controller-installation' },
         };
-        machineHttpSnapshots.set(new URL(homeA.serverUrl).origin, [controller]);
-        storage.getState().applyMachines([controller], true, { sourceServerId: homeAScopeId });
+        machineHttpSnapshots.set(new URL(homeA.serverUrl).origin, machines);
+        storage.getState().applyMachines(machines, true, { sourceServerId: homeAScopeId });
         storage.getState().applySettingsLocal({ useEnhancedSessionWizard: false });
         const draftId = seedNewSessionDraftV1({ scope, seed: {
             placement: { kind: 'exactTarget', ...target, directory: workspace.rootPath },
@@ -1063,12 +1070,24 @@ describe('multi-Home Session creation composition', () => {
                 {renderPicker({ requestClose, maxHeight: 420 })}
             </InjectedAuthProvider>);
             try {
-                await screen.pressByTestIdAsync('new-session-machine-managed-project-copy');
+                if (sharedDestination) {
+                    await screen.pressByTestIdAsync('new-session-remote-where-copy-other-machine');
+                    const option = `new-session-machine-option:${sharedMachine.id}`;
+                    await vi.waitFor(() => expect(screen.findHostByTestId(option)).not.toBeNull());
+                    await screen.pressByTestIdAsync(option);
+                } else {
+                    await screen.pressByTestIdAsync('new-session-machine-managed-project-copy');
+                }
                 expect(requestClose).toHaveBeenCalled();
                 await vi.waitFor(() => expect(readNewSessionDraftFromRepository({ scope, draftId })?.sessionPlacement).toEqual({
-                    kind: 'machine', target, projectFilesSource: { kind: 'managed', workspace },
+                    kind: 'machine', target: destination, projectFilesSource: { kind: 'managed', workspace },
                     projectFiles: { kind: 'copy_once' },
                 }));
+                if (sharedDestination) {
+                    const current = hook.getCurrent();
+                    if (current.variant !== 'simple') throw new Error('Expected the simple composer');
+                    expect(current.simpleProps).toMatchObject({ selectedMachineId: sharedMachine.id, selectedPath: '' });
+                }
             } finally {
                 await screen.unmount();
             }

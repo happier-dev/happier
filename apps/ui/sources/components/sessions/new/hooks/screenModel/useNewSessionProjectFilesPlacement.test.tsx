@@ -128,6 +128,22 @@ describe('Project files authoring in the current placement', () => {
         await hook.unmount();
     });
 
+    it('reopens a Copy once draft on the chosen Machine with the original managed Project as its source', async () => {
+        const target = { serverId: 'home', machineId: 'shared-use-machine' };
+        const workspace = { v: 2 as const, kind: 'managed' as const, serverId: 'home', workspaceId: 'ssh-ref',
+            managedId: 'ssh-host', rootPath: '/repo', controller: { machineId: 'controller', installationId: 'install' } };
+        const projectFilesSource = { kind: 'managed' as const, workspace };
+        const hydratedPlacement = { kind: 'machine' as const, target, projectFilesSource,
+            projectFiles: { kind: 'copy_once' as const } };
+        const hook = await renderHook(() => useNewSessionProjectFilesPlacement({
+            draftKey: 'project', executionTarget: { kind: 'machine', target }, managedMachineSelection: null, hydratedPlacement,
+        }));
+        try {
+            expect(hook.getCurrent().sessionPlacement).toEqual(hydratedPlacement);
+            expect(hook.getCurrent().managedProjectPlacement?.workspace).toEqual(workspace);
+        } finally { await hook.unmount(); }
+    });
+
     it('sends where the Agent runs for an in-place checkout and remembers it for that Project', async () => {
         const target = { serverId: 'home', machineId: 'controller' };
         const workspace = { v: 2 as const, kind: 'managed' as const, serverId: 'home', workspaceId: 'agent-pick-ref',

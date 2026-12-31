@@ -89,6 +89,7 @@ function createPlacement(): ManagedProjectPlacementModel {
         projectFiles: undefined,
         select: vi.fn(),
         selectCopyOption: vi.fn(),
+        selectOnMachine: vi.fn(),
         selectAgent: vi.fn(),
     };
 }

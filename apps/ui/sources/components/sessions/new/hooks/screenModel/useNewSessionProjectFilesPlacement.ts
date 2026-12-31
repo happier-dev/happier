@@ -22,6 +22,7 @@ export type NewSessionProjectFilesOutcome = Readonly<{
 
 
 type ManagedProjectPlacementMode = 'in_place' | 'copy';
+type MachineTarget = Extract<SessionPlacementSelectionV1, { kind: 'machine' }>['target'];
 type InPlaceSelection = Extract<SessionPlacementSelectionV1, { kind: 'in_place' }>;
 export type InPlaceAgentLocation = NonNullable<InPlaceSelection['agent']>;
 /** `unknown` while the controller's declaration is being read: the requested choice stands rather than flipping. */
@@ -41,6 +42,7 @@ export type ManagedProjectPlacementModel = Readonly<{
     /** Active Project files choice when `selected === 'copy'`. */
     projectFiles: SessionProjectFilesV1 | undefined;
     select: (mode: ManagedProjectPlacementMode) => void;
+    selectOnMachine: (target: MachineTarget, optionId?: ProjectFilesOptionId) => void;
     /** Selects controller-copy placement with one of the canonical Project files modes. */
     selectCopyOption: (optionId: ProjectFilesOptionId) => void;
     /** Runs in place with the Agent there, and remembers that for this Project on this device. */
@@ -56,12 +58,24 @@ export function readSelectedManagedProject(input: Readonly<{
     const { hydratedPlacement: hydrated, machine } = input;
     const source = hydrated?.kind === 'machine' ? hydrated.projectFilesSource : undefined;
     const workspace = hydrated?.kind === 'in_place' ? hydrated.workspace
-        : source && 'workspace' in source ? source.workspace : undefined;
-    return workspace && machine && input.selectedPath
-        && areServerProfileIdentifiersEquivalent(machine.serverId, workspace.serverId)
-        && machine.machineId === workspace.controller.machineId
-        && normalizeWorkspaceRootPathV1(input.selectedPath) === normalizeWorkspaceRootPathV1(workspace.rootPath)
-        ? workspace : undefined;
+        : source?.kind === 'managed' ? source.workspace : undefined;
+    if (!workspace || !machine || !areServerProfileIdentifiersEquivalent(machine.serverId, workspace.serverId)) return;
+    if (input.selectedPath
+        && normalizeWorkspaceRootPathV1(input.selectedPath) !== normalizeWorkspaceRootPathV1(workspace.rootPath)) return;
+    if (input.selectedPath && machine.machineId === workspace.controller.machineId) return workspace;
+    if (hydrated?.kind === 'machine' && hydrated.projectFiles?.kind === 'copy_once'
+        && areServerProfileIdentifiersEquivalent(machine.serverId, hydrated.target.serverId)
+        && machine.machineId === hydrated.target.machineId) return workspace;
+}
+
+function machinePlacementKey(
+    draftKey: string,
+    target: MachineTarget,
+    workspace?: InPlaceSelection['workspace'],
+    poolId?: string,
+): string {
+    return JSON.stringify([draftKey, 'machine', target.serverId, poolId ? `pool:${poolId}` : target.machineId,
+        workspace?.workspaceId, workspace?.controller.installationId]);
 }
 
 /** Project files is part of the current placement, never an independent preference. */
@@ -94,19 +108,30 @@ export function useNewSessionProjectFilesPlacement(input: Readonly<{
         : input.managedMachineSelection ? { kind: 'managed' }
             : machine ? { kind: 'machine', target: machine } : undefined,
     [input.managedMachineSelection, machine, selectedPreset]);
+    const [edit, setEdit] = React.useState<Readonly<{
+        key: string | null;
+        value: SessionProjectFilesV1 | undefined;
+        sourceOverride?: SessionProjectFilesSourceV1;
+        managedProjectMode?: ManagedProjectPlacementMode;
+        agent?: InPlaceAgentLocation;
+    }> | null>(null);
     const hydrated = input.hydratedPlacement;
     const hydratedSource = hydrated?.kind === 'machine' ? hydrated.projectFilesSource : undefined;
-    const hydratedManagedSource = hydratedSource && 'workspace' in hydratedSource ? hydratedSource : undefined;
-    const managedProject = readSelectedManagedProject({
+    const hydratedManagedSource = hydratedSource?.kind === 'managed' ? hydratedSource : undefined;
+    const originalWorkspace = hydrated?.kind === 'in_place' ? hydrated.workspace : hydratedManagedSource?.workspace;
+    const poolId = input.executionTarget?.kind === 'machine' && input.executionTarget.selectionOrigin?.kind === 'machine_pool'
+        ? input.executionTarget.selectionOrigin.poolId : undefined;
+    const authoredCopyWorkspace = originalWorkspace && placement?.kind === 'machine' && !input.selectedPath
+        && edit?.value?.kind === 'copy_once'
+        && edit.key === machinePlacementKey(input.draftKey, placement.target, originalWorkspace, poolId)
+        ? originalWorkspace : undefined;
+    const managedProject = authoredCopyWorkspace ?? readSelectedManagedProject({
         selectedPath: input.selectedPath, hydratedPlacement: hydrated,
         machine: placement?.kind === 'machine' ? placement.target : null,
     });
     const placementKey = placement?.kind === 'preset'
         ? JSON.stringify([input.draftKey, placement.kind, placement.homeId, placement.presetId])
-        : placement?.kind === 'machine' ? JSON.stringify([input.draftKey, placement.kind, placement.target.serverId,
-            input.executionTarget?.kind === 'machine' && input.executionTarget.selectionOrigin?.kind === 'machine_pool'
-                ? `pool:${input.executionTarget.selectionOrigin.poolId}` : placement.target.machineId,
-            managedProject?.workspaceId, managedProject?.controller.installationId])
+        : placement?.kind === 'machine' ? machinePlacementKey(input.draftKey, placement.target, managedProject, poolId)
             : placement ? JSON.stringify([input.draftKey, placement.kind]) : null;
     const matchingHydrated = placement?.kind === 'preset' && hydrated?.kind === 'preset'
         ? placement.homeId === hydrated.homeId && placement.presetId === hydrated.presetId ? hydrated : undefined
@@ -115,13 +140,6 @@ export function useNewSessionProjectFilesPlacement(input: Readonly<{
             && placement.target.machineId === hydrated.target.machineId
             && (!hydratedManagedSource || managedProject)
             ? hydrated : placement?.kind === 'managed' && hydrated?.kind === 'managed' ? hydrated : undefined;
-    const [edit, setEdit] = React.useState<Readonly<{
-        key: string | null;
-        value: SessionProjectFilesV1 | undefined;
-        sourceOverride?: SessionProjectFilesSourceV1;
-        managedProjectMode?: ManagedProjectPlacementMode;
-        agent?: InPlaceAgentLocation;
-    }> | null>(null);
     const currentEdit = edit?.key === placementKey ? edit : undefined;
     const managedProjectMode = managedProject
         ? currentEdit?.managedProjectMode ?? (hydratedManagedSource ? 'copy' : 'in_place')
@@ -162,6 +180,16 @@ export function useNewSessionProjectFilesPlacement(input: Readonly<{
         if (mode === managedProjectMode) return;
         setEdit({ key: placementKey, value: undefined, managedProjectMode: mode, agent: currentEdit?.agent });
     }, [currentEdit?.agent, managedProjectMode, placementKey]);
+    const selectManagedProjectOnMachine = React.useCallback((target: MachineTarget, optionId?: ProjectFilesOptionId) => {
+        if (!managedProject || !areServerProfileIdentifiersEquivalent(target.serverId, managedProject.serverId)) return;
+        if (target.machineId !== managedProject.controller.machineId && optionId !== 'copy_once') return;
+        setEdit({
+            key: machinePlacementKey(input.draftKey, target, managedProject),
+            value: optionId ? projectFilesValueForOption(optionId, currentChoice) : undefined,
+            managedProjectMode: optionId ? 'copy' : 'in_place',
+            agent: currentEdit?.agent,
+        });
+    }, [currentChoice, currentEdit?.agent, input.draftKey, managedProject]);
     const selectManagedProjectAgent = React.useCallback((next: InPlaceAgentLocation) => {
         if (next === 'controller' && controllerAgent !== 'available') return;
         setEdit({ key: placementKey, value: undefined, managedProjectMode: 'in_place', agent: next });
@@ -180,10 +208,11 @@ export function useNewSessionProjectFilesPlacement(input: Readonly<{
         copyOptionId: managedCopyOptionId,
         projectFiles: managedProjectMode === 'copy' ? projectFilesOverride : undefined,
         select: selectManagedProjectPlacement,
+        selectOnMachine: selectManagedProjectOnMachine,
         selectCopyOption: selectManagedProjectCopyOption,
         selectAgent: selectManagedProjectAgent,
     } : undefined, [agent, controllerAgent, managedCopyOptionId, managedProject, managedProjectMode, projectFilesOverride,
-        selectManagedProjectAgent, selectManagedProjectCopyOption, selectManagedProjectPlacement]);
+        selectManagedProjectAgent, selectManagedProjectCopyOption, selectManagedProjectOnMachine, selectManagedProjectPlacement]);
     const sessionPlacement = React.useMemo(() => {
         if (!placement || inPlace) return undefined;
         const source = projectFilesOverride?.kind === 'none' || projectFilesOverride?.kind === 'git_clone' && projectFilesOverride.source && projectFilesOverride.branch

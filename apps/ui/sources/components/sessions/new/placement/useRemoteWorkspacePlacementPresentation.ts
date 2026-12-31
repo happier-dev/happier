@@ -43,6 +43,7 @@ const EMPTY_PRESENTATION: Readonly<{
 export function useRemoteWorkspacePlacementPresentation(
     managedProjectPlacement: ManagedProjectPlacementModel | undefined,
     controllerDisplayName: string | null | undefined,
+    copyDestinationName?: string | null,
 ): Readonly<{
     chipLabel: string | null;
     outcome: RemoteWorkspaceOutcomeProps | null;
@@ -114,15 +115,16 @@ export function useRemoteWorkspacePlacementPresentation(
         const gitRepository = gitCloneRepo ?? workspaceRefRepo ?? null;
         const gitBranch = gitCloneBranch;
 
+        const placeName = copyDestinationName?.trim() || controllerName;
         const chipLabel = formatRemoteWorkspaceChipLabel({
             workspaceName,
-            controllerName,
+            controllerName: placeName,
             placement: selected,
             copyOptionId,
         });
         const outcome: RemoteWorkspaceOutcomeProps = {
             workspaceName,
-            controllerName,
+            controllerName: placeName,
             rootPath,
             providerTitle,
             providerPluginId,
@@ -157,6 +159,7 @@ export function useRemoteWorkspacePlacementPresentation(
         agent,
         controllerMachineId,
         controllerAgent,
+        copyDestinationName,
         copyOptionId,
         gitCloneBranch,
         gitCloneRepo,

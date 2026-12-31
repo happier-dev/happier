@@ -73,7 +73,7 @@ import {
     useSetting,
     useSettingMutable,
 } from '@/sync/domains/state/storage';
-import { useAccountSettingsScope, useActiveServerAccountScope, useSettingsSelector } from '@/sync/store/hooks';
+import { useAccountSettingsScope, useActiveServerAccountScope, useServerScopedMachineLabel, useSettingsSelector } from '@/sync/store/hooks';
 import { OrganizationPolicyMachineNotice } from '@/components/organizationPolicy/OrganizationPolicyMachineNotice';
 import { useServerCredentialAccountScopeBinding, useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { areServerAccountScopesEqual, serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -3598,7 +3598,10 @@ export function useNewSessionScreenModel(input?: Readonly<{
         machineId: string | null;
         poolId?: never;
         overfull?: never;
-    }> | ResolvedMachinePoolTarget) => {
+    }> | ResolvedMachinePoolTarget, projectPlacement?: Readonly<{
+        directory: SessionDirectoryIntentV1;
+        select: () => void;
+    }>) => {
         const serverId = target.serverId;
         if (!serverId) return;
         replacePreparedBotComputerRef.current({ serverId, machineId: target.machineId }, () => {
@@ -3609,18 +3612,23 @@ export function useNewSessionScreenModel(input?: Readonly<{
                         machineId: target.machineId,
                         selectionOrigin: target.poolId ? { kind: 'machine_pool', poolId: target.poolId } : null,
                     });
+                    if (projectPlacement) {
+                        projectPlacement.select();
+                        setDirectoryIntent(projectPlacement.directory);
+                    }
                 }
                 router.setParams({
                     machineId: target.machineId ?? undefined,
                     machinePoolId: target.poolId,
                     machinePoolOverfull: target.overfull ? 'true' : undefined,
                     spawnServerId: serverId,
-                    directory: undefined,
+                    ...(projectPlacement ? { directoryKind: projectPlacement.directory.kind } : {}),
+                    directory: projectPlacement?.directory.kind === 'path' ? projectPlacement.directory.path : undefined,
                     path: undefined,
                 });
             });
         });
-    }, [markPlacementChosen, router, setSelectedMachineTarget, targetServerId]);
+    }, [markPlacementChosen, router, setDirectoryIntent, setSelectedMachineTarget, targetServerId]);
     const selectHomeCloudController = React.useCallback(() => {
         commitExactMachineTarget({ serverId: targetServerId, machineId: null });
     }, [commitExactMachineTarget, targetServerId]);
@@ -3949,10 +3957,40 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const isBotDraft = Boolean(effectiveCurrentAuthoringDraft.initialSessionFacts?.bot);
     const isolationWorkKind = resolveSessionSpawnIsolationWorkKind({ bot: isBotDraft });
     const managedProjectPlacement = projectFilesPlacement.managedProjectPlacement;
+    const managedProjectSourceMachineId = managedProjectPlacement?.workspace.controller.machineId;
+    const managedProjectSourceServerId = managedProjectPlacement?.workspace.serverId;
+    const copyOnAnotherMachine = Boolean(managedProjectSourceMachineId && selectedMachineId !== managedProjectSourceMachineId);
+    const managedProjectSourceName = useServerScopedMachineLabel(
+        copyOnAnotherMachine ? managedProjectSourceServerId : null,
+        copyOnAnotherMachine ? managedProjectSourceMachineId : null,
+    );
     const remoteWorkspacePlacement = useRemoteWorkspacePlacementPresentation(
         managedProjectPlacement,
-        selectedMachineSentenceName,
+        copyOnAnotherMachine ? managedProjectSourceName : selectedMachineSentenceName,
+        copyOnAnotherMachine ? selectedMachineSentenceName : null,
     );
+    const onManagedProjectCopyMachine = useEventCallback((machine: Machine, serverId: string | null) => {
+        if (!managedProjectPlacement || !targetServerId
+            || !areServerProfileIdentifiersEquivalent(serverId, targetServerId)) return;
+        if (machine.id === managedProjectSourceMachineId && selectedMachineId === machine.id) {
+            managedProjectPlacement.selectCopyOption('copy_once');
+            return;
+        }
+        const target = { serverId: targetServerId, machineId: machine.id };
+        commitExactMachineTarget(target, {
+            directory: machine.id === managedProjectSourceMachineId
+                ? { kind: 'path', path: managedProjectPlacement.workspace.rootPath } : { kind: 'managed' },
+            select: () => managedProjectPlacement.selectOnMachine(target, 'copy_once'),
+        });
+    });
+    const restoreManagedProjectController = useEventCallback((optionId?: NonNullable<typeof managedProjectPlacement>['copyOptionId']) => {
+        if (!managedProjectPlacement || !targetServerId || !managedProjectSourceMachineId) return;
+        const target = { serverId: targetServerId, machineId: managedProjectSourceMachineId };
+        commitExactMachineTarget(target, {
+            directory: { kind: 'path', path: managedProjectPlacement.workspace.rootPath },
+            select: () => managedProjectPlacement.selectOnMachine(target, optionId ?? undefined),
+        });
+    });
     const proposedIsolationOutcome = useMachineIsolationProposedOutcome(isolationSnapshot,
         isolationWorkKind, isolationOverride);
     const startsOnTemporaryComputer = executionTarget?.kind === 'temporary_computer';
@@ -4189,7 +4227,16 @@ export function useNewSessionScreenModel(input?: Readonly<{
         resumeCloudWhere: cloudResumeById ? cloudWhere : undefined,
         cloudEnvironment: remoteWorkspaceCloudEnvironmentPopover,
         cloudCode: cloudSelected ? undefined : cloudCode,
-        remoteWorkspaceWhere: remoteWorkspacePlacement.popover,
+        remoteWorkspaceWhere: remoteWorkspacePlacement.popover && copyOnAnotherMachine ? {
+            ...remoteWorkspacePlacement.popover,
+            onSelectInPlace: () => restoreManagedProjectController(),
+            onSelectCopyOption: restoreManagedProjectController,
+        } : remoteWorkspacePlacement.popover,
+        remoteWorkspaceCopy: !directoryIntentFixed && managedProjectSourceServerId ? {
+            sourceServerId: managedProjectSourceServerId,
+            onSourceMachine: !copyOnAnotherMachine,
+            selectMachine: onManagedProjectCopyMachine,
+        } : undefined,
         isolationWorkKind,
         managedPlacementPreset,
         managedPlacementSourceLabel: managedPlacementPreset ? describeInheritedDefaultSource(managedPlacementSource, inheritedSourceNames) : null,

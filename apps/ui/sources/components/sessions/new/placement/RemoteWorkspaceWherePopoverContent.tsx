@@ -77,6 +77,8 @@ export function RemoteWorkspaceWherePopoverContent(
         presentation?: 'popover' | 'sheet';
         onRequestClose: () => void;
         cloudWhere?: CloudWhereChoice;
+        copyOnSourceMachine?: boolean;
+        copyMachinePicker?: React.ReactNode;
     }>,
 ): React.ReactElement {
     const { theme } = useUnistyles();
@@ -85,6 +87,18 @@ export function RemoteWorkspaceWherePopoverContent(
     const workspaceLabel = props.workspaceName?.trim() || null;
     const cloudWhere = props.cloudWhere;
     const inPlaceSelected = !cloudWhere?.selected && props.selected === 'in_place';
+    const [choosingCopyMachine, setChoosingCopyMachine] = React.useState(false);
+
+    if (choosingCopyMachine && props.copyMachinePicker) {
+        return (
+            <View>
+                <SelectableRow presentation="menu" title={t('common.back')}
+                    left={<Icon name="caret-left" size={ICON_SIZE.sm} />}
+                    onPress={() => setChoosingCopyMachine(false)} />
+                {props.copyMachinePicker}
+            </View>
+        );
+    }
 
     return (
         <View testID="new-session-remote-where-popover" style={styles.container}>
@@ -197,7 +211,8 @@ export function RemoteWorkspaceWherePopoverContent(
             </View>
 
             {PROJECT_FILES_OPTIONS.map((option) => {
-                const isSelected = !cloudWhere?.selected && props.selected === 'copy' && props.copyOptionId === option.id;
+                const isSelected = !cloudWhere?.selected && props.copyOnSourceMachine !== false
+                    && props.selected === 'copy' && props.copyOptionId === option.id;
                 const isAdvanced = option.mark === 'advanced';
                 const subtitle = formatCopyModeSubtitle(option, {
                     rootPath: props.rootPath,
@@ -260,6 +275,19 @@ export function RemoteWorkspaceWherePopoverContent(
                     </React.Fragment>
                 );
             })}
+            {props.copyMachinePicker ? (
+                <SelectableRow
+                    testID="new-session-remote-where-copy-other-machine"
+                    presentation="menu"
+                    title={t('newSession.selectMachineTitle')}
+                    subtitle={t('machineDetailPage.projectFiles.copyOnce')}
+                    left={<Icon name="hard-drives" size={ICON_SIZE.sm} />}
+                    onPress={() => {
+                        cloudWhere?.onSelectMachine?.();
+                        setChoosingCopyMachine(true);
+                    }}
+                />
+            ) : null}
         </View>
     );
 }
