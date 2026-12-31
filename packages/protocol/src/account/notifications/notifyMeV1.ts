@@ -4,6 +4,9 @@ import { readCanonicalPaddedBase64DecodedLength } from '../../crypto/base64.js';
 import { AccountNoticeAllowTaskWorkV1Schema } from '../../activity/accountNoticeRecoveryV1.js';
 import { HealthCheckAlertChannelV1Schema } from '../../deployments/healthCheckSourceV1.js';
 
+/** Explicit private Inbox route for `notifications.notify_me`. */
+export const BUILT_IN_INBOX_NOTIFICATION_CHANNEL_ID = 'builtin:inbox';
+
 const notifyMeDataViewFields = {
   artifactId: z.string().check(z.minLength(1)),
   revision: z.number().check(z.int(), z.positive()),

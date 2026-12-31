@@ -6,7 +6,7 @@ import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/pro
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { BUILT_IN_EXPO_PUSH_NOTIFICATION_CHANNEL_ID } from '@happier-dev/protocol/account/settings/notificationChannels';
 import { INTERNAL_TASK_EDIT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
-import type { NotificationsNotifyMeResultV1 } from '@happier-dev/protocol/account/notifications/notifyMeV1';
+import { BUILT_IN_INBOX_NOTIFICATION_CHANNEL_ID, type NotificationsNotifyMeResultV1 } from '@happier-dev/protocol/account/notifications/notifyMeV1';
 import type { NotificationAttachment } from '@happier-dev/plugin-sdk/notifications';
 import { resolvePluginInvocationSecretCustody, resolveRequesterSavedSecretActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -262,8 +262,12 @@ function createCliNotificationActionDepsForHost(
       const suppressed: NonNullable<NotificationsNotifyMeResultV1['notReached']> = [];
       const notReached: NonNullable<NotificationsNotifyMeResultV1['notReached']> = [];
       const reached: NonNullable<NotificationsNotifyMeResultV1['reached']> = [];
-      const sendsToInbox = !options?.channelsOnly && (notice !== undefined || channels === undefined);
-      const outboundChannels = notice && channels ? [...channels, BUILT_IN_EXPO_PUSH_NOTIFICATION_CHANNEL_ID] : channels;
+      const selectsInbox = !options?.channelsOnly && input.channelDestinations === undefined
+        && input.channels?.includes(BUILT_IN_INBOX_NOTIFICATION_CHANNEL_ID) === true;
+      const sendsToInbox = !options?.channelsOnly && (selectsInbox || notice !== undefined || channels === undefined);
+      const outboundChannels = selectsInbox
+        ? input.channels?.filter(channel => channel !== BUILT_IN_INBOX_NOTIFICATION_CHANNEL_ID)
+        : notice && channels ? [...channels, BUILT_IN_EXPO_PUSH_NOTIFICATION_CHANNEL_ID] : channels;
       const send = async () => {
         const { PushNotificationClient } = await import("@/api/pushNotifications");
         const { dispatchActivityNotificationAsync } = await import("@/notifications/activity/dispatchActivityNotification");
@@ -321,16 +325,31 @@ function createCliNotificationActionDepsForHost(
           signal: context.signal,
         }));
       };
-      const [sent, inbox] = await Promise.allSettled([send(), sendsToInbox ? writeInbox() : undefined]);
+      const [sent, inbox] = await Promise.allSettled([
+        selectsInbox && outboundChannels?.length === 0 ? undefined : send(),
+        sendsToInbox ? writeInbox() : undefined,
+      ]);
       if (!sendsToInbox && sent.status === 'rejected') return notificationFailure(sent.reason);
-      const counts = sent.status === 'fulfilled' ? sent.value : {
+      const outboundCounts = sent.status === 'fulfilled' && sent.value ? sent.value : {
         attemptedChannels: reached.length + notReached.length, deliveredChannels: reached.length,
       };
+      const inboxFailure = inbox.status === 'rejected' ? projectActionFailureCauseV1(inbox.reason, 'notify_me.inbox') : undefined;
+      const counts = selectsInbox ? {
+        attemptedChannels: outboundCounts.attemptedChannels + 1,
+        deliveredChannels: outboundCounts.deliveredChannels + Number(inbox.status === 'fulfilled'),
+      } : outboundCounts;
+      if (selectsInbox) {
+        if (inboxFailure) {
+          notReached.push({ channelId: BUILT_IN_INBOX_NOTIFICATION_CHANNEL_ID, reason: inboxFailure.errorCode ?? 'notification_delivery_unavailable' });
+        } else {
+          reached.push({ channelId: BUILT_IN_INBOX_NOTIFICATION_CHANNEL_ID });
+        }
+      }
       const unavailable = counts.deliveredChannels === 0 && (sendsToInbox
         ? inbox.status === 'rejected'
         : counts.attemptedChannels > 0 || notReached.length > 0
           || (channels?.length && suppressed.some(channel => channel.reason === 'destination_required')));
-      if (counts.deliveredChannels === 0) notReached.push(...suppressed);
+      if (outboundCounts.deliveredChannels === 0) notReached.push(...suppressed);
       const reachedChoices = channels && reached.filter(({ channelId }) => channels.includes(channelId));
       const delivery = { ...counts, ...(notReached.length > 0 ? { notReached } : {}),
         ...(reachedChoices?.length ? { reached: reachedChoices } : {}) };
@@ -339,7 +358,7 @@ function createCliNotificationActionDepsForHost(
         return { ok: false, errorCode: 'notification_delivery_unavailable',
           error: 'No notification destination confirmed delivery. Check your notification destinations and their configuration.',
           details: { ...delivery,
-            ...(inbox.status === 'rejected' ? { inboxFailure: projectActionFailureCauseV1(inbox.reason, 'notify_me.inbox') } : {}),
+            ...(inboxFailure ? { inboxFailure } : {}),
             ...(sent.status === 'rejected' ? { channelFailure: projectActionFailureCauseV1(sent.reason, 'notify_me.channels') } : {}) } };
       }
       return delivery;

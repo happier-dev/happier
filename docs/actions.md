@@ -10273,7 +10273,11 @@ a private Inbox entry under the requester's Account. A saved entry counts as
 delivery even when no channel confirms. Replaying a request keeps its original
 entry. If the Inbox write and channel delivery both fail, the Action returns
 `notification_delivery_unavailable` with the Inbox failure cause. Explicit
-destination fields limit delivery to the selected channels.
+destination fields limit delivery to the selected channels. In `channels`, use
+`builtin:inbox` to select the private Inbox and `builtin:expo_push` to select
+phone push under the Account's notification policy. With exactly those two IDs,
+only those destinations are used. An explicitly selected Inbox is included in
+the delivery counts and destination results.
 
 On somebody else's computer the message goes to the channels of the person it is
 for: their settings, their addresses and their saved secrets, never those of the
