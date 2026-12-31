@@ -62,7 +62,7 @@ export function createWorkflowAutomationTriggerDetailFixture(automationId: strin
         observation: transport.kind === 'durablePush'
             ? { kind: 'durablePush', webhookEndpointId: transport.webhookEndpointId,
                 endpointMaterializationRef: transport.endpointMaterializationRef, observationStartsAt: 1 }
-            : { kind: transport.kind, watcher: transport.watcherMaterializationRef
+            : { kind: transport.kind, watcher: 'watcherMaterializationRef' in transport && transport.watcherMaterializationRef
                 ? { ...transport.watcherMaterializationRef, machineInstallationId: 'fixture-installation' } : null },
         sourceStatus: null, sourceCatalogStatus: null,
         triggerDefinitionEnvelope: JSON.stringify(envelope),
