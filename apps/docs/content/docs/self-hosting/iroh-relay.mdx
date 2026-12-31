@@ -68,7 +68,11 @@ Two connections stay classical:
   discovery traffic between each peer and the relay; native peers still run
   their hybrid handshake inside it.
 
-Account content keeps its own end-to-end encryption over either transport.
+This is about key exchange. Each side still proves who it is with an Ed25519
+signature, which is not post-quantum.
+
+On an end-to-end encrypted Account, content keeps its own encryption over either
+transport. On an Account without it, the Home can read what it stores.
 
 Build or pull a relay image that carries rustls 0.23.46 or later
 ([GHSA-w44r-93j7-qv28](https://github.com/rustls/rustls/security/advisories/GHSA-w44r-93j7-qv28)).

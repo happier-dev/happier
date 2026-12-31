@@ -468,12 +468,12 @@ export default {
         {
           title: 'Cryptography & installation sealing',
           claim:
-            'HMAC-SHA512 key derivation, NaCl envelopes, and Ed25519-to-box sealing per Machine installation.',
-          body: 'Each Account derives its keys hierarchically, and content travels in TweetNaCl box/secretbox envelopes with its own data key per Session. Deployment bindings are sealed to one Machine installation only after its installation key checks out, and every stored value says explicitly whether it is plain or encrypted; Happier never guesses.',
+            'HMAC-SHA512 key derivation, a data key for each Session, and X-Wing sealing for each Machine installation.',
+          body: 'On an encrypted Account, keys are derived hierarchically, and each Session has a data key of its own. For you it is wrapped with a symmetric key, and for somebody you share with in an X-Wing box, once their Account has an X-Wing key. Deployment bindings are sealed to one Machine installation only after its installation key checks out, and every stored value says explicitly whether it is plain or encrypted; Happier never guesses.',
           specs: [
             ['Derivation', 'Hierarchical HMAC-SHA512'],
-            ['Envelopes', 'NaCl box/secretbox · one data key per Session'],
-            ['Sealing', 'Ed25519-to-box per Machine installation'],
+            ['Envelopes', 'Symmetric for your own Account · X-Wing for others whose Account has the key'],
+            ['Sealing', 'X-Wing (X25519 with ML-KEM-768) per Machine installation'],
             ['Redaction', 'Exact-value, scoped to each Session and Run'],
           ],
           code: {
@@ -484,7 +484,7 @@ export default {
 <span class="c-dim"># Plaintext Account: server-sealed at rest, never called E2EE</span>
 { <span class="c-sun">"t"</span>: "plain", <span class="c-sun">"v"</span>: … }`,
           },
-          cap: 'Hierarchical key derivation, NaCl envelopes, and an explicit plain-or-encrypted envelope on every value.',
+          cap: 'Hierarchical key derivation, a data key for each Session, and an explicit plain-or-encrypted envelope on every value.',
         },
         {
           title: 'Connected account custody',

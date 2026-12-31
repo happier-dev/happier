@@ -50,7 +50,7 @@ const COVERED = [
   ['Copies of a key sealed with X25519 alone', 'They keep that protection, and so does a Session whose old key somebody kept.', 'no', 'Classical'],
   ['Older sign-ins somebody recorded', 'If a 0.2 device link or terminal sign-in carried your recovery key, breaking that recording gives them the keys made from it. Replacing your recovery key gives new writes fresh keys.', 'no', 'Classical'],
   ['A guest’s name and email for commits', 'Sealed to the computer that runs the Session, with X25519 alone.', 'no', 'Classical'],
-  ['Ed25519 signatures', 'Computers and limited API tokens sign with them. They aren’t post-quantum.', 'no', 'Classical'],
+  ['Ed25519 and RSA signatures', 'Sign-in tokens, computers, limited API tokens, connection permissions and our downloads use Ed25519. Updates of the phone app use RSA. They aren’t post-quantum.', 'no', 'Classical'],
 ];
 const TABLE = `<table class="se-cov"><thead><tr><th scope="col">What</th><th scope="col">How it is protected</th><th scope="col">Post-quantum</th></tr></thead><tbody>${COVERED.map(([what, how, is, word]) => `<tr data-is="${is}"><th scope="row">${what}</th><td>${how}</td><td><b>${word}</b></td></tr>`).join('')}</tbody></table>`;
 
