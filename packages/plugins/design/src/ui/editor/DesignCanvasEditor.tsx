@@ -96,7 +96,7 @@ import { DesignFramePreview, designPreviewViewport } from '../designPanelCard.js
 import { designBuildPictureFailureText, errorMessage } from '../designMessages.js';
 import { DesignForm } from '../DesignForm.js';
 import { DesignAssetImportPicker, type DesignAssetImportExecuteAction, type DesignAssetImportItem, type DesignAssetImportSelection, type OpenDesignAssetPack } from '../DesignAssetImportPicker.js';
-import { createDesignMarkupDrafts, EMPTY_DESIGN_MARKUP_DRAFT, designFeedbackDraftTarget, designPanelMarkupScene, type DesignDraftDevice } from './designMarkupDrafts.js';
+import { createDesignMarkupDrafts, EMPTY_DESIGN_MARKUP_DRAFT, designFeedbackDraftTarget, designPanelMarkupScene, readDesignProposalAskDraft, writeDesignProposalAskDraft, type DesignDraftDevice, type DesignProposalAskDraft } from './designMarkupDrafts.js';
 import { captureDesignMarkup, type SavedMarkupScene } from './designMarkupHandoff.js';
 import { DesignMenu, DesignOverflowMenu } from './DesignMenu.js';
 import { DesignLayerRowMenu, type DesignLayerRowActions } from './DesignLayerRowMenu.js';
@@ -784,12 +784,45 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   }, [composerKey]);
   useDesignSheetOpener(props.chrome === 'touch' && Boolean(sheet || thread || insertPanel));
   const [reviewId, setReviewId] = useState<string | null>(props.initialProposalId ?? null);
+  const [restoredAsk, setRestoredAsk] = useState<DesignProposalAskDraft>();
+  const latestAskDraft = useRef<DesignProposalAskDraft | null | undefined>(undefined);
+  const { key: askDraftKey, request: requestDraft } = (props.onAskForAnotherChange && props.commentDraftDevice) || {};
+  const initialProposalId = props.initialProposalId;
+  const initialDiscussionId = props.proposals?.find(proposal => proposal.id === initialProposalId)?.ref.discussion.discussionId;
   useEffect(() => {
-    if (props.initialProposalId) setReviewId(props.initialProposalId);
-  }, [props.initialProposalId]);
+    if (initialProposalId) setReviewId(initialProposalId);
+  }, [initialProposalId]);
+  useEffect(() => {
+    if (!askDraftKey || !requestDraft) return;
+    let active = true;
+    void readDesignProposalAskDraft({ key: askDraftKey, request: requestDraft }).then(draft => {
+      if (!active || latestAskDraft.current !== undefined || !draft?.text) return;
+      latestAskDraft.current = draft;
+      setRestoredAsk(draft);
+    }, () => {});
+    return () => { active = false; };
+  }, [askDraftKey, requestDraft]);
+  const restoredProposalIsOpen = props.proposals?.some(proposal => proposal.id === restoredAsk?.proposalId);
+  useEffect(() => {
+    if (restoredProposalIsOpen && restoredAsk && latestAskDraft.current === restoredAsk && initialDiscussionId === restoredAsk.discussionId) {
+      setReviewId(current => current === initialProposalId ? restoredAsk.proposalId : current);
+    }
+  }, [initialDiscussionId, initialProposalId, restoredAsk, restoredProposalIsOpen]);
+  const changeAskDraft = (proposal: DesignProposalReviewItem, text: string) => {
+    if (!text && latestAskDraft.current?.proposalId !== proposal.id) return;
+    const draft = text ? { proposalId: proposal.id, discussionId: proposal.ref.discussion.discussionId, text } : null;
+    latestAskDraft.current = draft;
+    if (askDraftKey && requestDraft) {
+      void writeDesignProposalAskDraft({ key: askDraftKey, request: requestDraft }, draft).catch(() => {
+        onEditError?.(say('plugins.design.ui.theEditWasNotSaved', 'The edit was not saved.'));
+      });
+    }
+  };
   const { from: continuedFrom, to: continuedTo } = props.continuedProposal ?? {};
   useEffect(() => {
-    if (continuedFrom && continuedTo) setReviewId(current => current === continuedFrom ? continuedTo : current);
+    if (continuedFrom && continuedTo && latestAskDraft.current?.proposalId !== continuedFrom) {
+      setReviewId(current => current === continuedFrom ? continuedTo : current);
+    }
   }, [continuedFrom, continuedTo]);
   const reviewing = reviewId ? props.proposals?.find((proposal) => proposal.id === reviewId) ?? null : null;
   const reviewedRef = reviewing?.ref;
@@ -2066,9 +2099,11 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   }
   const nextProposal = props.proposals?.[0];
   const proposalNote = nextProposal && say('plugins.design.ui.proposedAChangeReview', '{proposer} proposed a change · Review', { proposer: nextProposal.proposer });
-  const proposalChip = nextProposal && !reviewing ? (
-    <button ref={proposalChipRef} type="button" className="dce-propchip" aria-label={proposalNote} title={proposalNote} onClick={() => setReviewId(nextProposal.id)}>
-      <i /><span className="full">{proposalNote}</span><span className="short">{say('plugins.design.ui.review', 'Review')}</span>
+  const chipProposal = props.proposals?.find(proposal => proposal.id === latestAskDraft.current?.proposalId) ?? nextProposal;
+  const chipNote = chipProposal && say('plugins.design.ui.proposedAChangeReview', '{proposer} proposed a change · Review', { proposer: chipProposal.proposer });
+  const proposalChip = chipProposal && !reviewing ? (
+    <button ref={proposalChipRef} type="button" className="dce-propchip" aria-label={chipNote} title={chipNote} onClick={() => setReviewId(chipProposal.id)}>
+      <i /><span className="full">{chipNote}</span><span className="short">{say('plugins.design.ui.review', 'Review')}</span>
     </button>
   ) : null;
   const proposalReview = reviewing ? (
@@ -2093,7 +2128,13 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
         if (holder) onEdit(reviewing.target.frameId, designLockEdits([holder.layerId], null), { allowLocked: true });
       } } : {})}
       {...(props.onRefineLatest ? { onRefineLatest: () => props.onRefineLatest!(reviewing) } : {})}
-      {...(props.onAskForAnotherChange ? { onAskForAnotherChange: (text: string) => props.onAskForAnotherChange!(reviewing, text) } : proposalThread && props.onComment ? { onRequestTweak: () => {
+      {...(props.onAskForAnotherChange ? {
+        askDraft: {
+          text: latestAskDraft.current?.proposalId === reviewing.id ? latestAskDraft.current.text : '',
+          change: (text: string) => changeAskDraft(reviewing, text),
+        },
+        onAskForAnotherChange: (text: string) => props.onAskForAnotherChange!(reviewing, text),
+      } : proposalThread && props.onComment ? { onRequestTweak: () => {
         setReviewId(null);
         openCommentThread(proposalThread);
       } } : {})}

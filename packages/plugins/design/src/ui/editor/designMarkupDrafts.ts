@@ -33,6 +33,21 @@ export function designFeedbackDraftKey(ref: CanvasNodeRefV1['ref'] | Readonly<{ 
   return `designFeedback:${JSON.stringify(identity)}`;
 }
 
+const ProposalAskDraftSchema = z.object({ proposalId: z.string(), discussionId: z.string(), text: z.string() });
+export type DesignProposalAskDraft = z.infer<typeof ProposalAskDraftSchema>;
+
+export async function readDesignProposalAskDraft(device: DesignDraftDevice) {
+  const result = await device.request({ operation: 'read', key: `${device.key}:proposalAsk` });
+  if (result.status !== 'ready') throw new Error('Design draft unavailable');
+  return ProposalAskDraftSchema.safeParse(result.value).data;
+}
+
+export async function writeDesignProposalAskDraft(device: DesignDraftDevice, draft: DesignProposalAskDraft | null) {
+  const key = `${device.key}:proposalAsk`;
+  const result = await device.request(draft ? { operation: 'write', key, value: draft } : { operation: 'remove', key });
+  if (result.status !== 'ready') throw new Error('Design draft unavailable');
+}
+
 export type DesignFeedbackDraftDevice = DesignDraftDevice & Readonly<{
   keyForThread(threadId: string): string;
 }>;

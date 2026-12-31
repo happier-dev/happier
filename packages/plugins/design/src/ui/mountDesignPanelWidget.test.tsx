@@ -2003,6 +2003,7 @@ describe('mounted Design panel result', () => {
         });
         const deviceState = vi.fn(async (request: PluginUiDeviceStateRequestV1) => {
             if (request.operation === 'write') written.set(request.key, request.value);
+            if (request.operation === 'remove') written.delete(request.key);
             if (request.operation === 'update') {
                 const prior = written.get(request.key);
                 const value = prior && typeof prior === 'object' && !Array.isArray(prior) ? prior : request.initial;

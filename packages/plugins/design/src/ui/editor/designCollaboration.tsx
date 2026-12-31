@@ -1413,6 +1413,7 @@ export function DesignProposalReview(props: DesignPanelPreview & {
     nextProposal?: { label: string; open: () => void };
     /** Takes the person's words back to the agent that drew this; its next proposal comes back here. */
     onAskForAnotherChange?: (text: string) => Promise<DesignCommentSubmissionResult | undefined>;
+    askDraft?: Readonly<{ text: string; change: (text: string) => void }>;
     onRefineLatest?: () => Promise<boolean>;
     /** Unlocks the part that refused the change. */
     onUnlock?: (nodeId: string) => void;
@@ -1439,13 +1440,18 @@ export function DesignProposalReview(props: DesignPanelPreview & {
     const view = after ? chosenView : 'before';
     const [selectedChange, setSelectedChange] = useState<number>();
     const [asking, setAsking] = useState(false);
-    const [ask, setAsk] = useState('');
+    const [localAsk, setLocalAsk] = useState<string>();
+    const ask = localAsk ?? props.askDraft?.text ?? '';
+    const setAsk = (text: string) => {
+        setLocalAsk(text);
+        props.askDraft?.change(text);
+    };
     const [asked, setAsked] = useState<DesignTellStatus | null>(null);
     const askField = useRef<HTMLTextAreaElement>(null);
     const askButton = useRef<HTMLButtonElement>(null);
     useGrowingField(askField, asking ? ask : '');
     const openAsk = (text = ask) => {
-        setAsk(text);
+        if (text !== ask) setAsk(text);
         setAsked(null);
         setAsking(true);
     };
@@ -1594,7 +1600,7 @@ export function DesignProposalReview(props: DesignPanelPreview & {
                         </div>
                         {asked && !sendingAsk ? <p role="alert">{asked.text}</p> : null}
                     </div>
-                    <button type="button" className="dce-btn ghost" disabled={sendingAsk} onClick={() => closeAsk()}>{say('plugins.design.ui.cancel', 'Cancel')}</button>
+                    <button type="button" className="dce-btn ghost" disabled={sendingAsk} onClick={() => { setAsk(''); closeAsk(); }}>{say('plugins.design.ui.cancel', 'Cancel')}</button>
                     {phone ? null : <button type="button" className="dce-btn primary" disabled={!ask.trim() || sendingAsk} onClick={() => void sendAsk()}>
                         <DesignIcon name="arrowUp" size={14} />{say('plugins.design.ui.send', 'Send')}</button>}
                 </footer>
