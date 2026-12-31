@@ -241,7 +241,7 @@ describe('Action completion contract', () => {
     const launched = reviewStartExecutionRunCompletion.launched({ intent: 'review', sessionId: 's1', results: [
       { key: 'codex', ok: true, result: { runId: 'review-1' } },
     ], narration: { runId: 'narrator-1', comparisonId: 'comparison-1', state: 'collecting', mode: 'seeded_narrator' } });
-    expect(launched.runs).toEqual([{ key: 'codex', runId: 'review-1' }, { key: 'narrator', runId: 'narrator-1',
+    expect(launched.runs).toEqual([{ key: 'codex', runId: 'review-1', sessionId: 's1' }, { key: 'narrator', runId: 'narrator-1',
       observation: { kind: 'review_walkthrough', comparisonId: 'comparison-1' } }]);
   });
   it('reads terminal native output and materialized review evidence without inventing comments', () => {
@@ -298,7 +298,7 @@ describe('Action completion contract', () => {
     ] };
     const prepared = prepareActionCompletionV1(completion, { ok: true, result });
     if (prepared.kind !== 'awaiting') throw new Error('Delegate must await its admitted Run');
-    expect(prepared.state.awaitedRuns).toEqual([{ key: 'worker', runId: 'run-1' }]);
+    expect(prepared.state.awaitedRuns).toEqual([{ key: 'worker', runId: 'run-1', sessionId: 'lead' }]);
     const value = { summary: 'Changed and checked the file' };
     expect(await resumeActionCompletionV1({ actionId, completion: freezeActionCompletionContractV1(completion),
       state: prepared.state, resolveDeclaration: () => completion,

@@ -48,7 +48,8 @@ function readLaunches(output: unknown, intent: FanoutIntent) {
 
 function projectFanoutLaunches(parsed: z.infer<typeof FanoutOutputSchema>) {
   return {
-    runs: parsed.results.flatMap((item) => item.ok ? [{ key: item.key, runId: item.result.runId }] : []),
+    runs: parsed.results.flatMap((item) => item.ok ? [{ key: item.key, runId: item.result.runId,
+      ...(parsed.sessionId ? { sessionId: parsed.sessionId } : {}) }] : []),
     failed: parsed.results.flatMap((item) => item.ok ? [] : [{
       key: item.key, errorCode: item.errorCode ?? item.error ?? 'execution_run_failed',
       runCreation: readExecutionRunStartRunCreation(item.details),

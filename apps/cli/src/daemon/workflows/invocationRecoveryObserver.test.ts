@@ -852,7 +852,7 @@ describe('exact Workflow recovery observation', () => {
     const result = await observe({ progress: { ...progress, blockKind: 'action', execution: {
       kind: 'action', actionId: 'review.start', actionRequestId: 'request', localInputId: 'request', input: {},
       output: { intent: 'review', sessionId: 's1', results: [{ key: 'codex', ok: true, result: { runId: 'native-run' } }], narration },
-      awaitedRuns: [{ key: 'codex', runId: 'native-run', observation: descriptor }],
+      awaitedRuns: [{ key: 'codex', runId: 'native-run', sessionId: 's1', observation: descriptor }],
     } }, frozenActionContract: { inputSchema: {}, outputSchema: contract.terminalOutputSchema, completion: contract },
     terminalParent: false, cancellationRequested: false });
     if (scenario === 'admission_unknown') {
@@ -1040,6 +1040,31 @@ describe('exact Workflow recovery observation', () => {
     else expect(observed).toMatchObject({ kind: 'completed', result: { reviewedFingerprint: 'fingerprint', commentIds: ['comment'],
       perEngineOutcome: [{ key: 'codex', runId: 'native-run', outcome: 'completed' }] }, usage: { inputTokens: 7, outputTokens: 2 } });
     expect(reads).toBe(1);
+  });
+  it('passes a retained Session owner to native Run recovery', async () => {
+    const contract = freezeActionCompletionContractV1(getActionSpec('review.start').completion!);
+    const sessionIds: (string | undefined)[] = [];
+    const execution = { kind: 'action' as const, actionId: 'review.start', actionRequestId: 'request', localInputId: 'request', input: {},
+      output: { intent: 'review', sessionId: 'session-a', results: [{ key: 'codex', ok: true, result: { runId: 'native-run' } }] },
+      awaitedRuns: [{ key: 'codex', runId: 'native-run', sessionId: 'session-a' }] };
+    const observe = createWorkflowInvocationRecoveryObserver({ credentials: { token: 'token', encryption: null }, machineId: 'machine-1',
+      actionExecutor: { execute: async () => { throw new Error('Action observation bypass'); } },
+      nativeActionRuns: { get: async (runId, _signal, sessionId) => {
+        sessionIds.push(sessionId);
+        return { run: { runId, callId: 'call', sidechainId: 'side', intent: 'review',
+          backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, permissionMode: 'default', retentionPolicy: 'resumable',
+          runClass: 'bounded', ioMode: 'request_response', status: 'succeeded', startedAtMs: 1 },
+          latestToolResult: { findings: [], reviewedFingerprint: 'fingerprint', commentIds: ['comment'], materialization: { kind: 'complete' } } };
+      }, stop: async () => { throw new Error('Observation-only stop'); }, wait: async () => { throw new Error('Observation-only wait'); } },
+    });
+    const observed = await observe({ progress: { ...progress, blockKind: 'action', execution }, frozenActionContract: {
+      inputSchema: {}, outputSchema: contract.terminalOutputSchema, completion: contract },
+      terminalParent: false, cancellationRequested: false, observationOnly: true });
+    expect(observed).toMatchObject({ kind: 'completed', result: {
+      reviewedFingerprint: 'fingerprint', commentIds: ['comment'],
+      perEngineOutcome: [{ key: 'codex', runId: 'native-run', outcome: 'completed' }],
+    } });
+    expect(sessionIds).toEqual(['session-a']);
   });
   it('never settles an invocation from another native execution run', async () => {
     const execute = vi.fn(async () => ({ ok: true as const, result: { run: {

@@ -8684,6 +8684,7 @@ definition:
     { activity: 'active', lifecycle: 'needs_attention', same: false, fresh: false, reattach: true, continuation: true, usageLimit: true },
     { activity: 'not_active', lifecycle: 'failed', same: false, fresh: false, reattach: false, continuation: true, stale: true },
     { activity: 'not_active', lifecycle: 'failed', same: false, fresh: false, reattach: false, continuation: false, workspace: true, restore: true },
+    { activity: 'active', lifecycle: 'failed', same: false, fresh: false, reattach: false, continuation: false, workspace: true, restore: false },
     { activity: 'unknown', lifecycle: 'needs_attention', same: false, fresh: false, reattach: false, continuation: false, workspace: true, restore: false },
     { activity: 'unknown', lifecycle: 'needs_attention', same: false, fresh: false, reattach: false, continuation: false, workspace: true, restore: true, noExecution: true },
   ] as const)('uses exact observation for offered and enforced recovery: $activity/$lifecycle', async (scenario) => {
@@ -8798,6 +8799,14 @@ definition:
       });
       expect(restorations).toBe('noExecution' in scenario ? 1 : 0);
       if ('noExecution' in scenario) expect(observations).toBe(0);
+    }
+    if ('workspace' in scenario && scenario.activity === 'active') {
+      await expect(owner.execute({ actionId: 'workflow.run.resume', input: { mode: 'recover', runId, expectedRevision: 2,
+        invocations: [{ kind: 'restore_workspace', invocation: { recordId }, conversation: 'fresh_agent', input: { kind: 'original' } }] },
+        context: { authority: 'present_user', callerPermissionMode: 'safe-yolo',
+          externalActionTarget: { kind: 'machine', machineId: 'machine-a' } } })).rejects.toMatchObject({ code: 'ineligible_state' });
+      expect(restorations).toBe(0);
+      expect(replacements).toBe(0);
     }
     if (!scenario.same) {
       await expect(owner.execute({ actionId: 'workflow.run.resume', input: { mode: 'recover', runId, expectedRevision: 2,

@@ -86,8 +86,8 @@ function failedOperationObservation(operation: ActionOperationSnapshotV1, sessio
 
 type RecoveryActionExecutor = Readonly<{
   execute: (
-    actionId: 'execution.run.get' | 'execution.run.stop' | 'approval.request.get',
-    input: Readonly<{ sessionId: null; runId: string; includeStructured?: false }> | Readonly<{ artifactId: string }>,
+    actionId: 'execution.run.get' | 'execution.run.stop' | 'execution.run.wait' | 'approval.request.get',
+    input: Readonly<{ sessionId: string | null; runId: string; includeStructured?: boolean; waitForOutput?: ActionCompletionRun['observation'] }> | Readonly<{ artifactId: string }>,
     context: Readonly<{ surface: 'agent'; authority: 'account_automation'; executionRunTargetMachineId: string; signal?: AbortSignal }>,
   ) => Promise<Readonly<{ ok: true; result: unknown }> | Readonly<{ ok: false; errorCode: string }>>;
 }>;
@@ -541,9 +541,9 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
     wait: (operation: ActionCompletionOperation, signal?: AbortSignal) => Promise<unknown>;
   }>;
   nativeActionRuns?: Readonly<{
-    get: (runId: string, signal?: AbortSignal) => Promise<unknown>;
-    stop: (runId: string, signal?: AbortSignal) => Promise<unknown>;
-    wait: (runId: string, signal?: AbortSignal, observation?: ActionCompletionRun['observation']) => Promise<unknown>;
+    get: (runId: string, signal?: AbortSignal, sessionId?: string) => Promise<unknown>;
+    stop: (runId: string, signal?: AbortSignal, sessionId?: string) => Promise<unknown>;
+    wait: (runId: string, signal?: AbortSignal, observation?: ActionCompletionRun['observation'], sessionId?: string) => Promise<unknown>;
   }>;
   nativeActionWorkflows?: Readonly<{
     get: (runId: string, signal?: AbortSignal, includeUsage?: boolean) => Promise<unknown>;
@@ -922,7 +922,7 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
       try {
         const snapshots = await Promise.all(execution.awaitedRuns.map(async (run) => {
           try {
-            const read = await params.nativeActionRuns!.get(run.runId, input.signal);
+            const read = await params.nativeActionRuns!.get(run.runId, input.signal, run.sessionId);
             const refusal = parseActionExecuteFailure(read);
             const parsed = ExecutionRunGetResponseSchema.safeParse(read);
             if (parsed.success && parsed.data.run.runId === run.runId) {
@@ -945,15 +945,15 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
         if (active.length) {
           let stopUnavailable = false;
           if (!input.observationOnly && (input.terminalParent || input.cancellationRequested)) {
-            const stopped = await Promise.allSettled(active.map(async ({ runId }) => await params.nativeActionRuns!.stop(runId, input.signal)));
+            const stopped = await Promise.allSettled(active.map(async ({ runId, sessionId }) => await params.nativeActionRuns!.stop(runId, input.signal, sessionId)));
             stopUnavailable = stopped.some((result) => result.status === 'rejected');
           }
           // Stop acceptance is not terminal proof. The indexed recovery owner
           // retains this exact native wait even if the Stop response was lost.
           return { kind: 'unresolved', code: stopUnavailable ? 'execution_run_observation_unavailable' : 'execution_run_input_pending',
             ...(!input.observationOnly ? { waitForCompletion: async () => {
-              const waited = await Promise.allSettled(active.map(async ({ runId, observation }) => {
-                const parsed = ExecutionRunGetResponseSchema.safeParse(await params.nativeActionRuns!.wait(runId, input.signal, observation));
+              const waited = await Promise.allSettled(active.map(async ({ runId, sessionId, observation }) => {
+                const parsed = ExecutionRunGetResponseSchema.safeParse(await params.nativeActionRuns!.wait(runId, input.signal, observation, sessionId));
                 if (!parsed.success || parsed.data.run.runId !== runId
                   || isActionCompletionRunObservationPendingV1(readActionCompletionRunObservationV1(parsed.data, observation))) {
                   throw new Error('execution_run_terminal_observation_unavailable');

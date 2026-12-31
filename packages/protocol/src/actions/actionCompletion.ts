@@ -31,7 +31,7 @@ import { isTerminalAutomationRunStateV3 } from '../automations/automationRunStat
 import { projectSessionRuntimeIssueMetadataV1 } from '../sessions/control/runtimeIssueMetadataV1.js';
 import { SessionRuntimeIssueV1Schema, type SessionRuntimeIssueV1 } from '../sessions/control/runtimeIssueV1.js';
 
-export type ActionCompletionRun = Readonly<{ key: string; runId: string; observation?: ExecutionRunOutputObservation }>;
+export type ActionCompletionRun = Readonly<{ key: string; runId: string; sessionId?: string; observation?: ExecutionRunOutputObservation }>;
 export type ActionCompletionLaunchFailure = Readonly<{ key: string; errorCode: string; runCreation: ExecutionRunStartRunCreation }>;
 export type ReviewRunMaterialization = ReviewPublicationMaterialization;
 
@@ -195,6 +195,7 @@ export const ActionCompletionContractV1Schema = lazyZodSchema(() => z.strictObje
 export type ActionCompletionContractV1 = z.infer<typeof ActionCompletionContractV1Schema>;
 
 const ActionCompletionRunSchema = lazyZodSchema(() => z.strictObject({ key: z.string().check(z.minLength(1)), runId: z.string().check(z.minLength(1)),
+  sessionId: z.optional(z.string().check(z.minLength(1))),
   observation: z.optional(ExecutionRunOutputObservationSchema),
 }));
 const ActionCompletionLaunchesSchema = lazyZodSchema(() => z.strictObject({

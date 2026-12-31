@@ -7,6 +7,7 @@ import type { ProjectAccountOrganizationV1 } from '../projects/projectAccountRow
 import { compileProtocolJsonSchema } from '../plugins/actions/jsonSchemaCompiler.js';
 
 import { createActionExecutor as createRawActionExecutor, type ActionExecutorDeps } from './actionExecutor.js';
+import { prepareActionCompletionV1 } from './actionCompletion.js';
 import { ActionDiscoveryDefinitionSummaryV1Schema, ActionDiscoveryDefinitionV1Schema, type ActionDefinitionV1 } from './actionDefinitionV1.js';
 import { actionSpecToActionDefinitionV1 } from './actionCatalog.js';
 import { getActionSpec, PUBLIC_ACTION_OUTPUT_SCHEMAS, resolveActionExecutionPlacementForInput } from './actionSpecs.js';
@@ -1257,6 +1258,24 @@ describe('createActionExecutor (inventory/discovery)', () => {
           },
         ],
       },
+    });
+  });
+
+  it('retains the Session owner from a real subagent start receipt', async () => {
+    const deps = createDeps();
+    deps.executionRunStart = vi.fn(async () => ({ ok: true, data: { runId: 'run_1', callId: 'call_1', sidechainId: 'side_1' } }));
+    const executor = createActionExecutor(deps);
+    const started = await executor.execute('subagents.plan.start', {
+      sessionId: 'session_1', backendTargetKeys: ['agent:codex'], instructions: 'Plan this task.',
+    });
+    expect(started).toMatchObject({ ok: true, result: { intent: 'plan', sessionId: 'session_1', results: [
+      { key: 'agent:codex', ok: true, result: { runId: 'run_1' } },
+    ] } });
+    if (!started.ok) return;
+
+    const prepared = prepareActionCompletionV1(getActionSpec('subagents.plan.start').completion!, started);
+    expect(prepared).toMatchObject({
+      kind: 'awaiting', state: { awaitedRuns: [{ key: 'agent:codex', runId: 'run_1', sessionId: 'session_1' }] },
     });
   });
 

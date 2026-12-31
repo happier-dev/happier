@@ -34,7 +34,7 @@ import { formatWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/w
 import { workflowLocatorRepairSearchRunIdV1 } from '@happier-dev/protocol/workflows/workflowLocatorRepairV1';
 import { readWorkflowRunLeafStartRequestV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { readActionCompletionRunObservationV1 } from '@happier-dev/protocol/actions/actionCompletion';
-import type { ActionCompletionOperation } from '@happier-dev/protocol/actions/actionCompletion';
+import type { ActionCompletionOperation, ActionCompletionRun } from '@happier-dev/protocol/actions/actionCompletion';
 import { ACTION_OPERATION_RPC_METHODS_V1, ACTION_OPERATION_RPC_METHODS_V2, ActionOperationGetV1ResponseSchema } from '@happier-dev/protocol/actions/operations/v1';
 import { ExecutionRunWaitResultSchema, ExecutionRunGetResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import {
@@ -312,6 +312,30 @@ export function createCredentialedWorkflowAcceptedAuthorizationCurrentness(param
 }
 
 /** Production composition; the Automation worker remains the claim owner. */
+const actionRunMethods = {
+  'execution.run.get': SESSION_RPC_METHODS.EXECUTION_RUN_GET,
+  'execution.run.stop': SESSION_RPC_METHODS.EXECUTION_RUN_STOP,
+  'execution.run.wait': SESSION_RPC_METHODS.EXECUTION_RUN_WAIT,
+} as const;
+
+/** A helper started in a Session is known to that Session's host; any other Run to this computer. */
+async function requestActionRun(
+  executor: Pick<ReturnType<typeof createCliActionExecutorFromCredentials>, 'execute'>,
+  computer: Readonly<{ machineId: string; machineActionDirectTargetTransport: import('@/session/actions/createCliActionDeps').MachineActionDirectTargetTransport }>,
+  actionId: keyof typeof actionRunMethods,
+  request: Readonly<{ runId: string; includeStructured?: true; waitForOutput?: ActionCompletionRun['observation'] }>,
+  signal?: AbortSignal,
+  sessionId?: string,
+): Promise<unknown> {
+  if (!sessionId) return await computer.machineActionDirectTargetTransport.invoke(
+    actionRunMethods[actionId], request, signal ? { signal } : undefined);
+  const result = await executor.execute(actionId, { sessionId, ...request }, {
+    surface: 'agent', authority: 'account_automation', executionRunTargetMachineId: computer.machineId,
+    ...(signal ? { signal } : {}),
+  });
+  return result.ok ? result.result : result;
+}
+
 export function createProductionDaemonWorkflowRuntime(params: Readonly<{
   readTryItView?: import('./reviewTryItReport').ReadReviewTryItViewFacts;
   admissionDrain?: DaemonAdmissionDrain;
@@ -846,9 +870,8 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
             },
             observeRun: async (run, observation) => {
               if (run.observation) {
-                const raw = await input.machineActionDirectTargetTransport.invoke(
-                  SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId: run.runId, includeStructured: true, waitForOutput: run.observation },
-                  observation.signal ? { signal: observation.signal } : undefined);
+                const raw = await requestActionRun(actionExecutor, input, 'execution.run.get',
+                  { runId: run.runId, includeStructured: true, waitForOutput: run.observation }, observation.signal, run.sessionId);
                 const observed = ExecutionRunGetResponseSchema.safeParse(raw);
                 if (!observed.success || observed.data.run.runId !== run.runId) {
                   const error = parseActionExecuteFailure(raw)?.errorCode;
@@ -857,9 +880,8 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
                 }
                 return readActionCompletionRunObservationV1(observed.data, run.observation);
               }
-              const waited = ExecutionRunWaitResultSchema.safeParse(await input.machineActionDirectTargetTransport.invoke(
-                SESSION_RPC_METHODS.EXECUTION_RUN_WAIT, { runId: run.runId },
-                observation.signal ? { signal: observation.signal } : undefined));
+              const waited = ExecutionRunWaitResultSchema.safeParse(await requestActionRun(actionExecutor, input, 'execution.run.wait',
+                { runId: run.runId }, observation.signal, run.sessionId));
               if (!waited.success) return { kind: 'observation_pending', code: 'execution_run_observation_unavailable' };
               if (!waited.data.ok) return { kind: waited.data.code === 'execution_run_not_found' ? 'outcome_uncertain' : 'observation_pending',
                 code: waited.data.code };
@@ -1087,16 +1109,15 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
           restoreWorkflowRunWait: input.restoreWorkflowRunWait
             ? request => input.restoreWorkflowRunWait!({ ...request, accountId: params.accountId }) : undefined,
           nativeActionRuns: {
-            get: async (runId, signal) => await input.machineActionDirectTargetTransport.invoke(
-              SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId, includeStructured: true }, signal ? { signal } : undefined),
-            stop: async (runId, signal) => await input.machineActionDirectTargetTransport.invoke(
-              SESSION_RPC_METHODS.EXECUTION_RUN_STOP, { runId }, signal ? { signal } : undefined),
-            wait: async (runId, signal, observation) => {
-              if (observation) return await input.machineActionDirectTargetTransport.invoke(
-                SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId, includeStructured: true, waitForOutput: observation },
-                signal ? { signal } : undefined);
-              const waited = ExecutionRunWaitResultSchema.safeParse(await input.machineActionDirectTargetTransport.invoke(
-                SESSION_RPC_METHODS.EXECUTION_RUN_WAIT, { runId }, signal ? { signal } : undefined));
+            get: async (runId, signal, sessionId) => await requestActionRun(actionExecutor, input, 'execution.run.get',
+              { runId, includeStructured: true }, signal, sessionId),
+            stop: async (runId, signal, sessionId) => await requestActionRun(actionExecutor, input, 'execution.run.stop',
+              { runId }, signal, sessionId),
+            wait: async (runId, signal, observation, sessionId) => {
+              if (observation) return await requestActionRun(actionExecutor, input, 'execution.run.get',
+                { runId, includeStructured: true, waitForOutput: observation }, signal, sessionId);
+              const waited = ExecutionRunWaitResultSchema.safeParse(await requestActionRun(actionExecutor, input,
+                'execution.run.wait', { runId }, signal, sessionId));
               if (!waited.success || !waited.data.ok || waited.data.status === 'running'
                 || waited.data.result.run.runId !== runId) throw new Error('execution_run_terminal_observation_unavailable');
               return waited.data.result;
