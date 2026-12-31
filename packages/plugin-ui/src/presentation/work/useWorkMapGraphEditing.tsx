@@ -306,14 +306,15 @@ export function useWorkMapGraphEditing({
     ><Text role="mapDetail" style={{ color: theme.colors.text }}>{removeLabel}</Text></button>
   ) : null;
   // A line of its own under the chart: drawn over the chart or its edge, a short chart's scroll frames cut it off.
+  // It keeps its place while a connection is held, so nothing below moves from card to card.
   const refusalNote = onConnect ? (
     <span
       role="status"
-      style={refusedCard ? { display: 'block', textAlign: 'center' }
+      style={draft ? { display: 'block', textAlign: 'center' }
         : { position: 'absolute', width: 0, height: 0 }}
     >{refusedCard && target?.reason ? (
       <Text role="mapDetail" style={{ color: theme.colors.danger.textForeground ?? theme.colors.danger.foreground }}>{target.reason}</Text>
-    ) : null}</span>
+    ) : draft ? <Text role="mapDetail">{'\u00A0'}</Text> : null}</span>
   ) : null;
 
   return {

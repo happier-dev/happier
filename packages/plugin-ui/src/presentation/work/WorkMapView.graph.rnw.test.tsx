@@ -114,7 +114,12 @@ describe('Work Map graph editing', () => {
       pointer(handle, 'pointerdown', start);
       pointer(draft, 'pointermove', allowed);
       expect(mounted.find<SVGPathElement>('live-edge')?.getAttribute('d')).toMatch(/^M.*C/);
+      // The reason's line is kept free for the whole gesture, also over a card that takes the connection.
+      const note = () => mounted.container.querySelector('[role="status"]')!;
+      expect(getComputedStyle(note()).position).not.toBe('absolute');
+      expect(note().textContent).toBe('\u00A0');
       pointer(draft, 'pointerup', allowed);
+      expect(getComputedStyle(note()).position).toBe('absolute');
       pointer(draft, 'pointerup', allowed);
       expect(mounted.onConnect.mock.calls).toEqual([['review', 'draft']]);
       expect(mounted.find('live-edge')).toBeNull();
