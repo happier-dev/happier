@@ -282,7 +282,7 @@ function explainRefusedDrawing(result: ActionExecuteResult): ActionExecuteResult
 
 /** What the person hears when a press or typing was refused: a bare code was told as done. Earlier steps may have been sent. */
 function formatVoiceComputerInputRefusal(code: string): string {
-  if (code === 'human_interrupted') return "That step didn't happen, because you have control. Anything I did before it is still there. Say \"continue\" to hand it back to me.";
+  if (code === 'human_interrupted') return "I stopped, because you have control. Anything I had already pressed or typed is still there. Say \"continue\" to hand it back to me.";
   if (code === 'observation_required' || code === 'stale_capture') return "That step didn't happen. The window may have changed, so I need a new picture of it first.";
   return "That didn't work. I can't say that anything was pressed or typed.";
 }
