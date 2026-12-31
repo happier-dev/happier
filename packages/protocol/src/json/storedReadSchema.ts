@@ -129,8 +129,15 @@ export function createAnswerReadSchema<T extends z.core.$ZodType>(schema: T): T 
         : readSchema(schema, answers)._zod.run({ value: input, issues: [] }, exactContext);
       return result instanceof Promise ? result.then(retryIfRefused) : retryIfRefused(result);
     };
+    // A Mini schema may already have memoized methods bound to the exact source.
+    // Run those entry points against the answer's internals even when the source was read first.
+    type Context = z.core.ParseContext<z.core.$ZodIssue>;
     const exact = Object.create(source, {
       _zod: { value: Object.create(internals, { run: { value: run } }) },
+      parse: { configurable: true, writable: true, value: (input: unknown, context?: Context) => z.parse(exact, input, context) },
+      safeParse: { configurable: true, writable: true, value: (input: unknown, context?: Context) => z.safeParse(exact, input, context) },
+      parseAsync: { configurable: true, writable: true, value: (input: unknown, context?: Context) => z.parseAsync(exact, input, context) },
+      safeParseAsync: { configurable: true, writable: true, value: (input: unknown, context?: Context) => z.safeParseAsync(exact, input, context) },
     }) as T;
     const metadata = z.globalRegistry.get(schema);
     if (metadata) z.globalRegistry.add(exact, metadata);

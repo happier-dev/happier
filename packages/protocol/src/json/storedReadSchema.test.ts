@@ -396,6 +396,30 @@ describe('answers of a newer Home', () => {
         expect(projections).toBe(1);
     });
 
+    it('reads additive fields after callers have used the exact schema methods', async () => {
+        const source = lazyZodSchema(() => z.strictObject({ id: z.string() }));
+        const exact = { id: 'existing' };
+        const future = { ...exact, additive: true };
+
+        expect(source.parse(exact)).toEqual(exact);
+        expect(source.safeParse(future).success).toBe(false);
+        await expect(source.parseAsync(future)).rejects.toThrow();
+        expect((await source.safeParseAsync(future)).success).toBe(false);
+
+        const answer = createAnswerReadSchema(source);
+        for (const method of ['parse', 'safeParse', 'parseAsync', 'safeParseAsync'] as const) {
+            expect(Object.getOwnPropertyDescriptor(answer, method)).toMatchObject({
+                configurable: true,
+                writable: true,
+            });
+        }
+        expect(answer.parse(future)).toEqual(exact);
+        expect(answer.safeParse(future)).toEqual({ success: true, data: exact });
+        await expect(answer.parseAsync(future)).resolves.toEqual(exact);
+        await expect(answer.safeParseAsync(future)).resolves.toEqual({ success: true, data: exact });
+        expect(source.safeParse(future).success).toBe(false);
+    });
+
     it('uses the original input and a fresh issue list after a checked object has refused it', async () => {
         const source = z.strictObject({ value: z.string().check(z.trim()) }).check(
             z.refine(async value => value.value === 'admitted', { message: 'refused value' }),
