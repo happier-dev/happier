@@ -77,6 +77,7 @@ import {
     describeWorkflowInvocationLifecycle,
     describeWorkflowInvocationAttempt,
     describeWorkflowRunState,
+    isWorkflowQuestionHold,
     isWorkflowWaitForYouHold,
     isTerminalWorkflowRunState,
     isWorkflowRunStopPending,
@@ -1116,6 +1117,8 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     const attentionWaitsForYou = React.useCallback((invocation: WorkflowRunInvocationIndexV1) => (
         isWorkflowWaitForYouHold(invocation.lifecycle, { blockKind: invocationBlockKind(invocation) })
     ), [invocationBlockKind]);
+    const asksQuestion = (invocation: WorkflowRunInvocationIndexV1) =>
+        isWorkflowQuestionHold(invocation.lifecycle, structureProgressById?.get(invocation.id));
     const firstAttention = attentionRows[0];
     // Only a date ends this wait, so the Run says until when and asks nobody; the date arrives with the steps.
     const dateWaitInvocation = props.invocations.find(({ lifecycle, waitDateOnly }) => lifecycle === 'waiting_for_review' && waitDateOnly === true);
@@ -1289,6 +1292,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         inAttentionWindow: props.run.attentionRequired === true || attentionRows.length > 0,
         dateWait,
         waitingOnlyForYou: attentionRows.length > 0 ? attentionRows.every(attentionWaitsForYou) : undefined,
+        waitsForAnswer: attentionRows.length > 0 && attentionRows.every(asksQuestion),
     });
     const consequence = React.useMemo(() => formatWorkflowRunConsequenceSentence({
         run: props.run,
@@ -1359,8 +1363,8 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             runningStep: runningStep === null ? null : runningOccurrence === null ? runningStep : `${runningStep} · ${runningOccurrence}`,
             attention: firstAttention === undefined || firstAttentionLabel === null ? null : {
                 step: firstAttentionOccurrence === null ? firstAttentionLabel : `${firstAttentionLabel} · ${firstAttentionOccurrence}`,
-                waitForYou: attentionWaitsForYou(firstAttention),
-                waitsForApproval: firstAttention.lifecycle === 'waiting_for_approval',
+                waitForYou: attentionWaitsForYou(firstAttention) || asksQuestion(firstAttention),
+                waitsForApproval: firstAttention.lifecycle === 'waiting_for_approval' && !asksQuestion(firstAttention),
                 reviewCount: props.run.state === 'waiting_for_review' && firstAttention.lifecycle === 'waiting_for_review'
                     && coverage.coverage === 'complete'
                     ? attentionRows.reduce((count, row) => count + (row.lifecycle === 'waiting_for_review' && !attentionWaitsForYou(row) ? 1 : 0), 0)
@@ -2106,7 +2110,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                                         title={invocation.lifecycle !== 'waiting_for_review' || attentionWaitsForYou(invocation) ? step
                                             : t('workflows.run.attentionReviewRow', { step })}
                                         subtitle={invocation.lifecycle === 'waiting_for_review' ? [until, waitKind, where].filter(Boolean).join(' · ') || undefined
-                                            : [describeWorkflowInvocationLifecycle(invocation.lifecycle).label, where].filter(Boolean).join(' · ')}
+                                            : [(recordedStatuses.get(invocation.id) ?? describeWorkflowInvocationLifecycle(invocation.lifecycle)).label, where].filter(Boolean).join(' · ')}
                                         icon={<Icon name="hand" size={ICON_SIZE.sm} color={theme.colors.state.warning.foreground} />}
                                         showChevron={false}
                                         selected={reviewing}

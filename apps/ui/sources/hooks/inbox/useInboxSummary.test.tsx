@@ -10,7 +10,7 @@ import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } 
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { installVitestRnShim } from '@/dev/vitestRnShim';
-import { createAutomationRunFixture, createWorkflowDefinitionFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { createAutomationRunFixture, createWorkflowDefinitionFixture, createWorkflowInvocationIndexFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { AutomationSourceSelectorIdV1Schema } from '@happier-dev/protocol/automations/automationEventJsonBoundsV1';
 import { AutomationOccurrenceKeyV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceKeyV1';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
@@ -19,9 +19,11 @@ import { createAutomationDefinitionSummary } from '@/sync/domains/automations/au
 import { createDeferred } from '@/dev/testkit';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
-import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import { storage } from '@/sync/domains/state/storageStore';
+import { WorkflowProgressEnvelopeV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { createSessionFixture, createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { workflowRunListWindowStoreKey } from '@/sync/store/domains/workflowRuns';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
@@ -502,6 +504,60 @@ describe('useInboxSummary workflow source', () => {
         });
         // Boards still know the held Run needs the person.
         expect(membership?.refs).toEqual(expect.arrayContaining([{ kind: 'workflow_run', runId: 'run-held' }]));
+    });
+
+    it('counts a Run once when its step Session already asks the question, and Boards keep the Run', async () => {
+        const home = connection!.home.id;
+        const step = createSessionFixture({ id: 'step-session', serverId: home, active: true, pendingUserActionRequestCount: 1, pendingRequestObservedAt: Date.now(),
+            origin: { kind: 'run_step', runId: 'run-asks' } });
+        storage.setState({ sessions: { [step.id]: step }, ordinarySessionListMembershipByServerId: { [home]: [step.id] },
+            sessionListRowsByServerId: { [home]: { [step.id]: createSessionListRenderableSessionFixture(step) } } });
+        const asks = createWorkflowRunSummaryFixture({ id: 'run-asks', ownerAccountId: 'account-a', state: 'running', revision: 1,
+            attentionRequired: true, invocationAttentionRequired: true, heldCount: 0, heldStep: null,
+            stepProgress: { completed: 0, total: 1, destinations: [{ sourceKey: '$root', blockId: 'review', name: 'Review', sessionIds: [],
+                observation: { recordId: 'record-review', sequence: '1', attempt: '0', contentRevision: '2',
+                    lifecycle: 'waiting_for_approval', blockKind: 'step' } }] } });
+        const materialized = await materializeWorkflowAcceptedSnapshotV1({
+            definition: createWorkflowDefinitionFixture({ defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } },
+                blocks: [{ kind: 'step', id: 'review', name: 'Review', input: [], result: { kind: 'text' },
+                document: { text: 'Review', references: [], attachments: [] } }] }),
+            admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true },
+            context: { source: { kind: 'inline' }, inputs: {}, machineId: 'machine-1', executionTarget: { kind: 'session' },
+                workspaceTarget: { project: { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' } },
+                origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } },
+        });
+        if (!materialized.ok) throw new Error(materialized.error.code);
+        const root = createWorkflowInvocationIndexFixture({ id: 'record-root', runId: asks.id, sequence: '0', memberOrdinal: '0', parentRecordId: null });
+        const binding = { v: 1, accountId: 'account-a', runId: asks.id } as const;
+        listRuns.mockResolvedValue({ runs: [asks],
+            acceptedEnvelopesByRunId: { [asks.id]: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+                mode: 'plain', binding: { ...binding, purpose: 'accepted_snapshot' }, acceptedSnapshot: materialized.snapshot })) },
+            keyCensusByRunId: { [asks.id]: { runId: asks.id, ownerAccountId: 'account-a', access: 'owner', encryptionMode: 'plain',
+                dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [], visibleTeamId: null,
+                ownerAccountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null } } },
+            rootProgressByRunId: { [asks.id]: { index: root,
+                contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({ mode: 'plain',
+                    binding: { ...binding, purpose: 'invocation_progress', recordId: root.id, sequence: root.sequence,
+                        parentRecordId: null, memberOrdinal: root.memberOrdinal, attempt: root.attempt },
+                    progress: WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1', blockKind: 'root',
+                        invocationPath: { blockId: '$root', scope: [] }, attempt: root.attempt, logicalInvocationRecordId: root.id,
+                        stepProgress: asks.stepProgress }) })) } } });
+
+        let inbox: InboxModel | null = null;
+        const { useInboxWorkMembershipWhen } = await import('./useInboxWorkProjection');
+        let membership = null as ReturnType<typeof useInboxWorkMembershipWhen>;
+        function MembershipProbe() {
+            membership = useInboxWorkMembershipWhen(true);
+            return null;
+        }
+        await renderScreen(<InboxSummaryProvider><Probe /><InboxModelProvider>
+            <MembershipProbe />
+            <DirectInboxRows view="needs_you" observe={model => { inbox = model; }} />
+        </InboxModelProvider></InboxSummaryProvider>);
+        await waitForHomeGovernance(() => expect(inbox?.workflowAttention.runIds).toEqual(['run-asks']));
+        await waitForHomeGovernance(() => expect(inbox!.items.map(item => item.source.kind)).toEqual(['session']));
+        await waitForHomeGovernance(() => expect(latest).toEqual({ count: 1, needsYouCount: 1, hasContent: true }));
+        expect(membership?.refs).toEqual(expect.arrayContaining([{ kind: 'workflow_run', runId: 'run-asks' }]));
     });
 
     it('keeps failure news and Automation occurrences out of the badge when Workflows is off', async () => {

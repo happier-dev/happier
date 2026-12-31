@@ -1139,6 +1139,8 @@ export function formatWorkflowRunOutcomeLabel(params: Readonly<{
      * step: the Run is then waiting for you, not for your review.
      */
     waitingOnlyForYou?: boolean;
+    /** Every step the Run waits on asks a question. */
+    waitsForAnswer?: boolean;
     dateWait?: WorkflowRunDateWait | null;
     loopOutcome?: WorkflowLoopOutcomeV1 | null;
     catalogRef?: string | null;
@@ -1155,6 +1157,7 @@ export function formatWorkflowRunOutcomeLabel(params: Readonly<{
     const improveEnd = params.state === 'succeeded' ? formatReviewImproveEnd(params.loopOutcome) : null;
     if (improveEnd !== null) return improveEnd;
     if (params.state === 'running' && params.coverage.approvalOnly === true) {
+        if (params.waitsForAnswer) return t('tools.askUserQuestion.trayWaits');
         return describeWorkflowRunState(params.state, { approvalOnly: true }).label;
     }
     if (workflowRunOutcomeIsAttention(params)) {

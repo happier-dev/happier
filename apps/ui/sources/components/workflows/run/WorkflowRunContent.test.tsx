@@ -3282,6 +3282,35 @@ describe('WorkflowRunContent', () => {
     },
   );
 
+  it.each([
+    ['a question', undefined, 'tools.askUserQuestion.trayWaits', 'attentionWaitSentence', 'attentionApprovalSentence'],
+    ['a permission', true, 'approvals.waitingForYou', 'attentionApprovalSentence', 'attentionWaitSentence'],
+  ] as const)('names %s of a step Session for what it is', async (_name, sessionPermissionPending, word, sentence, other) => {
+    const screen = await renderContent({
+      definition: createWorkflowDefinitionFixture({ blocks: [{ kind: 'step', id: 'check', name: 'Check the release',
+        document: { text: 'Check the release', references: [], attachments: [] }, input: [], result: { kind: 'text' } }] }),
+      run: createWorkflowRunSummaryFixture({ id: 'run-1', state: 'running', attentionRequired: true }),
+      invocationStructure: new Map([
+        ['root', { invocationId: 'root', blockId: '$root', nodeId: null, occurrence: [], isFrame: true, coverageKind: 'structural' }],
+        ['held', { invocationId: 'held', blockId: 'check', nodeId: 'check', occurrence: [], isFrame: false, coverageKind: 'executable' }],
+      ]),
+      invocations: [
+        createWorkflowInvocationIndexFixture({ id: 'root', parentRecordId: null, memberOrdinal: '0', sequence: '0' }),
+        createWorkflowInvocationIndexFixture({ id: 'held', parentRecordId: 'root', memberOrdinal: '0', sequence: '1', lifecycle: 'waiting_for_approval' }),
+      ],
+      invocationProgressById: new Map([['held', WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1',
+        invocationPath: { blockId: 'check', scope: [] }, blockKind: 'step', attempt: '0', logicalInvocationRecordId: 'held',
+        execution: { kind: 'session', sessionId: 'step-session', localInputId: 'input-1' },
+        ...(sessionPermissionPending ? { sessionPermissionPending } : {}) })]]),
+    });
+    const outcome = String(screen.findByTestId('workflow-run-outcome')?.props.children);
+    expect(outcome).toContain(`"word":"${word}"`);
+    expect(outcome).toContain(`workflows.run.${sentence}`);
+    expect(outcome).not.toContain(`workflows.run.${other}`);
+    const row = screen.findAllByType(Item).find(item => item.props.testID === 'workflow-run-needs-you-step-held');
+    expect(row?.props.subtitle).toBe(sessionPermissionPending ? 'workflows.invocationState.waiting_for_approval' : word);
+  });
+
   it('shows no usage line when the provider supplied none', async () => {
     const screen = await renderContent();
 

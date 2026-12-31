@@ -343,6 +343,10 @@ function useCreateInboxWorkProjection(waitForInitialResourceCoverage: boolean, r
         const refs: InboxWorkMembership['refs'][number][] = [];
         const seenWorkflowRunIds = new Set<string>();
         for (const group of workGroups) for (const item of group.items) {
+            if (item.kind === 'session' && item.standsForRun && item.foldedUnderRunId) {
+                seenWorkflowRunIds.add(item.foldedUnderRunId);
+                refs.push({ kind: 'workflow_run', runId: item.foldedUnderRunId });
+            }
             if (item.kind === 'session' && item.entry.candidate.address) refs.push({ kind: 'session', address: item.entry.candidate.address });
             else if (item.kind === 'workflow_run') {
                 seenWorkflowRunIds.add(item.runId);

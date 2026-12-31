@@ -57,9 +57,12 @@ import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/ser
 
 import type { ActivityAttentionSource, ActivityNonSessionSource } from './activityAttentionSourceTypes';
 import { readActivitySessionRuleMatches } from './readActivitySessionRulePolicies';
+import { readSessionWorkflowStepRunId } from '@/components/sessions/work/readSessionWorkflowStepRunId';
 import { collectActivitySourceSessionAddresses } from './activitySourceSessionAddresses';
 
 const NO_SOURCE_ATTENTION_MESSAGES: readonly Message[] = [];
+
+export type AskingStepRun = Readonly<{ serverId: string; runId: string }>;
 
 export type ActivityOverviewSummary = Readonly<{
     isDataReady: boolean;
@@ -67,6 +70,8 @@ export type ActivityOverviewSummary = Readonly<{
     inboxContentCount: number;
     /** The Sessions placed in the Inbox's "Needs you" view. */
     inboxNeedsYouCount: number;
+    /** The Runs whose step Sessions ask the person, one entry per Session; absent when none does. */
+    askingStepRuns?: readonly AskingStepRun[];
     nextAttentionBoundaryMs: number | null;
     /** Sessions working right now (the full overview's `thinking`). */
     workingCount: number;
@@ -615,6 +620,8 @@ export type ActivitySummaryFacts = Readonly<{
     attention: boolean;
     inbox: boolean;
     inboxNeedsYou: boolean;
+    /** The Run this Session is a step of, while its own request asks the person. */
+    askingStepRun?: AskingStepRun;
     working: boolean;
     needsYou: boolean;
     /** The soonest future instant this candidate's attention expires on its own. */
@@ -664,11 +671,13 @@ export function readActivitySummaryCandidateNextBoundaryMs(
 /** The summary's one reading of a candidate; the complete and the changed-address summaries share it. */
 export function readActivitySummaryFacts(visited: ActivitySummaryCandidate, nowMs: number): ActivitySummaryFacts {
     const { candidate } = visited;
-    const { view } = classifyInboxSessionCandidate(candidate);
+    const { type, view } = classifyInboxSessionCandidate(candidate);
+    const stepRunId = type === 'approval' || type === 'decision' ? readSessionWorkflowStepRunId(candidate.session) : null;
     return {
         attention: candidate.hasAttention,
         inbox: view !== null,
         inboxNeedsYou: view === 'needs_you',
+        ...(stepRunId ? { askingStepRun: { serverId: visited.entry.address.serverId, runId: stepRunId } } : {}),
         working: candidate.reasons.isThinking,
         needsYou: isActivityCandidateAwaitingPerson(candidate),
         nextAttentionBoundaryMs: readActivitySummaryCandidateNextBoundaryMs(visited, nowMs),
@@ -677,6 +686,7 @@ export function readActivitySummaryFacts(visited: ActivitySummaryCandidate, nowM
 
 export function areActivitySummaryFactsEqual(left: ActivitySummaryFacts, right: ActivitySummaryFacts): boolean {
     return left.attention === right.attention && left.inbox === right.inbox && left.inboxNeedsYou === right.inboxNeedsYou
+        && left.askingStepRun?.runId === right.askingStepRun?.runId
         && left.working === right.working
         && left.needsYou === right.needsYou && left.nextAttentionBoundaryMs === right.nextAttentionBoundaryMs;
 }
@@ -700,12 +710,14 @@ export function buildActivityOverviewSummaryFromSource(params: Readonly<{
     let workingCount = 0;
     let needsYouCount = 0;
     let nextAttentionBoundaryMs: number | null = null;
+    const askingStepRuns: AskingStepRun[] = [];
 
     forEachActivitySummaryCandidate(params, (visited) => {
         const facts = readActivitySummaryFacts(visited, params.nowMs);
         if (facts.attention) totalAttentionCount += 1;
         if (facts.inbox) inboxContentCount += 1;
         if (facts.inboxNeedsYou) inboxNeedsYouCount += 1;
+        if (facts.askingStepRun) askingStepRuns.push(facts.askingStepRun);
         if (facts.working) workingCount += 1;
         if (facts.needsYou) needsYouCount += 1;
         if (facts.nextAttentionBoundaryMs !== null
@@ -714,5 +726,6 @@ export function buildActivityOverviewSummaryFromSource(params: Readonly<{
         }
     });
 
-    return { isDataReady: params.source.isDataReady, totalAttentionCount, inboxContentCount, inboxNeedsYouCount, nextAttentionBoundaryMs, workingCount, needsYouCount };
+    return { isDataReady: params.source.isDataReady, totalAttentionCount, inboxContentCount, inboxNeedsYouCount,
+        ...(askingStepRuns.length ? { askingStepRuns } : {}), nextAttentionBoundaryMs, workingCount, needsYouCount };
 }

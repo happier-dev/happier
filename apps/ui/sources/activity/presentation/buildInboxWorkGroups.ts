@@ -3,7 +3,7 @@ import { readSessionManagerSessionIdV1 } from '@happier-dev/protocol/sessions/fo
 import type { Session } from '@/sync/domains/state/storageTypes';
 import type { SessionPresentationRecord } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
-import { workflowRunPresentedFailureAt } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { isWorkflowInvocationInAttentionV1, workflowRunPresentedFailureAt } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { WorkflowRunRow } from '@/sync/store/domains/workflowRuns';
 import { readApprovalArtifactAutomationOrigin, type ListedOpenApproval } from '@/sync/domains/artifacts/approvalArtifactAdmission';
@@ -41,14 +41,27 @@ function readHeldStep(summary: WorkflowRunRow['summary']): Readonly<{ label: str
     const held = summary?.heldStep;
     if (held) return { label: held.label, laneLabel: held.laneLabel ?? null,
         need: held.kind === 'child_session_permission' ? held.kind : 'review' };
-    const approval = summary?.stepProgress?.destinations?.find(destination =>
-        destination.observation?.lifecycle === 'waiting_for_approval' && destination.name);
-    return approval?.name ? { label: approval.name, laneLabel: null, need: 'approval' } : null;
+    const waiting = summary?.stepProgress?.destinations?.filter(destination =>
+        destination.observation?.lifecycle === 'waiting_for_approval' && destination.name) ?? [];
+    // An Agent step can wait on a question, so only the other kinds are called an approval, and they are named first.
+    const approval = waiting.find(destination => destination.observation?.blockKind !== 'step');
+    const label = (approval ?? waiting[0])?.name;
+    return label ? { label, laneLabel: null, need: approval ? 'approval' : 'review' } : null;
+}
+
+/** The Run needs only what its own step Sessions ask, and at least as many of them ask as steps wait: those are the entries. */
+export function isWorkflowRunAskedByItsSteps(summary: WorkflowRunRow['summary'] | undefined, askingStepSessions: number): boolean {
+    if (!summary || summary.failureUnseen || summary.state === 'interrupted' || summary.heldCount) return false;
+    const waiting = (summary.stepProgress?.destinations ?? []).flatMap(({ observation }) =>
+        observation && isWorkflowInvocationInAttentionV1(observation) ? [observation] : []);
+    return waiting.length > 0 && waiting.length <= askingStepSessions
+        && waiting.every(({ lifecycle, blockKind }) => lifecycle === 'waiting_for_approval' && blockKind === 'step');
 }
 
 export type InboxWorkItem =
     /** A session that needs the person (permission, question, failure, …); `foldedUnderRunId` for a step session. */
-    | Readonly<{ kind: 'session'; key: string; entry: InboxSessionAttentionEntry; foldedUnderRunId: string | null; failureRepresentedByRunKey?: string; failureSeenInRun?: true }>
+    | Readonly<{ kind: 'session'; key: string; entry: InboxSessionAttentionEntry; foldedUnderRunId: string | null; failureRepresentedByRunKey?: string; failureSeenInRun?: true;
+        /** The Run has no row of its own: this Session's request is all it needs. */ standsForRun?: true }>
     /** A workflow run in 03's attention window (a hold, an approval, an interrupted run). */
     | Readonly<{ kind: 'workflow_run'; key: string; runId: string; row: WorkflowRunRow;
         heldStepLabel: string | null; heldStepLaneLabel: string | null; heldStepNeed: InboxHeldStepNeed | null }>
@@ -173,7 +186,8 @@ export function isInboxSessionFailureWithoutRequest(entry: InboxSessionAttention
  *
  * - A session under a lead, or a lead itself, groups under the lead's work root.
  * - A workflow run groups under the work root of its origin session, else under itself.
- * - A step Session's request groups under its Workflow Run when the attention window lists it.
+ * - A step Session's request groups under its Workflow Run when the attention window lists it. A Run that
+ *   needs nothing else has no row of its own.
  * - A step failure that the Run already represents stays available as an item under that Run.
  * - Automation runs and their V2-origin approvals share an Automation root; other approvals go
  *   to "Other sessions", always last.
@@ -315,10 +329,13 @@ export function buildInboxWorkGroups(input: InboxWorkGroupsInput, previous?: rea
     for (const row of input.workflowRuns) {
         const held = readHeldStep(row.summary);
         const key = `run:${row.id}`;
-        const runItems: InboxWorkItem[] = [
+        const steps = stepsByRunKey.get(key) ?? [];
+        const asking = steps.filter(item => item.kind === 'session' && hasPendingRequest(item.entry));
+        const runItems: InboxWorkItem[] = isWorkflowRunAskedByItsSteps(row.summary, asking.length)
+            ? steps.map(item => item === asking[0] && item.kind === 'session' ? { ...item, standsForRun: true } : item) : [
             { kind: 'workflow_run', key, runId: row.id, row,
                 heldStepLabel: held?.label ?? null, heldStepLaneLabel: held?.laneLabel ?? null, heldStepNeed: held?.need ?? null },
-            ...(stepsByRunKey.get(key) ?? []),
+            ...steps,
         ];
         const origin = row.summary?.origin;
         const originSessionId = normalizeId(origin?.kind === 'direct' ? origin.originSessionId : null);
@@ -392,7 +409,7 @@ export function buildInboxWorkGroups(input: InboxWorkGroupsInput, previous?: rea
 function areInboxWorkItemsEqual(a: InboxWorkItem, b: InboxWorkItem): boolean {
     if (a.kind !== 'session' || b.kind !== 'session') return shallow(a, b);
     if (a.foldedUnderRunId !== b.foldedUnderRunId || a.failureRepresentedByRunKey !== b.failureRepresentedByRunKey
-        || a.failureSeenInRun !== b.failureSeenInRun
+        || a.failureSeenInRun !== b.failureSeenInRun || a.standsForRun !== b.standsForRun
         || a.entry.candidate.session !== b.entry.candidate.session) return false;
     if (!areSessionAppearanceColorsEqual(a.entry.appearanceColor, b.entry.appearanceColor)) return false;
     const candidate = a.entry.candidate;

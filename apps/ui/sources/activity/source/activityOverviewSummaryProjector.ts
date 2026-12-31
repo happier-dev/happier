@@ -8,6 +8,7 @@ import {
     readActivitySummaryFacts,
     type ActivityOverviewSummary,
     type ActivitySummaryFacts,
+    type AskingStepRun,
 } from './buildActivityOverviewFromSource';
 import type { ActivityAttentionSource } from './activityAttentionSourceTypes';
 import type { ActivitySourceProjectionInput } from './sharedActivitySourceProjection';
@@ -39,6 +40,7 @@ export function createActivityOverviewSummaryProjector(
     let needsYouCount = 0;
     // Entries holding the current soonest boundary; only losing one of them needs a rescan.
     let boundary: { ms: number | null; holders: number } = { ms: null, holders: 0 };
+    const askingStepRuns = new Map<string, AskingStepRun>();
     let nowMs = Date.now();
     const count = (facts: ActivitySummaryFacts, sign: 1 | -1) => {
         if (facts.attention) totalAttentionCount += sign;
@@ -60,7 +62,9 @@ export function createActivityOverviewSummaryProjector(
             return facts;
         },
         isSame: areActivitySummaryFactsEqual,
-        onChange: (_key, previous, next) => {
+        onChange: (key, previous, next) => {
+            if (next?.askingStepRun) askingStepRuns.set(key, next.askingStepRun);
+            else askingStepRuns.delete(key);
             if (previous) {
                 count(previous, -1);
                 if (previous.nextAttentionBoundaryMs !== null && previous.nextAttentionBoundaryMs === boundary.ms) {
@@ -95,7 +99,7 @@ export function createActivityOverviewSummaryProjector(
             }
             if (published && !changed && published.isDataReady === source.isDataReady) return published;
             published = { isDataReady: source.isDataReady, totalAttentionCount, inboxContentCount, inboxNeedsYouCount,
-                nextAttentionBoundaryMs: boundary.ms, workingCount, needsYouCount };
+                ...(askingStepRuns.size > 0 ? { askingStepRuns: [...askingStepRuns.values()] } : {}), nextAttentionBoundaryMs: boundary.ms, workingCount, needsYouCount };
             return published;
         },
         observeUnchangedSource: state => table.observeUnchangedSource(state),

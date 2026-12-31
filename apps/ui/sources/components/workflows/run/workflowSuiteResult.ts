@@ -19,6 +19,7 @@ import { t, type TranslationKeyNoParams } from '@/text';
 import {
     describeWorkflowInvocationLifecycle,
     describeWorkflowWaitDateStatus,
+    isWorkflowQuestionHold,
     NOT_SET_UP_MARKER,
     type WorkflowRecordedStatus,
     type WorkflowRunStatePresentation,
@@ -246,6 +247,10 @@ export function projectWorkflowRecordedStatuses(params: Readonly<{
 }>): ReadonlyMap<string, WorkflowRecordedStatus> {
     const statuses = new Map<string, WorkflowRecordedStatus>();
     for (const { id, lifecycle, waitDateOnly } of params.invocations) {
+        if (isWorkflowQuestionHold(lifecycle, params.progressById?.get(id))) {
+            const { variant, marker } = describeWorkflowInvocationLifecycle(lifecycle);
+            statuses.set(id, { label: t('tools.askUserQuestion.trayWaits'), variant, marker, named: false });
+        }
         if (lifecycle !== 'skipped' && waitDateOnly !== true) continue;
         const status = describeWorkflowWaitDateStatus(lifecycle, params.progressById?.get(id)?.wait ?? (lifecycle === 'skipped' ? undefined
             : readWorkflowAuthoredWait(params.definition, params.frozenChildren, params.structure.get(id))));

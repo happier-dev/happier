@@ -78,6 +78,17 @@ describe('the tests of a suite', () => {
         expect(status?.label.split(':')[0]).toBe(label);
     });
 
+    it.each([
+        ['a question', { execution: { kind: 'session' } }, 'tools.askUserQuestion.trayWaits'],
+        ['a permission', { execution: { kind: 'session' }, sessionPermissionPending: true }, undefined],
+        ['an approval of an Action', { execution: { kind: 'action' } }, undefined],
+    ] as const)('says that a step waits for an answer only for %s of its Session', (_name, progress, label) => {
+        const statuses = projectWorkflowRecordedStatuses({ definition: null, reviewers: new Map(), tests: [], structure: new Map(),
+            invocations: [createWorkflowInvocationIndexFixture({ id: 'held', lifecycle: 'waiting_for_approval' })],
+            progressById: new Map([['held', { blockKind: 'step', ...progress } as unknown as WorkflowProgressEnvelopeV1]]) });
+        expect(statuses.get('held')?.label).toBe(label);
+    });
+
     it('marks a test and its setup "Not set up" on their step rows, and leaves the step that stopped its own state', () => {
         const suite = project({ state: 'failed', errorCode: 'workflow_not_set_up', tests: [{ id: 'a', outcome: 'not_set_up' }] });
         const statuses = projectWorkflowRecordedStatuses({ definition: suite.definition, reviewers: new Map(), tests: suite.tests,

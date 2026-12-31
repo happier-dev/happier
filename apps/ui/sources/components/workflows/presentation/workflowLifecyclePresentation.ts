@@ -250,6 +250,11 @@ export function isWorkflowWaitForYouHold(
     return lifecycle === 'waiting_for_review' && context?.blockKind === 'wait';
 }
 
+/** A step whose own Session waits without a permission request asks the person a question, not for an approval. */
+export function isWorkflowQuestionHold(lifecycle: WorkflowInvocationLifecycleV1, progress: WorkflowProgressEnvelopeV1 | null | undefined): boolean {
+    return lifecycle === 'waiting_for_approval' && progress?.execution?.kind === 'session' && progress.sessionPermissionPending !== true;
+}
+
 export function resolveWorkflowInvocationWorkStatus(
     lifecycle: WorkflowInvocationLifecycleV1,
     context?: WorkflowInvocationLifecycleContext,
