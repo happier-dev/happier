@@ -314,10 +314,10 @@ function createHostedSessionHandle(host: RunningHost, trackingKey: string, sessi
     waitForCommandEnd: async signal => {
       if (active && await waitForStop(active.completion, signal)) return true;
       if (hostExit === undefined && !host.isRunning()) host.reportMissing();
-      // The retiring host may drop its Watch response before its process exits.
-      // Its existing handover observer settles the exact launch when it does.
-      if (handingOver) return await waitForStop(end.promise, signal) !== undefined;
-      return reportedCommandEnd || hostExit !== undefined;
+      if (reportedCommandEnd || hostExit !== undefined) return true;
+      // The Watch can close before the owned process or handover observer reports exit.
+      if (handingOver || (host.exited && signal)) return await waitForStop(end.promise, signal) !== undefined;
+      return false;
     },
     end: async (stop, stopSignal): Promise<LocalSessionHostEndResult> => {
       if (hostExit !== undefined || (!active && !host.isRunning())) return { status: 'host_unavailable' };

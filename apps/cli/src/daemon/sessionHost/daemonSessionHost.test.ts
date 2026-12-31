@@ -462,6 +462,18 @@ async function crashLatestHost(harness: Awaited<ReturnType<typeof createHarness>
   }
 }
 
+/** The crash tests release Stop by reporting the child exit, independent of fixture I/O time. */
+function controlHostedStopDeadline() {
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  const deadline = new AbortController();
+  const clock = vi.spyOn(AbortSignal, 'timeout').mockImplementation(ms =>
+    ms === configuration.daemonStopSessionWaitForExitMs ? deadline.signal : timeout(ms));
+  return () => {
+    clock.mockRestore();
+    deadline.abort();
+  };
+}
+
 function captureHeartbeat(
   daemon: Awaited<ReturnType<typeof createHarness>>,
   isHostMissing: () => boolean,
@@ -2436,6 +2448,7 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
     });
     harness.setExitObserver(observeHostedStartupExit(harness));
     const sessionId = 'hosted-startup-stop-host-loss';
+    const releaseDeadline = controlHostedStopDeadline();
     try {
       const { record, pending } = await startUnacknowledgedHostedSession(harness, sessionId);
       const stop = createStopSession({ trackedSessionsByKey: harness.tracked });
@@ -2448,6 +2461,7 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
       expect(record.hostedSession!.hasReportedCommandEnd()).toBe(false);
       expect(harness.tracked.has(record.trackingKey)).toBe(false);
     } finally {
+      releaseDeadline();
       finishCommand.resolve();
     }
   });
@@ -2468,6 +2482,7 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
       trackedSessionsByKey: harness.tracked,
       waitForTrackedRunnersExit: async () => { throw new Error('Hosted Stop must use its Session end observer'); },
     });
+    const releaseDeadline = controlHostedStopDeadline();
     try {
       onNextPeerRead = async () => {
         expect(harness.tracked.get(record.trackingKey)).toBe(record);
@@ -2479,6 +2494,7 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
       expect(harness.tracked.has(record.trackingKey)).toBe(false);
       expect(hosted.hasReportedCommandEnd()).toBe(false);
     } finally {
+      releaseDeadline();
       harness.releaseAll();
       host.process.emit('SIGTERM');
       await host.host.whenEnded;
