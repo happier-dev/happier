@@ -2532,7 +2532,7 @@ try {
       ? await readFile(cliCommandLogPath, 'utf-8')
       : '';
     assert.doesNotMatch(serviceCommands, /^daemon (?:stop|start)$/m);
-    assert.match(result.stdout, /daemon already running for stack home/);
+    assert.match(result.stderr, /daemon already running for stack home/);
   } finally {
     await rm(tmp, { recursive: true, force: true });
   }
