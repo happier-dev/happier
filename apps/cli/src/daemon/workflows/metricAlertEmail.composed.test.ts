@@ -51,6 +51,7 @@ import type { WorkflowActionTextBindingV1 } from '@happier-dev/protocol/workflow
 import { createWorkflowRunBirthKeysV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
 import { WorkflowRuntimeInterruption, workflowInvocationKey } from './coordinator';
 import { readPriorWorkflowAlertHistory } from './production';
+import { buildWorkflowActionContext } from './workflowActionContext';
 import { createPlainWorkflowRunKeyCensusFixture, createWorkflowRunStorageTestkit } from './workflowRunStorage.testkit';
 import { createInMemoryWorkflowCoordinatorStore, createTestWorkflowCoordinator } from './workflowCoordinator.testkit';
 
@@ -303,7 +304,7 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
           range: { kind: 'metric_series_range', granularity, seasonality: 'none', previewDays: 30 } } },
         { kind: 'action', id: 'notice', actionId: NOTIFICATION_NOTIFY_ME_ACTION_ID,
           input: { title: { kind: 'literal', value: 'Orders alert' }, message: granularity === 'hour' ? checkMessage : { kind: 'literal', value: authoredMessage },
-            ...(investigation ? { open: { kind: 'literal' as const, value: link } } : {}),
+            open: { kind: 'literal', value: link },
             ...(destination === 'email' ? { channelDestinations: { kind: 'literal' as const, value: [{
               channelId: email.channelId, destination: { ...email.destination,
                 newThread: { recipients: ['person@example.com'], subject: 'Happier health alert' } } }] } } : {}),
@@ -317,7 +318,7 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
       : { kind: 'host' as const } };
     const executionTarget = { kind: 'session' as const };
     const automationId = 'orders-check';
-    const triggerId = 'daily';
+    const triggerId = 'c0aecc53-6cca-4a2d-b103-f3d0947abedf';
     const accept = async (definition: WorkflowDefinitionV1, runId: string) => {
       const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition, context: {
         source: { kind: 'automation', automationId }, inputs: {}, machineId, executionTarget,
@@ -380,11 +381,20 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
           starts.push({ runId, input: input.values });
           return { kind: 'completed', result: 'Investigated' };
         },
-        action: { executor, buildContext: async () => ({ surface: 'agent', authority: 'account_automation', runtimeAccountId: accountId,
-          serverId: serverIdentityId, serverIdentityId, actionCaller: { kind: 'workflowRun', runId, authorization }, bypassApprovals: true }),
+        action: { executor, buildContext: async execution => {
+          const homeContext = { runtimeAccountId: accountId, serverId: serverIdentityId, serverIdentityId, bypassApprovals: true };
+          if (!investigation) return { ...buildWorkflowActionContext(execution), ...homeContext };
+          // This investigation fixture supplies the action context for its API principal without running external API admission.
+          const { source, automationCause } = execution;
+          if (source?.kind !== 'automation' || !automationCause) throw new Error('Missing admitted check cause');
+          return { ...homeContext, surface: 'agent', authority: 'account_automation', actionCaller: {
+            kind: 'workflowRun', runId: execution.runId, authorization: execution.authorization,
+            automation: { automationId: source.automationId, cause: automationCause },
+          } };
+        },
           observeRun: async () => { throw new Error('No detached Run expected'); } } });
       const run = () => coordinator.run({ runId, definition: snapshot.definition, inputs: {}, executionTarget, authorization: snapshot.authorization,
-        materializedLeaves: snapshot.materializedLeaves,
+        source: snapshot.source, materializedLeaves: snapshot.materializedLeaves,
         automationCause: AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'schedule', triggerId, triggerRevision: 1,
           occurredAt: scheduledFor, evidence: { scheduledFor }, occurrenceKey: 'A'.repeat(43) }) });
       const savedMessage = () => {
@@ -537,7 +547,9 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
       }
       const [retried] = (await home.readInbox()).items;
       expect(retried?.artifactId).toBe(refusedNoticeId);
-      const { metricCurve } = await home.openNotice(retried!.artifactId);
+      const retriedNotice = await home.openNotice(retried!.artifactId);
+      expect(retriedNotice.source).toMatchObject({ open: link, check: { automationId, triggerId } });
+      const { metricCurve } = retriedNotice;
       expect(metricCurve.points[metricCurve.pointIndex].value).toBe(40);
       await look('still-breaching', 3);
       expect(home.noticeWrites()).toBe(writesBeforeCrossing + 2);
@@ -586,6 +598,15 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
         expect(starts.slice(beforeFreshStart)).toEqual([{ runId: 'crossing-after-fresh-look', input: [expect.objectContaining({
           value: 64, limit: 35, period: { from: jump + 12 * unit, to: jump + 13 * unit },
         })] }]);
+      }
+      for (const { artifactId } of (await home.readInbox()).items) {
+        expect(await home.openNotice(artifactId)).toMatchObject({ source: { check: { automationId, triggerId } } });
+      }
+      if (mode === 'e2ee') {
+        const retainedRows = JSON.stringify([...home.rows.values()]);
+        expect(retainedRows).not.toContain('Daily orders');
+        expect(retainedRows).not.toContain('metricCurve');
+        expect(retainedRows).not.toContain(triggerId);
       }
       return;
     }
@@ -739,16 +760,20 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
     const crossings = inbox.items.filter(item => item.header.title === 'Orders alert');
     expect(crossings).toEqual(Array.from({ length: 2 }, () => expect.objectContaining({
       header: expect.objectContaining({ title: 'Orders alert', type: 'blocked', body: 'Daily orders changed',
-        source: expect.objectContaining({ kind: 'host', topic: 'notify_me' }) }),
+        source: expect.objectContaining({ kind: 'host', topic: 'notify_me', check: { automationId, triggerId } }) }),
     })));
     expect(inbox.items.filter(item => item.header.title === 'Back to normal: Orders alert')).toEqual(
       Array.from({ length: 2 }, () => expect.objectContaining({ header: expect.objectContaining({ type: 'update' }) })),
     );
+    for (const { artifactId } of inbox.items) {
+      expect(await home.openNotice(artifactId)).toMatchObject({ source: { check: { automationId, triggerId } } });
+    }
     expect(email.sent).toEqual([]);
     if (mode === 'e2ee') {
       const retainedRows = JSON.stringify([...home.rows.values()]);
       expect(retainedRows).not.toContain('Daily orders changed');
       expect(retainedRows).not.toContain('metricCurve');
+      expect(retainedRows).not.toContain(triggerId);
     } else {
       workbench.recordPeriod(period(0), 999, 8);
       for (const [id, curve] of capturedNotices) {
@@ -767,6 +792,7 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
     const ordinaryBody = await home.openNotice(ordinaryNotice.artifactId);
     expect(ordinaryBody).toMatchObject({ type: 'update' });
     expect(ordinaryBody).not.toHaveProperty('metricCurve');
+    expect(ordinaryBody).not.toHaveProperty('source.check');
   } finally {
     await runtime.dispose();
     await views.dispose();

@@ -35,7 +35,7 @@ import { AccountNoticeRecoveryChoices } from '@/components/inbox/cards/AccountNo
 import { readAccountNoticeMetricCurve, type AccountNoticeArtifact } from '@/sync/domains/artifacts/usageNoticeArtifacts';
 import { MachineVitalsNoticeInboxRow, readMachineVitalsNotice } from '@/components/inbox/cards/MachineVitalsNoticeInboxRow';
 import { InboxReadySessionRow } from '@/components/inbox/InboxReadySessionRow';
-import { InboxNumberMark, InboxNumberNotice, readNumberNoticeView } from '@/components/inbox/cards/InboxNumberNotice';
+import { InboxNumberMark, InboxNumberNotice, readNumberNoticeSource } from '@/components/inbox/cards/InboxNumberNotice';
 import { MachineSignInAction, MachineSignInFailureLine, useMachineSignInConfirmation } from '@/components/inbox/cards/MachineSignInConfirm';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
@@ -208,10 +208,10 @@ const InboxItemRow = React.memo(function InboxItemRow(props: Readonly<{
     }, [dismissNotice, item]);
     // Where it comes from leads the line, unless the title already says it.
     const source = item.sourceLabel ?? (item.source.displayName && item.source.displayName !== item.title ? item.source.displayName : null);
-    const numberView = props.page ? readNumberNoticeView(noticeEntry?.header) : null;
-    const numberScope = useActiveServerAccountScope(item.source.serverId, numberView !== null);
-    const curve = React.useMemo(() => numberView !== null && noticeEntry
-        ? readAccountNoticeMetricCurve(noticeEntry.artifact, numberScope?.accountId) : undefined, [noticeEntry, numberScope?.accountId, numberView]);
+    const numberNotice = props.page ? readNumberNoticeSource(noticeEntry?.header) : null;
+    const numberScope = useActiveServerAccountScope(item.source.serverId, numberNotice !== null);
+    const curve = React.useMemo(() => numberNotice !== null && noticeEntry
+        ? readAccountNoticeMetricCurve(noticeEntry.artifact, numberScope?.accountId) : undefined, [noticeEntry, numberScope?.accountId, numberNotice]);
     const confirmation = useMachineSignInConfirmation(item.machineSignIn, props.confirmMachineSignIn);
     const signIn = item.machineSignIn && props.confirmMachineSignIn ? (
         <MachineSignInAction confirmation={confirmation} onOpen={() => { void open(); }} testID={`inbox.item.${item.key}.confirm`} />
@@ -255,8 +255,8 @@ const InboxItemRow = React.memo(function InboxItemRow(props: Readonly<{
                 testID={`inbox.item.${item.key}.recovery`} />
         ) : undefined}
         onPress={onPress} />;
-    return curve && numberView !== null
-        ? <InboxNumberNotice row={row} onOpenCheck={route => { void openCheck(route); }} testID={`inbox.item.${item.key}.number`} title={item.title} curve={curve} artifactId={numberView}
+    return curve && numberNotice !== null
+        ? <InboxNumberNotice row={row} onOpenCheck={route => { void openCheck(route); }} testID={`inbox.item.${item.key}.number`} title={item.title} curve={curve} checkIdentity={numberNotice.check}
             itemKey={item.key} noticeId={item.source.id} sentence={fact ?? item.title} route={item.pageRoute} asked={props.investigated}
             serverId={item.source.serverId} phone={props.narrow} menu={noticeMenu} onOpen={() => { void open(); }} />
         : row(open);

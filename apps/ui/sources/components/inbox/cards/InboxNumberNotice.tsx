@@ -2,6 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { AccountNoticeArtifactHeaderV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+import type { AutomationTriggerReferenceV1 } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import type { WorkflowMetricNoticeCurveV1 } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import { HAPPIER_WORK_PAGE_ROW_METRICS } from '@happier-dev/plugin-ui/presentation';
 
@@ -13,9 +14,8 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { resolvePressTriggerAnchor } from '@/components/ui/popover/resolvePointerMenuAnchor';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { CheckToldChart, isToldPastLimit } from '@/components/workflows/checks/CheckToldChart';
-import { monitoringMetricCheckActions, projectMonitoringMetricChecks } from '@/components/workflows/checks/monitoringMetricChecks';
+import { findMonitoringMetricCheck, monitoringMetricCheckActions, projectMonitoringMetricChecks } from '@/components/workflows/checks/monitoringMetricChecks';
 import { buildNumberCheckHref } from '@/components/workflows/checks/numberCheckRoute';
-import { readViewChecks } from '@/components/workflows/checks/viewCheck';
 import { useWorkflowTriggerSets } from '@/components/workflows/triggers/useWorkflowTriggerSets';
 import { useHappyAction } from '@/hooks/ui/useHappyAction';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -30,24 +30,22 @@ import { InvestigationStart } from '../investigation/InvestigationStart';
 const n = 'projects.deployments.monitoring.metric' as const;
 const ACCOUNT_CHECKS = { scope: 'account_all' } as const;
 
-/** The View a notice of a number tells about; null for every other notice. */
-export function readNumberNoticeView(header: AccountNoticeArtifactHeaderV1 | undefined): string | null {
+export function readNumberNoticeSource(header: AccountNoticeArtifactHeaderV1 | undefined) {
   const source = header?.source;
-  return source?.kind === 'host' && source.topic === 'notify_me' && source.open?.kind === 'data_view' ? source.open.artifactId : null;
+  return source?.kind === 'host' && source.topic === 'notify_me' && source.open?.kind === 'data_view' ? source : null;
 }
 
 /** This Home's own check behind a notice, once it is read; without it the notice still draws, only its check can't be changed here. */
-function useNoticeCheck(artifactId: string, title: string, serverId: string) {
+function useNoticeCheck(identity: AutomationTriggerReferenceV1 | undefined, serverId: string) {
   const presented = useLayoutPresentationActive();
   const active = useActiveServerAccountScopeLifetime();
   const lifetime = active && areServerProfileIdentifiersEquivalent(active.scope.serverId, serverId) ? active : null;
-  const { sets } = useWorkflowTriggerSets(lifetime ? ACCOUNT_CHECKS : null, lifetime, { demanded: presented });
+  const { sets } = useWorkflowTriggerSets(lifetime && identity ? ACCOUNT_CHECKS : null, lifetime, { demanded: presented });
   const metric = React.useMemo(() => {
-    const checks = readViewChecks(sets, artifactId);
-    const named = checks.filter((check) => (check.kind === 'window' && check.looker === 'computer' ? check.value.title : check.set.name) === title);
-    const check = named.length === 1 ? named[0] : checks.length === 1 ? checks[0] : undefined;
-    return check && projectMonitoringMetricChecks([check.set]).find(({ triggerId }) => triggerId === check.triggerId);
-  }, [artifactId, sets, title]);
+    if (!identity) return undefined;
+    const set = sets.find(candidate => candidate.automationId === identity.automationId);
+    return set && findMonitoringMetricCheck(projectMonitoringMetricChecks([set]), identity);
+  }, [identity, sets]);
   const actions = React.useMemo(() => lifetime && monitoringMetricCheckActions(lifetime), [lifetime]);
   return metric?.canChange && actions ? { metric, actions } : null;
 }
@@ -81,7 +79,7 @@ export const InboxNumberNotice = React.memo(function InboxNumberNotice(props: Re
   testID: string;
   title: string;
   curve: WorkflowMetricNoticeCurveV1;
-  artifactId: string;
+  checkIdentity?: AutomationTriggerReferenceV1;
   serverId: string;
   phone: boolean;
   /** The Inbox row and stored notice an Agent is asked about, with what the notice says and where its chart is. */
@@ -100,7 +98,7 @@ export const InboxNumberNotice = React.memo(function InboxNumberNotice(props: Re
   onOpen: () => void;
 }>) {
   const { onOpen, onOpenCheck, phone, testID } = props;
-  const check = useNoticeCheck(props.artifactId, props.title, props.serverId);
+  const check = useNoticeCheck(props.checkIdentity, props.serverId);
   const [resuming, resume] = useHappyAction(async () => { if (check) await check.actions.resume(check.metric); });
   const kind = check?.metric.state.kind;
   const pause = check?.actions.pause;

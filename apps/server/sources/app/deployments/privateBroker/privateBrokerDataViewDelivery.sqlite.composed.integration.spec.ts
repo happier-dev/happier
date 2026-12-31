@@ -1057,7 +1057,8 @@ it.each([
             expect(await inbox(installedAccount.id)).toHaveLength(0);
             const opened = await openNotice(notices[0]!);
             const dataView = { artifactId: armedAnalytics.viewArtifactId, revision: analyticsView.revision };
-            const source = { kind: 'host', topic: 'notify_me', open: { kind: 'data_view', ...dataView } };
+            const source = { kind: 'host', topic: 'notify_me', open: { kind: 'data_view', ...dataView },
+                check: { automationId: analyticsAutomation, triggerId: analyticsTrigger } };
             const crossingTitle = 'Orders per day is below 753,891';
             const crossingBody = "It's 641927. You wanted to know below 753,891.";
             const recoveryTitle = 'Orders per day is back to normal';

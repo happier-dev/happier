@@ -10,6 +10,7 @@ import type { NotificationsNotifyMeResultV1 } from '@happier-dev/protocol/accoun
 import type { NotificationAttachment } from '@happier-dev/plugin-sdk/notifications';
 import { resolvePluginInvocationSecretCustody, resolveRequesterSavedSecretActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { AutomationTriggerReferenceV1Schema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { readWorkflowPrivateNotice } from '@/daemon/workflows/workflowActionAdmission';
 import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { createRequesterSettingsUnavailableError } from '@/settings/secrets/savedSecretOperationContext';
@@ -300,10 +301,14 @@ function createCliNotificationActionDepsForHost(
         const home = params.savedSecretOperationContext?.serverHttpBaseUrl ?? params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl();
         const metricNotice = notice?.kind === 'list' ? undefined : notice;
         const metricCurve = metricNotice?.curve;
+        const automation = context.actionCaller?.kind === 'workflowRun' ? context.actionCaller.automation : undefined;
+        const check = metricCurve && automation?.cause.kind === 'trigger'
+          ? AutomationTriggerReferenceV1Schema.parse({ automationId: automation.automationId, triggerId: automation.cause.triggerId })
+          : undefined;
         return runWithServerHttpBaseUrl(home, () => store.writeNotice({
           accountId,
           source: { kind: 'host', topic: 'notify_me', actionRequestId: metricNotice?.occurrenceRequestId ?? context.actionRequestId ?? randomUUID(),
-            ...(open ? { open } : {}) },
+            ...(open ? { open } : {}), ...(check ? { check } : {}) },
           title: input.title || 'Workflow update',
           ...(input.allowTaskWork ? { recoveryChoices: [{
             actionId: INTERNAL_TASK_EDIT_ACTION_ID_V1, label: 'Allow new work', input: { ...input.allowTaskWork, fields: { hold: null } },

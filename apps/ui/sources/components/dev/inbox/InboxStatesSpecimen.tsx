@@ -13,6 +13,7 @@ import type { InboxModel } from '@/hooks/inbox/useInboxModel';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
+import { AutomationTriggerReferenceV1Schema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { AccountNoticeArtifactBodyV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import type { WorkflowMetricNoticeCurveV1 } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -126,6 +127,10 @@ function failedStep(id: string, at: number, sessionId: string | null, facts: Rea
     body: JSON.stringify(request), headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: at - MINUTE, updatedAt: at };
 }
 
+export const INBOX_SPECIMEN_BASKETS_CHECK = AutomationTriggerReferenceV1Schema.parse({
+  automationId: 'baskets', triggerId: 'c0aecc53-6cca-4a2d-b103-f3d0947abedf',
+});
+
 const FELL = [62, 61, 63, 60, 62, 61, 58, 60, 62, 62, 63, 41];
 const DAY = 86_400_000;
 
@@ -133,7 +138,8 @@ const DAY = 86_400_000;
 function numberNotices(now: number, scope: ServerAccountScope | null) {
   const today = Math.floor(now / DAY) * DAY;
   const notice = (id: string, title: string, body: string, values: readonly number[], at: number, limit?: WorkflowMetricNoticeCurveV1['limit'], type: 'blocked' | 'update' = 'blocked') => {
-    const source = { kind: 'host', topic: 'notify_me', actionRequestId: id, open: { kind: 'data_view', artifactId: `view-${id}`, revision: 1 } } as const;
+    const source = { kind: 'host', topic: 'notify_me', actionRequestId: id, open: { kind: 'data_view', artifactId: `view-${id}`, revision: 1 },
+      ...(id === 'specimen-baskets' ? { check: INBOX_SPECIMEN_BASKETS_CHECK } : {}) } as const;
     const artifact = createAccountNoticeArtifactFixture({ id, createdAt: at, sourceServerId: scope?.serverId ?? SERVER,
       ...(scope ? { ownerAccountId: scope.accountId } : {}), header: { title, body, source, page: undefined, type },
       body: JSON.stringify(AccountNoticeArtifactBodyV1Schema.parse({ v: 1, source, type, resolved: false, body, metricCurve: {

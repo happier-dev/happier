@@ -1,3 +1,4 @@
+import { AutomationTriggerReferenceV1Schema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { computeCanonicalDomainSeparatedHexDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import type { BrokerDataViewPrivateAlertResultV1 } from '@happier-dev/protocol/dataViews/brokerDataViewDeliveryV1';
 import type { PushTapRouteV1 } from '@happier-dev/protocol/push/pushTapRouteDataV1';
@@ -66,7 +67,9 @@ export async function publishHomeDataViewNotice({
     const notice = await writeAccountNoticeOnce({ accountId, title, logModule: 'home-monitor', plainPresentation,
         plainMetricCurve: metricCurve,
         body: { v: 1, type: kind === 'deliver' ? 'blocked' : 'update', resolved: false,
-            source: { kind: 'host', topic: 'notify_me', actionRequestId: noticeId, open: { kind: 'data_view', ...dataView } },
+            source: { kind: 'host', topic: 'notify_me', actionRequestId: noticeId, open: { kind: 'data_view', ...dataView },
+                ...(missing ? {} : { check: AutomationTriggerReferenceV1Schema.parse({ automationId, triggerId }) }),
+            },
         },
     }, noticeId).catch(error => {
         warn({ module: 'home-monitor', runId, errorName: error instanceof Error ? error.name : undefined },

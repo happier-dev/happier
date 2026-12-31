@@ -1,3 +1,4 @@
+import { AutomationTriggerReferenceV1Schema } from '../automations/automationTriggerIdentity.js';
 import { DiscussionMessageRefV1Schema } from '../discussions/references.js';
 import { INTERNAL_TASK_EDIT_ACTION_ID_V1 } from '../actions/internalTaskActionIdsV1.js';
 import { NotificationsNotifyMeOpenV1Schema } from '../account/notifications/notifyMeV1.js';
@@ -165,7 +166,8 @@ export const AccountNoticeSourceV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ kind: z.literal('plugin'), pluginId: z.string().check(z.minLength(1)), itemId: z.string().check(z.minLength(1)) }),
   z.strictObject({ kind: z.literal('host'), topic: z.enum(['connected_service_usage', 'resource_limit']) }),
   z.strictObject({ kind: z.literal('host'), topic: z.literal('notify_me'),
-    actionRequestId: z.string().check(z.minLength(1)), open: z.optional(NotificationsNotifyMeOpenV1Schema) }),
+    actionRequestId: z.string().check(z.minLength(1)), open: z.optional(NotificationsNotifyMeOpenV1Schema),
+    check: z.optional(AutomationTriggerReferenceV1Schema) }),
   z.strictObject({ kind: z.literal('host'), topic: z.literal('account_sign_in') }),
   z.strictObject({ kind: z.literal('host'), topic: z.literal('backup_vault') }),
   z.strictObject({ kind: z.literal('host'), topic: z.literal('community_index_report') }),

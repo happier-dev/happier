@@ -22,13 +22,16 @@ const routerPush = vi.hoisted(() => vi.fn());
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: { push: routerPush } }).module);
 // The list's own window needs a measured screen; the testkit paints it.
 vi.mock('@legendapp/list/react-native', async () => (await import('@/dev/testkit/mocks/legendList')).createLegendListModuleMock({ renderItems: true }));
-const { InboxStatesSpecimen } = await import('@/components/dev/inbox/InboxStatesSpecimen');
+const { INBOX_SPECIMEN_BASKETS_CHECK, InboxStatesSpecimen } = await import('@/components/dev/inbox/InboxStatesSpecimen');
 const { ListPresentationProvider } = await import('@/components/ui/lists/listPresentation');
 const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
 const { InvestigationStart } = await import('@/components/inbox/investigation/InvestigationStart');
 const { registerInboxInvestigation } = await import('@/components/inbox/investigation/inboxInvestigationMembership');
 
-const TRIGGER = 'c0aecc53-6cca-4a2d-b103-f3d0947abedf';
+const { automationId: BASKETS, triggerId: TRIGGER } = INBOX_SPECIMEN_BASKETS_CHECK;
+const SIBLING_TRIGGER = 'c05a0de6-772d-4c3f-9642-1316723ef26f';
+const BASKETS_NAME = 'Fewer baskets are bought';
+const { getStorage } = await import('@/sync/domains/state/storage');
 const disposals: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const dispose of disposals.splice(0).reverse()) await dispose(); });
 
@@ -37,15 +40,22 @@ const requested: string[] = [];
 /** The curves that are drawn, each under its own notice. */
 const drawnCurves = (screen: Awaited<ReturnType<typeof renderScreen>>) => screen.root
   .findAll((node) => String(node.props.testID ?? '').endsWith('.number.chart') && node.props.curve !== undefined).map((node) => node.props.curve);
-/** Nora's Home, with one check of the View the first notice is about. */
-async function home() {
+async function home(variant: 'original' | 'same-name' | 'renamed' | 'removed' | 'removed-trigger' = 'original') {
   await loadSyncSingletonForTests();
-  const { executionRecipe: _recipe, ...stored } = createWorkflowAutomationDetailFixture({ id: 'baskets', revision: 1, triggerId: TRIGGER });
-  const automation = AutomationDefinitionDetailSchema.parse({ ...stored, enabled: true, name: 'Baskets that are bought', assignments: [],
+  const { executionRecipe: _recipe, ...stored } = createWorkflowAutomationDetailFixture({ id: BASKETS, revision: 1, triggerId: TRIGGER });
+  const automation = AutomationDefinitionDetailSchema.parse({ ...stored, enabled: true, name: variant === 'renamed' ? 'Baskets that are bought today' : BASKETS_NAME, assignments: [],
     hostedDataViewArtifactId: 'view-specimen-baskets', observationOnly: { kind: 'observationOnly', templateVersion: 1, hostedDataViewAlert: {
       condition: { kind: 'threshold', threshold: 50, direction: 'below', seasonality: 'none', cooldownMs: 900_000,
         series: { kind: 'result', producer: { blockId: 'data-view', scope: { kind: 'current' } }, path: [] } },
       destination: { connectionId: '38ab58f5-3db7-4e56-8e55-741a57e2cc16', endpoint: { kind: 'direct', audience: 'direct', id: '12345' } } } } });
+  const sameView = AutomationDefinitionDetailSchema.parse({ ...automation, id: 'baskets-sibling',
+    name: BASKETS_NAME, triggers: [{ ...automation.triggers[0], id: SIBLING_TRIGGER }] });
+  const signups = AutomationDefinitionDetailSchema.parse({ ...sameView, id: 'signups',
+    name: 'Newsletter signups', hostedDataViewArtifactId: 'view-specimen-signups' });
+  const automations = variant === 'original' ? [automation, signups] : variant === 'removed' ? [sameView]
+    : variant === 'removed-trigger' ? [{ ...automation, triggers: sameView.triggers }] : [automation, sameView];
+  requested.length = 0;
+  routerPush.mockClear();
   const account = await restoreServerAccountForTest({ serverUrl: `https://check-notice-${crypto.randomUUID()}.test`, accountId: 'nora',
     request: async (url) => {
       const { pathname } = new URL(String(url));
@@ -62,13 +72,28 @@ async function home() {
       if (pathname === '/v1/account/encryption/currentness') return json({ mode: 'plain', version: 1, signingKeyFingerprint: null,
         contentKeyFingerprint: null, updatedAt: 0, recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' } });
       if (pathname === '/v2/account/settings') return json({ content: null, version: 0 });
-      if (pathname === '/v3/automations' || pathname === '/v3/automations/query') return json({ automations: [automation], nextCursor: null });
+      if (pathname === '/v3/automations' || pathname === '/v3/automations/query') return json({ automations, nextCursor: null });
       return json({ error: 'route_not_found' }, 404);
     } });
   disposals.push(() => account.dispose());
   return account;
 }
 
+function noticeButtons(screen: Awaited<ReturnType<typeof renderScreen>>, word: string) {
+  return [...new Set(screen.root.findAll((node) => String(node.props.testID ?? '').endsWith(`.number.${word}`))
+    .map((node) => node.props.testID as string))];
+}
+
+async function openNoticeRow(screen: Awaited<ReturnType<typeof renderScreen>>, id: string) {
+  routerPush.mockClear();
+  const row = screen.root.findAll((node) => /^inbox\.item\./u.test(String(node.props.testID ?? '')) && String(node.props.testID).endsWith(id)
+    && typeof node.props.onPress === 'function')[0]!;
+  await act(async () => { await row.props.onPress(); });
+  await waitForHomeGovernance(() => expect(routerPush).toHaveBeenCalled());
+  return String(routerPush.mock.calls[0]?.[0]);
+}
+
+const basketsCheckRoute = `/monitoring/check?automation=${BASKETS}&trigger=${TRIGGER}`;
 
 it('draws a number’s notice on the numbers it was written with, and lets the person change only a check that is theirs', async () => {
   await home();
@@ -79,8 +104,7 @@ it('draws a number’s notice on the numbers it was written with, and lets the p
   // Needs you begins with what has waited longest.
   expect(curves.map((curve) => curve.points[curve.pointIndex].value)).toEqual([12, 41]);
   expect(curves.map((curve) => curve.limit)).toEqual([undefined, { value: 50, side: 'below' }]);
-  const buttons = (word: string) => [...new Set(screen.root.findAll((node) => String(node.props.testID ?? '').endsWith(`.number.${word}`))
-    .map((node) => node.props.testID as string))];
+  const buttons = (word: string) => noticeButtons(screen, word);
   expect(buttons('open')).toEqual([]);
   expect(buttons('ask')).toHaveLength(2);
   await waitForHomeGovernance(() => expect(buttons('pause')).toEqual([expect.stringContaining('specimen-baskets')]));
@@ -90,17 +114,31 @@ it('draws a number’s notice on the numbers it was written with, and lets the p
   const press = screen.root.findAll((node) => String(node.props.testID ?? '').endsWith('specimen-baskets.number.chart') && typeof node.props.onPress === 'function')[0]!;
   await act(async () => { await press.props.onPress(); });
   expect(String(routerPush.mock.calls[0]?.[0])).toContain('view-specimen-baskets');
-  // The title leads to the check itself; a notice whose check isn't on this Home still leads to its View.
-  const openRow = async (id: string) => {
-    routerPush.mockClear();
-    const row = screen.root.findAll((node) => /^inbox\.item\./u.test(String(node.props.testID ?? '')) && String(node.props.testID).endsWith(id) && typeof node.props.onPress === 'function')[0]!;
-    await act(async () => { await row.props.onPress(); });
-    await waitForHomeGovernance(() => expect(routerPush).toHaveBeenCalled());
-    return String(routerPush.mock.calls[0]?.[0]);
-  };
-  expect(await openRow('specimen-baskets')).toMatch(new RegExp(`^/monitoring/check\\?automation=baskets&trigger=${TRIGGER}`, 'u'));
+  // The title leads to the check itself. An unbound notice still leads to its View even with a check on that View.
+  expect(await openNoticeRow(screen, 'specimen-baskets')).toContain(basketsCheckRoute);
   const other = buttons('ask').map((id) => id.slice(0, -'.number.ask'.length)).find((id) => !id.endsWith('specimen-baskets'))!;
-  expect(await openRow(other)).toContain('/view-specimen-signups?');
+  expect(await openNoticeRow(screen, other)).toContain('/view-specimen-signups?');
+}, 60_000);
+
+it.each([
+  ['same-name', true],
+  ['renamed', true],
+  ['removed', false],
+  ['removed-trigger', false],
+] as const)('keeps the chart and targets its exact check after %s', async (variant, checkExists) => {
+  await home(variant);
+  const screen = await renderScreen(<ListPresentationProvider value="page"><InboxStatesSpecimen scene="number" /></ListPresentationProvider>);
+  disposals.push(() => screen.unmount());
+  await waitForHomeGovernance(() => {
+    expect(drawnCurves(screen).map(curve => curve.points[curve.pointIndex].value)).toEqual([12, 41]);
+    const sets = getStorage().getState().workflowTriggerSetsById;
+    expect(sets[variant === 'removed-trigger' ? BASKETS : 'baskets-sibling']?.triggers.map(trigger => trigger.id)).toContain(SIBLING_TRIGGER);
+    const expected = checkExists ? [expect.stringContaining('specimen-baskets')] : [];
+    expect(noticeButtons(screen, 'pause')).toEqual(expected);
+    expect(noticeButtons(screen, 'change')).toEqual(expected);
+  });
+  const route = await openNoticeRow(screen, 'specimen-baskets');
+  expect(route).toContain(checkExists ? basketsCheckRoute : '/view-specimen-baskets?');
 }, 60_000);
 
 it('draws a number that is back within its limit under Updates', async () => {
