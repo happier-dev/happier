@@ -1,3 +1,4 @@
+import { HostedRunStartedByV1Schema } from '../sessions/relations/startedByV1.js';
 import { TriageEntryRefV1Schema } from '../tasks/entryRefV1.js';
 import { RegistryCopyLineageV1Schema, StorePublishedAsV1Schema } from '../registries/registryCopyLineageSchemasV1.js';
 import { StoreWorkflowAutomationRecipeV1Schema } from '../registries/storeWorkflowAutomationRecipeV1.js';
@@ -336,6 +337,7 @@ const workflowMaterializationFields = () => ({
 export const WorkflowAcceptedOriginV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('direct'),
   originSessionId: zMini.optional(preservedBoundedNfcString(191, 'Session ids')),
+  executionRunStarter: z.optional(HostedRunStartedByV1Schema),
   discussion: z.optional(WorkflowDiscussionOriginV1Schema),
   actionRequestAttributionV1: z.optional(ActionRequestAttributionV1Schema),
   /** The Review owner started this round with the accepted Workflow inputs. */

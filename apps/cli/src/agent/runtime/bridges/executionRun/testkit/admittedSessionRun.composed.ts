@@ -147,6 +147,8 @@ type AdmittedSessionRunOptions = Readonly<{
   machineId?: string;
   profileIntent?: 'memory_hints' | 'review';
   directOwner?: boolean;
+  onWorkflowReturnAccepted?: (work: { workflowRunId: string }) => void;
+  onSessionPending?: (request: Extract<import('@happier-dev/protocol').SessionPendingEnqueueByMachineRequestV1, { v: 1 }>) => void;
   sharedWorktreeFilesystemEffect?: import('@/rpc/handlers/fileSystem/sessionDirectoryEffect').OpenSessionDirectoryEffect;
   sharedWorktreeAgentIsolation?: NonNullable<AdmittedSessionRunOptions['machineRunAgentIsolation']>;
   /** The daemon's answer to a `directOwner` Run that names a Provider connection. */
@@ -493,9 +495,12 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
   });
   const activityHome = createSessionRuntimeActivityHomeStub({ machineId: attribution.machineId });
   const transcriptHome = createSessionTranscriptHomeStub();
-  const savedTranscript = new Map<string, ReturnType<typeof SessionTranscriptObservationInputSchema.parse>>();
+  // One transcript, as Home keeps it: messages and what the host saved share one order.
+  let transcriptSeq = 0;
+  const savedTranscript = new Map<string, ReturnType<typeof SessionTranscriptObservationInputSchema.parse> & { id: string; seq: number }>();
   const committedPendingInputs: Array<{ id: string; seq: number; localId: string; content: SessionMessageContent;
-    sidechainId: string; deliveryResolution?: SessionMessageDeliveryResolutionV1; createdAt: number; updatedAt: number }> = [];
+    sidechainId: string; messageRole: 'user'; deliveryResolution?: SessionMessageDeliveryResolutionV1; createdAt: number; updatedAt: number;
+    inputAdmissionReceipt?: Parameters<Parameters<typeof createRetainedPendingHome>[0]['commit']>[0]['inputAdmissionReceipt'] }> = [];
   const runPendingSender = options?.runPendingSender;
   const pendingAuthor = runPendingSender === 'shared editor' ? randomUUID() : accountId;
   // Home always answers a Run's queue; a finishing one-shot Run asks it for waiting messages.
@@ -522,8 +527,9 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
     commit: input => {
       const message = { localId: input.localId, content: input.content,
         ...(input.deliveryResolution ? { deliveryResolution: input.deliveryResolution } : {}),
-        id: randomUUID(), seq: committedPendingInputs.length + 1, createdAt: 1, updatedAt: 1 };
-      committedPendingInputs.push({ ...message, sidechainId: input.sidechainId });
+        id: randomUUID(), seq: ++transcriptSeq, createdAt: 1, updatedAt: 1 };
+      committedPendingInputs.push({ ...message, sidechainId: input.sidechainId, messageRole: 'user',
+        ...(input.inputAdmissionReceipt ? { inputAdmissionReceipt: input.inputAdmissionReceipt } : {}) });
       return message;
     },
   });
@@ -610,7 +616,8 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
         ? createSessionTurnMutationAppliedSocketAck(SessionTurnMutationV1Schema.parse(args[0]))
         : pendingHome.answer(event, args[0]) ?? activityHome.answer(event, args[0]) ?? transcriptHome.answer(event, args[0]);
       for (const observation of observations) {
-        if (options?.transcriptSaveFault) savedTranscript.set(observation.localId, observation);
+        const saved = savedTranscript.get(observation.localId);
+        savedTranscript.set(observation.localId, { ...observation, id: saved?.id ?? randomUUID(), seq: saved?.seq ?? ++transcriptSeq });
         options?.observeTranscriptObservation?.(observation);
         await options?.beforeTranscriptAck?.();
       }
@@ -732,8 +739,13 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
       return message ? { message } : reply.code(404).send({ error: 'Message not found' });
     });
   }
+  if (options?.parentRuntime || options?.directOwner && !options.replayTranscript) {
+    home.get<{ Querystring: { sidechainId?: string } }>('/v1/sessions/admitted-session/messages', async request => ({
+      messages: [...committedPendingInputs, ...savedTranscript.values()]
+        .filter(row => !request.query.sidechainId || row.sidechainId === request.query.sidechainId)
+        .sort((left, right) => right.seq - left.seq), hasMore: false, nextBeforeSeq: null, nextAfterSeq: null }));
+  }
   if (options?.parentRuntime) {
-    home.get('/v1/sessions/admitted-session/messages', async () => ({ messages: [...committedPendingInputs, ...savedTranscript.values()] }));
     home.patch('/v2/sessions/admitted-session', async (request, reply) => {
       if (!parentSessionRow) return reply.code(404).send({ error: 'session-not-found' });
       const patch = SessionMetadataTuplePatchV1Schema.parse(request.body);
@@ -1313,13 +1325,23 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
     agentState: parentTuple.agentState, agentStateVersion: initialParentSession.agentStateVersion,
     encryptionMode: 'plain', share: null, ...(options?.parentActive ? { active: true } : {}),
     ...(options?.parentProject ? { projectKey: options.parentProject.projectKey } : {}), ...parentTurn });
+  const acceptedWorkflowReturns = new Map<string, import('@happier-dev/protocol/sessions/messages/sessionInputAdmission').SessionInputWorkflowRunReturnV1>();
   const createParentSessionClient = () => createTestApiSessionClient(ApiSessionClient, token,
     parentTuple ? { ...initialParentSession, metadataLayoutVersion: 1,
       ownerMetadata: parentTuple.ownerMetadataValue, ownerMetadataEnvelope: parentTuple.ownerMetadata } : initialParentSession,
     { readManagedDefaults: async () => options?.parentProject?.readByLead, localMachineId: attribution.machineId,
     // A Run's own first message goes through this computer's daemon, which hands it to the same Home queue.
     machineAdmissionTransport: async request => {
-      if (request.v !== 2) return { status: 'rejected', code: 'session_input_target_unavailable' };
+      if ('operation' in request) {
+        return isDeepStrictEqual(acceptedWorkflowReturns.get(request.localId), request.startedWorkReturn)
+          ? { status: 'alreadyAccepted', localId: request.localId }
+          : { status: 'rejected', code: 'session_input_workflow_return_not_accepted' };
+      }
+      if (request.v !== 2) {
+        if (!options?.onSessionPending) return { status: 'rejected', code: 'session_input_target_unavailable' };
+        options.onSessionPending(request);
+        return { status: 'accepted', localId: request.localId };
+      }
       if (options?.admitRunInput && !await options.admitRunInput(request.recipient.runId, request.localId)) {
         return { status: 'rejected', code: 'session_input_target_unavailable' };
       }
@@ -1330,6 +1352,10 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
         ...(startedWork ? { startedWorkReturn: startedWork } : {}),
       });
       pendingHome.admit(request.recipient.runId, request, receipt);
+      if (startedWork?.kind === 'workflow_run') {
+        acceptedWorkflowReturns.set(request.localId, startedWork);
+        options?.onWorkflowReturnAccepted?.(startedWork);
+      }
       return { status: 'accepted', localId: request.localId };
     },
     initialRegisteredSessionStateFieldMutations: [createInitialHostRuntimeActivityMutation({

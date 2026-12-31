@@ -15,8 +15,14 @@ import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { ExecutionRunGetResponseSchema, readBackendTargetRefV2 } from '@happier-dev/protocol';
 import { configuration } from '@/configuration';
 import { resolveReleaseRingScopedBasename } from '@/cli/runtime/publicReleaseChannel';
-import { readPendingExecutionRunWorkerUpdates, readRetainedExecutionRunRecord, retainExecutionRunState, retainExecutionRunWorkerUpdate } from '@/daemon/executionRunRegistry';
+import { readPendingExecutionRunWorkerUpdates, readRetainedExecutionRunRecord, retainExecutionRunStartedSession, retainExecutionRunState, retainExecutionRunWorkerUpdate } from '@/daemon/executionRunRegistry';
 import { composeExecutionRunWorkerUpdate } from './executionRunWorkerUpdate';
+import { ExecutionRunHostBridge } from './ExecutionRunHostBridge';
+import { buildAcpAgentMessageEnvelope } from '@/api/session/acpMessageEnvelope';
+import { createSessionFollowWakeSignal } from '@/agent/runtime/session/follow/sessionFollowWakeSignal';
+import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
+import { deriveSessionInputActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { withSessionInputRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { OTHER_DEVICE_HEADER, withAdmittedSessionRun } from './testkit/admittedSessionRun.composed';
 import { createNativeSessionBoundary } from './testkit/nativeSessionContext';
@@ -26,14 +32,14 @@ const reopenedConversation = (request: AgentSessionOpenRequest) => request.kind 
 
 /** What the last host saves for a kept background Agent that had answered when that host ended. */
 const leaveAnsweredRun = async (runId: string, left: Readonly<{ directory: string; agentIdentity: Readonly<{ pluginId: string; localId: string }> }>,
-    resumable = true) => {
+    resumable = true, admittedAccountId?: string) => {
     const agentId = `${left.agentIdentity.pluginId}/${left.agentIdentity.localId}`;
     const backendTarget = { kind: 'builtInAgent' as const, agentId };
     await retainExecutionRunState({ runId, callId: `call-${runId}`,
         sidechainId: `side-${runId}`, sessionId: 'admitted-session', depth: 0, intent: 'agent',
         backendTarget, backendId: agentId, instructions: '', permissionMode: 'read_only', retentionPolicy: 'resumable',
         runClass: 'long_lived', ioMode: 'request_response', status: 'succeeded', startedAtMs: 1, finishedAtMs: 2, terminalOccurrenceId: 'first',
-        launch: { cwd: left.directory },
+        launch: { cwd: left.directory }, ...(admittedAccountId ? { admittedAccountId } : {}),
         resumeHandle: resumable ? { kind: 'provider_session.v1', backendTarget: readBackendTargetRefV2(backendTarget), providerSessionId: `thread-${runId}` } : null,
         inputTurns: { occurrenceId: 'first', last: { turnId: 'first', inputIds: ['first'], state: 'completed' } }, latestToolResult: 'Done.' });
 };
@@ -215,3 +221,85 @@ it.each(['stop', 'cancel_turn', 'report_read_unavailable'] as const)(
         } });
 });
 
+
+it.each([{ restart: false }, { restart: true }])(
+    'keeps the results of a Session and a Workflow with a stopped Run until its person writes (computer restarted: $restart)', { timeout: 120_000 }, async ({ restart }) => {
+    const runId = 'run-kept';
+    const childId = 'started-session';
+    const accountId = 'alice';
+    const native = createNativeSessionBoundary(reopenedConversation);
+    const hosts = vi.spyOn(ExecutionRunHostBridge.prototype, 'setWorkerUpdatePublisher');
+    let childReads = 0;
+    const toSession: string[] = [];
+    await withAdmittedSessionRun({ parentRuntime: true, resume: true, verifiedRunPendingSender: 'authenticatedAccount',
+        onSessionPending: request => toSession.push(request.localId),
+        registerHomeRoutes: home => {
+            home.get(`/v2/sessions/${childId}`, async () => ({ session: createSessionRecordFixture({ id: childId, encryptionMode: 'plain',
+                metadata: JSON.stringify(createTestMetadata({ machineId: 'child-machine', path: '/child' })) }) }));
+            home.get(`/v1/sessions/${childId}/turns`, async () => {
+                childReads += 1;
+                return { v: 1, sessionId: childId, updatedAt: 2, turns: [{ turnId: 'child-turn', startedAt: 1, status: 'completed',
+                    terminalAt: 2, updatedAt: 2, transcriptAnchors: { finalAssistantMessageSeq: 2 } }] };
+            });
+            home.get(`/v1/sessions/${childId}/messages`, async () => ({ hasMore: false, nextBeforeSeq: null, nextAfterSeq: null,
+                messages: [{ id: 'child-report', seq: 2, localId: null, createdAt: 2, updatedAt: 2, messageRole: 'agent',
+                    content: { t: 'plain', v: buildAcpAgentMessageEnvelope({ provider: 'claude', body: { type: 'message', message: 'Session answer' } }) } }] }));
+        },
+        async beforeHostStart({ directory, agentIdentity, nativeOpen, leaveMessage }) {
+            nativeOpen.mockImplementation(async request => await native.open(request));
+            await leaveAnsweredRun(runId, { directory, agentIdentity }, true, accountId);
+            leaveMessage(runId, 'current question');
+        },
+        run: async fixture => {
+            expect(fixture.requesterWorkAttributionV1.accountId).toBe(accountId);
+            const { sessionId } = fixture.session;
+            await vi.waitFor(() => expect(native.inputs.map(input => input.inputIds)).toEqual([['current question']]), { timeout: 20_000 });
+            await expect(fixture.rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_STOP, { runId }, { verifiedPeerAuthority: 'present_user' }))
+                .resolves.toMatchObject({ ok: true });
+            const actionRequestAttributionV1 = deriveSessionInputActionRequestAttributionV1({ requestRef: 'work-of-the-run',
+                persona: { serverId: fixture.requesterWorkAttributionV1.serverId, sessionId }, messageRole: 'user', origin: null,
+                inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount', actorAccountId: accountId, sessionRelationship: 'owner' } });
+            await retainExecutionRunStartedSession(runId, { sessionId: childId, actionRequestAttributionV1 });
+            if (restart) await fixture.replaceSessionHost(async () => {
+                const kept = await readRetainedExecutionRunRecord(runId);
+                await retainExecutionRunState({ ...kept!.state, status: 'succeeded', finishedAtMs: 3 });
+            });
+            const bridge = hosts.mock.contexts.at(-1) as ExecutionRunHostBridge;
+            await bridge.recoverRetainedRuns();
+            await vi.waitFor(() => expect(childReads).toBeGreaterThan(0), { timeout: 15_000 });
+            const offer = { starter: { kind: 'execution_run', runId, sessionId },
+                update: { v: 1, workerKind: 'workflow_run', workerId: 'completed-workflow', ownerState: 'succeeded',
+                    wake: 'finished', headline: 'Workflow complete', result: 'Workflow answer', canInspect: true },
+                actionRequestAttributionV1 } satisfies Parameters<typeof bridge.deliverWorkflowRunReturn>[0];
+            const { signal } = new AbortController();
+            const wake = createSessionFollowWakeSignal(() => sessionId);
+            try {
+                expect(await bridge.deliverWorkflowRunReturn(offer, signal)).toBe('unavailable');
+                expect(native.inputs).toHaveLength(1);
+                expect(toSession).toEqual([]);
+                const generation = wake.workflowOrigin.readGeneration();
+                const response = await fetch(`${fixture.serverHttpBaseUrl}/v2/sessions/${sessionId}/execution-runs/${runId}/pending`, {
+                    method: 'POST', headers: { authorization: `Bearer ${fixture.credentials.token}`, 'content-type': 'application/json', [OTHER_DEVICE_HEADER]: '1' },
+                    body: JSON.stringify({ v: 1, localId: 'go on', targetMachineId: fixture.requesterWorkAttributionV1.machineId,
+                        requestedAction: { v: 1, kind: 'enqueue' }, content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'go on' },
+                            meta: withSessionInputRequestV1({}, { v: 1, producer: 'happierApp', caller: { kind: 'host' }, permission: {} }) } } }) });
+                expect(response.status, await response.text()).toBe(200);
+                await vi.waitFor(() => expect(native.inputs).toHaveLength(2), { timeout: 15_000 });
+                expect(native.inputs[1]!.inputIds).toEqual(['go on']);
+                // The message was accepted: the origin is asked again and both results follow it.
+                await vi.waitFor(() => expect(wake.workflowOrigin.readGeneration()).not.toBe(generation), { timeout: 10_000 });
+                expect(await bridge.deliverWorkflowRunReturn(offer, signal)).toBe('accepted');
+                for (const count of [3, 4]) {
+                    native.complete('Done.');
+                    await vi.waitFor(() => expect(native.inputs).toHaveLength(count), { timeout: 15_000 });
+                }
+                native.complete('Done.');
+                for (const answer of ['Session answer', 'Workflow answer']) {
+                    expect(native.inputs.filter(input => input.input.text?.includes(answer))).toHaveLength(1);
+                }
+                expect(toSession).toEqual([]);
+            } finally {
+                wake.dispose();
+            }
+        } }).finally(() => hosts.mockRestore());
+});

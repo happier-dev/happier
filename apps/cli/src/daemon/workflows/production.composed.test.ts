@@ -3408,6 +3408,63 @@ describe('production workflow coordinator', () => {
         frontier: { nextBlockOrdinal: 0, paused: false } }, storage: fixture.boundary });
     expect(await reloaded.readByLogicalInvocation(fixture.intent.recordId)).toMatchObject({ reason: 'outcome_unknown', failureCause, result });
   });
+  it.each([
+    { stopped: false, hostedRun: false }, { stopped: true, hostedRun: false },
+    { stopped: false, hostedRun: true }, { stopped: true, hostedRun: true },
+  ])('returns child cancellation to its awaiting starter (Stop: $stopped, hosted Run: $hostedRun)', async ({ stopped, hostedRun }) => {
+    const originSessionId = 'starting-session';
+    const starter = { kind: 'execution_run', sessionId: originSessionId, runId: 'starting-run' } as const;
+    const origin = { kind: 'direct', originSessionId, ...(hostedRun ? { executionRunStarter: starter } : {}) } as const;
+    const witness = { mode: 'plain', version: 1, contentKeyFingerprint: null } as const;
+    const resolveEncryption = async () => ({ kind: 'available' as const, witness });
+    const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {
+      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } },
+      conversation: { kind: 'existing_session', sessionId: 'child-session', machineId },
+    }, blocks: [onlyStep] };
+    const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition, context: {
+      source: { kind: 'inline' }, inputs: {}, machineId, executionTarget: { kind: 'session' },
+      workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } },
+      origin, authorization: { principal: { kind: 'host' } },
+      resultDelivery: { kind: 'originating_session', originSessionId, reportPolicy: { preset: 'custom', events: {} } },
+    }, admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true } });
+    if (!accepted.ok) throw new Error(accepted.error.code);
+    const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+      mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId },
+      acceptedSnapshot: { ...accepted.snapshot, startedBy: 'agent' },
+    }));
+    const boundary = createWorkflowRunStorageTestkit({ runId, accountId, machineId, origin: { kind: 'direct', originSessionId }, acceptedEnvelope,
+      originDeliveryAckRevision: 0 });
+    const coordinate = createProductionWorkflowRunCoordinator({ token: 'token', accountId, machineId, storage: boundary,
+      resolveControllerContext: async () => ({ surface: 'cli', authority: 'present_user', callerPermissionMode: 'yolo' }),
+      resolveAccountEncryption: resolveEncryption, isAcceptedAuthorizationCurrent: async () => true,
+      execution: productionExecution({
+        enqueue: async request => ({ status: 'accepted', localId: deriveWorkflowSessionInputLocalIdV2(request.workflow) }),
+        observe: async ({ sessionId, localId }) => {
+          if (stopped) boundary.requestControl('cancel_requested');
+          return { ok: true, sessionId, localId, result: { kind: 'cancelled' } };
+        },
+      }),
+      workspaceScm: { inspectLocation: async () => null, verifyRecordedWorkspace: async () => 'available' },
+    });
+    await expect(coordinate({ runId, attempt: 0, expectedRevision: boundary.run().revision,
+      acceptedEnvelope, accountCurrentness: witness })).resolves.toMatchObject({ state: 'cancelled' });
+
+    const offers: unknown[] = [];
+    const reopenedOrigin = createWorkflowOriginContextInputPort({
+      accountId, originSessionId, machineId, resolveEncryption, onError: error => { throw error; },
+      readDispatchFact: async () => 'not_dispatched', onDispatchedInput: () => undefined,
+      deliverRunReturn: async offer => { offers.push(offer); return 'openable'; },
+      storage: { execute: async operation => operation.operation === 'delivery.pull'
+        ? { runs: [await boundary.execute({ operation: 'get', runId })], nextCursor: null }
+        : await boundary.execute(operation) },
+    });
+    const wake = await reopenedOrigin.take(new AbortController().signal);
+    if (stopped || hostedRun) expect(wake).toBeNull();
+    else expect(wake).toMatchObject({ kind: 'worker_update', update: { workerId: runId, ownerState: 'cancelled' } });
+    if (hostedRun && !stopped) expect(offers).toMatchObject([{ starter, update: { workerId: runId, ownerState: 'cancelled' } }]);
+    else expect(offers).toEqual([]);
+  });
+
   it.each(['complete', 'boundary_resume', 'boundary_resume_denied', 'stop_during_preparation', 'pause_during_preparation', 'capacity', 'pause_after_first_input'] as const)('releases multiple already-admitted inputs without re-listing their accepted API authority (%s)', async outcome => {
     const controller = new AbortController();
     const readSession = vi.mocked(axios.get).getMockImplementation()!;

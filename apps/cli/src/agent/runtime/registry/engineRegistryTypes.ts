@@ -168,6 +168,7 @@ export type NativeAgentSessionInteractionHostBinding = Readonly<{
         | 'enqueueSessionEventCommitted'
         | 'enqueueSessionUserMessage'
         | 'enqueueSessionUserMessageWithDisposition'
+        | 'checkWorkflowReturnAcceptance'
         | 'bindExecutionRunPendingInput'
         | 'subscribeExecutionRunPendingTarget'
         | 'subscribeToSessionConnectionState'

@@ -533,6 +533,7 @@ export type WorkflowAcceptedAuthorizationCurrentness = (params: Readonly<{
 export type WorkflowCoordinatorResult = Readonly<{
   state: 'succeeded' | 'skipped' | 'interrupted' | 'paused' | 'cancelled' | 'outcome_uncertain' | 'failed' | 'waiting_for_review';
   parkRevision?: number;
+  terminalCancellation?: WorkflowCheckpointEnvelopeV1['terminalCancellation'];
   completedWithFailures?: boolean;
   finalOutput?: WorkflowJsonValue;
   finalResult?: WorkflowFinalResultV1;
@@ -1876,7 +1877,8 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
         if (settlePurposeFailure && isWorkflowCancellationBoundary(error)) {
           const browserFailure = await settlePreparedBrowsers(browserRun);
           const failure = await settlePurposeFailure({ browserFailure });
-          if (failure) return { state: 'cancelled', ...failure };
+          if (failure) return { state: 'cancelled', ...failure,
+            ...(error instanceof WorkflowLeafFailure ? { terminalCancellation: 'child_cancelled' } : {}) };
         } else if (!signal?.aborted) {
           const thrown = settlePurposeFailure ? workflowHandlerFailure(error) : undefined;
           if (thrown || error instanceof WorkflowFinishNoWorkTermination
@@ -1903,6 +1905,7 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
             ...(error.state === 'waiting_for_review' ? { parkRevision: holds.parkRevision } : {}) };
         }
         if (error instanceof WorkflowLeafFailure) return { state: checkNowSourceFailed ? 'failed' : error.state, reason: error.code,
+          ...(!checkNowSourceFailed && error.state === 'cancelled' ? { terminalCancellation: 'child_cancelled' } : {}),
           ...(error.code === SAVED_CONTENT_AUTHORSHIP_REQUIRED && error.failureCause !== undefined
             ? { reasonMessage: error.reasonMessage, failureCause: error.failureCause } : {}) };
         if (error instanceof WorkflowInvocationSettlementFailure && error.terminal) return { state: 'failed', reason: error.code };

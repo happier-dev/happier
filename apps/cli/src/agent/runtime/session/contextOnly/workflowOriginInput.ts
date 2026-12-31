@@ -3,9 +3,10 @@ import { isWorkflowRunStartedByOriginAgentV1 } from '@happier-dev/protocol/workf
 import { composeWorkflowRunWorkerUpdateV1 } from '@happier-dev/protocol/workflows/composeWorkflowRunWorkerUpdateV1';
 import { classifyWorkerUpdateEventV1, type WorkerUpdateV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import { resolveWorkerUpdateFollowDeliveryV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
-import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, openWorkflowFinalResultStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, openWorkflowCheckpointStoredEnvelopeV1, openWorkflowFinalResultStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { resolveWorkflowRunDataKeyV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
 import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
+import type { HostedRunStartedByV1 } from '@happier-dev/protocol/sessions/relations/startedByV1';
 import { deriveWorkflowSessionInputLocalIdV2, SessionInputCausalPermissionAuthorityV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from '@happier-dev/protocol/actions/externalActionLimits';
 import { isWorkflowInvocationInAttentionV1, WORKFLOW_ATTENTION_INVOCATION_LIFECYCLES_V1, WorkflowAuthoredInputV1Schema, WorkflowRunSummaryV1Schema,
@@ -36,6 +37,7 @@ type WorkflowOriginInputOptions = Readonly<{
   onDispatchedInput: (input: Readonly<{ localInputId: string }>) => void;
   onError: (error: unknown) => void;
   deliveryWake?: SessionFollowWakeSignal['workflowOrigin'];
+  deliverRunReturn?: (offer: WorkflowRunReturnOffer, signal: AbortSignal) => Promise<'accepted' | 'openable' | 'unavailable'>;
 }> & (WorkflowOriginOwnerOptions | { admittedOwner: WorkflowOriginDeliveryReader });
 
 type Offer = Readonly<{ runId: string; invocationRecordId: string }>;
@@ -46,9 +48,13 @@ type WorkerOffer = Readonly<{
   attentionRequired: boolean;
   wake: boolean;
   finishedAtMs?: number;
+  starter?: HostedRunStartedByV1;
   actionRequestAttributionV1?: HostContextOnlySourceInput['actionRequestAttributionV1'];
   causalPermissionAuthority?: HostContextOnlySourceInput['causalPermissionAuthority'];
 }>;
+export type WorkflowRunReturnOffer = Pick<WorkerOffer, 'update' | 'finishedAtMs' | 'actionRequestAttributionV1' | 'causalPermissionAuthority'>
+  & Readonly<{ starter: HostedRunStartedByV1 }>;
+
 type WorkerRevision = Readonly<{
   runId: string;
   revision: number;
@@ -221,16 +227,32 @@ export function createWorkflowOriginDeliveryReader(options: WorkflowOriginOwnerO
         if (update?.workerKind !== 'workflow_run') continue;
         // A trigger's Run reports to this Session; only an Agent's start makes it the Session's own worker.
         const ownWorker = isWorkflowRunStartedByOriginAgentV1(accepted);
-        // Follow controls observation. The Agent that started the Workflow gets its result, unless somebody stopped it.
-        const owedResult = ownWorker && isTerminalAutomationRunStateV3(run.state) && run.state !== 'cancelled';
+        const cancellationCheckpoint = ownWorker && run.state === 'cancelled' && source.checkpointEnvelope != null
+          ? openWorkflowCheckpointStoredEnvelopeV1({
+            ...encryption.runCrypto, binding: { v: 1, purpose: 'checkpoint', accountId: options.accountId, runId: run.id },
+            envelope: parseWorkflowStoredContentEnvelopeV1(source.checkpointEnvelope),
+          })
+          : undefined;
+        if (cancellationCheckpoint && cancellationCheckpoint.kind !== 'available') throw new Error('workflow_delivery_content_unavailable');
+        // Follow controls observation. A child cancellation still owes the starter an outcome.
+        const owedResult = ownWorker && isTerminalAutomationRunStateV3(run.state)
+          && (run.state !== 'cancelled' || cancellationCheckpoint?.content.terminalCancellation === 'child_cancelled');
+        const finishedAt = run.finishedAt === undefined || run.finishedAt === null ? undefined : Date.parse(run.finishedAt);
+        const ended = finishedAt !== undefined && Number.isFinite(finishedAt) ? { finishedAtMs: finishedAt } : {};
+        const starter = accepted.origin?.executionRunStarter;
+        if (starter) {
+          if (starter.sessionId !== options.originSessionId) throw new Error('workflow_delivery_binding_mismatch');
+          if (owedResult) workers.push({ update, revision: run.revision, attentionRequired: run.attentionRequired,
+            ...ended, wake: false, starter, ...startedBy });
+          continue;
+        }
         const delivery = resolveWorkerUpdateFollowDeliveryV1({ update, ownWorker,
           ...(accepted.resultDelivery?.kind === 'originating_session' && accepted.resultDelivery.reportPolicy
             ? { policies: [accepted.resultDelivery.reportPolicy] } : {}),
         });
         if (!owedResult && !delivery?.selected) continue;
-        const finishedAt = run.finishedAt === undefined || run.finishedAt === null ? undefined : Date.parse(run.finishedAt);
         workers.push({ update, revision: run.revision, attentionRequired: run.attentionRequired,
-          ...(finishedAt !== undefined && Number.isFinite(finishedAt) ? { finishedAtMs: finishedAt } : {}),
+          ...ended,
           wake: owedResult || delivery?.session.wake === true, ...startedBy });
       } catch (error) {
         if (signal.aborted) throw error;
@@ -308,6 +330,7 @@ export function createWorkflowOriginContextInputPort(options: WorkflowOriginInpu
     let wakeWorker: PreparedWorkerContextItem | null = null;
     let cursor: string | undefined;
     let failed = false;
+    let acceptedRunReturn = false;
     do {
       const page = await owner.readPage(cursor, signal);
       failed ||= page.incomplete;
@@ -322,9 +345,17 @@ export function createWorkflowOriginContextInputPort(options: WorkflowOriginInpu
           options.onError(error);
         }
       }
-      for (const { update, revision, attentionRequired, wake, finishedAtMs, actionRequestAttributionV1, causalPermissionAuthority } of page.workers) {
+      for (const { update, revision, attentionRequired, wake, finishedAtMs, starter, actionRequestAttributionV1, causalPermissionAuthority } of page.workers) {
         const runId = update.workerId;
         if ((pendingAcks.get(runId) ?? 0) >= revision) continue;
+        if (starter) {
+          const outcome = await options.deliverRunReturn?.({ starter, update, ...(finishedAtMs === undefined ? {} : { finishedAtMs }), actionRequestAttributionV1, causalPermissionAuthority }, signal);
+          if (outcome === 'accepted') {
+            pendingAcks.set(runId, revision);
+            acceptedRunReturn = true;
+          } else if (outcome !== 'openable') failed = true;
+          continue;
+        }
         const worker = { localId: `workflow-run:${runId}:${revision}`, update,
           ...(finishedAtMs === undefined ? {} : { finishedAtMs }),
           recheckAdmission: (recheckSignal: AbortSignal) => owner.isWorkerCurrent({ runId, revision, attentionRequired, state: update.ownerState }, recheckSignal),
@@ -339,6 +370,7 @@ export function createWorkflowOriginContextInputPort(options: WorkflowOriginInpu
       cursor = page.nextCursor;
     } while (cursor && !signal.aborted);
     if (held.length > 0) await workerWake?.publishHeld(held);
+    if (acceptedRunReturn) await flushAcks(signal);
     return { workers, steps, wakeWorker, failed };
   };
   // Every Home change that can make origin delivery available (input becoming

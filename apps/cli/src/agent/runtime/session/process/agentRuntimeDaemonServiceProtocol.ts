@@ -27,7 +27,7 @@ import {
   SessionFollowSourceProjectionRequestV1Schema,
   SessionFollowSourceProjectionResponseV1Schema,
 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceProjectionV1';
-import { SessionPendingEnqueueByMachineRequestV1Schema, type SessionPendingEnqueueByMachineRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
+import { SessionPendingMachineAdmissionRequestV1Schema, type SessionPendingMachineAdmissionRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 import { SessionPendingExecutionRunEnqueueByMachineRequestV2Schema, type SessionPendingExecutionRunEnqueueByMachineRequestV2 } from '@happier-dev/protocol/sessions/messages/sessionPendingExecutionRunMachineAdmissionV2';
 import { ProviderBrokerRuntimeConsumerV1Schema } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { ProviderRuntimeBindingBasisV1Schema } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
@@ -432,8 +432,8 @@ const TurnContributionsResolveOperationSchema = z.strictObject({
 });
 
 const SessionInputAdmitRequestSchema: z.ZodMiniType<
-  SessionPendingEnqueueByMachineRequestV1 | SessionPendingExecutionRunEnqueueByMachineRequestV2
-> = z.union([asHostProtocolZod(SessionPendingEnqueueByMachineRequestV1Schema), asHostProtocolZod(SessionPendingExecutionRunEnqueueByMachineRequestV2Schema)]);
+  SessionPendingMachineAdmissionRequestV1 | SessionPendingExecutionRunEnqueueByMachineRequestV2
+> = z.union([asHostProtocolZod(SessionPendingMachineAdmissionRequestV1Schema), asHostProtocolZod(SessionPendingExecutionRunEnqueueByMachineRequestV2Schema)]);
 const SessionInputAdmitOperationSchema: KindSchema<'session.input.admit', {
   requestId: typeof OpaqueIdSchema; request: typeof SessionInputAdmitRequestSchema }> = z.strictObject({
   kind: z.literal('session.input.admit'),

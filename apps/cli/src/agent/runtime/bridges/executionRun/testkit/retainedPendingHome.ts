@@ -213,6 +213,7 @@ export function createRetainedPendingHome(options: Readonly<{
         // Mirror pendingMessageService's committed provider acceptance. The real
         // durable reader must see the host's facts on the stored transcript row.
         const message = options.commit({ ...state.claimed, localId: request.localId, sidechainId: request.sidechainId,
+          inputAdmissionReceipt: state.claimed.inputAdmissionReceipt === undefined ? options.inputAdmissionReceipt : state.claimed.inputAdmissionReceipt,
           authorAccountId: options.authorAccountId,
           ...(request.acceptedDelivery === undefined ? {} : { deliveryResolution: {
             v: 1, kind: 'provider_accepted', content: request.acceptedDelivery,

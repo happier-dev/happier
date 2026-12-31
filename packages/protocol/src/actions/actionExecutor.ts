@@ -3412,6 +3412,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             ...(origin.data.accountId ? { accountId: origin.data.accountId } : {}),
             ...(origin.data.sessionId ? { sessionId: origin.data.sessionId } : {}),
             ...(origin.data.runId ? { runId: origin.data.runId } : {}),
+            ...(origin.data.sessionInputSource !== undefined ? { sessionInputSource: origin.data.sessionInputSource } : {}),
           }, ...(actionId === null || deploymentRolloutSemanticInput === undefined ? {} : {
             deploymentRolloutIdentity: { actionId, input: deploymentRolloutSemanticInput },
           }), ...((request.actionId === 'deployments.templates.instantiate' || request.actionId === 'deployments.environments.create'

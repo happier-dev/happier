@@ -2,6 +2,7 @@ import { z } from 'zod/mini';
 import { ActionRequestAttributionV1Schema } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { SessionInputCausalPermissionAuthorityV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { WorkflowTurnPurposeV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
+import { HostedRunStartedByV1Schema } from '@happier-dev/protocol/sessions/relations/startedByV1';
 import { WorkerUpdateV1Schema } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import { WorkflowInvocationRecordIdSchema, WorkflowRunIdV1Schema } from '@happier-dev/protocol/workflows/workflowIdsV1';
 import { WorkflowRunStateV1Schema } from '@happier-dev/protocol/workflows/workflowRunStateV1';
@@ -35,6 +36,7 @@ export const WorkflowOriginDaemonResultSchema = z.discriminatedUnion('kind', [
     })),
     workers: z.array(z.strictObject({ update: workerUpdate, revision, attentionRequired: z.boolean(), wake: z.boolean(),
       finishedAtMs: z.optional(z.int()),
+      starter: z.optional(asHostProtocolZod(HostedRunStartedByV1Schema)),
       actionRequestAttributionV1: z.optional(asHostProtocolZod(ActionRequestAttributionV1Schema)),
       causalPermissionAuthority: z.optional(asHostProtocolZod(SessionInputCausalPermissionAuthorityV1Schema)),
     })),

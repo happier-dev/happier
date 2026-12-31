@@ -5674,6 +5674,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         : undefined;
       const {
         endFingerprint: _priorFingerprint,
+        terminalCancellation: _priorCancellation,
         observationFingerprint: _priorObsFingerprint,
         observationFingerprintRevision: _priorObsRevision,
         ...closingCheckpoint
@@ -5711,6 +5712,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         ...sealMode(encryption), binding: { v: 1, purpose: 'checkpoint', accountId: params.accountId, runId: claim.runId },
         checkpoint: {
           ...closingCheckpoint,
+          ...(terminalState === 'cancelled' && result.terminalCancellation ? { terminalCancellation: result.terminalCancellation } : {}),
           ...(publicationDiagnostic === undefined ? {} : { pullRequestPublication: publicationDiagnostic }),
           ...(endFingerprint === undefined ? {} : { endFingerprint }),
           ...(committedObservationFingerprint === undefined

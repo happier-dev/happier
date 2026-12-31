@@ -42,7 +42,7 @@ import { EXTERNAL_SESSION_OPERATION_SOCKET_EVENT_V1, type ExternalSessionOperati
 import { ACTION_OPERATION_REVISION_EPHEMERAL_EVENT_V1, ACTION_OPERATION_SNAPSHOT_PUSH_EVENT_V1, ActionOperationRevisionEphemeralV1Schema } from '@happier-dev/protocol/actions/operations/v1';
 import { EXTERNAL_SESSION_TRANSCRIPT_INVALIDATION_EVENT_V1, EXTERNAL_SESSION_SOURCE_UNAVAILABLE_OCCURRENCE_EVENT_V1, ExternalSessionTranscriptInvalidationV1Schema, ExternalSessionSourceUnavailableOccurrenceV1Schema } from '@happier-dev/protocol/sessions/external/secureRefreshV1';
 import { MACHINE_SESSION_TERMINAL_CAPTURE_EVENT_V1, MACHINE_SESSION_TERMINAL_FINALIZE_EVENT_V1, MachineSessionTerminalCaptureRequestV1Schema, MachineSessionTerminalFinalizeRequestV1Schema, type MachineSessionTerminalCaptureResponseV1, type MachineSessionTerminalFinalizeResponseV1 } from '@happier-dev/protocol/sessions/control/machineSessionTerminalV1';
-import { SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1, SessionPendingEnqueueByMachineRequestV1Schema,
+import { SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1, SessionPendingMachineAdmissionRequestV1Schema,
     SESSION_PENDING_REQUESTER_BOOTSTRAP_EVENT_V1, SessionPendingRequesterBootstrapRequestV1Schema,
     type SessionPendingRequesterBootstrapResponseV1 } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 import { SESSION_PENDING_EXECUTION_RUN_ENQUEUE_BY_MACHINE_EVENT_V2, SessionPendingExecutionRunEnqueueByMachineRequestV2Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingExecutionRunMachineAdmissionV2';
@@ -54,7 +54,7 @@ import { acquireAccountSessionOwnerMetadataFenceInTx } from '@/app/encryption/ac
 import { areAccountScopedWritesAllowedForFencedRow } from '@/app/encryption/accountScopedWritePolicy';
 import { isActiveHomeAccountStatus } from '@happier-dev/protocol/home/governance';
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
-import { enqueuePendingMessageByAuthenticatedMachine, listTimedPendingResetStarts, releasePendingResetStart } from "@/app/session/pending/pendingMessageService";
+import { enqueuePendingMessageByAuthenticatedMachine, readAcceptedWorkflowReturnByAuthenticatedMachine, listTimedPendingResetStarts, releasePendingResetStart } from "@/app/session/pending/pendingMessageService";
 import { accessPendingRequesterBootstrap } from '@/app/session/pending/pendingRequesterBootstrap';
 import { listWaitingGuestStarts, refuseGuestStart } from '@/app/session/pending/guestStartRefusal';
 import { SESSION_PENDING_RESET_START_RELEASE_EVENT_V1, SESSION_PENDING_TIMED_RESET_STARTS_READ_EVENT_V1, PendingResetStartReleaseRequestV1Schema, TimedPendingResetStartsReadRequestV1Schema, type PendingResetStartReleaseResponseV1, type TimedPendingResetStartsReadResponseV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
@@ -213,7 +213,7 @@ export function registerSessionPendingEnqueueHandler(
         request: unknown,
         callback?: (response: unknown) => void,
     ) => {
-        const parsed = (version === 2 ? SessionPendingExecutionRunEnqueueByMachineRequestV2Schema : SessionPendingEnqueueByMachineRequestV1Schema).safeParse(request);
+        const parsed = (version === 2 ? SessionPendingExecutionRunEnqueueByMachineRequestV2Schema : SessionPendingMachineAdmissionRequestV1Schema).safeParse(request);
         const sourceMachineId = readAuthenticatedMachineId(socket);
         if (!parsed.success) {
             callback?.({
@@ -233,14 +233,25 @@ export function registerSessionPendingEnqueueHandler(
                 });
                 return;
             }
-            const { externalAction, ...unsignedRequest } = parsed.data;
-            if (options.runnerPrincipal && (!externalAction
+            const verifiedInstallationId = readVerifiedMachineSocketInstallationIdFromSocketData(socket.data);
+            const externalAction = 'operation' in parsed.data ? undefined : parsed.data.externalAction;
+            const scopedWorkflowReturn = parsed.data.startedWorkReturn?.kind === 'workflow_run'
+                && !externalAction && parsed.data.targetMachineId === sourceMachineId && !!verifiedInstallationId;
+            if (options.runnerPrincipal && ((!externalAction && !scopedWorkflowReturn)
                 || parsed.data.sessionId !== options.runnerPrincipal.sessionId
                 || parsed.data.targetMachineId !== options.runnerPrincipal.machineId
                 || !await verifyCurrentMaterializedRunnerPrincipal(options.runnerPrincipal))) {
                 callback?.({ v: version, result: { status: "rejected", code: "session_input_unauthorized" } });
                 return;
             }
+            if ('operation' in parsed.data) {
+                const result = scopedWorkflowReturn && verifiedInstallationId
+                    ? await readAcceptedWorkflowReturnByAuthenticatedMachine(parsed.data, { sourceMachineId, sourceInstallationId: verifiedInstallationId })
+                    : { status: 'rejected', code: 'session_input_unauthorized' } as const;
+                callback?.({ v: version, result });
+                return;
+            }
+            const { externalAction: _externalAction, ...unsignedRequest } = parsed.data;
             let refusalPhase: ExternalActionAuthorizationRefusalPhase | undefined;
             const verifiedInvocation = externalAction
                 ? await verifyExternalActionMachineRpcExecution(externalAction, {
@@ -256,7 +267,7 @@ export function registerSessionPendingEnqueueHandler(
             const proofRefused = options.restrictedInstallationOnly === true
                 && verifiedInvocation?.verifiedPresentSessionSpawnFirstInput !== true
                 && verifiedInvocation?.enrolledWorkflowStepInput !== true
-                && !restrictedQuotaContinuation && !scopedSessionFollowInput
+                && !restrictedQuotaContinuation && !scopedSessionFollowInput && !scopedWorkflowReturn
                 || externalAction !== undefined && (!verifiedInvocation
                 || verifiedInvocation.principal.accountId !== userId
                     && (verifiedInvocation.binding.custodianAccountId !== userId
@@ -310,7 +321,7 @@ export function registerSessionPendingEnqueueHandler(
                 ...(parsed.data.nextTurnNote ? { nextTurnNote: parsed.data.nextTurnNote } : {}),
                 accountId: userId,
                 sourceMachineId,
-                sourceInstallationId: readVerifiedMachineSocketInstallationIdFromSocketData(socket.data),
+                sourceInstallationId: verifiedInstallationId,
                 ...(verifiedInvocation && verifiedInvocation.principal.accountId !== userId
                     && parsed.data.targetMachineId !== sourceMachineId ? { onlyForGuestRun: true } : {}),
                 targetMachineId: parsed.data.targetMachineId,

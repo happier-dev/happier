@@ -1276,6 +1276,8 @@ export type WorkflowPullRequestPublicationDiagnosticV1 = z.infer<typeof Workflow
 
 export const WorkflowCheckpointEnvelopeV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('happier.workflow-checkpoint.v1'),
+  /** A child ended the Workflow by cancelling its work. A Stop of the Workflow itself leaves this absent. */
+  terminalCancellation: z.optional(z.literal('child_cancelled')),
   pullRequestPublication: z.optional(WorkflowPullRequestPublicationDiagnosticV1Schema),
   workCapacityShareV1: z.optional(z.number().check(z.int(), z.nonnegative())),
   /** The chosen Project's clone recipe retained before the Run's configured Sandbox is acquired. */

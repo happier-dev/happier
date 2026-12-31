@@ -94,6 +94,7 @@ export type RetainedExecutionRunInputDelivery = Readonly<{
 export type RetainedExecutionRunInputDeliveryOptions = Readonly<{
     runId: string;
     runs: Map<string, ExecutionRunState>;
+    readWorkflowReturn?: (input: ExecutionRunAdmittedPendingInputV1) => SessionInputReturnedAnswerV1 | undefined;
     agentId?: string;
     controller: ExecutionRunBackendController;
     reopenedForInput?: string;
@@ -617,6 +618,12 @@ export function createRetainedExecutionRunInputDelivery(
             const claimOccurrenceRefusal = readOccurrenceRefusal();
             if (claimOccurrenceRefusal) return claimOccurrenceRefusal;
         }
+        const workflowReturn = receipt?.issuer === 'authenticatedMachine' && receipt.startedWorkReturn?.kind === 'workflow_run'
+            ? options.readWorkflowReturn?.(input) : undefined;
+        if (receipt?.issuer === 'authenticatedMachine' && receipt.startedWorkReturn?.kind === 'workflow_run' && !workflowReturn) {
+            return { status: 'rejected_before_effect', reason: 'provider_unavailable_before_acceptance',
+                diagnostic: { code: 'execution_run_not_allowed', severity: 'error' }, retryable: false };
+        }
         const continuedWork = readContinuedWork(options, localId);
         const redirectedWork = returnedAnswer?.meantFor
             ? findExecutionRunReturnSource(options.runs, options.runId, localId, input.inputAdmissionReceipt, returnedAnswer)
@@ -625,8 +632,8 @@ export function createRetainedExecutionRunInputDelivery(
             admittedAuthority, sessionReturn?.causalPermissionAuthority?.sourceAuthority
                 ?? (redirectedWork ?? continuedWork)?.launch?.workPermissionAuthority?.sourceAuthority,
         );
-        const requestLocalId = redirectedWork || sessionReturn && returnedAnswer?.meantFor ? undefined
-            : sessionReturn?.requestLocalId ?? readRetainedExecutionRunStarter(continuedWork)?.requestLocalId;
+        const requestLocalId = redirectedWork || (sessionReturn || workflowReturn) && returnedAnswer?.meantFor ? undefined
+            : workflowReturn?.requestLocalId ?? sessionReturn?.requestLocalId ?? readRetainedExecutionRunStarter(continuedWork)?.requestLocalId;
         const senderLimits = input.inputAdmissionReceipt?.callerInputConstraints;
         const sessionRunContext = !contextInitialized ? options.sessionRunContext : undefined;
         const profileContext = !contextInitialized ? options.readInitialProfileContext?.() : undefined;

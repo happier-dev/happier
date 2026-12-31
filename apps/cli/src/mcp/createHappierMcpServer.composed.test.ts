@@ -2340,7 +2340,8 @@ describe('createHappierMcpServer real host admission', () => {
           { surface: 'cli', actionCaller: { kind: 'host' } });
         expect(sent).toMatchObject({ ok: true, result: { status: 'accepted', localId: 'successor-input' } });
         expect(admitted).toEqual([expect.objectContaining({ sessionId, targetMachineId: 'machine-1', localId: 'successor-input' })]);
-        const content = admitted[0]?.content;
+        const request = admitted[0];
+        const content = request && 'content' in request ? request.content : undefined;
         if (content?.t !== 'encrypted') throw new Error('Expected protected E2EE input');
         expect(decrypt(secret, 'legacy', Uint8Array.from(Buffer.from(content.c, 'base64')))).toMatchObject({
           content: { type: 'text', text: 'successor input' },
@@ -2904,7 +2905,8 @@ describe('createHappierMcpServer real host admission', () => {
         : await client.callTool({ name: 'action_execute', arguments: args });
       expect(JSON.stringify(result)).toContain('accepted');
       expect(admitted).toHaveLength(1);
-      const request = admitted[0]!;
+      const request = admitted[0];
+      if (!request || !('content' in request)) throw new Error('Expected Pending enqueue');
       expect(request.targetMachineId).toBe('target-machine');
       const content = request.content.t === 'plain' ? request.content.v : decrypt(secret, 'legacy', Uint8Array.from(Buffer.from(request.content.c, 'base64')));
       // Protected admission facts travel inside the sealed record, not as a

@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { Socket } from 'socket.io';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { decodeBase64 } from 'privacy-kit';
@@ -15,6 +15,7 @@ import { readSessionInputRequest, withSessionInputRequestV1 } from '@happier-dev
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { listPendingMessages } from '@/app/session/pending/pendingMessageService';
 import { db } from '@/storage/db';
+import { projectSessionInputAdmissionReceipt } from '@/app/session/messages/sessionInputAdmission';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createFakeSocket, getSocketHandler } from '../testkit/socketHarness';
@@ -80,12 +81,13 @@ describe('machine Session Pending enqueue through real admission owners', () => 
         });
     }
 
-    async function invoke(f: Awaited<ReturnType<typeof fixture>>, payload: unknown = request(f.session.id, f.source.id), run = false) {
+    async function invoke(f: Awaited<ReturnType<typeof fixture>>, payload: unknown = request(f.session.id, f.source.id),
+        run = false, verifiedInstallation = f.source.installationId) {
         const socket = createFakeSocket({
             data: {
                 clientType: 'machine-scoped', machineId: f.source.id,
                 authAuthority: 'present_user',
-                [VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY]: f.source.installationId,
+                [VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY]: verifiedInstallation,
             },
         });
         machineUpdateHandler(f.account.id, socket as unknown as Socket, options);
@@ -191,6 +193,60 @@ describe('machine Session Pending enqueue through real admission owners', () => 
         expect(readSessionInputRequest(stored.v.meta, 'stored')).toMatchObject({ returnedAnswer });
         await expect(listPendingMessages({ ...viewer, targetExecutionRunId: 'ended-starter' }))
             .resolves.toMatchObject({ ok: true, pending: [] });
+    });
+
+    it('attests the terminal Workflow only for its origin Session and deduplicates replay', async () => {
+        const f = await fixture();
+        const requester = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await db.machine.update({ where: { id: f.source.id }, data: {
+            operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2] } },
+            operationProtocolCapabilitiesRevision: 2,
+        } });
+        const workflowRunId = randomUUID();
+        const starterRunId = 'starting-run';
+        const now = new Date();
+        const otherSession = await db.session.create({ data: {
+            accountId: f.account.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain',
+        } });
+        await db.automationRun.create({ data: {
+            id: workflowRunId, accountId: f.account.id, originKind: 'direct', originSessionId: otherSession.id,
+            state: 'succeeded', causeKind: null, scheduledAt: now, dueAt: now, finishedAt: now,
+            workflowCustodyState: 'settled', workflowAcceptedSnapshotEnvelope: 'opaque',
+        } });
+        const localId = `workflow-return:${createHash('sha256').update(JSON.stringify([workflowRunId, starterRunId])).digest('base64url')}`;
+        const fallback = { ...request(f.session.id, f.source.id, localId), startedWorkReturn: {
+            kind: 'workflow_run' as const, sessionId: f.session.id, workflowRunId, starterRunId, localId,
+        } };
+        const payload = { ...fallback, v: 2, recipient: { kind: 'execution_run', runId: starterRunId } };
+        const status = { v: 1, operation: 'check_workflow_return', sessionId: f.session.id,
+            targetMachineId: f.source.id, localId, startedWorkReturn: fallback.startedWorkReturn };
+        await expect(invoke(f, payload, true)).resolves.toEqual({ status: 'rejected', code: 'session_input_unauthorized' });
+        await expect(invoke(f, status)).resolves.toEqual({ status: 'rejected', code: 'session_input_unauthorized' });
+        await db.automationRun.update({ where: { id: workflowRunId }, data: { originSessionId: f.session.id, accountId: requester.id } });
+        await expect(invoke(f, payload, true)).resolves.toEqual({ status: 'rejected', code: 'session_input_unauthorized' });
+        await expect(invoke(f, status)).resolves.toEqual({ status: 'rejected', code: 'session_input_unauthorized' });
+        await db.automationRun.update({ where: { id: workflowRunId }, data: { accountId: f.account.id } });
+        await expect(invoke(f, payload, true, randomUUID()))
+            .resolves.toEqual({ status: 'rejected', code: 'session_input_unauthorized' });
+        await expect(invoke(f, { ...payload, localId: 'wrong-pending-id' }, true))
+            .resolves.toEqual({ status: 'rejected', code: 'session_input_invalid' });
+        await expect(db.sessionPendingMessage.count({ where: { sessionId: f.session.id } })).resolves.toBe(0);
+        await expect(invoke(f, status)).resolves.toEqual({ status: 'rejected', code: 'session_input_workflow_return_not_accepted' });
+        await expect(db.sessionPendingMessage.count({ where: { sessionId: f.session.id } })).resolves.toBe(0);
+        await expect(invoke(f, payload, true)).resolves.toEqual({ status: 'accepted', localId });
+        await expect(invoke(f, status)).resolves.toEqual({ status: 'alreadyAccepted', localId });
+        await expect(invoke(f, status, false, randomUUID()))
+            .resolves.toEqual({ status: 'rejected', code: 'session_input_unauthorized' });
+        // A newly routed offer after lost acknowledgement must keep the original Run target and content.
+        await expect(invoke(f, { ...fallback, content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'rerouted' } } } }))
+            .resolves.toEqual({ status: 'alreadyAccepted', localId });
+        const rows = await db.sessionPendingMessage.findMany({ where: { sessionId: f.session.id, localId } });
+        expect(rows).toHaveLength(1);
+        expect(rows[0]).toMatchObject({ targetExecutionRunId: starterRunId, content: payload.content });
+        expect(projectSessionInputAdmissionReceipt(rows[0]?.inputAdmissionReceipt).inputAdmissionReceipt)
+            .not.toHaveProperty('startedWorkReturn');
+        expect(projectSessionInputAdmissionReceipt(rows[0]?.inputAdmissionReceipt, { nativeAdmission: true }).inputAdmissionReceipt)
+            .toHaveProperty('startedWorkReturn', payload.startedWorkReturn);
     });
 
     it('rejects a revoked source Machine before enqueue admission', async () => {

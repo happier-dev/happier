@@ -342,7 +342,7 @@ import type {
     SessionAgentTransitionDividerV1,
     SessionRouteModelTransitionDividerV2,
 } from '@happier-dev/protocol/sessions/agentTransitionDivider';
-import { buildTrustedHostSessionInputAdmissionV1, readSessionInputAuthority } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { buildTrustedHostSessionInputAdmissionV1, readSessionInputAuthority, type SessionInputWorkflowRunReturnV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { deriveSessionInputActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { SESSION_MESSAGE_REPLY_MUTATE_EVENT_V1, SessionMessageReplyMutationV1Schema,
     SESSION_MESSAGE_REPLY_RELEASE_SOURCE_TURN_EVENT_V1, SessionMessageReplySourceTurnReleaseV1Schema,
@@ -382,6 +382,7 @@ import {
     resolveAcceptedPendingExecutionRunDelivery,
     type PendingQueueV2DeliveryStatusEntry,
 } from './pendingQueueV2Transport';
+import type { MachinePendingEnqueueTransport } from '@/api/machine/enqueueSessionPendingByMachine';
 import { isPreDispatchInputRejectionCodeV1, type PreDispatchInputRejectionCodeV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
 import { sendSessionMessage } from '@/session/services/sendSessionMessage';
 import type { SessionProviderInputConsumerSession } from '@/agent/runtime/session/input/_types';
@@ -691,9 +692,7 @@ export type ApiSessionClientOptions = Readonly<{
     /** Pending custody can settle before native Agent startup completes. */
     pendingMessageComposerAdmissionControls?: Pick<SessionRuntimeControls,
         'acceptPendingMessageComposerAdmission'>;
-    machineAdmissionTransport?: NonNullable<
-        Parameters<typeof sendSessionMessage>[0]['machineAdmissionTransport']
-    >;
+    machineAdmissionTransport?: MachinePendingEnqueueTransport;
     localMachineId?: string | null;
     initialRegisteredSessionStateFieldMutations?: readonly RegisteredSessionStateFieldMutationV1[];
     durableMutationDeliveryInitiallyActive?: boolean;
@@ -876,7 +875,7 @@ export class ApiSessionClient extends EventEmitter {
     private executionRunWorkerUpdateSource: Pick<import('@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge').ExecutionRunHostBridge,
         'takeWorkerUpdate' | 'waitForWorkerUpdateChange' | 'prepareWorkerUpdates' | 'setWorkerUpdatePublisher'>
         & Partial<Pick<import('@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge').ExecutionRunHostBridge,
-            'restoreRetainedRunWaits' | 'countWorkingDirectExecutionRuns'
+            'restoreRetainedRunWaits' | 'deliverWorkflowRunReturn' | 'countWorkingDirectExecutionRuns'
             | 'captureExclusivelyWaitedRuns'>> | null = null;
     private readonly pendingRequestSettlementAdmissions = new Set<Promise<void>>();
     private readonly pendingSessionTurnMutationUpdates = new Set<Promise<void>>();
@@ -5287,7 +5286,19 @@ export class ApiSessionClient extends EventEmitter {
         return this.readServerFeaturesSnapshot();
     }
 
-    getMachineAdmissionTransport(): ApiSessionClientOptions['machineAdmissionTransport'] {
+    async checkWorkflowReturnAcceptance(work: SessionInputWorkflowRunReturnV1, signal: AbortSignal): Promise<'accepted' | 'openable' | 'unavailable'> {
+        if (this.closed || signal.aborted || !this.localMachineId || !this.machineAdmissionTransport) return 'unavailable';
+        const result = await this.machineAdmissionTransport({
+            v: 1, operation: 'check_workflow_return', sessionId: this.sessionId,
+            targetMachineId: this.localMachineId, localId: work.localId, startedWorkReturn: work,
+        }, { signal });
+        if (this.closed || signal.aborted) return 'unavailable';
+        if (result.status === 'alreadyAccepted' && result.localId === work.localId) return 'accepted';
+        return result.status === 'rejected' && result.code === 'session_input_workflow_return_not_accepted'
+            ? 'openable' : 'unavailable';
+    }
+
+    getMachineAdmissionTransport(): Parameters<typeof sendSessionMessage>[0]['machineAdmissionTransport'] {
         return this.machineAdmissionTransport;
     }
 
@@ -5737,6 +5748,10 @@ export class ApiSessionClient extends EventEmitter {
         this.on('local-closed', dispose);
         bind();
         return dispose;
+    }
+
+    async deliverWorkflowRunReturn(...args: Parameters<import('@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge').ExecutionRunHostBridge['deliverWorkflowRunReturn']>) {
+        return await this.executionRunWorkerUpdateSource?.deliverWorkflowRunReturn?.(...args) ?? 'unavailable';
     }
 
     async takeExecutionRunWorkerUpdate(signal: AbortSignal, allowWake?: (update: WorkerUpdateV1) => boolean): Promise<Extract<import('@/agent/runtime/session/contextOnly/hostContextOnlyInput').HostContextOnlySourceInput, { kind: 'worker_update' }> | null> {

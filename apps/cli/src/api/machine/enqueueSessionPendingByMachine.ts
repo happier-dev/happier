@@ -3,8 +3,8 @@ import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protoc
 import { signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { rejectUnavailableSessionInputV1, SESSION_INPUT_MACHINE_DISCONNECTED_PHASE_V1, type SessionInputEnqueueResultV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SESSION_PENDING_EXECUTION_RUN_ENQUEUE_BY_MACHINE_EVENT_V2, SessionPendingExecutionRunEnqueueByMachineRequestV2Schema, SessionPendingExecutionRunEnqueueByMachineResponseV2Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingExecutionRunMachineAdmissionV2';
-import { SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1, SessionPendingEnqueueByMachineRequestV1Schema, SessionPendingEnqueueByMachineResponseV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
-import type { SessionPendingEnqueueByMachineRequestV1, SessionPendingExecutionRunEnqueueByMachineRequestV2 } from '@happier-dev/protocol';
+import { SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1, SessionPendingMachineAdmissionRequestV1Schema, SessionPendingEnqueueByMachineResponseV1Schema, type SessionPendingMachineAdmissionRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
+import type { SessionPendingExecutionRunEnqueueByMachineRequestV2 } from '@happier-dev/protocol';
 import type { Socket } from 'socket.io-client';
 
 import { readAcceptedWorkflowRunId } from '@/daemon/sessionEncryption/acceptedWorkflowRunAuthorization';
@@ -14,7 +14,7 @@ import { resolveSessionMessageAdmissionTimeoutMs } from '@/session/transport/sha
 import type { DaemonToServerEvents, ServerToDaemonEvents } from './socketTypes';
 
 export type MachinePendingEnqueueRequest =
-  | SessionPendingEnqueueByMachineRequestV1
+  | SessionPendingMachineAdmissionRequestV1
   | SessionPendingExecutionRunEnqueueByMachineRequestV2;
 
 export type MachinePendingEnqueueOptions = Readonly<{
@@ -22,6 +22,11 @@ export type MachinePendingEnqueueOptions = Readonly<{
   timeoutMs?: number;
   callerInputAuthorization?: ExternalActionExecutionAuthorizationV1;
 }>;
+
+export type MachinePendingEnqueueTransport = (
+  request: MachinePendingEnqueueRequest,
+  options?: MachinePendingEnqueueOptions,
+) => Promise<SessionInputEnqueueResultV1>;
 
 /**
  * Hands one Session input to the Home over the socket of the Machine that admits it,
@@ -43,9 +48,15 @@ export async function enqueueSessionPendingByMachineOnSocket(input: Readonly<{
   }
   const parsed = request.v === 2
     ? SessionPendingExecutionRunEnqueueByMachineRequestV2Schema.parse(request)
-    : SessionPendingEnqueueByMachineRequestV1Schema.parse(request);
+    : SessionPendingMachineAdmissionRequestV1Schema.parse(request);
+  const checksWorkflowReturn = 'operation' in parsed;
+  if (checksWorkflowReturn && options?.callerInputAuthorization) {
+    return { status: 'rejected', code: 'session_input_untrusted_assertion' };
+  }
   // Caller-authored network proof is never the producer's signing input.
-  const { externalAction: _incomingProof, ...unsignedPayload } = parsed;
+  const { externalAction: _incomingProof, ...unsignedPayload } = checksWorkflowReturn
+    ? { ...parsed, externalAction: undefined }
+    : parsed;
   const event = unsignedPayload.v === 2
     ? SESSION_PENDING_EXECUTION_RUN_ENQUEUE_BY_MACHINE_EVENT_V2
     : SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1;

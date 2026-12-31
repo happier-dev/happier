@@ -31,7 +31,7 @@ import { PluginIdSchema } from '../../plugins/pluginId.js';
 import { AgentPermissionIntentV1Schema, type AgentPermissionIntentV1 } from '../../runtime/permissionIntentV1.js';
 import { SessionInputCausalPermissionAuthorityV1Schema, type SessionInputCausalPermissionAuthorityV1, type SessionPermissionSourceAuthorityV1, SourceRefSchema, SourceRevisionOrEpochSchema } from './sessionInputCausalPermissionAuthorityV1.js';
 export { SessionInputCausalPermissionAuthorityV1Schema, SessionPermissionSourceAuthorityV1Schema, type SessionInputCausalPermissionAuthorityV1, type SessionPermissionSourceAuthorityV1 } from './sessionInputCausalPermissionAuthorityV1.js';
-import { SessionIdSchema, TurnIdSchema } from '../idsV1.js';
+import { ExecutionRunIdSchema, SessionIdSchema, TurnIdSchema } from '../idsV1.js';
 import { SESSION_OPEN_ACTION_ID_V1 } from '../../actions/actionIds.js';
 import { MachineReachDenialDetailsV1Schema, type MachineReachDenialDetailsV1 } from '../../account/settings/sessionAgentSpawnPolicyV1.js';
 import { SessionMessageRefV1Schema } from './sessionMessageRefV1.js';
@@ -51,7 +51,7 @@ import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1, projectSessionInputForgeEvide
 import { asProtocolZod, projectZodProtocolSchema } from "../../plugins/actions/internalProtocolZodAdapter.js";
 import { withSessionTargetFanoutResultV1 } from '../../actions/sessionTargetV1.js';
 import { preservedBoundedNfcString } from '../../strings/preservedBoundedNfcString.js';
-import { WorkflowInvocationRecordIdSchema } from '../../workflows/workflowIdsV1.js';
+import { WorkflowInvocationRecordIdSchema, WorkflowRunIdV1Schema } from '../../workflows/workflowIdsV1.js';
 import {
   PluginSessionInputAttachmentsV1Schema,
   requireSessionInputContent,
@@ -389,6 +389,15 @@ export const SessionInputReplyIntentV1Schema = lazyZodSchema(() => z.strictObjec
 export type SessionInputReplyIntentV1 = z.infer<typeof SessionInputReplyIntentV1Schema>;
 
 /** Exact occurrence of work started by the awaiting Session or Run. */
+export const SessionInputWorkflowRunReturnV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('workflow_run'),
+  sessionId: asProtocolZod(SessionIdSchema),
+  workflowRunId: WorkflowRunIdV1Schema,
+  starterRunId: ExecutionRunIdSchema,
+  localId: PendingLocalIdSchema,
+}));
+export type SessionInputWorkflowRunReturnV1 = z.infer<typeof SessionInputWorkflowRunReturnV1Schema>;
+
 export const SessionInputStartedWorkReturnV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({
     kind: z.literal('execution_run'),
@@ -403,8 +412,15 @@ export const SessionInputStartedWorkReturnV1Schema = lazyZodSchema(() => z.discr
     sourceTurn: SessionFollowSourceTurnV1Schema,
     localId: PendingLocalIdSchema,
   }),
+  SessionInputWorkflowRunReturnV1Schema,
 ]));
 export type SessionInputStartedWorkReturnV1 = z.infer<typeof SessionInputStartedWorkReturnV1Schema>;
+
+/** One Pending identity for this Workflow end, even if its recipient changes. */
+export function deriveStartedWorkflowReturnLocalIdV1(input: Readonly<{ workflowRunId: string; starterRunId: string }>): string {
+  const identity = JSON.stringify([input.workflowRunId, input.starterRunId]);
+  return `workflow-return:${encodeBase64(sha256(UTF8_ENCODER.encode(identity)), 'base64url')}`;
+}
 
 /** A reply to an original input, or exact host-admitted work with no input to look up. */
 export const SessionInputReturnedAnswerV1Schema = lazyZodSchema(() => z.strictObject({

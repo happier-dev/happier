@@ -1788,6 +1788,16 @@ export function workflowRunIdentityWhere(params: Readonly<{ accountId: string; r
     return { id: params.runId, ...acceptedWorkflowRunWhere(params.accountId) };
 }
 
+export async function isTerminalWorkflowReturnForOriginInTx(tx: Tx, input: Readonly<{
+    accountId: string; workflowRunId: string; sessionId: string;
+}>): Promise<boolean> {
+    return await tx.automationRun.findFirst({
+        where: { ...workflowRunIdentityWhere({ accountId: input.accountId, runId: input.workflowRunId }),
+            originSessionId: input.sessionId, state: { in: [...AUTOMATION_RUN_TERMINAL_STATES] } },
+        select: { id: true },
+    }) !== null;
+}
+
 /** Projects existence only for Sessions already admitted to the Account's runtime snapshot. */
 export async function readWorkflowOriginSessionBindingsInTx(
     tx: Tx,

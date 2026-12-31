@@ -9,12 +9,20 @@ export const StartedByRequestV1Schema = lazyZodSchema(() => z.strictObject({
   requestLocalId: z.optional(PendingLocalIdSchema),
 }));
 
+const ExecutionRunStartedByShape = {
+  kind: z.literal('execution_run'),
+  runId: ExecutionRunIdSchema,
+};
+
+export const HostedRunStartedByV1Schema = lazyZodSchema(() => z.extend(StartedByRequestV1Schema, {
+  ...ExecutionRunStartedByShape, sessionId: asProtocolZod(SessionIdSchema),
+}));
+export type HostedRunStartedByV1 = z.infer<typeof HostedRunStartedByV1Schema>;
+
 export const StartedByV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.extend(StartedByRequestV1Schema, { kind: z.literal('session'), sessionId: asProtocolZod(SessionIdSchema) }),
   z.extend(StartedByRequestV1Schema, {
-    kind: z.literal('execution_run'),
-    runId: ExecutionRunIdSchema,
-    sessionId: z.optional(asProtocolZod(SessionIdSchema)),
+    ...ExecutionRunStartedByShape, sessionId: z.optional(asProtocolZod(SessionIdSchema)),
   }),
 ]));
 export type StartedByV1 = z.infer<typeof StartedByV1Schema>;

@@ -2434,6 +2434,7 @@ async function runHostedSessionRuntime(
         },
         onDispatchedInput: (input) => workflowStepWithdrawal.observeWorkflowStepDispatched(input),
         onError: () => logger.warnLocalFile(`${config.uiLogPrefix} Workflow origin context unavailable`, { originSessionId }),
+        deliverRunReturn: (offer, signal) => currentLifecycleSession.deliverWorkflowRunReturn(offer, signal),
         deliveryWake: sessionFollowWake.workflowOrigin,
       }) };
     }

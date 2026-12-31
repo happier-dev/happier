@@ -1,13 +1,23 @@
 import { readdir, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import {
+  type WorkflowRunSummaryV1,
+  sealWorkflowAcceptedSnapshotStoredEnvelopeV1,
+  serializeWorkflowStoredContentEnvelopeV1,
+} from '@happier-dev/protocol';
+import { createWorkflowOriginContextInputPort } from '@/agent/runtime/session/contextOnly/workflowOriginInput';
 import { expect, it, vi } from 'vitest';
 import { configuration } from '@/configuration';
 import { resolveReleaseRingScopedBasename } from '@/cli/runtime/publicReleaseChannel';
 
+import {
+  buildTrustedHostSessionInputAdmissionV1,
+  readProtectedPendingInputAdmission,
+  settleSessionInputRequestV1,
+} from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { deriveSessionInputActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { withSessionInputRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { deriveStartedSessionTurnReturnLocalIdV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
-import { buildTrustedHostSessionInputAdmissionV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { readPendingExecutionRunWorkerUpdates, readRetainedExecutionRunRecord, retainExecutionRunStartedSession, retainExecutionRunState,
   updateRetainedExecutionRunStartedSession } from '@/daemon/executionRunRegistry';
 
@@ -32,10 +42,236 @@ function requesterFor(fixture: Fixture, accountId = fixture.requesterWorkAttribu
       persona: { serverId: fixture.requesterWorkAttributionV1.serverId, sessionId: fixture.session.sessionId },
       messageRole: 'user',
       origin: null,
-      inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount', actorAccountId: accountId, sessionRelationship: 'owner' },
+      inputAdmissionReceipt: {
+        v: 1, issuer: 'authenticatedAccount', actorAccountId: accountId,
+        sessionRelationship: accountId === fixture.requesterWorkAttributionV1.accountId ? 'owner' : 'sharedEditor',
+      },
     }),
   };
 }
+
+it.each(['requester', 'lowered requester', 'other requester', 'stopped', 'stopped with ancestor', 'ancestor', 'session'] as const)('delivers a Workflow result with a %s starter', async scenario => {
+  const hasAncestor = scenario === 'ancestor' || scenario === 'stopped with ancestor';
+  const lowered = scenario === 'lowered requester';
+  const stopped = scenario === 'stopped' || scenario === 'stopped with ancestor';
+  const sessionRecipient = scenario === 'session' || scenario === 'stopped';
+  const sessionReturns: Parameters<NonNullable<Parameters<typeof withAdmittedSessionRun>[0]['onSessionPending']>>[0][] = [];
+  await withAdmittedSessionRun({ directOwner: true, parentActive: true, resume: true, computerOwnerAccountId: 'other-computer-owner',
+    ...(lowered ? { parentMetadata: { permissionMode: 'yolo' as const, permissionModeUpdatedAt: 1 } } : {}),
+    onSessionPending: request => sessionReturns.push(request),
+    run: async fixture => {
+      const first = createNativeSessionBoundary();
+      const parent = createNativeSessionBoundary();
+      const unrelated = createNativeSessionBoundary();
+      if (hasAncestor) fixture.nativeOpen.mockImplementationOnce(parent.open);
+      fixture.nativeOpen.mockImplementation(first.open);
+      const { session } = fixture;
+      const bridge = fixture.bridge!;
+      const sessionId = session.sessionId;
+      const requester = requesterFor(fixture);
+      const parentRun = hasAncestor ? await fixture.start({
+        ...requester, launchOrigin: { kind: 'session', sessionId }, retentionPolicy: 'resumable',
+      }) : undefined;
+      if (parentRun) await vi.waitFor(() => expect(parent.inputs).toHaveLength(1), { timeout: 10_000 });
+      const starter = await fixture.start({ ...requester, launchOrigin: { kind: 'session', sessionId },
+        ...(lowered ? { permissionMode: 'yolo' as const } : {}),
+        retentionPolicy: hasAncestor || scenario === 'session' ? 'ephemeral' : 'resumable',
+        ...(parentRun ? { workerUpdateParentRunId: parentRun.runId, notifyParentOnCompletion: false } : {}),
+      });
+      await vi.waitFor(() => expect(first.inputs).toHaveLength(1), { timeout: 10_000 });
+      const offer = {
+        starter: { kind: 'execution_run', runId: starter.runId, sessionId },
+        update: { v: 1, workerKind: 'workflow_run', workerId: 'completed-workflow', ownerState: 'succeeded',
+          wake: 'finished', headline: 'Workflow complete', result: 'Workflow result for the requester', canInspect: true },
+        actionRequestAttributionV1: scenario === 'other requester' ? requesterFor(fixture, 'other-computer-owner').actionRequestAttributionV1
+          : requester.actionRequestAttributionV1,
+        ...(lowered ? { causalPermissionAuthority: { kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'yolo' as const } } : {}),
+      } satisfies Parameters<typeof bridge.deliverWorkflowRunReturn>[0];
+      if (parentRun) {
+        parent.complete();
+        await bridge.waitForTerminal(parentRun.runId);
+        await parent.whenDisposed();
+        fixture.nativeOpen.mockImplementation(parent.open);
+      }
+      if (stopped) await bridge.stop(starter.runId);
+      else first.complete();
+      await bridge.waitForTerminal(starter.runId);
+      await first.whenDisposed();
+      const reopened = parentRun ? bridge : await fixture.restartRunHost(async () => {
+        // The person lowered the finished Run before its Workflow returned.
+        const kept = lowered ? await readRetainedExecutionRunRecord(starter.runId) : null;
+        if (kept) await retainExecutionRunState({ ...kept.state, permissionMode: 'default' });
+      });
+      const runRecipient = parentRun?.runId ?? (scenario === 'requester' || lowered ? starter.runId : undefined);
+      const signal = new AbortController().signal;
+      expect(await reopened.deliverWorkflowRunReturn(offer, signal)).toBe(runRecipient || sessionRecipient ? 'accepted' : 'openable');
+      if (runRecipient) {
+        const recipient = parentRun ? parent : first;
+        await vi.waitFor(async () => {
+          session['notifyExecutionRunPendingTarget'](runRecipient);
+          await reopened.reconcilePendingExecutionRunTarget(runRecipient);
+          if (!recipient.inputs.some(entry => entry.input.text?.includes(offer.update.result))) throw new Error('Workflow result not delivered');
+        }, { timeout: 10_000 });
+        if (lowered) expect(recipient.inputs.at(-1)?.causalPermissionAuthority).toMatchObject({ admittedPermissionCeiling: 'default' });
+        recipient.complete();
+        await reopened.waitForTerminal(runRecipient);
+        await recipient.whenDisposed();
+      }
+      // Open an unrelated Run for the Session observer's barrier. The starter
+      // itself processes a later, ordinary Pending input through its own queue.
+      fixture.nativeOpen.mockImplementationOnce(unrelated.open).mockImplementation((parentRun ? parent : first).open);
+      const barrier = await fixture.start({ ...requester, launchOrigin: { kind: 'session', sessionId } });
+      await unrelated.waitForInputs(1);
+      const barrierText = 'Unrelated work completed after the Workflow';
+      unrelated.complete(JSON.stringify({ summary: barrierText, deliverables: [] }));
+      await reopened.waitForTerminal(barrier.runId);
+      await unrelated.whenDisposed();
+      if (runRecipient) {
+        const recipient = parentRun ? parent : first;
+        expect(await session.enqueueSessionUserMessageWithDisposition({
+          text: barrierText, localId: 'independent-input-after-workflow',
+          recipient: { kind: 'execution_run', runId: runRecipient },
+          requestedAction: { v: 2, kind: 'recover_execution_run' },
+          inputAdmission: buildTrustedHostSessionInputAdmissionV1(null, requester.actionRequestAttributionV1),
+        })).toMatchObject({ status: 'accepted' });
+        await vi.waitFor(async () => {
+          session['notifyExecutionRunPendingTarget'](runRecipient);
+          await reopened.reconcilePendingExecutionRunTarget(runRecipient);
+          expect(recipient.inputs.at(-1)?.input.text).toContain(barrierText);
+        }, { timeout: 10_000 });
+        expect(recipient.inputs.filter(entry => entry.input.text?.includes(offer.update.result))).toHaveLength(1);
+        recipient.complete();
+        await reopened.waitForTerminal(runRecipient);
+      }
+      const observed: string[] = [];
+      for (let item = await reopened.takeWorkerUpdate(sessionId, signal); item; item = await reopened.takeWorkerUpdate(sessionId, signal)) {
+        observed.push(item.update.workerId);
+        item.acknowledgeAccepted();
+      }
+      expect(observed).toContain(barrier.runId);
+      expect(observed).not.toContain(offer.update.workerId);
+      if (scenario !== 'requester' && !lowered) expect(first.inputs).toHaveLength(1);
+      expect(sessionReturns).toHaveLength(sessionRecipient ? 1 : 0);
+      if (sessionRecipient) {
+        const pending = sessionReturns[0];
+        if (pending?.content.t !== 'plain') throw new Error('Expected the Session Pending return');
+        // Replay the Home boundary's stored content and authenticated receipt through the Session host's admission reader.
+        const inputAdmissionReceipt = { v: 1, issuer: 'authenticatedMachine', startedWorkReturn: pending.startedWorkReturn };
+        const input = readProtectedPendingInputAdmission((pending.content.v as { meta?: unknown }).meta, inputAdmissionReceipt);
+        if (input?.request.v !== 1) throw new Error('Expected a trusted Session input request');
+        const authority = settleSessionInputRequestV1({ request: input.request, inputAdmissionReceipt, currentSessionPermissionCeiling: 'default' });
+        expect({ sessionId: pending.sessionId, version: pending.v, returnedAnswer: authority.returnedAnswer }).toStrictEqual({
+          sessionId, version: 1, returnedAnswer: {
+            startedWork: { kind: 'workflow_run', sessionId, workflowRunId: offer.update.workerId,
+              starterRunId: starter.runId, localId: pending.localId },
+            meantFor: offer.starter, outcome: 'answer', delivery: 'wake',
+          },
+        });
+      }
+    },
+  });
+}, 60_000);
+
+it('acknowledges an accepted Workflow after restart when the requester’s stopped Run has no recipient', async () => {
+  const acceptedId = 'accepted-workflow';
+  const openableId = 'openable-workflow';
+  const homeWrites: string[] = [];
+  const sessionReturns: unknown[] = [];
+  await withAdmittedSessionRun({ directOwner: true, parentActive: true, resume: true, agentNativeHome: true,
+    onSessionPending: request => sessionReturns.push(request),
+    onWorkflowReturnAccepted: work => homeWrites.push(work.workflowRunId),
+    run: async fixture => {
+      const native = createNativeSessionBoundary();
+      fixture.nativeOpen.mockImplementation(native.open);
+      const sessionId = fixture.session.sessionId;
+      const accountId = fixture.requesterWorkAttributionV1.accountId;
+      const requester = requesterFor(fixture, 'contributor');
+      const starter = await fixture.start({ ...requester, launchOrigin: { kind: 'session', sessionId }, retentionPolicy: 'resumable' });
+      const bridge = fixture.bridge!;
+      await vi.waitFor(() => {
+        expect(bridge.get(starter.runId)?.error).toBeUndefined();
+        expect(native.inputs).toHaveLength(1);
+      }, { timeout: 10_000 });
+      native.complete();
+      await bridge.waitForTerminal(starter.runId);
+      await native.whenDisposed();
+      const acknowledgements: string[] = [];
+      const errors: unknown[] = [];
+      let loseAck = true;
+      const definition = { version: 1 as const, inputs: [], defaults: {}, blocks: [
+        { kind: 'step' as const, id: 'work', document: { text: 'Work', references: [], attachments: [] }, input: [], result: { kind: 'text' as const } },
+      ] };
+      const rows = [acceptedId, openableId].map(id => {
+        const machineId = fixture.requesterWorkAttributionV1.machineId;
+        const origin = { kind: 'direct' as const, originSessionId: sessionId,
+          executionRunStarter: { kind: 'execution_run' as const, runId: starter.runId, sessionId },
+          actionRequestAttributionV1: requester.actionRequestAttributionV1 };
+        const run: WorkflowRunSummaryV1 = { id, origin: { kind: 'direct', originSessionId: sessionId }, machineId, ownerAccountId: accountId, sourceArtifactId: null,
+          visibleTeamId: null, failureUnseen: false, invocationAttentionRequired: false, attentionSeenFailureAt: null, finishedAt: null,
+          state: 'succeeded', revision: 5, workflowCustodyState: 'settled', originDeliveryAckRevision: 0, attentionRequired: false,
+          createdAt: '2026-09-30T00:00:00.000Z', updatedAt: '2026-09-30T00:00:00.000Z',
+          availability: { pause: false, resumeBoundary: false, restoreWorkspace: false, cancel: false, inspectExecution: true, disabledReasons: [] } };
+        return { run, acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+          mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId: id },
+          acceptedSnapshot: { startedBy: 'agent', authoredDefinition: definition, definition, source: { kind: 'inline' },
+            inputs: {}, frozenChildren: {}, metadata: null, materializedLeaves: [], machineId, executionTarget: { kind: 'session' },
+            workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } }, origin,
+            authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' },
+            resultDelivery: { kind: 'originating_session', originSessionId: sessionId, reportPolicy: { preset: 'quiet' } }, workDepth: 1 },
+        })) };
+      });
+      const outcomes: string[] = [];
+      const open = (host: typeof bridge, afterRestart: boolean) => createWorkflowOriginContextInputPort({
+        accountId, originSessionId: sessionId, machineId: fixture.requesterWorkAttributionV1.machineId,
+        readDispatchFact: async () => 'not_dispatched', onDispatchedInput: () => undefined,
+        resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
+        deliverRunReturn: async (offer, signal) => {
+          const outcome = await host.deliverWorkflowRunReturn(offer, signal);
+          outcomes.push(outcome);
+          return outcome;
+        },
+        onError: error => errors.push(error),
+        storage: { execute: async operation => {
+          if (operation.operation === 'delivery.pull') return { runs: rows.filter(({ run }) =>
+            (afterRestart || run.id === acceptedId) && !acknowledgements.includes(run.id)) };
+          if (operation.operation === 'run-key.census') return { runId: operation.runId, ownerAccountId: accountId, access: 'owner',
+            encryptionMode: 'plain', visibleTeamId: null, dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [],
+            ownerAccountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null } };
+          if (operation.operation === 'delivery.ack') {
+            if (loseAck) {
+              loseAck = false;
+              throw new Error('lost Workflow acknowledgement');
+            }
+            acknowledgements.push(operation.runId);
+            return {};
+          }
+          throw new Error(`Unexpected Home operation ${operation.operation}`);
+        } },
+      });
+      const signal = new AbortController().signal;
+      expect(await open(bridge, false).take(signal)).toBeNull();
+      expect(errors).toEqual([new Error('lost Workflow acknowledgement')]);
+      expect(homeWrites).toEqual([acceptedId]);
+      expect(acknowledgements).toEqual([]);
+      await vi.waitFor(async () => {
+        fixture.session['notifyExecutionRunPendingTarget'](starter.runId);
+        await bridge.reconcilePendingExecutionRunTarget(starter.runId);
+        expect(native.inputs).toHaveLength(2);
+      }, { timeout: 10_000 });
+      expect(native.inputs.at(-1)?.input.text).toContain(`worker_id="${acceptedId}"`);
+      await bridge.stop(starter.runId);
+      await bridge.waitForTerminal(starter.runId);
+      await native.whenDisposed();
+      const reopened = open(await fixture.restartRunHost(), true);
+      expect(await reopened.take(signal)).toBeNull();
+      expect(outcomes).toEqual(['accepted', 'accepted', 'openable']);
+      expect(acknowledgements).toEqual([acceptedId]);
+      expect(homeWrites).toEqual([acceptedId]);
+      expect(sessionReturns).toEqual([]);
+      expect(native.inputs).toHaveLength(2);
+    },
+  });
+}, 60_000);
 
 it.each([1, 3])('returns %i results to the Session after the original starter ends', async count => {
   await withAdmittedSessionRun({ directOwner: true, parentActive: true, resume: true, computerOwnerAccountId: 'other-computer-owner',

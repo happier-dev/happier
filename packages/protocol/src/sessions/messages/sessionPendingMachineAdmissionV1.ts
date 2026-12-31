@@ -16,6 +16,7 @@ import {
   SESSION_NEXT_TURN_NOTE_ADMISSION_FIELDS_V1,
   SessionInputMachineTargetV1Schema,
   SessionInputStartedWorkReturnV1Schema,
+  SessionInputWorkflowRunReturnV1Schema,
 } from './sessionInputAdmission.js';
 import { SessionStoredMessageContentSchema } from './sessionStoredMessageContent.js';
 import { asProtocolZod } from "../../plugins/actions/internalProtocolZodAdapter.js";
@@ -84,6 +85,25 @@ export const SessionPendingEnqueueByMachineRequestV1Schema = lazyZodSchema(() =>
 export type SessionPendingEnqueueByMachineRequestV1 = z.infer<
   typeof SessionPendingEnqueueByMachineRequestV1Schema
 >;
+
+/** A bodyless replay asks only for the prior admission of this exact return. */
+export const SessionPendingWorkflowReturnCheckByMachineRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  v: SessionPendingEnqueueByMachineFieldsV1.v,
+  operation: z.literal('check_workflow_return'),
+  sessionId: SessionPendingEnqueueByMachineFieldsV1.sessionId,
+  targetMachineId: SessionPendingEnqueueByMachineFieldsV1.targetMachineId,
+  localId: SessionPendingEnqueueByMachineFieldsV1.localId,
+  startedWorkReturn: SessionInputWorkflowRunReturnV1Schema,
+}));
+export type SessionPendingWorkflowReturnCheckByMachineRequestV1 = z.infer<
+  typeof SessionPendingWorkflowReturnCheckByMachineRequestV1Schema
+>;
+
+export const SessionPendingMachineAdmissionRequestV1Schema = lazyZodSchema(() => z.union([
+  SessionPendingEnqueueByMachineRequestV1Schema,
+  SessionPendingWorkflowReturnCheckByMachineRequestV1Schema,
+]));
+export type SessionPendingMachineAdmissionRequestV1 = z.infer<typeof SessionPendingMachineAdmissionRequestV1Schema>;
 
 /** Private startup custody for the exact installation in the admitted receipt. */
 export const SessionPendingStartupCustodyV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [

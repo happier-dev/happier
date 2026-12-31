@@ -49,6 +49,7 @@ export const SESSION_INPUT_ADMISSION_REJECTION_CODES_V1 = [
   'session_input_cancelled',
   'session_input_untrusted_assertion',
   'session_input_idempotency_conflict',
+  'session_input_workflow_return_not_accepted',
   'session_input_source_authority_mismatch',
   'session_input_encryption_mode_mismatch',
 ] as const;

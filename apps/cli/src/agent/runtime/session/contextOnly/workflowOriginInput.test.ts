@@ -3,6 +3,7 @@ import fastify from 'fastify';
 import { describe, expect, it } from 'vitest';
 import {
   sealWorkflowAcceptedSnapshotStoredEnvelopeV1,
+  renderWorkerUpdatePromptBlockV1,
   openWorkflowAcceptedSnapshotStoredEnvelopeV1,
   parseWorkflowStoredContentEnvelopeV1,
   sealWorkflowFinalResultStoredEnvelopeV1,
@@ -18,6 +19,7 @@ import {
   type WorkflowRunRecipientCensusResponseV1,
   type WorkflowRunSummaryV1,
 } from '@happier-dev/protocol';
+import { EXECUTION_RUN_COMPLETION_SUMMARY_MAX_LENGTH } from '@happier-dev/protocol/execution/runs/completionInputV1';
 import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -191,7 +193,12 @@ describe('origin workflow current-state pull', () => {
     { starter: accountId, later: 'contributor', state: 'succeeded', requester: accountId },
     { starter: 'contributor', later: accountId, state: 'failed', requester: 'contributor' },
     { starter: null, later: 'contributor', state: 'failed', requester: null },
-  ] as const)('wakes for the Agent’s Workflow ($starter then $later, $state)', async ({ starter, later, state, requester }) => {
+    { starter: accountId, later: 'contributor', state: 'succeeded', requester: accountId, runStarter: 'awaiting-run', follow: { preset: 'quiet' } },
+    { starter: 'contributor', later: accountId, state: 'failed', requester: 'contributor', runStarter: 'awaiting-run', follow: { preset: 'custom', events: {} } },
+    { starter: 'contributor', later: accountId, state: 'succeeded', requester: 'contributor', runStarter: 'awaiting-run', follow: { preset: 'important' } },
+  ] as const)('wakes for the Agent’s Workflow ($starter then $later, $state, starter Run $runStarter)', async row => {
+    const { starter, later, state, requester } = row;
+    const runStarter = 'runStarter' in row ? row.runStarter : undefined;
     const id = '11111111-1111-4111-8111-111111111111';
     const persona = { serverId: 'home', sessionId: 'origin' };
     const project = { machineId: 'machine', directory: '/repo', checkoutRootPath: '/repo' };
@@ -217,6 +224,9 @@ describe('origin workflow current-state pull', () => {
     const witness = { mode: 'plain' as const, version: 1, contentKeyFingerprint: null };
     const resolveEncryption = async () => ({ kind: 'available' as const, witness });
     const completed = { ...run, id, state };
+    const acceptedReturns = new Map<string, unknown>();
+    let acknowledgedRevision = 0;
+    let loseFirstAck = true;
     const storage: Parameters<typeof createWorkflowRunActionOwner>[0]['storage'] = {
       execute: async operation => {
         if (operation.operation === 'get' && !accepted) {
@@ -227,7 +237,33 @@ describe('origin workflow current-state pull', () => {
           return { kind: 'created', run: { ...completed, state: 'queued' } };
         }
         if (operation.operation === 'run-key.census') return { ...plainCensus, runId: id };
-        if (operation.operation === 'delivery.pull' && accepted) return { runs: [{ run: completed, acceptedEnvelope: accepted }] };
+        if (operation.operation === 'delivery.pull' && accepted) return { runs: acknowledgedRevision ? [] : [{
+          run: completed, acceptedEnvelope: accepted,
+          ...(runStarter && state === 'succeeded' ? { resultEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowFinalResultStoredEnvelopeV1({
+            mode: 'plain', binding: { v: 1, purpose: 'final_result', accountId, runId: id },
+            finalResult: { kind: 'happier.workflow-final-result.v1',
+              result: { kind: 'text', value: 'public result'.padEnd(EXECUTION_RUN_COMPLETION_SUMMARY_MAX_LENGTH, '.') + 'UNDELIVERED_FULL_RESULT_TAIL' },
+              producerInvocation: { recordId: 'producer' } },
+          })) } : {}),
+        }] };
+        if (operation.operation === 'invocations.get') return { invocation: {
+          index: { ...producerIndex, runId: id },
+          contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+            mode: 'plain', binding: { v: 1, purpose: 'invocation_progress', accountId, runId: id, recordId: 'producer',
+              sequence: '1', parentRecordId: 'root', memberOrdinal: '0', attempt: '0' },
+            progress: { kind: 'happier.workflow-progress.v1', blockKind: 'step', invocationPath: { blockId: 'work', scope: [] },
+              attempt: '0', logicalInvocationRecordId: 'producer', result: 'UNDELIVERED_STEP_OUTPUT' },
+          })),
+        } };
+        if (operation.operation === 'delivery.ack') {
+          expect(acceptedReturns.size).toBe(1);
+          if (loseFirstAck) {
+            loseFirstAck = false;
+            throw new Error('lost acknowledgement');
+          }
+          acknowledgedRevision = operation.revision;
+          return {};
+        }
         if (operation.operation === 'invocations.list') return { invocations: [], progressEnvelopesByInvocationId: {} };
         throw new Error(`Unexpected Home operation ${operation.operation}`);
       },
@@ -236,7 +272,7 @@ describe('origin workflow current-state pull', () => {
       storage, resolveEncryption, resolveAccountId: async () => accountId,
       definitions: { get: async () => { throw new Error('Expected an inline Workflow'); } },
       prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project } }),
-      resolveRunReportPolicy: async () => ({ preset: 'important' }),
+      resolveRunReportPolicy: async () => 'follow' in row ? row.follow : { preset: 'important' },
       resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true } }),
       resolveAgentStartContext: async () => ({
         caller, baseline: { ...project, configuration: { agentTarget, permissionMode: 'default' } },
@@ -252,12 +288,41 @@ describe('origin workflow current-state pull', () => {
       } }, executionTarget: { kind: 'detached_run' }, onComplete: { kind: 'originating_session' } },
       context: { surface: 'agent', actionCaller: caller, defaultSessionId: 'origin', callerPermissionMode: 'default',
         externalActionTarget: { kind: 'machine', machineId: 'machine', project },
-        actionRequestAttributionV1: attribution, causalPermissionAuthority },
+        runtimeRunId: runStarter, actionRequestAttributionV1: attribution, causalPermissionAuthority },
     });
     await typeInput(later, 'later');
     const port = createWorkflowOriginContextInputPort({ ...dispatchBoundary, accountId, originSessionId: 'origin',
       machineId: 'machine', resolveEncryption, storage, onError: error => { throw error; } });
     const wake = await port.take(new AbortController().signal);
+    if (runStarter) {
+      expect(wake).toBeNull();
+      const errors: unknown[] = [];
+      const startOrigin = () => createWorkflowOriginContextInputPort({ ...dispatchBoundary, accountId, originSessionId: 'origin',
+        machineId: 'machine', resolveEncryption, storage, onError: error => errors.push(error),
+        deliverRunReturn: async offer => {
+          expect(offer.starter).toMatchObject({ kind: 'execution_run', runId: runStarter, sessionId: 'origin' });
+          expect(offer.actionRequestAttributionV1?.requester).toMatchObject({ accountId: requester });
+          expect(offer.causalPermissionAuthority?.admittedPermissionCeiling).toBe('read-only');
+          if (state === 'succeeded') {
+            const body = renderWorkerUpdatePromptBlockV1(offer.update);
+            expect(offer.update.truncated).toBe(true);
+            expect(body).toContain('public result');
+            expect(body).not.toMatch(/UNDELIVERED_FULL_RESULT_TAIL|UNDELIVERED_STEP_OUTPUT/);
+          }
+          const key = `${offer.update.workerId}:${offer.starter.runId}`;
+          if (!acceptedReturns.has(key)) acceptedReturns.set(key, offer.update);
+          return 'accepted';
+        },
+      });
+      const signal = new AbortController().signal;
+      expect(await startOrigin().take(signal)).toBeNull();
+      expect(errors).toEqual([new Error('lost acknowledgement')]);
+      expect(acknowledgedRevision).toBe(0);
+      expect(await startOrigin().take(signal)).toBeNull();
+      expect(acknowledgedRevision).toBe(completed.revision);
+      expect(acceptedReturns.size).toBe(1);
+      return;
+    }
     if (wake?.kind !== 'worker_update') throw new Error('Expected the Agent’s Workflow to wake its origin');
     const prompt = { text: '', localId: wake.localId, actionRequestAttributionV1: wake.actionRequestAttributionV1,
       hostContextOnly: { ...wake, commitHostEvent: async () => undefined } };

@@ -82,7 +82,9 @@ import { EXECUTION_RUN_PARENT_SELECTION_UNAVAILABLE_MESSAGE, crewRowNamesOwnSele
 import type { AcpConfigOptionOverridesV1, BackendTargetRefV1, ConnectedServiceBindingsV2, ExecutionRunConnectedServicesLaunchV1, ExecutionRunUserTranscriptDirective, ExecutionRunBridgeLifecycleHookEventIdV1, ExecutionRunListRequest, ExecutionRunListResponse, ExecutionRunPublicState, ExecutionRunStartRequest, ExecutionRunResultContractV1, TeamCredentialProviderModelSelectionV1, SessionRunPromptReadActionIdV1, SessionRunPromptContextV1, SessionInputCausalPermissionAuthorityV1, SecretReferenceOverlayV1 } from '@happier-dev/protocol';
 import { SessionRunPromptContextV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import {
+  assertSessionInputStartedWorkReturnV1,
   buildTrustedHostSessionInputAdmissionV1,
+  deriveStartedWorkflowReturnLocalIdV1,
   readSessionInputCausalPermissionAuthorityV1,
   readSessionInputAuthority,
   type SessionInputAdmissionReceiptV1,
@@ -277,6 +279,8 @@ import { redactTranscriptSecrets, registerSessionTranscriptSecret, runInExecutio
 import type { AccountSettingsSnapshotResolver } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveExecutionRunLifecycle, resolveExecutionRunReturnAction } from './resolveExecutionRunLifecycle';
 import { readTurnSourceInput } from '@happier-dev/agent-session-host/runtimeTurnAdmissionWitness';
+import { publishSessionWorkflowOriginInvalidation } from '@/agent/runtime/session/follow/sessionFollowWakeSignal';
+import type { WorkflowRunReturnOffer } from '@/agent/runtime/session/contextOnly/workflowOriginInput';
 import { resolveWorkerReturnRecipient, type StartedByV1 } from '@happier-dev/protocol/sessions/relations/startedByV1';
 import type { PendingMessageRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { hasRestingExecutionRunInputTurn, projectExecutionRunPublicState, readBackendExecutionRunTurnInFlight, readExecutionRunTurnInFlight, readExecutionRunUsageLimitWait, type ExecutionRunPublicStateUpdateOptions } from './publicState';
@@ -1656,6 +1660,10 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     const referencingRun = this.runs.get(runId);
     const runInput = createRetainedExecutionRunInputDelivery({
       runId,
+      readWorkflowReturn: input => {
+        const authority = readSessionInputAuthority(input.meta, 'stored');
+        return this.readAdmittedWorkflowReturn(runId, input, authority?.v === 1 ? authority.returnedAnswer : undefined);
+      },
       runs: this.runs,
       agentId: this.runs.get(runId)?.backendId,
       controller,
@@ -1710,6 +1718,10 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
             acknowledgeAccepted: () => {
               if (controller.personStopTurnId === stoppedTurn) controller.personStopTurnId = null;
               for (const report of reports) this.projectWorkerUpdate(report).acknowledgeAccepted();
+              // Results of Sessions and Workflows waited for the same message.
+              void this.recoverWorkerUpdates({ startedSessionSourceReconnected: true }).catch(() =>
+                logger.warn('[EXECUTION RUN] Held returns could not be retried', { runId }));
+              publishSessionWorkflowOriginInvalidation(run.sessionId);
             },
           };
         } catch {
@@ -4451,7 +4463,6 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         const starter = { ...originalStarter, ...(originalRequest ? { requestLocalId: originalRequest } : {}) };
         const route = await this.routeWorkerReturn({
           starter, requesterAccountId: input.actionRequestAttributionV1?.requester?.accountId, isTerminal, source,
-          holdRunReport: true,
           retry: async () => {
             if (this.workerUpdates.get(input.localId) === input) await this.publishWorkerUpdate(input);
           },
@@ -4536,13 +4547,49 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       : isUnnamedOwnerExecutionRun(source) && isUnnamedOwnerExecutionRun(run);
   }
 
-  private routeWorkerReturn({ starter, requesterAccountId, isTerminal, source, holdRunReport, retry }: Readonly<{
+  async deliverWorkflowRunReturn(offer: WorkflowRunReturnOffer, signal: AbortSignal): Promise<'accepted' | 'openable' | 'unavailable'> {
+    const session = this.sessionInteractionHost?.session;
+    const { starter, update, finishedAtMs, actionRequestAttributionV1 } = offer;
+    if (signal.aborted || session?.sessionId !== starter.sessionId || !session.enqueueSessionUserMessageWithDisposition) return 'unavailable';
+    const requester = actionRequestAttributionV1?.requester;
+    if (!requester) return 'openable';
+    const route = await this.routeWorkerReturn({
+      starter, requesterAccountId: requester.accountId, isTerminal: true,
+      retry: async () => { publishSessionWorkflowOriginInvalidation(starter.sessionId); },
+      workflowReturn: { allowSessionFallback: requester.accountId === this.runtimeAccountId && session.hasOwnerMetadataAuthority?.() !== false },
+    });
+    if (signal.aborted || this.sessionInteractionHost?.session !== session) return 'unavailable';
+    const occurrence = { kind: 'workflow_run' as const, sessionId: starter.sessionId,
+      workflowRunId: update.workerId, starterRunId: starter.runId };
+    const localId = deriveStartedWorkflowReturnLocalIdV1(occurrence);
+    const startedWork = { ...occurrence, localId };
+    if (route.kind === 'openable') {
+      if (route.reason === 'starter_unavailable' || !session.checkWorkflowReturnAcceptance) return 'unavailable';
+      const outcome = await session.checkWorkflowReturnAcceptance(startedWork, signal);
+      return this.sessionInteractionHost?.session === session ? outcome : 'unavailable';
+    }
+    const runId = route.recipient.kind === 'execution_run' ? route.recipient.runId : undefined;
+    const delivery = runId === undefined ? { v: 1, kind: 'enqueue' } as const : route.delivery;
+    if (!delivery) return 'unavailable';
+    return await this.enqueueExecutionRunReturn(session.enqueueSessionUserMessageWithDisposition.bind(session), runId, delivery, {
+      ...offer, sessionId: starter.sessionId, localId, update: route.meantFor ? { ...update, meantFor: route.meantFor } : update,
+    }, {
+      startedWork,
+      ...(route.meantFor ? { meantFor: route.meantFor }
+        : starter.requestLocalId ? { requestSessionId: starter.sessionId, requestLocalId: starter.requestLocalId } : {}),
+      outcome: update.ownerState === 'succeeded' ? 'answer' : update.ownerState === 'cancelled' ? 'cancelled' : 'failed',
+      delivery: 'wake',
+      ...(finishedAtMs === undefined ? {} : { finishedAtMs }),
+    }, undefined);
+  }
+
+  private routeWorkerReturn({ starter, requesterAccountId, isTerminal, source, retry, workflowReturn }: Readonly<{
     starter: Extract<StartedByV1, { kind: 'execution_run' }>;
     requesterAccountId: string | undefined;
     isTerminal: boolean;
     source?: ExecutionRunState;
-    holdRunReport?: true;
     retry: () => Promise<void>;
+    workflowReturn?: Readonly<{ allowSessionFallback: boolean }>;
   }>) {
     const sessionStarter: StartedByV1 | undefined = starter.sessionId ? { kind: 'session', sessionId: starter.sessionId } : undefined;
     return resolveWorkerReturnRecipient({
@@ -4555,13 +4602,14 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         if (!run || run.sessionId !== starter.sessionId) {
           return recovery === 'absent' ? { kind: 'ended', startedBy: sessionStarter } : { kind: 'unavailable' };
         }
-        if (run.status === 'cancelled') return { kind: 'stopped' };
+        if (run.status === 'cancelled' && !workflowReturn) return { kind: 'stopped' };
         if (!this.sameWorkerReturnRequester(run, source, requesterAccountId)) {
           // This Run cannot receive the report or lend its own ancestry to the requester.
-          return { kind: 'ended', startedBy: sessionStarter };
+          return workflowReturn ? { kind: 'ended' } : { kind: 'ended', startedBy: sessionStarter };
         }
         if (!isTerminal && run.status !== 'running') return { kind: 'ended' };
-        if (holdRunReport && isTerminal && await this.readRunWorkerReportHold(run)) return { kind: 'accepts_return' };
+        // A person stopped it: whatever it started waits for that person's next message.
+        if (isTerminal && run.status !== 'cancelled' && await this.readRunWorkerReportHold(run)) return { kind: 'accepts_return' };
         const controller = this.controllers.get(runId);
         const delivery = resolveExecutionRunReturnAction(run, controller ?? null);
         if (delivery.kind === 'recovering') {
@@ -4572,14 +4620,38 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           }
           return { kind: 'unavailable' };
         }
-        if (delivery.kind === 'closed') {
+        if (delivery.kind === 'closed' || run.status === 'cancelled') {
           return { kind: 'ended', startedBy: readRetainedExecutionRunStarter(run) ?? sessionStarter };
         }
         return { kind: 'accepts_return', delivery };
       },
-      authorizeReturn: async (recipient: StartedByV1) => recipient.kind === 'execution_run' || recipient.sessionId === starter.sessionId
+      authorizeReturn: async (recipient: StartedByV1) => recipient.kind === 'execution_run'
+        || recipient.sessionId === starter.sessionId && workflowReturn?.allowSessionFallback !== false
         ? { ok: true } : { ok: false, reason: 'outside_session' },
     });
+  }
+
+  private readAdmittedWorkflowReturn(
+    runId: string,
+    input: Pick<ExecutionRunAdmittedPendingInputV1, 'localId' | 'inputAdmissionReceipt' | 'actionRequestAttributionV1'>,
+    answer: SessionInputReturnedAnswerV1 | undefined,
+  ) {
+    const run = this.runs.get(runId);
+    const requester = input.actionRequestAttributionV1?.requester;
+    const receipt = input.inputAdmissionReceipt;
+    const work = receipt?.issuer === 'authenticatedMachine' ? receipt.startedWorkReturn : undefined;
+    if (work?.kind !== 'workflow_run' || !run || work.sessionId !== run.sessionId
+      || work.localId !== input.localId || !requester || this.readWorkerReturnRequester(run) !== requester.accountId) return undefined;
+    // The origin already followed the starter chain. The authenticated Pending target keeps that admission across restarts.
+    const starter = answer?.meantFor;
+    const expected = starter?.kind === 'execution_run' && starter.sessionId === work.sessionId ? starter.runId : runId;
+    if (work.starterRunId !== expected || !answer) return undefined;
+    try {
+      assertSessionInputStartedWorkReturnV1(answer, receipt);
+    } catch {
+      return undefined;
+    }
+    return answer;
   }
 
   private readWorkerReturnRequester(run: ExecutionRunState): string | undefined {
@@ -4616,13 +4688,19 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   ): Promise<'accepted' | 'unavailable'> {
     const admission = buildTrustedHostSessionInputAdmissionV1(null, input.actionRequestAttributionV1,
       runId ? this.readReturnPermissionCeiling(runId, input, source) : input.causalPermissionAuthority?.admittedPermissionCeiling);
+    const workflowSource = returnedAnswer?.startedWork?.kind === 'workflow_run' ? input.causalPermissionAuthority?.sourceAuthority : undefined;
+    const sourceAuthority = workflowSource ? {
+      mediatorPluginId: workflowSource.mediatorPluginId, sourceRef: workflowSource.sourceRef,
+      sourceRevisionOrEpoch: workflowSource.sourceRevisionOrEpoch, remoteApprovalMaxScope: workflowSource.remoteApprovalMaxScope,
+      ...(workflowSource.approvalProfileId === undefined ? {} : { approvalProfileId: workflowSource.approvalProfileId }),
+    } : undefined;
     const result = await enqueue({
       localId: input.localId,
       text: renderWorkerUpdatePromptBlockV1(input.update),
       ...(runId ? { recipient: { kind: 'execution_run' as const, runId } } : {}),
       requestedAction,
       inputAdmission: returnedAnswer ? {
-        ...admission, request: { ...admission.request, returnedAnswer },
+        ...admission, request: { ...admission.request, returnedAnswer, ...(sourceAuthority ? { sourceAuthority } : {}) },
       } : admission,
     });
     if (result.status === 'accepted' || result.status === 'alreadyAccepted') return 'accepted';
@@ -6395,6 +6473,13 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     if (run && returned?.kind === 'execution_run' && returned.sessionId === run.sessionId) {
       return readExecutionRunWorkAuthority(run, run.launch?.workPermissionAuthority).admittedPermissionCeiling;
     }
+    if (returned?.kind === 'workflow_run') {
+      if (!run || request.v !== 1 || !this.readAdmittedWorkflowReturn(runId, { localId, inputAdmissionReceipt: receipt,
+        actionRequestAttributionV1: request.actionRequestAttributionV1 }, request.returnedAnswer)) {
+        return 'refused' as const;
+      }
+      return this.readReturnedWorkCeiling(run);
+    }
     if (!run?.personStarterAccountId
       || (receipt.issuer !== 'authenticatedAccount' && receipt.issuer !== 'authenticatedMachine')
       || receipt.verifiedPresentUser !== true || receipt.sessionRelationship !== 'owner'
@@ -6485,7 +6570,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           }
           const sessionReturn = receipt?.issuer === 'authenticatedMachine' && receipt.startedWorkReturn?.kind === 'session'
             ? await findStartedSessionReturnSource(runId, localId, receipt, returnedAnswer) : undefined;
-          const returnedWork = reporting ?? sessionReturn;
+          const workflowReturn = this.readAdmittedWorkflowReturn(runId, input, returnedAnswer);
+          const returnedWork = reporting ?? sessionReturn ?? workflowReturn;
           const run = this.runs.get(runId);
           if (!returnedWork && (action === 'enqueue' || startedWorkReturnAdmitted)
             || returnedWork && (!run || resolveExecutionRunReturnAction(run, this.controllers.get(runId) ?? null).kind !== 'recover_execution_run')) {
@@ -6509,7 +6595,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
             sessionReturn?.causalPermissionAuthority?.sourceAuthority ?? reporting?.launch?.workPermissionAuthority?.sourceAuthority);
           const result = await this.takeTurn(runId, { message: input.content.text, localInputId: localId, resume: true, signal,
             requestLocalId: returnedAnswer?.meantFor ? undefined
-              : sessionReturn?.requestLocalId ?? readRetainedExecutionRunStarter(reporting)?.requestLocalId,
+              : workflowReturn?.requestLocalId ?? sessionReturn?.requestLocalId ?? readRetainedExecutionRunStarter(reporting)?.requestLocalId,
             ...(returnedWork ? { admittedRun: run } : {}),
             ...(structuredInput ? { structuredInput } : {}),
             ...(causalPermissionAuthority ? { causalPermissionAuthority } : {}),

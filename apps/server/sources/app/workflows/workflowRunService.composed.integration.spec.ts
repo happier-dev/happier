@@ -1211,6 +1211,9 @@ describe("workflowRunService (integration)", () => {
         const seeded = await seed();
         const stranger = await seed();
         const runId = randomUUID();
+        await expect(admitWorkflowRun({ ...seeded, runId, origin: { kind: "direct", originSessionId: stranger.sessionId },
+            acceptedEnvelope: await acceptedEnvelope({ ...seeded, runId, originSessionId: stranger.sessionId }),
+            resultDelivery: { kind: "originating_session" } })).rejects.toMatchObject({ code: "invalid_input" });
         await admitWorkflowRun({ ...seeded, runId, origin: { kind: "direct", originSessionId: seeded.sessionId },
             acceptedEnvelope: await acceptedEnvelope({ ...seeded, runId, originSessionId: seeded.sessionId }),
             resultDelivery: { kind: "originating_session" } });

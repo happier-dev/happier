@@ -3732,8 +3732,11 @@ describe('composed Workflow front door and claimed execution', () => {
   });
 
   it.each([
-    { mode: 'plain', withdrawn: false }, { mode: 'e2ee', withdrawn: false }, { mode: 'e2ee', withdrawn: true },
-  ] as const)('returns an approved guest Workflow to its asking Session ($mode, withdrawn $withdrawn)', async ({ mode, withdrawn }) => {
+    { mode: 'plain', withdrawn: false, starterRunId: undefined },
+    { mode: 'e2ee', withdrawn: false, starterRunId: undefined },
+    { mode: 'e2ee', withdrawn: true, starterRunId: undefined },
+    { mode: 'plain', withdrawn: false, starterRunId: 'original-guest-starter' },
+  ] as const)('returns an approved guest Workflow to its original starter ($mode, withdrawn $withdrawn, Run $starterRunId)', async ({ mode, withdrawn, starterRunId }) => {
     const requesterId = 'guest-account';
     const runId = randomUUID();
     const directory = await projectDirectory();
@@ -3756,8 +3759,14 @@ describe('composed Workflow front door and claimed execution', () => {
     const approved = { surface: 'ui', authority: 'present_user', callerPermissionMode: 'safe-yolo',
       defaultSessionId: sessionId, serverIdentityId: homeId, runtimeAccountId: requesterId,
       externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory } },
+      actionRequestAttributionV1: { requestRef: 'original-guest-request', requester: { accountId: requesterId, serverId: homeId },
+        persona: { serverId: homeId, sessionId }, origin: null },
       approvedActionReplay: { origin: { surface: 'agent', authority: 'account_automation', accountId: requesterId,
-        caller: { kind: 'session', sessionId } } },
+        caller: { kind: 'session', sessionId }, sessionId, ...(starterRunId ? {
+          runId: starterRunId,
+          sessionInputSource: { via: 'action', sourceSessionId: sessionId, sourceTurnId: 'original-guest-turn',
+            requestLocalId: 'original-guest-request' },
+        } : {}) } },
     } as const;
     await expect(owner.execute({ actionId: WORKFLOW_RUN_START_ACTION_ID_V1,
       input: { runId, source: { kind: 'saved', definitionId, revision } }, context: approved,
@@ -3772,9 +3781,11 @@ describe('composed Workflow front door and claimed execution', () => {
 
     // The Home storage boundary serves the real committed envelope and honours its admission marker.
     const acknowledgements: number[] = [];
+    const offeredRunReturns: unknown[] = [];
     const openGuestSession = () => createWorkflowOriginContextInputPort({ accountId: requesterId, originSessionId: sessionId, machineId,
       resolveEncryption: async () => encryption, isCurrent: async () => sessionCurrent,
       readOriginBinding: async () => sessionCurrent,
+      deliverRunReturn: async offer => { offeredRunReturns.push(offer); return 'accepted'; },
       readDispatchFact: async () => 'not_dispatched', onDispatchedInput: () => undefined, onError: error => { throw error; },
       storage: { execute: async operation => {
         if (operation.operation === 'delivery.pull') {
@@ -3803,6 +3814,17 @@ describe('composed Workflow front door and claimed execution', () => {
       expect(acknowledgements).toEqual([]);
       await expect(owner.execute({ actionId: WORKFLOW_RUN_GET_ACTION_ID_V1, input: { runId }, context: approved }))
         .resolves.toMatchObject({ run: { state: 'succeeded' }, result: 'work' });
+      return;
+    }
+    if (starterRunId) {
+      expect(await port.take(signal)).toBeNull();
+      expect(offeredRunReturns).toMatchObject([{ starter: { kind: 'execution_run', sessionId, runId: starterRunId,
+        requestLocalId: 'original-guest-request' },
+        actionRequestAttributionV1: { requester: { accountId: requesterId } },
+        update: { workerId: runId, ownerState: 'succeeded' } }]);
+      expect(acknowledgements).toEqual([kit.run().revision]);
+      expect(await openGuestSession().take(signal)).toBeNull();
+      expect(offeredRunReturns).toHaveLength(1);
       return;
     }
     expect(await port.take(signal)).toMatchObject({ kind: 'worker_update', update: { workerId: runId, ownerState: 'succeeded' } });

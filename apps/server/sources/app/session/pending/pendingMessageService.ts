@@ -1,3 +1,4 @@
+import { isTerminalWorkflowReturnForOriginInTx } from '@/app/workflows/workflowRunService';
 import { DIRECT_SIGN_IN_RESTART_FAILURE_PHASE, INPUT_STOPPED_BEFORE_READ, PROVIDER_REJECTED_BEFORE_ACCEPTANCE } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import type { SessionPendingWithdrawReasonV1 } from '@happier-dev/protocol/sessions/control/pendingWithdrawV1';
 import { randomUUID } from 'node:crypto';
@@ -21,7 +22,7 @@ import { PENDING_TRANSACTION_RETRY_AFTER_MS } from './pendingTransactionRetry';
 import { admitPendingResetWitness, canPendingResetEndOnMachine, pendingResetStartActionWhere, queuedPrimaryPendingWhere } from './pendingResetCustody';
 import { normalizeSessionMessageContentForStorage, stripUnboundHomePictureCustody } from "@/app/session/normalizeSessionMessageContentForStorage";
 import { DiscussionMessageAddressingV1Schema } from '@happier-dev/protocol/discussions/references';
-import { buildSessionInputAdmissionReceipt, isSameSessionInputAdmission, isSameSessionInputAdmissionIssuer, readCurrentSessionInputMachineTargetInTx, readPlacedWorkflowInputInvocation, readRetainedSessionMachineBinding, readStoredCommittedSessionInputMachineTarget, readStoredSessionMachineBinding, resolveCommittedSessionInputMachineTargetInTx, readStoredSessionInputAdmissionReceipt, isSessionInputTargetCurrentForPublisherInTx, areCurrentSessionInputMachineTargetsInTx, SessionInputPermissionModesDisjointError } from "@/app/session/messages/sessionInputAdmission";
+import { buildSessionInputAdmissionReceipt, isSameSessionInputAdmission, isSameSessionInputAdmissionIssuer, readCurrentSessionInputMachineTargetInTx, readCurrentCommittedSessionInputMachineTargetForSessionInTx, readPlacedWorkflowInputInvocation, readRetainedSessionMachineBinding, readStoredCommittedSessionInputMachineTarget, readStoredSessionMachineBinding, resolveCommittedSessionInputMachineTargetInTx, readStoredSessionInputAdmissionReceipt, isSessionInputTargetCurrentForPublisherInTx, areCurrentSessionInputMachineTargetsInTx, SessionInputPermissionModesDisjointError } from "@/app/session/messages/sessionInputAdmission";
 import { markSessionProjectionRecipientsChanged, type SessionRecipientCursor, type SessionRecipientPublication } from "@/app/session/changeTracking/markSessionProjectionRecipientsChanged";
 import { markPendingStateChangedRecipients } from "@/app/session/pending/markPendingStateChangedRecipients";
 import type { AgentSessionSelectionV1 } from '@happier-dev/protocol/runtime';
@@ -105,7 +106,8 @@ import { readRunningRestrictedMachineSessionInTx } from '@/app/api/utils/apiToke
 import type { VerifiedExternalActionExecutionRequest } from '@/app/auth/externalActionExecutionAuthorization';
 import { projectActionFailureCauseV1, type ActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readSessionMessageProvenance } from '@happier-dev/protocol/sessions/messages/sessionMessageProvenanceV1';
-import { assertSessionInputStartedWorkReturnV1, rejectMachineReachDeniedSessionInputV1, rejectUnavailableSessionInputV1, SessionInputAdmissionReceiptV1Schema, SessionInputRequestEqualityEvidenceV1Schema, SESSION_INPUT_REQUEST_META_KEY, SESSION_INPUT_AUTHORITY_META_KEY, readSessionInputAuthority, readSessionInputRequest, requiresAuthenticatedMachineAdmissionForSessionInput, projectSettledSessionInputMeta, settleSessionInputRequest, deriveWorkflowSessionInputLocalIdV2, type SessionInputAdmissionReceiptV1, type SessionInputAdmissionResultV1, type SessionInputEnqueueResultV1, type SessionInputRequestEqualityEvidenceV1, type SessionInputMachineTargetV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { assertSessionInputStartedWorkReturnV1, deriveStartedWorkflowReturnLocalIdV1, rejectMachineReachDeniedSessionInputV1, rejectUnavailableSessionInputV1, SessionInputAdmissionReceiptV1Schema, SessionInputRequestEqualityEvidenceV1Schema, SESSION_INPUT_REQUEST_META_KEY, SESSION_INPUT_AUTHORITY_META_KEY, readSessionInputAuthority, readSessionInputRequest, requiresAuthenticatedMachineAdmissionForSessionInput, projectSettledSessionInputMeta, settleSessionInputRequest, deriveWorkflowSessionInputLocalIdV2, type SessionInputAdmissionReceiptV1, type SessionInputAdmissionResultV1, type SessionInputEnqueueResultV1, type SessionInputRequestEqualityEvidenceV1, type SessionInputMachineTargetV1, type SessionInputWorkflowRunReturnV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import type { SessionPendingWorkflowReturnCheckByMachineRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { deriveSessionMessageAuthorAccountIdV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageAccountActorV1';
 import { isPreDispatchInputRejectionCodeV1, SessionInputAdmissionRejectionCodeV1Schema, type SessionInputAdmissionRejectionCodeV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
@@ -1816,6 +1818,32 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                     if (denied) return { ok: false, error: "forbidden", code: denied.code, details: denied.details } as const;
                 }
             }
+            const work = inputAdmissionReceipt.issuer === 'authenticatedMachine' ? inputAdmissionReceipt.startedWorkReturn : undefined;
+            if (admission.kind === 'machine' && work?.kind === 'workflow_run') {
+                if (!transactionAdmittedTarget || !await canAttestWorkflowReturnInTx(tx, transactionAdmittedTarget, admission, work)) {
+                    return { ok: false, error: 'forbidden', admissionRejectionCode: 'session_input_unauthorized' } as const;
+                }
+                const retainedReceipt = readMatchingWorkflowReturnReceipt(retainedReplyRow?.inputAdmissionReceipt, transactionAdmittedTarget, work);
+                if (retainedReplyRow && retainedReceipt) {
+                    // Replay acknowledges the frozen delivery, even if the starter chain has since changed.
+                    return {
+                        ok: true, terminal: true, didWrite: false,
+                        message: {
+                            id: retainedReplyRow.id, seq: retainedTranscript?.seq ?? 0, localId,
+                            sidechainId: retainedTranscript?.sidechainId ?? null,
+                            requestedAction: normalizePendingRequestedActionV1(retainedPending?.requestedAction, 'stored') ?? requestedAction,
+                            inputAdmissionReceipt: retainedReceipt,
+                            authorAccountId: retainedReplyRow.authorAccountId ?? null,
+                            messageRole: parseSessionMessageRole(retainedReplyRow.messageRole),
+                            content: retainedReplyRow.content as PrismaJson.SessionMessageContent,
+                            deliveryResolution: null,
+                            createdAt: retainedReplyRow.createdAt, updatedAt: retainedReplyRow.updatedAt,
+                        },
+                        pendingCount: session.pendingCount ?? 0, pendingBlockedCount: session.pendingBlockedCount ?? 0,
+                        pendingVersion: session.pendingVersion ?? 0, recipientCursors: noRecipientCursors,
+                    } as const;
+                }
+            }
             const requesterBootstrap = admission.kind === 'account' && admission.requireOwner
                 ? admission.requesterBootstrap : undefined;
             if (requesterBootstrap && requesterBootstrap.installationId !== transactionAdmittedTarget?.installationId) {
@@ -2660,6 +2688,60 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
  * Existing authenticated Machine socket admission. Source/target Machine ids
  * are revalidated transactionally; only the admitted exact target is retained in the receipt.
  */
+function matchesWorkflowReturnAddress(work: SessionInputWorkflowRunReturnV1, sessionId: string, localId: string): boolean {
+    return work.sessionId === sessionId && work.localId === localId && deriveStartedWorkflowReturnLocalIdV1(work) === localId;
+}
+
+async function canAttestWorkflowReturnInTx(
+    tx: Tx,
+    target: SessionInputMachineTargetV1,
+    source: Readonly<{ sourceMachineId: string; sourceInstallationId?: string | null }>,
+    work: SessionInputWorkflowRunReturnV1,
+): Promise<boolean> {
+    return target.machineId === source.sourceMachineId && target.installationId === source.sourceInstallationId
+        && await isTerminalWorkflowReturnForOriginInTx(tx, { ...work, accountId: target.accountId });
+}
+
+function readMatchingWorkflowReturnReceipt(
+    storedReceipt: unknown,
+    target: SessionInputMachineTargetV1,
+    work: SessionInputWorkflowRunReturnV1,
+) {
+    const receipt = readStoredSessionInputAdmissionReceipt(storedReceipt);
+    return receipt?.issuer === 'authenticatedMachine' && isDeepStrictEqual(receipt.admittedTarget, target)
+        && isDeepStrictEqual(receipt.startedWorkReturn, work) ? receipt : undefined;
+}
+
+/** Reads the retained decision without choosing a new Run or reading message content. */
+export async function readAcceptedWorkflowReturnByAuthenticatedMachine(
+    request: SessionPendingWorkflowReturnCheckByMachineRequestV1,
+    source: Readonly<{ sourceMachineId: string; sourceInstallationId: string }>,
+): Promise<SessionInputEnqueueResultV1> {
+    const { sessionId, localId, startedWorkReturn } = request;
+    if (!matchesWorkflowReturnAddress(startedWorkReturn, sessionId, localId)) {
+        return { status: 'rejected', code: 'session_input_invalid' };
+    }
+    return await inReadSnapshot<SessionInputEnqueueResultV1>(async tx => {
+        const session = await tx.session.findUnique({ where: { id: sessionId },
+            select: { accountId: true, archivedAt: true, runtimeMachineTarget: true } });
+        const target = !session || session.archivedAt !== null ? undefined
+            : session.runtimeMachineTarget != null
+                ? await readCurrentCommittedSessionInputMachineTargetForSessionInTx(tx, { ...session, id: sessionId })
+                : await readCurrentSessionInputMachineTargetInTx(tx, {
+                    accountId: session.accountId, sessionId, machineId: request.targetMachineId,
+                });
+        if (!target || target.machineId !== request.targetMachineId
+            || !await canAttestWorkflowReturnInTx(tx, target, source, startedWorkReturn)) {
+            return { status: 'rejected', code: 'session_input_unauthorized' };
+        }
+        const identity = { where: { sessionId_localId: { sessionId, localId } }, select: { inputAdmissionReceipt: true } } as const;
+        const row = await tx.sessionPendingMessage.findUnique(identity) ?? await tx.sessionMessage.findUnique(identity);
+        return readMatchingWorkflowReturnReceipt(row?.inputAdmissionReceipt, target, startedWorkReturn)
+            ? { status: 'alreadyAccepted', localId }
+            : { status: 'rejected', code: 'session_input_workflow_return_not_accepted' };
+    });
+}
+
 export async function enqueuePendingMessageByAuthenticatedMachine(params: Readonly<{
     /** Requester from the original Action's verified signed person proof. */
     verifiedSignedSenderAccountId?: string;
@@ -2696,10 +2778,12 @@ export async function enqueuePendingMessageByAuthenticatedMachine(params: Readon
     driveReach?: PendingMessageDriveReach | null;
 }>): Promise<SessionInputAdmissionResultV1> {
     const startedWork = params.startedWorkReturn;
-    if (startedWork && (startedWork.localId !== params.localId || startedWork.sessionId !== params.sessionId
-        || startedWork.kind === 'execution_run' && !params.targetExecutionRunId
-        || startedWork.kind === 'session' && (startedWork.sourceSessionId === params.sessionId
-            || deriveStartedSessionTurnReturnLocalIdV1(startedWork) !== params.localId))) {
+    if (startedWork && (startedWork.kind === 'workflow_run'
+        ? !matchesWorkflowReturnAddress(startedWork, params.sessionId, params.localId)
+        : startedWork.localId !== params.localId || startedWork.sessionId !== params.sessionId
+            || startedWork.kind === 'execution_run' && !params.targetExecutionRunId
+            || startedWork.kind === 'session' && (startedWork.sourceSessionId === params.sessionId
+                || deriveStartedSessionTurnReturnLocalIdV1(startedWork) !== params.localId))) {
         return { status: 'rejected', code: 'session_input_invalid' };
     }
     let executionRunFrontier: ExecutionRunFollowFrontierWitness | undefined;

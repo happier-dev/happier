@@ -1,3 +1,4 @@
+import { readAdmittedAgentStarterV1 } from './admittedAgentStarter.js';
 import type { WorkflowArtifactRevisionV1 } from '../../workflows/workflowIdsV1.js';
 import { BrowserCommandDispatchResultV1Schema, BrowserOpenViewCommandV1Schema, BrowserSetViewportCommandV1Schema } from '../../browser/control/v1.js';
 import { BROWSER_VIEW_OPEN_ACTION_ID_V1, BROWSER_VIEW_SET_VIEWPORT_ACTION_ID_V1 } from '../actionIdsBrowser.js';
@@ -2088,11 +2089,21 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       : requestedDiscussion ? undefined : args.context.defaultSessionId ?? undefined;
     // An event or a schedule started this Run without a Session, so a Session's Agent can repeat it like anybody else.
     if (originSessionId && replaySource && !replayDiscussion && args.context.defaultSessionId && args.context.defaultSessionId !== originSessionId) throw workflowError('invalid_input');
-    const approvedSessionAsked = readApprovalReplayAskingSessionV1(args.context, originSessionId) !== undefined
+    const approvalOrigin = args.context.approvedActionReplay?.origin;
+    const approvedOriginCaller = readApprovalReplayAskingSessionV1(args.context, originSessionId);
+    const approvedSessionAsked = approvedOriginCaller !== undefined
       || args.context.agentAuthoredContent === true && args.context.defaultSessionId === originSessionId
         && args.context.externalActionExecutionAuthorization?.binding.actionId === WORKFLOW_RUN_START_ACTION_ID_V1;
     const sessionAsked = approvedSessionAsked || (args.context.surface === 'agent'
       && args.context.authority !== 'present_user' && args.context.actionCaller?.kind !== 'workflowRun');
+    const starter = approvalOrigin && approvedOriginCaller
+      ? readAdmittedAgentStarterV1({ actionCaller: approvedOriginCaller,
+          runtimeRunId: approvalOrigin.runId, sessionInputSource: approvalOrigin.sessionInputSource })
+      : !approvalOrigin && sessionAsked ? readAdmittedAgentStarterV1(args.context) : undefined;
+    const executionRunStarter = starter?.kind === 'execution_run' && starter.sessionId && starter.sessionId === originSessionId
+      ? { kind: starter.kind, runId: starter.runId, sessionId: starter.sessionId,
+        ...(starter.requestLocalId === undefined ? {} : { requestLocalId: starter.requestLocalId }) }
+      : undefined;
     const resultDelivery = executionAdmission ? undefined : input.onComplete ?? (replaySource?.accepted.resultDelivery
       ? { kind: replaySource.accepted.resultDelivery.kind } : undefined) ?? (sessionAsked && originSessionId
       ? { kind: 'originating_session' as const }
@@ -2835,7 +2846,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       if (replaySnapshot) {
         // A new Run reuses the frozen program, not its previous
         // requester. Retain the origin location without editing the prior Run.
-        const { actionRequestAttributionV1: _priorCause, authenticatedStarterV1: _priorStarter,
+        const { actionRequestAttributionV1: _priorCause, authenticatedStarterV1: _priorStarter, executionRunStarter: _priorRunStarter,
           startApprovedBy: _priorApproval, invokedByOwner: _priorPress, outsideStartSourceKind: _priorOutsideStart, newSessionApprovalProfileId: _priorSessionDefault,
           reviewRoundAdmitted, reviewImproveSource: _previousImproveSource, ...origin } = replaySnapshot.origin ?? { kind: 'direct' as const };
         const { approvalProfileId: _priorProfile, approvalProfileSource: _priorProfileSource,
@@ -2845,6 +2856,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         replaySnapshot = { ...base, ...(replacementTarget ? {
           machineId: preparedWorkspace.workspaceTarget.project.machineId, workspaceTarget: preparedWorkspace.workspaceTarget,
         } : {}), origin: { ...origin,
+          ...(executionRunStarter ? { executionRunStarter } : {}),
           ...(reviewImproveSource ? { reviewImproveSource } : {}),
           ...(reviewRoundAdmitted && startsAnotherRound && (input.inputs === undefined
             || sameStrictJsonValue(input.inputs, replaySnapshot.inputs)) ? { reviewRoundAdmitted } : {}),
@@ -2910,6 +2922,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         executionTarget,
         workspaceTarget: preparedWorkspace.workspaceTarget,
         origin: { kind: 'direct', ...(originSessionId ? { originSessionId } : {}),
+          ...(executionRunStarter ? { executionRunStarter } : {}),
           ...(reviewRoundAdmitted ? { reviewRoundAdmitted: true as const } : {}),
           ...(reviewImproveSource ? { reviewImproveSource } : {}),
           ...(correctionStepIds ? { reviewCorrectionStepIds: [...correctionStepIds] } : {}),
