@@ -208,7 +208,7 @@ import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/art
 import { createDiscussionReplyReturnPublisher } from '@/discussions/discussionReplyReturnPublisher';
 import { buildWorkflowActionContext } from './workflowActionContext';
 import { renderWorkflowRoleInstructions } from './workflowStepInstructions';
-import { createWorkflowStepAdmissionWitness, readWorkflowRunConsents, workflowActionUsesStepAdmissionWitness } from './workflowActionAdmission';
+import { createWorkflowStepAdmissionWitness, workflowActionUsesStepAdmissionWitness, workflowRunHasConsent } from './workflowActionAdmission';
 import { deriveWorkflowDiscussionReplyLocalIdV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import { deriveSessionMessageReplyReturnLocalIdV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import {
@@ -3102,7 +3102,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
             if (!ownerSchedule) return resolved;
             return {
               ...resolved,
-              acceptedSource: { ...resolved.acceptedSource, trustedByAccountId: params.accountId },
+              acceptedSource: { ...resolved.acceptedSource, versionApproval: { kind: 'schedule' as const, accountId: params.accountId } },
               savedBy: { kind: 'person' as const, accountId: params.accountId },
             };
           })();
@@ -4878,7 +4878,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         ...(settlementSignal ? { signal: settlementSignal } : {}) }),
       ...(settlementSignal ? { signal: settlementSignal } : {}),
     });
-    const hasRunConsent = readWorkflowRunConsents(currentRun, accepted).length > 0;
+    const hasRunConsent = workflowRunHasConsent(currentRun, accepted);
     const takeStartCapacity = claim.acquireMachineStartCapacity
       && workflowRequiresMachineStartCapacityV1(accepted.materializedLeaves, accepted, claim.automationCause)
       ? async (signal?: AbortSignal) => {
@@ -4985,7 +4985,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       ...(params.requesterWorkAttributionV1 ? { requesterWorkAttributionV1: params.requesterWorkAttributionV1 } : {}),
       ...(params.waitForNewWorkAdmission ? { waitForNewWorkAdmission: params.waitForNewWorkAdmission } : {}),
       ...(action ? { action, createReviewPermissionRequestStore: createPermissionRequestStore } : {}),
-      ...(workflowActionUsesStepAdmissionWitness(currentRun, accepted) ? {
+      ...(workflowActionUsesStepAdmissionWitness(currentRun, accepted, hasRunConsent) ? {
         resolveActionStepWitness: ({ recordId, context: actionContext }) => {
           if (runCancelCleanup) return undefined;
           const actionInvocation = durableStore.readCommittedBindingRow(recordId);

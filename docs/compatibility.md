@@ -658,6 +658,10 @@ An encrypted requester's `workflow.run.start` for a repository Workflow on anoth
 `trustedWorkflows` in its request rows: the digests, by path, of the files they agreed to. That Machine compares
 them with the files it runs. Without a match it sends a review back; the requester's App asks, saves the answer
 and starts again. Load App and daemon together: an older daemon refuses the field.
+The accepted repository source records version approval for both direct Starts and owner schedules.
+This replaces the schedule-only field in 0.3 development snapshots. Earlier development snapshots using
+that field need no migration. A locator-repair rerun carries the digests returned by its conditional
+writes. Load App and daemon together for the updated accepted source and repair request.
 
 `startValues.skills` names the skills chosen for the Session and, marked `rule`, those the
 requester's own rules add. Their device applies the rules, as their own Machine would. The files of

@@ -5,6 +5,7 @@ import type { WorkflowMetricNoticeCurveV1 } from '@happier-dev/protocol/workflow
 import type { PluginInvocationCaller, PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { WorkflowAcceptedSnapshotV1, WorkflowApprovedOperationV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from '@happier-dev/protocol/actions/externalActionLimits';
+import { walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowV1';
 import { projectWorkflowTriggerConsentSteps } from '@happier-dev/protocol/actions/executor/workflowTriggerConsent';
 import { readWorkflowTriggerEventValueV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
 import { WorkflowRunSummaryV1Schema, WorkflowRunInvocationIndexV1Schema,
@@ -183,7 +184,7 @@ export function isWorkflowStepOfOwner(accepted: Pick<WorkflowAcceptedSnapshotV1,
   // Approving an Agent's start does not turn it into the person's scheduled or repeated Run.
   if (source.kind === 'repo' && accepted.origin?.authenticatedStarterV1 === undefined) return false;
   const savedBy = source.kind === 'repo'
-    ? source.trustedByAccountId === undefined ? null : { kind: 'person' as const, accountId: source.trustedByAccountId }
+    ? source.versionApproval?.kind === 'schedule' ? { kind: 'person' as const, accountId: source.versionApproval.accountId } : null
     : source.kind === 'saved' || source.kind === 'automation' && source.definitionId !== undefined ? source.savedBy ?? null
     : source.kind === 'automation' ? source.inlineSavedBy
     : source.kind === 'inline' && (source.sourceArtifactId !== undefined || source.sourceSavedBy !== undefined)
@@ -192,23 +193,89 @@ export function isWorkflowStepOfOwner(accepted: Pick<WorkflowAcceptedSnapshotV1,
   return isWorkflowVersionOfOwnerV1([...(savedBy === undefined && !by ? [] : [savedBy]), ...children], ownerAccountId, by);
 }
 
+export function readWorkflowRepositoryVersionConsent(run: WorkflowRunSummaryV1, accepted: WorkflowAcceptedSnapshotV1) {
+  const { source, origin, triggerEventValues } = accepted;
+  const approval = source.kind === 'repo' ? source.versionApproval : undefined;
+  if (!approval || approval.accountId !== run.ownerAccountId || origin?.triggerAsks || triggerEventValues?.length) return undefined;
+  if (approval.kind === 'start') return run.origin.kind === 'direct' ? approval : undefined;
+  return run.origin.kind === 'automation' && run.origin.cause?.kind === 'trigger' && run.origin.cause.triggerKind === 'schedule'
+    && origin?.authenticatedStarterV1?.requester.accountId === run.ownerAccountId ? approval : undefined;
+}
+
+type RepositoryOccurrence = Pick<WorkflowProgressEnvelopeV1['invocationPath'], 'scope' | 'blockId'> & Readonly<{
+  sourceKey: string;
+  inputs: WorkflowAcceptedSnapshotV1['inputs'];
+  execution: Extract<WorkflowProgressEnvelopeV1['execution'], { kind: 'action' }>;
+}>;
+
+function readRepositoryOccurrence(accepted: WorkflowAcceptedSnapshotV1, occurrence: RepositoryOccurrence,
+  starterInputs: readonly string[]) {
+  let definition = accepted.authoredDefinition;
+  let sourceKey = '$root';
+  let names = new Set(starterInputs);
+  let suiteBrowserProfileId: string | undefined;
+  for (const scope of occurrence.scope) {
+    if (scope.kind !== 'workflow') continue;
+    const call = walkWorkflowBlocks(definition.blocks).find(block => block.id === scope.blockId);
+    if (call?.kind !== 'workflow') return undefined;
+    const child = accepted.frozenChildren[call.workflowRef];
+    if (!child) return undefined;
+    names = new Set(child.inputs.filter(({ name, default: value, defaultFrom }) => {
+      const binding = call.input[name];
+      return binding === undefined ? !defaultFrom && value !== undefined : binding.kind === 'literal'
+        || (binding.kind === 'input' && names.has(binding.name));
+    }).map(({ name }) => name));
+    if (definition.purpose === 'suite') suiteBrowserProfileId = definition.defaults.browserProfileId ?? suiteBrowserProfileId;
+    definition = child;
+    sourceKey = call.workflowRef;
+  }
+  return sourceKey === occurrence.sourceKey
+    ? { approvedInputs: names, browserProfileId: definition.defaults.browserProfileId ?? suiteBrowserProfileId } : undefined;
+}
+
+export function workflowRunHasConsent(run: WorkflowRunSummaryV1, accepted: WorkflowAcceptedSnapshotV1): boolean {
+  return readWorkflowRepositoryVersionConsent(run, accepted)?.kind === 'start' || readWorkflowRunConsents(run, accepted).length > 0;
+}
+
 /**
  * What this Run's owner already said yes to: the review stored with the Run, and the steps of their own Workflow, as written.
  * They said that yes when they pressed Start, approved the start their Agent asked for, or switched the trigger on.
  */
-export function readWorkflowRunConsents(run: WorkflowRunSummaryV1, accepted: WorkflowAcceptedSnapshotV1): readonly WorkflowApprovedOperationV1[] {
+export function readWorkflowRunConsents(run: WorkflowRunSummaryV1, accepted: WorkflowAcceptedSnapshotV1,
+  occurrence?: RepositoryOccurrence | null): readonly WorkflowApprovedOperationV1[] {
   const stored = accepted.approvedOperation ? [accepted.approvedOperation] : [];
   const { origin } = accepted;
-  if ((origin?.authenticatedStarterV1?.requester ?? origin?.startApprovedBy)?.accountId !== run.ownerAccountId) return stored;
-  const steps = projectWorkflowTriggerConsentSteps({ definition: accepted.authoredDefinition, children: accepted.frozenChildren,
-    materializedLeaves: accepted.materializedLeaves.filter(leaf => isWorkflowStepOfOwner(accepted, leaf.sourceKey, run.ownerAccountId)),
-    deployment: false, unreviewedValues: true });
+  const approval = readWorkflowRepositoryVersionConsent(run, accepted);
+  let repositoryOccurrence: ReturnType<typeof readRepositoryOccurrence>;
+  if (approval?.kind === 'start') {
+    if (!occurrence) return stored;
+    if (occurrence.sourceKey !== '$root' && !isWorkflowVersionOfOwnerV1(Object.keys(accepted.frozenChildren)
+      .filter(ref => !Object.hasOwn(accepted.repositoryDigests ?? {}, ref))
+      .map(ref => accepted.frozenChildrenSavedBy?.[ref] ?? null), run.ownerAccountId)) return stored;
+    repositoryOccurrence = readRepositoryOccurrence(accepted, occurrence, approval.inputNames ?? []);
+    if (!repositoryOccurrence) return stored;
+  } else if (!approval && (accepted.source.kind === 'repo'
+    || (origin?.authenticatedStarterV1?.requester ?? origin?.startApprovedBy)?.accountId !== run.ownerAccountId)) {
+    return stored;
+  }
+  const occurrenceChild = occurrence && accepted.frozenChildren[occurrence.sourceKey];
+  const steps = projectWorkflowTriggerConsentSteps({ definition: accepted.authoredDefinition,
+    children: !occurrence ? accepted.frozenChildren : occurrenceChild ? { [occurrence.sourceKey]: occurrenceChild } : {},
+    materializedLeaves: accepted.materializedLeaves.filter(leaf => occurrence
+      ? leaf.sourceKey === occurrence.sourceKey && leaf.blockId === occurrence.blockId
+      : isWorkflowStepOfOwner(accepted, leaf.sourceKey, run.ownerAccountId)),
+    deployment: false, unreviewedValues: true,
+    repository: occurrence && repositoryOccurrence ? {
+      ...repositoryOccurrence, inputs: occurrence.inputs, execution: occurrence.execution,
+    } : undefined,
+  });
   return steps.length === 0 ? stored
     : [...stored, { parent: { actionId: 'workflow.run.start', input: {} }, approvedBy: { accountId: run.ownerAccountId }, steps }];
 }
 
-export function workflowActionUsesStepAdmissionWitness(run: WorkflowRunSummaryV1, accepted: WorkflowAcceptedSnapshotV1): boolean {
-  return readWorkflowRunConsents(run, accepted).length > 0 || ((accepted.triggerEventValues?.length ?? 0) > 0
+export function workflowActionUsesStepAdmissionWitness(run: WorkflowRunSummaryV1, accepted: WorkflowAcceptedSnapshotV1,
+  hasRunConsent: boolean): boolean {
+  return hasRunConsent || ((accepted.triggerEventValues?.length ?? 0) > 0
     && readWorkflowPluginTriggerEvent(run) !== undefined);
 }
 

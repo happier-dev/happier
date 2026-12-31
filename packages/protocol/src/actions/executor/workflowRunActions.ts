@@ -1087,6 +1087,12 @@ export type WorkflowApprovedOperationNativeAccountV1 = Readonly<{
   isCurrent: () => Promise<boolean>;
 }>;
 
+function matchesRepositoryDigests(
+  accepted: WorkflowAcceptedSnapshotV1, digests: Readonly<Record<string, string>>,
+): boolean {
+  return Object.entries(digests).every(([ref, digest]) => accepted.repositoryDigests?.[ref] === digest);
+}
+
 /** The person who approved this Action, or the reviewed Action whose child it is. */
 function readApprovingAccountId(context: ActionExecutorContext,
   parent: Readonly<{ actionId: ActionId; input: unknown }>,
@@ -1717,7 +1723,12 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     let source: Parameters<typeof materializeWorkflowAcceptedSnapshotV1>[0]['context']['source'];
     if (replaySource) {
       definition = replaySource.accepted.authoredDefinition;
-      source = replaySource.accepted.source;
+      if (replaySource.accepted.source.kind === 'repo') {
+        const { versionApproval: _versionApproval, ...replayedSource } = replaySource.accepted.source;
+        source = replayedSource;
+      } else {
+        source = replaySource.accepted.source;
+      }
     } else if (inputSource.kind === 'inline') {
       definition = normalizedInline!;
       let sourceSavedBy: WorkflowDefinitionSavedByV1 | undefined;
@@ -2207,6 +2218,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           ? existing.accepted.source.kind === 'catalog' && existing.accepted.source.ref === inputSource.workflow
           : inputSource.kind === 'repo'
             ? existing.accepted.source.kind === 'repo' && existing.accepted.source.workflow === inputSource.workflow
+              && (inputSource.locatorRepairDigests === undefined || matchesRepositoryDigests(existing.accepted, inputSource.locatorRepairDigests))
           : existing.accepted.source.kind === 'saved'
           && existing.accepted.source.definitionId === inputSource.definitionId
           && sameStrictJsonValue(existing.accepted.source.revision, inputSource.revision);
@@ -2537,7 +2549,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     const readController = () => controller ??= currentControllerAuthorization(args, combined !== undefined);
     let missingAgents: WorkflowMissingAgentsV1 | undefined;
     type StartMaterialization =
-      | ({ kind: 'prepared' } & Omit<PreparedStart, 'execute'>)
+      | ({ kind: 'prepared'; repositoryVersionTrusted?: true } & Omit<PreparedStart, 'execute'>)
       | { kind: 'existing'; prepared: PreparedStart }
       | { kind: 'cloud'; approval: CloudApproval }
       | { kind: 'refused'; failure: ActionExecuteFailure };
@@ -3042,7 +3054,20 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         ...(approvedSessionAsked ? { startedBy: 'agent' as const } : {}),
         ...(executionSeed ? { executionSeed } : {}),
         ...(openedSeed?.triggerEventValues === undefined ? {} : { triggerEventValues: openedSeed.triggerEventValues }) };
+      const priorRepositoryApproval = replaySource?.accepted.source.kind === 'repo'
+        ? replaySource.accepted.source.versionApproval : undefined;
+      const directRepositoryStarter = source.kind === 'repo' && authenticatedStarter?.requester.accountId === accountId;
+      const repositoryVersionTrusted = directRepositoryStarter
+        && (reviewedFiles.length > 0 && reviewedFiles.every(file => file.consent === 'trusted')
+          || (priorRepositoryApproval !== undefined
+            && (priorRepositoryApproval.kind === 'start' || priorRepositoryApproval.kind === 'schedule')
+            && priorRepositoryApproval.accountId === accountId));
+      if (rawSource.kind === 'repo' && rawSource.locatorRepairDigests
+        && !matchesRepositoryDigests(snapshot, rawSource.locatorRepairDigests)) {
+        throw workflowError('currentness_conflict');
+      }
       const preparedRun = { kind: 'prepared' as const, snapshot,
+        ...(repositoryVersionTrusted ? { repositoryVersionTrusted: true as const } : {}),
         ...(materialized.hasSuppliedShellCommand && !personAdmittedShellCommand ? { suppliedShellCommandNeedsApproval: true as const } : {}) };
       if (noMatchingTests || !reviewedFiles.some(file => file.consent !== 'trusted')) return preparedRun;
       // The approved review replays this snapshot without another look at the computer.
@@ -3060,7 +3085,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       if (approvalOnly) return preparedStart.failure;
       throw createActionExecuteFailureError(preparedStart.failure);
     }
-    const { snapshot, repositoryReview, suppliedShellCommandNeedsApproval } = preparedStart;
+    const { snapshot, repositoryReview, repositoryVersionTrusted, suppliedShellCommandNeedsApproval } = preparedStart;
     const admittedCallerMode = readController().effectivePermissionMode;
     return { snapshot, ...(repositoryReview ? { repositoryReview } : {}),
       ...(suppliedShellCommandNeedsApproval ? { suppliedShellCommandNeedsApproval } : {}), execute: async context => {
@@ -3078,8 +3103,34 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       if (replaySource && !readsNamedRuns) await prepareRunRecipients(replayRequest!.runId, replaySource.enc,
         replaySource.snapshot.keyCensus, () => replaySource.accepted.visibleTeamId, context.signal);
       let accepted = snapshot;
-      if (accepted.origin && !accepted.origin.authenticatedStarterV1
-        && readApprovingAccountId(context, combined?.parent ?? args) === accountId) {
+      const approvedByStarter = readApprovingAccountId(context, combined?.parent ?? args) === accountId;
+      const origin = accepted.origin;
+      if (accepted.source.kind === 'repo' && origin && (repositoryVersionTrusted || (reviewedSources && approvedByStarter))) {
+        // Repository bytes get their version decision from Project trust or the exact reviewed Start graph.
+        if (accepted.repositoryDigests?.[accepted.source.workflow] === accepted.source.digest) {
+          const isRepair = rawSource.kind === 'repo' && rawSource.locatorRepairDigests !== undefined;
+          const authenticatedInputSource = accepted.startedBy !== 'agent'
+            && origin.authenticatedStarterV1?.requester.accountId === accountId;
+          const priorApproval = replaySource?.accepted.source.kind === 'repo'
+            ? replaySource.accepted.source.versionApproval : undefined;
+          const inputNames = accepted.authoredDefinition.inputs.filter(({ name, default: authoredDefault, defaultFrom }) => {
+            if (isRepair || openedSeed) return false;
+            if (replaySource) return authenticatedInputSource
+              && priorApproval?.accountId === accountId
+              && ((priorApproval.kind === 'start' && priorApproval.inputNames?.includes(name) === true)
+                || priorApproval.kind === 'schedule')
+              && sameStrictJsonValue(replaySource.accepted.inputs[name], accepted.inputs[name]);
+            if (input.inputs && Object.hasOwn(input.inputs, name)) {
+              return authenticatedInputSource && sameStrictJsonValue(input.inputs[name], accepted.inputs[name]);
+            }
+            return !defaultFrom && authoredDefault !== undefined && sameStrictJsonValue(authoredDefault, accepted.inputs[name]);
+          }).map(({ name }) => name);
+          accepted = { ...accepted, origin, source: { ...accepted.source, versionApproval: {
+            kind: 'start' as const, accountId, ...(inputNames.length > 0 ? { inputNames } : {}),
+          } } };
+        }
+      }
+      if (accepted.origin && !accepted.origin.authenticatedStarterV1 && approvedByStarter) {
         let approvedGraph = true;
         if (replaySource && rawSource.kind === 'inline') {
           const submitted = normalizeWorkflowIngress(rawSource.definition, ingressContext);
@@ -3093,7 +3144,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       }
       // Only the exact witnessed parent review covers its materialized children.
       // Ordinary starts and unsupported deferred/live-only inputs keep per-child approval.
-      if (combined || args.context.presentUserApproval) {
+      if (combined || (args.context.presentUserApproval && accepted.source.kind !== 'repo')) {
         const steps = readWorkflowApprovedOperationLeaves(accepted).flatMap(({ leaf, step }) => {
           if (!proposal) return [step];
           const action = ActionIdSchema.safeParse(step.actionId);
@@ -5414,6 +5465,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       writes.push({ definitionRef, outcome });
     }
     if (writes.some(({ outcome }) => !('revision' in outcome) && !('digest' in outcome))) return output.parse({ writes });
+    const locatorRepairDigests = Object.fromEntries(writes.flatMap(({ definitionRef, outcome }) =>
+      'digest' in outcome ? [[definitionRef, outcome.digest]] : []));
     const startRerun = async () => {
       const retryId = workflowLocatorRepairAcceptedRunIdV1(searchId, occurrences);
       const prior = await readAccepted(retryId, context.signal).catch(error => {
@@ -5426,19 +5479,19 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         if (prior.accountId !== opened.accountId || requester !== currentRequester
           || !sameStrictJsonValue(prior.accepted.workspaceTarget.project, project)
           || (source.kind === 'repo' ? priorSource.kind !== 'repo' || priorSource.workflow !== root
+            || !matchesRepositoryDigests(prior.accepted, locatorRepairDigests)
             : priorSource.kind !== 'saved' || priorSource.definitionId !== root)) throw workflowError('currentness_conflict');
         return WorkflowRunStartResultV1Schema.parse({ run: { ...prior.snapshot.run,
           origin: projectAcceptedOrigin(origin, prior.snapshot.run.origin) }, admission: 'existing',
           ...(testSelection ? { testSelection } : {}) });
       }
 
-      // Repository Start reads and stamps the then-current checkout digest itself.
       if (source.kind !== 'repo' && !rootRevision) {
         const current = await readDefinition({ definitionId: root });
         if (!('revision' in current)) throw workflowError('content_unavailable');
         rootRevision = current.revision;
       }
-      const rerunSource = source.kind === 'repo' ? { kind: 'repo', workflow: source.workflow }
+      const rerunSource = source.kind === 'repo' ? { kind: 'repo', workflow: source.workflow, locatorRepairDigests }
         : { kind: 'saved', definitionId: root, revision: rootRevision };
       const rerun = await child(WORKFLOW_RUN_START_ACTION_ID_V1, {
         runId: retryId,

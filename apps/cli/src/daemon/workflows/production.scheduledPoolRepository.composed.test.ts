@@ -616,7 +616,7 @@ describe.skipIf(process.platform === 'win32')('a schedule that reads the Workflo
   });
 
   it('does not use scheduled file trust when the owner only approved a start requested by their Agent', () => {
-    const source = { kind: 'repo' as const, workflow, digest: 'a'.repeat(64), trustedByAccountId: 'owner' };
+    const source = { kind: 'repo' as const, workflow, digest: 'a'.repeat(64), versionApproval: { kind: 'schedule' as const, accountId: 'owner' } };
     expect(isWorkflowStepOfOwner({ source, origin: { kind: 'direct', startApprovedBy: { accountId: 'owner' } } },
       '$root', 'owner')).toBe(false);
   });

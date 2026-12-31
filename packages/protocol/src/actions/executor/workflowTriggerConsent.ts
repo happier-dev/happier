@@ -1,14 +1,17 @@
 import { getActionSpec } from '../actionSpecs.js';
 import { ActionIdSchema } from '../actionIds.js';
+import { BROWSER_VIEW_OPEN_ACTION_ID_V1 } from '../actionIdsBrowser.js';
+import { readWorkflowBrowserDefaultFieldsV1 } from '../specs/browser.js';
 import type { WorkflowApprovedOperationV1 } from '../approvedOperationV1.js';
 import { workflowDefinitionInvocationBlocksV1, type WorkflowDefinitionV1 } from '../../workflows/workflowV1.js';
 import type { WorkflowTriggerContextV1 } from '../../automations/automationWorkflowRecipeSchemaV2.js';
 import { WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1, WorkflowProjectTargetV1Schema, type WorkflowProjectTargetV1,
   type WorkflowWorkspaceSelection } from '../../workflows/workflowWorkspaceV1.js';
-import { bindWorkflowLeafInputsV1, hasUnresolvedWorkflowValueV1, materializeWorkflowDefinitionAuthorityV1, type MaterializeWorkflowAcceptedSnapshotV1Input } from '../../workflows/materializeWorkflowAcceptedSnapshotV1.js';
+import { bindWorkflowActionInputV1, bindWorkflowLeafInputsV1, hasUnresolvedWorkflowValueV1, materializeWorkflowDefinitionAuthorityV1, type MaterializeWorkflowAcceptedSnapshotV1Input } from '../../workflows/materializeWorkflowAcceptedSnapshotV1.js';
 import { listWorkflowAcceptedLeafSelectionsV1, readWorkflowEngineChoiceV1 } from '../../workflows/workflowStepSelectionV1.js';
 import { resolveWorkflowRunStartInputsV1 } from '../../workflows/workflowStartPreparationV1.js';
 import type { WorkflowMaterializedLeafV1, WorkflowResolvedInputsV1, WorkflowRunExecutionTargetV1 } from '../../workflows/workflowDefinitionV1.js';
+import type { WorkflowProgressEnvelopeV1 } from '../../workflows/workflowProgressV1.js';
 import { formatWorkflowDefinitionRefV1, parseWorkflowDefinitionRefV1 } from '../../workflows/workflowDefinitionRefV1.js';
 import { WorkflowApprovedOperationStepV1Schema } from '../approvedOperationV1.js';
 import { readDeploymentBackupOccurrenceV1 } from '../../workflows/builtins/backupExamples.js';
@@ -20,6 +23,13 @@ import type { WorkflowActionLeafV1 } from '../../workflows/workflowLeafV1.js';
 import { parseQualifiedPluginActionId } from '../../plugins/actions/qualifiedActionId.js';
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID } from '../workflowTriggerActionIds.js';
 import { createActionExecuteFailureError } from '../actionExecutionResult.js';
+
+export type WorkflowTriggerConsentRepositoryV1 = Readonly<{
+  approvedInputs: ReadonlySet<string>;
+  inputs: WorkflowResolvedInputsV1;
+  browserProfileId?: string;
+  execution: Extract<WorkflowProgressEnvelopeV1['execution'], { kind: 'action' }>;
+}>;
 
 export type WorkflowActorConsentPlacement = Readonly<
   { project: WorkflowProjectTargetV1 } | { project?: undefined; machineId: string }
@@ -194,8 +204,7 @@ export async function readWorkflowTriggerActionConsent(
     materializedLeaves };
 }
 
-/** Authoring and Run admission consume the same already materialized effect scope. */
-export function projectWorkflowTriggerConsentSteps(input: Readonly<{
+type WorkflowTriggerConsentProjectionV1 = Readonly<{
   definition: WorkflowDefinitionV1;
   children: Readonly<Record<string, WorkflowDefinitionV1>>;
   materializedLeaves: readonly WorkflowMaterializedLeafV1[];
@@ -205,7 +214,11 @@ export function projectWorkflowTriggerConsentSteps(input: Readonly<{
   workflowRef?: string;
   /** Nobody reviewed the resolved values: a step that reads an earlier result keeps that reference. */
   unreviewedValues?: true;
-}>): WorkflowApprovedOperationV1['steps'] {
+  repository?: WorkflowTriggerConsentRepositoryV1;
+}>;
+
+/** Authoring and Run admission consume the same already materialized effect scope. */
+export function projectWorkflowTriggerConsentSteps(input: WorkflowTriggerConsentProjectionV1): WorkflowApprovedOperationV1['steps'] {
   return projectWorkflowTriggerConsentActionSteps(input).map(row => row.step);
 }
 
@@ -226,8 +239,41 @@ export function projectWorkflowProducerResultApprovalStep(
   return { actionId: concrete.actionId, input, binding: { kind: 'producer_result', references } };
 }
 
+/** A file review covers only authored values and inputs whose provenance Start approved. */
+function projectRepositoryActionStep(authored: WorkflowActionLeafV1, leaf: WorkflowMaterializedLeafV1,
+  repository: WorkflowTriggerConsentRepositoryV1): WorkflowApprovedOperationV1['steps'][number] | undefined {
+  const { actionId, input: executionInput } = repository.execution;
+  if (authored.actionId !== actionId || leaf.actionId !== actionId) return undefined;
+  if (Object.values(authored.input).some(binding => listWorkflowActionFieldReferencesV1(binding).some(reference =>
+    reference.kind !== 'literal' && (reference.kind !== 'input' || !repository.approvedInputs.has(reference.name))))) {
+    return undefined;
+  }
+  const input = { ...leaf.actionInput };
+  // The accepted graph already binds root inputs. Child and text inputs use this occurrence's frame.
+  const instanceFields = Object.fromEntries(Object.entries(authored.input).filter(([, binding]) =>
+    binding.kind === 'text' || (leaf.sourceKey !== '$root'
+      && listWorkflowActionFieldReferencesV1(binding).some(reference => reference.kind === 'input'))));
+  for (const field of Object.keys(instanceFields)) delete input[field];
+  Object.assign(input, bindWorkflowActionInputV1(instanceFields, { inputs: repository.inputs }, authored.id, 'run',
+    undefined, leaf.actionContract?.inputSchema));
+  if (hasUnresolvedWorkflowValueV1(input)) return undefined;
+
+  // The host fills these omitted Browser fields when admitting this occurrence.
+  const browserFields = readWorkflowBrowserDefaultFieldsV1(actionId, authored.input);
+  for (const field of browserFields) {
+    if (Object.hasOwn(executionInput, field)) input[field] = executionInput[field];
+  }
+  if (actionId === BROWSER_VIEW_OPEN_ACTION_ID_V1 && browserFields.includes('browserSessionId')
+    && repository.browserProfileId !== undefined && input.engineOverride !== 'userBrowser'
+    && !Object.hasOwn(authored.input, 'profileId')) {
+    input.profileId = repository.browserProfileId;
+  }
+  const step = WorkflowApprovedOperationStepV1Schema.safeParse({ actionId, input });
+  return step.success ? step.data : undefined;
+}
+
 /** The same binding/filter supplies consent and the authored step's review identity. */
-function projectWorkflowTriggerConsentActionSteps(input: Parameters<typeof projectWorkflowTriggerConsentSteps>[0]):
+function projectWorkflowTriggerConsentActionSteps(input: WorkflowTriggerConsentProjectionV1):
 ReadonlyArray<Readonly<{ ref: Readonly<{ sourceKey: string; blockId: string }>; step: WorkflowApprovedOperationV1['steps'][number] }>> {
   const sources = new Map(([['$root', input.definition] as const, ...Object.entries(input.children)])
     .map(([key, definition]) => {
@@ -239,8 +285,12 @@ ReadonlyArray<Readonly<{ ref: Readonly<{ sourceKey: string; blockId: string }>; 
     if (leaf.kind !== 'action' || !leaf.actionId || !leaf.actionInput) return [];
     const source = sources.get(leaf.sourceKey);
     const authored = source?.blocks.get(leaf.blockId);
-    const occurrence = source && authored?.kind === 'action' ? readDeploymentBackupOccurrenceV1(source.definition, authored) : null;
     const ref = { sourceKey: leaf.sourceKey, blockId: leaf.blockId };
+    if (input.repository) {
+      const step = authored?.kind === 'action' && projectRepositoryActionStep(authored, leaf, input.repository);
+      return step ? [{ ref, step }] : [];
+    }
+    const occurrence = source && authored?.kind === 'action' ? readDeploymentBackupOccurrenceV1(source.definition, authored) : null;
     if (authored?.kind === 'action') {
       if (input.workflowRef !== undefined && leaf.actionId === WORKFLOW_TRIGGER_ADD_ACTION_ID
         && authored.input.trigger?.kind === 'result') {

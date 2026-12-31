@@ -8,7 +8,7 @@ import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteResult } fr
 import { FilesystemWriteFileOutputSchema } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 import { WorkflowRepositoryDefinitionGetResultV1Schema, WorkflowRepositoryDefinitionUpdateResultV1Schema,
-  WorkflowRunGetResultV1Schema, WorkflowRunStartResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+  WorkflowInvocationListResultV1Schema, WorkflowRunGetResultV1Schema, WorkflowRunStartResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { connectUiPersonActionClient } from '@happier-tests/ui-action-client';
 
 import { connectExternalMcp, parseMcpActionExecuteResult } from '../../src/testkit/externalMcp';
@@ -157,3 +157,53 @@ it('keeps Agent and MCP saves untrusted and remembers only the exact separately 
   })))).toMatchObject({ consent: 'trusted', digest: digest(authored) });
   expect(WorkflowRunStartResultV1Schema.parse(result(await start()))).toMatchObject({ admission: 'created' });
 });
+
+it('asks once per exact repository version, including a suite child', async () => {
+  const { actor, callWorkflow, executeAsPerson, home, machine } = fixture;
+  const childPath = '.happier/workflows/check.yaml';
+  const childRef = `repo:${childPath}`;
+  const child = (label: string) => [
+    'kind: happier.workflow', 'version: 1', 'definition:', '  version: 1', '  purpose: test', '  blocks:',
+    '    - kind: action', '      id: check', '      actionId: machines.command.run',
+    `      input: {command: {kind: literal, value: 'printf ${label}'}}`, '',
+  ].join('\n');
+  const suite = [
+    'kind: happier.workflow', 'version: 1', 'definition:', '  version: 1', '  purpose: suite', '  blocks:',
+    `    - {kind: workflow, id: check-child, workflowRef: '${childRef}', input: {}}`, '',
+  ].join('\n');
+  const start = () => callWorkflow('workflow.run.start', { runId: randomUUID(), source: { kind: 'repo', workflow } });
+  const settle = (outcome: ActionExecuteResult) => settleReviewedSessionMcpAction(outcome, {
+    serverId: home.serverId, serverHttpBaseUrl: home.server.baseUrl, token: actor.credentials.token,
+    execute: (actionId, input) => actor.execute(actionId, input), decide: artifactId => executeAsPerson('approval.request.decide', { artifactId, decision: 'approve' }),
+  });
+  const approve = async (outcome: ActionExecuteResult) => {
+    expect(ActionApprovalRequestCreatedResultSchema.parse(result(outcome))).toMatchObject({ actionId: 'workflow.run.start' });
+    return settle(outcome);
+  };
+  const reachedEffectWithoutAsking = async (outcome: ActionExecuteResult, stdout: string) => {
+    expect(ActionApprovalRequestCreatedResultSchema.safeParse(result(outcome)).success).toBe(false);
+    const { run: { id: runId } } = WorkflowRunStartResultV1Schema.parse(result(await settle(outcome)));
+    expect(result(await settle(await executeAsPerson('workflow.run.wait', { runId, conditions: ['attention', 'terminal'] }))))
+      .toMatchObject({ observation: 'terminal', run: { id: runId, state: 'succeeded' } });
+    const history = WorkflowInvocationListResultV1Schema.parse(result(await executeAsPerson(
+      'workflow.run.invocations.list', { runId, includeContent: true },
+    )));
+    expect(history.invocationDetails?.find(row => row.progress.invocationPath.blockId === 'check'))
+      .toMatchObject({ index: { lifecycle: 'completed' }, progress: { result: { stdout } } });
+  };
+
+  await writeFile(join(machine.workspaceDir, path), child('original'));
+  await reachedEffectWithoutAsking(await approve(await start()), 'original');
+  await reachedEffectWithoutAsking(await start(), 'original');
+
+  await writeFile(join(machine.workspaceDir, childPath), child('in-suite'));
+  await writeFile(join(machine.workspaceDir, path), suite);
+  await reachedEffectWithoutAsking(await approve(await start()), 'in-suite');
+  await reachedEffectWithoutAsking(await start(), 'in-suite');
+
+  await writeFile(join(machine.workspaceDir, childPath), child('changed-child'));
+  expect(WorkflowRepositoryDefinitionGetResultV1Schema.parse(result(await callWorkflow('workflow.definition.get', { workflow }))))
+    .toMatchObject({ consent: 'trusted', digest: digest(suite) });
+  await reachedEffectWithoutAsking(await approve(await start()), 'changed-child');
+  await reachedEffectWithoutAsking(await start(), 'changed-child');
+}, 600_000);
