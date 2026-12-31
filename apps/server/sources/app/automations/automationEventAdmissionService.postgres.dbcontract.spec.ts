@@ -292,7 +292,7 @@ describe.skipIf(provider !== "postgres" && provider !== "postgresql")(
             async function saveCheck(enabled: boolean, reviewed = false) {
                 const saved = await db.automation.findUniqueOrThrow({ where: { id: check.id }, select: { templateVersion: true } });
                 const currentTrigger = await db.automationTrigger.findUniqueOrThrow({ where: { id: checkTriggerId }, select: { revision: true } });
-                return await reconcileAutomationDefinition({ accountId, authentication, automationId: check.id, input: {
+                return await reconcileAutomationDefinition({ accountId: owner.id, authentication, automationId: check.id, input: {
                     expectedTemplateVersion: saved.templateVersion, name: "Home check", description: null, enabled,
                     cloudDataView, assignments: [], removedTriggers: [],
                     ...(reviewed ? { observationOnly: { ...observationOnly, templateVersion: saved.templateVersion + 1 } } : {}),
