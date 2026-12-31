@@ -3,16 +3,13 @@ import { ManagedMachinePresetContentV1Schema, ManagedMachinePresetLaunchNameOver
     ManagedMachinePresetStoredContentV1Schema, replaceManagedMachinePresetLaunchNameV1,
     resolveManagedMachinePresetAcquireOverrideV1, type ManagedMachinePresetContentV1,
     type ManagedMachinePresetLaunchNameOverrideV1, type ManagedMachinePresetNativeControlResultV1,
-    type ManagedMachinePresetStoredContentCarrierV1, type ManagedMachinePresetStoredContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+    type ManagedMachinePresetReportFactsV1, type ManagedMachinePresetStoredContentCarrierV1,
+    type ManagedMachinePresetStoredContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { ManagedMachineFullV1Schema, type ManagedMachineFullV1,
   type ManagedOpaquePresetMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import type { MachineProvisionerContributionV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { MachineProvisionerDestroyResultV1Schema, MachineProvisionerPowerResultV1Schema,
     MachineProvisionerRebuildResultV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
-import type { ManagedConfigurationFactsV1 } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
-import type { AcquireResultV1, ProviderObservationV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
-import type { MachineSetupSourceFactsMapV1 } from '@happier-dev/protocol/machines/setup/machineSetupSourcesV1';
-import type { ManagedMachinePresetPreparationExecutionV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetPreparationV1';
 
 export type ManagedOpaquePresetContentOpenerV1 = (content: ManagedMachinePresetStoredContentV1) =>
   ManagedMachinePresetContentV1 | null | Promise<ManagedMachinePresetContentV1 | null>;
@@ -55,7 +52,7 @@ export function readManagedOpaquePresetNativeControlResultV1(machine: Pick<Manag
  * same admitted preset carrier; callers project structural report results
  * separately through the protocol owner.
  */
-export function prepareManagedOpaquePresetReportV1(params: Readonly<{
+export function prepareManagedOpaquePresetReportV1(params: ManagedMachinePresetReportFactsV1 & Readonly<{
     machine: ManagedOpaquePresetMachineV1;
     content: ManagedMachinePresetStoredContentCarrierV1;
     recipients: readonly unknown[];
@@ -64,12 +61,6 @@ export function prepareManagedOpaquePresetReportV1(params: Readonly<{
     accountKey?: Uint8Array;
     dataKey?: Uint8Array;
     randomBytes: (length: number) => Uint8Array;
-    reviewedFacts?: ManagedConfigurationFactsV1;
-    nativeResult?: AcquireResultV1;
-    observation?: ProviderObservationV1;
-    nativeControlResult?: ManagedMachinePresetNativeControlResultV1;
-    setupSourceFacts?: MachineSetupSourceFactsMapV1;
-    preparationExecution?: ManagedMachinePresetPreparationExecutionV1;
 }>): Readonly<{ content: ManagedMachinePresetStoredContentV1; opened: ManagedMachinePresetContentV1 }> | null {
     if (params.accountId !== params.machine.custodianAccountId) return null;
     const content = ManagedMachinePresetStoredContentV1Schema.safeParse(params.content);
@@ -91,31 +82,22 @@ export function prepareManagedOpaquePresetReportV1(params: Readonly<{
     const mode = params.machine.preset.contentEncryptionMode;
     const custody = params.dataKey ? { dataKey: params.dataKey } : params.accountKey
         ? { recipients: params.recipients, accountId: params.accountId, accountKey: params.accountKey } : null;
-    const replaced = mode === 'plain'
-        ? replaceManagedMachinePresetLaunchNameV1({ presetId: params.machine.preset.id, mode, content: content.data,
-            launchName: params.opened.launch.name, ...(reviewedFacts === undefined ? {} : { reviewedFacts }),
-            ...(nativeResult === undefined ? {} : { nativeResult }),
-            ...(params.observation === undefined ? {} : { observation: params.observation }),
-            ...(nativeControlResult === undefined ? {} : { nativeControlResult }),
-            ...(preparationExecution === undefined ? {} : { preparationExecution }),
-            ...(params.setupSourceFacts === undefined ? {} : { setupSourceFacts: params.setupSourceFacts }) })
-        : !custody ? null : replaceManagedMachinePresetLaunchNameV1({ presetId: params.machine.preset.id,
-            mode, content: content.data, ...custody,
-            launchName: params.opened.launch.name, ...(reviewedFacts === undefined ? {} : { reviewedFacts }),
-            ...(nativeResult === undefined ? {} : { nativeResult }),
-            ...(params.observation === undefined ? {} : { observation: params.observation }),
-            ...(nativeControlResult === undefined ? {} : { nativeControlResult }),
-            ...(preparationExecution === undefined ? {} : { preparationExecution }),
-            ...(params.setupSourceFacts === undefined ? {} : { setupSourceFacts: params.setupSourceFacts }),
-            randomBytes: params.randomBytes });
-    if (!replaced) return null;
-    const opened = ManagedMachinePresetContentV1Schema.safeParse({ ...params.opened, launch: params.opened.launch,
+    const reportFacts: ManagedMachinePresetReportFactsV1 = {
         ...(reviewedFacts === undefined ? {} : { reviewedFacts }),
         ...(nativeResult === undefined ? {} : { nativeResult }),
         ...(params.observation === undefined ? {} : { observation: params.observation }),
         ...(nativeControlResult === undefined ? {} : { nativeControlResult }),
         ...(preparationExecution === undefined ? {} : { preparationExecution }),
-        ...(params.setupSourceFacts === undefined ? {} : { setupSourceFacts: params.setupSourceFacts }) });
+        ...(params.setupSourceFacts === undefined ? {} : { setupSourceFacts: params.setupSourceFacts }),
+    };
+    const replacement = { presetId: params.machine.preset.id, content: content.data, launchName: params.opened.launch.name,
+        resize: params.opened.resize, ...reportFacts };
+    const replaced = mode === 'plain'
+        ? replaceManagedMachinePresetLaunchNameV1({ ...replacement, mode })
+        : !custody ? null : replaceManagedMachinePresetLaunchNameV1({ ...replacement, mode, ...custody,
+            randomBytes: params.randomBytes });
+    if (!replaced) return null;
+    const opened = ManagedMachinePresetContentV1Schema.safeParse({ ...params.opened, ...reportFacts });
     return opened.success ? { content: replaced, opened: opened.data } : null;
 }
 

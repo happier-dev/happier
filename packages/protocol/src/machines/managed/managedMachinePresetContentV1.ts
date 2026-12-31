@@ -29,30 +29,25 @@ import {
   SavedSecretResourceEnvelopeCensusRecipientV1Schema,
   type SavedSecretResourceEnvelopeCensusRecipientV1,
 } from '../../account/settings/savedSecretCatalogV1.js';
-import {
-  ManagedConfigurationFactsV1Schema,
-  type ManagedConfigurationFactsV1,
-} from './managedConfigurationV1.js';
-import { AcquireResultV1Schema, ProviderObservationV1Schema, MachineProvisionerSizeV1Schema,
-  type AcquireResultV1, type MachineProvisionerSizeV1, type ProviderObservationV1 } from './providerFactsV1.js';
+import { MachineProvisionerSizeV1Schema, type MachineProvisionerSizeV1 } from './providerFactsV1.js';
 import { ManagedMachineEnrollmentIdentityV1Schema, type ManagedMachineEnrollmentIdentityV1 } from './enrollmentIdentityV1.js';
 import { MachineSetupV1Schema, type MachineSetupV1 } from './machineSetupV1.js';
-import { MachineSetupSourceFactsMapV1Schema, type MachineSetupSourceFactsMapV1 } from '../setup/machineSetupSourceFactsV1.js';
 import { ManagedMachinePresetPreparationV1Schema, ManagedMachinePresetPreparedV1Schema,
-  ManagedMachinePresetPreparationExecutionV1Schema, type ManagedMachinePresetPreparedV1, type ManagedMachinePresetPreparationExecutionV1 } from './managedMachinePresetPreparationV1.js';
+  type ManagedMachinePresetPreparedV1 } from './managedMachinePresetPreparationV1.js';
 import type { MachineProvisionerSelectionProjectionV1 } from '../../plugins/contributions/machineProvisioners.js';
 import { z } from '../../zodRuntimePolicy.js';
 import {
-  ManagedMachinePresetContentV1Schema, ManagedMachinePresetNativeControlResultV1Schema,
+  ManagedMachinePresetContentV1Schema, ManagedMachinePresetReportFactsV1Schema,
   ManagedMachinePresetStoredContentV1Schema, type ManagedMachinePresetContentV1,
-  type ManagedMachinePresetNativeControlResultV1, type ManagedMachinePresetStoredContentV1,
+  type ManagedMachinePresetReportFactsV1, type ManagedMachinePresetStoredContentV1,
 } from './managedMachinePresetContentSchemaV1.js';
 export {
   createManagedMachinePresetContentV1Schema, createManagedMachinePresetStoredContentV1Schema,
   ManagedMachinePresetContentV1Schema, ManagedMachinePresetEnvelopeV1Schema,
   ManagedMachinePresetNativeControlResultV1Schema, ManagedMachinePresetStoredContentV1Schema,
   type ManagedMachinePresetContentV1, type ManagedMachinePresetEnvelopeV1,
-  type ManagedMachinePresetNativeControlResultV1, type ManagedMachinePresetStoredContentV1,
+  type ManagedMachinePresetNativeControlResultV1, type ManagedMachinePresetReportFactsV1,
+  type ManagedMachinePresetStoredContentV1,
 } from './managedMachinePresetContentSchemaV1.js';
 
 const id = () => z.string().check(z.trim(), z.minLength(1));
@@ -433,13 +428,10 @@ function parseManagedMachinePresetAuthorContentV1(content: unknown, copiesSavedP
 function replacePresetLaunchName(
   content: ManagedMachinePresetContentV1,
   launchName: string,
-  reviewedFacts: ManagedConfigurationFactsV1 | undefined,
-  nativeResult: AcquireResultV1 | undefined,
-  observation: ProviderObservationV1 | undefined,
-  nativeControlResult: ManagedMachinePresetNativeControlResultV1 | undefined,
-  setupSourceFacts?: MachineSetupSourceFactsMapV1,
-  preparationExecution?: ManagedMachinePresetPreparationExecutionV1,
+  reportFacts: ManagedMachinePresetReportFactsV1 = {},
+  resize?: MachineProvisionerSizeV1,
 ): ManagedMachinePresetContentV1 | null {
+  const { reviewedFacts, preparationExecution } = reportFacts;
   if (!content.launch) return null;
   if (content.reviewedFacts !== undefined && reviewedFacts !== undefined
     && !sameStrictJsonValue(content.reviewedFacts, reviewedFacts)) return null;
@@ -450,20 +442,13 @@ function replacePresetLaunchName(
   if (content.reviewedFacts !== undefined && reviewedFacts === undefined && content.launch.name !== launchName) return null;
   const launch = { ...content.launch, name: launchName };
   const nextReviewedFacts = reviewedFacts ?? content.reviewedFacts;
-  const nextNativeResult = nativeResult ?? content.nativeResult;
-  const nextObservation = observation ?? content.observation;
-  const nextNativeControlResult = nativeControlResult ?? content.nativeControlResult;
   const nextPreparationExecution = preparationExecution ?? content.preparationExecution;
   if (nextReviewedFacts !== undefined && !sameStrictJsonValue(nextReviewedFacts.launch, nextPreparationExecution?.launch ?? launch)) return null;
   return ManagedMachinePresetContentV1Schema.parse({
     ...content,
+    ...reportFacts,
     launch,
-    ...(nextReviewedFacts === undefined ? {} : { reviewedFacts: nextReviewedFacts }),
-    ...(nextNativeResult === undefined ? {} : { nativeResult: nextNativeResult }),
-    ...(nextObservation === undefined ? {} : { observation: nextObservation }),
-    ...(nextNativeControlResult === undefined ? {} : { nativeControlResult: nextNativeControlResult }),
-    ...(setupSourceFacts === undefined ? {} : { setupSourceFacts }),
-    ...(nextPreparationExecution === undefined ? {} : { preparationExecution: nextPreparationExecution }),
+    ...(resize === undefined ? {} : { resize }),
   });
 }
 
@@ -1012,20 +997,12 @@ export async function transitionManagedMachinePresetContentEncryptionModeV1(
   }
 }
 
-/** Daemon-only admitted snapshot overlay; it changes launch name plus captured review/native facts only. */
-export type ManagedMachinePresetLaunchNameReplacementParamsV1 = ManagedMachinePresetExistingContentV1 & Readonly<{
-  launchName: string;
-  /** Daemon-captured immutable review, never accepted by a fresh author seal. */
-  reviewedFacts?: ManagedConfigurationFactsV1;
-  /** Provider-private result captured with the admitted snapshot, never accepted by a fresh author seal. */
-  nativeResult?: AcquireResultV1;
-  /** Private provider observation captured with the admitted snapshot, never accepted by a fresh author seal. */
-  observation?: ProviderObservationV1;
-  /** Private provider control outcome captured with the admitted snapshot, never accepted by a fresh author seal. */
-  nativeControlResult?: ManagedMachinePresetNativeControlResultV1;
-  setupSourceFacts?: MachineSetupSourceFactsMapV1;
-  preparationExecution?: ManagedMachinePresetPreparationExecutionV1;
-}>;
+/** Daemon-only overlay of the admitted launch name, captured facts and retained resize. */
+export type ManagedMachinePresetLaunchNameReplacementParamsV1 = ManagedMachinePresetExistingContentV1
+  & ManagedMachinePresetReportFactsV1 & Readonly<{
+    launchName: string;
+    resize?: MachineProvisionerSizeV1;
+  }>;
 
 /**
  * Change the private launch name and daemon-captured admitted snapshot fields
@@ -1038,31 +1015,13 @@ export function replaceManagedMachinePresetLaunchNameV1(
   try {
     const launchName = id().safeParse(params.launchName);
     if (!launchName.success) return null;
-    const reviewedFacts = params.reviewedFacts === undefined ? undefined
-      : ManagedConfigurationFactsV1Schema.safeParse(params.reviewedFacts);
-    if (reviewedFacts !== undefined && !reviewedFacts.success) return null;
-    const nativeResult = params.nativeResult === undefined ? undefined : AcquireResultV1Schema.safeParse(params.nativeResult);
-    if (nativeResult !== undefined && !nativeResult.success) return null;
-    const observation = params.observation === undefined ? undefined : ProviderObservationV1Schema.safeParse(params.observation);
-    if (observation !== undefined && !observation.success) return null;
-    const nativeControlResult = params.nativeControlResult === undefined ? undefined
-      : ManagedMachinePresetNativeControlResultV1Schema.safeParse(params.nativeControlResult);
-    if (nativeControlResult !== undefined && !nativeControlResult.success) return null;
-    const setupSourceFacts = params.setupSourceFacts === undefined ? undefined
-      : MachineSetupSourceFactsMapV1Schema.safeParse(params.setupSourceFacts);
-    if (setupSourceFacts !== undefined && !setupSourceFacts.success) return null;
-    const preparationExecution = params.preparationExecution === undefined ? undefined
-      : ManagedMachinePresetPreparationExecutionV1Schema.safeParse(params.preparationExecution);
-    if (preparationExecution !== undefined && !preparationExecution.success) return null;
+    const reportFacts = ManagedMachinePresetReportFactsV1Schema.safeParse(params);
+    const resize = z.optional(MachineProvisionerSizeV1Schema).safeParse(params.resize);
+    if (!reportFacts.success || !resize.success) return null;
+    const definedFacts = Object.fromEntries(Object.entries(reportFacts.data).filter(([, value]) => value !== undefined));
     return replaceManagedMachinePresetExistingContentV1({
       ...params,
-      replace: content => replacePresetLaunchName(content, launchName.data,
-        reviewedFacts === undefined ? undefined : reviewedFacts.data,
-        nativeResult === undefined ? undefined : nativeResult.data,
-        observation === undefined ? undefined : observation.data,
-        nativeControlResult === undefined ? undefined : nativeControlResult.data,
-        setupSourceFacts === undefined ? undefined : setupSourceFacts.data,
-        preparationExecution === undefined ? undefined : preparationExecution.data),
+      replace: content => replacePresetLaunchName(content, launchName.data, definedFacts, resize.data),
     });
   } catch {
     return null;
@@ -1162,7 +1121,7 @@ export function createManagedMachinePresetAcquireOverrideV1(
   if (launchName === undefined && enrollmentIdentity === undefined) return null;
   const replace = (current: ManagedMachinePresetContentV1) => {
     const named = launchName === undefined ? current
-      : replacePresetLaunchName(current, launchName, undefined, undefined, undefined, undefined);
+      : replacePresetLaunchName(current, launchName);
     return named === null ? null : enrollmentIdentity === undefined ? named
       : replacePresetEnrollmentIdentity(named, enrollmentIdentity);
   };
@@ -1280,7 +1239,8 @@ export function resolveManagedMachinePresetSetupOverrideV1(params: Readonly<{
 
 /**
  * Daemon-only semantic check for an admitted resize. Both contents were opened
- * under the same key; exactly the generic private resize request may differ.
+ * under the same key. The request supplies a size, while the keyholder owns
+ * per-Machine report facts that can advance between the App read and the action.
  */
 export function resolveManagedMachinePresetResizeOverrideV1(params: Readonly<{
   baseContent: unknown;
@@ -1289,8 +1249,11 @@ export function resolveManagedMachinePresetResizeOverrideV1(params: Readonly<{
   const base = ManagedMachinePresetContentV1Schema.safeParse(params.baseContent);
   const override = ManagedMachinePresetContentV1Schema.safeParse(params.overrideContent);
   if (!base.success || !override.success || override.data.resize === undefined) return null;
-  const expected = { ...base.data, resize: override.data.resize };
-  return sameStrictJsonValue(expected, override.data) ? override.data.resize : null;
+  const reportShape = ManagedMachinePresetReportFactsV1Schema.shape;
+  const authored = (content: ManagedMachinePresetContentV1) => Object.fromEntries(
+    Object.entries(content).filter(([field]) => field !== 'resize' && !Object.hasOwn(reportShape, field)),
+  );
+  return sameStrictJsonValue(authored(base.data), authored(override.data)) ? override.data.resize : null;
 }
 
 /** Backwards-compatible identity-only specialization of the canonical acquire resolver. */

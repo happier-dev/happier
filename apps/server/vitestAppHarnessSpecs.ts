@@ -38,6 +38,7 @@ export const appHarnessSpecs = [
     'sources/app/automations/scheduledWorkflowUndoHistory.sqlite.composed.integration.spec.ts',
     'sources/app/machines/managed/brokerComputerFirstStart.composed.integration.spec.ts',
     'sources/app/machines/managed/ownCreationSetup.composed.integration.spec.ts',
+    'sources/app/machines/managed/managedOpaqueResize.app.composed.integration.spec.ts',
     'sources/app/automations/composerScheduleConflict.sqlite.composed.integration.spec.tsx',
     'sources/app/automations/savedHealthMemberView.sqlite.composed.integration.spec.ts',
     'sources/app/api/routes/machines/machinesRoutes.requesterCustody.sqlite.composed.integration.spec.ts',

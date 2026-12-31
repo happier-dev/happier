@@ -109,6 +109,28 @@ function nativeControlResultMatchesLaunch(
     && reference.schemaVersion === launch.schemaVersion;
 }
 
+/** Facts written by the keyholding report sealer for an admitted Machine. */
+function createManagedMachinePresetReportFactsShapeV1<Choices extends z.core.$ZodType>(choices: Choices) {
+  return {
+    /** Target-captured Retry facts; never a reusable author declaration. */
+    setupSourceFacts: z.optional(MachineSetupSourceFactsMapV1Schema),
+    /** Selected physical launch and remaining Setup, private to this admitted Machine. */
+    preparationExecution: z.optional(createManagedMachinePresetPreparationExecutionV1Schema(choices)),
+    /** Daemon-captured immutable admission review; author writes are rejected by the fresh-seal owner. */
+    reviewedFacts: z.optional(createManagedConfigurationFactsV1Schema(choices)),
+    /** Provider payload captured by the keyholding daemon; Home sees only structural lifecycle state. */
+    nativeResult: z.optional(AcquireResultV1Schema),
+    /** Private provider observation, including price/size/native diagnostics. */
+    observation: z.optional(ProviderObservationV1Schema),
+    /** Provider-private Power/Resize/Delete/Rebuild outcome captured by the keyholding daemon. */
+    nativeControlResult: z.optional(ManagedMachinePresetNativeControlResultV1Schema),
+  };
+}
+
+export const ManagedMachinePresetReportFactsV1Schema = lazyZodSchema(() =>
+  z.object(createManagedMachinePresetReportFactsShapeV1(PluginJsonValueV2Schema)));
+export type ManagedMachinePresetReportFactsV1 = Readonly<z.infer<typeof ManagedMachinePresetReportFactsV1Schema>>;
+
 /** Private preset and daemon-captured admission values carried only through the mode-tagged envelope. */
 export function createManagedMachinePresetContentV1Schema<Choices extends z.core.$ZodType>(choices: Choices) {
   return z.strictObject({
@@ -116,8 +138,6 @@ export function createManagedMachinePresetContentV1Schema<Choices extends z.core
     name: id(),
     launch: z.optional(createValidatedLaunchSnapshotV1Schema(choices)),
     setup: z.optional(MachineSetupV1Schema),
-    /** Target-captured Retry facts; never a reusable author declaration. */
-    setupSourceFacts: z.optional(MachineSetupSourceFactsMapV1Schema),
     controllerDisplayName: z.optional(id()),
     projectFiles: z.optional(SessionProjectFilesV1Schema),
     /** Opts a newly created isolation guest into the Credential broker role. */
@@ -132,20 +152,11 @@ export function createManagedMachinePresetContentV1Schema<Choices extends z.core
     preparation: z.optional(ManagedMachinePresetPreparationV1Schema),
     /** Provider-owned build/artifact identity; never an author or per-acquire override. */
     prepared: z.optional(ManagedMachinePresetPreparedV1Schema),
-    /** Selected physical launch and remaining Setup, private to this admitted Machine. */
-    preparationExecution: z.optional(createManagedMachinePresetPreparationExecutionV1Schema(choices)),
     /** Private admission identity; an acquire override, not a reusable author declaration. */
     enrollmentIdentity: z.optional(ManagedMachineEnrollmentIdentityV1Schema),
     /** Author-approved source effects, captured before Save approval; independent of per-instance facts. */
     authorEffectReview: z.optional(DevcontainerEffectReviewV1Schema),
-    /** Daemon-captured immutable admission review; author writes are rejected by the fresh-seal owner. */
-    reviewedFacts: z.optional(createManagedConfigurationFactsV1Schema(choices)),
-    /** Provider payload captured by the keyholding daemon; Home sees only structural lifecycle state. */
-    nativeResult: z.optional(AcquireResultV1Schema),
-    /** Private provider observation, including price/size/native diagnostics. */
-    observation: z.optional(ProviderObservationV1Schema),
-    /** Provider-private Power/Resize/Delete/Rebuild outcome captured by the keyholding daemon. */
-    nativeControlResult: z.optional(ManagedMachinePresetNativeControlResultV1Schema),
+    ...createManagedMachinePresetReportFactsShapeV1(choices),
     /** One admitted private resize request; author seals cannot populate it. */
     resize: z.optional(MachineProvisionerSizeV1Schema),
   }).check(z.refine(content => content.launch !== undefined || content.setup !== undefined || content.funding?.kind === 'home',

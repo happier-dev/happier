@@ -480,10 +480,8 @@ export function createManagedPresetHydrator(input: Readonly<{
         if (!parsedOverride) throw new ManagedMachineControllerError('credential_unavailable');
         const openedOverride = await openContent(structuralMachine, parsedOverride.content, snapshot.recipients, signal);
         const size = resolveManagedMachinePresetResizeOverrideV1({ baseContent: snapshot.opened, overrideContent: openedOverride });
-        if (!size || !openedOverride.launch) throw new ManagedMachineControllerError('credential_unavailable');
-        snapshots.set(machine.id, { ...snapshot, content: parsedOverride.content, opened: openedOverride,
-            launch: openedOverride.launch, ...(openedOverride.setup ? { setup: openedOverride.setup } : {}),
-            ...(openedOverride.reviewedFacts ? { reviewedFacts: openedOverride.reviewedFacts } : {}) });
+        if (!size) throw new ManagedMachineControllerError('credential_unavailable');
+        snapshots.set(machine.id, { ...snapshot, opened: { ...snapshot.opened, resize: size } });
         return size;
     }
 

@@ -2856,6 +2856,43 @@ describe('opaque managed preset admission', () => {
             result: { kind: 'refused', code: 'private_resize_refusal', nativeCause: { stderr: privateNativeResult } } },
             observation: { size: { cpuCores: 4 } }, nativeResult: { kind: 'bound', resource: {
                 value: { resource: privateInitialResource } } } });
+        await openManagedPresetCarrier({ machine: carrier.admission.machine,
+            presetContent: { content: prepared.report.presetContent, recipients: snapshot.recipients } }, hydrator);
+
+        const restarted = createManagedPresetHydrator({ credentials: { token: carrier.token,
+            encryption: { type: 'dataKey', machineKey: carrier.memberKey, publicKey: carrier.memberPublicKey } },
+        serverUrl: 'https://home.example' });
+        const reported = { content: prepared.report.presetContent, recipients: snapshot.recipients };
+        await openManagedPresetCarrier({ machine: carrier.admission.machine, presetContent: reported }, restarted);
+
+        for (const [label, controllerHydrator, appSnapshot] of [
+            ['warm, stale App', hydrator, snapshot],
+            ['warm, fresh App', hydrator, reported],
+            ['restarted, stale App', restarted, snapshot],
+            ['restarted, fresh App', restarted, reported],
+        ] as const) {
+            await openManagedPresetCarrier({ machine: carrier.admission.machine, presetContent: reported }, controllerHydrator);
+            const nextOverride = createManagedMachinePresetResizeOverrideV1({ presetId: 'team-e2ee-preset', mode: 'e2ee',
+                projection: projectManagedMachinePresetForRecipientV1({ ...appSnapshot, recipientAccountId: 'team-member' }),
+                accountId: 'team-member', accountKey: carrier.memberKey,
+                size: { cpuCores: 8 }, randomBytes: length => new Uint8Array(length).fill(17) });
+            if (!nextOverride) throw new Error('Could not seal fixture resize override');
+            await expect.soft(controllerHydrator.prepareResize(admitted.machine, nextOverride), label)
+                .resolves.toEqual({ cpuCores: 8 });
+            const completed = await controllerHydrator.prepareResizeReport({ homeId: admitted.machine.homeId,
+                managedId: admitted.machine.id, requestId: 'team-e2ee-resize-completed',
+                result: { kind: 'confirmed' }, observation: {
+                    observedAt: 18, availability: 'present', power: 'running', storage: 'retained', size: { cpuCores: 8 },
+                } });
+            expect(completed.output).toMatchObject({ result: { kind: 'confirmed' },
+                observation: { availability: 'present', power: 'running', storage: 'retained' } });
+            if (!('presetContent' in completed.output)) throw new Error('Completed opaque resize must retain its sealed snapshot');
+            expect.soft(openManagedMachinePresetContentV1({ presetId: 'team-e2ee-preset', mode: 'e2ee',
+                content: completed.output.presetContent, recipients: snapshot.recipients,
+                accountId: 'team-member', accountKey: carrier.memberKey }), label)
+                .toMatchObject({ resize: { cpuCores: 8 }, nativeControlResult: { kind: 'resize', result: { kind: 'confirmed' } },
+                    observation: { size: { cpuCores: 8 } } });
+        }
     });
     it('unwraps an opaque GET before fetching private controller context for credential delivery', async () => {
         const carrier = await createTeamMemberE2eePresetCarrier({ homeId: 'team-e2ee-get-credential', machineId: 'team-e2ee-get-credential-machine',
