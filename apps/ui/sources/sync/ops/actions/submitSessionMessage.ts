@@ -208,9 +208,9 @@ async function keepComposerSendOnDevice(
         // The saved input carries a deferred start only when the person's Send allows one.
         shouldDelegatePendingActivationToDaemon: async (): Promise<boolean> => true,
         enqueuePendingMessage: (sessionId, text, displayText, meta, enqueueOptions) => {
-            const resumeWhenAvailable = pendingStartIntent(sessionId, enqueueOptions?.requestedAction ?? { v: 1, kind: 'enqueue' },
-                enqueueOptions?.homeResume);
-            return port.enqueuePendingMessage(sessionId, text, displayText, meta, { ...enqueueOptions, resumeWhenAvailable });
+            const requestedAction = enqueueOptions?.requestedAction ?? { v: 1, kind: 'enqueue' } as const;
+            const resumeWhenAvailable = pendingStartIntent(sessionId, requestedAction, enqueueOptions?.homeResume);
+            return port.enqueuePendingMessage(sessionId, text, displayText, meta, { ...enqueueOptions, requestedAction, resumeWhenAvailable });
         },
         sendMessage: async (sessionId, text, displayText, meta, sendOptions): Promise<DirectMessageSubmitResult> => {
             const requestedAction = { v: 1, kind: 'send_now' } as const;
