@@ -26,6 +26,7 @@ import { cancelWorkflowRunTx, WorkflowRunServiceError } from "@/app/workflows/wo
 
 import { emitAutomationRunTransition, markAutomationRunSummaryChangedTx } from "./automationChangePublisher";
 import { matchesAutomationAccountContentIdentityAtFence } from "./automationAccountCurrentness";
+import type { Prisma } from "@prisma/client";
 import { automationRunItemSelect, standaloneWorkflowSpendingCauseWhere } from "./automationPersistenceSelect";
 import {
     decodeAutomationRunCause,
@@ -1238,7 +1239,7 @@ async function failAutomationRunInternal(params: {
                 ] }, ...(params.spendingLimitDisposition === undefined ? [] : [
                     standaloneWorkflowSpendingCauseWhere,
                     { OR: [{ causeTriggerKind: "schedule" }, { automation: { is: { scopeSessionId: null } } }] },
-                ])],
+                ] satisfies Prisma.AutomationRunWhereInput[])],
                 ...(params.spendingLimitDisposition === undefined ? {} : {
                     triggerId: { not: null }, causeTriggerRevision: { not: null },
                     workflowCheckpointEnvelope: null,
