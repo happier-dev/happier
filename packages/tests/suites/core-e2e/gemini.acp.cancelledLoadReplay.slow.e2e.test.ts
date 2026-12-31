@@ -1,24 +1,28 @@
-import { afterEach, describe, expect, it } from 'vitest';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { randomUUID } from 'node:crypto';
 import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { delimiter, join, resolve } from 'node:path';
 
-import { createTestAuth } from '../../src/testkit/auth';
-import { seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
-import { writeCliSessionAttachFile } from '../../src/testkit/cliAttachFile';
-import { decryptLegacyBase64, encryptLegacyBase64 } from '../../src/testkit/messageCrypto';
 import { writeTestManifestForServer } from '../../src/testkit/manifestForServer';
 import { enqueuePendingQueueV2 } from '../../src/testkit/pendingQueueV2';
 import { repoRootDir } from '../../src/testkit/paths';
-import { stopDaemonFromHomeDir } from '../../src/testkit/daemon/daemon';
-import { ensureCliDistBuilt } from '../../src/testkit/process/cliDist';
-import { spawnLoggedProcess, type SpawnedProcess } from '../../src/testkit/process/spawnProcess';
-import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { createRunDirs } from '../../src/testkit/runDir';
-import { createSessionWithCiphertexts, fetchAllMessages, fetchSessionV2 } from '../../src/testkit/sessions';
+import { fetchAllMessages, fetchSessionV2 } from '../../src/testkit/sessions';
 import { waitFor } from '../../src/testkit/timing';
 
 import { resolveAcpSdkTestRuntime } from "../../src/testkit/providers/acpSdkTestRuntime";
+
+import {
+  ENROLLED_DAEMON_SETUP_TIMEOUT_MS,
+  startCliEnrolledDaemonFixture,
+  startFixtureForegroundSession,
+  type CliEnrolledDaemonFixture,
+} from '../../src/testkit/daemon/cliEnrolledDaemonFixture';
+import { readEncryptedSessionFixture } from '../../src/testkit/encryptedSessionFixture';
+import { SESSION_TURN_CANCEL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+
+import { SessionTurnsProjectionV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
+import { fetchJson } from '../../src/testkit/http';
 
 const run = createRunDirs({ runLabel: 'core' });
 
@@ -63,12 +67,12 @@ async function decryptSessionMessages(params: {
   baseUrl: string;
   token: string;
   sessionId: string;
-  secret: Uint8Array;
+  decrypt: (ciphertext: string) => unknown;
 }): Promise<unknown[]> {
   const rows = await fetchAllMessages(params.baseUrl, params.token, params.sessionId);
   return rows.flatMap((row) => {
     try {
-      return [decryptLegacyBase64(row.content.c, params.secret)];
+      return [params.decrypt(row.content.c)];
     } catch {
       return [];
     }
@@ -90,50 +94,21 @@ function messageTreeContainsTurnCancelled(messages: unknown[]): boolean {
 }
 
 describe('core e2e: Gemini ACP cancelled stopReason and load replay', () => {
-  let server: StartedServer | null = null;
+  let enrolled: CliEnrolledDaemonFixture | undefined;
+  let foreground: Awaited<ReturnType<typeof startFixtureForegroundSession>> | undefined;
+  let setup: {
+    sessionId: string;
+    cipher: Awaited<ReturnType<typeof readEncryptedSessionFixture>>;
+    fakeGeminiLog: string;
+    execute: Awaited<ReturnType<CliEnrolledDaemonFixture['fixture']['resolveSessionControlExecute']>>;
+  };
 
-  afterEach(async () => {
-    await server?.stop();
-    server = null;
-  });
-
-  it('loads replayed Gemini ACP history, surfaces cancelled turns, and resumes later turns', async () => {
+  beforeEach(async () => {
     const testDir = run.testDir('gemini-acp-cancelled-load-replay');
-    const startedAt = new Date().toISOString();
-
-    server = await startServerLight({ testDir });
-    const auth = await createTestAuth(server.baseUrl);
-
-    const cliHome = resolve(join(testDir, 'cli-home'));
-    const workspaceDir = resolve(join(testDir, 'workspace'));
+    const startedAt = new Date();
     const fakeBinDir = resolve(join(testDir, 'fake-bin'));
-    await mkdir(cliHome, { recursive: true });
-    await mkdir(workspaceDir, { recursive: true });
     await mkdir(fakeBinDir, { recursive: true });
 
-    const secret = Uint8Array.from(randomBytes(32));
-    await seedCliAuthForTestAccount({ cliHome, serverUrl: server.baseUrl, auth, mode: 'legacy' });
-
-    const metadataCiphertextBase64 = encryptLegacyBase64(
-      {
-        path: workspaceDir,
-        host: 'e2e',
-        name: 'gemini-acp-cancelled-load-replay',
-        geminiSessionId: 'gemini-resume-remote-1',
-        createdAt: Date.now(),
-      },
-      secret,
-    );
-
-    const { sessionId } = await createSessionWithCiphertexts({
-      baseUrl: server.baseUrl,
-      token: auth.token,
-      tag: `e2e-gemini-acp-cancelled-load-${randomUUID()}`,
-      metadataCiphertextBase64,
-      agentStateCiphertextBase64: null,
-    });
-
-    const attachFile = await writeCliSessionAttachFile({ cliHome, sessionId, secret });
     const fakeGeminiPath = resolve(join(fakeBinDir, 'gemini'));
     const fakeGeminiLog = resolve(join(testDir, 'fake-gemini.jsonl'));
     const { sdkEntry: acpSdkEntry, agentAppAdapterEntry } = resolveAcpSdkTestRuntime(repoRootDir());
@@ -169,6 +144,7 @@ const { connectAcpTestAgentApp } = await import(pathToFileURL(adapterEntry).href
 
 class FakeGeminiAgent {
   connection;
+  finishCancelledPrompt;
   constructor(connection) { this.connection = connection; }
 
   async initialize(_params) {
@@ -204,8 +180,11 @@ class FakeGeminiAgent {
 
   async prompt(params) {
     const text = promptText(params.prompt);
+    const shouldWaitForStop = text.includes("GEMINI_ACP_CANCELLED_T5");
+    const stopped = shouldWaitForStop ? new Promise((resolve) => { this.finishCancelledPrompt = resolve; }) : null;
     log({ kind: "prompt", text });
-    if (text.includes("GEMINI_ACP_CANCELLED_T5")) {
+    if (stopped) {
+      await stopped;
       log({ kind: "promptReturn", marker: "GEMINI_ACP_CANCELLED_T5", stopReason: "cancelled" });
       return { stopReason: "cancelled" };
     }
@@ -220,7 +199,10 @@ class FakeGeminiAgent {
     return { stopReason: "end_turn" };
   }
 
-  async cancel(_params) {}
+  async cancel(_params) {
+    this.finishCancelledPrompt?.();
+    this.finishCancelledPrompt = undefined;
+  }
 }
 
 const stream = acp.ndJsonStream(Writable.toWeb(process.stdout), Readable.toWeb(process.stdin));
@@ -231,135 +213,143 @@ await connection.closed;
     );
     await chmod(fakeGeminiPath, 0o755);
 
-    writeTestManifestForServer({
-      testDir,
-      server,
-      startedAt,
-      runId: run.runId,
-      testName: 'gemini-acp-cancelled-load-replay',
-      sessionIds: [sessionId],
-      env: {},
-    });
-
-    const cliEnv: NodeJS.ProcessEnv = {
-      ...process.env,
-      CI: '1',
-      HAPPIER_VARIANT: 'dev',
-      HAPPIER_HOME_DIR: cliHome,
-      HAPPIER_SERVER_URL: server.baseUrl,
-      HAPPIER_WEBAPP_URL: server.baseUrl,
-      HAPPIER_SESSION_ATTACH_FILE: attachFile,
+    const daemonEnv = {
       HAPPIER_GEMINI_PATH: fakeGeminiPath,
       GEMINI_API_KEY: 'e2e-fake-gemini-api-key',
       PATH: `${fakeBinDir}${delimiter}${process.env.PATH ?? ''}`,
       HAPPIER_E2E_GEMINI_LOG: fakeGeminiLog,
     };
-
-    const cliDistEntrypoint = await ensureCliDistBuilt({ testDir, env: cliEnv });
-    const proc: SpawnedProcess = spawnLoggedProcess({
-      command: process.execPath,
-      args: [
-        cliDistEntrypoint,
-        'gemini',
-        '--existing-session',
-        sessionId,
-        '--resume',
-        'gemini-resume-remote-1',
-        '--started-by',
-        'terminal',
-        '--happy-starting-mode',
-        'remote',
-      ],
-      cwd: repoRootDir(),
-      env: cliEnv,
-      stdoutPath: resolve(join(testDir, 'cli.stdout.log')),
-      stderrPath: resolve(join(testDir, 'cli.stderr.log')),
+    enrolled = await startCliEnrolledDaemonFixture({ testDir, accountName: 'gemini-acp-cancelled-load-replay', daemonEnv });
+    const { server, account } = enrolled;
+    const execute = await enrolled.fixture.resolveSessionControlExecute(account, enrolled.machine);
+    foreground = await startFixtureForegroundSession({ enrolled, testDir, args: ['gemini', '--resume', 'gemini-resume-remote-1', '--happy-starting-mode', 'remote'] });
+    const sessionId = await foreground.waitForSession(ENROLLED_DAEMON_SETUP_TIMEOUT_MS - (Date.now() - startedAt.getTime()));
+    const cipher = await readEncryptedSessionFixture({
+      baseUrl: server.baseUrl, auth: account.auth, sessionId, credentials: account.credentials,
     });
+    setup = { sessionId, cipher, fakeGeminiLog, execute };
 
+    writeTestManifestForServer({
+      testDir,
+      server,
+      startedAt: startedAt.toISOString(),
+      runId: run.runId,
+      testName: 'gemini-acp-cancelled-load-replay',
+      sessionIds: [sessionId],
+      env: {},
+    });
+  }, ENROLLED_DAEMON_SETUP_TIMEOUT_MS);
+
+  afterEach(async ({ task }) => {
     try {
-      const cancelledLocalId = `pending-${randomUUID()}`;
-      const cancelledCiphertext = encryptLegacyBase64(
-        {
-          role: 'user',
-          content: { type: 'text', text: 'GEMINI_ACP_CANCELLED_T5' },
-          localId: cancelledLocalId,
-          meta: { source: 'ui', sentFrom: 'e2e' },
-        },
-        secret,
-      );
-      expect((await enqueuePendingQueueV2({
-        baseUrl: server.baseUrl,
-        token: auth.token,
-        sessionId,
-        localId: cancelledLocalId,
-        ciphertext: cancelledCiphertext,
-        timeoutMs: 20_000,
-      })).status).toBe(200);
-
-      await waitFor(async () => {
-        const events = await readFakeGeminiEvents(fakeGeminiLog);
-        return events.some((event) => event.kind === 'loadSession' && event.sessionId === 'gemini-resume-remote-1');
-      }, { timeoutMs: 45_000, intervalMs: 250, context: 'Gemini ACP session/load called' });
-
-      const loadEvents = await readFakeGeminiEvents(fakeGeminiLog);
-      const loaded = loadEvents.find((event) => event.kind === 'loadSession');
-      expect(loaded?.mcpServerNames.filter((name) => name === 'happier')).toHaveLength(1);
-      expect(new Set(loaded?.mcpServerNames ?? []).size).toBe(loaded?.mcpServerNames.length ?? 0);
-
-      await waitFor(async () => {
-        const messages = await decryptSessionMessages({ baseUrl: server!.baseUrl, token: auth.token, sessionId, secret });
-        return messageTreeContainsText(messages, 'REMOTE_REPLAY_USER_T25')
-          && messageTreeContainsText(messages, 'REMOTE_REPLAY_AGENT_T25');
-      }, { timeoutMs: 60_000, intervalMs: 500, context: 'Gemini load replay imported' });
-
-      await waitFor(async () => {
-        const events = await readFakeGeminiEvents(fakeGeminiLog);
-        return events.some((event) =>
-          event.kind === 'promptReturn'
-          && event.marker === 'GEMINI_ACP_CANCELLED_T5'
-          && event.stopReason === 'cancelled',
-        );
-      }, { timeoutMs: 60_000, intervalMs: 250, context: 'Gemini cancelled stopReason returned' });
-
-      await waitFor(async () => {
-        const snap = await fetchSessionV2(server!.baseUrl, auth.token, sessionId);
-        return snap.latestTurnStatus === 'cancelled' && snap.lastRuntimeIssue === null;
-      }, { timeoutMs: 60_000, intervalMs: 500, context: 'cancelled Gemini turn surfaced' });
-
-      const afterCancelledMessages = await decryptSessionMessages({ baseUrl: server.baseUrl, token: auth.token, sessionId, secret });
-      expect(messageTreeContainsTurnCancelled(afterCancelledMessages)).toBe(true);
-      expect(messageTreeContainsTaskComplete(afterCancelledMessages)).toBe(false);
-
-      const followupLocalId = `pending-${randomUUID()}`;
-      const followupCiphertext = encryptLegacyBase64(
-        {
-          role: 'user',
-          content: { type: 'text', text: 'GEMINI_ACP_AFTER_LOAD_OK_T25' },
-          localId: followupLocalId,
-          meta: { source: 'ui', sentFrom: 'e2e' },
-        },
-        secret,
-      );
-      expect((await enqueuePendingQueueV2({
-        baseUrl: server.baseUrl,
-        token: auth.token,
-        sessionId,
-        localId: followupLocalId,
-        ciphertext: followupCiphertext,
-        timeoutMs: 20_000,
-      })).status).toBe(200);
-
-      await waitFor(async () => {
-        const snap = await fetchSessionV2(server!.baseUrl, auth.token, sessionId);
-        return snap.latestTurnStatus === 'completed' && snap.lastRuntimeIssue === null;
-      }, { timeoutMs: 60_000, intervalMs: 500, context: 'post-load follow-up turn completed' });
-
-      const finalMessages = await decryptSessionMessages({ baseUrl: server.baseUrl, token: auth.token, sessionId, secret });
-      expect(messageTreeContainsText(finalMessages, 'after load replay response')).toBe(true);
-      expect(messageTreeContainsTaskComplete(finalMessages)).toBe(true);
+      try { await foreground?.stop(); }
+      finally { await enrolled?.stop(); }
     } finally {
-      await proc.stop();
-      await stopDaemonFromHomeDir(cliHome).catch(() => {});
+      if (task.result?.state === 'fail') await foreground?.reportFailureLogs();
     }
+  });
+
+  it('loads replayed Gemini ACP history, surfaces cancelled turns, and resumes later turns', async () => {
+    const { server, account } = enrolled!;
+    const { auth } = account;
+    const readTurns = async () => {
+      const response = await fetchJson<unknown>(`${server.baseUrl}/v1/sessions/${encodeURIComponent(sessionId)}/turns`, {
+        headers: { Authorization: `Bearer ${auth.token}` },
+      });
+      expect(response.status).toBe(200);
+      return SessionTurnsProjectionV1Schema.parse(response.data);
+    };
+    const { sessionId, cipher, fakeGeminiLog, execute } = setup;
+
+    const cancelledLocalId = `pending-${randomUUID()}`;
+    const cancelledCiphertext = cipher.encrypt({
+        role: 'user',
+        content: { type: 'text', text: 'GEMINI_ACP_CANCELLED_T5' },
+        localId: cancelledLocalId,
+        meta: { source: 'ui', sentFrom: 'e2e' },
+      });
+    expect((await enqueuePendingQueueV2({
+      baseUrl: server.baseUrl,
+      token: auth.token,
+      sessionId,
+      localId: cancelledLocalId,
+      ciphertext: cancelledCiphertext,
+      timeoutMs: 20_000,
+    })).status).toBe(200);
+
+    await waitFor(async () => {
+      const events = await readFakeGeminiEvents(fakeGeminiLog);
+      return events.some((event) => event.kind === 'loadSession' && event.sessionId === 'gemini-resume-remote-1');
+    }, { timeoutMs: 45_000, intervalMs: 250, context: 'Gemini ACP session/load called' });
+
+    const loadEvents = await readFakeGeminiEvents(fakeGeminiLog);
+    const loaded = loadEvents.find((event) => event.kind === 'loadSession');
+    expect(loaded?.mcpServerNames.filter((name) => name === 'happier')).toHaveLength(1);
+    expect(new Set(loaded?.mcpServerNames ?? []).size).toBe(loaded?.mcpServerNames.length ?? 0);
+
+    await waitFor(async () => {
+      const messages = await decryptSessionMessages({ baseUrl: server.baseUrl, token: auth.token, sessionId, decrypt: cipher.decrypt });
+      return messageTreeContainsText(messages, 'REMOTE_REPLAY_USER_T25')
+        && messageTreeContainsText(messages, 'REMOTE_REPLAY_AGENT_T25');
+    }, { timeoutMs: 60_000, intervalMs: 500, context: 'Gemini load replay imported' });
+
+    await waitFor(async () => {
+      const events = await readFakeGeminiEvents(fakeGeminiLog);
+      return events.some((event) => event.kind === 'prompt' && event.text.includes('GEMINI_ACP_CANCELLED_T5'));
+    }, { timeoutMs: 60_000, intervalMs: 250, context: 'Gemini prompt waiting for Stop' });
+    const stopped = await execute(SESSION_TURN_CANCEL_ACTION_ID_V1, { sessionId });
+    expect(stopped).toMatchObject({ ok: true });
+
+    await waitFor(async () => {
+      const events = await readFakeGeminiEvents(fakeGeminiLog);
+      return events.some((event) =>
+        event.kind === 'promptReturn'
+        && event.marker === 'GEMINI_ACP_CANCELLED_T5'
+        && event.stopReason === 'cancelled',
+      );
+    }, { timeoutMs: 60_000, intervalMs: 250, context: 'Gemini cancelled stopReason returned' });
+
+    await waitFor(async () => {
+      const snap = await fetchSessionV2(server.baseUrl, auth.token, sessionId);
+      return snap.latestTurnStatus === 'cancelled' && snap.lastRuntimeIssue === null;
+    }, { timeoutMs: 60_000, intervalMs: 500, context: 'cancelled Gemini turn surfaced' });
+
+    const cancelled = await readTurns();
+    expect(cancelled.turns.find(turn => turn.turnId === cancelled.latestTurnId)?.status).toBe('cancelled');
+    const afterCancelledMessages = await decryptSessionMessages({ baseUrl: server.baseUrl, token: auth.token, sessionId, decrypt: cipher.decrypt });
+    expect(messageTreeContainsTurnCancelled(afterCancelledMessages)).toBe(true);
+    expect(messageTreeContainsTaskComplete(afterCancelledMessages)).toBe(false);
+
+    const followupLocalId = `pending-${randomUUID()}`;
+    const followupCiphertext = cipher.encrypt({
+        role: 'user',
+        content: { type: 'text', text: 'GEMINI_ACP_AFTER_LOAD_OK_T25' },
+        localId: followupLocalId,
+        meta: { source: 'ui', sentFrom: 'e2e' },
+      });
+    expect((await enqueuePendingQueueV2({
+      baseUrl: server.baseUrl,
+      token: auth.token,
+      sessionId,
+      localId: followupLocalId,
+      ciphertext: followupCiphertext,
+      timeoutMs: 20_000,
+    })).status).toBe(200);
+
+    await waitFor(async () => {
+      const snap = await fetchSessionV2(server.baseUrl, auth.token, sessionId);
+      return snap.latestTurnStatus === 'completed' && snap.lastRuntimeIssue === null;
+    }, { timeoutMs: 60_000, intervalMs: 500, context: 'post-load follow-up turn completed' });
+
+    const finalMessages = await decryptSessionMessages({ baseUrl: server.baseUrl, token: auth.token, sessionId, decrypt: cipher.decrypt });
+    expect(messageTreeContainsText(finalMessages, 'after load replay response')).toBe(true);
+    const completed = await readTurns();
+    expect(completed.latestTurnId).not.toBe(cancelled.latestTurnId);
+    const turn = completed.turns.find(item => item.turnId === completed.latestTurnId);
+    expect(turn).toMatchObject({ status: 'completed', terminalAt: expect.any(Number) });
+    const answer = (await fetchAllMessages(server.baseUrl, auth.token, sessionId))
+      .find(row => row.seq === turn?.transcriptAnchors?.finalAssistantMessageSeq);
+    if (!answer) throw new Error('The completed turn has no committed assistant answer');
+    expect(messageTreeContainsText([cipher.decrypt(answer.content.c)], 'after load replay response')).toBe(true);
   }, 240_000);
 });
