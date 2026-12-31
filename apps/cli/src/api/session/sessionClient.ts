@@ -718,6 +718,7 @@ export class ApiSessionClient extends EventEmitter {
     private readonly currentStorageState: Session['currentStorageState'];
     private transcriptKeptOutsideHome: boolean;
     private ownConversationAddress: OwnConversationAddress | null = null;
+    private observedQuestionManagerSessionId: string | null;
     private rolePromptOrganization: Pick<import('@happier-dev/protocol').V2SessionByIdResponse['session'], 'manager' | 'origin'>;
     private hostCurrentTurnFacts: Readonly<{ turnId: string; facts: import('@happier-dev/protocol').SessionTurnFactsV1;
         beginEnqueued?: Promise<void> }> | null = null;
@@ -1565,6 +1566,7 @@ export class ApiSessionClient extends EventEmitter {
                 token, serverHttpBaseUrl: this.serverBinding.serverUrl, sessionId: this.sessionId,
             });
             this.acceptedTeamCredentialBindingSnapshot = session.acceptedTeamCredentialBinding;
+            this.observedQuestionManagerSessionId = readSessionManagerSessionIdV1(session);
             this.rolePromptOrganization = {
                 ...(session.manager ? { manager: session.manager } : {}),
                 ...(session.origin ? { origin: session.origin } : {}),
@@ -3622,6 +3624,15 @@ export class ApiSessionClient extends EventEmitter {
         }
     }
 
+    subscribeQuestionManagerChanged(listener: (previousManagerSessionId?: string | null) => Promise<void>): () => void {
+        const onChanged = (previousManagerSessionId?: string | null) => {
+            void listener(previousManagerSessionId).catch(() => logger.debug('[API] Pending question lead change unavailable'));
+        };
+        this.on('question-manager-changed', onChanged);
+        onChanged();
+        return () => { this.off('question-manager-changed', onChanged); };
+    }
+
     subscribeQuestionManagerOffline(listener: (sessionId: string) => Promise<void>): () => void {
         const onOffline = (sessionId: string) => {
             void listener(sessionId).catch(() => logger.debug('[API] Pending question pass-up unavailable'));
@@ -3794,10 +3805,18 @@ export class ApiSessionClient extends EventEmitter {
         })();
 
         const inFlight = p.then((synced) => {
-            if (synced && readEpoch !== null && readEpoch === this.sessionConnectionEpoch && this.socket?.connected === true) {
-                this.snapshotReadConnectionEpoch = readEpoch;
+            const connectionBaseline = synced && readEpoch !== null && readEpoch === this.sessionConnectionEpoch
+                && this.socket?.connected === true && !this.isSnapshotCurrentOnThisConnection();
+            if (connectionBaseline) this.snapshotReadConnectionEpoch = readEpoch;
+            if (synced && !this.closed) {
+                this.agentStateRequestStore?.replayCompletedResponseTargets();
+                const current = readSessionManagerSessionIdV1(this.rolePromptOrganization);
+                const previous = this.observedQuestionManagerSessionId;
+                this.observedQuestionManagerSessionId = current;
+                if (current !== previous || connectionBaseline) {
+                    this.emit('question-manager-changed', current !== previous ? previous : undefined);
+                }
             }
-            if (synced && !this.closed) this.agentStateRequestStore?.replayCompletedResponseTargets();
             return synced;
         }).finally(() => {
             if (this.snapshotSyncInFlight === inFlight) {

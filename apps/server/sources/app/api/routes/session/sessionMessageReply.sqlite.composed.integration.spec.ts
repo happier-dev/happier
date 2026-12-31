@@ -1,3 +1,4 @@
+import { setSessionManager } from '@/app/session/follow/sessionManagerService';
 import axios from 'axios';
 import { BLOCK_UNDISPATCHED_PENDING_RUNTIME_CONFIG } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -629,7 +630,7 @@ describe('original Session input reply custody', () => {
         expect(await db.sessionTurn.count({ where: { sessionId: session.id } })).toBe(0);
     });
 
-    it('preserves the human Ask root through a non-counting return and its next autonomous child', async () => {
+    it('keeps a sent unread return at its original lead after a move and preserves its Ask root', async () => {
         const keys = tweetnacl.box.keyPair();
         const account = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding(keys.publicKey) } });
         const [source, target, child] = await Promise.all([0, 1, 2].map(() => db.session.create({ data: {
@@ -660,6 +661,10 @@ describe('original Session input reply custody', () => {
                 publisherAuthority: publisher(session), acceptedDelivery: { t: 'encrypted', c: 'accepted-native-input' },
                 acceptedTurn: { kind: 'newTurn', turnId } })).toMatchObject({ ok: true, didResolve: true });
         };
+        const reassign = (managerSessionId: string, expectedManagerSessionId: string | null) => setSessionManager({
+            accountId: account.id, authentication, sessionId: target.id, managerSessionId, expectedManagerSessionId,
+        });
+        expect(await reassign(source.id, null)).toMatchObject({ ok: true });
         const askLocalId = randomUUID();
         const reply = { mode: 'return' as const, humanOrigin: { sessionId: source.id } };
         expect(await enqueuePendingMessage({ actorUserId: account.id, authentication, sessionId: target.id,
@@ -674,6 +679,13 @@ describe('original Session input reply custody', () => {
         expect(await enqueuePendingMessageByAuthenticatedMachine({ accountId: account.id, sourceMachineId: machine.id,
             targetMachineId: machine.id, sessionId: source.id, localId: returnLocalId,
             content: { t: 'encrypted', c: 'returned-information' }, requestedAction: { v: 1, kind: 'enqueue' } })).toMatchObject({ status: 'accepted' });
+        expect(await reassign(child.id, source.id)).toMatchObject({ ok: true });
+        expect(await db.sessionPendingMessage.findUnique({
+            where: { sessionId_localId: { sessionId: child.id, localId: returnLocalId } },
+        })).toBeNull();
+        expect(await db.sessionPendingMessage.findUniqueOrThrow({
+            where: { sessionId_localId: { sessionId: source.id, localId: returnLocalId } },
+        })).toMatchObject({ content: { t: 'encrypted', c: 'returned-information' } });
         const returned = await settle(source, returnLocalId, { returnedAnswer: { requestSessionId: target.id, requestLocalId: askLocalId,
             senderSessionId: target.id, outcome: 'terminal_no_result', delivery: 'wake' } });
         expect(returned).toMatchObject({ autonomousExchangeRootSessionId: target.id,

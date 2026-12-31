@@ -66,7 +66,7 @@ import type {
     PermissionRequestPushSender as PermissionRequestPushSenderFromSettings,
 } from '@/settings/notifications/permissionRequestPush';
 import { HAPPIER_ACTION_REQUEST_SOURCE, isAgentStructuredQuestionRequest, isDurableAgentStructuredQuestionRequest, resolveAgentRequestKind, resolveStructuredQuestionRequestMetadata } from './requestKind';
-import { admitManagerQuestionAnswer, isQuestionHandoverSession, resolveInitialQuestionHandler, resolveOfflineQuestionHandler } from './sessionQuestionManager';
+import { admitManagerQuestionAnswer, isQuestionHandoverSession, readQuestionManagerMove, resolveInitialQuestionHandler, resolveOfflineQuestionHandler } from './sessionQuestionManager';
 import { normalizeStructuredQuestionPermissionAnswers, readStructuredQuestionPermissionQuestions } from './structuredQuestionAnswers';
 import { admitPermissionResponseMode, nativePermissionResult, projectNativePermissionChoiceAvailability, resolveMediatedNativePermissionChoice, resolveNativePermissionChoice, resolvePlainNativePermissionChoice } from './nativePermissionChoice';
 import { AgentStateRequestStore, isQuestionClosedByRestart } from './agentStateRequestStore';
@@ -752,6 +752,7 @@ export abstract class BasePermissionHandler {
     private readonly allowedToolIdentifiers = new Map<string, number | null | undefined>();
     private readonly allowedToolIdentifiersByOwner = new Map<string, typeof this.allowedToolIdentifiers>();
     private readonly requestStore: AgentStateRequestStore;
+    private releaseQuestionManagerChanged: (() => void) | undefined;
     private releaseQuestionManagerOffline: (() => void) | undefined;
     private readonly requestCoordinator: PermissionRequestCoordinator<PermissionResult>;
     private readonly onAbortRequested: (() => void | Promise<void>) | null;
@@ -1012,13 +1013,13 @@ export abstract class BasePermissionHandler {
                     ? opts.getAccountSettingsSecretsReadKeys
                     : (() => []),
         });
-        this.bindRequestStoreToSession(session);
         this.requestCoordinator = createPermissionRequestCoordinator<PermissionResult>({
             store: this.requestStore,
             resolveAutomaticDecision: (request) => this.readSessionToolConfinement(request.toolName, request.toolInput) === 'denied'
                 ? { result: { decision: 'denied' }, completedRequest: { status: 'denied', decision: 'denied' } }
                 : null,
         });
+        this.bindRequestStoreToSession(session);
         this.onAbortRequested = typeof opts?.onAbortRequested === 'function' ? opts.onAbortRequested : null;
         this.triggerAbortCallbackOnAbortDecision = opts?.triggerAbortCallbackOnAbortDecision ?? true;
         this.injectedMediationRecordStore = opts?.mediationRecordStore;
@@ -1556,6 +1557,30 @@ export abstract class BasePermissionHandler {
         const binder = (session as AgentStateRequestStoreBindableSession).bindAgentStateRequestStore;
         binder?.call(session, this.requestStore);
         session.bindPendingNativeAnswerHandler?.((answer, params) => this.applyPendingNativeAnswer(answer, params));
+        this.releaseQuestionManagerChanged?.();
+        this.releaseQuestionManagerChanged = session.subscribeQuestionManagerChanged?.(async previousManagerSessionId => {
+            const pending = this.requestStore.listOutstandingRequests().flatMap(request => {
+                const { currentHandler } = request;
+                return isSessionQuestionManagerHandlerV1(currentHandler)
+                    && request.questionV1?.lasting === false && isAgentStructuredQuestionRequest(request)
+                    ? [{ request, currentHandler }] : [];
+            });
+            if (pending.length === 0) return;
+            const resolveHandler = await readQuestionManagerMove({ sessionId: session.sessionId, previousManagerSessionId,
+                readSession: id => session.readQuestionSessionSnapshot(id) });
+            if (!resolveHandler || this.session !== session) return;
+            for (const { request, currentHandler: expectedHandler } of pending) {
+                const currentHandler = await resolveHandler(expectedHandler.sessionId, {
+                    questionV1: request.questionV1, questionKind: request.questionKind, isSecret: asksForSecret(request),
+                });
+                if (!currentHandler) continue;
+                await this.requestCoordinator.withResponseClaim(request.requestId, async () => {
+                    if (this.session !== session) return;
+                    await this.requestCoordinator.changeQuestionHandler({ requestId: request.requestId,
+                        expectedCreatedAt: request.createdAt, expectedHandler, currentHandler });
+                });
+            }
+        });
         this.releaseQuestionManagerOffline?.();
         this.releaseQuestionManagerOffline = session.subscribeQuestionManagerOffline?.(async managerSessionId => {
             const pending = this.requestStore.listOutstandingRequests().filter(request =>
@@ -5181,6 +5206,8 @@ export abstract class BasePermissionHandler {
 
     private async performReset(keepSessionAnswers: boolean): Promise<void> {
         try {
+            this.releaseQuestionManagerChanged?.();
+            this.releaseQuestionManagerChanged = undefined;
             this.releaseQuestionManagerOffline?.();
             this.releaseQuestionManagerOffline = undefined;
             await this.cancelPendingRequests('Session reset', undefined, true);

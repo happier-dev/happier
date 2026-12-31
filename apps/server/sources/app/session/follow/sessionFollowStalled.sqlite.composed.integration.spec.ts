@@ -778,13 +778,17 @@ describe('session → Follow WorkerUpdate acceptance', () => {
     }
 
     it.each([
+        { disposition: 'answer', priorNotice: false, advanceCarrier: false, muted: false, move: 'live' },
+        { disposition: 'answer', priorNotice: false, advanceCarrier: false, muted: false, move: 'reconnect' },
         { disposition: 'answer', priorNotice: false, advanceCarrier: true, muted: false },
         { disposition: 'pass_up', priorNotice: false, advanceCarrier: false, muted: false },
         { disposition: 'answer', priorNotice: true, advanceCarrier: false, muted: false },
         { disposition: 'withdraw', priorNotice: false, advanceCarrier: true, muted: false },
         { disposition: 'withdraw', priorNotice: false, advanceCarrier: true, muted: true },
         { disposition: 'person_only', priorNotice: false, advanceCarrier: false, muted: false },
-    ] as const)('delivers a passed-up worker question to the ancestor intake before its $disposition (prior notice: $priorNotice, carrier change: $advanceCarrier, muted: $muted)', async ({ disposition, priorNotice, advanceCarrier, muted }) => {
+    ] as const)('delivers a passed-up worker question to the ancestor intake before its $disposition (prior notice: $priorNotice, carrier change: $advanceCarrier, muted: $muted, lead move: $move)', async row => {
+        const { disposition, priorNotice, advanceCarrier, muted } = row;
+        const move = 'move' in row ? row.move : undefined;
         const f = await fixture();
         await f.detachManager();
         const manager = await db.session.create({ data: { accountId: f.account.id, tag: randomUUID(),
@@ -835,6 +839,7 @@ describe('session → Follow WorkerUpdate acceptance', () => {
         const firstSourceDispatch = new Promise<void>(resolve => { resolveFirstSourceDispatch = resolve; });
         const rpcHandlerManager = new ServerBoundPermissionRpcHandlerManager(f.source.id);
         let yieldedTurnId: string | undefined;
+        let observeManagerChange: ((previousManagerSessionId?: string | null) => Promise<void>) | undefined;
         const session = { sessionId: f.source.id, rpcHandlerManager,
             getServerFeaturesSnapshot: () => ({ status: 'ready', features: { capabilities: {
                 accountStoredContentCompatibility: { currentProtocolVersion: ACCOUNT_STORED_CONTENT_SESSION_TURN_WAITING_PROTOCOL_VERSION },
@@ -846,6 +851,10 @@ describe('session → Follow WorkerUpdate acceptance', () => {
                 return true;
             },
             getAgentStateSnapshot: () => state, getMetadataSnapshot: () => ({}),
+            subscribeQuestionManagerChanged(listener: NonNullable<typeof observeManagerChange>) {
+                observeManagerChange = listener;
+                return () => { observeManagerChange = undefined; };
+            },
             updateAgentState: async (update: (current: State) => State) => {
                 state = update(state);
                 await db.session.update({ where: { id: f.source.id }, data: {
@@ -1016,7 +1025,25 @@ describe('session → Follow WorkerUpdate acceptance', () => {
                 actor: { kind: 'accountUser', accountId: f.account.id, relationship: 'owner' } } };
         const beforePass = sourceDispatches.length;
         const sourceReadsBeforePass = intake.requests.filter(request => request.url === `/v2/sessions/${f.source.id}`).length;
-        await expect(rpc({ id: managerOffer!.requestId, disposition: 'pass_up' }, context(manager.id))).resolves.toBeUndefined();
+        if (move) {
+            expect(await setSessionManager({ accountId: f.account.id, sessionId: f.source.id,
+                managerSessionId: f.destination.id, expectedManagerSessionId: manager.id,
+                authentication: f.authentication })).toMatchObject({ ok: true });
+            if (move === 'reconnect') {
+                const restored = await db.session.findUniqueOrThrow({ where: { id: f.source.id }, select: { agentState: true } });
+                state = JSON.parse(restored.agentState!);
+            }
+            const refresh = observeManagerChange?.(move === 'live' ? manager.id : undefined);
+            if (move === 'live') {
+                const late = rpc({ id: managerOffer!.requestId, approved: true,
+                    answers: { heading: ['deployment'], subtitle: ['The old lead'] } }, context(manager.id));
+                await expect(late).resolves.toMatchObject({ ok: false });
+            }
+            await refresh;
+            expect(state.requests['ancestor-question']?.currentHandler).toEqual({ kind: 'session', sessionId: f.destination.id });
+        } else {
+            await expect(rpc({ id: managerOffer!.requestId, disposition: 'pass_up' }, context(manager.id))).resolves.toBeUndefined();
+        }
         await vi.waitFor(() => expect(sourceDispatches.length - beforePass).toBe(1));
         await Promise.all(sourceDispatches);
         expect(sourceDispatches.length - beforePass).toBe(1);
@@ -1026,7 +1053,7 @@ describe('session → Follow WorkerUpdate acceptance', () => {
         expect(state.requests['ancestor-question']?.arguments).toEqual(originalQuestion?.arguments);
         expect(state.completedRequests).toEqual({});
         expect(await db.sessionFollowEdge.count({ where: { sourceSessionId: f.source.id,
-            destinationSessionId: f.destination.id } })).toBe(priorNotice ? 1 : 0);
+            destinationSessionId: f.destination.id } })).toBe(priorNotice || move ? 1 : 0);
         if (disposition === 'answer' && advanceCarrier) {
             expect(pendingWrites(f.destination.id), 'a different assigned handler receives its own original once').toHaveLength(1);
             await intake.dispatchOccurrence(sourceHints.at(-1)!);
@@ -1651,6 +1678,30 @@ describe('session → Follow WorkerUpdate acceptance', () => {
         } finally {
             await app.close();
         }
+    });
+
+    it('delivers a worker result completed after a lead move to the new lead once', async () => {
+        const f = await fixture('in_progress', { preset: 'important' });
+        const old = await db.session.create({ data: { accountId: f.account.id, tag: randomUUID(),
+            encryptionMode: 'plain', metadata: '{}', active: true } });
+        const reassign = (managerSessionId: string, expectedManagerSessionId: string) => setSessionManager({
+            accountId: f.account.id, sessionId: f.source.id, managerSessionId, expectedManagerSessionId,
+            authentication: f.authentication,
+        });
+        expect(await reassign(old.id, f.destination.id)).toMatchObject({ ok: true });
+        const intake = await f.originals();
+        expect(await reassign(f.destination.id, old.id)).toMatchObject({ ok: true });
+        await f.appendReply('Result after Hand over', 'handover-result-turn');
+        const result = await intake.prepare('wake');
+        expect(result?.workerUpdates).toMatchObject([{ ownerState: 'settled', result: 'Result after Hand over' }]);
+        await intake.accept(result!);
+        expect(f.acceptedPrompts[0]!.split('Result after Hand over')).toHaveLength(2);
+        expect(await intake.prepare('wake')).toBeNull();
+        const oldLead = await inTx(tx => observePendingSessionFollowForDestinationInTx(tx, {
+            principal: { kind: 'destination_runtime', destinationRuntimeAccountId: f.account.id, authentication: f.authentication },
+            destinationSessionId: old.id, includeManager: true,
+        }));
+        expect(oldLead.observations).toEqual([]);
     });
 
     it('uses stored Important policy for real completion/failure and withdraws a prepared wake after a policy-only edit', async () => {

@@ -20,6 +20,7 @@ function askingComputer(facts: Readonly<Record<string, unknown>> = {}, isSecret 
         managerSessionId: null, managerPolicy: null, available: true, answersWorkerQuestions: false });
     const sessions = new Map([snapshot('asker', 'alex'), snapshot('bot', 'alex'), snapshot('other-bot', 'alex'), snapshot('sams-bot', 'sam')]
         .map(row => [row.sessionId, row]));
+    let onLeadChange: ((previousManagerSessionId: string | null) => Promise<void>) | undefined;
     let applyKept!: (answer: unknown, params: unknown) => Promise<string>;
     const session = {
         sessionId: 'asker',
@@ -35,6 +36,10 @@ function askingComputer(facts: Readonly<Record<string, unknown>> = {}, isSecret 
         updateAgentState(update: (state: AgentState) => AgentState) { this.agentState = update(this.agentState); },
         async updateAgentStateRequestSettlement(update: (state: AgentState) => AgentState) { this.updateAgentState(update); },
         readQuestionSessionSnapshot: async (id: string) => sessions.get(id) ?? null,
+        subscribeQuestionManagerChanged(listener: NonNullable<typeof onLeadChange>) {
+            onLeadChange = listener;
+            return () => { onLeadChange = undefined; };
+        },
         bindPendingNativeAnswerHandler(handler: typeof applyKept) { applyKept = handler; },
     };
     const handler = new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[Handover]' });
@@ -49,6 +54,11 @@ function askingComputer(facts: Readonly<Record<string, unknown>> = {}, isSecret 
             callerPermissionMode: 'default', requestId: 'bot-action' } });
     return {
         rpc, person, agent,
+        setLead: async (id: string, previous: string | null) => {
+            sessions.set('asker', { ...sessions.get('asker')!, managerSessionId: id, managerPolicy: { preset: 'everything' } });
+            sessions.set(id, { ...sessions.get(id)!, answersWorkerQuestions: true });
+            await onLeadChange?.(previous);
+        },
         rejoin: () => handler.handleToolCall(occurrence.id, 'AskUserQuestion', session.agentState.requests!.question!.arguments, { turnId: occurrence.turnId }),
         kept: (accountId: string, params: unknown) => {
             const storedFrame = JSON.stringify({ localId: 'a'.repeat(32), method: RPC_METHODS.SESSION_USER_ACTION_ANSWER,
@@ -170,6 +180,21 @@ describe('giving a waiting question away', () => {
         expect(computer.settled()).toMatchObject({ status: 'approved',
             answeredBy: { kind: 'person', accountId: order === 'sam first' ? 'sam' : 'alex' } });
         expect(computer.settled()?.answeredBy).not.toHaveProperty('handover');
+    });
+
+    it.each([
+        { selected: sam('selected-person'), answerBy: 'person' },
+        { selected: bot('selected-session'), answerBy: 'session' },
+    ] as const)('leaves the deliberately selected $answerBy in charge after a lead move', async ({ selected, answerBy }) => {
+        const computer = askingComputer();
+        await computer.setLead('bot', null);
+        await expect(computer.rpc(give(selected), computer.person('alex'))).resolves.toBeUndefined();
+        const holder = computer.holder();
+        await computer.setLead('other-bot', 'bot');
+        expect(computer.holder()).toEqual(holder);
+        const actor = answerBy === 'person' ? computer.person('sam') : computer.agent('bot');
+        await expect(computer.rpc(answer(selected.message.localId), actor)).resolves.toBeUndefined();
+        expect(computer.settled()).toMatchObject({ answeredBy: { kind: answerBy } });
     });
 
     it('lets only the named Bot answer, with the message it got, and keeps it as the author', async () => {
