@@ -233,6 +233,7 @@ export type RpcHandlerInvoker = Readonly<{
     invokeLocal: (method: string, params: unknown, options?: Readonly<{
         signal?: AbortSignal;
         localActionContext?: RpcLocalActionContext;
+        rpcContext?: Pick<RpcHandlerContext, 'callerAuthority' | 'sessionActionOrigin' | 'readAnswerConsentProposal'>;
         /** Only the signed peer-grant admission may supply this host-side context. */
         verifiedPeerAuthority?: 'present_user' | 'account_automation';
     }>) => Promise<unknown>;

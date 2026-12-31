@@ -49,6 +49,13 @@ import { requestInactiveSessionResume } from './requestInactiveSessionResume';
 import { tryDecryptSessionOwnerMetadata, tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { createBaseSessionForAttach } from '@/agent/runtime/createBaseSessionForAttach';
 import { ApiClient } from '@/api/api';
+import { createHappierMcpServer } from '@/mcp/createHappierMcpServer';
+import { createSessionDaemonAuthorityFixture } from '@/mcp/runtime/sessionDaemonAuthority.testkit';
+import { createScopedRuntimeActionSettingsProvider } from '@/settings/scopedRuntimeActionSettingsProvider';
+import { actionSpecToActionDefinitionV1 } from '@happier-dev/protocol/actions/actionCatalog';
+import { READ_CHANNEL_ANSWER_ROUTE_ACTION_REF } from '@happier-dev/channels-protocol/v1';
+import { BasePermissionHandler } from '@/agent/permissions/BasePermissionHandler';
+import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import type { Metadata } from '@/api/types';
@@ -73,6 +80,10 @@ vi.mock('@/session/transport/rpc/machineRpc', async importOriginal => ({
   callExactMachineRpc: vi.fn(),
   callMachineRpc: vi.fn(),
 }));
+
+class CustomerQuestionHandler extends BasePermissionHandler {
+  protected getLogPrefix() { return '[Customer question]'; }
+}
 
 const pluginId = 'test.channel.journey';
 const endpoint = { kind: 'direct', audience: 'direct', id: 'mailbox' } as const;
@@ -295,14 +306,69 @@ describe('registered Channels composed journeys through real CLI Session admissi
       const profileRead = vi.spyOn(credentialAxios, 'get').mockResolvedValueOnce({
         status: 200, data: { id: 'account-1', name: 'Parker' },
       });
-      try {
-        expect(await readRouteExecutor.execute('action.invoke', {
+      const serverUrl = 'https://channels-home.example.test';
+      const session = createMutableApiSessionClientFixture({
+        sessionId, serverBinding: { serverId: 'server-external', serverUrl }, metadata: createTestMetadata(),
+        overrides: { readQuestionSessionSnapshot: async id => ({
+          sessionId: id, accountId: 'account-1', managerSessionId: null,
+          managerPolicy: { preset: 'everything' }, available: true, answersWorkerQuestions: true,
+        }) },
+      });
+      new CustomerQuestionHandler(session);
+      const daemon = await createSessionDaemonAuthorityFixture({ sessionId, execute: async operation => {
+        if (operation.actionId === 'action.spec.get') {
+          expect(operation.input).toEqual({ id: READ_CHANNEL_ANSWER_ROUTE_ACTION_REF });
+          const spec = actionSpecToActionDefinitionV1(getActionSpec('action.spec.get'), { includeOutputSchema: false });
+          return { ok: true, result: { actionSpec: {
+            ...spec, id: READ_CHANNEL_ANSWER_ROUTE_ACTION_REF, executionPlacement: 'machine',
+          } } };
+        }
+        expect(operation.actionId).toBe('action.invoke');
+        expect(operation.input).toEqual({
           action: { ...action, localId: READ_CHANNEL_ANSWER_ROUTE_ACTION_ID }, input: { replyToLocalId },
-        }, agent)).toMatchObject({
-          ok: true, result: { accountName: 'Parcel support', ownerName: 'Parker', people: conversationName,
-            targetKey: sessionConsentScope.targetKey },
         });
+        return await readRouteExecutor.execute('action.invoke', operation.input, agent);
+      } });
+      const turn = new AbortController();
+      const sessionMcp = createHappierMcpServer({
+        ...session,
+        getWorkDepth: () => 0,
+        getHostTurnWorkDepth: () => 0,
+        getActiveTurnAdmissionWitness: () => ({
+          turnId: 'customer-turn', inputId: replyToLocalId, userMessageSeq: 1, userMessageSeqs: [1],
+          agentStartCaller: { kind: 'session' as const, sessionId, starterDepth: 0, turnDepth: 0 },
+          causalPermissionAuthority: { kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'default' as const },
+        }),
+        getActiveTurnPermissionWitness: () => ({
+          turnId: 'customer-turn', inputId: replyToLocalId,
+          causalPermissionAuthority: { kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'default' as const },
+        }),
+      }, {
+        authorityScope: 'session',
+        sessionCredentials: { token: 'channels-session-token', encryption: null },
+        actionsSettingsProvider: createScopedRuntimeActionSettingsProvider(normalizeActionsSettingsV1({ v: 1 })),
+        toolExecutionSignal: turn.signal,
+      });
+      const questionClient = new Client({ name: 'channels-consent-proposal', version: '1' });
+      const [questionClientTransport, questionServerTransport] = InMemoryTransport.createLinkedPair();
+      try {
+        await sessionMcp.mcp.connect(questionServerTransport);
+        await questionClient.connect(questionClientTransport);
+        const proposal = { actionRef: SEND_CHANNEL_ANSWER_ACTION_REF, sentence: 'Answer delivery questions.', replyToLocalId };
+        const proposed = await runWithServerHttpBaseUrl(serverUrl, () => questionClient.callTool({
+          name: 'session_needs_you_raise',
+          arguments: { type: 'decision', mode: 'continue', assumption: 'Keep asking before sending.', lasting: false, questionKind: 'wording', proposal },
+        }));
+        expect(proposed, JSON.stringify(proposed)).not.toHaveProperty('isError', true);
+        expect(Object.values(session.getAgentStateSnapshot()?.requests ?? {})).toMatchObject([{ questionV1: {
+          proposal: { actionRef: proposal.actionRef, sentence: proposal.sentence, accountName: 'Parcel support',
+            ownerName: 'Parker', people: conversationName, scope: sessionConsentScope },
+        } }]);
       } finally {
+        turn.abort();
+        await questionClient.close();
+        await sessionMcp.mcp.close();
+        await daemon.close();
         profileRead.mockRestore();
       }
       await fixture.outward();

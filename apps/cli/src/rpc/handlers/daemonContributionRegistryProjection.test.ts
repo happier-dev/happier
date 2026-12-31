@@ -553,6 +553,7 @@ function createActionFormTargetInvocationRuntime(input: Readonly<{
             code: input.visible === false ? 'plugin_contribution_not_applicable' : 'plugin_action_available',
             requiresCurrentIntent: false,
         }),
+        prepareApprovalEdit: () => null,
         prepare: vi.fn<TargetActionInvocationRuntime['prepare']>(async () => ({
             kind: 'settled',
             result: { status: 'executed', value: null },
@@ -6216,6 +6217,7 @@ describe('daemon contribution registry projection rpc handler', () => {
                 code: 'plugin_action_available',
                 requiresCurrentIntent: false,
             }),
+            prepareApprovalEdit: () => null,
             prepare: vi.fn<TargetActionInvocationRuntime['prepare']>(async () => ({
                 kind: 'settled',
                 result: { status: 'executed', value: null },

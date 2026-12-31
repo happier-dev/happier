@@ -6,7 +6,7 @@ import { HappierMcpStructuredContentSchema } from '@/mcp/server/toolSchemas';
 import { McpServer, ProtocolError, ProtocolErrorCode } from "@/mcp/sdk/server";
 import type { CallToolResult } from "@/mcp/sdk/server";
 import { ExternalActionRequestIdV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { APPROVAL_REQUEST_GET_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, isReviewRunStartActionIdV1, REVIEW_ENGINES_LIST_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_WAKE_SCHEDULE_ACTION_ID_V1, SUBAGENTS_DELEGATE_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_GET_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, isReviewRunStartActionIdV1, REVIEW_ENGINES_LIST_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_WAKE_SCHEDULE_ACTION_ID_V1, SUBAGENTS_DELEGATE_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { readSessionRolesV1, resolveSessionCrewRowStartKindV1, selectSessionCrewRowsV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { createPqAccountForeignMachineFailure } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
@@ -26,7 +26,7 @@ import type { SessionWorkerReportV1 } from '@happier-dev/protocol/sessions/relat
 import type { HappyMcpSessionClient, HostedRunWaitOptions } from '@/mcp/startHappyServer';
 import { logger } from '@/ui/logger';
 import type { Metadata } from '@/api/types';
-import type { RpcLocalActionContext } from '@/api/rpc/types';
+import type { RpcHandlerContext, RpcLocalActionContext } from '@/api/rpc/types';
 
 import { listHappierMcpToolNames, registerHappierMcpResources } from '@/mcp/resources/registerHappierMcpResources';
 import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/createActionToolExecutorBridge';
@@ -74,7 +74,7 @@ import { AgentStartSessionCallerV1Schema } from '@happier-dev/protocol/account/s
 import type { ActionId, AccountSettings, ActionExecutorContext, ActionExecutorDeps, ApprovalRequestOriginV1, PersistedBackendTargetRefV2 } from '@happier-dev/protocol';
 import { readServerIdentityIdFromFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { READ_CHANNEL_ANSWER_ROUTE_ACTION_REF, ReadChannelAnswerRouteResultV1Schema, SEND_CHANNEL_ANSWER_ACTION_REF } from '@happier-dev/channels-protocol/v1';
+import { CHANNELS_PLUGIN_ID, READ_CHANNEL_ANSWER_ROUTE_ACTION_ID, ReadChannelAnswerRouteResultV1Schema, SEND_CHANNEL_ANSWER_ACTION_REF } from '@happier-dev/channels-protocol/v1';
 import { isMemorySessionSearchHitV1, negotiateMemorySearchV1 } from '@happier-dev/protocol/memory/memorySearch';
 import { MemoryWindowV1Schema } from '@happier-dev/protocol/memory/memoryWindow';
 import type { MemorySearchResultV1, MemoryWindowV1, SessionStateCapabilitiesV1 } from '@happier-dev/protocol';
@@ -666,10 +666,13 @@ function createHappierMcpToolRuntime(
             callerAuthority: 'account_automation' as const,
             sessionActionOrigin: origin,
             ...(method === SESSION_RPC_METHODS.SESSION_NEEDS_YOU_RAISE ? {
-              readAnswerConsentProposal: async (proposal, signal) => {
+              readAnswerConsentProposal: (async (proposal, signal) => {
                 if (proposal.actionRef !== SEND_CHANNEL_ANSWER_ACTION_REF) return null;
                 const { actionRef, sentence, ...selectors } = proposal;
-                const outcome = await accountExecutor.execute(READ_CHANNEL_ANSWER_ROUTE_ACTION_REF, selectors, {
+                const outcome = await accountExecutor.execute(ACTION_INVOKE_ACTION_ID_V1, {
+                  action: { pluginId: CHANNELS_PLUGIN_ID, localId: READ_CHANNEL_ANSWER_ROUTE_ACTION_ID },
+                  input: selectors,
+                }, {
                   surface: 'agent', actionCaller: origin.caller, signal,
                 });
                 if (!outcome.ok) return null;
@@ -677,7 +680,7 @@ function createHappierMcpToolRuntime(
                 if (!route.success) return null;
                 const { targetKey, ...names } = route.data;
                 return { actionRef, sentence, ...names, scope: { kind: 'plugin_target', targetKey } };
-              },
+              }) satisfies NonNullable<RpcHandlerContext['readAnswerConsentProposal']>,
             } : {}),
           } } : {}),
         } : undefined,

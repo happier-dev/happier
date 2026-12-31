@@ -1800,7 +1800,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                     try {
                         approvalByActionSettings = invocation
                             .isApprovalRequiredByActionSettings?.(!isDesignBuildSave && pluginActionRequiresPresentUserIntent(
-                                action.declaration,
+                                registration.definition,
                                 invocation.invocationSurface ?? invocation.surface,
                                 preparedInput.input,
                                 invocation.confirmationAuthority ?? invocation.invocationAuthority,
