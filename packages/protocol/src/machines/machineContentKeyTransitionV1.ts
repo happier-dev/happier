@@ -1,7 +1,7 @@
 import { z } from '../zodRuntimePolicy.js';
 import { ResourceCurrentAccountRecipientV1Schema, ResourceTeamShareScopeV1Schema, type ResourceCurrentAccountRecipientV1 } from '../teams/resourceGrantAccessV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { createStoredReadSchema, defineStoredReadProjection, exactAnswerPart } from '../json/storedReadSchema.js';
+import { answerReader, createStoredReadSchema, defineStoredReadProjection, exactAnswerPart } from '../json/storedReadSchema.js';
 import { AccessibleMachineAccessV1Schema, MachineAccessClassV1Schema } from './machineAccessV1.js';
 import { MachineKindFromLegacyProjectionSchema } from './machineKind.js';
 import { RunnerMachineContentKeyBindingV1Schema } from '../ephemeralRunner/machineContentKeyBindingSchema.js';
@@ -124,6 +124,8 @@ export const MachinePublishedRowV1Schema = createStoredReadSchema(MachinePublish
 export type MachinePublishedRowV1 = z.infer<typeof MachinePublishedRowV1Schema>;
 /** The same row parser with a closed wire envelope and a bounded public declaration. */
 export const MachinePublishedRowWireV1Schema: z.ZodMiniType<MachinePublishedRowV1> = MachinePublishedRowCanonicalV1Schema;
+export const MachinePublishedRowV1Reader: ReturnType<typeof answerReader<typeof MachinePublishedRowWireV1Schema>> =
+  answerReader(MachinePublishedRowWireV1Schema);
 export const MachineContentKeyTransitionSnapshotV1Schema = lazyZodSchema(() => z.strictObject({
   machine: MachinePublishedRowV1Schema,
   accountRecipient: z.optional(ResourceCurrentAccountRecipientV1Schema),

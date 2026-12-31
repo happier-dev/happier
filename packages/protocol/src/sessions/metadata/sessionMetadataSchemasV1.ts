@@ -1,3 +1,4 @@
+import { answerReader } from '../../json/storedReadSchema.js';
 import { SessionAnswerConsentSentenceV1Schema } from '../context/sessionInstructionsV1.js';
 import { LeveledSettingChoicesV1Schema } from '../../teams/leveledSettingChoicesV1.js';
 import { QualifiedConnectedAccountRefSchema } from '../../connect/qualifiedConnectedAccountPersistence.js';
@@ -430,6 +431,8 @@ export const SessionMetadataTuplePatchSuccessV1Schema = lazyZodSchema(() => z.st
     version: SessionEnvelopeVersionSchema,
   })),
 }));
+export const SessionMetadataTuplePatchSuccessV1Reader: ReturnType<typeof answerReader<typeof SessionMetadataTuplePatchSuccessV1Schema>> =
+  answerReader(SessionMetadataTuplePatchSuccessV1Schema);
 export type SessionMetadataTuplePatchSuccessV1 = z.infer<
   typeof SessionMetadataTuplePatchSuccessV1Schema
 >;
@@ -472,6 +475,8 @@ export const SessionMetadataVersionConflictV1Schema = lazyZodSchema(() => z.stri
     version: SessionEnvelopeVersionSchema,
   })),
 }));
+export const SessionMetadataVersionConflictV1Reader: ReturnType<typeof answerReader<typeof SessionMetadataVersionConflictV1Schema>> =
+  answerReader(SessionMetadataVersionConflictV1Schema);
 export type SessionMetadataVersionConflictV1 = z.infer<
   typeof SessionMetadataVersionConflictV1Schema
 >;
@@ -479,6 +484,8 @@ export type SessionMetadataVersionConflictV1 = z.infer<
 export const SessionMetadataActiveConflictV1Schema = lazyZodSchema(() => z.strictObject({
   code: z.literal('session_active'),
 }));
+export const SessionMetadataActiveConflictV1Reader: ReturnType<typeof answerReader<typeof SessionMetadataActiveConflictV1Schema>> =
+  answerReader(SessionMetadataActiveConflictV1Schema);
 export type SessionMetadataActiveConflictV1 = z.infer<
   typeof SessionMetadataActiveConflictV1Schema
 >;
@@ -490,6 +497,8 @@ export const SessionMetadataInactiveModelIntentPatchSuccessV1Schema =
       version: SessionEnvelopeVersionSchema,
     }),
   }));
+export const SessionMetadataInactiveModelIntentPatchSuccessV1Reader: ReturnType<typeof answerReader<typeof SessionMetadataInactiveModelIntentPatchSuccessV1Schema>> =
+  answerReader(SessionMetadataInactiveModelIntentPatchSuccessV1Schema);
 export type SessionMetadataInactiveModelIntentPatchSuccessV1 = z.infer<
   typeof SessionMetadataInactiveModelIntentPatchSuccessV1Schema
 >;
@@ -503,6 +512,8 @@ export const SessionMetadataInactiveModelIntentVersionConflictV1Schema =
       value: z.nullable(z.string()),
     }),
   }));
+export const SessionMetadataInactiveModelIntentVersionConflictV1Reader: ReturnType<typeof answerReader<typeof SessionMetadataInactiveModelIntentVersionConflictV1Schema>> =
+  answerReader(SessionMetadataInactiveModelIntentVersionConflictV1Schema);
 export type SessionMetadataInactiveModelIntentVersionConflictV1 = z.infer<
   typeof SessionMetadataInactiveModelIntentVersionConflictV1Schema
 >;

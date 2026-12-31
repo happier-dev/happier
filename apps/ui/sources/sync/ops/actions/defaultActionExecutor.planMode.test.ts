@@ -4726,7 +4726,7 @@ describe('default Action executor mode and catalog contracts', () => {
           .action_execute!({ actionId: 'session.message.reply', input }, { serverId }));
     };
     const progress = { v: 1, mode: 'wait', acceptedTurnId: 'accepted-turn', disposition: 'observing', outcome: { kind: 'pass' } };
-    daemonAnswer = () => ({ v: 1, ok: true, progress });
+    daemonAnswer = () => ({ v: 1, ok: true, progress: { ...progress, futureHint: true }, futureHint: true });
     for (const reply of [{ kind: 'answer', message: 'Use revision 42.' }, { kind: 'pass' }] as const) {
       const result = await invoke(reply);
       expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { v: 1, ok: true, progress } });

@@ -1,4 +1,4 @@
-import { exactAnswerPart } from '../../json/storedReadSchema.js';
+import { answerReader, exactAnswerPart } from '../../json/storedReadSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { SessionIdSchema, TurnIdSchema } from '../idsV1.js';
@@ -109,7 +109,7 @@ export const SessionMessageReplyProgressV1Schema = lazyZodSchema(() => z.strictO
   humanOrigin: z.optional(SessionInputHumanReplyOriginV1Schema),
   discussion: z.optional(DiscussionAddressingV1Schema),
   workflow: z.optional(SessionInputWorkflowV2Schema),
-  actionRequestAttributionV1: z.optional(ActionRequestAttributionV1Schema),
+  actionRequestAttributionV1: z.optional(exactAnswerPart(z.lazy(() => ActionRequestAttributionV1Schema))),
   acceptedTurnId: z.optional(TurnIdSchema),
   outcome: z.optional(SessionMessageReplyOutcomeV1Schema),
   returnPublication: z.optional(SessionMessageReplyPublicationV1Schema),
@@ -214,6 +214,8 @@ export const SessionMessageReplyReadResultV1Schema = lazyZodSchema(() => z.discr
     recipient: z.optional(ParticipantExecutionRunRecipientRoutingIdentityV1Schema),
     returnRecipient: z.optional(ParticipantExecutionRunRecipientRoutingIdentityV1Schema), sidechainId: z.optional(z.string().check(z.minLength(1))) }),
 ]));
+export const SessionMessageReplyReadResultV1Reader: ReturnType<typeof answerReader<typeof SessionMessageReplyReadResultV1Schema>> =
+  answerReader(SessionMessageReplyReadResultV1Schema);
 export type SessionMessageReplyReadResultV1 = z.infer<typeof SessionMessageReplyReadResultV1Schema>;
 /**
  * `?wait=settled` on the original-input reply read: the read settled, Pending blocked the still-queued
@@ -254,6 +256,8 @@ export const SessionMessageReplyWaitResultV1Schema = lazyZodSchema(() => z.union
     pendingRequests: pendingRequestCountsSchema,
   }),
 ]));
+export const SessionMessageReplyWaitResultV1Reader: ReturnType<typeof answerReader<typeof SessionMessageReplyWaitResultV1Schema>> =
+  answerReader(SessionMessageReplyWaitResultV1Schema);
 export type SessionMessageReplyWaitResultV1 = z.infer<typeof SessionMessageReplyWaitResultV1Schema>;
 /** A held reply wait returns once the read is no longer an unsettled available custody. */
 export function isSessionMessageReplyReadSettledV1(read: SessionMessageReplyReadResultV1): boolean {
@@ -267,6 +271,8 @@ export const SessionMessageReplyReadBatchResponseV1Schema = lazyZodSchema(() => 
   results: z.array(z.strictObject({ sessionId: asProtocolZod(SessionIdSchema), localId: PendingLocalIdSchema,
     reply: SessionMessageReplyReadResultV1Schema })),
 }));
+export const SessionMessageReplyReadBatchResponseV1Reader: ReturnType<typeof answerReader<typeof SessionMessageReplyReadBatchResponseV1Schema>> =
+  answerReader(SessionMessageReplyReadBatchResponseV1Schema);
 export type SessionMessageReplyReadBatchResponseV1 = z.infer<typeof SessionMessageReplyReadBatchResponseV1Schema>;
 export const SessionMessageReplyPendingPageV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
@@ -278,11 +284,17 @@ export type SessionMessageReplyPendingPageV1 = z.infer<typeof SessionMessageRepl
 export const SessionMessageReplyMachinePendingCursorV1Schema = lazyZodSchema(() => z.strictObject({
   sessionId: asProtocolZod(SessionIdSchema), localId: PendingLocalIdSchema,
 }));
+// Recovery compares these complete destinations against the original protected input.
+const SessionMessageReplyMachinePendingProgressV1Schema = lazyZodSchema(() => z.safeExtend(SessionMessageReplyProgressV1Schema, {
+  sourceSession: z.optional(exactAnswerPart(z.lazy(() => SessionInputSourceSessionV1Schema))),
+  humanOrigin: z.optional(exactAnswerPart(z.lazy(() => SessionInputHumanReplyOriginV1Schema))),
+  discussion: z.optional(exactAnswerPart(z.lazy(() => DiscussionAddressingV1Schema))),
+}));
 export const SessionMessageReplyMachinePendingPageV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1), entries: z.array(z.strictObject({ requestSessionId: asProtocolZod(SessionIdSchema),
-    requestLocalId: PendingLocalIdSchema, progress: exactAnswerPart(SessionMessageReplyProgressV1Schema),
-    returnRecipient: z.optional(exactAnswerPart(ParticipantExecutionRunRecipientRoutingIdentityV1Schema)) })),
-  nextAfter: z.nullable(exactAnswerPart(SessionMessageReplyMachinePendingCursorV1Schema)),
+    requestLocalId: PendingLocalIdSchema, progress: SessionMessageReplyMachinePendingProgressV1Schema,
+    returnRecipient: z.optional(ParticipantExecutionRunRecipientRoutingIdentityV1Schema) })),
+  nextAfter: z.nullable(SessionMessageReplyMachinePendingCursorV1Schema),
 }));
 export type SessionMessageReplyMachinePendingPageV1 = z.infer<typeof SessionMessageReplyMachinePendingPageV1Schema>;
 /** Lossy content-free invalidation. Current original custody is always reread before an effect. */
@@ -296,6 +308,8 @@ export const SessionMessageReplyMutationResultV1Schema = lazyZodSchema(() => z.u
   z.strictObject({ v: z.literal(1), ok: z.literal(true), progress: SessionMessageReplyProgressV1Schema }),
   z.strictObject({ v: z.literal(1), ok: z.literal(false), error: z.enum(['unavailable', 'forbidden', 'conflict', 'invalid_request']) }),
 ]));
+export const SessionMessageReplyMutationResultV1Reader: ReturnType<typeof answerReader<typeof SessionMessageReplyMutationResultV1Schema>> =
+  answerReader(SessionMessageReplyMutationResultV1Schema);
 export type SessionMessageReplyMutationResultV1 = z.infer<typeof SessionMessageReplyMutationResultV1Schema>;
 
 const SESSION_REPLY_RETURN_LOCAL_ID_PREFIX_V1 = 'reply-v1:';

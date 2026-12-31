@@ -1,6 +1,6 @@
 import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
-import { SessionMessageReplyReadResultV1Schema, SessionMessageReplyReadBatchResponseV1Schema,
-    SessionMessageReplyWaitResultV1Schema, SESSION_MESSAGE_REPLY_OBSERVE_PUBLISHER_LOSS_QUERY_V1,
+import { SessionMessageReplyReadResultV1Reader, SessionMessageReplyReadBatchResponseV1Reader,
+    SessionMessageReplyWaitResultV1Reader, SESSION_MESSAGE_REPLY_OBSERVE_PUBLISHER_LOSS_QUERY_V1,
     SESSION_MESSAGE_REPLY_WAIT_SETTLED_QUERY_V1,
     type SessionMessageReplyReadResultV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { type SessionMessageV1, SessionMessageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
@@ -57,10 +57,10 @@ export function readSessionMessageReply(params: SessionMessageInputReadParams & 
         ? `/reply?wait=${SESSION_MESSAGE_REPLY_WAIT_SETTLED_QUERY_V1}&observe=${SESSION_MESSAGE_REPLY_OBSERVE_PUBLISHER_LOSS_QUERY_V1}`
         : '/reply';
     return readOriginalInputProjection<SessionMessageReplyReadResultV1>(params, suffix, UNAVAILABLE, payload => {
-        const held = params.waitForSettlement ? SessionMessageReplyWaitResultV1Schema.safeParse(payload) : undefined;
+        const held = params.waitForSettlement ? SessionMessageReplyWaitResultV1Reader.safeParse(payload) : undefined;
         if (held?.success) return 'reply' in held.data ? held.data.reply : UNAVAILABLE;
         // A Home that serves the snapshot response can still have a committed answer.
-        const parsed = SessionMessageReplyReadResultV1Schema.safeParse(payload);
+        const parsed = SessionMessageReplyReadResultV1Reader.safeParse(payload);
         return parsed.success ? parsed.data : UNAVAILABLE;
     });
 }
@@ -110,7 +110,7 @@ export function readSessionMessageReplies(params: Readonly<{
                         if (!response.ok) return new Map<string, SessionMessageReplyReadResultV1>();
                         const payload: unknown = await response.json();
                         guard.check();
-                        const parsed = SessionMessageReplyReadBatchResponseV1Schema.safeParse(payload);
+                        const parsed = SessionMessageReplyReadBatchResponseV1Reader.safeParse(payload);
                         if (!parsed.success) return new Map<string, SessionMessageReplyReadResultV1>();
                         const allowed = new Set(requests.map(sessionMessageReplyKey));
                         return new Map(parsed.data.results.filter(row => allowed.has(sessionMessageReplyKey(row)))

@@ -1,4 +1,4 @@
-import { SessionMessageReplyMutationResultV1Schema, type SessionMessageReplyAccountMutationV1,
+import { SessionMessageReplyMutationResultV1Reader, type SessionMessageReplyAccountMutationV1,
     type SessionMessageReplyMutationResultV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
@@ -19,7 +19,7 @@ export async function executeSessionMessageReplyReview(account: LazyActionAccoun
             { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(reviewDecision), ...(signal ? { signal } : {}) });
         account.assertCurrent();
         const payload: unknown = await response.json();
-        const parsed = SessionMessageReplyMutationResultV1Schema.safeParse(payload);
+        const parsed = SessionMessageReplyMutationResultV1Reader.safeParse(payload);
         account.assertCurrent();
         if (response.ok) return parsed.success ? parsed.data
             : { ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' };

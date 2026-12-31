@@ -2,14 +2,14 @@ import type { SessionMetadataRetainedPlainWriteV1 } from '@happier-dev/cli-commo
 import type { SessionDirectTeamModelCommitV1 } from '@happier-dev/protocol/sessions/creation/sessionDirectTeamModelGrantV1';
 import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import {
-    SessionMetadataActiveConflictV1Schema,
+    SessionMetadataActiveConflictV1Reader,
     SessionMetadataInactiveModelIntentOwnerPatchV1Schema,
     SessionMetadataInactiveModelIntentPatchV1Schema,
-    SessionMetadataInactiveModelIntentPatchSuccessV1Schema,
-    SessionMetadataInactiveModelIntentVersionConflictV1Schema,
+    SessionMetadataInactiveModelIntentPatchSuccessV1Reader,
+    SessionMetadataInactiveModelIntentVersionConflictV1Reader,
     SessionMetadataTuplePatchV1Schema,
-    SessionMetadataTuplePatchSuccessV1Schema,
-    SessionMetadataVersionConflictV1Schema,
+    SessionMetadataTuplePatchSuccessV1Reader,
+    SessionMetadataVersionConflictV1Reader,
     type SessionMetadataInactiveModelIntentExpectationV1,
     type SessionMetadataInactiveModelIntentOwnerPatchV1,
     type SessionMetadataTuplePatchV1,
@@ -159,7 +159,7 @@ export async function emitSessionMetadataTuplePatch(params: Readonly<{
     // A delivered, issued-tuple-matched ACK is an external commit fact. A
     // concurrent retirement may suppress projection, not erase that receipt.
     if (response.status === 200) {
-        const parsed = SessionMetadataTuplePatchSuccessV1Schema.safeParse(body);
+        const parsed = SessionMetadataTuplePatchSuccessV1Reader.safeParse(body);
         const expectedMetadataVersion = patch.mode === 'owner_migration'
             ? patch.source.metadata.version + 1 : patch.sharedMetadata.expectedVersion + 1;
         const expectedAgentStateVersion = patch.mode === 'shared_editor' ? undefined
@@ -219,7 +219,7 @@ export async function emitSessionMetadataTuplePatch(params: Readonly<{
             });
         }
         const activeConflict =
-            SessionMetadataActiveConflictV1Schema.safeParse(body);
+            SessionMetadataActiveConflictV1Reader.safeParse(body);
         if (activeConflict.success) {
             return { result: 'session-active' };
         }
@@ -229,7 +229,7 @@ export async function emitSessionMetadataTuplePatch(params: Readonly<{
                 message: body.error,
             };
         }
-        const current = SessionMetadataVersionConflictV1Schema.safeParse(body);
+        const current = SessionMetadataVersionConflictV1Reader.safeParse(body);
         if (!current.success) {
             return INVALID_TUPLE_RESPONSE;
         }
@@ -299,7 +299,7 @@ async function emitInactiveModelIntentLegacyPatch(params: Readonly<{
 
     if (response.status === 200) {
         const success =
-            SessionMetadataInactiveModelIntentPatchSuccessV1Schema.safeParse(
+            SessionMetadataInactiveModelIntentPatchSuccessV1Reader.safeParse(
                 body,
             );
         if (success.success && (success.data.metadata.version === params.expectedVersion
@@ -311,7 +311,7 @@ async function emitInactiveModelIntentLegacyPatch(params: Readonly<{
         }
         params.assertCurrent();
         const conflict =
-            SessionMetadataInactiveModelIntentVersionConflictV1Schema.safeParse(
+            SessionMetadataInactiveModelIntentVersionConflictV1Reader.safeParse(
                 body,
             );
         return conflict.success
@@ -326,7 +326,7 @@ async function emitInactiveModelIntentLegacyPatch(params: Readonly<{
     assertSessionMetadataHttpAvailable(response, body);
     if (response.status === 409) {
         const activeConflict =
-            SessionMetadataActiveConflictV1Schema.safeParse(body);
+            SessionMetadataActiveConflictV1Reader.safeParse(body);
         if (activeConflict.success) {
             return { result: 'session-active' };
         }

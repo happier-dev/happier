@@ -59,6 +59,7 @@ import { ServerScopedTransportUnavailableError } from '@/sync/runtime/homeCarrie
 import { AccountStorageCurrentnessUnavailableError } from '@/sync/encryption/accountStorageReadFailure';
 import { resolveAccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
 import type { ApprovalStaleReason } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { SessionMessageReplyMutationResultV1Reader } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { executeSessionMessageReplyReview } from './sessionMessageReplyReview';
 import { SESSION_CONTINUATION_INSPECT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/sessionAgentTransitionActionIdsV1';
 import { projectAutomationEligibleEventsCatalogV1 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
@@ -7054,7 +7055,8 @@ function deferActionPort<T>(create: () => T): () => T {
         const result = await actionSessionRpc({ sessionId, serverId: accountContext.serverId,
           method: SESSION_RPC_METHODS.SESSION_MESSAGE_REPLY, payload: { sessionId, requestLocalId, reply }, signal });
         accountContext.assertResultCurrent(getActionSpec('session.message.reply').sideEffectClass);
-        return result;
+        const receipt = SessionMessageReplyMutationResultV1Reader.safeParse(result);
+        return receipt.success ? receipt.data : result;
       }
       // Review settles the captured original input without publishing an Agent answer.
       if (context.authority !== 'present_user') return { v: 1, ok: false, error: 'forbidden' };

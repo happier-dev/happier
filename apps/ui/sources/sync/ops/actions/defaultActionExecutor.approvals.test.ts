@@ -2435,7 +2435,7 @@ describe('createDefaultActionExecutor approvals', () => {
         homes.answer(homeId, `POST ${path}`, { select: () => {
             statusAtMutation.push(persistedApproval(artifactId).status);
             return refuse ? { status: 409, body: { v: 1, ok: false, error: 'conflict' } }
-                : { body: { v: 1, ok: true, progress: { v: 1, mode: 'return', discussion: {
+                : { body: { v: 1, ok: true, futureHint: true, progress: { v: 1, mode: 'return', discussion: {
                     discussionId: 'discussion', messageId: 'question', throughSeq: 1, participantSessionId: 's1',
                 }, acceptedTurnId: 'original-turn', disposition: 'released', outcome: { kind: 'declined' } } } };
         } });

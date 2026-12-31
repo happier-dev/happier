@@ -190,6 +190,17 @@ describe('Machine rows through captured Home readers', () => {
         }
     });
 
+    it('reads one Machine from a newer Home and still refuses a different Machine', async () => {
+        const { readExactPublishedMachineRow } = await import('./machineRowsApi');
+        const deploymentApp = { environmentId: 'environment', deploymentId: 'deployment', targetLinkId: 'target',
+            controller: { machineId: 'controller', installationId: 'installation' } };
+        const row = { ...createPlainMachineRowFixture({ id: 'machine-row', accountId: 'owner' }), futureHint: true,
+            deploymentApp: { ...deploymentApp, controller: { ...deploymentApp.controller, futureHint: true } } };
+        const request = async () => Response.json({ machine: row });
+        await expect(readExactPublishedMachineRow({ request, machineId: row.id })).resolves.toMatchObject({ id: row.id, deploymentApp });
+        await expect(readExactPublishedMachineRow({ request, machineId: 'other-machine' })).rejects.toThrow('Invalid Machine detail response');
+    });
+
     it('shares a pending exact row between active finite-policy and scoped transport readers, but re-reads after settlement', async () => {
         const token = createAccountTokenForTests('machine-row-account');
         const row = createPlainMachineRowFixture({ id: 'machine-row', accountId: 'machine-row-account' });

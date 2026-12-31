@@ -2,7 +2,7 @@ import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import type { RequestOriginDeclaration } from '@happier-dev/protocol/telemetryRequestOrigin';
 import type { ServerFetchOptions } from '@/sync/http/client';
 import { MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1, MACHINE_PREPARED_BIRTH_PROJECTION_V1, MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
-import { MACHINE_PAIRING_STATUS_QUERY_V1, MACHINE_RENTAL_WAKE_OWNER_QUERY_V1, MachinePublishedRowWireV1Schema, type MachinePublishedRowV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
+import { MACHINE_PAIRING_STATUS_QUERY_V1, MACHINE_RENTAL_WAKE_OWNER_QUERY_V1, MachinePublishedRowV1Reader, type MachinePublishedRowV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import {
     MACHINE_CARETAKING_OBSERVATION_PROJECTION_V1,
     MACHINE_PRESENCE_EVENTS_PROJECTION_V1,
@@ -37,7 +37,6 @@ import {
 
 const machineBatchAnswer = answerReader(MachineReadBatchResponseV1Schema);
 const machinePresenceTransitionsV1Answer = answerReader(MachinePresenceTransitionsV1Schema);
-const machineRowAnswer = answerReader(MachinePublishedRowWireV1Schema);
 
 const MACHINES_CENSUS_CACHE_NAMESPACE = 'machines-census';
 
@@ -48,7 +47,7 @@ const explicitReads = createScopedResolutionSingleFlight<unknown>();
 
 /** Unknown classes stay absent through row decoding; custody requires explicit Full. */
 const machineAnswer = z.transform((body, ctx) => {
-    const parsed = machineRowAnswer.safeParse(body);
+    const parsed = MachinePublishedRowV1Reader.safeParse(body);
     if (parsed.success) return parsed.data;
     ctx.issues.push({ code: 'custom', input: body, message: parsed.error.message });
     return z.NEVER;
@@ -132,7 +131,7 @@ function assertMachineReadResponse(response: Response): void {
         { status: response.status, kind: response.status >= 500 ? 'server' : 'config' });
 }
 
-const machineDetailResponse = z.object({ machine: MachinePublishedRowWireV1Schema });
+const machineDetailResponse = z.object({ machine: z.unknown() });
 
 /** Read the narrow projection that includes the public recipient of one named computer. */
 export async function readMachineActionBootstrap(params: ExactMachineRowRead): Promise<MachinePublishedRowV1 | null> {
@@ -159,7 +158,8 @@ export async function readExactPublishedMachineRow(params: ExactMachineRowRead &
     });
     if (response.status === 404) return null;
     assertMachineReadResponse(response);
-    const { machine } = machineDetailResponse.parse(await response.json());
+    const body = machineDetailResponse.parse(await response.json());
+    const machine = MachinePublishedRowV1Reader.parse(body.machine);
     if (machine.id !== params.machineId) throw new Error('Invalid Machine detail response');
     return machine;
 }
