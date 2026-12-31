@@ -94,6 +94,11 @@ Machine can be offline when you save. It receives the saved Workflow and the
 sign-ins selected for its steps when the Run starts. Your Happier sign-in and
 Account encryption key stay on your own devices.
 
+In 0.3 development, when you start a Workflow on someone else’s Restricted
+Machine, a Session step stops if it matches one of your **Before** rules that
+waits for its check. A **Just notify** rule lets the step start without running
+that rule’s Workflow.
+
 If you own the shared Machine, open its Machine page and find **Other people’s
 Runs**. You can choose **Stop** and confirm for an active Run started there by a
 guest or Team member. The starter can see that you stopped it.

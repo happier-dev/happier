@@ -1,5 +1,6 @@
 import { ActionOperationSnapshotV1Schema, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import type { ActionCompletionOperation } from '@happier-dev/protocol/actions/actionCompletion';
+import { readActionFailurePresentationV1 } from '@happier-dev/protocol/actions/actionFailurePresentation';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SPAWN_SESSION_ERROR_CODES, SessionLaunchRetiredV1Schema, normalizeSpawnSessionErrorDetail } from '@happier-dev/protocol/spawnSession';
 import { isDefiniteSpawnPreAdmissionRejection } from '@/session/services/spawnPreAdmissionRejection';
@@ -82,7 +83,8 @@ export function readWorkflowSessionStartupError(operation: ActionOperationSnapsh
   if (code === 'account_settings_unavailable') {
     return Object.assign(new WorkflowSessionCompositionError(code), { retryable: true as const });
   }
-  return new WorkflowSessionCompositionError(code, operation.error?.error ?? code, undefined, undefined, undefined,
+  const refusal = readActionFailurePresentationV1(code, operation.error?.details)?.startRefusal;
+  return new WorkflowSessionCompositionError(code, operation.error?.error ?? code, refusal, undefined, undefined,
     operation.error?.failureCause);
 }
 

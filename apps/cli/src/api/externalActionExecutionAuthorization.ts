@@ -1696,7 +1696,8 @@ async function readCliWorkflowChoices(input: Parameters<typeof readWorkflowRunAp
     const selection = 'environmentVariableNames' in selector ? selector : projectRunStartEnvironmentSelectorV1(selector);
     launchChoices.push({ selector: selection, sources: prepared.sources });
     if (launchProfile) launchProfiles.set(launchProfile.id, launchProfile);
-    if (Object.keys(values).length) startEnvironments.push({ selection, values });
+    const plainProfile = input.accountMode === 'plain' ? launchProfile : undefined;
+    if (Object.keys(values).length || plainProfile) startEnvironments.push({ selection, values, ...(plainProfile ? { launchProfile: plainProfile } : {}) });
   }
   const sources = input.accessClass === 'restricted' ? readWorkflowReplaySignInChoicesV1(input, input.replay) : input;
   const choices = { ...sources, launchProfiles: [...launchProfiles.values()] };
@@ -2395,15 +2396,15 @@ async function prepareOriginalAccountAction(
       if (namedSessionIds.length) return { ...fail('requester_account_material_unavailable'),
         error: 'Start this Workflow from the App to use its named Sessions on this computer.' };
       const launchRequest = { ...choices, request: choiceRequest };
-      const carryRequesterLaunchChoices = mode.mode === 'e2ee';
       const plainGuest = foreign && mode.mode === 'plain';
+      const carryRequesterLaunchChoices = mode.mode === 'e2ee' || restrictedWorkflow && plainGuest;
       const sessionStartRules = carryRequesterLaunchChoices ? await (async () => {
         const { readCliOwnActionRulesV1 } = await import('@/api/actionAutomations');
         return readCliOwnActionRulesV1({
-          serverHttpBaseUrl: homeUrl, credentials: input.credentials, isCredentialCurrent: isCurrent,
+          serverHttpBaseUrl: homeUrl, credentials: input.credentials, isCredentialCurrent: isCurrent, scopedWorkflow: restrictedWorkflow,
         }, SESSION_SPAWN_NEW_ACTION_ID_V1, input.signal);
       })() : [];
-      if (plainGuest) {
+      if (plainGuest && !restrictedWorkflow) {
         const selections = readWorkflowRunLaunchSelectionsV1(launchRequest);
         const omissions = [
           ...(selections.some(selection => selection.profileId) ? ['saved Presets'] : []),
@@ -3397,7 +3398,8 @@ async function prepareOriginalAccountAction(
     if (plainStartRecipient?.kind === 'invalid' || plainRestrictedStart && signedAuthorization.managedFiniteWake) {
       return fail('admission_unavailable', 'dispatch.restricted_run_installation');
     }
-    if ((plainDetachedNeedsRecipient || plainGuestBackgroundStart && (workflowChoices?.signIns?.accounts.length || workflowChoices?.signIns?.pools?.some(pool => 'models' in pool)))
+    if ((plainDetachedNeedsRecipient || plainGuestBackgroundStart && (workflowChoices?.signIns?.accounts.length || workflowChoices?.signIns?.pools?.some(pool => 'models' in pool))
+      || mode.mode === 'plain' && (workflowChoices?.startEnvironments.length || workflowChoices?.sessionStartRules?.length))
       && plainStartRecipient?.kind !== 'available') return fail('recipient_key_unavailable');
     const preparesScopedRunStart = (encryptedScopedRun || plainStartRecipient?.kind === 'available')
       && actionId === EXECUTION_RUN_START_ACTION_ID_V1;
@@ -3653,7 +3655,9 @@ async function prepareOriginalAccountAction(
                 createRequesterAgentReads(startReads), readWorkflowStartContentProbesV1({ ...sources,
                   agentTargets: readWorkflowRunSignInNeedsV1(sources).startAgentTargets.values(),
                   cwd: placement?.machineId === root.machineId ? placement.directory : undefined }), false);
-              runSignIns = { defaultsByAgentTargetKey: {}, accounts: [], ...workflowChoices?.signIns, ...startContent };
+              runSignIns = { defaultsByAgentTargetKey: {}, accounts: [], ...workflowChoices?.signIns, ...startContent,
+                ...(workflowChoices?.startEnvironments.length ? { startEnvironments: workflowChoices.startEnvironments } : {}),
+                ...(workflowChoices?.sessionStartRules ? { sessionStartRules: workflowChoices.sessionStartRules } : {}) };
             } else if (root.actionId === REVIEW_START_ACTION_ID_V1) {
               const { readInitialDetachedReviewEngineRunSelectionV1 } = await import('@happier-dev/protocol/actions/executor/review/engineRunSelection');
               const choice = readInitialDetachedReviewEngineRunSelectionV1(startInput);

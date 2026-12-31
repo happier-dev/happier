@@ -8,7 +8,7 @@ import { WorkflowFinalResultV1Schema, projectWorkflowFinalResultDeliverableTextV
 import { isTerminalAutomationRunStateV3 } from '../../automations/automationRunStateV3.js';
 import type { ActionExecutorContext, ActionExecuteFailure, ActionExecutorDeps } from './types.js';
 import { ActionExecuteFailureSchema, APPROVAL_NOT_SUPPORTED_REASONS_V1, createApprovalNotSupportedFailureV1 } from '../actionExecutionResult.js';
-import { actionAutomationAdmissionUnavailableV1, type ActionAutomationPortV1, type ActionAutomationSelectionV1,
+import { automaticCheckStartRefusalV1, type ActionAutomationPortV1, type ActionAutomationSelectionV1,
   type ActionAutomationTriggerReferenceV1, type ActionAutomationPrivateMatchingV1 } from './actionAutomationAdmission.js';
 import { createActionAutomationInvocationV1 } from './actionSettlement.js';
 import { deriveActionActorV1 } from '../actionRequestAttributionV1.js';
@@ -220,11 +220,7 @@ export function createApprovalAutomaticContinuationV1<Read extends AutomaticAppr
       await cancel({ ...request, automaticChecks: { ...checks, runs: started.runs } }, context);
       const reason = started.notices.find(notice => notice.code === 'action_automation_skipped'
         && actionAutomationTriggerKeyV1(notice) === actionAutomationTriggerKeyV1(unavailable))?.reason;
-      return owner.refusal(request, updatedAtMs, { ...checks, phase: 'refused' }, {
-        ...actionAutomationAdmissionUnavailableV1('selection_unavailable'),
-        details: { kind: 'automatic_check_start_refusal', automationId: unavailable.automationId,
-          triggerId: unavailable.triggerId, reason: reason ?? 'start_unavailable' },
-      });
+      return owner.refusal(request, updatedAtMs, { ...checks, phase: 'refused' }, automaticCheckStartRefusalV1(unavailable, reason));
     }
     return owner.parse({ ...request, updatedAtMs,
       automaticChecks: { ...checks, phase: 'checking', runs: [...checks.runs, ...started.runs],

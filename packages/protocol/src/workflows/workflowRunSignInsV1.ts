@@ -17,6 +17,7 @@ import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKe
 import { openMachineSecretGrantBoxV1, sealMachineSecretGrantBoxV1 } from '../deployments/machineSecretGrantV1.js';
 import { ConnectedServiceSessionGrantContentV1Schema } from '../deployments/machineSessionSecretGrantContentV1.js';
 import { CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED, CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED_MESSAGE } from '../connect/pluginConnectedAccountAuthenticationV2.js';
+import { OpenedActionTriggerV1Schema, type OpenedActionTriggerV1 } from '../automations/automationActionTriggerV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { parseAgentPermissionIntentV1Alias } from '../runtime/permissionIntentV1.js';
 import { ManagedSessionDefaultsContextV1Schema } from '../teams/managedDefaults.js';
@@ -132,6 +133,8 @@ export type RunTeamConnectedAccountV1 = z.infer<typeof RunTeamConnectedAccountV1
  * The connected accounts an encrypted guest's device lends one Run: those its steps name, and the guest's default for
  * each Agent they name. No device is there when a step starts, so they are kept with the Run key until the Run ends.
  */
+const SessionStartRulesSchema: z.ZodMiniType<OpenedActionTriggerV1[]> = lazyZodSchema(() => z.array(OpenedActionTriggerV1Schema));
+
 export const WorkflowRunSignInsV1Schema = lazyZodSchema(() => z.strictObject({
   defaultsByAgentTargetKey: z.record(z.string(), ConnectedServiceBindingsV2Schema),
   /** The selected account of each named Pool. Team picks keep only their typed model selections. */
@@ -162,6 +165,8 @@ export const WorkflowRunSignInsV1Schema = lazyZodSchema(() => z.strictObject({
   reviewChoicesReceipt: z.optional(z.base64()),
   /** Workflow starts retain an installation-sealed box. Detached starts use the in-memory envelope. */
   startEnvironments: z.optional(z.union([z.string().check(z.base64()), RunStartEnvironmentsV1Schema])),
+  /** The requester’s Before rules from the press, inside the installation envelope. */
+  sessionStartRules: z.optional(SessionStartRulesSchema),
   /** The Provider connections the steps' models name, and no other. Each names its keys by reference only. */
   providers: z.optional(z.array(z.strictObject({
     connectionId: ProviderConnectionIdSchema,

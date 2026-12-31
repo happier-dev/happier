@@ -2869,6 +2869,7 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
   machineAccessClass?: 'full' | 'restricted' | null;
   /** Home's structural index row for the requester's own Session-start rule. */
   ownActionRule?: unknown;
+  ownActionRuleDetail?: unknown;
   encryptedBirth?: Readonly<{
     beforeActionSelection?: readonly { automationId: string; triggerId: string; triggerRevision: number }[];
     installation: NonNullable<ExternalActionExecutionAuthorizationV1['installationRecipient']>;
@@ -3034,6 +3035,10 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
       }
       return respond({ session: { ...createSessionNotificationContextFixture('existing-session'), active: true,
         encryptionMode: 'plain', metadata: JSON.stringify(createTestMetadata({ machineId: 'alice-machine' })), ...stopSession } });
+    }
+    if (request.url === '/v3/automations/own-start-rule?hostedWorkflowSite=1') {
+      expect(request.headers.authorization).toBe('Bearer ' + token());
+      return respond(options.ownActionRuleDetail);
     }
     if (request.url === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1) {
       return respond(ActionAutomationIndexV1Schema.parse({ v: 1, rows: options.ownActionRule ? [options.ownActionRule] : [] }));
@@ -6068,6 +6073,8 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     'CLI Preset', 'CLI Preset with a removed Agent', 'named Preset', 'named Preset inside a Session', 'named Preset on a Restricted Machine',
     'Workflow Preset on a Restricted Machine', 'Workflow Preset on a Full Machine', 'Workflow Preset on my Restricted Machine',
     'Workflow Preset on a Restricted Machine with a plain Account', 'Workflow own rule on a Restricted Machine with a plain Account',
+    'Workflow disabled rule on a Restricted Machine with a plain Account',
+    'Workflow unreadable notify rule on a Restricted Machine with a plain Account',
     'missing Provider', 'named Provider', 'named Provider inside a Session', 'named account and Pool with a Provider', 'unlendable account with a Provider', 'empty Pool with a Provider',
     'own Agent', 'own Agent with a key that computer’s owner shared', 'own Agent with somebody else’s key', 'own Agent that is gone', 'own Agent inside a Session', 'own Agent and named account inside a Session'] as const)(
     'carries the requester start content used by a Run (%s)', async variant => {
@@ -6077,7 +6084,9 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     const { createProjectAccountRowCipherV1 } = await import('@happier-dev/protocol/projects/projectAccountRowCipherV1');
     const events: string[] = [];
     const workflowPreset = variant.startsWith('Workflow Preset');
-    const plainRuleOnlyWorkflow = variant === 'Workflow own rule on a Restricted Machine with a plain Account';
+    const disabledRule = variant === 'Workflow disabled rule on a Restricted Machine with a plain Account';
+    const unreadableNotify = variant === 'Workflow unreadable notify rule on a Restricted Machine with a plain Account';
+    const plainRuleOnlyWorkflow = disabledRule || unreadableNotify || variant === 'Workflow own rule on a Restricted Machine with a plain Account';
     const workflowStart = workflowPreset || plainRuleOnlyWorkflow;
     const plainWorkflow = plainRuleOnlyWorkflow || variant === 'Workflow Preset on a Restricted Machine with a plain Account';
     const fullWorkflow = variant === 'Workflow Preset on a Full Machine';
@@ -6159,7 +6168,8 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
           choice: { account: 'own' },
         }] } : {}),
         extraEnvironmentVariables: [{ name: 'RUN_FIXTURE', value: 'guest-run-value' }] } } });
-    const transfer = { status: 'present', revision: 1, content: sealProfileTransferContentV1({ mode: 'e2ee', ...sealing,
+    const presetContentMode = plainWorkflow ? { mode: 'plain' as const, material: null } : { mode: 'e2ee' as const, ...sealing };
+    const transfer = { status: 'present', revision: 1, content: sealProfileTransferContentV1({ ...presetContentMode,
       record: { v: 1, phase: 'active', sourceSettingsVersion: 0, migratedLogicalRevision: 0, inventory: [{ kind: 'account_row', id: presetId, revision: 4 }] } }) };
     const requestedPaths: Array<string | undefined> = [];
     // Two Agents of this person; the Run names one.
@@ -6209,12 +6219,14 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       : undefined;
     const ownActionRule = workflowStart ? (() => {
       const binding = { v: 1 as const, automationId: 'own-start-rule', triggerId: 'before-session', triggerRevision: 1, triggerKind: 'action' as const };
-      const definition = { kind: 'action' as const, phase: 'before' as const, actionIds: [SESSION_SPAWN_NEW_ACTION_ID_V1], mode: 'notify' as const };
+      const definition = { kind: 'action' as const, phase: 'before' as const, actionIds: [SESSION_SPAWN_NEW_ACTION_ID_V1],
+        ...(fullWorkflow || unreadableNotify ? { mode: 'notify' as const } : { mode: 'wait' as const, onFailure: 'refuse' as const }) };
+      const failurePolicy = definition.mode === 'wait' ? { onFailure: definition.onFailure } : {};
       return { automationId: binding.automationId, triggerId: binding.triggerId, triggerRevision: binding.triggerRevision,
         workflowId: 'own-start-workflow', workflowRevision: 1, ownerAccountId: 'bob', actionIds: definition.actionIds,
-        phase: definition.phase, mode: definition.mode,
+        phase: definition.phase, mode: definition.mode, ...failurePolicy,
         ownDefinitionEnvelope: sealAutomationTriggerDefinitionStoredEnvelopeV1(plainWorkflow
-          ? { mode: 'plain', binding, definition }
+          ? { mode: 'plain', binding: unreadableNotify ? { ...binding, triggerRevision: 2 } : binding, definition }
           : { mode: 'e2ee', ...sealing, binding, definition }) };
     })() : undefined;
     const credentials: StoredCredentials = { token: token(), credentialProvenance: 'stored_session',
@@ -6231,7 +6243,15 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
         ...(workflowStart ? { workflowInstallation: { ...receiver.installation, accessClass: 'restricted' as const } } : {}) }
         : { backgroundRunInstallation: receiver.installation,
           ...(fullWorkflow ? { workflowInstallation: { ...receiver.installation, accessClass: 'full' as const } } : {}) }),
-      ...(ownActionRule ? { ownActionRule } : {}),
+      ...(ownActionRule ? { ownActionRule, ownActionRuleDetail: {
+        id: ownActionRule.automationId, name: 'Confirm the guest Session start', description: null, enabled: true,
+        targetType: null, existingSessionId: null, templateVersion: 1, lastRunAt: null, createdAt: 1, updatedAt: 1,
+        assignments: [], templateCiphertext: 'fixture',
+        triggers: [{ id: ownActionRule.triggerId, revision: ownActionRule.triggerRevision, enabled: !disabledRule,
+          createdAt: 1, updatedAt: 1, kind: 'action', actionIds: ownActionRule.actionIds, phase: ownActionRule.phase,
+          mode: ownActionRule.mode, ...(ownActionRule.onFailure ? { onFailure: ownActionRule.onFailure } : {}),
+          triggerDefinitionEnvelope: JSON.stringify(ownActionRule.ownDefinitionEnvelope) }],
+      } } : {}),
       ...(lender ? { requesterSavedSecrets: { resources: [{ resourceId: 'shared-key', encryptionMode: 'plain', recipientEnvelope: null,
         entry: { ref: sharedKey, source: 'shared_resource', relationship: 'recipient', ownerAccountId: lender, name: 'Shared', kind: 'token', revision: 1, materialStatus: 'ready',
           capabilities: { use: true, rename: false, rotate: false, manageAccess: false, delete: false } },
@@ -6267,7 +6287,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
           : url.pathname === '/v1/artifacts' ? artifactListResponse(url.toString(), [])
           : url.pathname === PROFILE_TRANSFER_ROUTE_V1 ? transfer
           : url.pathname === PROFILE_ROWS_ROUTE_V1 ? { status: 'listed', rows: [{ id: presetId, revision: 4,
-            content: sealProfileRecordContentV1({ mode: 'e2ee', ...sealing, record: launchProfile }) }],
+            content: sealProfileRecordContentV1({ ...presetContentMode, record: launchProfile }) }],
             nextCursor: null, complete: true, diagnostics: [], referenceGuardRevision: 5, transferControl: transfer }
           : url.pathname === `${PROFILE_ROWS_ROUTE_V1}/reference-guard` ? { status: 'ready', revision: 5 }
           : url.pathname === ACP_CATALOG_ROWS_ROUTE_V1 ? { status: 'present', revision: 1, content: sealAcpCatalogContentV1({ mode: 'e2ee', ...sealing, record: ownAgents }) }
@@ -6327,17 +6347,24 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       onTestFinished(resetInMemoryAccountSettingsContextForTests);
       return await dispatch();
     }) : await dispatch();
-    if (plainRuleOnlyWorkflow) {
-      expect(result).toMatchObject({ ok: false, errorCode: 'fixture_receipt' });
-      expect(events).toContain('dispatch');
-      const delivery = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
-      expect(delivery.executionAuthorization?.binding.actionId).toBe(WORKFLOW_RUN_START_ACTION_ID_V1);
-      return;
-    }
     if (plainWorkflow) {
-      expect(result).toMatchObject({ ok: false, errorCode: 'requester_account_material_unavailable', effectAttempted: false,
-        error: 'Start this Workflow on your own computer to use its saved Presets.' });
-      expect(target.readReceived()).toBeUndefined();
+      expect(events, JSON.stringify(result)).toContain('dispatch');
+      const delivery = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
+      if (!delivery.executionAuthorization) throw new Error('Expected the signed Workflow start');
+      expect(delivery.executionAuthorization.binding.actionId).toBe(WORKFLOW_RUN_START_ACTION_ID_V1);
+      const { openClaimedPlainWorkflowSignIns } = await import('@/daemon/workflows/restrictedWorkflowRunClaimPlaintext');
+      const signIns = await openClaimedPlainWorkflowSignIns({ authorization: delivery.executionAuthorization,
+        machineId: 'alice-machine', installationId: 'alice-installation', serverIdentityId: homeIdentityId,
+        loadInstallationXWingSeed: async () => Uint8Array.from(receiver.recipientXWingSeed) });
+      expect(signIns?.sessionStartRules).toEqual(disabledRule || unreadableNotify ? undefined : [{
+        automationId: 'own-start-rule', triggerId: 'before-session', triggerRevision: 1, name: 'Confirm the guest Session start',
+        trigger: { kind: 'action', phase: 'before', actionIds: [SESSION_SPAWN_NEW_ACTION_ID_V1], mode: 'wait', onFailure: 'refuse' },
+      }]);
+      if (workflowPreset) {
+        expect(signIns?.startEnvironments).toMatchObject([{ selection: { profileId: presetId },
+          launchProfile: { id: presetId }, values: { RUN_TOKEN: 'fixture-preset-value' } }]);
+        expect(JSON.stringify(delivery)).not.toContain('fixture-preset-value');
+      }
       return;
     }
     if (removedPresetAgent) {
@@ -6443,7 +6470,9 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       });
       expect(birth?.sessionStartRules).toEqual([{
         automationId: 'own-start-rule', triggerId: 'before-session', triggerRevision: 1,
-        trigger: { kind: 'action', phase: 'before', actionIds: [SESSION_SPAWN_NEW_ACTION_ID_V1], mode: 'notify' },
+        ...(fullWorkflow ? {} : { name: 'Confirm the guest Session start' }),
+        trigger: { kind: 'action', phase: 'before', actionIds: [SESSION_SPAWN_NEW_ACTION_ID_V1],
+          ...(fullWorkflow ? { mode: 'notify' } : { mode: 'wait', onFailure: 'refuse' }) },
       }]);
       expect(JSON.stringify(target.readReceived())).not.toContain('fixture-preset-value');
       return;

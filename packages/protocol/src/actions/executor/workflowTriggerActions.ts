@@ -410,7 +410,7 @@ export interface WorkflowTriggerActions {
   /** Host-private selected envelope reader; no editor projection or Workflow resolution. */
   prepareActionMatching(accountId: string): ActionAutomationPrepareMatchingV1;
   /** This Account's own rules opened for a computer that can't open them. One that doesn't open is left out. */
-  openOwnActionTriggers(references: readonly ActionAutomationSelectedTriggerV1[]): Promise<import('../../automations/automationActionTriggerV1.js').OpenedActionTriggerV1[]>;
+  openOwnActionTriggers(references: readonly ActionAutomationSelectedTriggerV1[], options?: { beforeWithNames: boolean }): Promise<import('../../automations/automationActionTriggerV1.js').OpenedActionTriggerV1[]>;
   prepareMutation: (args: WorkflowActionExecuteArgs<WorkflowTriggerMutationActionId>)
     => Promise<Pick<Caller, 'workflowTriggerMutationAdmission'>>;
   readActorConsent: (input: WorkflowActorConsentReadSelection & Readonly<{
@@ -2101,13 +2101,30 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         return deps.openActionTrigger(row, trigger);
       },
     }),
-    openOwnActionTriggers: async (references: readonly ActionAutomationSelectedTriggerV1[]) => (await Promise.all(references.map(async reference => {
-      const { automationId, triggerId, triggerRevision } = reference;
-      // A rule linked to a shared Workflow lies under that Workflow's key, also for its owner.
-      const open = reference.ownDefinitionEnvelope ? deps.openOwnActionTrigger : deps.openSharedActionTrigger;
-      const trigger = await open?.(reference, {}).catch(() => undefined);
-      return trigger ? [{ automationId, triggerId, triggerRevision, trigger }] : [];
-    }))).flat(),
+    openOwnActionTriggers: async (references: readonly ActionAutomationSelectedTriggerV1[], options?: { beforeWithNames: boolean }) => {
+      const retained = new Map<string, ReturnType<typeof findRetained>>();
+      return (await Promise.all(references.map(async reference => {
+        const { automationId, triggerId, triggerRevision } = reference;
+        let name: string | undefined;
+        if (options?.beforeWithNames) {
+          if (reference.phase !== 'before' || reference.mode === 'notify') return [];
+          let detail = retained.get(automationId);
+          if (!detail) {
+            detail = findRetained(automationId);
+            retained.set(automationId, detail);
+          }
+          const row = await detail;
+          const current = row?.triggers.find(trigger => trigger.id === triggerId);
+          if (!row?.enabled || !current?.enabled || current.revision !== triggerRevision) return [];
+          name = row.name;
+        }
+        // A rule linked to a shared Workflow lies under that Workflow's key, also for its owner.
+        const open = reference.ownDefinitionEnvelope ? deps.openOwnActionTrigger : deps.openSharedActionTrigger;
+        const trigger = options?.beforeWithNames ? await open?.(reference, {}) : await open?.(reference, {}).catch(() => undefined);
+        if (!trigger && options?.beforeWithNames) throw new Error('content_unavailable');
+        return trigger ? [{ automationId, triggerId, triggerRevision, trigger, ...(name === undefined ? {} : { name }) }] : [];
+      }))).flat();
+    },
     prepareMutation: async (args: WorkflowActionExecuteArgs<WorkflowTriggerMutationActionId>) => {
       if (args.actionId === WORKFLOW_TRIGGER_ADD_ACTION_ID) {
         const input = parseWorkflowActionInput(WorkflowTriggerAddRequestV1Schema, args.input);

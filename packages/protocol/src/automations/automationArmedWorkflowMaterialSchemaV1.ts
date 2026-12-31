@@ -79,7 +79,7 @@ export function keptWorkflowMaterialFields() {
 const keptStartPlainPartASchema = lazyZodSchema(() => z.strictObject({
   ...keptWorkflowMaterialFields(),
   launchFacts: z.omit(WorkflowMaterializationLaunchFactsSchema, { actionKeySeed: true, projectFilesCopySourceRecipient: true }),
-  signIns: z.optional(z.omit(WorkflowRunSignInsV1Schema, { startContent: true, startContentOmissions: true })),
+  signIns: z.optional(z.omit(WorkflowRunSignInsV1Schema, { startContent: true, startContentOmissions: true, sessionStartRules: true })),
 }));
 /** Named, because every trigger's grant can hold one: written out each time, the declarations grow past what the compiler can write. */
 export interface AutomationKeptStartPlainPartAV1 extends z.infer<typeof keptStartPlainPartASchema> {}

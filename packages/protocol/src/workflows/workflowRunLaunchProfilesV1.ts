@@ -302,8 +302,22 @@ export function readRestrictedWorkflowActionRefusalV1(
   return refusal;
 }
 
+type AcceptedWorkflowStarts = Readonly<{
+  acceptedStarts: readonly MaterializedWorkflowLeafV1[];
+  override?: ResolveWorkflowStepSelectionV1Input;
+}>;
+
 /** The selections of new Sessions and detached Runs, drawn from the operands that start them. */
-export function readWorkflowRunLaunchSelectionsV1(input: Parameters<typeof readWorkflowRunDefinitionChoicesV1>[0]): readonly WorkflowLaunchSelection[] {
+export function readWorkflowRunLaunchSelectionsV1(
+  input: Parameters<typeof readWorkflowRunDefinitionChoicesV1>[0] | AcceptedWorkflowStarts,
+): readonly WorkflowLaunchSelection[] {
+  if ('acceptedStarts' in input) {
+    const selections = input.acceptedStarts.map(({ facts }) => readSpawnLaunchFields(facts));
+    if (input.override) selections.push(readSpawnLaunchFields(resolveWorkflowStepSelectionV1({
+      ...input.override, purpose: 'authoring',
+    }).selection));
+    return selections.filter(selection => selection.profileId || selection.secretReferenceOverlay);
+  }
   const choices = readWorkflowRunDefinitionChoicesV1(input);
   return choices ? readWorkflowDefinitionLaunchSelectionsV1(choices) : [];
 }
@@ -412,10 +426,7 @@ export function readWorkflowRunSignInNeedsV1(input: Readonly<{
   request: WorkflowSignInRequest;
   savedSources: readonly WorkflowRunSavedSourceV1[];
   readChild?: (ref: string) => WorkflowDefinitionV1 | undefined;
-}> | Readonly<{
-  acceptedStarts: readonly MaterializedWorkflowLeafV1[];
-  override?: ResolveWorkflowStepSelectionV1Input;
-}>)): WorkflowRunSignInNeeds {
+}> | AcceptedWorkflowStarts)): WorkflowRunSignInNeeds {
   const agentTargets = new Map<string, AgentExecutionTargetV1>();
   const startAgentTargets = new Map<string, AgentExecutionTargetV1>();
   const stepAgentDefinitionIds = new Set<string>();

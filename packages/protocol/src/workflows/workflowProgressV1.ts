@@ -1,4 +1,5 @@
 import { WorkStartPreferencesV1Schema } from '../sessions/workStartPreferencesV1.js';
+import { AutomaticCheckStartRefusalV1Schema } from '../actions/actionFailurePresentation.js';
 import { AccountNoticeListItemsV1Schema } from '../activity/usageNoticeArtifactV1.js';
 import { WorkflowTurnPurposeV1Schema } from './workflowTurnPurposeV1.js';
 import { BrowserRecordingOutcomeReasonV1Schema, BrowserWorkflowFilmActionChapterV1Schema } from '../browser/recording/v1.js';
@@ -858,6 +859,7 @@ export const WorkflowConversationUnavailableDetailsV1Schema = lazyZodSchema(() =
 export type WorkflowConversationUnavailableDetailsV1 = z.infer<typeof WorkflowConversationUnavailableDetailsV1Schema>;
 
 export const WorkflowReasonDetailsV1Schema = lazyZodSchema(() => z.union([
+  AutomaticCheckStartRefusalV1Schema,
   WorkflowConversationUnavailableDetailsV1Schema,
   z.strictObject({
     code: z.literal('provider_secret_missing'),

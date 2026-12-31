@@ -4,7 +4,7 @@ import { MachineSetupApplyResultV1Schema } from '@happier-dev/protocol/machines/
 import { randomUUID } from 'node:crypto';
 import { LOCAL_SERVICE_LAUNCHER_START_ACTION_ID_V1, MACHINE_SERVICE_ADOPT_ACTION_ID } from '@happier-dev/protocol/local/services/actionIdsV1';
 import { LocalServiceStartFailureDetailsV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
-import { isProjectCheckoutRemovalActionIdV1, PROJECT_SERVICE_RELOCATE_ACTION_ID_V1, SESSION_HANDOFF_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { isProjectCheckoutRemovalActionIdV1, PROJECT_SERVICE_RELOCATE_ACTION_ID_V1, SESSION_HANDOFF_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { DEFAULT_SESSION_WEBHOOK_TIMEOUT_MS } from '@happier-dev/protocol/sessions/creation/sessionSpawnBudget';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { createPendingSessionBirth } from './pendingSessionBirth';
@@ -19,6 +19,7 @@ import type {
 import { ActionOperationDomainRefV1Schema, ActionOperationFailureV1ReadSchema, ActionOperationFailureV1Schema, ActionOperationObservationV1Schema,
   canRetainProjectSetupReviewV1, readActionOperationTerminalResultV1, projectDeploymentBackupFailureResultV1,
   type ActionOperationObservationV1 } from '@happier-dev/protocol/actions/operations/v1';
+import { AutomaticCheckStartRefusalV1Schema } from '@happier-dev/protocol/actions/actionFailurePresentation';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { ProjectPrepareNoLaunchResultV1Schema } from '@happier-dev/protocol/actions/projectActionFamily';
@@ -713,6 +714,9 @@ export function createActionOperationRunner(deps: Readonly<{
               ? ActionOperationFailureV1Schema.safeParse({
                 ...failure, details: LocalServiceStartFailureDetailsV1Schema.safeParse(executionResult.details).data,
               })
+              : action.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
+              && AutomaticCheckStartRefusalV1Schema.safeParse(executionResult.details).success
+              ? ActionOperationFailureV1Schema.safeParse({ ...failure, details: executionResult.details })
               : action.actionId === LOCAL_SERVICE_LAUNCHER_START_ACTION_ID_V1
               || isFiniteProjectCommand(action.actionId) || isProjectCheckoutRemovalActionIdV1(action.actionId)
               || action.actionId.startsWith('machines.managed.')

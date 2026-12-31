@@ -6,12 +6,13 @@ import { decodeJwtPayload, readAccountIdFromToken } from '@/cloud/decodeJwtPaylo
 import { normalizeServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { fetchServerFeaturesSnapshot, type CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, bindWorkflowActionAutomationChecksV1, createActionAutomationHttpPortV1,
-  actionAutomationAdmissionUnavailableV1, notEvaluatedActionAutomationPortV1, projectActionAutomationSubjectsV1,
+  actionAutomationAdmissionUnavailableV1, automaticCheckStartRefusalV1, matchCarriedBeforeActionRulesV1, notEvaluatedActionAutomationPortV1, projectActionAutomationSubjectsV1,
   type ActionAutomationSelectArgsV1,
   type MatchingActionAutomationPortV1, type NotEvaluatedActionAutomationPortV1,
   type WorkflowActionAutomationChecksV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
+import { isReviewRecordStepActionIdV1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { readRestrictedSessionWorkflowStep } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
-import { isReviewRecordStepActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { readPlainRestrictedWorkflowReviewStartBindingV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionErrorClassV1';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -54,12 +55,22 @@ export function createCliActionAutomationPortV1(input: HomeBinding & Readonly<{
   return {
     ...port,
     select: async args => {
-      const binding = args.context.externalActionExecutionAuthorization?.binding;
-      // The Home keeps the Account's index from a computer made for one Run. The signed step start names no Before
-      // automation, so it goes on like that Run's other Actions, with the notice that they weren't checked.
+      const authorization = args.context.externalActionExecutionAuthorization;
+      const binding = authorization?.binding;
+      if (authorization && binding?.enrolledWorkflowRunStep && args.actionId === binding.actionId) {
+        const rules = args.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
+          ? readRestrictedSessionWorkflowStep(authorization)?.sessionStartRules : undefined;
+        if (rules?.length) {
+          const { subjects, match } = await matchCarriedBeforeActionRulesV1({ ...args, context: {
+            ...args.context, serverIdentityId: binding.serverIdentityId, externalActionTarget: binding.target,
+          } }, rules);
+          if (match) throw createActionExecuteFailureError(automaticCheckStartRefusalV1(match));
+          return { ...await notEvaluatedActionAutomationPortV1.select(args), status: 'ready', subjects };
+        }
+        return { ...await notEvaluatedActionAutomationPortV1.select(args), status: 'ready' };
+      }
       // Review preparation carries the pressed start before there is a step proof to spend.
-      if ((binding?.enrolledWorkflowRunStep && args.actionId === binding.actionId)
-        || (isReviewRecordStepActionIdV1(args.actionId) && readPlainRestrictedWorkflowReviewStartBindingV1(binding))) {
+      if (isReviewRecordStepActionIdV1(args.actionId) && readPlainRestrictedWorkflowReviewStartBindingV1(binding)) {
         return { ...await notEvaluatedActionAutomationPortV1.select(args), status: 'ready' };
       }
       return binding && args.actionId === binding.actionId && (isProtectedForeignApiTokenSessionSendV1(binding)
@@ -110,7 +121,7 @@ export async function readCliHasAfterActionAutomationsV1(input: HomeBinding, act
 }
 
 /** Export only this person's own rules through the retained trigger reader. */
-export async function readCliOwnActionRulesV1(input: Omit<HomeBinding, 'token'> & { credentials: StoredCredentials },
+export async function readCliOwnActionRulesV1(input: Omit<HomeBinding, 'token'> & { credentials: StoredCredentials; scopedWorkflow?: boolean },
   actionId: string, signal?: AbortSignal) {
   const binding = { ...input, token: input.credentials.token };
   const index = readCliActionAutomationIndex(binding);
@@ -120,7 +131,7 @@ export async function readCliOwnActionRulesV1(input: Omit<HomeBinding, 'token'> 
   const { createCliWorkflowTriggerActions } = await import('@/session/actions/workflowTriggers');
   return createCliWorkflowTriggerActions({ ...input, signal,
     resolveWorkflow: async () => { throw Object.assign(new Error('source_unavailable'), { code: 'source_unavailable' }); },
-  }).openOwnActionTriggers(references);
+  }).openOwnActionTriggers(references, { beforeWithNames: input.scopedWorkflow === true });
 }
 
 function readCliActionAutomationIndex(input: HomeBinding): HostedIndex['port'] | undefined {

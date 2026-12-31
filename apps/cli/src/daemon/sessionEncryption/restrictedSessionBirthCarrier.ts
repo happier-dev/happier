@@ -1,3 +1,4 @@
+import type { OpenedActionTriggerV1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import type { SessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import type { SessionCapabilityNoticeV1 } from '@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -13,6 +14,7 @@ export type SessionStartApprovalProfile = Pick<NonNullable<SessionOwnerMetadataV
 type WorkflowStepOrigin = Readonly<{
   runId: string;
   workDepth: number;
+  sessionStartRules?: readonly OpenedActionTriggerV1[];
   startContentNotice?: SessionCapabilityNoticeV1;
   publish?: (sessionId: string) => Promise<void>;
 }>;

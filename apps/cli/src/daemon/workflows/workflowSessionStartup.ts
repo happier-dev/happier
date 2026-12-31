@@ -1,3 +1,4 @@
+import { AutomaticCheckStartRefusalV1Schema } from '@happier-dev/protocol/actions/actionFailurePresentation';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { ActionOperationGetV1ResponseSchema, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import type { ActionCompletionOperation } from '@happier-dev/protocol/actions/actionCompletion';
@@ -1062,7 +1063,7 @@ export async function runObservedWorkflowSessionStartup(
             const created = SessionSpawnNewActionResultV1Schema.safeParse(result.ok ? result.result : result.details);
             if (!result.ok && !(created.success && created.data.type === 'error')) {
               if (spawnFailure) throw spawnFailure;
-              if (result.failureCause) {
+              if (result.failureCause || AutomaticCheckStartRefusalV1Schema.safeParse(result.details).success) {
                 try { await host.cleanupOnFailure(); } catch { /* Preserve the original startup refusal. */ }
                 return result;
               }

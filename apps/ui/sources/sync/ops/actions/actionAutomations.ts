@@ -120,12 +120,12 @@ export async function hasSessionStartBeforeTriggers(scope: ServerAccountScope): 
 }
 
 /** This person's own rules around a Session start, for a computer that starts Sessions for them but can't open their rules. */
-export async function readOwnSessionStartRulesInContext(account: LazyActionAccountContext, signal?: AbortSignal): Promise<OpenedActionTriggerV1[]> {
+export async function readOwnSessionStartRulesInContext(account: LazyActionAccountContext, signal?: AbortSignal, scopedWorkflow = true): Promise<OpenedActionTriggerV1[]> {
   const response = await account.request(AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, { method: 'GET', ...(signal ? { signal } : {}) },
     { includeAuth: true, retry: 'none' });
   const index = indexReader.parse(await readAutomationJsonOrThrow(response));
   const own = readOwnActionTriggerReferencesV1(account.accountId, SESSION_SPAWN_NEW_ACTION_ID_V1, index.rows);
-  return own.length === 0 ? [] : await createUiWorkflowAction({ account }).openOwnActionTriggers(own);
+  return own.length === 0 ? [] : await createUiWorkflowAction({ account }).openOwnActionTriggers(own, { beforeWithNames: scopedWorkflow });
 }
 
 /** Existing synced structural upserts are sufficient; only the content of somebody else's check is read at the next Action. */

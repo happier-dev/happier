@@ -114,6 +114,7 @@ export const ActionAutomationTriggerReferenceV1Schema = lazyZodSchema(() => {
 export const OpenedActionTriggerV1Schema = lazyZodSchema(() => z.strictObject({
   automationId: z.string(), triggerId: AutomationTriggerIdSchema, triggerRevision: AutomationTriggerRevisionSchema,
   trigger: AutomationActionTriggerSchema,
+  name: z.optional(z.string()),
 }));
 export type OpenedActionTriggerV1 = Readonly<z.infer<typeof OpenedActionTriggerV1Schema>>;
 

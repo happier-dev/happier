@@ -1086,6 +1086,9 @@ export function formatWorkflowRunMissedCause(run: Pick<WorkflowRunSummaryV1, 'st
 
 /** The same typed refusal is shown for an Action and a persisted invocation failure. */
 export function formatWorkflowReasonDetails(details: WorkflowReasonDetailsV1): string {
+    if ('kind' in details) return t('workflows.triggers.checks.startRefused', {
+        workflow: details.name ?? t('workflows.triggers.checks.aCheckLead'),
+    });
     return details.code === 'provider_secret_missing'
         ? presentMissingPresetSecret(details.missingPresetSecret)
         : t(`workflows.problem.conversationChecks.${details.reason}`);

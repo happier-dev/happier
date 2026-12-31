@@ -41,6 +41,7 @@ import {
 import { isProjectCheckoutRemovalActionIdV1 } from '../projectActionIdsV1.js';
 import { PROJECT_ENVIRONMENT_BINDING_UNAVAILABLE, ProjectSetupConsentFailureDetailsV1Schema, ProjectScriptEffectChangedFailureDetailsV1Schema } from '../projectSetupConsentFailure.js';
 import { ProjectWorkerNoAcceptanceFailureDetailsV1Schema, readProjectWorkerNoAcceptanceFailureV1 } from '../projectWorkerRefusal.js';
+import { AutomaticCheckStartRefusalV1Schema } from '../actionFailurePresentation.js';
 import { ApprovalStaleFailureDetailsSchema } from '../../approvals/approvalStaleReason.js';
 import { WorkspaceAddressV1Schema } from '../../workspaces/workspaceRefV1.js';
 import { ProjectCommandSourceV1Schema, ProjectPackageManagerVersionV1Schema } from '../../workspaces/projectSetup/projectManifestV1.js';
@@ -246,6 +247,7 @@ export const ActionOperationFailureV1Schema: z.ZodMiniObject<{
         typeof ProjectScriptEffectChangedFailureDetailsV1Schema,
         typeof ProjectWorkerNoAcceptanceFailureDetailsV1Schema,
         typeof ApprovalStaleFailureDetailsSchema,
+        typeof AutomaticCheckStartRefusalV1Schema,
         typeof ManagedMachineFailureDetailsV1Schema,
         typeof MachineSetupFailureDetailsV1Schema,
         typeof FiniteCommandFailureDetailsV1Schema,
@@ -270,7 +272,7 @@ export const ActionOperationFailureV1Schema: z.ZodMiniObject<{
   setupRetry: ActionExecuteFailureSchema.shape.setupRetry,
   handoffRecovery: z.optional(SessionHandoffSourceStoppedV1Schema),
   details: z.optional(z.union([LocalServiceStartFailureDetailsV1Schema, ProjectSetupConsentFailureDetailsV1Schema, ProjectScriptEffectChangedFailureDetailsV1Schema,
-    ProjectWorkerNoAcceptanceFailureDetailsV1Schema, ApprovalStaleFailureDetailsSchema, ManagedMachineFailureDetailsV1Schema,
+    ProjectWorkerNoAcceptanceFailureDetailsV1Schema, ApprovalStaleFailureDetailsSchema, AutomaticCheckStartRefusalV1Schema, ManagedMachineFailureDetailsV1Schema,
     MachineSetupFailureDetailsV1Schema, FiniteCommandFailureDetailsV1Schema, HomeAuthorityMismatchFailureDetailsV1Schema,
     DeploymentTemplateInstantiationPartialV1Schema, OpenProjectRefusalV1Schema, DeploymentDomainFailureDetailsV1Schema, DeploymentFailureRecoveryV1Schema,
     DeploymentReceiptSettlementFailureDetailsV1Schema,
@@ -316,6 +318,8 @@ export const ActionOperationFailureV1Schema: z.ZodMiniObject<{
     || failure.details.kind === 'managedGuestHome' || failure.details.kind === 'managedAgentStart'
     || failure.details.kind === 'managedBootstrap' || failure.details.kind === 'managedService' || failure.details.kind === 'managedAgentIsolation'
   ? managedMachineFailureDetailsMatchCodeV1(failure.details, failure.errorCode)
+  : failure.details.kind === 'automatic_check_start_refusal'
+  ? failure.errorCode === 'target_unavailable'
   : failure.details.kind === 'homeAuthorityMismatch'
   ? failure.errorCode === 'HOME_AUTHORITY_MISMATCH' || failure.errorCode === 'remote_command_failed'
   : failure.details.kind === 'pendingApproval'

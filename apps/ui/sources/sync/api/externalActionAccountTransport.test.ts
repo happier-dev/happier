@@ -2223,9 +2223,58 @@ describe('captured Account Action response decoding', () => {
         const connectedServices = model ? ownCodexPool('pool') : { v: 2, bindingsByServiceId: {
             [`happier.agent.claude/${localId}`]: { source: 'connected', selection: 'profile', profileId: 'guest-api-key' },
         } };
+        const withPreset = workflow && recipient === 'a signed installation' && mode === 'api-key';
+        const presetId = 'guest-plain-preset';
+        const presetValue = 'fixture-plain-preset-value';
+        const ruleName = 'Confirm the plain guest Session start';
+        if (withPreset) {
+            const { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, AutomationActionTriggerSchema } =
+                await import('@happier-dev/protocol/automations/automationActionTriggerV1');
+            const { AutomationTriggerIdSchema } = await import('@happier-dev/protocol/automations/automationTriggerIdentity');
+            const { sealAutomationTriggerDefinitionStoredEnvelopeV1 } = await import('@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent');
+            const { SESSION_SPAWN_NEW_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+            const automationId = 'guest-plain-start-check';
+            const triggerId = AutomationTriggerIdSchema.parse('before-session');
+            const definition = AutomationActionTriggerSchema.parse({ kind: 'action', phase: 'before', mode: 'wait',
+                onFailure: 'refuse', actionIds: [SESSION_SPAWN_NEW_ACTION_ID_V1] });
+            const fields = { actionIds: definition.actionIds, phase: definition.phase, mode: definition.mode, onFailure: definition.onFailure };
+            const ownDefinitionEnvelope = sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'plain',
+                binding: { v: 1, automationId, triggerId, triggerRevision: 1, triggerKind: 'action' }, definition });
+            homes.answer(serverId, '/v3/automations/guest-plain-start-check?hostedWorkflowSite=1', { body: {
+                id: automationId, name: ruleName, description: null, enabled: true, targetType: null, existingSessionId: null,
+                templateVersion: 1, lastRunAt: null, createdAt: 1, updatedAt: 1, assignments: [], templateCiphertext: 'fixture',
+                triggers: [{ id: triggerId, revision: 1, enabled: true, createdAt: 1, updatedAt: 1, kind: 'action',
+                    ...fields, triggerDefinitionEnvelope: JSON.stringify(ownDefinitionEnvelope) }],
+            } });
+            homes.answer(serverId, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, { body: { v: 1, rows: [{
+                automationId, triggerId, triggerRevision: 1, workflowId: 'guest-plain-start-workflow',
+                workflowRevision: 1, ownerAccountId: account.accountId, ...fields, ownDefinitionEnvelope,
+            }] } });
+            const { sealProfileRecordContentV1 } = await import('@happier-dev/protocol/profiles/profileRecordV1');
+            const { sealProfileTransferContentV1 } = await import('@happier-dev/protocol/profiles/profileTransferV1');
+            const ref = formatSharedSavedSecretRefV1('guest-preset-key');
+            const profile = ProfileRecordV1Schema.parse({ v: 1, id: presetId, enabled: true, promptStack: [], secretBindings: { RUN_TOKEN: ref },
+                definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id: presetId, name: 'Guest Preset',
+                    createdAt: 1, updatedAt: 2, envVarRequirements: [{ name: 'RUN_TOKEN', kind: 'secret', required: true }] } },
+            });
+            homes.answer(serverId, 'POST ' + PROFILE_RECORD_READ_ROUTE_V1, { body: {
+                row: { status: 'present', revision: 4, content: sealProfileRecordContentV1({ mode: 'plain', material: null, record: profile }) },
+                transferControl: { status: 'present', revision: 1, content: sealProfileTransferContentV1({ mode: 'plain', material: null,
+                    record: { v: 1, phase: 'active', sourceSettingsVersion: 0, migratedLogicalRevision: 0,
+                        inventory: [{ kind: 'account_row', id: presetId, revision: 4 }] } }) },
+            } });
+            homes.answer(serverId, 'GET /v1/account/saved-secrets/resources/materials', { body: { resources: [{
+                resourceId: 'guest-preset-key', encryptionMode: 'plain', recipientEnvelope: null,
+                storedContent: { t: 'plain', v: { v: 1, name: 'Fixture key', kind: 'apiKey', value: presetValue } },
+                entry: { ref, source: 'shared_resource', relationship: 'owner', ownerAccountId: account.accountId,
+                    name: 'Fixture key', kind: 'apiKey', revision: 1, materialStatus: 'ready',
+                    capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
+            }] } });
+        }
         const input = workflow ? { runId, source: { kind: 'inline', definition: {
                 version: 1, defaults: { agentTarget }, blocks: [{ kind: 'step', id: 'ask', document: { text: 'Answer' }, execution: {
                     connectedServices,
+                    ...(withPreset ? { profileId: presetId } : {}),
                 } }],
             } } } : actionId === REVIEW_START_ACTION_ID_V1
                 ? { target: { kind: 'detached' }, instructions: 'Review', reviewers: [{
@@ -2268,6 +2317,14 @@ describe('captured Account Action response decoding', () => {
         const accounts = opened?.runSignIns?.accounts;
         expect(accounts?.map(({ account }) => account.accountId)).toEqual(['guest-api-key']);
         expect(JSON.stringify(accounts)).toContain('synthetic-guest-api-key');
+        if (withPreset) {
+            expect(opened?.backgroundStartMode).toBe('plain');
+            expect(opened?.runSignIns?.startEnvironments).toMatchObject([{ selection: { profileId: presetId },
+                launchProfile: { id: presetId }, values: { RUN_TOKEN: presetValue } }]);
+            expect(opened?.runSignIns?.sessionStartRules).toMatchObject([{ name: ruleName }]);
+            expect(JSON.stringify(dispatched[0]?.input)).not.toContain(presetValue);
+            expect(JSON.stringify(dispatched[0]?.input)).not.toContain(ruleName);
+        }
     });
 
     // The own connected account case must observe the cold bundled declaration before the helper case loads it.
@@ -8489,6 +8546,8 @@ it.each([false, true])('sends the accepted Provider sign-in for a plain pressed 
     const root = { ...binding, actionId, requestId };
     const discussionId = '7a7b8f43-55c8-4a7b-9f0c-6d2f7e1f4b10';
     const replay = await answerPressedWorkflowReplay({ account, machineId, discussionId });
+    const { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } = await import('@happier-dev/protocol/automations/automationActionTriggerV1');
+    homes.answer(serverId, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, { body: { v: 1, rows: [] } });
     homes.answer(serverId, '/v2/account/settings', { body: { version: 7, content: { t: 'plain', v: {} } } });
     await homes.setActionPolicy(serverId, actionId, 'ui', 'allowed');
     const installedEd = nacl.sign.keyPair.fromSeed(getRandomBytes(32));
@@ -9123,7 +9182,7 @@ it.each(['custodian', 'unrelated Account', 'encrypted occurrence replay', 'expli
     const presetId = 'guest-run-preset';
     const presetValue = 'fixture-preset-value';
     const startAction = (await import('@happier-dev/protocol/actions/actionIds')).SESSION_SPAWN_NEW_ACTION_ID_V1;
-    const rule = { kind: 'action' as const, phase: 'before' as const, actionIds: [startAction], mode: 'notify' as const };
+    const rule = { kind: 'action' as const, phase: 'before' as const, actionIds: [startAction], mode: 'wait' as const, onFailure: 'refuse' as const };
     const presetSource = answersDiscussion ? { kind: 'inline', definition: { version: 1, defaults: {}, blocks: [{
         kind: 'action', id: 'start', actionId: startAction, input: {
             executionTarget: { kind: 'literal', value: { serverId: homeId, machineId } },
@@ -9161,11 +9220,20 @@ it.each(['custodian', 'unrelated Account', 'encrypted occurrence replay', 'expli
                 capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
         }] } });
         const triggerId = AutomationTriggerIdSchema.parse('before-session');
+        const ownDefinitionEnvelope = sealAutomationTriggerDefinitionStoredEnvelopeV1({ ...sealing,
+            binding: { v: 1, automationId: 'own-start-rule', triggerId, triggerRevision: 1, triggerKind: 'action' }, definition: rule });
+        homes.answer(serverId, '/v3/automations/own-start-rule?hostedWorkflowSite=1', { body: {
+            id: 'own-start-rule', name: 'Confirm the guest Session start', description: null, enabled: true,
+            targetType: null, existingSessionId: null, templateVersion: 1, lastRunAt: null, createdAt: 1, updatedAt: 1,
+            assignments: [], templateCiphertext: 'fixture',
+            triggers: [{ id: triggerId, revision: 1, enabled: true, createdAt: 1, updatedAt: 1,
+                kind: 'action', actionIds: rule.actionIds, phase: rule.phase, mode: rule.mode, onFailure: rule.onFailure,
+                triggerDefinitionEnvelope: JSON.stringify(ownDefinitionEnvelope) }],
+        } });
         homes.answer(serverId, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, { body: { v: 1, rows: [{
             automationId: 'own-start-rule', triggerId, triggerRevision: 1, workflowId: 'own-start-workflow',
-            workflowRevision: 1, ownerAccountId: captured.accountId, actionIds: rule.actionIds, phase: rule.phase, mode: rule.mode,
-            ownDefinitionEnvelope: sealAutomationTriggerDefinitionStoredEnvelopeV1({ ...sealing,
-                binding: { v: 1, automationId: 'own-start-rule', triggerId, triggerRevision: 1, triggerKind: 'action' }, definition: rule }),
+            workflowRevision: 1, ownerAccountId: captured.accountId, actionIds: rule.actionIds, phase: rule.phase, mode: rule.mode, onFailure: rule.onFailure,
+            ownDefinitionEnvelope,
         }] } });
     }
 
@@ -9239,7 +9307,8 @@ it.each(['custodian', 'unrelated Account', 'encrypted occurrence replay', 'expli
             scope: { homeId, accountId: captured.accountId, runId, installationId },
         });
         expect(selectRunStartEnvironmentV1(environments ?? undefined, { profileId: presetId })).toMatchObject({ values: { RUN_TOKEN: presetValue } });
-        expect(birth?.sessionStartRules).toEqual([{ automationId: 'own-start-rule', triggerId: 'before-session', triggerRevision: 1, trigger: rule }]);
+        expect(birth?.sessionStartRules).toEqual([{ automationId: 'own-start-rule', triggerId: 'before-session', triggerRevision: 1,
+            trigger: rule, name: 'Confirm the guest Session start' }]);
         expect(JSON.stringify(executionAuthorization)).not.toContain(presetValue);
     }
     if (replay) {

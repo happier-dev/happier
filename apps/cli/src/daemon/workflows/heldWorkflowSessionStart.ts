@@ -418,6 +418,7 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
           : !brought && (omissions?.includes('mcp_server') || toolListUnreadable) ? { mcp: { servers: [], unreadable: true } } : {}),
       },
       workflowStep: { runId, workDepth: input.workDepth, recipientFingerprint: recipient.bindingFingerprint,
+        ...(enrolled && heldWorkflowRun.birth.sessionStartRules ? { sessionStartRules: heldWorkflowRun.birth.sessionStartRules } : {}),
         sealOwnerMetadata: (dataKey, selected) => {
           const startSettings = selected.work?.sessionStartSettingsV1;
           const profileChanged = selected.approvalProfileId !== undefined;
@@ -512,7 +513,7 @@ async function preparePlainPressedWorkflowSessionStart(
     return value === undefined ? [] : [[name, value]];
   }));
   const ownAgent = selectRunOwnAgentV1(signIns?.ownAgents, sessionInput.agentTarget);
-  const launchProfile = presetId ? saved?.launchProfiles?.find(profile => profile.id === presetId) : undefined;
+  const launchProfile = carried?.launchProfile ?? (presetId ? saved?.launchProfiles?.find(profile => profile.id === presetId) : undefined);
   const environment = { ...carried?.values, ...ownAgent?.secretEnvironment, ...named?.keys, ...toolKeys };
   const startKeyNames = Object.keys(environment);
   const selected = selectWorkflowStepSessionGrants({ connectedAccounts: lent.selected, project,
@@ -529,6 +530,7 @@ async function preparePlainPressedWorkflowSessionStart(
       ...(brought?.skillsIncomplete || (!brought && signIns?.startContentOmissions?.includes('skill')) ? { skillsIncomplete: true } : {}), ...(brought?.prompts ? { prompts: brought.prompts } : {}),
       ...(brought?.mcp ? { mcp: brought.mcp } : {}), ...(startKeyNames.length > 0 ? { secretEnvironmentNames: startKeyNames } : {}) },
     workflowStep: { runId, workDepth: input.workDepth, ...(publish ? { publish } : {}),
+      ...(signIns?.sessionStartRules ? { sessionStartRules: signIns.sessionStartRules } : {}),
       ...(projectLeftOut ? { startContentNotice: { v: 1, items: [{ kind: 'project_setup',
         name: 'Project variables and setup', code: SESSION_ON_OTHERS_MACHINE_NOTICE_CODE_V1 }] } } : {}) },
   });

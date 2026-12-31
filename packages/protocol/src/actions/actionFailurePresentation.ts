@@ -11,6 +11,7 @@ export const AutomaticCheckStartRefusalV1Schema = z.strictObject({
   kind: z.literal('automatic_check_start_refusal'),
   automationId: z.string().check(z.minLength(1)),
   triggerId: z.string().check(z.minLength(1)),
+  name: z.optional(z.string()),
   reason: z.string().check(z.minLength(1)),
 });
 

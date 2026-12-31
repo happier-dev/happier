@@ -1139,7 +1139,9 @@ export function describeWorkflowInvocationCause(params: Readonly<{
         if (params.blockKind === 'action') return t('workflows.recovery.uncertainAction', { action: params.blockLabel });
         if (params.blockKind === 'step') return t('workflows.recovery.uncertainEffects', { block: params.blockLabel });
     }
-    if (params.reasonDetails && (params.reasonDetails.code === params.reasonCode || params.reasonCode === 'conversation_workspace_mismatch')) {
+    if (params.reasonDetails && ('kind' in params.reasonDetails
+        ? params.reasonCode === 'target_unavailable'
+        : params.reasonDetails.code === params.reasonCode || params.reasonCode === 'conversation_workspace_mismatch')) {
         return formatWorkflowReasonDetails(params.reasonDetails);
     }
     if (params.lifecycle === 'skipped' && params.reasonCode !== null) {

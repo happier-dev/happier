@@ -2072,9 +2072,27 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 const { readWorkflowRunSignInsInContext } = await import('@/sync/ops/connectedAccounts/lendConnectedAccounts');
                 const { readWorkflowLentBrokeredModelsV1 } = await import('@happier-dev/protocol/workflows/workflowRunSignInsV1');
                 const { selectedLaunches } = readWorkflowStartLaunchChoicesV1({ ...choices, replay: restrictedReplay, restricted: true });
-                const launchProfileIds = new Set(selectedLaunches.flatMap(({ selector }) => selector.profileId ? [selector.profileId] : []));
-                const launchProfiles = (await Promise.all([...launchProfileIds].map(id => readForeignRunLaunchProfile(account, id, params.signal))))
-                    .flatMap(({ profile }) => profile.ok && profile.launchProfile ? [profile.launchProfile] : []);
+                const startEnvironments: RunStartEnvironmentV1[] = [];
+                const launchProfiles: RestrictedStartLaunchProfileV1[] = [];
+                if (plainGuestBackgroundStart) {
+                    const cache = new Map<string, ReturnType<typeof readForeignRunLaunchProfile>>();
+                    for (const { selector, sources, allowMissingProfile } of selectedLaunches) {
+                        const launch = await prepareForeignRunLaunch(account, selector, params.signal, cache, sources,
+                            undefined, undefined, allowMissingProfile);
+                        if (!launch.ok) return launch;
+                        const { launchProfile, selection, values } = launch;
+                        if (launchProfile) launchProfiles.push(launchProfile);
+                        if (launchProfile || Object.keys(values).length) {
+                            startEnvironments.push({ selection, values, ...(launchProfile ? { launchProfile } : {}) });
+                        }
+                    }
+                } else {
+                    const launchProfileIds = new Set(selectedLaunches.flatMap(({ selector }) => selector.profileId ? [selector.profileId] : []));
+                    launchProfiles.push(...(await Promise.all([...launchProfileIds].map(id => readForeignRunLaunchProfile(account, id, params.signal))))
+                        .flatMap(({ profile }) => profile.ok && profile.launchProfile ? [profile.launchProfile] : []));
+                }
+                const { readOwnSessionStartRulesInContext } = await import('@/sync/ops/actions/actionAutomations');
+                const sessionStartRules = plainGuestBackgroundStart ? await readOwnSessionStartRulesInContext(account, params.signal) : [];
                 const signInChoices = { ...readWorkflowReplaySignInChoicesV1(choices, restrictedReplay), launchProfiles };
                 const { roleIds } = readWorkflowRunSignInNeedsV1(signInChoices);
                 const roles = roleIds.size ? await readUiRequesterRoles(account, params.signal, roleIds) : undefined;
@@ -2090,7 +2108,9 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     plainGuestBackgroundStart ? 'plain-restricted' : 'restricted',
                     account.accountId !== custody.custodian.accountId ? settings.sessionDefaultPermissionModeByTargetKey : undefined);
                 lentTeamModels = readWorkflowLentBrokeredModelsV1(needs.poolModelChoices, signIns?.pools);
-                plainWorkflowSignIns = signIns;
+                plainWorkflowSignIns = { defaultsByAgentTargetKey: {}, accounts: [], ...signIns,
+                    ...(startEnvironments.length ? { startEnvironments } : {}),
+                    ...(sessionStartRules.length ? { sessionStartRules } : {}) };
                 plainWorkflowMaterial = { workflowRunActionChoices: settings.actionsSettingsV1,
                     ...(profiles.length ? { workflowRunApprovalProfiles: profiles } : {}),
                     ...(signIns?.providers?.length ? { workflowRunProviderSignIns: {
@@ -3169,7 +3189,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                             : lentSignIns;
                         // Their conditions are sealed for this person's devices, and the rules run before every step's Session.
                         const { readOwnSessionStartRulesInContext } = await import('@/sync/ops/actions/actionAutomations');
-                        const sessionStartRules = await readOwnSessionStartRulesInContext(account, params.signal);
+                        const sessionStartRules = await readOwnSessionStartRulesInContext(account, params.signal, encryptedRestrictedWorkflow);
                         // That computer already holds these Sessions; without their key this Run could not write to them.
                         const namedSessionIds = replay ? replaySource?.namedSessionIds ?? [] : readWorkflowRunNamedSessionIdsV1(sources);
                         const { readOwnSessionKeysOnMachine } = await import('./session/sessionDataKeyEnvelopesApi');
@@ -3424,7 +3444,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 || isAttachedExecutionRunStartV1(root.actionId, requestedInput));
         if (managedControllerCodec !== Boolean(controllerCodecMaterial)) return failure('admission_unavailable');
         const plainScopedBackgroundStart = custody?.accountMode === 'plain' && isPlainRestrictedBackgroundStartBindingV1(root);
-        const needsRecipient = plainDetachedNeedsRecipient || Boolean(plainWorkflowSignIns?.accounts.length || plainWorkflowSignIns?.pools?.some(pool => 'models' in pool));
+        const needsRecipient = plainDetachedNeedsRecipient || Boolean(plainWorkflowSignIns?.accounts.length || plainWorkflowSignIns?.pools?.some(pool => 'models' in pool)
+            || plainWorkflowSignIns?.startEnvironments || plainWorkflowSignIns?.sessionStartRules?.length);
         if (needsRecipient && !plainScopedBackgroundStart) return { ...failure('recipient_key_unavailable'), effectAttempted: false };
         if (plainScopedBackgroundStart) {
             if (wake) return failure('admission_unavailable');

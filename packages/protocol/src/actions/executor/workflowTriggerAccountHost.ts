@@ -1790,7 +1790,7 @@ export function createAccountWorkflowTriggerActions(params: WorkflowTriggerAccou
         return match(evidence, selected);
       };
     },
-    openOwnActionTriggers: references => readWithAccountWitness(owner => owner.openOwnActionTriggers(references)),
+    openOwnActionTriggers: (references, options) => readWithAccountWitness(owner => owner.openOwnActionTriggers(references, options)),
     list: (raw, caller, options) => readWithAccountWitness(owner => owner.list(raw, caller, options)),
     listSubjects: raw => readWithAccountWitness(owner => owner.listSubjects(raw)),
     saveWorkflowSchedule: (input, caller) => writeWithAccountWitness(owner => owner.saveWorkflowSchedule(input, caller)),

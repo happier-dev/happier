@@ -120,6 +120,9 @@ import { commitRestrictedDaemonSessionBirth, readRestrictedSessionHttpAuthority 
 import { readKeptScopedSession, removeSessionMarker, writeSessionMarker } from '@/daemon/sessionRegistry';
 import { mintSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { withRestrictedMachineStartupClient } from '@/daemon/testkit/restrictedMachineStartup.testkit';
+import { createCliActionAutomationPortV1 } from '@/api/actionAutomations';
+import { createCliWorkflowTriggerActions } from '@/session/actions/workflowTriggers';
+import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
 import { bindHeldWorkflowRun, type StoredCredentials } from '@/persistence';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { readKeptWorkflowStartContentProbesV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
@@ -238,6 +241,7 @@ async function createFixture(homeNames: keyof typeof secrets,
   // The Home: it names one Session per tag and keeps what it was given.
   const rows = new Map<string, ReturnType<typeof createSessionRecordFixture>>();
   const machineEnvelopes = new Map<string, string>();
+  let enrolledStepBearer: string | undefined;
   vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(FeaturesResponseSchema.parse({ features: {},
     capabilities: { serverIdentity: { serverIdentityId: homeId } } })), { status: 200, headers: { 'content-type': 'application/json' } })));
   const post = vi.spyOn(axios, 'post').mockImplementation(async (url, sent, config) => {
@@ -248,6 +252,7 @@ async function createFixture(homeNames: keyof typeof secrets,
       bearers.add(bearer);
       const body = ExternalActionExecutionAuthorizationRequestV1Schema.parse(sent);
       expect(body.restrictedSpawnBeforeActionSelection).toEqual([]);
+      if (body.enrolledWorkflowRunStep) enrolledStepBearer = bearer;
       return { status: 200, data: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed-spawn', binding: {
         // What the Home signs for the sign-in the guest's device had it make for this computer.
         actionId: 'session.spawn_new', authentication: { kind: 'terminal', tokenEpoch: 1 }, accountEncryptionMode: 'e2ee',
@@ -256,6 +261,7 @@ async function createFixture(homeNames: keyof typeof secrets,
         requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(body.envelope),
         restrictedTarget: true, restrictedSessionSpawnCodec: true, restrictedSpawnBeforeActionSelection: [],
         ...(home.sealsRequesterSignIn ? { sealsRequesterSignIn: true } : {}),
+        ...(body.enrolledWorkflowRunStep ? { enrolledWorkflowRunStep: { ...body.enrolledWorkflowRunStep, pressed: true } } : {}),
       }, installationRecipient: { installationId: installed.installationId, installationPublicKey: installed.installationEd25519Pk,
         installationXWingPublicKey: home.installationXWingPk, accessClass: pairing ? 'restricted' : 'full', ...pairing } }) };
     }
@@ -274,7 +280,7 @@ async function createFixture(homeNames: keyof typeof secrets,
     }
     if (path.startsWith('/v1/access-keys/')) {
       order.push('key');
-      expect(bearer).toBe(`Bearer ${token('bob')}`);
+      expect(bearer).toBe(enrolledStepBearer ?? 'Bearer ' + token('bob'));
       const sessionId = decodeURIComponent(path.split('/')[3]);
       if (machineEnvelopes.has(sessionId)) return { status: 409, data: { error: 'Access key already exists' } };
       const { machineEnvelope } = z.object({ machineEnvelope: z.string() }).parse(sent);
@@ -328,9 +334,9 @@ async function createFixture(homeNames: keyof typeof secrets,
   // The loop's own context owner, with the start facts the guest's device sealed.
   const admission = { actorAccountId: 'bob', custodianAccountId: 'alice', machineId, installationId: installation.installationId,
     role: 'use' as const, encryptionMode: 'plain' as const };
-  const resolveContext = async () => ({ serverIdentityId: homeId, ...await createWorkflowActionContextResolver(
+  const resolveContext = async (mode: 'plain' | 'e2ee' = 'plain') => ({ serverIdentityId: homeId, ...await createWorkflowActionContextResolver(
     async () => ({ agentStartPolicySnapshot: held.heldWorkflowRun!.birth.launchFacts } as Awaited<ReturnType<Parameters<typeof createWorkflowActionContextResolver>[0]>>),
-    undefined, async () => ({ machineAdmission: admission, verifyMachineAdmissionCurrent: async () => true }))({
+    undefined, async () => ({ machineAdmission: { ...admission, encryptionMode: mode }, verifyMachineAdmissionCurrent: async () => true }))({
     runId, sessionStartup: true, workDepth: 0, workspace: { machineId, directory: process.cwd() },
     authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
     origin: { kind: 'direct', authenticatedStarterV1: { requestRef: 'guest-start', requester: { accountId: 'bob', serverId: homeId } } },
@@ -339,13 +345,14 @@ async function createFixture(homeNames: keyof typeof secrets,
     connectedServices?: ConnectedServiceBindingsV2, isAcceptedStep: Parameters<typeof prepareHeldWorkflowSessionStart>[0]['isAcceptedStep'] = () => true, agentTarget?: AgentExecutionTargetV1,
     botStart?: { memoryEnabled?: boolean }, profileId?: string, modelSelection?: SessionModelSelection,
     capabilitySelection?: import('@happier-dev/protocol').SessionCapabilitySelectionV1,
-    promptStack?: import('@happier-dev/protocol/prompts/library/promptStacksV1').PromptStackEntryV1[]) => {
+    promptStack?: import('@happier-dev/protocol/prompts/library/promptStacksV1').PromptStackEntryV1[],
+    pressed?: Parameters<typeof prepareHeldWorkflowSessionStart>[0]['pressed']) => {
     const input = projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse({ creationKey,
       executionTarget: { serverId: configuration.activeServerId, machineId }, directory: { kind: 'path', path: process.cwd() },
       agentTarget: agentTarget ?? { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }, ...(connectedServices ? { connectedServices } : {}),
       ...(botStart ? { identity: { bot: { kind: 'bot' } }, ...botStart } : {}), ...(profileId ? { profileId } : {}), ...(modelSelection ? { modelSelection } : {}),
       ...(capabilitySelection ? { capabilitySelection } : {}), ...(promptStack ? { promptStack } : {}) }));
-    return prepareHeldWorkflowSessionStart({ credentials, runId, creationKey, workDepth: 1, admission: { input, context: await resolveContext() },
+    return prepareHeldWorkflowSessionStart({ credentials, runId, creationKey, workDepth: 1, admission: { input, context: await resolveContext(pressed?.accountCurrentness.mode) }, ...(pressed ? { pressed } : {}),
       serverId: configuration.activeServerId, serverIdentityId: homeId, serverHttpBaseUrl: 'http://home.test', machineId,
       installation, isCurrent: async () => true, isAcceptedStep });
   };
@@ -358,7 +365,7 @@ async function createFixture(homeNames: keyof typeof secrets,
     if (committed.ok && committed.session.attachPayload?.restrictedSessionRuntime) order.push('attach');
     return committed;
   };
-  return { rows, installation, home, teamPicks, sharedAccount, recipientFingerprint: projectVerifiedOtherResourceRecipientV1(homeProof.signedXWingRecipient.binding).bindingFingerprint, guest, held, admission, runDataKey, order, sessionReads, folderChecks, births, nativeLaunches, toolNotices, startContentNotices, admittedStartValues, bearers, post, prepare, launch };
+  return { rows, installation, home, teamPicks, sharedAccount, recipientFingerprint: projectVerifiedOtherResourceRecipientV1(homeProof.signedXWingRecipient.binding).bindingFingerprint, guest, held, admission, runDataKey, order, sessionReads, folderChecks, births, nativeLaunches, toolNotices, startContentNotices, admittedStartValues, bearers, post, prepare, launch, resolveContext };
 }
 
 /** The Workflow startup of this computer up to the Session launch, for one prepared step. */
@@ -604,8 +611,33 @@ async function serveCompletedGuestTurn(f: Awaited<ReturnType<typeof createFixtur
   });
 }
 
+const stepStartRuleName = 'Confirm the guest Session start';
+const stepStartRule = {
+  automationId: 'guest-check', triggerId: OpenedActionTriggerV1Schema.shape.triggerId.parse('before-step'), triggerRevision: 1,
+  trigger: OpenedActionTriggerV1Schema.shape.trigger.parse({ kind: 'action', phase: 'before',
+    actionIds: [SESSION_SPAWN_NEW_ACTION_ID_V1], mode: 'wait', onFailure: 'refuse' }),
+  name: stepStartRuleName,
+};
+const stepStartRefusal = { code: 'target_unavailable', details: { kind: 'automatic_check_start_refusal',
+  automationId: stepStartRule.automationId, triggerId: stepStartRule.triggerId, reason: 'start_unavailable', name: stepStartRuleName } };
+
 describe('prepareHeldWorkflowSessionStart', () => {
-  it('creates a plain step Session as the requester with only the installed Restricted credential', async () => {
+  it('refuses an encrypted enrolled step on its carried Before rule without opening an occurrence', async () => {
+    await withGuestRun('guest', async f => {
+      const credentials = bindPressedRestrictedStartToCredentials({ token: token('alice'), encryption: null }, runId, 'bob', {
+        birth: { ...f.held.heldWorkflowRun!.birth, sessionStartRules: [stepStartRule] },
+        accountXWingPublicKey: encodeBase64(f.guest.accountXWingPublicKey!),
+        accountXWingPublicKeyFingerprint: f.recipientFingerprint,
+      });
+      const started = await f.prepare(credentials, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+        undefined, undefined, { runId, accountCurrentness: { mode: 'e2ee', version: 1, contentKeyFingerprint: guestContentKeyFingerprint }, recipientFingerprint: f.recipientFingerprint });
+      await expect(runStartup(f, started, credentials)).rejects.toMatchObject(stepStartRefusal);
+      expect(f.rows.size).toBe(0);
+    }, 'restricted');
+  });
+
+  it.each(['no rules', 'matching rule', 'matching notify', 'different subject', 'different filter'] as const)(
+    'starts a plain enrolled step with only the installed Restricted credential: %s', async which => {
     await withRestrictedMachineStartupClient(async installed => {
       await installed.installUnsigned({ accountId: 'alice', machineId });
       const installation = await readOrCreateInstallationIdentity();
@@ -613,8 +645,50 @@ describe('prepareHeldWorkflowSessionStart', () => {
       const token = `header.${Buffer.from(JSON.stringify({ sub: 'alice', sid: 'installed',
         provenance: { v: 1, kind: 'restricted_machine', authority: 'account_automation' }, restrictedMachine: scope,
       })).toString('base64url')}.signature`;
+      const f = which === 'no rules' ? undefined : await createFixture('guest', installed);
+      const launchProfile = RestrictedStartLaunchProfileV1Schema.parse({
+        id: 'guest-preset', name: 'Guest Preset', environmentVariables: [{ name: 'WORK_MODE', value: 'guest-preset' }],
+        createdAt: 1, updatedAt: 1, version: '1.0.0', isBuiltIn: false,
+      });
+      const startEnvironments = [{ selection: { profileId: launchProfile.id }, launchProfile, values: { RUN_TOKEN: 'fixture-guest-variable' } }];
+      const rule = { ...stepStartRule, trigger: { ...stepStartRule.trigger,
+        subject: { kind: 'machine' as const, serverId: homeId, machineId: which === 'different subject' ? 'other-machine' : machineId },
+        filter: { v: 1 as const, all: [{ op: 'eq' as const, field: '/actionId',
+          value: which === 'different filter' ? 'other-action' : SESSION_SPAWN_NEW_ACTION_ID_V1 }] },
+      } };
+      let sessionStartRules: Awaited<ReturnType<ReturnType<typeof createCliWorkflowTriggerActions>['openOwnActionTriggers']>> = f ? [rule] : [];
+      if (which === 'matching notify' && f) {
+        const { automationId, triggerId, triggerRevision } = rule;
+        const { actionIds, phase } = rule.trigger;
+        const trigger = { kind: 'action' as const, phase, actionIds, mode: 'notify' as const };
+        const envelope = sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'plain',
+          binding: { v: 1, automationId, triggerId, triggerRevision, triggerKind: 'action' }, definition: trigger });
+        const serverHttpBaseUrl = 'http://notify-home.test';
+        const get = vi.mocked(axios.get).getMockImplementation()!;
+        vi.mocked(axios.get).mockImplementation((url, config) =>
+          String(url) === serverHttpBaseUrl + '/v1/account/encryption/currentness'
+            ? Promise.resolve({ status: 200, data: createAccountEncryptionCurrentnessFixture() }) : get(url, config));
+        const request = vi.spyOn(axios, 'request').mockImplementation(async config => {
+          expect(config.url).toBe(`${serverHttpBaseUrl}/v3/automations/${automationId}?hostedWorkflowSite=1`);
+          return { status: 200, data: { id: automationId, name: stepStartRuleName, description: null, enabled: true,
+            targetType: null, existingSessionId: null, templateVersion: 1, lastRunAt: null, createdAt: 1, updatedAt: 1,
+            assignments: [], templateCiphertext: 'fixture', triggers: [{ id: triggerId, revision: triggerRevision,
+              enabled: true, createdAt: 1, updatedAt: 1, ...trigger, triggerDefinitionEnvelope: JSON.stringify(envelope) }] } };
+        });
+        try {
+          const actions = createCliWorkflowTriggerActions({ credentials: { token: f.guest.token, encryption: null },
+            serverHttpBaseUrl, resolveWorkflow: async () => { throw new Error('Unexpected Workflow read'); } });
+          sessionStartRules = await actions.openOwnActionTriggers([{ automationId, triggerId, triggerRevision,
+            workflowId: 'notify-workflow', workflowRevision: 1, ownerAccountId: 'bob', phase, actionIds, mode: 'notify',
+            ownDefinitionEnvelope: envelope }], { beforeWithNames: true });
+        } finally {
+          request.mockRestore();
+          vi.mocked(axios.get).mockImplementation(get);
+        }
+      }
       const credentials = bindPressedRestrictedStartToCredentials({ token, encryption: null }, runId,
-        'bob', null, { providers, providerKeys });
+        'bob', null, { providers, providerKeys }, { defaultsByAgentTargetKey: {}, accounts: [], providers, providerKeys,
+          ...(sessionStartRules.length ? { sessionStartRules } : {}), startEnvironments });
       const creationKey = `workflow:${runId}:step`;
       const machineAdmission = { actorAccountId: 'bob', custodianAccountId: 'alice', machineId,
         installationId: installation.installationId, role: 'use' as const, encryptionMode: 'plain' as const };
@@ -641,6 +715,7 @@ describe('prepareHeldWorkflowSessionStart', () => {
         }
         if (path === '/v1/sessions') {
           expect(sent).toMatchObject({ encryptionMode: 'plain', originKind: 'run_step', originRunId: runId, workDepth: 1, dataEncryptionKey: null });
+          f?.rows.set(creationKey, createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain' }));
           return { status: 200, data: { created: true, session: { id: sessionId, encryptionMode: 'plain' } } };
         }
         expect(config?.headers?.[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]).toBeDefined();
@@ -659,27 +734,60 @@ describe('prepareHeldWorkflowSessionStart', () => {
         expect(JSON.stringify(grant)).not.toContain('fixture-work-key');
         expect(await openMachineSessionSecretGrantV1({ sessionId, machineId, installationId: installation.installationId,
           issuer: { homeId, accountId: 'bob' }, grant, installationXWingSeed: await readOrCreateInstallationXWingSeed(installation),
-          sessionCipher: null })).toEqual({ kind: 'startEnvironment', values: { HAPPIER_SESSION_PROVIDER_KEY_1: 'fixture-work-key' } });
+          sessionCipher: null })).toEqual({ kind: 'startEnvironment', values: {
+          HAPPIER_SESSION_PROVIDER_KEY_1: 'fixture-work-key', RUN_TOKEN: 'fixture-guest-variable',
+        } });
         return { status: 200, data: { ok: true, grants: [] } };
       });
       const input = projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse({ creationKey,
         executionTarget: { serverId: configuration.activeServerId, machineId }, directory: { kind: 'path', path: process.cwd() },
-        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }, modelSelection: model('work'),
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }, modelSelection: model('work'), profileId: launchProfile.id,
       }));
-      const { authorization } = await prepareHeldWorkflowSessionStart({ credentials, runId, creationKey, workDepth: 1,
-        admission: { input, context: { machineAdmission } }, pressed: {
+      const started = await prepareHeldWorkflowSessionStart({ credentials, runId, creationKey, workDepth: 1,
+        admission: { input, context: f ? await f.resolveContext() : { machineAdmission } }, pressed: {
           runId, accountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null },
         }, serverId: configuration.activeServerId, serverIdentityId: homeId, serverHttpBaseUrl: 'http://home.test',
         machineId, installation, isCurrent: async () => true, isAcceptedStep: key => key === creationKey });
+      const { authorization } = started;
+      if (which === 'different filter') {
+        const unavailable = () => { throw new Error('Unexpected Account automation operation'); };
+        const port = createCliActionAutomationPortV1({ token, serverHttpBaseUrl: 'http://home.test',
+          checks: { prepareMatching: unavailable, resolveConsent: unavailable, allowConsent: unavailable } });
+        await expect(port.select({ ...started.admission, actionId: SESSION_SPAWN_NEW_ACTION_ID_V1 })).resolves.toMatchObject({
+          status: 'ready', notices: [{ code: 'action_automations_not_checked', reason: 'matching_unavailable' }],
+        });
+      }
       const suppliedStart = readAdmittedSessionStartValues(authorization);
+      expect(suppliedStart?.launchProfile).toEqual(launchProfile);
+      expect(JSON.stringify(authorization)).not.toContain('fixture-guest-variable');
       expect(suppliedStart?.provider).toMatchObject({ machineId, catalog: { connections: [{ id: 'work' }] } });
       expect(JSON.stringify(suppliedStart)).not.toMatch(/fixture-work-key|other|elsewhere/u);
-      expect(suppliedStart?.secretEnvironmentNames).toEqual(['HAPPIER_SESSION_PROVIDER_KEY_1']);
+      expect(suppliedStart?.secretEnvironmentNames).toEqual(['RUN_TOKEN', 'HAPPIER_SESSION_PROVIDER_KEY_1']);
       const authority = readRestrictedSessionHttpAuthority(authorization, token);
       expect(authority?.projection.accountId).toBe('bob');
       if (!authority) throw new Error('No scoped Session authority');
-      expect(await commitRestrictedDaemonSessionBirth({ authorization, authority, token,
-        metadata: { path: process.cwd(), host: 'local', machineId } })).toMatchObject({ sessionId: 'plain-step-session' });
+      const commit = () => commitRestrictedDaemonSessionBirth({ authorization, authority, token,
+        metadata: { path: process.cwd(), host: 'local', machineId } });
+      if (f) {
+        f.launch = async (_started, options) => {
+          if (!options) throw new Error('Expected the daemon to supply the Session launch options');
+          const birth = await commit();
+          if (!birth) throw new Error('Expected the daemon to create the guest Session');
+          return { ok: true, session: { sessionId: birth.sessionId, created: birth.created,
+            sessionCreationOutcome: { disposition: birth.created ? 'created' : 'rejoined',
+              organizationPlacement: birth.organizationPlacement },
+            attachPayload: { v: 2, encryptionMode: 'plain' }, options } };
+        };
+        if (which === 'matching rule') {
+          await expect(runStartup(f, started, credentials)).rejects.toMatchObject(stepStartRefusal);
+          expect(f.rows.size).toBe(0);
+        } else {
+          await expect(runStartup(f, started, credentials)).resolves.toMatchObject({ sessionId });
+          expect(f.rows.size).toBe(1);
+        }
+        return;
+      }
+      expect(await commit()).toMatchObject({ sessionId });
       expect(posts.slice(1)).toEqual(['/v1/sessions', `/v1/access-keys/${sessionId}/${machineId}`,
         `/v1/sessions/${sessionId}/machine-secret-grants`]);
       post.mockRestore();
@@ -2272,14 +2380,18 @@ describe('prepareHeldWorkflowSessionStart', () => {
       const credentials = bindHeldWorkflowRun({ ...f.guest }, { runId, birth: {
         ...f.held.heldWorkflowRun!.birth,
         launchProfiles: profiles.map(({ id }) => RestrictedStartLaunchProfileV1Schema.parse({
-          id, name: id, environmentVariables: [], createdAt: 1, updatedAt: 1, version: '1.0.0', isBuiltIn: false,
+          id, name: id, environmentVariables: [{ name: 'WORK_MODE', value: id }],
+          createdAt: 1, updatedAt: 1, version: '1.0.0', isBuiltIn: false,
         })),
         signIns: { defaultsByAgentTargetKey: {}, accounts: [],
           startEnvironments: sealed },
       } });
       for (const { id, values } of profiles) {
         const prepared = await f.prepare(credentials, `workflow:${runId}:${id}`, undefined, undefined, undefined, undefined, id);
-        expect(readRestrictedSessionBirthCarrier(prepared.authorization)?.startValues?.secretEnvironmentNames).toEqual(Object.keys(values));
+        expect(readRestrictedSessionBirthCarrier(prepared.authorization)?.startValues).toMatchObject({
+          launchProfile: { id, environmentVariables: [{ name: 'WORK_MODE', value: id }] },
+          secretEnvironmentNames: Object.keys(values),
+        });
         const started = await f.launch(prepared);
         if (!started.ok) throw new Error(JSON.stringify(started.result));
         expect(started.session.restrictedEnvironment).toEqual(values);

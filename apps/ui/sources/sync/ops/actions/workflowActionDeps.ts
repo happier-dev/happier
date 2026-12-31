@@ -301,7 +301,7 @@ export function createUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflo
     const checkRetryApproval: UiWorkflowAction['checkRetryApproval'] = args => read().checkRetryApproval(args);
     const prepareRunUpdateApproval: UiWorkflowAction['prepareRunUpdateApproval'] = args => read().prepareRunUpdateApproval(args);
     const resolveStartContext: UiWorkflowAction['resolveStartContext'] = args => read().resolveStartContext(args);
-    const openOwnActionTriggers: UiWorkflowAction['openOwnActionTriggers'] = references => read().openOwnActionTriggers(references);
+    const openOwnActionTriggers: UiWorkflowAction['openOwnActionTriggers'] = (references, options) => read().openOwnActionTriggers(references, options);
     const turnOffPrivateProvisionWorkflows: UiWorkflowAction['turnOffPrivateProvisionWorkflows'] = signal => read().turnOffPrivateProvisionWorkflows(signal);
     const reconcileWebhookEndpointPermissions: UiWorkflowAction['reconcileWebhookEndpointPermissions'] =
         (webhookEndpointId, signal) => read().reconcileWebhookEndpointPermissions(webhookEndpointId, signal);
