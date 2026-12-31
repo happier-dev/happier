@@ -9,7 +9,7 @@ import { measureMountedCollections } from '@/dev/testkit/render/renderInCollecti
 import {
   createProcessesAnswer,
   PROCESSES_FIXTURE_BYTES,
-} from '@/components/machines/processes/testkit/processesAnswerFixture';
+} from '@/dev/testkit/fixtures/processesAnswerFixture';
 
 import { ItemList } from '@/components/ui/lists/ItemList';
 

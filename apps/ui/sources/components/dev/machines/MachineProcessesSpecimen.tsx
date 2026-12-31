@@ -5,7 +5,7 @@ import type { MachineVitalsSampleV1 } from '@happier-dev/protocol/machines/vital
 import { ProcessesCollection, useProcessesCollectionModel } from '@/components/machines/processes/ProcessesCollection';
 import { buildProcessesSummaryRows, useProcessesCollectionAnatomy } from '@/components/machines/processes/processesCollectionAnatomy';
 import { buildMachineProcessesView, selectMachineProcessesTotals, type ProcessesSort } from '@/components/machines/processes/processesPresentation';
-import { createProcessesAnswer, PROCESSES_FIXTURE_BYTES } from '@/components/machines/processes/testkit/processesAnswerFixture';
+import { createProcessesAnswer, PROCESSES_FIXTURE_BYTES } from '@/dev/testkit/fixtures/processesAnswerFixture';
 import { ProcessesControllerContext, type ProcessesController } from '@/components/machines/processes/useProcessesController';
 import { MachineUsingTheMost } from '@/components/machines/vitals/MachineUsingTheMost';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';

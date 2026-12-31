@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { createProcessesAnswer, processRow } from './testkit/processesAnswerFixture';
+import { createProcessesAnswer, processRow } from '@/dev/testkit/fixtures/processesAnswerFixture';
 import {
   buildMachineProcessesView,
   isProcessRowEmphasized,

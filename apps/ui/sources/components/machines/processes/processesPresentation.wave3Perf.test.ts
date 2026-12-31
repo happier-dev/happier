@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { OwnerRowV1, ProcessRowV1 } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
-import { createProcessesAnswer, processRow } from './testkit/processesAnswerFixture';
+import { createProcessesAnswer, processRow } from '@/dev/testkit/fixtures/processesAnswerFixture';
 import { buildMachineProcessesView } from './processesPresentation';
 
 describe('W3-15 processesPresentation linear-time owner/tree building', () => {

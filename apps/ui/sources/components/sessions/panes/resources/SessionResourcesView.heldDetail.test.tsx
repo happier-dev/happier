@@ -21,7 +21,7 @@ const { CorePluginUiPresentationScope } = await import('@/components/plugins/sur
 const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
 const { useProcessesController } = await import('@/components/machines/processes/useProcessesController');
 const { buildMachineProcessesView } = await import('@/components/machines/processes/processesPresentation');
-const { createProcessesAnswer, processRow } = await import('@/components/machines/processes/testkit/processesAnswerFixture');
+const { createProcessesAnswer, processRow } = await import('@/dev/testkit/fixtures/processesAnswerFixture');
 const { SessionResourcesBody } = await import('./SessionResourcesView');
 // The hosted Session's viewer scope is selected by a lazy import in the real destination.
 await import('@/components/sessions/viewer/SessionViewerDestinationScope');

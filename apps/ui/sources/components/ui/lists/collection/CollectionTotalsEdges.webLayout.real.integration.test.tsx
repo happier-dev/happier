@@ -11,7 +11,7 @@ import { HAPPIER_PAGE_METRICS, HappierBodyEdgeContext, HappierColumnEdgeContext,
 import { installWebLayoutBridge, measureWebLayout } from '@/dev/testkit/render/measureWebLayout';
 import { buildProcessesSummaryRows } from '@/components/machines/processes/processesCollectionAnatomy';
 import { buildMachineProcessesView, selectMachineProcessesTotals } from '@/components/machines/processes/processesPresentation';
-import { createProcessesAnswer } from '@/components/machines/processes/testkit/processesAnswerFixture';
+import { createProcessesAnswer } from '@/dev/testkit/fixtures/processesAnswerFixture';
 import { MachineProcessesWidgetRows } from '@/components/machines/widgets/machineProcessesWidgetParts';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ListPresentationProvider, SidePaneBodyProvider } from '@/components/ui/lists/listPresentation';

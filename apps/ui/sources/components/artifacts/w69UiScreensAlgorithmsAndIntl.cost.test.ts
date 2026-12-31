@@ -16,7 +16,7 @@ import { sortSessionSelectionCandidates } from '@/components/sessions/selection/
 import { buildStorageDiskLevel } from '@/components/machines/storage/storageDiskModel';
 import * as storagePileModel from '@/components/machines/storage/storagePileModel';
 import { buildMachineProcessesView } from '@/components/machines/processes/processesPresentation';
-import { createProcessesAnswer, processRow } from '@/components/machines/processes/testkit/processesAnswerFixture';
+import { createProcessesAnswer, processRow } from '@/dev/testkit/fixtures/processesAnswerFixture';
 import { buildSessionViewShellSessionSignature } from '@/components/sessions/shell/sessionViewStableSession';
 import {
     buildVisibleSessionNavigationEntries,

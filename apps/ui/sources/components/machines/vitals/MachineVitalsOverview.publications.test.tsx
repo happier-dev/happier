@@ -10,7 +10,7 @@ import { createMachineFixture, renderScreen, standardCleanup } from '@/dev/testk
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
-import { createProcessesAnswer } from '@/components/machines/processes/testkit/processesAnswerFixture';
+import { createProcessesAnswer } from '@/dev/testkit/fixtures/processesAnswerFixture';
 import { measureMountedCollections } from '@/dev/testkit/render/renderInCollectionLayout';
 import { WidgetPresentationProvider } from '@happier-dev/plugin-ui';
 import { CapacityBar } from '@happier-dev/plugin-ui/presentation';

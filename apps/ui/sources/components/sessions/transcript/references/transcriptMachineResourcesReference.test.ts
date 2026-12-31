@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { getActionSpec } from '@happier-dev/protocol/actions';
 
-import { createProcessesAnswer } from '@/components/machines/processes/testkit/processesAnswerFixture';
+import { createProcessesAnswer } from '@/dev/testkit/fixtures/processesAnswerFixture';
 
 import { readTranscriptMachineResourcesCall } from './transcriptMachineResourcesReference';
 

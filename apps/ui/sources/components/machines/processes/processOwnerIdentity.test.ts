@@ -7,7 +7,7 @@ import { setScreenSharingPrivacyActive } from '@/desktop/capture/useNativeRecord
 import { t } from '@/text';
 import type { OwnerRowV1 } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
 
-import { processRow } from './testkit/processesAnswerFixture';
+import { processRow } from '@/dev/testkit/fixtures/processesAnswerFixture';
 import { describeEndedOwner, describeOwnerFallbackTitle, describeProcessIdentity, describeProcessListIdentity, useProcessOwnerStatus, useProcessOwnerTitles } from './processOwnerIdentity';
 
 function terminalOwner(members: OwnerRowV1['members']): OwnerRowV1 {

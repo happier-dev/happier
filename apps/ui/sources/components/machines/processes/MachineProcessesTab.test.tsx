@@ -47,7 +47,7 @@ import {
   createProcessesAnswer,
   processRow,
   PROCESSES_FIXTURE_BYTES,
-} from './testkit/processesAnswerFixture';
+} from '@/dev/testkit/fixtures/processesAnswerFixture';
 
 // Instrument the React boundary while running the real hooks and subscription owners.
 vi.mock('react', { spy: true });

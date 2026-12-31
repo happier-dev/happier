@@ -24,7 +24,7 @@ import type { Machine } from '@/sync/domains/state/storageTypes';
 import {
   createProcessesAnswer,
   PROCESSES_FIXTURE_BYTES,
-} from '@/components/machines/processes/testkit/processesAnswerFixture';
+} from '@/dev/testkit/fixtures/processesAnswerFixture';
 
 installDisconnectedServerSocketBoundary();
 const transport = vi.hoisted(() => ({ rpc: vi.fn() }));
