@@ -8,9 +8,12 @@ import type { TodoReadinessV1 } from '@happier-dev/plugin-sdk/protocol';
 import { TriageTaskStatusLabel } from '../detail/taskFields.js';
 import type { TriageListItemV1 } from './sections.js';
 
-function TaskOwner({ item, text }: Readonly<{ item: TriageListItemV1; text: PluginTranslate }>) {
+function TaskOwner({ item, text, personName }: Readonly<{ item: TriageListItemV1; text: PluginTranslate; personName?: ReadonlyMap<string, string> | undefined }>) {
   const self = useAccountActorName({ kind: 'self' });
-  const owner = item.task?.assigneeLabel;
+  const task = item.task;
+  // A Task saves whose it is by Account: another person's name comes from the people directory, as on the Task's page.
+  const owner = task?.assigneeLabel === undefined && task?.assigneeAccountId !== undefined
+    ? personName?.get(task.assigneeAccountId) : task?.assigneeLabel;
   const label = item.task?.assignedToViewer === true ? self
     : owner === null ? text('plugins.triage.tasks.unassigned', 'Unassigned') : owner;
   // An owner this read could not say leaves the cell blank, as every empty cell is (Collection, owner 2026-12-01 D12).
@@ -37,6 +40,8 @@ export function createTriageTaskColumnsV1(input: Readonly<{
   renderAgent: NonNullable<CollectionAnatomy<TriageListItemV1>['agent']>;
   /** A blocker's short name when the list holds it ("OPS-1170"), else `null`. */
   blockerName?: (blocker: TriageEntryRefV1) => string | null;
+  /** The people the source could only say by Account. */
+  personName?: ReadonlyMap<string, string> | undefined;
 }>): NonNullable<CollectionAnatomy<TriageListItemV1>['fields']> {
   const { audience, locale, text, blockerName } = input;
   type Field = NonNullable<CollectionAnatomy<TriageListItemV1>['fields']>[number];
@@ -57,7 +62,7 @@ export function createTriageTaskColumnsV1(input: Readonly<{
   };
   if (audience === 'everyone') return [status, {
     key: 'owner', title: text('plugins.triage.tasks.column.owner', 'Owner'), leading: true, minWidth: 120, priority: 2,
-    render: (item: TriageListItemV1) => <TaskOwner item={item} text={text} />,
+    render: (item: TriageListItemV1) => <TaskOwner item={item} text={text} personName={input.personName} />,
   }, due];
   return [status, {
     key: 'progress', title: text('plugins.triage.tasks.column.progress', 'Progress'), minWidth: 120, priority: 2,

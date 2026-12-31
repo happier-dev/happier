@@ -24,6 +24,7 @@ import {
   type PluginTranslate,
   type TextTone,
 } from '@happier-dev/plugin-ui';
+import { useTriageAssigneeDirectory } from '@happier-dev/triage-sources/ui';
 import { formatTriageCompactAgeV1, formatTriageTimestampV1, resolveTriageRowFactStatusToneV1 } from '@happier-dev/triage-protocol/v1';
 
 import type { TriageListDisplayRowV1 } from '../marks/pinnedRows.js';
@@ -645,7 +646,7 @@ export function useTriageListAnatomyV1(input: Readonly<{
   pinMarks?: boolean;
 }>): CollectionAnatomy<TriageListItemV1> {
   const text = usePluginTranslation();
-  const { locale, targetedContributions } = useSurfaceContext();
+  const { locale, targetedContributions, accountScope } = useSurfaceContext();
   const { organizing = false, sharedGroupReasons = NO_SHARED_GROUP_REASONS, tasks = false, onTaskApplied = NO_TASK_REREAD, pinMarks = false } = input;
   const withSignal = !tasks;
   const { sortFields, taskItems, taskGroupOf, widgetTaskPresentation, readBlockerName, personalTaskOrder, onTaskOrderOutcome, readSourceDescriptor, taskAudience = 'mine', sorted = false } = input;
@@ -668,6 +669,10 @@ export function useTriageListAnatomyV1(input: Readonly<{
     }
     return JSON.stringify(descriptors);
   }, [readSourceDescriptor, targetedContributions]);
+  // Everyone's Owner column names people, and a Task given to somebody else says them only by Account.
+  const unnamedOwners = React.useMemo(() => !tasks || taskAudience !== 'everyone' ? [] : (taskItems ?? []).flatMap(({ task }) =>
+    task?.assignedToViewer === true || task?.assigneeLabel !== undefined ? [] : task?.assigneeAccountId ?? []), [tasks, taskAudience, taskItems]);
+  const ownerNames = useTriageAssigneeDirectory({ scope: accountScope, happier: unnamedOwners.length > 0, assignedIds: unnamedOwners })?.names;
   const taskItemsRef = React.useRef(taskItems);
   taskItemsRef.current = taskItems;
   const orderByGroup = React.useMemo(() => {
@@ -899,7 +904,7 @@ export function useTriageListAnatomyV1(input: Readonly<{
         );
       },
       ...(tasks ? {
-        fields: createTriageTaskColumnsV1({ audience: taskAudience, locale, text, blockerName,
+        fields: createTriageTaskColumnsV1({ audience: taskAudience, locale, text, blockerName, personName: ownerNames,
           // The Agents lens widens the agent to what its Session is about (lab `tasks-agents`).
           renderAgent: (item: TriageListItemV1) => {
             const state = agent(item);
@@ -977,5 +982,5 @@ export function useTriageListAnatomyV1(input: Readonly<{
         age: text('plugins.triage.surface.column.age', 'Age'),
       },
     };
-  }, [sortFields, fallbackContributionFingerprint, locale, localeCaches, onTaskApplied, organizing, pinMarks, sharedGroupReasons, tasks, taskAudience, text, withSignal, taskGroupOf, widgetTaskPresentation, readBlockerName, personalTaskOrder, onTaskOrderOutcome, readSourceDescriptor, sorted]);
+  }, [sortFields, ownerNames, fallbackContributionFingerprint, locale, localeCaches, onTaskApplied, organizing, pinMarks, sharedGroupReasons, tasks, taskAudience, text, withSignal, taskGroupOf, widgetTaskPresentation, readBlockerName, personalTaskOrder, onTaskOrderOutcome, readSourceDescriptor, sorted]);
 }

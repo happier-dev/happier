@@ -389,6 +389,40 @@ describe('PRs & Issues table columns', () => {
     mounted.push(fixture);
     for (const face of ['Face: account-mara', 'Face: Octavia']) await expect(fixture.getByText(face)).resolves.toBeDefined();
   });
+  it('names the person a Task was given to from the people directory, and leaves a person it doesn\'t know blank', async () => {
+    const base = testkitObservation();
+    const present = testkitPresentOutcome();
+    const observations = [{ assigneeAccountId: 'account-tom' }, { assigneeAccountId: 'account-gone' }].map((owner, index) => ({
+      ...base, entryRef: testkitEntryRef({ kindId: 'issue', entryId: String(index) }),
+      outcome: { ...present, snapshot: { ...present.snapshot, ...owner } } }));
+    const window = foldTriageListWindow({ observations, lanes: [], configuredSourcesStatus: 'complete',
+      activeSourceInstanceIds: [base.sourceInstanceId], lens: TRIAGE_LIST_DEFAULT_LENS_V1, assembledAtMs: base.observedAtMs });
+    const items = planTriageListItemsV1({ rows: window.rows, pins: [], workflowSubjectOf: () => 'issue',
+      tasks: { audience: 'everyone', isTask: () => true, hasSessions: () => false } });
+    function Faces({ children }: React.PropsWithChildren) {
+      const host = useOptionalPluginUiPresentationHost()!;
+      return <PluginUiPresentationHostProviderInternal host={{ ...host,
+        renderAvatar: input => <Text value={`Face: ${input.accountId ?? input.name}`} /> }}>{children}</PluginUiPresentationHostProviderInternal>;
+    }
+    let fixture!: PluginUiTestkit;
+    await act(async () => {
+      fixture = await createPluginUiTestkit({ identity: { instanceId: 'owner-given', mountNonce: 'owner-given' },
+        authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+        surface: defineUiSurface(() => {
+          const anatomy = useTriageListAnatomyV1({ tasks: true, taskAudience: 'everyone', taskItems: items });
+          const owner = anatomy.fields?.find(field => field.key === 'owner');
+          return <Faces>{items.map(item => <React.Fragment key={item.key}>{owner?.render(item)}</React.Fragment>)}</Faces>;
+        }),
+        surfaceContext: createSurfaceContextFixture({ accountScope: { serverId: 'home', accountId: 'viewer' } }),
+        adapter: createPluginUiRnwSemanticSurfaceAdapter({
+          peopleDirectory: () => ({ status: 'ready', retry: () => undefined, people: [{ accountId: 'account-tom', name: 'Tom' }] }) }),
+        handlers: {},
+      });
+    });
+    mounted.push(fixture);
+    for (const words of ['Tom', 'Face: account-tom']) await expect(fixture.getByText(words)).resolves.toBeDefined();
+    for (const words of ['account-gone', 'Face: account-gone', 'Unassigned']) await expect(fixture.queryByText(words)).resolves.toBeUndefined();
+  });
   it("gives a task's list row its one loudest fact: an agent asking, then an urgent due date, Blocked, then a working agent", async () => {
     const base = testkitObservation();
     const present = testkitPresentOutcome();
