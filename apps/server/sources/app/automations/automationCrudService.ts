@@ -1,3 +1,4 @@
+import { automationTriggerSuccessorPrefix } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { MANAGED_RENTAL_OWNER_WAKE_REQUIRED } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
 import { readManagedWakeTargetBindingInTx } from '@/app/machines/managed/managedWakeBinding';
 import { activateWorkflowRunFileConversionsInTx, matchWorkflowRunFileConversionsInTx, readWorkflowRunReportFileIdsInTx, type PreparedWorkflowRunFileConversions } from '@/app/workflows/workflowRunFileEncryptionConversion';
@@ -5862,6 +5863,23 @@ async function prepareAutomationCrudPoolSelections(params: AutomationCrudPoolPre
     return new Map([[params.accountId, selected]]);
 }
 
+/** Resolve the identity before the authoring client seals a new trigger definition. */
+export async function resolveAutomationTriggerSuccessor(accountId: string, triggerId: string): Promise<string> {
+    const prefix = automationTriggerSuccessorPrefix(triggerId);
+    const rows = await db.automationTrigger.findMany({
+        where: { automation: { accountId }, OR: [{ id: triggerId }, { id: { startsWith: prefix } }] },
+        select: { id: true, deletedAt: true, automation: { select: { deletedAt: true } } },
+    });
+    const active = rows.find(row => row.deletedAt === null && row.automation.deletedAt === null);
+    if (active) return active.id;
+    const retired = new Set(rows.map(({ id }) => id));
+    let candidate = triggerId;
+    for (let generation = 1; retired.has(candidate); generation++) {
+        candidate = `${prefix}${generation}`;
+    }
+    return candidate;
+}
+
 export async function createAutomation(params: AutomationCrudPoolPreflight & {
     accountId: string;
     authentication?: DeploymentAuthentication;
@@ -5925,6 +5943,10 @@ export async function createAutomation(params: AutomationCrudPoolPreflight & {
                 select: { id: true },
             });
             if (identityIsBound) throw new AutomationDefinitionCreateConflictError();
+            if (await db.automationTrigger.findFirst({
+                where: { id: { in: currentInput.triggers.map(({ triggerId }) => triggerId) } },
+                select: { id: true },
+            })) throw new AutomationDefinitionCreateConflictError();
             throw error;
         }
         return rejoined;
@@ -7224,6 +7246,13 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
         // The locked publication audience and complete revision census protect this save.
         isolationLevel: "ReadCommitted",
         transactionClass: "automation-definition-reconcile",
+    }).catch(async (error: unknown) => {
+        if (!isPrismaErrorCode(error, "P2002")) throw error;
+        const newTriggerIds = params.input.triggers.flatMap(item => item.kind === "new" ? [item.triggerId] : []);
+        if (newTriggerIds.length > 0 && await db.automationTrigger.findFirst({
+            where: { id: { in: newTriggerIds } }, select: { id: true },
+        })) throw new AutomationTriggerMutationConflictError();
+        throw error;
     });
 }
 

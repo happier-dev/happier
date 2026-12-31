@@ -13,6 +13,8 @@ import {
     type WorkflowTriggerWriteResult,
 } from '@/sync/domains/workflows/workflowTriggerActions';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { captureActionAccountTransport } from '@/sync/ops/actions/actionAccountContext';
+import { readAutomationTriggerSuccessor } from '@/sync/api/automations/apiAutomations';
 import { useWorkflowTriggerSets } from '@/components/workflows/triggers/useWorkflowTriggerSets';
 
 import { prepareAssignmentAutomationSeed } from './assignmentAutomation';
@@ -67,6 +69,15 @@ export function useAssignmentAutomation(workflow: SavedWorkflow | null, accountL
         readCurrent: () => readAssignmentAutomation(readCurrentSets(), workflow) };
 }
 
+async function resolveAssignmentTriggerId(triggerId: AutomationTriggerId, accountLifetime: ServerAccountScopeLifetime, signal?: AbortSignal) {
+    const account = await captureActionAccountTransport(accountLifetime.scope, signal);
+    try {
+        return await readAutomationTriggerSuccessor(account.credentials, triggerId, { ...account, accountLifetime, serverId: accountLifetime.scope.serverId }, signal);
+    } finally {
+        account.dispose();
+    }
+}
+
 /** Open the retained trigger definition when restoring a source's editor input. */
 export async function loadAssignmentSource(automationId: string, triggerId: AutomationTriggerId,
     options?: Parameters<typeof listWorkflowTriggerPage>[1]) {
@@ -93,7 +104,7 @@ function closeAppliedSetup(change: SourceChange) {
 }
 
 /** The ordinary trigger Actions join sources to this Workflow's single saved Account Automation. */
-export async function saveAssignmentAutomation(input: AssignmentAutomationSave, options?: WriteOptions) {
+export async function saveAssignmentAutomation(input: AssignmentAutomationSave, options: WriteOptions & Readonly<{ accountLifetime: ServerAccountScopeLifetime }>) {
     let set = input.previousSet;
     const choices = { maxActiveRuns: input.maxActiveRuns, roleOverrides: input.roleOverrides };
     const appliedTriggerIds: AutomationTriggerId[] = [];
@@ -113,10 +124,11 @@ export async function saveAssignmentAutomation(input: AssignmentAutomationSave, 
         for (const change of pending) {
             let receipt: WorkflowTriggerWriteResult;
             if (change.kind === 'add') {
+                const triggerId = await resolveAssignmentTriggerId(change.triggerId, options.accountLifetime, options.signal);
                 receipt = await addWorkflowTrigger({
                     workflow: input.workflow, project: set?.project ?? input.project,
                     trigger: change.trigger, ...(!set ? choices : {}),
-                }, { ...options, newTriggerId: change.triggerId });
+                }, { ...options, newTriggerId: triggerId });
             } else {
                 if (!set) return { kind: 'sourceUnavailable', set, appliedTriggerIds } as const;
                 let patch: Parameters<typeof updateWorkflowTrigger>[0]['patch'];
@@ -131,7 +143,7 @@ export async function saveAssignmentAutomation(input: AssignmentAutomationSave, 
                 }, { ...options, previousSet: set });
             }
             set = receipt.set;
-            appliedTriggerIds.push(change.triggerId);
+            appliedTriggerIds.push(receipt.triggerId ?? change.triggerId);
             pending = pending.slice(1);
             closeAppliedSetup(change);
             if (receipt.postWriteFailure) return { kind: 'postWriteFailure', set, appliedTriggerIds, failure: receipt.postWriteFailure } as const;

@@ -30,7 +30,7 @@ import { AUTOMATION_V3_RUN_DETAIL_MANAGED_RENTAL_WAKE_HOLD_QUERY, AUTOMATION_V3_
 import { AutomationExecutionRunLifecycleReportRequestSchema, AutomationExecutionRunLifecycleSourcesResponseSchema } from '@happier-dev/protocol/automations/automationRunLifecycle';
 import { WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
 import { AutomationManualIdempotencyKeyV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceV1';
-import { AutomationTriggerIdSchema, AutomationTriggerRevisionSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import { AutomationTriggerIdSchema, AutomationTriggerRevisionSchema, AutomationTriggerSuccessorRequestSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { type AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import { type Fastify } from "../../types";
 import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol/plugins/installations/manifests';
@@ -82,6 +82,7 @@ import {
     listAutomationDefinitionsPage,
     hasVisibleStandaloneWorkflowSpendingTriggerInTx,
     reconcileAutomationDefinition,
+    resolveAutomationTriggerSuccessor,
     runAutomationNow,
     setAutomationEnabled,
     updateAutomation,
@@ -286,7 +287,7 @@ const hostedWorkflowSiteQuery = { [AUTOMATION_V3_HOSTED_WORKFLOW_SITE_QUERY]: z.
 
 const AutomationDefinitionQueryRequestSchema = z.union([
     AutomationDefinitionListRequestSchema, AutomationDefinitionDetailsRequestSchema, AutomationSchedulePreviewRequestSchema,
-    AutomationTriggerEventDeclarationsRequestSchema, AutomationSavedHealthWatchersRequestV1Schema,
+    AutomationTriggerSuccessorRequestSchema, AutomationTriggerEventDeclarationsRequestSchema, AutomationSavedHealthWatchersRequestV1Schema,
 ]);
 
 const PROVISION_BROKER_UNAVAILABLE = 'automation_broker_unavailable' satisfies WorkflowOperationErrorCodeV1;
@@ -386,6 +387,9 @@ export function registerAutomationV3Routes(
             }
             if ('proposedSchedule' in query) {
                 return previewAutomationSchedule(query.proposedSchedule, new Date(), undefined, includeUpcomingOccurrences);
+            }
+            if ('successorTriggerId' in query) {
+                return { triggerId: await resolveAutomationTriggerSuccessor(accountId, query.successorTriggerId) };
             }
             if ('triggerEventDeclarations' in query) return await readAutomationTriggerEventDeclarations(accountId, query);
             if (!('details' in query) && query.workflowSummaries === true) {

@@ -7,7 +7,7 @@ import { readOrCreateAssignmentWorkflow } from '../editor/readOrCreateAssignment
 import { resolveAssignmentSourceFailure } from '../editor/resolveAssignmentSourceFailure';
 import { formatAutomationSourceStatusWarning } from '../list/automationListFormatting';
 import { loadAssignmentAutomation, useAssignmentAutomation } from '../editor/assignmentAutomationActions';
-import { applyAssignmentStart, assignmentStartTriggerId, type AssignmentStartInput, type AssignmentStartSource } from './assignmentStartActions';
+import { applyAssignmentStart, assignmentStartTriggerId, findAssignmentStartTrigger, type AssignmentStartInput, type AssignmentStartSource } from './assignmentStartActions';
 import { readAssignmentSourcePresentation } from './assignmentStartSource';
 
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -199,7 +199,7 @@ export function useAssignmentStart({
                     failed: failure !== undefined,
                     source: {
                         id: source.id,
-                        on: result.set?.triggers.some(trigger => trigger.id === triggerId && trigger.enabled) ?? false,
+                        on: findAssignmentStartTrigger(result.set, triggerId)?.enabled === true,
                         ...readAssignmentSourcePresentation(source, failure),
                     },
                 };
@@ -223,8 +223,7 @@ export function useAssignmentStart({
         responderId: readResponderId(automation.set?.context?.roleOverrides ?? []),
         project: selectedProject, computer: selectedComputer, responders,
         sources: sources?.map(source => {
-            const triggerId = workflow ? assignmentStartTriggerId(workflow.workflow, source.id) : null;
-            const trigger = automation.set?.triggers.find(row => row.id === triggerId);
+            const trigger = workflow ? findAssignmentStartTrigger(automation.set, assignmentStartTriggerId(workflow.workflow, source.id)) : null;
             return { id: source.id, sourceName: source.sourceName, place: source.place,
                 ...readAssignmentSourcePresentation(source), checkout: source.checkout, on: trigger?.enabled === true };
         }) ?? [],

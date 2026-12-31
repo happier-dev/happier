@@ -18,6 +18,17 @@ export const AutomationTriggerIdSchema = lazyZodSchema(() => asProtocolZod(Autom
   .brand<'AutomationTriggerId'>());
 export type AutomationTriggerId = z.infer<typeof AutomationTriggerIdSchema>;
 
+/** The fixed first ID of a trigger that can be recreated after retirement. */
+export const AutomationTriggerSuccessorRequestSchema = lazyZodSchema(() => z.strictObject({
+  successorTriggerId: z.uuid(),
+}));
+export const AutomationTriggerSuccessorResponseSchema = lazyZodSchema(() => z.strictObject({
+  triggerId: AutomationTriggerIdSchema,
+}));
+export function automationTriggerSuccessorPrefix(triggerId: string): string {
+  return `${triggerId}:`;
+}
+
 /** Existing persisted parent/child locator, independent of a source's private config. */
 export const AutomationTriggerReferenceV1Schema = lazyZodSchema(() => z.strictObject({
   automationId: asProtocolZod(AutomationIdV1Schema), triggerId: AutomationTriggerIdSchema,

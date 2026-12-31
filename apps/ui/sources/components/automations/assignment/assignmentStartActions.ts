@@ -1,4 +1,4 @@
-import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import { AutomationTriggerIdSchema, automationTriggerSuccessorPrefix } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import type { PluginDiagnosticRemediationV1 } from '@happier-dev/protocol/daemon/pluginContributionIntrospection';
 import { v5 as uuidV5 } from 'uuid';
 
@@ -59,6 +59,11 @@ export function assignmentStartTriggerId(workflow: SaveInput['workflow'], source
     return AutomationTriggerIdSchema.parse(uuidV5(JSON.stringify([workflow, sourceId]), uuidV5.URL));
 }
 
+export function findAssignmentStartTrigger(set: SavedSet, triggerId: ReturnType<typeof assignmentStartTriggerId>) {
+    const prefix = automationTriggerSuccessorPrefix(triggerId);
+    return set?.triggers.find(row => row.id === triggerId || row.id.startsWith(prefix));
+}
+
 /** The Home's own refusal to save a source strangers can write to without the person's answer. */
 function asksForStrangerChoice(error: unknown) {
     const details = error instanceof WorkflowActionError ? error.rawDetails : null;
@@ -94,13 +99,13 @@ export async function applyAssignmentStart({
             const requested = input.sources[source.id];
             if (requested === undefined) continue;
             const triggerId = assignmentStartTriggerId(workflow, source.id);
-            const saved = set?.triggers.find(row => row.id === triggerId);
+            const saved = findAssignmentStartTrigger(set, triggerId);
             if (saved) {
                 if (requested && !saved.enabled && source.kind === 'unavailable') {
                     failures.push({ id: source.id, failure: source.failure });
                     continue;
                 }
-                if (saved.enabled !== requested) changes.push({ kind: requested ? 'enable' : 'disable', triggerId });
+                if (saved.enabled !== requested) changes.push({ kind: requested ? 'enable' : 'disable', triggerId: saved.id });
             } else if (requested) {
                 if (source.kind === 'unavailable') {
                     failures.push({ id: source.id, failure: source.failure });

@@ -1562,6 +1562,72 @@ describe("automationCrudService (integration)", () => {
         expect(detailEventTrigger!).toHaveProperty("definitionEnvelope", privateEnvelope);
     });
 
+    it.each(["trigger", "Automation"] as const)("saves a new trigger after deleting the old %s", async deletion => {
+        const owner = await db.account.create({ data: { encryptionMode: "plain" } });
+        const other = await db.account.create({ data: { encryptionMode: "plain" } });
+        const automationId = randomUUID();
+        const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
+        const trigger = intervalTrigger(60_000);
+        await withAuthenticatedTestApp(registerAutomationV3Routes, async app => {
+            const headers = { "x-test-user-id": owner.id };
+            const input = {
+                automationId, name: "Assignment starter", description: null, enabled: false,
+                executionRecipe: currentRecipe(1), assignments: [], triggers: [{ triggerId, trigger }],
+            };
+            const create = (payload: typeof input) => app.inject({ method: "POST", url: "/v3/automations", headers, payload });
+            const resolve = (accountId: string) => app.inject({
+                method: "POST", url: "/v3/automations/query", headers: { "x-test-user-id": accountId },
+                payload: { successorTriggerId: triggerId },
+            });
+            const saved = await create(input);
+            expect(saved.statusCode, saved.body).toBe(200);
+            const scheduledAt = new Date();
+            const recorded = await db.automationRun.create({ data: {
+                automationId, triggerId, accountId: owner.id, state: "missed", scheduledAt, dueAt: scheduledAt,
+                causeKind: "trigger", causeTriggerKind: "schedule", causeTriggerRevision: saved.json().triggers[0].revision,
+                causeOccurredAt: scheduledAt, causeScheduledFor: scheduledAt, occurrenceKey: randomUUID(),
+            } });
+            const removed = await app.inject({
+                method: "DELETE", headers,
+                url: deletion === "trigger" ? `/v3/automations/${automationId}/triggers` : `/v3/automations/${automationId}`,
+                ...(deletion === "trigger" ? { payload: { triggerId, expectedRevision: saved.json().triggers[0].revision } } : {}),
+            });
+            expect(removed.statusCode, removed.body).toBe(200);
+            const stale = await create({ ...input, automationId: randomUUID() });
+            expect(stale.statusCode, stale.body).toBe(409);
+            const next = await resolve(owner.id);
+            expect(next.statusCode, next.body).toBe(200);
+            const replacement = AutomationTriggerIdSchema.parse(next.json().triggerId);
+            expect(replacement).not.toBe(triggerId);
+            expect((await resolve(other.id)).json()).toEqual({ triggerId });
+            if (deletion === "trigger") {
+                const expectedTemplateVersion: number = removed.json().templateVersion;
+                const reconcile = (id: typeof triggerId) => app.inject({
+                    method: "PUT", url: `/v3/automations/${automationId}`, headers,
+                    payload: {
+                        expectedTemplateVersion, name: input.name, description: null, enabled: false,
+                        assignments: [], triggers: [{ kind: "new", triggerId: id, trigger }], removedTriggers: [],
+                    },
+                });
+                const staleEdit = await reconcile(triggerId);
+                expect(staleEdit.statusCode, staleEdit.body).toBe(409);
+                const together = await Promise.all([reconcile(replacement), reconcile(replacement)]);
+                expect(together.map(response => response.statusCode).sort()).toEqual([200, 409]);
+            } else {
+                const second = { ...input, automationId: randomUUID(), triggers: [{ triggerId: replacement, trigger }] };
+                const together = await Promise.all([create(second), create(second)]);
+                for (const response of together) expect(response.statusCode, response.body).toBe(200);
+                const collision = await create({ ...second, automationId: randomUUID() });
+                expect(collision.statusCode, collision.body).toBe(409);
+            }
+            expect((await resolve(owner.id)).json()).toEqual({ triggerId: replacement });
+            expect(await db.automationRun.findUnique({ where: { id: recorded.id } })).toEqual(recorded);
+            expect(await db.automationTrigger.count({ where: { id: replacement } })).toBe(1);
+            expect(await db.automationTrigger.findUnique({ where: { id: triggerId } }))
+                .toMatchObject({ automationId, enabled: false });
+        });
+    });
+
     it("rejoins an identical client-identified Automation create after response loss", async () => {
         const account = await db.account.create({
             data: { encryptionMode: "plain" },

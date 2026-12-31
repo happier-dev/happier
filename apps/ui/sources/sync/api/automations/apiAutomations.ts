@@ -10,7 +10,9 @@ import {
 } from '@happier-dev/protocol/usage/workSpendingLimitV1';
 import { serverFetch } from '@/sync/http/client';
 import { automationOccurrenceRequest, type AutomationOccurrenceActionId, type AutomationOccurrenceInput } from '@happier-dev/protocol/automations/occurrenceActions';
-import type { AutomationTriggerReferenceV1 } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import {
+    AutomationTriggerSuccessorRequestSchema, AutomationTriggerSuccessorResponseSchema, type AutomationTriggerReferenceV1,
+} from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import {
     sharedChartCheckConsentPathV1,
     SharedChartCheckConsentMutationV1Schema,
@@ -282,6 +284,15 @@ export async function readAutomationTriggerEventDeclarations(credentials: AuthCr
         body: JSON.stringify(AutomationTriggerEventDeclarationsRequestSchema.parse(input)),
     }, { includeAuth: false }, context, context?.request ?? serverFetch, credentials);
     return AutomationTriggerEventDeclarationsResponseSchema.parse(raw);
+}
+
+export async function readAutomationTriggerSuccessor(credentials: AuthCredentials, successorTriggerId: string,
+    context: AutomationRequestContext, signal?: AbortSignal) {
+    const raw = await readAutomationApiJson('/v3/automations/query', {
+        method: 'POST', headers: getAutomationAuthHeaders(credentials, { includeJsonContentType: true }), signal,
+        body: JSON.stringify(AutomationTriggerSuccessorRequestSchema.parse({ successorTriggerId })),
+    }, { includeAuth: false }, context, context.request ?? serverFetch, credentials);
+    return AutomationTriggerSuccessorResponseSchema.parse(raw).triggerId;
 }
 
 export async function listAutomationDefinitionDetails(

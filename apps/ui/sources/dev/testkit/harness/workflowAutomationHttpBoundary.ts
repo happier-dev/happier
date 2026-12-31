@@ -1,3 +1,4 @@
+import { AutomationTriggerSuccessorRequestSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import {
     AutomationDefinitionCreateRequestSchema,
     AutomationDefinitionDetailSchema,
@@ -141,6 +142,8 @@ export function createWorkflowAutomationHttpBoundary(): {
             if (url.pathname === '/v3/automations/query' && method === 'POST') {
                 const input: unknown = JSON.parse(String(init?.body));
                 // No Plugin is installed here, so an Event's own declaration has no fields to name.
+                const successor = AutomationTriggerSuccessorRequestSchema.safeParse(input);
+                if (successor.success) return Response.json({ triggerId: successor.data.successorTriggerId });
                 if (input && typeof input === 'object' && 'triggerEventDeclarations' in input) return Response.json({
                     triggerEvents: AutomationTriggerEventDeclarationsRequestSchema.parse(input).triggerEventDeclarations
                         .map(({ eventRef }) => ({ event: eventRef, payloadSchema: null })) });
