@@ -12,7 +12,7 @@ import {
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { ProtocolSchemaOutput, WorkflowReadingV1ProtocolSchema } from '@happier-dev/plugin-sdk/protocol';
 
-import type { AnalyticsViewDefinitionV1, AnalyticsViewSeriesInputV1 } from './viewContract.js';
+import type { AnalyticsViewDefinitionV1, AnalyticsViewSeriesInputV1, SavedAnalyticsViewV1 } from './viewContract.js';
 
 import { projectNativeAnalyticsBreakdownChart, projectNativeAnalyticsBucketChart, projectNativeAnalyticsConversionSeries,
     projectNativeAnalyticsTrendSeries, projectNativeAnalyticsVisitChart, projectNativeAnalyticsVisitSeries,
@@ -45,17 +45,20 @@ export function collectorViewIsRemote(source: ReturnType<typeof productAnalytics
 export const collectorViewUnavailable = 'collector_on_another_machine';
 
 export async function readProductAnalyticsChart(
-    view: ProductView, context: ProductReadContext & Pick<PluginInvocationContext, 'chosenMachine'>,
+    view: ProductView | Extract<SavedAnalyticsViewV1, { source: ProductView['source'] }>,
+    context: ProductReadContext & Pick<PluginInvocationContext, 'chosenMachine'>,
     range?: AnalyticsViewSeriesInputV1['range'], mounted = false,
 ) {
-    const query = withPeriod(view.source.query, range);
+    const { signal, invokedAtMs } = context;
+    const { since, until } = view.source.query.input;
+    const period = range ?? ('revision' in view ? { from: invokedAtMs - (until - since), to: invokedAtMs } : undefined);
+    const query = withPeriod(view.source.query, period);
     const placement = productAnalyticsSource(view, query);
-    const source = range ? { ...view.source, query } : view.source;
+    const source = period ? { ...view.source, query } : view.source;
     const remoteCollector = collectorViewIsRemote(placement, context.chosenMachine?.machineId);
     if (mounted && remoteCollector) {
         return { title: view.title, source, unavailable: collectorViewUnavailable } as const;
     }
-    const { signal, invokedAtMs } = context;
     const { measure } = view.presentation;
     const output = placement.kind === 'collector'
         ? await context.services.actions.execute(placement.action, placement.input, remoteCollector ? { signal, machineId: placement.machineId } : { signal })

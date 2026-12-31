@@ -269,6 +269,10 @@ it.each([
     let placementGate: ReturnType<typeof createDeferred<void>> | undefined;
     let heldReads = 0;
     let hostedValue = exerciseReopen ? 21 : 23;
+    const dayMs = 86_400_000;
+    const savedAtMs = Date.UTC(2026, 11, 31, 1, 26);
+    const openedAtMs = Date.UTC(2026, 11, 31, 10);
+    let latestHostedPeriod: { since: number; until: number } | undefined;
     let hostedReads = 0;
     let notifyHostedAnalytics: (() => void) | undefined;
     const connection = await restoreServerAccountForTest({ serverUrl: `https://${scenarioId}.widget-auto.test`, serverIdentityId, accountId,
@@ -297,6 +301,7 @@ it.each([
             if (path === HOSTED_ANALYTICS_QUERY_PATH_V1) {
                 const query = HostedAnalyticsQueryInputV1Schema.parse(JSON.parse(String(init?.body)));
                 expect(query.operation).toBe('breakdown');
+                latestHostedPeriod = { since: query.input.since, until: query.input.until };
                 const result = TELEMETRY_ANALYTICS_SCHEMAS_V1.breakdown.result.parse({
                     rows: [{ key: `Hosted analytics page ${hostedValue}`, events: hostedValue, uniqueActors: hostedValue - 1 }],
                     hasMore: false,
@@ -327,7 +332,7 @@ it.each([
             presentation: { kind: 'table' },
         } : {
             title: 'Hosted pageviews', source: { kind: 'product-analytics', query: { operation: 'breakdown', input: {
-                serverId: lifetime.scope.serverId, environmentId: 'hosted-analytics-environment', since: 0, until: 3_600_000,
+                serverId: lifetime.scope.serverId, environmentId: 'hosted-analytics-environment', since: savedAtMs - dayMs, until: savedAtMs,
                 dimension: { kind: 'path' }, limit: 10,
             } } }, presentation: { kind: 'chart', measure: 'events' },
         }) });
@@ -355,6 +360,8 @@ it.each([
         </SideChatHost></CurrentUiContextProvider></AppPaneProvider></MainAppTabStateProvider>
     </InjectedAuthProvider>);
     if (exerciseReopen) placementGate = createDeferred<void>();
+    const clock = exerciseReopen ? vi.spyOn(Date, 'now').mockReturnValue(openedAtMs) : undefined;
+    if (clock) onTestFinished(() => { clock.mockRestore(); });
     let screen = await renderSurface();
     const pendingMounts: number[] = [];
     const settlePlacement = async () => {
@@ -370,6 +377,11 @@ it.each([
         const bucket = screen.findHostByTestId(`plugin-declarative-chart-bucket-${JSON.stringify(label)}`);
         expect(bucket?.props.accessibilityLabel ?? screen.getTextContent()).toContain(label);
     });
+    async function layoutChart() {
+        await vi.waitFor(() => expect(screen.findHostByTestId('plugin-declarative-chart'), screen.getTextContent()).not.toBeNull());
+        const chart = screen.findHostByTestId('plugin-declarative-chart')!;
+        await act(async () => chart.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 320, height: 180 } } }));
+    }
     try {
         await settlePlacement();
         if (sqlite) {
@@ -392,10 +404,9 @@ it.each([
                 .map(node => String(node.props.testID));
             expect(hostedReads, [screen.getTextContent(), ...diagnostics].join('\n')).toBeGreaterThan(0);
         });
-        await vi.waitFor(() => expect(screen.findHostByTestId('plugin-declarative-chart'), screen.getTextContent()).not.toBeNull());
-        const chart = screen.findHostByTestId('plugin-declarative-chart')!;
-        await act(async () => chart.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 320, height: 180 } } }));
+        await layoutChart();
         await showsAnalytics();
+        if (exerciseReopen) expect(latestHostedPeriod).toEqual({ since: openedAtMs - dayMs, until: openedAtMs });
         if (exerciseReopen) {
             await screen.unmount();
             // Reuse the Board's previously saved binding. Change the data without a mounted observer or a Refresh.
@@ -429,11 +440,14 @@ it.each([
         await showsAnalytics();
         await flushHookEffects();
         expect(hostedReads).toBe(readsBeforeChange + 1);
-        if (surface === 'View page') {
+        if (surface === 'View page' || exerciseReopen) {
             await screen.unmount();
+            clock?.mockReturnValue(openedAtMs + dayMs);
             hostedValue = 71;
             screen = await renderSurface();
+            if (exerciseReopen) await layoutChart();
             await showsAnalytics();
+            if (exerciseReopen) expect(latestHostedPeriod).toEqual({ since: openedAtMs, until: openedAtMs + dayMs });
         }
         expect(rpc.mock.calls.filter(([request]) => request.method === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ)).toHaveLength(0);
     } finally {

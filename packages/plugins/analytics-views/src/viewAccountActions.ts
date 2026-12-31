@@ -38,6 +38,7 @@ const createResult = defineProtocolUnion([ProtocolArtifactCreateOutputV1Schema, 
 const createViewAction = {
     ...accountAction,
     dangerLevel: 'writesRemote', title: { key: 'plugins.analytics-views.actions.create', fallback: 'Create Data View' },
+    description: 'Save a chart as a Data View. A Product Analytics View keeps the length of its period and always ends now. For fixed dates, set the Period of the widget that shows it.',
     confirmation: { title: { key: 'plugins.analyticsViews.text.createThisDataViewQuestion', fallback: 'Create this Data View?' } }, confirmationWhen: { presentUserUi: false },
     inputSchema: AnalyticsViewDefinitionInputV1Schema,
     resultSchema: createResult,
