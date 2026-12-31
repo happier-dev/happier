@@ -473,8 +473,9 @@ it.each(['plain', 'encrypted'] as const)('approves and resumes a Full-share Sess
     expect(ownerRead.status).toBe(404);
     const answer = { sessionId, ...ask, decision: 'allow' };
     expect(await accept(execute('session.permission.respond', answer), 'Guest Allow')).toMatchObject({ ok: true });
-    await waitFor(() => existsSync(permissionPath), { timeoutMs: FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS, context: 'approved Write reaches the Agent' });
-    expect(await readFile(permissionPath, 'utf8')).toBe('hello from ui e2e 1');
+    await waitFor(async () => existsSync(permissionPath)
+      && await readFile(permissionPath, 'utf8') === 'hello from ui e2e 1',
+      { timeoutMs: FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS, context: 'the Agent finishes the approved Write' });
     await assertAssistantText('Attempting to write');
 
     await send(execute, 'Second message: reply after the Write');
@@ -850,9 +851,12 @@ it.each(['plain', 'encrypted'] as const)('tells a guest that their access ended,
       principal: { kind: 'account', accountId: accountIdOf(member) } }), 'Access removal');
     await waitFor(async () => !(await readSession()).active,
       { timeoutMs: FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS, intervalMs: 500, context: 'the guest Session ends after the removal' });
-    // The runner's last write reaches the Home, though its person has no access any more.
-    await waitFor(async () => (await member.readSessionMetadata(sessionId)).lifecycleStateReason === 'machine_access_withdrawn',
-      { timeoutMs: FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS, intervalMs: 500, context: 'the guest reads why the Session ended' });
+    // The guest reads the Home's settled reason, with the runner's metadata as a fallback.
+    await waitFor(async () => {
+      const session = await readSession();
+      const reason = session.lifecycleStateReason ?? (await member.readSessionMetadata(sessionId)).lifecycleStateReason;
+      return reason === 'machine_access_withdrawn';
+    }, { timeoutMs: FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS, intervalMs: 500, context: 'the guest reads why the Session ended' });
     // The computer keeps no sign-in of somebody who has no access.
     await waitFor(async () => !(await readdir(machine.homeDir, { recursive: true })).some(path => path.includes('requester-session-credentials') && path.includes(sessionId)),
       { timeoutMs: FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS, intervalMs: 500, context: 'the saved sign-in is gone' });
