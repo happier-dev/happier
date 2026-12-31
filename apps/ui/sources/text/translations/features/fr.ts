@@ -6039,6 +6039,7 @@ const computerUseTranslations = { fr: {
             unconfirmedStuckHint: ({ machine }) => `Si quelque chose semble bloqué, clique une fois dans la fenêtre sur ${machine} même.`,
             driverMissing: 'Le pilote de l’ordinateur n’est pas disponible',
             driverInvalid: 'Le pilote de l’ordinateur doit être réparé',
+            driverInstalling: 'Installation du pilote de l’ordinateur…',
             driverRepairBody: ({ machine }) => `Happier a besoin d’un petit pilote sur ${machine} pour afficher et utiliser son écran.`,
             repairDriver: 'Installer le pilote',
             geometryChanged: 'La fenêtre a changé. Capture-la à nouveau avant de l’utiliser.',

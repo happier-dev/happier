@@ -6038,6 +6038,7 @@ const computerUseTranslations = { ru: {
             unconfirmedStuckHint: ({ machine }) => `Если что-то зависло, щёлкните один раз в окне прямо на ${machine}.`,
             driverMissing: 'Драйвер компьютера недоступен',
             driverInvalid: 'Драйвер компьютера требует восстановления',
+            driverInstalling: 'Установка драйвера компьютера…',
             driverRepairBody: ({ machine }) => `Happier нужен небольшой драйвер на ${machine}, чтобы показывать экран и управлять им.`,
             repairDriver: 'Установить драйвер',
             geometryChanged: 'Окно изменилось. Сделайте новый снимок перед использованием.',

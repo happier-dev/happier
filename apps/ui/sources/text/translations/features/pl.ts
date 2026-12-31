@@ -6028,6 +6028,7 @@ const computerUseTranslations = { pl: {
             unconfirmedStuckHint: ({ machine }) => `Jeśli coś wygląda na zawieszone, kliknij raz w okno bezpośrednio na ${machine}.`,
             driverMissing: 'Sterownik komputera jest niedostępny',
             driverInvalid: 'Sterownik komputera wymaga naprawy',
+            driverInstalling: 'Instalowanie sterownika komputera…',
             driverRepairBody: ({ machine }) => `Happier potrzebuje małego sterownika na ${machine}, aby pokazać ekran i z niego korzystać.`,
             repairDriver: 'Zainstaluj sterownik',
             geometryChanged: 'Okno się zmieniło. Przechwyć je ponownie przed użyciem.',

@@ -6012,6 +6012,7 @@ const computerUseTranslations = { it: {
             unconfirmedStuckHint: ({ machine }) => `Se qualcosa sembra bloccato, fai clic una volta nella finestra direttamente su ${machine}.`,
             driverMissing: 'Il driver del computer non è disponibile',
             driverInvalid: 'Il driver del computer deve essere riparato',
+            driverInstalling: 'Installazione del driver del computer…',
             driverRepairBody: ({ machine }) => `Happier ha bisogno di un piccolo driver su ${machine} per mostrare e usare lo schermo.`,
             repairDriver: 'Installa driver',
             geometryChanged: 'La finestra è cambiata. Acquisiscila di nuovo prima di usarla.',

@@ -113,7 +113,8 @@ export const PaneHeaderLineView = React.memo(function PaneHeaderLineView(props: 
     const { theme } = useUnistyles();
     const { line, large } = props;
     const testID = props.testID ?? 'pane-header';
-    const leadingSeparated = line?.leadingSeparated === true && line.segments.length > 0;
+    const leadingIsWords = line?.leadingSeparated === true;
+    const leadingSeparated = leadingIsWords && line.segments.length > 0;
     const hasLink = line?.segments.some(isLinkSegment) === true;
     const subtitleStyle = [styles.subtitle, large ? styles.largeSubtitle : null];
     const factsLine = useFactsLine(large === true, subtitleStyle);
@@ -129,6 +130,10 @@ export const PaneHeaderLineView = React.memo(function PaneHeaderLineView(props: 
     // Which facts give way when the line runs out of room: the one the line names (a machine's name), else the first.
     const namedShrink = line?.segments.some(isShrinkSegment) === true;
     const holdsWhole = (segment: PaneHeaderLineSegment, index: number) => namedShrink ? !isShrinkSegment(segment) : index !== 0;
+    // What ends the line (who wrote the file) stays whole while the words and facts before it have room left to give.
+    const sharesLineEnd = (index: number) => large === true && Boolean(props.lineEnd) && index === (line?.segments.length ?? 0) - 1;
+    const factRoom = (segment: PaneHeaderLineSegment, index: number) => sharesLineEnd(index)
+        ? styles.beforeLineEnd : holdsWhole(segment, index) ? styles.followingFact : null;
     // One fact, after the `separator` that joins it to the one before (the band's " · ", or none).
     const renderFact = (segment: PaneHeaderLineSegment, index: number, separator: string): React.ReactNode => {
         if (isPendingSegment(segment)) {
@@ -148,7 +153,7 @@ export const PaneHeaderLineView = React.memo(function PaneHeaderLineView(props: 
                 <Text numberOfLines={1} style={[styles.subtitle, large ? styles.largeSubtitle : null, 'icon' in segment ? styles.iconFactText : null, prefix ? styles.linkUnderlined : null, hovered ? styles.linkHovered : null]}>{segment.text}</Text>
             </>;
             return (
-                <View key={index} style={[styles.iconFact, holdsWhole(segment, index) ? styles.followingFact : null]}>
+                <View key={index} style={[styles.iconFact, factRoom(segment, index)]}>
                     {separator ? <Text style={[styles.subtitle, large ? styles.largeSubtitle : null]}>{separator}</Text> : null}
                     {prefix ? <Text style={[styles.subtitle, large ? styles.largeSubtitle : null]}>{`${prefix} `}</Text> : null}
                     {onPress ? (
@@ -165,7 +170,7 @@ export const PaneHeaderLineView = React.memo(function PaneHeaderLineView(props: 
             // A failure count that leads to its list ("3 problems" opens Problems).
             const onPress = segment.onPress;
             return (
-                <View key={index} style={[styles.iconFact, holdsWhole(segment, index) ? styles.followingFact : null]}>
+                <View key={index} style={[styles.iconFact, factRoom(segment, index)]}>
                     {separator ? <Text style={[styles.subtitle, large ? styles.largeSubtitle : null]}>{separator}</Text> : null}
                     <HappierPressable testID={segment.testID} accessibilityRole="link" accessibilityLabel={segment.accessibilityLabel ?? segment.text}
                         onPress={onPress} style={(state) => [state.pressed ? { opacity: HAPPIER_PRESS_FEEDBACK_V1.opacitySubtle } : null,
@@ -181,9 +186,9 @@ export const PaneHeaderLineView = React.memo(function PaneHeaderLineView(props: 
         return (
             <Text
                 key={index}
-                // A large header's fact wraps inside its two lines; the band's stays on its one.
-                numberOfLines={large ? LARGE_FACTS_LINES : 1}
-                style={[styles.subtitle, large ? styles.largeSubtitle : null, holdsWhole(segment, index) ? styles.followingFact : null]}
+                // A large header's fact wraps inside its two lines; the band's, and one that shares its line with what ends it, stay on one.
+                numberOfLines={large && !sharesLineEnd(index) ? LARGE_FACTS_LINES : 1}
+                style={[styles.subtitle, large ? styles.largeSubtitle : null, factRoom(segment, index)]}
             >
                 {separator}
                 {typeof segment === 'string'
@@ -211,7 +216,7 @@ export const PaneHeaderLineView = React.memo(function PaneHeaderLineView(props: 
         // Items that hold a pending fact's room: their separator stays unseen with them.
         const pendingItems = new Set<number>();
         if (attentionFact) items.push([attentionFact]);
-        if (line.leading) items.push([<View key="leading" style={[styles.lineLeading, leadingSeparated ? null : styles.largeLeading]}>{line.leading}</View>]);
+        if (line.leading) items.push([<View key="leading" style={[styles.lineLeading, leadingIsWords ? styles.leadingWords : styles.largeLeading]}>{line.leading}</View>]);
         line.segments.forEach((segment, index) => {
             const previous = index === 0 ? null : line.segments[index - 1]!;
             // `+4 −2` stays together; a mark's first fact follows it directly.
@@ -258,7 +263,8 @@ export const PaneHeaderLineView = React.memo(function PaneHeaderLineView(props: 
         <View testID={props.onLineLayout ? `${testID}.line` : undefined} onLayout={props.onLineLayout} style={styles.line}>
             {attentionFact === null ? null : <View style={styles.leadingSeparated}>{attentionFact}<Text style={subtitleStyle}>·</Text></View>}
             {line?.leading ? (
-                <View style={[styles.lineLeading, line.segments.length === 0 && !props.lineEnd ? styles.leadingOnly : null, leadingSeparated ? styles.leadingWords : styles.leadingGlyph]}>
+                <View style={[styles.lineLeading, line.segments.length === 0 && !props.lineEnd ? styles.leadingOnly : null,
+                    leadingIsWords ? styles.leadingWords : styles.leadingGlyph, leadingIsWords && props.lineEnd ? styles.beforeLineEnd : null]}>
                     {line.leading}
                 </View>
             ) : null}
@@ -271,13 +277,13 @@ export const PaneHeaderLineView = React.memo(function PaneHeaderLineView(props: 
                     accessible={!hasLink}
                     accessibilityLabel={hasLink ? undefined : readSpokenLine(line.segments)}
                     // A line with a fact that gives way stays one row: that fact ellipsizes instead of the rest wrapping out.
-                    style={[styles.facts, leadingSeparated ? styles.factsAfterWords : null, line.segments.some(isShrinkSegment) ? styles.factsOneRow : null, { height: factsLine.lineHeight }]}
+                    style={[styles.facts, leadingSeparated ? props.lineEnd ? styles.factsBeforeLineEnd : styles.factsAfterWords : null, line.segments.some(isShrinkSegment) ? styles.factsOneRow : null, { height: factsLine.lineHeight }]}
                 >
                     {line.segments.map((segment, index) => renderFact(segment, index, bandSeparator(index)))}
                     {factsLine.probe}
                 </View>
             ) : null}
-            {props.lineEnd}
+            {props.lineEnd && leadingIsWords ? <View style={styles.lineEnd}>{props.lineEnd}</View> : props.lineEnd}
             {props.lineTrailing ? <View style={styles.lineTrailing}>{props.lineTrailing}</View> : null}
         </View>
     );
@@ -746,6 +752,20 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     factsAfterWords: {
         flexShrink: 1000,
+    },
+    // So much more than the line end's 1 that its share stays under a pixel's fraction: less ends its words in dots.
+    // With no room left at all, the arrows between folders stay in here rather than run onto the author.
+    beforeLineEnd: {
+        flexShrink: 100_000,
+        minWidth: 0,
+        overflow: 'hidden',
+    },
+    factsBeforeLineEnd: {
+        flexShrink: 100_000_000,
+    },
+    lineEnd: {
+        flexShrink: 1,
+        minWidth: 0,
     },
     factsOneRow: {
         flexWrap: 'nowrap',

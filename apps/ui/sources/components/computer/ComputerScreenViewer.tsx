@@ -401,6 +401,7 @@ function ComputerScreenViewerBody(props: ComputerScreenViewerProps): React.React
     const needsDriverRepair = recovery?.action === 'repair_driver';
     // A failed Stop sharing is told as that press, whatever its code: the share is still on.
     const stopFailed = props.stopFailed === true && props.failure != null;
+    const installingDriver = needsDriverRepair && !stopFailed && props.repairingDriver === true;
     const hasRecovery = stopFailed || (recovery != null && (props.failure != null || recovery.cause !== 'failed'));
     const target = props.targetTitle ?? t('computerUse.presentation.tabFallback');
     const machine = props.machineName ?? '';
@@ -412,6 +413,7 @@ function ComputerScreenViewerBody(props: ComputerScreenViewerProps): React.React
     const offlineTitle = props.offlineReason ?? t('computerUse.presentation.offlineTitle', { machine: machineInSentence });
     const screenUnanswered = !stopFailed && recovery?.cause === 'failed' && !props.shared && props.machineOnline === true;
     const recoveryTitle = stopFailed ? t('computerUse.presentation.stopFailed')
+        : installingDriver ? t('computerUse.presentation.driverInstalling')
         : recovery?.cause === 'driver_missing' ? t('computerUse.presentation.driverMissing')
         : recovery?.cause === 'driver_invalid' ? t('computerUse.presentation.driverInvalid')
         : recovery?.cause === 'geometry_changed' ? t('computerUse.presentation.geometryChanged')
@@ -514,7 +516,7 @@ function ComputerScreenViewerBody(props: ComputerScreenViewerProps): React.React
                 testID={`${testID}-recovery`}
                 // A call that failed while (re)opening the share is the same state as a lost stream: one
                 // calm unavailable card, its code under Details; only a refusal reads as denied.
-                kind={stopFailed ? 'error'
+                kind={stopFailed ? 'error' : installingDriver ? 'loading'
                     : recovery?.cause === 'access_removed' || recovery?.cause === 'permission_denied' ? 'denied'
                     : recovery?.action === null || recovery?.cause === 'offline' || recovery?.cause === 'failed' ? 'unavailable' : 'error'}
                 iconName={recovery?.cause === 'failed' && props.shared && !stopFailed ? 'eye-slash' : undefined}
@@ -525,9 +527,9 @@ function ComputerScreenViewerBody(props: ComputerScreenViewerProps): React.React
                     : recovery?.cause === 'failed' ? unavailableReason
                     : recoveryTitle !== recoveryReason ? recoveryReason : undefined}
                 // A machine that isn't answering is not a fault: its title says it and the code adds nothing to look up.
-                diagnosticCode={recovery?.cause === 'offline' && !stopFailed ? undefined : failure}
-                diagnosticDetail={failureDetails?.inline}
-                action={recoveryAction}
+                diagnosticCode={installingDriver || (recovery?.cause === 'offline' && !stopFailed) ? undefined : failure}
+                diagnosticDetail={installingDriver ? undefined : failureDetails?.inline}
+                action={installingDriver ? undefined : recoveryAction}
             />
         </ComputerStateStage>
     ) : props.machineOnline === false && !pictureUp ? (
@@ -706,7 +708,7 @@ function ComputerScreenViewerBody(props: ComputerScreenViewerProps): React.React
                             .map(line => [line.key, line.value])) }} />
             ) : null}
             {pictureUp && hasRecovery ? (
-                <ComputerRecoveryLine testID={`${testID}-recovery`} reason={recoveryReason} asOf={stopFailed ? undefined : pausedAtMs}
+                <ComputerRecoveryLine testID={`${testID}-recovery`} reason={installingDriver ? recoveryTitle : recoveryReason} asOf={stopFailed ? undefined : pausedAtMs}
                     busy={stopFailed ? props.stopping : needsDriverRepair ? props.repairingDriver : props.checking} tone="warning" action={recoveryAction}
                     failureDetails={failureDetails} />
             ) : pictureUp && props.stopping ? (

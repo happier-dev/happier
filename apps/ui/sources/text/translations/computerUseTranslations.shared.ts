@@ -207,6 +207,7 @@ export type ComputerUseTranslations = Readonly<{
         unconfirmedStuckHint: (params: Readonly<{ machine: string }>) => string;
         driverMissing: string;
         driverInvalid: string;
+        driverInstalling: string;
         driverRepairBody: (params: Readonly<{ machine: string }>) => string;
         repairDriver: string;
         geometryChanged: string;
@@ -450,6 +451,7 @@ export const computerUseTranslationsEnglish = { en: {
             unconfirmedStuckHint: ({ machine }) => `If something looks stuck, click once in the window on ${machine} itself.`,
             driverMissing: 'The computer driver isn’t available',
             driverInvalid: 'The computer driver needs repair',
+            driverInstalling: 'Installing the computer driver…',
             driverRepairBody: ({ machine }) => `Happier needs a small driver on ${machine} to show and use its screen.`,
             repairDriver: 'Install driver',
             geometryChanged: 'The window changed. Capture it again before using it.',

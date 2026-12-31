@@ -44,6 +44,12 @@ describe('Computer driver recovery', () => {
         expect(onRetry).not.toHaveBeenCalled();
         expect(screen.findByTestId('p-target:window')).toBeNull();
     });
+
+    it('says the driver is being installed while the installation runs, not that it is unavailable', async () => {
+        const screen = await renderPicker({ state: { kind: 'failed', code: 'driver_unavailable', details: { installHint: { actionId: 'machines.capabilities.install', capabilityId: 'dep.computer-agent-desktop' } } }, onRepairDriver: vi.fn(), repairingDriver: true }).screen;
+        expect(screen.getTextContent()).toContain('computerUse.presentation.driverInstalling');
+        expect(screen.getTextContent()).not.toContain('computerUse.presentation.driverMissing');
+    });
 });
 
 describe('Computer picker without a resolved agent', () => {

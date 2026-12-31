@@ -5899,6 +5899,7 @@ const computerUseTranslations = { es: {
             unconfirmedStuckHint: ({ machine }) => `Si algo parece bloqueado, haz clic una vez en la ventana en el propio ${machine}.`,
             driverMissing: 'El controlador del ordenador no está disponible',
             driverInvalid: 'El controlador del ordenador necesita reparación',
+            driverInstalling: 'Instalando el controlador del ordenador…',
             driverRepairBody: ({ machine }) => `Happier necesita un pequeño controlador en ${machine} para mostrar y usar su pantalla.`,
             repairDriver: 'Instalar controlador',
             geometryChanged: 'La ventana ha cambiado. Captúrala de nuevo antes de usarla.',

@@ -160,6 +160,21 @@ describe('transcript approval matching cost', () => {
         expect(select()).toHaveLength(0);
     });
 
+    it('keeps a settled request at the call whose result names it, although settlement dropped its operands', () => {
+        const settle = (index: number): OpenApprovalArtifactForSession => {
+            const base = request(index);
+            return { ...base, approval: { ...base.approval, status: 'executed', actionArgs: null } as typeof base.approval };
+        };
+        const requests = [settle(1), settle(2)];
+        const message = createToolCallMessageFixture({ id: 'message', tool: { ...createToolCallMessageFixture().tool, id: 'call',
+            name: 'mcp__happier__action_execute', state: 'completed', input: { actionId: 'skills.rules.set', input: { id: '1', state: 'on' } },
+            result: { kind: 'approval_request_created', artifactId: 'approval-1', actionId: 'skills.rules.set' } } });
+        const candidates = selectToolApprovalRequestsForMessages({ requests, sessionId: 'fixture', rowId: 'row', messages: [message] });
+        expect(candidates).toEqual([requests[0]]);
+        expect(selectMatchingToolApprovalRequests({ requests: candidates, sessionId: 'fixture', messageId: 'message',
+            tool: message.tool, normalizedToolName: message.tool.name })).toEqual([requests[0]]);
+    });
+
     it('retains approvals addressed by the displayed route rather than the internal message id', () => {
         const message = createToolCallMessageFixture({ id: 'internal-message',
             tool: { ...createToolCallMessageFixture().tool, id: 'call' } });

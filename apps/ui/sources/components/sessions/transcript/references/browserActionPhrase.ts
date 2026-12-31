@@ -2,9 +2,12 @@ import type { ToolCall } from '@happier-dev/session-core/messages';
 import { resolveToolStatusIndicatorKind } from '@happier-dev/session-core/tools';
 import { BrowserAutomationActionResultV1Schema, BrowserAutomationInterruptedResultV1Schema } from '@happier-dev/protocol/browser/automation/v1';
 import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import type { SecretFillSettlementV1 } from '@happier-dev/protocol/computer/v1';
 
 import { t } from '@/text';
 import type { OpenApprovalArtifactForSession } from '@/sync/domains/artifacts/approvalArtifacts';
+import { readConfidentialFillSettlement, resolveConfidentialFillOutcome } from '@/components/approvals/confidentialSecretApprovalModel';
+import { formatApprovalStatusLabel } from '@/components/approvals/approvalStatusLabel';
 import { readBrowserOpenAcceptance } from '@/sync/domains/browser/firstUse/browserFirstUse';
 
 import { isRecord, readHappierActionToolResultCandidates } from './happierActionToolResult';
@@ -41,8 +44,10 @@ export function readBrowserCallOutcome(tool: ToolCall, approvalRequests?: readon
                 if (isRecord(result) && result.status === 'failed') return 'failed';
                 const created = readApprovalRequestCreated(candidate);
                 if (!created) continue;
-                const approval = approvalRequests?.find((request) => request.artifact.id === created.artifactId)?.approval;
+                const approval = readCreatedApproval(tool, approvalRequests);
                 if (!approval) return 'pending';
+                const fill = readConfidentialFillSettlement(approval);
+                if (fill) return FILL_OUTCOMES[fill.status];
                 if (approval.status === 'rejected' || approval.status === 'canceled' || approval.execution?.ok === false) return 'failed';
                 if (approval.status !== 'executed' || approval.execution?.ok !== true || readBrowserOpenAcceptance(approval)) return 'pending';
                 return readBrowserCallOutcome({ ...tool, result: approval.execution.result });
@@ -58,6 +63,39 @@ function readApprovalRequestCreated(candidate: unknown): Record<string, unknown>
     if (!isRecord(candidate)) return null;
     if (candidate.kind === 'approval_request_created') return candidate;
     return isRecord(candidate.result) && candidate.result.kind === 'approval_request_created' ? candidate.result : null;
+}
+
+const FILL_OUTCOMES = { filled: 'completed', refused: 'failed', canceled: 'stopped', unknown: 'unknown' } as const satisfies
+    Record<SecretFillSettlementV1['status'], BrowserCallOutcome>;
+
+/** The approval request this call's own result names. */
+function readCreatedApproval(tool: ToolCall, approvalRequests: readonly OpenApprovalArtifactForSession[] | undefined): ApprovalRequest | undefined {
+    for (const candidate of readHappierActionToolResultCandidates(tool.result)) {
+        const created = readApprovalRequestCreated(candidate);
+        if (created) return approvalRequests?.find((request) => request.artifact.id === created.artifactId)?.approval;
+    }
+    return undefined;
+}
+
+/**
+ * What became of a credential entry, in the approval page's own words and never the value. The row's title
+ * already names the step, so a request this App cannot read adds no line.
+ */
+function describeCredentialEntry(tool: ToolCall, approvalRequests: readonly OpenApprovalArtifactForSession[] | undefined): string | null {
+    const approval = readCreatedApproval(tool, approvalRequests);
+    if (!approval) return readBrowserCallOutcome(tool, approvalRequests) === 'failed' ? formatApprovalStatusLabel('not_entered') : null;
+    if (approval.status === 'open') return t('approvals.waitingForYou');
+    const fill = readConfidentialFillSettlement(approval);
+    if (fill) return resolveConfidentialFillOutcome(fill).title;
+    return formatApprovalStatusLabel(approval.status === 'failed' ? 'not_entered' : approval.status);
+}
+
+/** The line under a browser call: what happened to it, read from its own result and receipt. */
+export function describeBrowserCall(reference: TranscriptBrowserActionReference, tool: ToolCall,
+    approvalRequests?: readonly OpenApprovalArtifactForSession[]): string | null {
+    return reference.verb === 'credential'
+        ? describeCredentialEntry(tool, approvalRequests)
+        : describeBrowserAction(reference, readBrowserCallOutcome(tool, approvalRequests));
 }
 
 /** Browser tool receipts remain available to the originating row after their execution settles. */
@@ -166,6 +204,9 @@ function describe(reference: TranscriptBrowserActionReference, say: Phrases): st
             return target ? say.typedInto(target) : say.typed();
         case 'fill':
             return target ? say.filledIn(target) : say.filled();
+        // Its line is `describeCredentialEntry`; alone it is a field that is filled in.
+        case 'credential':
+            return say.filled();
         case 'press':
             return reference.keyLabel ? say.pressed(reference.keyLabel) : say.pressedKey();
         case 'scroll':

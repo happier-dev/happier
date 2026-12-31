@@ -5903,6 +5903,7 @@ const computerUseTranslations = { 'zh-Hans': {
             unconfirmedStuckHint: ({ machine }) => `如果看起来卡住了，请直接在 ${machine} 上的窗口中点击一次。`,
             driverMissing: '计算机驱动程序不可用',
             driverInvalid: '计算机驱动程序需要修复',
+            driverInstalling: '正在安装计算机驱动程序…',
             driverRepairBody: ({ machine }) => `Happier 需要在 ${machine} 上安装一个小型驱动程序，才能显示和操作其屏幕。`,
             repairDriver: '安装驱动程序',
             geometryChanged: '窗口已更改。使用前请重新捕获。',

@@ -5963,6 +5963,7 @@ const computerUseTranslations = { ja: {
             unconfirmedStuckHint: ({ machine }) => `止まっているように見える場合は、${machine} 本体でウインドウを一度クリックしてください。`,
             driverMissing: 'コンピューターのドライバーを利用できません',
             driverInvalid: 'コンピューターのドライバーの修復が必要です',
+            driverInstalling: 'コンピューターのドライバーをインストールしています…',
             driverRepairBody: ({ machine }) => `${machine} の画面を表示して操作するには、Happier に小さなドライバーが必要です。`,
             repairDriver: 'ドライバーをインストール',
             geometryChanged: 'ウィンドウが変わりました。使用する前に再度キャプチャしてください。',

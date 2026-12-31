@@ -386,6 +386,7 @@ export function ComputerTargetPicker(props: Readonly<{
         const noScreen = recovery?.cause === 'headless';
         const unsupported = recovery?.cause === 'unsupported';
         const repairDriver = recovery?.action === 'repair_driver';
+        const installingDriver = repairDriver && props.repairingDriver === true;
         if (recovery?.cause === 'machine_mismatch') {
             return (
                 <View style={stylesheet.state} testID={`${testID}-failed`}>
@@ -404,9 +405,9 @@ export function ComputerTargetPicker(props: Readonly<{
             <View style={[stylesheet.state, reserve]} testID={`${testID}-failed`}>
                 <SurfaceStateCard
                     testID={repairDriver ? `${testID}-recovery` : undefined}
-                    kind={noScreen || unsupported ? 'unavailable' : 'error'}
+                    kind={installingDriver ? 'loading' : noScreen || unsupported ? 'unavailable' : 'error'}
                     iconName={noScreen || unsupported ? 'desktop' : undefined}
-                    title={repairDriver
+                    title={installingDriver ? t('computerUse.presentation.driverInstalling') : repairDriver
                         ? t(recovery?.cause === 'driver_missing' ? 'computerUse.presentation.driverMissing' : 'computerUse.presentation.driverInvalid')
                         : noScreen
                         ? t('computerUse.picker.noScreenSessionTitle')
@@ -416,10 +417,10 @@ export function ComputerTargetPicker(props: Readonly<{
                     reason={repairDriver ? t('computerUse.presentation.driverRepairBody', { machine: keepHyphenatedNameTogether(machineName) }) : noScreen
                         ? t('computerUse.picker.noScreenBody')
                         : unsupported ? t('computerUse.picker.unsupportedBody') : presentation?.reason ?? t('computerUse.picker.failedBody')}
-                    diagnosticCode={state.code}
-                    diagnosticDetail={diagnosticDetail}
-                    action={noScreen || unsupported ? undefined : repairDriver
-                        ? props.onRepairDriver ? { label: t('computerUse.presentation.repairDriver'), onPress: props.onRepairDriver, busy: props.repairingDriver, disabled: props.repairingDriver } : undefined
+                    diagnosticCode={installingDriver ? undefined : state.code}
+                    diagnosticDetail={installingDriver ? undefined : diagnosticDetail}
+                    action={noScreen || unsupported || installingDriver ? undefined : repairDriver
+                        ? props.onRepairDriver ? { label: t('computerUse.presentation.repairDriver'), onPress: props.onRepairDriver } : undefined
                         : { label: t('computerUse.picker.tryAgain'), onPress: props.onRetry }}
                 />
             </View>

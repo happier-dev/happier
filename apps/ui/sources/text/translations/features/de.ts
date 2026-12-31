@@ -6016,6 +6016,7 @@ const computerUseTranslations = { de: {
             unconfirmedStuckHint: ({ machine }) => `Wenn etwas hängt, klicke einmal direkt auf ${machine} in das Fenster.`,
             driverMissing: 'Der Computertreiber ist nicht verfügbar',
             driverInvalid: 'Der Computertreiber muss repariert werden',
+            driverInstalling: 'Der Computertreiber wird installiert…',
             driverRepairBody: ({ machine }) => `Happier braucht auf ${machine} einen kleinen Treiber, um den Bildschirm zu zeigen und zu bedienen.`,
             repairDriver: 'Treiber installieren',
             geometryChanged: 'Das Fenster hat sich verändert. Erstelle vor der Nutzung eine neue Aufnahme.',

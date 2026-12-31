@@ -915,9 +915,8 @@ describe('confidential approval human continuation', () => {
         expect(screen.getTextContent()).not.toContain('approvals.confidential.refused');
         expect(deliveries).toHaveLength(1);
         expect(PrivateSecretContinuationV1Schema.parse(deliveries[0]).actionId).toBe(actionId);
-        expect(screen.findByTestId('approvals.secret-value')?.props.value ?? '').toBe('');
-        await screen.pressByTestIdAsync('approvals.secret-continue');
-        expect(deliveries).toHaveLength(1);
+        expect(screen.findByTestId('approvals.secret-value')).toBeFalsy();
+        expect(screen.findByTestId('approvals.secret-continue')).toBeFalsy();
         expect(writes).toEqual([]);
         expect(storage.getState().artifacts['approval-1']?.body).not.toContain('one-time-value');
     });
@@ -963,6 +962,38 @@ describe('confidential approval human continuation', () => {
         expect(screen.findByTestId('approvals.secret-value')).toBeFalsy();
         expect(screen.findByTestId('approvals.secret-continue')).toBeFalsy();
         expect(screen.getTextContent()).not.toContain('approvals.confidential.description');
+    });
+
+    it('leaves only the finished entry once it succeeded: where, that it was entered and who allowed it', async () => {
+        const { ApprovalDetailScreen } = await import('./ApprovalDetailScreen');
+        const screen = await renderScreen(<ApprovalDetailScreen artifactId="approval-1" />);
+        await enterOnceValue(screen);
+        await continueChoice(screen);
+        const expectNoForm = (shown: typeof screen) => {
+            for (const control of ['value', 'remember', 'continue']) expect(shown.findByTestId(`approvals.secret-${control}`)).toBeFalsy();
+            expect(shown.findByTestId('approvals.reject')).toBeFalsy();
+            expect(shown.getTextContent()).not.toContain('approvals.confidential.description');
+            expect(shown.getTextContent()).not.toContain('approvals.confidential.typeOnce');
+            expect(shown.getTextContent()).toContain('https://example.com');
+            expect(shown.getTextContent()).toContain('approvals.confidential.filled');
+        };
+        expectNoForm(screen);
+        const artifact = storage.getState().artifacts['approval-1'];
+        if (typeof artifact?.body !== 'string') throw new Error('missing_test_approval');
+        const settled = ApprovalRequestV2Schema.parse({ ...JSON.parse(artifact.body), status: 'executed', updatedAtMs: 3,
+            decision: { kind: 'approve', decidedAtMs: 2, authority: 'present_user', decidingAccountId: 'account-a' },
+            execution: { executedAtMs: 3, effectAttempted: true, ok: true, result: { status: 'filled', code: 'filled' } } });
+        await act(async () => {
+            storage.getState().applyArtifacts([{ ...artifact, header: buildApprovalRequestArtifactHeaderV1(settled),
+                body: JSON.stringify(settled), bodyVersion: 2, headerVersion: 2 }]);
+        });
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('sessionInstructions.approvedBy'));
+        expectNoForm(screen);
+        // Opened again later, the record alone says the same.
+        await screen.unmount();
+        const reopened = await renderScreen(<ApprovalDetailScreen artifactId="approval-1" />);
+        await vi.waitFor(() => expect(reopened.getTextContent()).toContain('sessionInstructions.approvedBy'));
+        expectNoForm(reopened);
     });
 
     it('shows known fill, unknown submit and successful Remember independently without replay', async () => {

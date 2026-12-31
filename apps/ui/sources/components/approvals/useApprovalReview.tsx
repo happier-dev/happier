@@ -52,7 +52,7 @@ import { readAccountProfiles } from '@/components/account/readAccountProfiles';
 import { useScopedSharingRead } from '@/components/sharing/sharePrincipalNames';
 import { PublicLinkApprovalChoiceField, readPublicLinkApprovalWithheldHint, usePublicLinkApprovalChoice } from '@/components/sharing/PublicLinkApprovalChoice';
 import { withoutPublicLinkNetworkFact } from '@/components/sharing/publicLinkApprovalRequest';
-import { ApprovalRequesterConfirmationSection, useApprovalRequesterViewer } from './ApprovalRequesterConfirmationSection';
+import { ApprovalRequesterConfirmationSection, useApprovalAccountLabel, useApprovalRequesterViewer } from './ApprovalRequesterConfirmationSection';
 import { readApprovalOperationCredentialUses } from './approvalRequesterThreadState';
 import { describeApprovalAgent, isApprovalAgentRequester, isHappierGuardApproval, isSessionStartForOwnAnswer, readApprovalCausingAccountId, readApprovalRequestViewerDecision, readApprovalRequesterSurface, readDirectApprovalRequesterAccountId, resolveApprovalHomeName } from './approvalRequesterLabels';
 import { ApprovalSessionConsentRow, saveConsentWithAnswer, useApprovalRequestSessionConsentChoice } from './ApprovalSessionConsentChoice';
@@ -464,6 +464,7 @@ export function useApprovalReview(props: ApprovalReviewInput): ApprovalReviewRes
     accountId: decidingAccountId,
     accessGrants,
   }), [accessGrants, approvalServerId, artifact?.id, decidingAccountId, props.artifactId]);
+  const decidingAccountName = useApprovalAccountLabel(approvalServerId, decidingAccountId, 'sentence', decidingAccountActor);
   const requesterMayDecide = useApprovalRequesterViewer(requesterConfirmation, approvalServerId);
   const viewerMayDecide = !requesterConfirmation || requesterMayDecide;
   const requesterOperationCredentialUses = React.useMemo(() => readApprovalOperationCredentialUses(
@@ -1172,7 +1173,7 @@ export function useApprovalReview(props: ApprovalReviewInput): ApprovalReviewRes
   ) : null;
   const confidential = presentedConfidentialPrompt ? <ConfidentialSecretApproval key={confidentialReviewKey} artifactId={props.artifactId}
         approval={presentedConfidentialPrompt} serverId={approvalServerId} isOpen={parsed.request.status === 'open' && !answeredWhileOpen}
-        outcomeRecorded={fillNotEntered}
+        recordedFill={recordedFill} allowedBy={!requesterConfirmation && parsed.request.decision?.kind === 'approve' ? decidingAccountName : null}
         blocked={approvalRouteUnavailable ? approvalHomeBlock : props.confidentialTray?.blocked ?? null}
         isDeciding={isDeciding} onDecision={decide} tray={props.confidentialTray} /> : null;
 

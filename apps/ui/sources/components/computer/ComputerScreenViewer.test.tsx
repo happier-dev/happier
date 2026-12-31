@@ -815,6 +815,23 @@ describe('ComputerScreenViewer', () => {
     },
   );
 
+  it('says the driver is being installed while the installation runs, not that it is unavailable', async () => {
+    const screen = await renderScreen(
+      <ComputerScreenViewer
+        {...props({ shared: false })}
+        failure="driver_unavailable"
+        actionFailure={{ ok: false, errorCode: 'driver_unavailable', error: 'driver_unavailable', details: {
+          installHint: { actionId: 'machines.capabilities.install', capabilityId: 'dep.computer-agent-desktop' },
+        } }}
+        onRepairDriver={vi.fn()}
+        repairingDriver
+      />,
+    );
+    expect(screen.findByTestId('v-recovery')).toBeTruthy();
+    expect(screen.getTextContent()).toContain('computerUse.presentation.driverInstalling');
+    expect(screen.getTextContent()).not.toContain('computerUse.presentation.driverMissing');
+  });
+
   it.each(['stale_capture', 'human_input_interruption_uncertain'] as const)(
     'keeps the frame and recaptures without input replay for %s',
     async (failure) => {

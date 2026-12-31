@@ -75,7 +75,7 @@ export const FilePageAttributionFact = React.memo(function FilePageAttributionFa
                 <Text style={[textStyle, styles.separator, { color: theme.colors.text.secondary }]}
                     accessibilityElementsHidden importantForAccessibility="no">{'·\u00A0'}</Text>
             ) : null}
-            <WordCrossFade wordKey={resolved.key}>
+            <WordCrossFade wordKey={resolved.key} style={styles.words}>
                 <Text testID={props.testID ?? (props.writing ? 'file-page-writing' : 'file-page-attribution')} numberOfLines={1}
                     style={[textStyle, styles.text, { color: fresh ? theme.colors.text.primary : theme.colors.text.secondary }]}>
                     {resolved.text}
@@ -131,6 +131,11 @@ const styles = StyleSheet.create(() => ({
     },
     separator: {
         flexShrink: 0,
+    },
+    // Narrower than its words, it ends in dots.
+    words: {
+        flexShrink: 1,
+        minWidth: 0,
     },
     text: {
         fontVariant: ['tabular-nums'],

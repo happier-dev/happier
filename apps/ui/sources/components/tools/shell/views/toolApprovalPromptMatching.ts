@@ -325,6 +325,7 @@ function prepareToolApprovalRequests(requests: Requests, prior?: ApprovalIndex):
         addContext(fallbackSessions, origin.sessionId, context, boundExpected);
         add(`${nameKey}${keyPart(input)}`, request);
         add(matchKey(origin.sessionId, 'i', input), request);
+        add(matchKey(origin.sessionId, 'a', request.artifact.id), request);
     }
     const projectedBuckets = new Map<string, Requests>(buckets);
     for (const [key, bucket] of buckets) {
@@ -414,10 +415,6 @@ function readFallbackApprovalArtifactId(tool: ToolCall): string | null {
     return outcome.kind === 'approval_requested' ? outcome.artifactId : null;
 }
 
-function matchesFallbackArtifact(request: OpenApprovalArtifactForSession, artifactId: string | null): boolean {
-    return artifactId === null || request.artifact.id === artifactId;
-}
-
 /** Exact associations first; fallback input is prepared once per changed ToolCall input. */
 export function selectMatchingToolApprovalRequests(params: ToolApprovalMatch & Readonly<{ requests: Requests | undefined }>): Requests {
     if (!params.sessionId || !params.requests?.length) return noRequests;
@@ -444,7 +441,11 @@ export function selectMatchingToolApprovalRequests(params: ToolApprovalMatch & R
             }
         }
     }
-    if (nameKeys.length > 0) {
+    // The call's own result names its request; settlement may have dropped the operands an input could match.
+    const artifactId = nameKeys.length > 0 ? readFallbackApprovalArtifactId(params.tool) : null;
+    if (artifactId !== null) {
+        keys.push(matchKey(params.sessionId, 'a', artifactId));
+    } else if (nameKeys.length > 0) {
         const payload = readHappierActionToolPayload(params.tool.input);
         for (const key of nameKeys) {
             for (const entry of index.fallbackNames.get(key)!.values()) {
@@ -456,7 +457,6 @@ export function selectMatchingToolApprovalRequests(params: ToolApprovalMatch & R
     }
     const buckets = keys.flatMap(key => { const bucket = index.buckets.get(key); return bucket ? [bucket] : []; });
     if (!buckets.length) return noRequests;
-    const artifactId = nameKeys.length > 0 ? readFallbackApprovalArtifactId(params.tool) : null;
     const matches = (request: OpenApprovalArtifactForSession) => doesApprovalMatchToolCall({ ...params, request }, artifactId);
     // The index supplies candidates; the canonical matcher still owns correlation policy.
     if (buckets.length === 1 && buckets[0]!.every(matches)) return buckets[0]!;
@@ -495,12 +495,8 @@ export function selectToolApprovalRequestsForMessages(params: Readonly<{
     const index = prepareToolApprovalRequests(params.requests);
     const sessionFallbacks = index.fallbackSessions.get(params.sessionId);
     const selected = new Set<OpenApprovalArtifactForSession>();
-    const addBucket = (key: string, artifactId: string | null = null) => {
-        const bucket = index.buckets.get(key);
-        if (!bucket) return;
-        for (const request of bucket) {
-            if (matchesFallbackArtifact(request, artifactId)) selected.add(request);
-        }
+    const addBucket = (key: string) => {
+        for (const request of index.buckets.get(key) ?? noRequests) selected.add(request);
     };
     const visit = (message: Message) => {
         if (message.kind !== 'tool-call') return;
@@ -528,11 +524,15 @@ export function selectToolApprovalRequestsForMessages(params: Readonly<{
         if (sessionFallbacks && !canRawToolSkipFallbackNormalization(message.tool, sessionFallbacks)) {
             const tool = normalizeToolCallCached(message.tool);
             const artifactId = readFallbackApprovalArtifactId(tool);
-            const payload = readHappierActionToolPayload(tool.input);
-            for (const entry of sessionFallbacks.values()) {
-                if (!canPayloadMatchFallbackEntry(payload, entry)) continue;
-                const input = toolInput(tool, entry.context, payload);
-                if (input !== null) addBucket(matchKey(params.sessionId, 'i', input), artifactId);
+            if (artifactId !== null) {
+                addBucket(matchKey(params.sessionId, 'a', artifactId));
+            } else {
+                const payload = readHappierActionToolPayload(tool.input);
+                for (const entry of sessionFallbacks.values()) {
+                    if (!canPayloadMatchFallbackEntry(payload, entry)) continue;
+                    const input = toolInput(tool, entry.context, payload);
+                    if (input !== null) addBucket(matchKey(params.sessionId, 'i', input));
+                }
             }
         }
         for (let i = 0; i < message.children.length; i += 1) visit(message.children[i]!);
@@ -573,7 +573,8 @@ export function doesApprovalMatchToolCall(params: Readonly<{
     if (!origin.toolName || (origin.toolName !== params.tool.name
         && `mcp__happier__${origin.toolName}` !== params.tool.name
         && origin.toolName !== params.normalizedToolName)) return false;
-    if (!matchesFallbackArtifact(params.request, artifactId === undefined ? readFallbackApprovalArtifactId(params.tool) : artifactId)) return false;
+    const receiptArtifactId = artifactId === undefined ? readFallbackApprovalArtifactId(params.tool) : artifactId;
+    if (receiptArtifactId !== null) return params.request.artifact.id === receiptArtifactId;
     // Without native correlation, match the exact reviewed input using the stored Action operands.
     const originInput = approvalInput(params.request);
     return originInput !== null && originInput === toolInput(params.tool, approvalInputContext(params.request));

@@ -35,6 +35,7 @@ export type TranscriptBrowserActionVerb =
     | 'click'
     | 'type'
     | 'fill'
+    | 'credential'
     | 'press'
     | 'scroll'
     | 'point'
@@ -134,6 +135,7 @@ const AUTOMATION_VERBS: Readonly<Record<string, TranscriptBrowserActionVerb>> = 
     tap: 'click',
     type: 'type',
     setValue: 'fill',
+    'secret.fill': 'credential',
     press: 'press',
     scroll: 'scroll',
     hover: 'point',

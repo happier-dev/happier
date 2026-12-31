@@ -6004,6 +6004,7 @@ const computerUseTranslations = { ca: {
             unconfirmedStuckHint: ({ machine }) => `Si alguna cosa sembla encallada, fes clic un cop a la finestra al mateix ${machine}.`,
             driverMissing: 'El controlador de l’ordinador no està disponible',
             driverInvalid: 'Cal reparar el controlador de l’ordinador',
+            driverInstalling: 'S’està instal·lant el controlador de l’ordinador…',
             driverRepairBody: ({ machine }) => `Happier necessita un petit controlador a ${machine} per mostrar i fer servir la pantalla.`,
             repairDriver: 'Instal·la el controlador',
             geometryChanged: 'La finestra ha canviat. Captura-la de nou abans d’utilitzar-la.',

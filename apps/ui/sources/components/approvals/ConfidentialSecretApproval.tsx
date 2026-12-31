@@ -2,6 +2,7 @@ import * as React from 'react';
 import { Platform, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierApprovalFirstFactContext, joinHappierFacts, useHappierApprovalFactsReveal, type HappierApprovalPromptChromeProps } from '@happier-dev/plugin-ui/presentation';
+import type { SecretFillSettlementV1 } from '@happier-dev/protocol/computer/v1';
 import { PrivateActionInputContinuationV1Schema, PrivateSecretContinuationV1Schema, type PrivateSecretChoiceV1 } from '@happier-dev/protocol/approvals/privateSecretContinuationV1';
 
 import { FieldInlineIconActions, FieldTextInput } from '@/components/ui/forms/FieldTextInput';
@@ -202,8 +203,10 @@ type ConfidentialSecretApprovalProps = Readonly<{ artifactId: string; approval: 
     serverId: string | null; isOpen: boolean; isDeciding: boolean;
     /** Why this viewer can't enter it here, as the request's own Home, access and Session already say. */
     blocked: ConfidentialEntryBlock | null;
-    /** The request's durable record already says the entry did not happen (the page's Request section shows it). */
-    outcomeRecorded?: boolean;
+    /** What the request's durable record says became of the entry; one that did not happen is the page's Request section's to say. */
+    recordedFill?: SecretFillSettlementV1 | null;
+    /** Who allowed it, when the record names a person this viewer may see and the page does not say it elsewhere. */
+    allowedBy?: string | null;
     onDecision: (decision: 'cancel' | 'reject') => Promise<void>;
     tray?: ConfidentialSecretTrayPresentation }>;
 
@@ -389,27 +392,34 @@ function ConfidentialSecretApprovalContent(props: ConfidentialSecretApprovalProp
         // Not the Action's own verb: beside "Save for next time", a "Save" button would read as saving the secret.
         : t(command ? 'approvals.confidential.sendPrivately' : 'approvals.approve');
     // Said once: when the durable record already names a refused entry, the live answer does not repeat it.
-    const outcome = notDelivered ? null : fillResult ? (props.outcomeRecorded && fillResult.fill.status !== 'filled' ? null : resolveConfidentialFillOutcome(fillResult.fill))
+    const shownFill = props.recordedFill?.status === 'filled' ? props.recordedFill : fillResult?.fill ?? null;
+    const outcome = notDelivered ? null : shownFill ? (props.recordedFill && shownFill.status !== 'filled' ? null : resolveConfidentialFillOutcome(shownFill))
         : inputsResult ? resolveConfidentialInputsOutcome(inputsResult.execution, Boolean(command)) : null;
-    const submitOutcome = fillResult && fill ? resolveConfidentialSubmitOutcome(fillResult.fill, fill.request.submit?.label ?? null) : null;
+    const submitOutcome = shownFill && fill ? resolveConfidentialSubmitOutcome(shownFill, fill.request.submit?.label ?? null) : null;
     const rememberFor = (path: string): string | null => fillResult ? rememberMessage(fillResult.remember, false)
         : inputsResult ? rememberMessage(inputsResult.remember.find(entry => entry.path === path)?.status ?? null, true) : null;
+    const submitOutcomeRow = submitOutcome ? <Item mode="info" showChevron={false} title={submitOutcome} /> : null;
     const targetRow = fill?.actionId === 'browser.automation.secret.fill' ? <Item title={t('approvals.confidential.target')}
         // The site and what the entry is for; the field's own id is routing evidence, not a fact for the person.
         subtitle={joinHappierFacts(fill.request.origin, fill.request.purpose)}
         subtitleLines={0} mode="info" showChevron={false} /> : null;
-    // A request settled before this view had a part in it keeps only what it was for; its outcome is the
-    // Request section's, and a credential form that can no longer be used is not drawn.
-    if (!props.isOpen && !busy && ((notSent && !props.tray) || (settlement === null && !started.current))) {
-        return targetRow ? <ItemGroup title={t('approvals.confidential.title')}>{targetRow}</ItemGroup> : null;
-    }
     const notice = block ? <ConfidentialEntryNotice block={block} presentation={props.tray ? 'tray' : 'row'}
         serverId={props.serverId} machineId={machineId} /> : null;
     const unavailableRow = notice && props.serverId
         ? <HomeReachabilityGate variant="line" relevantServerIds={homeIds}>{notice}</HomeReachabilityGate> : notice;
-    const outcomeRow = outcome ? <Item title={outcome.title} subtitle={outcome.detail ?? undefined} titleLines={0} subtitleLines={0}
+    const allowedBy = shownFill?.status === 'filled' && props.allowedBy
+        ? t('sessionInstructions.approvedBy', { name: props.allowedBy }) : undefined;
+    const outcomeRow = outcome ? <Item title={outcome.title} subtitle={outcome.detail ?? allowedBy} titleLines={0} subtitleLines={0}
         icon={outcome.warning ? <Icon name="warning" size={ICON_SIZE.md} color={theme.colors.state.warning.foreground} /> : undefined}
         mode="info" showChevron={false} testID="approvals.secret-outcome" /> : null;
+    // A request settled before this view had a part in it keeps what it was for and that it was entered; any
+    // other outcome is the Request section's.
+    if (!props.isOpen && !busy && ((notSent && !props.tray) || (settlement === null && !started.current))) {
+        return targetRow || outcomeRow ? <ItemGroup title={t('approvals.confidential.title')}>
+            {targetRow}{outcomeRow}{submitOutcomeRow}</ItemGroup> : null;
+    }
+    // Once answered, a credential form that can no longer be used is not drawn: its outcome stands alone.
+    const takesEntry = settlement === null && props.isOpen;
     const suffix = (index: number) => index === 0 ? '' : `.${index}`;
     const updateDraft = (input: ConfidentialActionInput, next: Draft) => {
         if (command && next.mode !== draftFor(input.path).mode) setEditing(false);
@@ -474,30 +484,30 @@ function ConfidentialSecretApprovalContent(props: ConfidentialSecretApprovalProp
         // One section per requested input, titled by what the Action calls it; the privacy promise is said once.
         return <>
             {inputs.map((input, index) => <ItemGroup key={input.path} title={input.label}
-                action={props.isOpen ? modeChoice(input, index) : undefined}
-                description={props.isOpen && index === 0 ? t('approvals.confidential.inputsDescription') : undefined}>
-                {props.isOpen ? entry(input, index) : null}
+                action={takesEntry ? modeChoice(input, index) : undefined}
+                description={takesEntry && index === 0 ? t('approvals.confidential.inputsDescription') : undefined}>
+                {takesEntry ? entry(input, index) : null}
                 {index === inputs.length - 1 ? <>{unavailableRow}{outcomeRow}</> : null}
                 {rememberedRow(input, index)}
             </ItemGroup>)}
-            {props.isOpen ? decisionBar : null}
+            {takesEntry ? decisionBar : null}
         </>;
     }
     return <>
-        <ItemGroup title={t('approvals.confidential.title')} description={t('approvals.confidential.description')}
-            action={modeChoice(inputs[0]!, 0)}>
+        <ItemGroup title={t('approvals.confidential.title')} description={takesEntry ? t('approvals.confidential.description') : undefined}
+            action={takesEntry ? modeChoice(inputs[0]!, 0) : undefined}>
             {targetRow}
-            {entry(inputs[0]!, 0)}
-            {fill.request.submit ? <Item title={fill.request.submit.label} subtitle={fill.request.submit.consequence}
+            {takesEntry ? entry(inputs[0]!, 0) : null}
+            {takesEntry && fill.request.submit ? <Item title={fill.request.submit.label} subtitle={fill.request.submit.consequence}
                 subtitleLines={0} showChevron={false} rightElement={<Switch testID="approvals.secret-submit" value={submit}
                     onValueChange={setSubmit} disabled={disabled} accessibilityLabel={fill.request.submit.label}
                     accessibilityHint={fill.request.submit.consequence} />} /> : null}
             {unavailableRow}
             {outcomeRow}
-            {submitOutcome ? <Item mode="info" showChevron={false} title={submitOutcome} /> : null}
+            {submitOutcomeRow}
             {rememberedRow(inputs[0]!, 0)}
         </ItemGroup>
-        {decisionBar}
+        {takesEntry ? decisionBar : null}
     </>;
 }
 

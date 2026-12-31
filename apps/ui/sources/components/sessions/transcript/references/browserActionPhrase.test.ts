@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import type { ToolCall } from '@happier-dev/session-core/messages';
-import { ApprovalRequestV1Schema, type ApprovalRequestV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { ApprovalRequestV1Schema, ApprovalRequestV2Schema, type ApprovalRequest, type ApprovalRequestV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
-import { listTranscriptApprovalArtifactsForSession } from '@/sync/domains/artifacts/approvalArtifacts';
+import { listTranscriptApprovalArtifactsForSession, type OpenApprovalArtifactForSession } from '@/sync/domains/artifacts/approvalArtifacts';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { TRANSCRIPT_SETTLED_APPROVAL_PRESENTATIONS } from '@/components/tools/shell/approvals/transcriptSettledApprovalPresentations';
 import { selectMatchingToolApprovalRequests } from '@/components/tools/shell/views/toolApprovalPromptMatching';
@@ -13,7 +13,7 @@ vi.mock('@/text', async () => {
     return createTextModuleMock({ translate: (key, params) => (params ? `${key}:${JSON.stringify(params)}` : key) });
 });
 
-import { describeBrowserAction, readBrowserCallOutcome } from './browserActionPhrase';
+import { describeBrowserAction, describeBrowserCall, readBrowserCallOutcome } from './browserActionPhrase';
 import { resolveTranscriptBrowserActionReference } from './transcriptBrowserActionReference';
 
 const view = { browserSessionId: 'browser_session_1', viewId: 'browser_view_1' } as const;
@@ -67,6 +67,48 @@ function matchingReceipts(artifacts: readonly DecryptedArtifact[]) {
     return selectMatchingToolApprovalRequests({ requests, sessionId: 'session_1', messageId: 'message_1',
         tool: receiptTool, normalizedToolName: receiptTool.name });
 }
+
+const fillArgs = { serverId: 'server_1', sessionId: 'session_1', machineId: 'machine_1', purpose: 'Sign in', ...view,
+    tabId: 'tab_1', frameId: 'frame_1', documentId: 'document_1', navigationGeneration: 0, origin: 'https://example.test',
+    field: { fieldId: '4', focusId: '4', locator: '#password' } } as const;
+const fillTool: ToolCall = { ...openCall('completed', { ok: true, result: {
+    kind: 'approval_request_created', artifactId: 'approval_1', actionId: 'browser.automation.secret.fill',
+} }), id: 'tool_1', input: { actionId: 'browser.automation.secret.fill', input: fillArgs } };
+
+function fillReceipt(change: Partial<Extract<ApprovalRequest, { v: 2 }>>): OpenApprovalArtifactForSession {
+    const approval = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 3,
+        createdBy: { surface: 'agent', sessionId: 'session_1' }, requestedSurface: 'agent',
+        executionOriginV1: { v: 1, authority: 'present_user', surface: 'agent', caller: { kind: 'host' }, serverId: 'server_1', sessionId: 'session_1',
+            machineId: 'machine_1', target: { kind: 'session', sessionId: 'session_1' }, actionId: 'browser.automation.secret.fill', requestId: 'request_1' },
+        actionId: 'browser.automation.secret.fill', actionArgs: fillArgs, summary: 'Enter a credential',
+        origin: { kind: 'transcript_tool_call', sessionId: 'session_1', toolCallId: 'tool_1', toolName: 'action_execute' },
+        ...change });
+    return { artifact: { id: 'approval_1', header: null }, approval };
+}
+
+function sayFill(receipts: readonly OpenApprovalArtifactForSession[], tool = fillTool): string | null {
+    const reference = resolveTranscriptBrowserActionReference({ toolName: tool.name, state: tool.state, input: tool.input, result: tool.result })!;
+    return describeBrowserCall(reference, tool, receipts);
+}
+
+describe('credential entry line', () => {
+    it.each([
+        { name: 'waits for the person', change: {}, line: 'approvals.waitingForYou' },
+        { name: 'was entered', change: { status: 'executed', decision: approve,
+            execution: { executedAtMs: 3, ok: true, result: { status: 'filled', code: 'filled' } } }, line: 'approvals.confidential.filled' },
+        { name: 'was declined', change: { status: 'rejected', decision: { kind: 'reject', decidedAtMs: 2 } }, line: 'approvals.status.rejected' },
+        { name: 'was withdrawn', change: { status: 'canceled' }, line: 'approvals.status.canceled' },
+        { name: 'was refused by the page', change: { status: 'failed', decision: approve,
+            execution: { executedAtMs: 3, ok: false, errorCode: 'target_changed', error: 'target_changed' } }, line: 'approvals.confidential.targetChanged' },
+    ] as const)('says the entry $name', ({ change, line }) => {
+        expect(sayFill([fillReceipt(change as never)])).toBe(line);
+    });
+
+    it('says nothing of the entry while its request is not readable here, and that nothing was entered when the call failed', () => {
+        expect(sayFill([])).toBeNull();
+        expect(sayFill([], { ...fillTool, state: 'error', result: null })).toBe('approvals.status.notEntered');
+    });
+});
 
 describe('browser tool row phrase', () => {
     it.each([
