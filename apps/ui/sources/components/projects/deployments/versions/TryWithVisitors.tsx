@@ -13,9 +13,9 @@ import { servedChoice } from './servedChange';
 import { TestAudience } from './TestAudience';
 import { rulesBesideTest, shareDuringTest } from './testAudienceShare';
 import { weeksWords } from './TestLength';
-import { TEST_DAY_MS, type TestDates, type TestPlan } from './testPlan';
+import { TEST_DAY_MS, type TestDates, type TestPlan, type TestStartNumbers } from './testPlan';
 import { VersionPicture } from './VersionPicture';
-import { countWord, ruleWords, sentenceStart } from './versionWords';
+import { countWord, ruleWords, sentenceStart, takingPartWords } from './versionWords';
 
 export const HALF = 50;
 
@@ -46,7 +46,7 @@ export function tryTitle(plan: TestPlan | null): string {
 const timeWords = (weeks: number) => weeks === 2 ? t('visitorVersions.twoWeeks') : weeksWords(weeks).replace(String(weeks), countWord(weeks));
 
 /** From a flag: the two versions, who gets the new one while it runs, and when there is an answer. */
-export const TryWithVisitors = React.memo(function TryWithVisitors({ version, tried, few, share, ruleId, continuedShareRuleId, others, plan, dates, weeksWithHalf, disabled, onHalf }: Readonly<{
+export const TryWithVisitors = React.memo(function TryWithVisitors({ version, tried, few, share, ruleId, continuedShareRuleId, others, plan, groups, dates, weeksWithHalf, disabled, onHalf }: Readonly<{
     version: DeploymentVersionView;
     tried: TriedFlag;
     few: boolean;
@@ -55,6 +55,8 @@ export const TryWithVisitors = React.memo(function TryWithVisitors({ version, tr
     continuedShareRuleId: string | undefined;
     others: readonly DeploymentVersionView[];
     plan: TestPlan | null;
+    /** The groups the app has named. */
+    groups?: TestStartNumbers['groups'];
     dates: TestDates | null;
     /** How long it takes with half of them; null where that saves nothing. */
     weeksWithHalf: number | null;
@@ -65,6 +67,8 @@ export const TryWithVisitors = React.memo(function TryWithVisitors({ version, tr
     const then = shareDuringTest(serving, ruleId, share, continuedShareRuleId) ?? share;
     const anyway = rulesBesideTest(serving, ruleId, continuedShareRuleId);
     const weeks = dates ? Math.round((dates.newVisitorsUntilMs - dates.startsAtMs) / (7 * TEST_DAY_MS)) : null;
+    // Another round keeps who took part in the last one.
+    const takingPart = plan ? takingPartWords(plan, groups) : null;
     const sentence = few ? [t('visitorVersions.tryFew')] : !production ? [t('visitorVersions.tryTestOnly', { environment: environmentName })] : [
         t('visitorVersions.tryKeeps'),
         ...(anyway.length === 0 ? [] : [anyway.every((rule) => rule.kind === 'team') ? t('visitorVersions.tryUsToo') : t('visitorVersions.tryTheyToo', { who: anyway.map((rule) => ruleWords(rule, version)).join(', ') })]),
@@ -79,7 +83,7 @@ export const TryWithVisitors = React.memo(function TryWithVisitors({ version, tr
             </View>
         </View>
     );
-    const words = <Text testID="visitor-start.say" variant="body" style={styles.say}>{sentence.join(' ')}</Text>;
+    const words = <Text testID="visitor-start.say" variant="body" style={styles.say}>{(few || !takingPart ? sentence : [takingPart, ...sentence]).join(' ')}</Text>;
     return (
         <View testID="visitor-start.try" style={styles.root}>
             <View style={styles.sides}>

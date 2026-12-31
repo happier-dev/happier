@@ -164,7 +164,7 @@ function VersionsPage({ lifetime, demand, projectSourceId, environmentId, lens, 
         </TestMaking>;
     }
     if (!change || !version || (round !== undefined && !frozen)) {
-        return <SurfaceStateCard kind="empty" title={t('visitorVersions.missing')} action={{ label: t(lens === 'tests' ? 'visitorVersions.tests' : 'visitorVersions.flags'), onPress: back }} />;
+        return <SurfaceStateCard kind="empty" title={t('visitorVersions.missing')} action={{ label: t(fromEvent ? 'visitorVersions.events' : lens === 'tests' ? 'visitorVersions.tests' : 'visitorVersions.flags'), onPress: back }} />;
     }
     if (detailLens === 'flags') {
         const start = () => void openTestStart({ change, version, actions, counted, numberSource, fromFlag: change.environments.filter((candidate) => candidate !== version), onOpenApproval: openApproval, onAddEvent,
@@ -183,7 +183,7 @@ function VersionsPage({ lifetime, demand, projectSourceId, environmentId, lens, 
     const selected = historical ? historicalVersion(version, frozen) : version;
     // Ended by hand before its date, it is saved as a record too, and its steps stay open.
     const readOnly = historical || choiceByResults(version.test) === 'nothingKept';
-    return <DeploymentTestPage key={`${changeKey}:${round ?? ''}`} lifetime={lifetime} projectSourceId={projectSourceId} demand={demand} round={round} change={change} version={selected} actions={actions} counted={counted} nowMs={nowMs} onBack={back} onOpenApproval={openApproval}
+    return <DeploymentTestPage key={`${changeKey}:${round ?? ''}`} lifetime={lifetime} projectSourceId={projectSourceId} demand={demand} round={round} change={change} version={selected} actions={actions} counted={counted} nowMs={nowMs} fromEvent={fromEvent !== undefined} onBack={back} onOpenApproval={openApproval}
         onTakeOut={() => removeFlags([changeKey])}
         reading={settled ?? latest.reading} readOnly={readOnly}
         onStart={() => void openTestStart({ change, version, actions, counted, numberSource, onOpenApproval: openApproval, onAddEvent,

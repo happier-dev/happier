@@ -574,6 +574,9 @@ export type VisitorVersionsCopy = Readonly<{
     countInstead: string;
     lineWho: string;
     whoSentence: string;
+    takePartOfHundred: string;
+    takePartGroup: string;
+    takePartGroupOfHundred: string;
     allOfThem: string;
     spreadEven: string;
     spreadUneven: string;
@@ -824,6 +827,9 @@ export function createVisitorVersionsTranslations(copy: VisitorVersionsCopy) {
             startAndRun: fillTranslation<{ start: string; time: string }>(copy.startAndRun),
             countInstead: fillTranslation<{ goal: string }>(copy.countInstead),
             whoSentence: fillTranslation<{ who: string; part: string }>(copy.whoSentence),
+            takePartOfHundred: fillTranslation<{ count: number }>(copy.takePartOfHundred),
+            takePartGroup: fillTranslation<{ group: string }>(copy.takePartGroup),
+            takePartGroupOfHundred: fillTranslation<{ group: string; count: number }>(copy.takePartGroupOfHundred),
             atMostFewer: fillTranslation<{ value: string }>(copy.atMostFewer),
             atMostMore: fillTranslation<{ value: string }>(copy.atMostMore),
             atMostSlower: fillTranslation<{ value: string }>(copy.atMostSlower),

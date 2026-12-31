@@ -2,8 +2,9 @@ import type { DeploymentVersionRuleV1 } from '@happier-dev/protocol';
 
 import { t } from '@/text';
 import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
+import { joinList } from '@/utils/text/joinList';
 
-import type { DeploymentChangeView, DeploymentVersionChoiceView, DeploymentVersionView } from './deploymentVersionViews';
+import type { DeploymentChangeView, DeploymentVersionChoiceView, DeploymentVersionTestView, DeploymentVersionView } from './deploymentVersionViews';
 import { hasNames } from './flagPlaces';
 import { hasPicturePlace } from './versionPictureBinding';
 
@@ -98,6 +99,19 @@ export function ruleWords(rule: DeploymentVersionRuleV1, version: Pick<Deploymen
         case 'share': return t('visitorVersions.ofHundred', { count: rule.percent });
         case 'everyone': return t(version.serving.rules.length > 1 ? 'visitorVersions.everybodyElse' : 'visitorVersions.everybody');
     }
+}
+
+/** The groups of a test by name. An id says nothing to anybody, so without every name they are only groups of the app. */
+export function testGroupWords(ids: readonly string[], groups: DeploymentVersionView['audience']['groups']): string {
+    const names = ids.flatMap((id) => groups.find((group) => group.id === id)?.name ?? []);
+    return names.length === ids.length ? joinList(names) : t('visitorVersions.whyGroups');
+}
+
+/** Who takes part in a test, in one sentence. Null when everybody does. */
+export function takingPartWords({ participation = 100, groupIds = [] }: Pick<DeploymentVersionTestView, 'participation' | 'groupIds'>, groups: DeploymentVersionView['audience']['groups'] = []): string | null {
+    if (groupIds.length === 0) return participation < 100 ? t('visitorVersions.takePartOfHundred', { count: participation }) : null;
+    const group = testGroupWords(groupIds, groups);
+    return participation < 100 ? t('visitorVersions.takePartGroupOfHundred', { group, count: participation }) : t('visitorVersions.takePartGroup', { group });
 }
 
 /** For whom it is off while others have it. */

@@ -51,6 +51,7 @@ const { versionPaneTitle } = await import('./TestVersionPane');
 const { NavigationTitleChromeProvider } = await import('@/components/ui/layout/PageHeader');
 const { RouteRemovalStepConsumer } = await import('@/utils/navigation/RouteRemovalStepConsumer');
 const { testAnswer } = await import('./testReading');
+const { projectDeploymentVersionReadRow } = await import('./deploymentVersionReadRow');
 const { settleDeploymentVersionActionResult } = await import('./deploymentVersionActionResult');
 const NOT_MADE = { links: [], nextStep: { kind: 'none' } } as const;
 
@@ -268,6 +269,37 @@ describe('a test with visitors', () => {
         expect(onBack).not.toHaveBeenCalled();
     });
 
+    it('says on the reopened test who takes part, and names the page Back leads to', async () => {
+        const { id, startedAtMs, newVisitorsUntilMs, resultOnMs, shares } = running.test!;
+        const reopened = (scope: Readonly<{ participation?: number; groupIds?: string[] }>, testGroups?: { id: string; name: string }[]) => {
+            const { environmentId, environmentName, production, key, revision, changedAtMs } = running;
+            const serving = { ...running.serving, test: { id, ruleId: 'original', round: 1, allocationRevision: 1, state: 'running' as const, startedAtMs: startedAtMs!,
+                newVisitorsUntilMs, resultOnMs, endedAtMs: null, keptVersionId: null, shares: [...shares], ...scope } };
+            return projectDeploymentVersionReadRow({ environmentId, environmentName, production, key, revision, changedAtMs, mayChange: true, serving, content: null, lastAskedOnDay: null,
+                ...(testGroups ? { testGroups } : {}) }, serving, null).environment;
+        };
+        const page = async (version: DeploymentVersionView, fromEvent = false) => {
+            const screen = await renderScreen(<DeploymentTestView change={change} version={version} actions={createVisitorVersionActions()} counted nowMs={VISITOR_VERSIONS_NOW}
+                fromEvent={fromEvent} onBack={() => {}} onStart={() => {}} onTurnOnInsights={() => {}} onOpenApproval={() => {}} />);
+            const said = screen.getTextContent();
+            standardCleanup();
+            return said;
+        };
+        const group = 'Trade customers', trade = [{ id: 'trade', name: group }];
+        const both = await page(reopened({ participation: 10, groupIds: ['trade'] }, trade), true);
+        expect(both).toContain(t('visitorVersions.takePartGroupOfHundred', { group, count: 10 }));
+        expect(both).toContain(t('visitorVersions.events'));
+        expect(await page(reopened({ participation: 10 }))).toContain(t('visitorVersions.takePartOfHundred', { count: 10 }));
+        expect(await page(reopened({ groupIds: ['trade'] }, trade))).toContain(t('visitorVersions.takePartGroup', { group }));
+        // A group without a name is never shown by its id.
+        const unnamed = await page(reopened({ groupIds: ['trade'] }, []));
+        expect(unnamed).toContain(t('visitorVersions.takePartGroup', { group: t('visitorVersions.whyGroups') }));
+        expect(unnamed).not.toContain('trade');
+        const everybody = await page(reopened({}));
+        expect(everybody).not.toContain('take part');
+        expect(everybody).toContain(t('visitorVersions.tests'));
+    });
+
     it('names the better version and keeps exactly that one', async () => {
         const keep = vi.fn<DeploymentVersionActions['keep']>(async () => ({ status: 'done' }));
         const screen = await show(over, 'one-winner', { keep });
@@ -391,6 +423,14 @@ describe('a test with visitors', () => {
         const weeks = (input.newVisitorsUntilMs! - Date.now()) / (7 * 86_400_000);
         expect(input.counted?.plan.comparison.versions).toHaveLength(2);
         expect(input.resultOnMs).toBeGreaterThan(input.newVisitorsUntilMs!);
+        standardCleanup();
+
+        // Another round keeps who took part in the last one, and says so.
+        const before = createVisitorVersion({ audience });
+        const again = await open({ ...before, serving: { ...before.serving, test: { id: 'test-1', ruleId: 'share', round: 1, allocationRevision: 1, state: 'stopped', startedAtMs: 1, newVisitorsUntilMs: null, resultOnMs: null,
+            endedAtMs: 2, keptVersionId: null, shares: [...input.shares], participation: 10 } } });
+        expect(again.getTextContent()).toContain(t('visitorVersions.takePartOfHundred', { count: 10 }));
+
         standardCleanup();
 
         const half = await open(createVisitorVersion({ audience }));

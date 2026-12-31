@@ -19,7 +19,7 @@ import { StartLine } from './StartLine';
 import { daysWords, TestLength, weeksWords } from './TestLength';
 import { limitOfEvent, LONG_TEST_WEEKS, type TestDates, type TestEstimate, type TestLimitPlan, type TestPlan, type TestStartNumbers, type TestTraffic } from './testPlan';
 import { VersionEffectLine, VersionNotes, type VersionNote } from './VersionNotes';
-import { versionLetter, versionName } from './versionWords';
+import { testGroupWords, versionLetter, versionName } from './versionWords';
 
 const WITHIN_DAYS = [1, 3, 7, 14, 30];
 const PARTS = [100, 50, 25, 10];
@@ -81,7 +81,7 @@ export const TestStartPlan = React.memo(function TestStartPlan({ plan, numbers, 
     const labelOf = (choice: DeploymentVersionChoiceView) => choice.original ? t('visitorVersions.today') : [versionLetter(choices.indexOf(choice)), versionName(choice)].filter(Boolean).join('. ');
     const even = Math.max(...shares) - Math.min(...shares) <= 1;
     const group = plan.groupIds?.length
-        ? joinList(plan.groupIds.map(id => numbers.groups.find(candidate => candidate.id === id)?.name ?? id))
+        ? testGroupWords(plan.groupIds, numbers.groups)
         : t('visitorVersions.everybody');
     const who = [group, plan.participation < 100 ? t('visitorVersions.ofHundred', { count: plan.participation }) : null,
         t(even ? 'visitorVersions.spreadEven' : 'visitorVersions.spreadUneven')].filter(Boolean).join(', ');

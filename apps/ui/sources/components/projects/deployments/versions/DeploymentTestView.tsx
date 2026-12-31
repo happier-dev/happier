@@ -39,7 +39,7 @@ import { useVersionEffect } from './useVersionEffect';
 import { VersionFigure } from './VersionFigure';
 import { shareLine, VersionLanes, type VersionLaneLine } from './VersionLanes';
 import { VersionEffectLine, VersionNotes, type VersionNote } from './VersionNotes';
-import { audienceWords, changeTitle, versionLetter, versionTestRuns } from './versionWords';
+import { audienceWords, changeTitle, takingPartWords, versionLetter, versionTestRuns } from './versionWords';
 import { joinList } from '@/utils/text/joinList';
 
 const formatDay = testDayWords;
@@ -61,7 +61,7 @@ const VERSION_MIN_WIDTH_PX = 380;
 const TEST_WIDTH_RATIO = 0.62;
 
 /** One test: which versions there are, who gets which, and the one thing to do now. */
-export const DeploymentTestView = React.memo(function DeploymentTestView({ change, version, actions, counted, reading = null, behind, behindNotKept = false, readOnly = false, nowMs, onBack, onStart, anotherRound, onChangeShares, onTellMe, told = false, onShare, onTakeOut, onPage, links = NO_LINKS, onTurnOnInsights, onOpenApproval, onAskAboutEvent, check = null }: Readonly<{
+export const DeploymentTestView = React.memo(function DeploymentTestView({ change, version, actions, counted, reading = null, behind, behindNotKept = false, readOnly = false, nowMs, fromEvent = false, onBack, onStart, anotherRound, onChangeShares, onTellMe, told = false, onShare, onTakeOut, onPage, links = NO_LINKS, onTurnOnInsights, onOpenApproval, onAskAboutEvent, check = null }: Readonly<{
     change: DeploymentChangeView;
     version: DeploymentVersionView;
     actions: Pick<DeploymentVersionActions, 'pause' | 'stop' | 'keep' | 'turnOff'>;
@@ -75,6 +75,8 @@ export const DeploymentTestView = React.memo(function DeploymentTestView({ chang
     behindNotKept?: boolean;
     readOnly?: boolean;
     nowMs: number;
+    /** Opened from an event, where Back leads again. */
+    fromEvent?: boolean;
     onBack: () => void;
     onStart: () => void;
     /** Goes on from this version with a new one. */
@@ -122,7 +124,7 @@ export const DeploymentTestView = React.memo(function DeploymentTestView({ chang
     const [openId, setOpenId] = React.useState<string | null>(null);
     const closeVersion = React.useCallback(() => setOpenId(null), []);
     const { busy, note, run } = useVersionEffect(environmentName);
-    const backControl = usePageBackControl('visitor-test.back', onBack, t('visitorVersions.tests'));
+    const backControl = usePageBackControl('visitor-test.back', onBack, t(fromEvent ? 'visitorVersions.events' : 'visitorVersions.tests'));
     const versionBackControl = usePageBackControl('visitor-test.version.close', closeVersion);
     // A phone's app bar takes the page's name and Back, so an opened version puts its own there.
     const publishesTitle = useNavigationTitleChromePublisher() !== null, showsTitle = useNavigationTitleChromeShowsTitle();
@@ -213,7 +215,8 @@ export const DeploymentTestView = React.memo(function DeploymentTestView({ chang
     const status = awaitingClose ? t(keepsUntil === null ? closeAway ? 'visitorVersions.closeAwayBody' : 'visitorVersions.closePendingBody' : closeAway ? 'visitorVersions.closeAwayNew' : 'visitorVersions.closePendingNew', { version: today }) : byResults ? [answer?.description, t(everybody && nothingWorse ? 'visitorVersions.keptByResults' : 'visitorVersions.keptByResultsPlain', { version: letterOf(kept!.id) })].filter(Boolean).join(' ')
         : kept ? more ? t('visitorVersions.moreIfItStays', more) : answer?.description
         : choose ? [answer?.description ?? (test.countedCloseUnavailable ? closeWords(test.countedCloseRefusal) : null), keepsUntil !== null ? t(canChoose ? 'visitorVersions.overKeepsVersions' : 'visitorVersions.overKeepsToEnd', { end: formatDay(keepsUntil), version: today }) : canChoose ? t('visitorVersions.overUntilYouChoose', { version: today }) : null].filter(Boolean).join(' ')
-        : running && test ? testProgressWords(test, version.serving, nowMs, false, roundsApart(version).length > 0) ?? t('visitorVersions.startedAt', { when: formatMoment(test.startedAtMs ?? version.changedAtMs, nowMs) })
+        : running && test ? [testProgressWords(test, version.serving, nowMs, false, roundsApart(version).length > 0) ?? t('visitorVersions.startedAt', { when: formatMoment(test.startedAtMs ?? version.changedAtMs, nowMs) }),
+            takingPartWords(test, test.groups)].filter(Boolean).join(' ')
         : stopped ? ran && reading ? t('visitorVersions.stoppedAfter', { ...ran, version: today }) : t('visitorVersions.stoppedLine', { when: formatMoment(test?.endedAtMs ?? version.changedAtMs, nowMs), version: today })
             : t('visitorVersions.readyLine');
     const notes: VersionNote[] = [];
