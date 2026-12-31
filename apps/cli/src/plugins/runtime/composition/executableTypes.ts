@@ -441,7 +441,7 @@ export type ResolvedExecutablePluginRuntimeRegistry = Readonly<{
     resolveConnectedAccountPurposeBindingOwner?():
         Pick<
             StablePluginConnectedAccountsOwner,
-            'getBinding' | 'materialize' | 'watch' | 'listAccounts' | 'prepareOperationSelection'
+            'getBinding' | 'materialize' | 'watch' | 'listAccounts' | 'prepareOperationSelection' | 'listConfiguredAccounts'
         > | null;
     /** Host-private credential-file custody shared by managed services and Agent launch. */
     resolveManagedServiceCredentialFileOwner?(): ManagedServiceCredentialFileOwner | null;

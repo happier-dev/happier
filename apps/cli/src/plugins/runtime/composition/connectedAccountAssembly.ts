@@ -75,13 +75,14 @@ export function projectConnectedAccountPurposeBindingOwner(
     ConnectedAccountPurposeBindingOwner,
     'getBinding' | 'materialize' | 'watch' | 'listAccounts'
 > & Partial<Pick<ConnectedAccountPurposeBindingOwner,
-    'prepareOperationSelection'>> | null {
+    'prepareOperationSelection'>> & Pick<StablePluginConnectedAccountsOwner, 'listConfiguredAccounts'> | null {
     return owner
         ? Object.freeze({
             getBinding: owner.getBinding,
             materialize: owner.materialize,
             watch: owner.watch,
             listAccounts: owner.listAccounts,
+            ...(owner.listConfiguredAccounts ? { listConfiguredAccounts: owner.listConfiguredAccounts } : {}),
             ...(owner.prepareOperationSelection ? {
                 prepareOperationSelection: owner.prepareOperationSelection,
             } : {}),

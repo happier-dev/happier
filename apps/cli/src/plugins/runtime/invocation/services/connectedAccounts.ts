@@ -63,7 +63,17 @@ export type ConnectedAccountMaterializationCredentialRevisionBasis = Readonly<{
     captureCredentialRevision(credentialRevision: ConnectedServiceCredentialRevisionV1): void;
 }>;
 
+export type ConfiguredConnectedAccountBases = Readonly<{
+    bases: readonly string[];
+    status: 'complete' | 'truncated' | 'unavailable';
+}>;
+
 export type StablePluginConnectedAccountsOwner = Readonly<{
+    /** Host-private configured deployment projection used only for SCM host recognition. */
+    listConfiguredAccounts?(input: Readonly<{
+        serviceRefs: readonly PluginContributionRef[];
+        signal: AbortSignal;
+    }>): Promise<ConfiguredConnectedAccountBases>;
     /**
      * Host-private finite Account selection. The returned projection is used by
      * an admitted operation only and never crosses a plugin or guest boundary.

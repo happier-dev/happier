@@ -55,7 +55,7 @@ export function resolveScmAccountStorageDirectory(directory: string, accountId =
 
 type ScmRequesterAccountContext = import('@/daemon/sessionEncryption/requesterAccountActionContext').RequesterAccountActionContext;
 export type ScmRequesterConnectedAccounts = Pick<import('@/plugins/runtime/invocation/services/connectedAccounts').StablePluginConnectedAccountsOwner,
-  'getBinding' | 'listAccounts' | 'materialize'>;
+  'getBinding' | 'listAccounts' | 'listConfiguredAccounts' | 'materialize'>;
 export type ScmRequesterOperationSelection = import('@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner')
   .ConnectedAccountPurposeBindingOwner['prepareOperationSelection'];
 /** The existing finite requester material (`prepareRequesterOperationMaterial`), as the daemon wires it. */
@@ -133,6 +133,10 @@ export async function runWithScmRequesterCredentials<T>(input: Readonly<{
     getBinding: async request => isScmRequesterAccountWithheld(account) ? null
       : await (await open()).connectedAccounts.getBinding(request),
     listAccounts: async request => await (await open()).connectedAccounts.listAccounts(request),
+    listConfiguredAccounts: async request => {
+      const owner = (await open()).connectedAccounts;
+      return await owner.listConfiguredAccounts?.(request) ?? { bases: [], status: 'complete' };
+    },
     materialize: async request => await (await open()).connectedAccounts.materialize(request),
   } : null;
   const prepareOperationSelection: ScmRequesterOperationSelection | undefined = open ? async request => {

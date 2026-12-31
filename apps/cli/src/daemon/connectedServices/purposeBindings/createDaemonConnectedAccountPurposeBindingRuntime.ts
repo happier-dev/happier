@@ -28,6 +28,7 @@ import type {
 } from '@/plugins/runtime/connectedAccounts/configuredOrigins';
 import { createPluginInteractionsService } from '@/plugins/runtime/invocation/services/interactions';
 import type {
+  ConfiguredConnectedAccountBases,
   StablePluginConnectedAccountsOwner,
 } from '@/plugins/runtime/invocation/services/connectedAccounts';
 import type { PluginReloadController, PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
@@ -420,8 +421,27 @@ export function createDaemonConnectedAccountPurposeBindingRuntime(params: Readon
     }
   };
 
-  const { list: listServiceInventories, invalidate: invalidateCoordinatorInventories } = createCoordinatorInventory({
-    read: readCoordinatorInventories, isObserved: params.coordinatorInventoryIsObserved,
+  const resolveConfiguredEndpoints = params.resolveConnectedAccountEndpoints;
+  const {
+    list: listServiceInventories, listConfigured: listConfiguredServiceBases, invalidate: invalidateCoordinatorInventories,
+  } = createCoordinatorInventory({
+    read: readCoordinatorInventories,
+    isObserved: params.coordinatorInventoryIsObserved,
+    async projectConfigured(accounts, signal): Promise<ConfiguredConnectedAccountBases> {
+      const inventory = await Promise.allSettled(accounts.map(async profile =>
+        await resolveConfiguredEndpoints?.({ account: profile.ref, signal }) ?? []));
+      signal.throwIfAborted();
+      const bases = new Set<string>();
+      let unavailable = 0;
+      for (const entry of inventory) {
+        if (entry.status === 'rejected') unavailable++;
+        else for (const endpoint of entry.value) bases.add(endpoint.base);
+      }
+      return Object.freeze({
+        bases: Object.freeze([...bases]),
+        status: unavailable === 0 ? 'complete' : unavailable === inventory.length ? 'unavailable' : 'truncated',
+      });
+    },
   });
 
   const listServiceAccounts = async (service: QualifiedConnectedAccountRef['service'], signal: AbortSignal, observationOnly = false) =>
@@ -870,8 +890,47 @@ export function createDaemonConnectedAccountPurposeBindingRuntime(params: Readon
       };
     },
   });
+  const listCoordinatorAccounts = async (signal = new AbortController().signal,
+    demandedService?: QualifiedConnectedAccountRef['service'] | readonly QualifiedConnectedAccountRef['service'][]) => {
+    signal.throwIfAborted();
+    if (await params.resolveQualifiedConnectedAccountV4Support() !== 'advertised' || !params.qualifiedApi) {
+      return Object.freeze([]);
+    }
+    if (demandedService) {
+      const services = 'pluginId' in demandedService ? [demandedService] : demandedService;
+      return Object.freeze((await listServiceInventories(services, signal, true)).flat());
+    }
+    const lease = await runtimeRegistry.acquire();
+    try {
+      assertCurrentRegistry(lease, signal);
+      const services = (lease.listServices?.() ?? []).filter(service => service.availability === 'available');
+      const accounts = await listServiceInventories(services.map(service => service.service), signal, true);
+      assertCurrentRegistry(lease, signal);
+      return Object.freeze(accounts.flat());
+    } finally {
+      await lease.release();
+    }
+  };
+  const listConfiguredAccounts: NonNullable<StablePluginConnectedAccountsOwner['listConfiguredAccounts']> = async input => {
+    input.signal.throwIfAborted();
+    if (!resolveConfiguredEndpoints || !params.qualifiedApi
+      || await params.resolveQualifiedConnectedAccountV4Support() !== 'advertised') {
+      return { bases: [], status: 'complete' };
+    }
+    const inventories = await listConfiguredServiceBases(input.serviceRefs, input.signal);
+    let status: ConfiguredConnectedAccountBases['status'] = 'complete';
+    for (const inventory of inventories) {
+      if (inventory.status === 'unavailable') status = 'unavailable';
+      else if (inventory.status === 'truncated' && status === 'complete') status = 'truncated';
+    }
+    return Object.freeze({
+      bases: Object.freeze([...new Set(inventories.flatMap(inventory => inventory.bases))]),
+      status,
+    });
+  };
+
   return Object.freeze({
-    owner: bindingOwner,
+    owner: Object.freeze({ ...bindingOwner, listConfiguredAccounts }),
     readSessionPurposeBindingSnapshot: bindingOwner.readSessionPurposeBindingSnapshot,
     readBindingObservation: bindingOwner.readBindingObservation,
     readCredentialConfigurationRevision: bindingOwner.readCredentialConfigurationRevision,
@@ -896,29 +955,7 @@ export function createDaemonConnectedAccountPurposeBindingRuntime(params: Readon
     },
     createActionFormConnectedAccountOptionsReader,
     listActionFormConnectedAccountOptions: input => createActionFormConnectedAccountOptionsReader(input)(input),
-    async listCoordinatorAccounts(signal = new AbortController().signal, demandedService?: QualifiedConnectedAccountRef['service'] | readonly QualifiedConnectedAccountRef['service'][]) {
-      signal.throwIfAborted();
-      if (
-        await params.resolveQualifiedConnectedAccountV4Support() !== 'advertised'
-        || !params.qualifiedApi
-      ) {
-        return Object.freeze([]);
-      }
-      if (demandedService) {
-        const services = 'pluginId' in demandedService ? [demandedService] : demandedService;
-        return Object.freeze((await listServiceInventories(services, signal, true)).flat());
-      }
-      const lease = await runtimeRegistry.acquire();
-      try {
-        assertCurrentRegistry(lease, signal);
-        const services = (lease.listServices?.() ?? []).filter(service => service.availability === 'available');
-        const accounts = await listServiceInventories(services.map(service => service.service), signal, true);
-        assertCurrentRegistry(lease, signal);
-        return Object.freeze(accounts.flat());
-      } finally {
-        await lease.release();
-      }
-    },
+    listCoordinatorAccounts,
     async listProviderModelPools(service, signal = new AbortController().signal) {
       signal.throwIfAborted();
       if (await params.resolveQualifiedConnectedAccountV4Support() !== 'advertised' || !params.qualifiedApi) return [];

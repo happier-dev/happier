@@ -62,7 +62,7 @@ type ScmHostingProviderRuntimeRegistryInput = Readonly<{
         Pick<StablePluginConnectedAccountsOwner, 'materialize'>
         // Optional: a host that cannot list accounts recognizes no configured deployment, which
         // is exactly what an absent projection should mean.
-        & Partial<Pick<StablePluginConnectedAccountsOwner, 'getBinding' | 'listAccounts'>>
+        & Partial<Pick<StablePluginConnectedAccountsOwner, 'getBinding' | 'listAccounts' | 'listConfiguredAccounts'>>
         & Partial<Pick<ConnectedAccountPurposeBindingOwner, 'resolveCurrentSessionPurposeBindingSnapshot'>>
     ) | null;
 }>;
@@ -217,74 +217,72 @@ function resolveHostingConnectedAccountsOwner(input: ScmHostingProviderRuntimeRe
     return requester ? requester.connectedAccounts : input.resolveConnectedAccountPurposeBindingOwner?.() ?? null;
 }
 
-/**
- * The configured service bases of every Connected Account bound to each hosting provider's
- * `authService`, keyed by qualified provider id, together with what the owner could publish.
- *
- * This is the one projection that lets a self-managed deployment be recognized at all: a forge
- * without a product-owned hostname cannot be told from any other host by a remote URL alone.
- * The Connected Account owner remains the authority — this reads what it already published and
- * neither stores, re-spells, nor selects among deployments.
- *
- * The listing is asked for the whole authorized inventory the canonical metadata seam admits, so
- * no SCM-local ceiling can elide a deployment the owner would have published. That seam has no
- * cursor, so an elision it does report, and a listing that refuses outright, are both carried to
- * the registry rather than flattened into "nothing is configured".
- */
-async function resolveScmHostingConfiguredDeployments(
+/** Selected bases include Session, Team and pool bindings. Configured bases only identify
+ * deployments owned by this requester. The binding owner still decides authentication. */
+function resolveScmHostingDeploymentReads(
     input: ScmHostingProviderRuntimeRegistryInput,
     signal: AbortSignal,
-): Promise<ReadonlyMap<string, ScmHostingProviderConfiguredDeployments>> {
+) {
     signal.throwIfAborted();
-    const deploymentsByProviderId = new Map<string, ScmHostingProviderConfiguredDeployments>();
     const owner = resolveHostingConnectedAccountsOwner(input);
     const sessionId = readHostedSessionScope()?.sessionId;
-    if (!owner?.listAccounts) return deploymentsByProviderId;
-    const listAccounts = owner.listAccounts.bind(owner);
-    // Each provider has its own authorized metadata read. Waiting for an unrelated
-    // deployment inventory must not serialize local repository discovery.
-    await Promise.all((input.contributes.scmHostingProviders ?? []).map(async (provider) => {
-        signal.throwIfAborted();
-        if (!provider.pluginId) return;
-        const providerId = `${provider.pluginId}/${provider.definition.id}`;
-        const authorization = resolveProviderPurposeAuthorization(input, providerId);
-        if (!authorization) return;
-        try {
-            const listed = await listAccounts({
-                ...authorization,
-                ...(sessionId ? { sessionId } : {}),
-                signal,
-            });
+    const providers = !owner?.listAccounts && !owner?.listConfiguredAccounts ? []
+        : (input.contributes.scmHostingProviders ?? []).flatMap(provider => {
+            if (!provider.pluginId) return [];
+            const id = `${provider.pluginId}/${provider.definition.id}`;
+            const authorization = resolveProviderPurposeAuthorization(input, id);
+            return authorization ? [{ id, kind: provider.definition.kind, authorization }] : [];
+        });
+
+    const listAccounts = owner?.listAccounts?.bind(owner);
+    const listConfiguredAccounts = owner?.listConfiguredAccounts?.bind(owner);
+    const selected = Promise.allSettled(providers.map(async ({ authorization }) =>
+        await listAccounts?.({ ...authorization, ...(sessionId ? { sessionId } : {}), signal })));
+    return {
+        async read(includeConfigured: boolean): Promise<ReadonlyMap<string, ScmHostingProviderConfiguredDeployments>> {
+            const [selectedResults, configuredResults] = await Promise.all([
+                selected,
+                includeConfigured && listConfiguredAccounts
+                    ? Promise.allSettled(providers.map(async ({ authorization }) =>
+                        await listConfiguredAccounts({ serviceRefs: authorization.serviceRefs, signal })))
+                    : [],
+            ]);
             signal.throwIfAborted();
-            deploymentsByProviderId.set(providerId, Object.freeze({
-                bases: Object.freeze([...new Set(listed.accounts.flatMap(
-                    (account) => [...account.connectedAccountBases],
-                ))]),
-                status: listed.status,
+
+            return new Map(providers.map(({ id, kind, authorization }, index) => {
+                const listed = selectedResults[index];
+                const configured = configuredResults[index];
+                const selectedAccounts = listed.status === 'fulfilled' ? listed.value : undefined;
+                const inventory = configured?.status === 'fulfilled' ? configured.value : undefined;
+                const selectedError = listed.status === 'rejected' && (
+                    inventory?.status !== 'complete' || readUnavailableBindingReason(listed.reason) !== 'unselected'
+                );
+                const configuredError = configured?.status === 'rejected';
+                const error: unknown = selectedError ? listed.reason : configuredError ? configured.reason : undefined;
+                const status = selectedError || configuredError || inventory?.status === 'unavailable' ? 'unavailable'
+                    : inventory?.status === 'truncated' || selectedAccounts?.status === 'truncated' ? 'truncated' : 'complete';
+                const [service] = authorization.serviceRefs;
+                const requestId = readPluginErrorRequestIdV1(error);
+                const recovery = isPluginError(error) && service !== undefined
+                    ? ScmRepositoryIdentificationFailureV1Schema.safeParse({
+                        providerKind: kind,
+                        code: readUnavailableBindingReason(error) === undefined ? error.code : 'plugin_host_access_resource_not_selected',
+                        ...(requestId === undefined ? {} : { requestId }),
+                        hostingSignIn: { service, purpose: authorization.purpose },
+                    })
+                    : undefined;
+
+                return [id, Object.freeze({
+                    bases: Object.freeze([...new Set([
+                        ...(selectedAccounts?.accounts ?? []).flatMap(account => account.connectedAccountBases),
+                        ...(inventory?.bases ?? []),
+                    ])]),
+                    status,
+                    ...(recovery?.success ? { repositoryIdentificationFailure: recovery.data } : {}),
+                })] as const;
             }));
-        } catch (error) {
-            signal.throwIfAborted();
-            const [service] = authorization.serviceRefs;
-            const requestId = readPluginErrorRequestIdV1(error);
-            const recovery = isPluginError(error) && service !== undefined
-                ? ScmRepositoryIdentificationFailureV1Schema.safeParse({
-                    providerKind: provider.definition.kind,
-                    // The published snapshot has one code for a purpose without a usable account.
-                    code: readUnavailableBindingReason(error) === undefined ? error.code : 'plugin_host_access_resource_not_selected',
-                    ...(requestId === undefined ? {} : { requestId }),
-                    hostingSignIn: { service, purpose: authorization.purpose },
-                })
-                : undefined;
-            // One provider's unavailable account listing must not fail the whole registry or let
-            // another provider inherit its bases — and it must not be read as an empty inventory.
-            deploymentsByProviderId.set(providerId, Object.freeze({
-                bases: Object.freeze([]),
-                status: 'unavailable',
-                ...(recovery?.success ? { repositoryIdentificationFailure: recovery.data } : {}),
-            }));
-        }
-    }));
-    return deploymentsByProviderId;
+        },
+    };
 }
 
 function createHostScmHostingProviderOperationRegistry(
@@ -337,21 +335,27 @@ function createHostScmHostingProviderOperationRegistry(
     });
 }
 
+type RegistryOptions = Parameters<NonNullable<ScmHostingProviderRuntimeServices['resolveScmHostingProviderRegistry']>>[0];
+
 export function createHostScmHostingProviderRuntimeServices(
     input: ScmHostingProviderRuntimeRegistryInput,
 ): Omit<ScmHostingProviderRuntimeServices, 'resolveScmHostingProviderRegistry'> & Readonly<{
-    resolveScmHostingProviderRegistry(options?: Readonly<{ signal?: AbortSignal }>): Promise<ResolvedScmHostingProviderRegistry>;
+    resolveScmHostingProviderRegistry(options?: RegistryOptions): Promise<ResolvedScmHostingProviderRegistry>;
 }> {
     const resolveScmHostingProviderRegistry = async (
-        options?: Readonly<{ signal?: AbortSignal }>,
+        options?: RegistryOptions,
     ): Promise<ResolvedScmHostingProviderRegistry> => {
         const signal = options?.signal ?? new AbortController().signal;
-        return createHostScmHostingProviderOperationRegistry(
-            input,
-            await resolveScmHostingConfiguredDeployments(input, signal),
-            signal,
-            services,
+        const deploys = resolveScmHostingDeploymentReads(input, signal);
+        const registry = async (includeConfigured: boolean) => createHostScmHostingProviderOperationRegistry(
+            input, await deploys.read(includeConfigured), signal, services,
         );
+        const statusRemotes = options?.statusRemotes;
+        if (statusRemotes === undefined) return await registry(true);
+        const selected = await registry(false);
+        return statusRemotes.some(remote => selected.detectRemote(remote).kind === 'unknown')
+            ? await registry(true)
+            : selected;
     };
     const captureHostingAuthAuthority = (providerId: string) => {
         const authority = readHostingProviderExecutionAuthority();

@@ -167,15 +167,17 @@ export function prepareAdmittedAccountOperationMaterial(input: Readonly<{
     await assertCurrent(admittedSignal);
     return result;
   };
-  // Finite SCM consumers require only these three asynchronous methods. A real
+  // Finite SCM consumers use asynchronous reads. A real
   // watch consumer explicitly awaits readConnectedAccounts and receives the
   // existing synchronous watch; no deferred/no-op watch is fabricated.
   const connectedAccounts: Pick<NonNullable<ReturnType<typeof projectConnectedAccountPurposeBindingOwner>>,
-    'getBinding' | 'listAccounts' | 'materialize'> = {
+    'getBinding' | 'listAccounts' | 'listConfiguredAccounts' | 'materialize'> = {
     getBinding: async request => runConnectedAccountRead(request.signal,
       (owner, signal) => owner.getBinding({ ...request, signal })),
     listAccounts: async request => runConnectedAccountRead(request.signal,
       (owner, signal) => owner.listAccounts({ ...request, signal })),
+    listConfiguredAccounts: async request => runConnectedAccountRead(request.signal,
+      async (owner, signal) => await owner.listConfiguredAccounts?.({ ...request, signal }) ?? { bases: [], status: 'complete' }),
     materialize: async request => runConnectedAccountRead(request.signal,
       (owner, signal) => owner.materialize({ ...request, signal })),
   };

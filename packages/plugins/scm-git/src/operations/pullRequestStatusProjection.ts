@@ -1,4 +1,5 @@
 import type {
+  HostingProviderRuntimeServices,
   ScmHostingProviderRef } from '@happier-dev/plugin-sdk/scm/hosting';
 import type {
   ScmPullRequestAuthState,
@@ -24,9 +25,11 @@ type ReadWorktreePullRequestStatuses = NonNullable<WorkspaceIntegrationHandlers[
 export type PullRequestStatusProjectionRegistry = Pick<ResolvedScmHostingProviderRegistry, 'detectRemote' | 'buildCompareUrl'>
     & Partial<Pick<ResolvedScmHostingProviderRegistry, 'diagnostics'>>;
 
-export async function resolveDefaultPullRequestStatusProjectionRegistry(): Promise<ResolvedScmHostingProviderRegistry> {
+type RegistryOptions = Parameters<NonNullable<HostingProviderRuntimeServices['resolveScmHostingProviderRegistry']>>[0];
+
+export async function resolveDefaultPullRequestStatusProjectionRegistry(options?: RegistryOptions): Promise<ResolvedScmHostingProviderRegistry> {
     const currentServices = readCurrentScmHostingProviderRuntimeServices();
-    const currentRegistry = await currentServices?.resolveScmHostingProviderRegistry?.();
+    const currentRegistry = await currentServices?.resolveScmHostingProviderRegistry?.(options);
     if (currentRegistry) {
         return currentRegistry as ResolvedScmHostingProviderRegistry;
     }
@@ -36,6 +39,15 @@ export async function resolveDefaultPullRequestStatusProjectionRegistry(): Promi
 /** The repository a remote stands for: its provider, and so every pull request number, is read from this address. */
 export function readRemoteUrl(remote: ScmWorkingSnapshot['repo']['remotes'][number]): string | null {
     return remote.pushUrl ?? remote.fetchUrl ?? null;
+}
+
+/** Status asks for host recognition only for remotes that can contribute to its projection. */
+export async function resolveStatusHostingProviderRegistry(remotes: ScmWorkingSnapshot['repo']['remotes']) {
+    const statusRemotes = remotes.flatMap(remote => {
+        const remoteUrl = readRemoteUrl(remote);
+        return remoteUrl ? [{ remoteName: remote.name, remoteUrl }] : [];
+    });
+    return statusRemotes.length > 0 ? await resolveDefaultPullRequestStatusProjectionRegistry({ statusRemotes }) : undefined;
 }
 
 function extractUpstreamRemoteName(upstreamRef: string | null | undefined): string | null {
@@ -176,7 +188,7 @@ export const readGitWorktreePullRequestStatuses: ReadWorktreePullRequestStatuses
         ? await readCheckoutRemotes(sharedPath) : snapshot.repo.remotes;
     const remotesByIndex = await mapWithConcurrency(worktrees, DEFAULT_WORKTREE_STATUS_CONCURRENCY,
         async ({ path }, index) => (ownConfig[index] ? await readCheckoutRemotes(path) : shared));
-    const registry = remotesByIndex.some(remotes => remotes?.length) ? await resolveDefaultPullRequestStatusProjectionRegistry() : undefined;
+    const registry = await resolveStatusHostingProviderRegistry([...new Set(remotesByIndex)].flatMap(remotes => remotes ?? []));
     return worktrees.flatMap((worktree, index) => {
         const remotes = remotesByIndex[index];
         if (!remotes) return [];

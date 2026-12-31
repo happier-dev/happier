@@ -43,7 +43,7 @@ export function readCurrentHostingProviderRuntimeServices(): HostingProviderRunt
         ...(services.resolveScmHostingProviderRegistry ? {
             resolveScmHostingProviderRegistry: (
                 options?: Parameters<NonNullable<HostingProviderRuntimeServices['resolveScmHostingProviderRegistry']>>[0],
-            ) => services.resolveScmHostingProviderRegistry!(options ?? { signal }),
+            ) => services.resolveScmHostingProviderRegistry!({ ...options, signal: options?.signal ?? signal }),
         } : {}),
         ...(services.resolveScmHostingTokenMaterialization ? {
             resolveScmHostingTokenMaterialization: (

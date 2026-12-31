@@ -24,7 +24,7 @@ import { parseGitWorktreeListPorcelain, parseGitWorktreeListRecords } from './wo
 import { readGitPathOutput } from './readGitPathOutput.js';
 import type { GitBranchIntegrationObservations } from './operations/branchIntegration.js';
 import { inspectGitOrphanWorktree, readGitRetentionFacts, resolveGitRetainedWorktreeRepository } from './operations/worktreeRetentionFacts.js';
-import { projectPullRequestStatus, resolveDefaultPullRequestStatusProjectionRegistry, type PullRequestStatusProjectionRegistry } from './operations/pullRequestStatusProjection.js';
+import { projectPullRequestStatus, resolveStatusHostingProviderRegistry, type PullRequestStatusProjectionRegistry } from './operations/pullRequestStatusProjection.js';
 
 const NOT_A_REPOSITORY: ScmRepoDetection = { isRepo: false, rootPath: null, mode: null };
 
@@ -334,12 +334,10 @@ export async function getGitSnapshot(input: {
     });
     // Without a remote, hosting cannot contribute any facts. Local status must
     // not wait for the host's external Connected Account deployment inventory.
-    const snapshot = projectPullRequestStatus({
-        snapshot: baseSnapshot,
-        ...(baseSnapshot.repo.remotes.length > 0
-            ? { registry: await (input.resolveHostingProviderRegistry ?? resolveDefaultPullRequestStatusProjectionRegistry)() }
-            : {}),
-    });
+    const registry = baseSnapshot.repo.remotes.length > 0 && input.resolveHostingProviderRegistry
+        ? await input.resolveHostingProviderRegistry()
+        : await resolveStatusHostingProviderRegistry(baseSnapshot.repo.remotes);
+    const snapshot = projectPullRequestStatus({ snapshot: baseSnapshot, ...(registry ? { registry } : {}) });
 
     if (request?.includeWorktreeStatus === true && snapshot.repo.worktrees.length > 0) {
         const worktrees = await enrichGitWorktreesWithStatus({

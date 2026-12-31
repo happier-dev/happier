@@ -737,7 +737,8 @@ describe('createDaemonConnectedAccountPurposeBindingRuntime', () => {
   });
 
   async function coordinatorFixture(observed = true, serviceRef: QualifiedConnectedAccountProfileV4['ref']['service'] = openAiService,
-    additionalPluginIds: readonly string[] = [], store: ConnectedAccountPurposeBindingStore = emptyStore(), http = false) {
+    additionalPluginIds: readonly string[] = [], store: ConnectedAccountPurposeBindingStore = emptyStore(), http = false,
+    resolveConnectedAccountEndpoints?: Parameters<typeof createDaemonConnectedAccountPurposeBindingRuntime>[0]['resolveConnectedAccountEndpoints']) {
     const qualifiedApi = testQualifiedApi();
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-coordinator-inventory-'));
     const resolveRegistry = () => resolveExecutablePluginRuntimeRegistry({
@@ -763,6 +764,7 @@ describe('createDaemonConnectedAccountPurposeBindingRuntime', () => {
     });
     const runtime = createDaemonConnectedAccountPurposeBindingRuntime({
       coordinatorInventoryIsObserved: () => observed,
+      resolveConnectedAccountEndpoints,
       resolveQualifiedConnectedAccountV4Support: () => 'advertised',
       establishedRuntimeOwner: {
         invokeWithReceipt: async () => { throw new Error('Inventory must not open credentials'); },
@@ -790,6 +792,244 @@ describe('createDaemonConnectedAccountPurposeBindingRuntime', () => {
       expect(result.ok).toBe(true);
     } };
   }
+
+  it('only reads configured deployments for unresolved status remotes and reuses their observation', async () => {
+    const { GITHUB_SCM_HOSTING_PROVIDER_ID, PLUGIN_MANIFEST: github, githubHostingProviderAdapter } = await import('@happier-dev/plugins-scm-github');
+    const { PLUGIN_MANIFEST: gitlab, gitlabHostingProviderAdapter, GITLAB_SCM_HOSTING_PROVIDER_ID,
+      GITLAB_SELF_HOSTED_PERSONAL_ACCESS_TOKEN_MODE_ID } = await import('@happier-dev/plugins-scm-gitlab');
+    const { PluginConnectedAccountDescriptorContributionV2Schema, ScmHostingProviderContributionSchema } = await import('@happier-dev/protocol');
+    const { createHostScmHostingProviderRuntimeServices } = await import('@/scm/hostingProviders/runtimeServices');
+    const { projectConnectedAccountPurposeBindingOwner } = await import('@/plugins/runtime/composition/connectedAccountAssembly');
+    const { runWithRealGitScmRuntime } = await import('../../../../../../packages/plugins/scm-git/src/testkit/scmRuntime.test-support');
+    const { getGitSnapshot } = await import('../../../../../../packages/plugins/scm-git/src/repository');
+    const { createWorkspace, makeContext, runGit } =
+      await import('../../../../../../packages/plugins/scm-git/src/operations/repositoryCloneOperations.test-support');
+    const gitlabService = { pluginId: gitlab.id, localId: gitlab.contributes.connectedAccountDescriptors![0].id };
+    const installed = [0, 1, 2].map(index => ({
+      ...testQualifiedProfile({ authenticationModeId: GITLAB_SELF_HOSTED_PERSONAL_ACCESS_TOKEN_MODE_ID }),
+      ref: { service: gitlabService, accountId: `forge-${index}` },
+    }));
+    const providers = [
+      { id: GITHUB_SCM_HOSTING_PROVIDER_ID, manifest: github, routing: githubHostingProviderAdapter },
+      { id: GITLAB_SCM_HOSTING_PROVIDER_ID, manifest: gitlab, routing: gitlabHostingProviderAdapter },
+    ].map(({ manifest, ...provider }) => ({ ...provider, manifest,
+      definition: ScmHostingProviderContributionSchema.parse(manifest.contributes.scmHostingProviders![0]) }));
+    const { deriveScmHostingProviderConnectedAccountPurposeAuthorization } = await import('./deriveRegistryConnectedAccountPurposeAuthorizations');
+    const gitlabPurpose = deriveScmHostingProviderConnectedAccountPurposeAuthorization({
+      pluginId: gitlab.id, definition: providers[1].definition,
+    })!.purpose;
+    let defaultAccount = false;
+    const store = { ...emptyStore(), read: async (): Promise<QualifiedConnectedAccountPurposeBindingsV1> => ({
+      v: 1, bindings: defaultAccount ? [{ purpose: gitlabPurpose, target: { kind: 'account', account: installed[0].ref } }] : [],
+    }) };
+    const endpointReads = vi.fn(async ({ account }: { account: QualifiedConnectedAccountProfileV4['ref'] }) => {
+      const base = `https://${account.accountId}.example.test`;
+      return [{ base, origin: base }];
+    });
+    const { runtime, qualifiedApi, inventoryBatchReads, setObserved } = await coordinatorFixture(
+      true, gitlabService, [github.id], store, false, endpointReads);
+    qualifiedApi.listAccounts.mockResolvedValue({ service: gitlabService, accounts: installed });
+    const services = createHostScmHostingProviderRuntimeServices({
+      contributes: {
+        scmHostingProviders: providers.map(({ manifest, definition }) => ({
+          id: definition.id, provenance: 'external', source: { kind: 'path' }, pluginId: manifest.id, definition,
+        })),
+        connectedAccountDescriptors: providers.map(({ manifest }) => ({
+          provenance: 'external', source: { kind: 'path' }, pluginId: manifest.id,
+          definition: PluginConnectedAccountDescriptorContributionV2Schema.parse(manifest.contributes.connectedAccountDescriptors![0]),
+        })),
+      },
+      scmHostingProvidersById: new Map(providers.map(({ id, manifest, routing, definition }) => [id, {
+        pluginId: manifest.id, occurrenceId: 'status-cost', registration: { id: definition.id, adapter: { routing } },
+      }])),
+      resolveConnectedAccountPurposeBindingOwner: () => projectConnectedAccountPurposeBindingOwner(runtime.owner),
+    });
+    const cwd = createWorkspace();
+    coordinatorCleanups.push(() => rm(cwd, { recursive: true, force: true }));
+    runGit(cwd, ['init', '--quiet']);
+    runGit(cwd, ['remote', 'add', 'origin', 'https://github.com/acme/repo.git']);
+    const status = async (url: string) => {
+      runGit(cwd, ['remote', 'set-url', 'origin', url]);
+      const result = await runWithRealGitScmRuntime(() => getGitSnapshot({
+        context: { ...makeContext(cwd), detection: { isRepo: true, rootPath: cwd, mode: '.git' } },
+      }), { hostingProviderRuntimeServices: services });
+      if (!result.success) throw new Error('Git snapshot failed');
+      return result.snapshot.hostingProvider?.kind ?? null;
+    };
+    expect(await status('https://github.com/acme/repo.git')).toBe('github');
+    expect.soft(inventoryBatchReads, 'public host configured inventories').not.toHaveBeenCalled();
+    expect.soft(endpointReads, 'public host exact endpoints').not.toHaveBeenCalled();
+
+    inventoryBatchReads.mockClear();
+    endpointReads.mockClear();
+    defaultAccount = true;
+    expect(await status('https://forge-0.example.test/acme/repo.git')).toBe('gitlab');
+    expect.soft(inventoryBatchReads, 'selected host configured inventories').not.toHaveBeenCalled();
+    expect.soft(endpointReads.mock.calls.map(([request]) => request.account.accountId)).toEqual(['forge-0']);
+
+    defaultAccount = false;
+    runtime.invalidate({ services: [gitlabService] });
+    inventoryBatchReads.mockClear();
+    endpointReads.mockClear();
+    const unknownUrl = 'https://unknown.example.test/acme/repo.git';
+    expect(await status(unknownUrl)).toBeNull();
+    expect(await status(unknownUrl)).toBeNull();
+    expect.soft(endpointReads, 'repeated unknown host exact endpoints').toHaveBeenCalledTimes(3);
+    runtime.invalidate({ services: [gitlabService] });
+    endpointReads.mockClear();
+    expect(await status(unknownUrl)).toBeNull();
+    expect(endpointReads).toHaveBeenCalledTimes(3);
+
+    setObserved(false);
+    endpointReads.mockClear();
+    expect(await status(unknownUrl)).toBeNull();
+    expect(await status(unknownUrl)).toBeNull();
+    expect(endpointReads, 'unobserved status does fresh endpoint reads').toHaveBeenCalledTimes(6);
+
+    setObserved(true);
+    runtime.invalidate({ services: [gitlabService] });
+    endpointReads.mockRejectedValueOnce(new Error('First configured account is unreadable'));
+    expect(await status('https://forge-1.example.test/acme/repo.git')).toBe('gitlab');
+
+    runtime.invalidate({ services: [gitlabService] });
+    endpointReads.mockClear();
+    endpointReads.mockRejectedValueOnce(new Error('First configured account is unreadable'));
+    const recoveringUrl = 'https://forge-0.example.test/acme/repo.git';
+    expect(await status(recoveringUrl)).toBeNull();
+    expect(endpointReads).toHaveBeenCalledTimes(3);
+    expect(await status(recoveringUrl)).toBe('gitlab');
+    expect(endpointReads).toHaveBeenCalledTimes(6);
+    expect(await status(recoveringUrl)).toBe('gitlab');
+    expect(endpointReads, 'reuses the recovered complete projection').toHaveBeenCalledTimes(6);
+  });
+
+
+  it('recognises each Account’s GitLab deployment through finite requester material and workspace projection', async () => {
+    const { GITLAB_SCM_HOSTING_PROVIDER_ID, GITLAB_SELF_HOSTED_PERSONAL_ACCESS_TOKEN_MODE_ID,
+      GITLAB_TOKEN_CREDENTIAL_KEY, PLUGIN_MANIFEST: gitlab, gitlabHostingProviderAdapter } = await import('@happier-dev/plugins-scm-gitlab');
+    const { PluginConnectedAccountDescriptorContributionV2Schema, ScmHostingProviderContributionSchema } = await import('@happier-dev/protocol');
+    const { emptyConnectedAccountCatalogRecordV1, sealConnectedAccountCatalogContentV1 } =
+      await import('@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1');
+    const { admitAccountWritePolicy } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
+    const { ExternalActionExecutionAuthorizationV1Schema } = await import('@happier-dev/protocol/actions/externalActionApi');
+    const { admitRequesterAccountActionContext } = await import('@/daemon/sessionEncryption/requesterAccountActionProjection');
+    const { createRequesterCurrentnessSocketHarness } = await import('@/testkit/backends/requesterCurrentnessSocketHarness');
+    const { createWorkspaceEffectConnectedAccounts } = await import('@/workspaces/activation/workspaceEffectServices');
+    const { runWithAdmittedScmRequesterCredentials, runWithScmRequesterCredentials } = await import('@/scm/accountScope');
+    const { createHostScmHostingProviderRuntimeServices } = await import('@/scm/hostingProviders/runtimeServices');
+    const { prepareRequesterOperationMaterial } = await import('./requesterOperationMaterial');
+
+    const definition = ScmHostingProviderContributionSchema.parse(gitlab.contributes.scmHostingProviders![0]);
+    const descriptor = PluginConnectedAccountDescriptorContributionV2Schema.parse(gitlab.contributes.connectedAccountDescriptors![0]);
+    const service = { pluginId: gitlab.id, localId: descriptor.id };
+    const installedBase = 'https://owner.forge.test/gitlab';
+    const guestBase = 'https://guest.forge.test/gitlab';
+    const homeId = 'srv_gitlab-custody-home';
+    const accountIdForToken = new Map<string, 'owner' | 'guest'>();
+    const homeReads: string[] = [];
+    const currentness = { mode: 'plain' as const, updatedAt: 1, version: 1, settingsVersion: 1,
+      accountScopedWriteV2At: null, signingKeyFingerprint: null, contentKeyFingerprint: null };
+    const purposes = sealConnectedAccountCatalogContentV1({ mode: 'plain', material: null,
+      writePolicy: admitAccountWritePolicy(currentness), record: emptyConnectedAccountCatalogRecordV1('purposes') });
+    const envelope = (kind: 'credential' | 'configuration', payload: unknown) =>
+      sealQualifiedConnectedAccountContentEnvelope({ accountMode: 'plain', kind, payload,
+        randomBytes: length => new Uint8Array(length) });
+    const app = fastify();
+    coordinatorCleanups.push(() => app.close());
+    app.get('/*', async (request, reply) => {
+      const url = new URL(request.url, 'http://localhost');
+      const actor = accountIdForToken.get(request.headers.authorization ?? '');
+      if (!actor) return reply.code(401).send({ error: 'unauthenticated' });
+      const profile = { ...testQualifiedProfile({ authenticationModeId: GITLAB_SELF_HOSTED_PERSONAL_ACCESS_TOKEN_MODE_ID }),
+        ref: { service, accountId: `${actor}-gitlab` }, configurationRevision: 'configuration-1' };
+      const revision = { authenticationModeId: profile.authenticationModeId, revisionSemantics: profile.revisionSemantics,
+        credentialRevision: profile.credentialRevision, configurationRevision: profile.configurationRevision };
+      switch (url.pathname) {
+        case '/v1/features/authenticated':
+          return { features: {}, capabilities: { serverIdentity: { serverIdentityId: homeId },
+            connectedServices: { qualifiedAccounts: { protocolVersion: 4 } } } };
+        case '/v1/account/profile': return { id: actor };
+        case '/v2/account/settings': return { content: { t: 'plain', v: {} }, version: 1 };
+        case '/v1/account/encryption/currentness': return currentness;
+        case '/v1/account/entity-rows/connected-accounts/purposes':
+          return { status: 'present', revision: 1, content: purposes };
+        case '/v4/connect/qualified/accounts':
+          homeReads.push(`${actor}:profiles`);
+          expect(JSON.parse(url.searchParams.get('service') ?? 'null')).toEqual(service);
+          return { service, accounts: [profile] };
+        case '/v4/connect/qualified/credential':
+          expect(JSON.parse(url.searchParams.get('ref') ?? 'null')).toEqual(profile.ref);
+          homeReads.push(`${actor}:credential`);
+          return { ...revision, ref: profile.ref, metadata: { scopes: [] },
+            content: envelope('credential', { v: 1, values: { [GITLAB_TOKEN_CREDENTIAL_KEY]: `${actor}-provider-token` } }) };
+        case '/v4/connect/qualified/configuration': {
+          const target = { kind: 'account', ref: profile.ref };
+          expect(JSON.parse(url.searchParams.get('target') ?? 'null')).toEqual(target);
+          homeReads.push(`${actor}:configuration`);
+          return { ...revision, target,
+            configurationContent: envelope('configuration', { values: { baseUrl: actor === 'guest' ? guestBase : installedBase },
+              secretRefs: {} }) };
+        }
+        default: return reply.code(404).send({ error: 'unexpected_home_route' });
+      }
+    });
+    const home = await app.listen({ host: '127.0.0.1', port: 0 });
+    const channel = await createRequesterCurrentnessSocketHarness();
+    coordinatorCleanups.push(() => channel.close());
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-gitlab-custody-'));
+    const reloadController = createPluginReloadController({ happyHomeDir, resolveRuntimeRegistry: () =>
+      resolveExecutablePluginRuntimeRegistry({ happyHomeDir, pluginIds: [gitlab.id], resolveDevelopmentSourceAuthority }) });
+    coordinatorCleanups.push(async () => { await reloadController.shutdown(); await rm(happyHomeDir, { recursive: true, force: true }); });
+    const signal = new AbortController().signal;
+    const admit = async (accountId: 'owner' | 'guest') => {
+      const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+      accountIdForToken.set(`Bearer ${token}`, accountId);
+      const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'admitted-fixture', binding: {
+        accountId, custodianAccountId: 'owner', serverIdentityId: homeId, machineId: 'machine', installationId: 'installation',
+        actionId: 'projects.open', accountEncryptionMode: 'plain', authentication: { kind: 'terminal', tokenEpoch: 0 },
+        requestId: 'gitlab-custody', requestEnvelopeDigest: 'A'.repeat(43), target: { kind: 'machine', machineId: 'machine' },
+      } });
+      const account = await admitRequesterAccountActionContext({ authorization, credentials: { token, encryption: null },
+        serverId: homeId, serverIdentityId: homeId, serverHttpBaseUrl: home, isCurrent: async () => true, signal });
+      if (!account) throw new Error(`Account admission failed for ${accountId}`);
+      coordinatorCleanups.push(() => account.dispose());
+      return account;
+    };
+    const installed = await prepareRequesterOperationMaterial({ requesterAccount: await admit('owner'), reloadController, signal });
+    coordinatorCleanups.push(() => installed.dispose());
+    const guest = await admit('guest');
+    const provider = { id: definition.id, pluginId: gitlab.id, definition, provenance: 'external' as const, source: { kind: 'path' as const } };
+    const contributes = { scmHostingProviders: [provider], connectedAccountDescriptors: [{
+      provenance: 'external' as const, source: { kind: 'path' as const }, pluginId: gitlab.id, definition: descriptor,
+    }] };
+    const services = createHostScmHostingProviderRuntimeServices({ contributes,
+      scmHostingProvidersById: new Map([[GITLAB_SCM_HOSTING_PROVIDER_ID, { pluginId: gitlab.id,
+        occurrenceId: 'gitlab-custody', registration: { id: definition.id, adapter: { routing: gitlabHostingProviderAdapter } } }]]),
+      resolveConnectedAccountPurposeBindingOwner: () => installed.connectedAccounts,
+    });
+    const recognise = async () => {
+      const registry = await services.resolveScmHostingProviderRegistry({ signal });
+      return [installedBase, guestBase].map(base => registry.detectRemote({
+        remoteName: 'origin', remoteUrl: `${base}/acme/repo.git`,
+      }).kind);
+    };
+    const installedResult = await recognise();
+    expect(homeReads.splice(0)).toEqual(['owner:profiles', 'owner:credential', 'owner:configuration']);
+    expect(installedResult).toEqual(['resolved', 'unknown']);
+    expect(await runWithScmRequesterCredentials({ account: guest, signal,
+      prepare: (requesterAccount, requestSignal) => prepareRequesterOperationMaterial({
+        requesterAccount, reloadController, signal: requestSignal,
+      }) }, recognise)).toEqual(['unknown', 'resolved']);
+    expect(homeReads.splice(0)).toEqual(['guest:profiles', 'guest:credential', 'guest:configuration']);
+
+    const workspaceMaterial = await prepareRequesterOperationMaterial({ requesterAccount: guest, reloadController, signal });
+    coordinatorCleanups.push(() => workspaceMaterial.dispose());
+    const workspaceOwner = createWorkspaceEffectConnectedAccounts({ effect: { contributions: contributes },
+      owner: workspaceMaterial.connectedAccounts, signal,
+      assertCurrent: async () => { if (!await workspaceMaterial.isCurrent()) throw new Error('Requester custody ended'); } });
+    expect(await runWithAdmittedScmRequesterCredentials(workspaceOwner, recognise)).toEqual(['unknown', 'resolved']);
+    expect(homeReads).toEqual(['guest:profiles', 'guest:credential', 'guest:configuration']);
+  });
 
   it.each([false, true])('resolves all requested fresh-group quota targets without an active Session (observed=%s)', async observed => {
     const { runtime, qualifiedApi } = await coordinatorFixture(observed);
