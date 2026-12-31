@@ -7590,9 +7590,9 @@ describe('native Agent session host adapter', () => {
         publish(AgentSessionRuntimeEventSchema.parse({ sequence: 2, sessionId: 'session-start-input',
             emittedAtMs: 2, kind: 'turn-start', turnId: 'turn-1', startedBy: 'host' }));
         await runtime.steerInFlightTurn('same turn', { localId: 'steer-input', turnId: 'turn-1' });
-        expect(send).toHaveBeenLastCalledWith(expect.objectContaining({
+        expect(send.mock.calls.at(-1)?.[0]).toMatchObject({
             inputIds: ['steer-input'], input: { text: 'same turn' }, delivery: { kind: 'steer', turnId: 'turn-1' },
-        }));
+        });
         expect(starts).toHaveLength(1);
         expect(runtime.readTurnStartingInputId?.('turn-1')).toBe('origin-input');
         expect(runtime.readTurnStartingInputId?.('other-turn')).toBeNull();
@@ -15391,7 +15391,7 @@ describe('native Agent session host adapter', () => {
         await expect(runtime.steerInFlightTurn('follow up', {
             localId: 'queue-local-steer-acceptance',
         })).resolves.toBeUndefined();
-        expect(send).toHaveBeenLastCalledWith({
+        expect(send.mock.calls.at(-1)?.[0]).toEqual({
             inputIds: ['queue-local-steer-acceptance'],
             input: { text: 'follow up' },
             delivery: { kind: 'steer', turnId: 'turn-acceptance' },
