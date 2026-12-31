@@ -20,6 +20,7 @@ const snapshot = (pendingAdded: number) => fileViewSnapshot({ fetchedAt: pending
 // Load the shared runtime graph during collection, outside this file-refresh operation's budget.
 await prepareSessionFilesViewTestkit();
 const { SessionFileDetailsView } = await import('./SessionFileDetailsView');
+const { FilePageHeader } = await import('@/components/workspaces/files/file/FilePageHeader');
 beforeEach(async () => {
     standardCleanup();
     diffVersion = 1;
@@ -39,6 +40,25 @@ beforeEach(async () => {
 afterEach(async () => { standardCleanup(); await fixture?.dispose(); });
 
 describe('SessionFileDetailsView (SCM refresh)', () => {
+    it.each(['cold', 'last-known clean'] as const)('loads Changes from a %s Session file link without opening the Files panel', async (initialStatus) => {
+        fixture.setSnapshot(initialStatus === 'cold' ? null : fileViewSnapshot());
+        const { parseSessionPaneUrlState, createSessionPaneDetailsTab } = await import('@/components/sessions/panes/url/sessionPaneUrlState');
+        const { readWorkspaceFileLinkView } = await import('@/utils/url/sessionFileDeepLink');
+        const { t } = await import('@/text');
+        const url = new URL(`/session/${fixture.session.id}?details=file&path=src%2Fa.txt`, 'https://happier.test');
+        const target = parseSessionPaneUrlState(Object.fromEntries(url.searchParams))?.details;
+        if (target?.kind !== 'file') throw new Error('Expected the address to open a file');
+        const tab = createSessionPaneDetailsTab(target)!;
+        const screen = await fixture.render(<SessionFileDetailsView sessionId={fixture.session.id} serverId={fixture.scope.serverId}
+            scopeId={`session:${fixture.session.id}`} filePath={target.path} initialView={readWorkspaceFileLinkView(tab.resource)} />);
+        expect(screen.findByTestId('file-action-toolbar')).not.toBeNull();
+        await vi.waitFor(() => {
+            const header = screen.findByType(FilePageHeader);
+            expect(header.props.statusLabel).toBe(t('detailsSurface.file.statusModified'));
+            expect(header.props.modes.map((mode: { id: string }) => mode.id)).toEqual(expect.arrayContaining(['view', 'changes']));
+        });
+    });
+
     it('opens a repository-relative captured file under its retained base when the Session cwd is nested', async () => {
         const metadata = fixture.session.metadata;
         if (!metadata) throw new Error('The nested Session fixture must have workspace metadata');

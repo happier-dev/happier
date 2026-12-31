@@ -230,9 +230,7 @@ export function useWorkspaceScmFileSnapshot(scope: WorkspaceScopeBase | null, pa
         const current = scopeRef.current;
         if (!workspaceKey || !presented || !active || !current) return;
         const release = scmStatusSync.retainAutoRefresh({ scope: current, intervalMs: 0, refreshOnRetain: false });
-        if (!getStorage().getState().getWorkspaceScmSnapshot(current)) {
-            void scmStatusSync.ensureWorkspaceFreshForMountAndAwait(current, { detail: 'summary' });
-        }
+        void scmStatusSync.ensureWorkspaceFreshForMountAndAwait(current, { entriesPageSize: FILE_ROW_ENTRIES_PAGE_SIZE });
         return release;
     }, [active, presented, workspaceKey]);
     React.useEffect(() => {
