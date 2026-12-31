@@ -1432,10 +1432,13 @@ function tableShowsBesideTitle<Item>(
     .some(column => column.key !== 'title' && (column.key !== 'age' || onlyAgeDeclared));
 }
 
+/** The shrink of what a footer gives up whole before the facts beside it lose a word. */
+const FOOTER_GIVES_WAY_FIRST = 1_000_000;
+
 /** The first fact never shrinks, the last only once the middle is gone, the middle first. */
 function windowPartShrink(index: number, count: number): number {
   if (index === 0) return 0;
-  return index === count - 1 ? 1 : 1_000_000;
+  return index === count - 1 ? 1 : FOOTER_GIVES_WAY_FIRST;
 }
 
 /** Placeholder title widths, deterministic so a refresh never shimmers into a different shape. */
@@ -5210,7 +5213,7 @@ const footerLineOnTextEdgesStyle: HappierPortableStyle = { ...flatSectionTableRu
 // One visible line: each hint stands a line tall, so one that does not fit wraps out of sight whole. A narrow window
 // gives hints away from the end, never cuts one at its edge, and the window statement beside them keeps its words.
 const FOOTER_LINE_HEIGHT = TABLE.footerHeight - 1;
-const hintsLineStyle: HappierPortableStyle = { flexShrink: 100, flexWrap: 'wrap', rowGap: 0, maxHeight: FOOTER_LINE_HEIGHT, overflow: 'hidden' };
-/** Stands before the first hint without width, so that one too wraps out of sight whole where it doesn't fit. */
-const hintsWrapStartStyle: HappierPortableStyle = { width: 0, marginRight: -ROW_ACCESSORY_GAP };
+const hintsLineStyle: HappierPortableStyle = { flexShrink: FOOTER_GIVES_WAY_FIRST, flexWrap: 'wrap', rowGap: 0, maxHeight: FOOTER_LINE_HEIGHT, overflow: 'hidden' };
+/** Holds the visible line before the first hint, without width: that one too wraps out of sight whole where it doesn't fit. */
+const hintsWrapStartStyle: HappierPortableStyle = { width: 0, height: FOOTER_LINE_HEIGHT, marginRight: -ROW_ACCESSORY_GAP };
 const hintStyle: HappierPortableStyle = { flexDirection: 'row', alignItems: 'center', gap: 5, flexShrink: 0, minHeight: FOOTER_LINE_HEIGHT };
