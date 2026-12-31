@@ -52,7 +52,8 @@ function readProgramArguments(platform: DaemonServicePlatform, contents: string)
 function unescapeSystemdQuoted(value: string): string {
   return value
     .replace(/\\(.)/gu, (_match, escaped: string) => (escaped === 'n' ? '\n' : escaped))
-    .replaceAll('%%', '%');
+    .replaceAll('%%', '%')
+    .replaceAll('$$', () => '$');
 }
 
 function unescapeXml(value: string): string {

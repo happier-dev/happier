@@ -72,6 +72,14 @@ test('renderSystemdServiceUnit escapes percent signs in ExecStart args', () => {
   assert.match(unit, /ExecStart=.*\s100%%\n/);
 });
 
+test('renderSystemdServiceUnit escapes dollar signs in ExecStart args', () => {
+  const unit = renderSystemdServiceUnit({
+    description: 'Happier Test',
+    execStart: ['/usr/bin/node', '/opt/app/$dir/index.js', '--arg', '$LITERAL_DOLLAR', '--braced', '${VAR}'],
+  });
+  assert.match(unit, /ExecStart=\/usr\/bin\/node "\/opt\/app\/\$\$dir\/index\.js" --arg "\$\$LITERAL_DOLLAR" --braced "\$\$\{VAR\}"\n/);
+});
+
 test('planServiceAction restarts systemd services after install instead of relying on enable --now', () => {
   const plan = planServiceAction({
     backend: 'systemd-user',

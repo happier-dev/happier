@@ -25,6 +25,7 @@ function escapeSystemdExecArg(value: string): string {
   const escaped = s
     .replaceAll('\\', '\\\\')
     .replaceAll('%', '%%')
+    .replaceAll('$', () => '$$')
     .replaceAll('\r\n', '\n')
     .replaceAll('\r', '\n')
     .replaceAll('\n', '\\n')

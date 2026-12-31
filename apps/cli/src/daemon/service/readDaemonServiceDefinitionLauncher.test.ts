@@ -13,6 +13,10 @@ describe('readDaemonServiceDefinitionLauncher', () => {
       contents: renderSystemdServiceUnit({ description: 'Happier', execStart: [SPACED, 'daemon', 'start-sync'] }),
     })).toEqual([SPACED]);
     expect(readDaemonServiceDefinitionLauncher({
+      platform: 'linux',
+      contents: renderSystemdServiceUnit({ description: 'Happier', execStart: ['/opt/$app/happier', 'daemon', 'start-sync'] }),
+    })).toEqual(['/opt/$app/happier']);
+    expect(readDaemonServiceDefinitionLauncher({
       platform: 'darwin',
       contents: buildLaunchdPlistXml({
         label: 'com.happier.cli.daemon.default',
