@@ -531,9 +531,9 @@ lacks() {
 # Prints how much room this worker has when it can take a run now: a place, enough memory and disk. The worker with
 # the highest number gets the run. When it cannot take one, it prints the reason.
 # A Mac is used only by name: it cannot limit the memory of a run, and tests that need Linux would skip there unnoticed.
-probe_worker() { # caller size needs places
+probe_worker() { # caller size needs places allow-self
   [ "$(uname)" = Linux ] || { echo 'not Linux, used only by name'; return; }
-  [ "$1" != "$(hostname)" ] || { echo 'this computer'; return; }
+  [ "$1" != "$(hostname)" ] || { [ "$5" = yes ] && [ -n "$4" ]; } || { echo 'this computer'; return; }
   command -v pnpm >/dev/null || { echo 'pnpm is missing'; return; }
   trim_kept
   disk=$(($(free_disk_mb "$HOME") / 1000)); [ "$disk" -ge "$needed_disk" ] || { echo "$disk GB of disk free, needs $needed_disk"; return; }
@@ -783,6 +783,14 @@ run_there() {
   # Playwright starts its browsers with their sandbox, which some computers do not allow.
   browser=''; [[ ! "$*" =~ playwright(\.ui|\.voice|-with|\ test)|ui[-:]e2e|e2e:ui ]] || browser=browser
   needs=${docker:--}$browser${arch:+,$arch}
+  # A controller with explicit small places can take isolated, focused tests in its worker checkout.
+  allow_self=no
+  if [ -n "$base" ] && [ "$brief$needs" = yes- ]; then
+    case "$*" in
+      *browser*|*playwright*|*docker*|*integration*|*.e2e.*|*container*) ;;
+      'vitest run '*|'pnpm exec vitest run '*|'pnpm --dir '*' exec vitest run '*) allow_self=yes ;;
+    esac
+  fi
   # A worker chosen by name was not asked before.
   insist=-; [ -z "$target" ] || insist=$needs
   # All checkouts of one repository share their installations.
@@ -875,13 +883,13 @@ ahead() { # places
 # for ten seconds: each question is a login, and many of them kept a full worker busy. First line: when it answered.
 ask_worker() {
   name=$one mine=$own/answer.$one
-  file=$answers/$one.$size.$needs.$(printf %s "$host $ssh_config $places $small $path runs" | cksum | cut -d' ' -f1)
+  file=$answers/$one.$size.$needs.$(printf %s "$host $ssh_config $places $small $path runs $allow_self" | cksum | cut -d' ' -f1)
   echo "$file" >"$own/file.$one"
   exec 5>"$file.lock"; lock 5
   cp "$file" "$mine" 2>/dev/null
   if [ $(($(date +%s) - $(head -n 1 "$mine" 2>/dev/null || echo 0))) -ge 10 ]; then
     [ "$size" = large ] || places=$small
-    { prelude; echo "probe_worker $(hostname) $size $needs ${places#-}"; } 2>/dev/null 5>&- \
+    { prelude; echo "probe_worker $(hostname) $size $needs '${places#-}' $allow_self"; } 2>/dev/null 5>&- \
       | ssh -F "$ssh_config" -o BatchMode=yes -o ControlPath=none -o ConnectTimeout=6 -o ServerAliveInterval=5 "$host" bash 2>/dev/null >"$own/said.$one" 5>&-
     { date +%s; cat "$own/said.$one"; } >"$mine"
     # Written aside, so that nobody reads a half one.

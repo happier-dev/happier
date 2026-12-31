@@ -696,6 +696,37 @@ test('a worker uses the pnpm set up for it, and one without pnpm says so before 
   }
 });
 
+test('only focused isolated tests can use the controller as an automatic worker', { skip }, t => {
+  const { base, repo, run } = checkout(t);
+  execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@localhost', 'commit', '-qm', 'base'], { cwd: repo });
+  const host = execFileSync('hostname', { encoding: 'utf8' }).trim();
+  const pnpm = dirname(execFileSync('sh', ['-c', 'command -v pnpm'], { encoding: 'utf8' }).trim());
+  const targets = ['controller', 'remote'].map((name, i) => {
+    const bin = join(base, name);
+    mkdirSync(bin);
+    writeFileSync(join(bin, 'hostname'), `#!/bin/sh\necho ${i ? 'worker' : host}\n`, { mode: 0o755 });
+    writeFileSync(join(bin, 'awk'), `#!/bin/sh\ncase "$*" in *MemAvailable*|*memory.max*) echo ${i ? 30 : 64} ;; *) exec ${awk} "$@" ;; esac\n`, { mode: 0o755 });
+    writeFileSync(join(bin, 'vitest'), `#!/bin/sh\necho ${name}\n`, { mode: 0o755 });
+    return { name, ssh: name, smallPlaces: 4, remotePath: [bin, join(base, 'worker-bin'), pnpm, dirname(process.execPath)] };
+  });
+  writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets }));
+  const where = (...args) => {
+    const result = run('--worker', ...args);
+    assert.equal(result.status, 0, result.stderr);
+    return result.stderr.match(/running on (\w+)/)?.[1];
+  };
+  const one = ['--', 'vitest', 'run', 'one.test.ts'];
+  assert.equal(where('--base=HEAD', ...one), 'controller');
+  assert.equal(where(...one), 'remote');
+  assert.equal(where('--base=HEAD', ...one, 'b.test.ts', 'c.test.ts', 'd.test.ts'), 'remote');
+  assert.equal(where('--base=HEAD', '--', 'vitest', 'run', 'a.browser.test.ts'), 'remote');
+  assert.equal(where('--base=HEAD', '--large', ...one), 'remote');
+  assert.equal(where('--base=HEAD', '--', 'echo', 'build', 'one.test.ts'), 'remote');
+  targets[0].smallPlaces = 0;
+  writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets }));
+  assert.equal(where('--base=HEAD', ...one), 'remote');
+});
+
 test('of several workers that fit, the one with the most free memory is taken', { skip }, t => {
   const { base, run } = checkout(t);
   const pnpm = execFileSync('sh', ['-c', 'command -v pnpm'], { encoding: 'utf8' }).trim();
