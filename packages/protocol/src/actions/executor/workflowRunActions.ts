@@ -145,7 +145,7 @@ import { SessionInputCausalPermissionAuthorityV1Schema } from '../../sessions/me
 import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from '../externalActionLimits.js';
 import { assertNonEscalatingPermissionMode, resolveEffectivePermissionMode } from '../permissionPrivilege.js';
 import { answerReader } from '../../json/storedReadSchema.js';
-import { StrictJsonValueSchema, isJsonObject, sameStrictJsonValue, type JsonValue } from '../../json/strictJsonValue.js';
+import { StrictJsonValueSchema, isJsonObject, projectNativeJsonValueForTransport, sameStrictJsonValue, type JsonValue } from '../../json/strictJsonValue.js';
 import { createRecoveredWorkflowInvocationProgress, normalizeWorkflowInvocationRecoveryInput } from './workflowInvocationRecoveryProgress.js';
 import type { ActionExecuteFailure, ActionExecutorContext, ActionExecutorDeps, HostReviewedChildrenPreparationV1, WorkflowActionExecuteArgs } from './types.js';
 import { prepareWorkflowRunApprovalPreview } from './workflowRunApproval.js';
@@ -4546,7 +4546,10 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     }
     const actor = await readRunEditorAccountId(args.context);
     const starter = readWorkflowRunStarterAccountIdV1(accepted.origin, accountId);
-    const definition = history.projectDefinition(revision, accepted.authoredDefinition);
+    // The projected definition is also the next update's JSON input, including in an in-process editor.
+    const definition = projectNativeJsonValueForTransport(
+      history.projectDefinition(revision, accepted.authoredDefinition),
+    ) as WorkflowDefinitionV1;
     const launchLeaves = accepted.materializedLeaves;
     const rootLeaves = new Map(launchLeaves.filter(leaf => leaf.sourceKey === '$root').map(leaf => [leaf.blockId, leaf]));
     const lastEdits = new Map(entries.flatMap(entry => entry.blockIds.map(blockId => [blockId, entry.attribution] as const)));

@@ -50,6 +50,7 @@ import { EXECUTION_RUN_GET_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, REVIE
   WORKFLOW_RUN_START_ACTION_ID_V1, WORKFLOW_RUN_SUMMARY_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { projectVerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
@@ -322,7 +323,7 @@ import { createTestGitScmBackendRegistry, runGit } from '@/scm/rpc/__tests__/tes
 
 import { readHeldWorkflowStepInteraction } from './heldStepInteraction';
 import { createWorkflowProducerBinding } from './workflowScopeBinding';
-import { bindAutomationWorkflowInputs, isWorkflowJsonObject } from './input';
+import { bindAutomationWorkflowInputs, isWorkflowJsonObject, type WorkflowJsonValue } from './input';
 import { createProductionWorkflowRunCoordinator, DurableWorkflowCoordinatorStore } from './production';
 import { observeForRunStart } from './missingAgentInstall';
 import { buildWorkflowStepReportInstruction, createWorkflowSessionStepExecutor, type WorkflowSessionStartup } from './sessionStepExecutor';
@@ -8890,6 +8891,194 @@ it('replays a parallel item with only the finished sibling carried forward', asy
       { index: 2, status: 'completed', results: { process: 'result from the source Run' } },
     ],
   });
+});
+
+it('edits the running catalog experiment for the next try and retains a takeback across coordinator replacement', async () => {
+  const directory = await projectDirectory();
+  const runId = randomUUID();
+  runGit(directory, ['init', '--initial-branch=main']);
+  const commit = (workspace: string, title: string) => runGit(workspace, [
+    '-c', 'user.name=Workflow Test', '-c', 'user.email=workflow@example.test', 'commit', '--allow-empty', '-m', title,
+  ]);
+  commit(directory, 'Initial version');
+  const git = createGitWorkflowWorkspaceTestDependencies();
+
+  const storage = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' }, now: new Date().toISOString() });
+  let submitRevision: ((input: WorkflowRunRevisionAdmittedSubmissionV1) => Promise<WorkflowRunUpdateResultV1>) | undefined;
+  const editorStorage = { ...storage, execute: async (operation: Parameters<typeof storage.execute>[0]) => {
+    if (operation.operation !== 'run-revisions.submit') return await storage.execute(operation);
+    if (!submitRevision) throw new Error('Coordinator has not registered for Run edits');
+    const submission = WorkflowRunRevisionSubmissionV1Schema.parse({ runId: operation.runId,
+      requestId: operation.requestId, revisionRecord: operation.revisionRecord });
+    return await submitRevision({ ...submission, editorAccountId: accountId, editedAtMs: 42 });
+  } };
+  const definitions = unexpectedWorkflowDefinitions();
+  const owner = createWorkflowRunActionOwner({
+    resolveAccountId: async () => accountId, storage: editorStorage, definitions,
+    resolveEncryption: async () => ({ kind: 'available', witness: currentness }),
+    resolveMaterializationContext: async () => ({
+      roleSelection: { defaultEngine: { agentTargetKey: buildBackendTargetKeyV2(agentTarget) },
+        availableAgentTargetKeys: [buildBackendTargetKeyV2(agentTarget)] },
+      effects: {
+        resolveTargetAvailability: async () => true,
+        readActionContract: async id => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))),
+      },
+    }),
+    admitProjectWorkspace: async () => ({ ok: true, prepareWorkspace: async () => ({
+      ok: true, workspaceTarget: { project: { machineId, directory, checkoutRootPath: directory },
+        originalCommittedRevision: runGit(directory, ['rev-parse', 'HEAD']) },
+    }) }),
+  });
+  const actions = createWorkflowActionExecutor({ isWorkflowFeatureEnabled: async () => true, definitions, runs: owner });
+  const target = { kind: 'machine', machineId, project: { machineId, directory } } as const;
+  const context = { surface: 'ui', authority: 'present_user', callerPermissionMode: 'default',
+    runtimeAccountId: accountId, serverId: 'server-1', externalActionTarget: target } as const;
+  const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: runId,
+    binding: { serverIdentityId: 'server-1', accountId, custodianAccountId: accountId,
+      authentication: { kind: 'account', tokenEpoch: 0 }, machineId, installationId: 'installation',
+      requestId: runId, requestEnvelopeDigest: 'a'.repeat(43), accountEncryptionMode: 'plain',
+      target, admittedMachineRole: 'manage', actionId: WORKFLOW_RUN_START_ACTION_ID_V1 } });
+  const startContext = { ...context, actionCaller: { kind: 'host' }, serverIdentityId: 'server-1',
+    actionRequestId: runId, externalActionContinuation: true,
+    externalActionExecutionAuthorization: { ...authorization, requesterAccountProjection: {
+      accountId, serverId: 'server-1', accountEncryptionMode: 'plain',
+      projectAccountRowCipher: createProjectAccountRowCipherV1({ mode: 'plain', material: null,
+        randomBytes: () => { throw new Error('Plain Account needs no keys'); } }),
+      isCurrent: async () => true, readArtifact: async () => null,
+    } },
+  } as const;
+  const condition = { kind: 'measure', id: 'speed', name: 'Price page latency', measure: 'p95', unit: 's', subject: 'price',
+    comparator: 'lt', target: '2', precision: 2, mustStay: false, proof: 'self' };
+  await expect(owner.execute({ actionId: 'workflow.run.start', context: startContext, input: { runId,
+    source: { kind: 'catalog', workflow: 'builtin:improve-through-experiments' },
+    inputs: { objective: 'Reduce price page latency', conditions: [condition], measurement: './measure',
+      mode: 'keep_trying', afterRound: 'ask_me', maxTries: 4, maxElapsedMs: 60_000 },
+  } })).resolves.toMatchObject({ admission: 'created', run: { id: runId } });
+
+  const gates = [2, 3].map(() => ({ entered: Promise.withResolvers<void>(), release: Promise.withResolvers<void>() }));
+  const samples = [9, 10, 10, 6, 5, 5];
+  const commandRules: unknown[] = [];
+  const machineCommandRun: NonNullable<Parameters<typeof createActionExecutor>[0]['machineCommandRun']> = async (command, target) => {
+    const workspace = target.externalActionTarget?.kind === 'machine' && target.externalActionTarget.project?.directory;
+    if (!workspace) throw new Error('Measurement has no workspace');
+    const sample = commandRules.length;
+    const value = samples[sample];
+    if (value === undefined) throw new Error('Unexpected measurement');
+    commandRules.push(command.stdin);
+    const gate = gates[sample - 2];
+    if (gate) {
+      gate.entered.resolve();
+      await gate.release.promise;
+    }
+    return { exitCode: 0, stdout: '', stderr: '', report: {
+      reading: { kind: 'value', measure: condition.measure, unit: condition.unit, subject: condition.subject, value,
+        coverage: 'complete', period: { from: 100, to: 200 } },
+      revision: runGit(workspace, ['rev-parse', 'HEAD']), environment: 'bench', runner: 'runner',
+    } };
+  };
+  const action: NonNullable<Parameters<typeof workflowDaemonProcess>[0]['action']> = {
+    executor: createActionExecutor({ ...createUnavailableActionTransportDeps(), machineCommandRun }),
+    buildContext: async execution => ({
+      ...buildWorkflowActionContext(execution), serverId: 'server-1', serverIdentityId: 'server-1', runtimeAccountId: accountId,
+      bypassApprovals: true,
+      externalActionTarget: { kind: 'machine' as const, machineId: execution.workspace.machineId,
+        project: { machineId: execution.workspace.machineId, directory: execution.workspace.directory } },
+    }), observeRun: async () => { throw new Error('Command does not launch a Run'); } };
+  const prompts: string[] = [];
+  const sessionStartup: WorkflowSessionStartup = async ({ request }) => {
+    if (!request.directory) throw new Error('Builder has no workspace');
+    commit(request.directory, 'Candidate version');
+    return { sessionId };
+  };
+  const sessionInput = sessionInputBoundary({ builder: { kind: 'final_text',
+    text: JSON.stringify({ idea: 'Candidate idea', change: 'Changed the implementation', lesson: 'Measure it' }) } });
+  sessionInput.enqueue.mockImplementation(async ({ text }) => {
+    prompts.push(text);
+    return { status: 'accepted', localId: 'builder' };
+  });
+  const coordinate = (attempt: number) => workflowDaemonProcess({ directory, storage, sessionInput, sessionStartup, action,
+    prepareAcceptedWorkspaceTarget: input => prepareWorkflowAcceptedWorkspaceTarget({ ...input, inspectLocation: git.inspectLocation }),
+  })({
+    runId, attempt, expectedRevision: storage.run().revision, accountCurrentness: currentness,
+    acceptedEnvelope: storage.acceptedEnvelope()!, registerRunRevisionSubmission: submit => { submitRevision = submit; },
+  });
+  const admitted = (blockId: string, trial: number) => storage.rows().map(({ index }) => openRowProgress(storage, index))
+    .findLast(progress => progress.invocationPath.blockId === blockId && progress.invocationPath.scope.some(frame =>
+      frame.kind === 'iteration' && frame.blockId === 'trials' && frame.index === trial - 1));
+  const readEditor = async () => {
+    const { editor } = WorkflowActionOutputSchemasV1['workflow.run.get'].parse(await actions({
+      actionId: 'workflow.run.get', input: { runId, includeEditableSteps: true }, context,
+    }));
+    if (editor?.kind !== 'available') throw new Error('Run editor is unavailable');
+    return editor;
+  };
+  const editInput = (editor: Awaited<ReturnType<typeof readEditor>>, requestId: string, value: WorkflowJsonValue) => {
+    const definition: WorkflowDefinitionV1 = { ...editor.definition, blocks: editor.definition.blocks.map(block =>
+      block.kind === 'loop' && block.id === 'trials' ? { ...block, body: block.body.map(child =>
+        child.kind === 'action' && child.id === 'what-counts-now'
+          ? { ...child, input: { ...child.input, updates: { kind: 'literal', value } } } : child) } : block) };
+    return { runId, requestId, expectedRevision: editor.revision, definition };
+  };
+  const update = (editor: Awaited<ReturnType<typeof readEditor>>, requestId: string, value: WorkflowJsonValue) =>
+    actions({ actionId: 'workflow.run.update', context, input: editInput(editor, requestId, value) });
+  const said = [{ id: 'pictures', text: 'Leave the pictures alone' }];
+  const dontTryAgain = [{ id: 'images', tryName: 'Compress the product images' }];
+  const running = coordinate(0);
+  for (const { entered } of gates) {
+    void entered.promise.catch(() => undefined);
+    void running.then(result => entered.reject(new Error(
+      `Run ended before a gated measurement (${result.state}: ${result.reason}, ${commandRules.length} measurements)`,
+    )), entered.reject);
+  }
+  try {
+    await gates[0]!.entered.promise;
+    expect.soft(commandRules[2]).toEqual(admitted('what-counts-now', 2)?.result);
+    const original = await readEditor();
+    expect(original.steps).toContainEqual(expect.objectContaining({
+      blockId: 'what-counts-now', literalInputNames: ['updates'],
+    }));
+    await expect(update(original, 'add-notes', { said, dontTryAgain })).resolves.toEqual({ kind: 'accepted', revision: 1 });
+    await expect(update(original, 'stale-edit', {})).resolves.toEqual({ kind: 'stale_revision', revision: 1 });
+    const updated = await readEditor();
+    await expect(owner.execute({ actionId: 'workflow.run.update', context,
+      input: editInput(updated, 'invalid-edit', { said, dontTryAgain: [{ id: 'images', text: 'Wrong field' }] }),
+    })).rejects.toMatchObject({ code: 'invalid_input' });
+    expect(await readEditor()).toEqual(updated);
+
+    gates[0]!.release.resolve();
+    await gates[1]!.entered.promise;
+    const trial3 = admitted('what-counts-now', 3)?.result;
+    expect(trial3).toMatchObject({ said, dontTryAgain });
+    expect(commandRules[3]).toEqual(trial3);
+    expect(prompts[1]).not.toContain(said[0]!.text);
+    expect(prompts[2]).toContain(said[0]!.text);
+    expect(prompts[2]).toContain(dontTryAgain[0]!.tryName);
+    await expect(update(updated, 'take-back', { said })).resolves.toEqual({ kind: 'accepted', revision: 2 });
+    gates[1]!.release.resolve();
+    await expect(running).resolves.toMatchObject({ state: 'waiting_for_review' });
+    expect(admitted('evaluate', 3)?.execution).toMatchObject({ kind: 'action', input: { rule: trial3 } });
+  } finally {
+    for (const { release } of gates) release.resolve();
+    await running;
+  }
+
+  const review = storage.rows().find(({ index }) => index.lifecycle === 'waiting_for_review'
+    && openRowProgress(storage, index).invocationPath.blockId === 'ask-me')?.index;
+  if (!review) throw new Error('Try 3 did not park for review');
+  await expect(actions({ actionId: 'workflow.run.invocations.complete_review', context, input: {
+    runId, invocation: { recordId: review.id }, expectedContentRevision: review.contentRevision, mode: 'use_result', value: 'continue',
+  } })).resolves.toMatchObject({ disposition: 'completed', run: { state: 'queued' } });
+  await storage.execute({ operation: 'transition', runId, parentAttempt: 1, expectedRevision: storage.run().revision,
+    state: 'claimed', checkpointEnvelope: storage.checkpointEnvelope()! });
+  expect((await readEditor()).revision).toBe(2);
+  await expect(coordinate(1)).resolves.toMatchObject({ state: 'succeeded' });
+  const trial4 = admitted('what-counts-now', 4)?.result;
+  expect(trial4).toMatchObject({ said });
+  expect(trial4).not.toHaveProperty('dontTryAgain');
+  expect(admitted('evaluate', 4)?.execution).toMatchObject({ kind: 'action', input: { rule: trial4 } });
+  expect(commandRules[4]).toEqual(trial4);
+  expect(prompts[3]).toContain(said[0]!.text);
+  expect(prompts[3]).not.toContain(dontTryAgain[0]!.tryName);
 });
 
 it('changes only unadmitted Workflow steps and keeps the accepted settings across reclaim and retry', async () => {

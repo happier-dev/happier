@@ -164,6 +164,40 @@ describe('Experiment choice', () => {
     expect(compared).not.toHaveProperty('best');
   });
 
+  it('uses a new good-enough threshold only for the next admitted try', async () => {
+    const base = comparisonVersion(0, 3.4);
+    const candidate = comparisonVersion(1, 1.8);
+    const recipe = { phase: 'rule', objective: 'Speed up the home page', conditions: [speed],
+      goodEnough: null, aimFor: '', measurement: './measure', confirmation: '', confirmationReset: '', repeats: 1,
+      misses: 0, strikes: 3, boldness: 'careful', round: 0 };
+    const initial = await experiment(recipe);
+    const evaluate = (rule: unknown, round: number) => experiment({
+      phase: 'evaluate', rule, round, baseline: [{ results: { 'baseline-evidence': base.readings[0] } }],
+      measurements: [{ results: { 'measure-evidence': candidate.readings[0] } }],
+    });
+    const first = await evaluate(initial, 0);
+    expect(first).toMatchObject({ outcome: 'gain', goodEnough: false });
+
+    const next = await experiment({ ...recipe, round: 1, priorRule: initial, previous: first,
+      updates: { goodEnough: speed, aimFor: 'as fast as possible', repeats: 2 } });
+    expect(next.aimFor).toBe('as fast as possible');
+    expect(next.samples).toHaveLength(2);
+    const second = await evaluate(next, 1);
+    expect(second.goodEnough).toBe(true);
+    await expect(experiment({ phase: 'select', trials: [
+      { 'what-counts-now': initial, evaluate: first },
+      { 'what-counts-now': next, evaluate: second },
+    ] })).resolves.toMatchObject({ selection: { repeats: 2, samples: [{ measure: 'latency' }, { measure: 'latency' }] } });
+    expect(await evaluate(initial, 0)).toEqual(first);
+  });
+
+  it('preserves the original rule JSON with an empty edit', async () => {
+    const recipe = { phase: 'rule', objective: 'Speed up the home page', conditions: [speed],
+      goodEnough: null, aimFor: '', measurement: './measure', confirmation: '', confirmationReset: '', repeats: 1,
+      misses: 0, strikes: 3, boldness: 'careful', round: 0 };
+    expect(JSON.stringify(await experiment({ ...recipe, updates: {} }))).toBe(JSON.stringify(await experiment(recipe)));
+  });
+
   async function select(chosen: ReturnType<typeof comparisonVersion>, confirmation = '') {
     const baseline = comparisonVersion(0, 3.4);
     const compared = await experiment({ phase: 'evaluate_compared', conditions: [speed], repeats: 1,

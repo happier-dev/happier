@@ -40,6 +40,22 @@ const recipe = () => ({
   repeats: positive,
 });
 
+const boldnessSchema = z.enum(['careful', 'big_steps', 'from_scratch']);
+const personNotes = {
+  said: z.optional(z.array(z.strictObject({ id: z.string(), text: z.string() }))),
+  dontTryAgain: z.optional(z.array(z.strictObject({ id: z.string(), tryName: z.string() }))),
+};
+const ruleUpdateSchema = lazyZodSchema(() => {
+  const { goodEnough, aimFor, repeats } = recipe();
+  return z.strictObject({
+    ...personNotes,
+    goodEnough: z.optional(goodEnough),
+    aimFor: z.optional(aimFor),
+    boldness: z.optional(boldnessSchema),
+    repeats: z.optional(repeats),
+  });
+});
+
 const lesson = z.string();
 const rows = z.array(StrictJsonValueSchema);
 const readingsSchema = z.array(WorkflowRevisionAddressedReadingV1Schema);
@@ -152,8 +168,9 @@ const earlier = lazyZodSchema(() => z.optional(z.nullable(z.object({
 }))));
 const admittedRuleSchema = lazyZodSchema(() => z.strictObject({
   ...recipe(),
+  ...personNotes,
   samples: z.array(measurementSample),
-  beginning: z.enum(['careful', 'big_steps', 'from_scratch']),
+  beginning: boldnessSchema,
   baseRevision: z.optional(z.string()),
   differentBeginning: z.boolean(),
   round: z.optional(count),
@@ -205,7 +222,7 @@ export const WorkflowExperimentInputV1Schema = lazyZodSchema(() => z.discriminat
   z.strictObject({
     phase: z.literal('rule'), ...recipe(), previous: earlier, starting: earlier, priorRule: z.optional(admittedRuleSchema),
     answer: z.optional(z.enum(['continue', 'leave_out', 'finish'])), round: z.optional(count), misses: count, strikes: positive,
-    boldness: z.enum(['careful', 'big_steps', 'from_scratch']), note: z.optional(z.string()),
+    boldness: boldnessSchema, note: z.optional(z.string()), updates: z.optional(ruleUpdateSchema),
   }),
   z.strictObject({
     phase: z.literal('plan_candidate_check'), rule: admittedRuleSchema, round: count,
@@ -544,7 +561,9 @@ export async function executeWorkflowExperimentV1(
   }
   if (input.phase === 'compare_index') return { index: input.index, revision: input.revision };
   if (input.phase === 'rule') {
-    const { phase: _phase, boldness, misses, strikes, previous, starting, priorRule, answer, round, ...recipe } = input;
+    const { phase: _phase, boldness: startingBoldness, misses, strikes, previous, starting, priorRule, answer, round,
+      updates, ...startingRecipe } = input;
+    const { boldness = startingBoldness, ...recipeUpdates } = updates ?? {};
     // The person didn't want to build on the last try: go on from the version it started from itself, with every lesson.
     const leftOut = answer === 'leave_out' && priorRule?.round !== undefined ? {
       round: priorRule.round,
@@ -555,7 +574,7 @@ export async function executeWorkflowExperimentV1(
       ...(priorRule?.previous?.incumbent ? { incumbent: priorRule.previous.incumbent } : {}),
       recentLessons: [...(latest?.recentLessons ?? []), leftOut.reason], olderLessons: latest?.olderLessons ?? '',
     } : latest;
-    const admitted = { ...recipe, ...(prior === undefined ? {} : { previous: prior }),
+    const admitted = { ...startingRecipe, ...recipeUpdates, ...(prior === undefined ? {} : { previous: prior }),
       ...(leftOut ? { leftOut } : {}),
       ...(round === undefined ? {} : { round }),
     };
