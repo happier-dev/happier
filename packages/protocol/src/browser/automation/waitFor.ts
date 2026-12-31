@@ -13,7 +13,7 @@ function readWaitMatch(
   condition: BrowserWaitCondition | undefined,
 ): { present: true } | { text: string; revision: number } | { errorCode: 'selector_ambiguous' } | null {
   if (!condition) return page.elements.length > 0 ? { present: true } : null;
-  const target = page.resolveTarget(page.elements, page.readVisibility, false, page.locator ?? undefined);
+  const target = page.resolveTarget(page.elements, page.readVisibility, 'rendered', page.locator ?? undefined);
   if ('errorCode' in target) return target.errorCode === 'selector_ambiguous' ? { errorCode: target.errorCode } : null;
   const { element } = target;
   const text = 'innerText' in element && typeof element.innerText === 'string'
@@ -52,7 +52,7 @@ export function readBrowserCheck(
     // Use the same target choice as page input. A native select can be represented by
     // a visible widget and a hidden backing field, so only a sole native select falls back.
     const target = page.resolveTarget(elements, page.readVisibility, kind === 'value'
-      && elements.length === 1 && elements[0].tagName.toLowerCase() === 'select');
+      && elements.length === 1 && elements[0].tagName.toLowerCase() === 'select' ? 'allowHidden' : 'rendered');
     if (kind === 'visible' || kind === 'hidden') {
       const visible = !('errorCode' in target) || target.errorCode === 'selector_ambiguous';
       return { check: { met: kind === 'visible' ? visible : !visible, expected,

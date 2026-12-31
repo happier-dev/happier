@@ -324,27 +324,37 @@ export function prepareBrowserFieldValue(
   }
 }
 
+export type BrowserAutomationTargetMode = 'rendered' | 'allowHidden' | 'fileInput';
+
 /** Resolve an edit at the point of effect. Serialized by both page runtimes. */
 export function resolveBrowserPointerTarget<E extends Readonly<{
   getClientRects(): ArrayLike<Readonly<{ width: number; height: number }>>;
-}>>(elements: readonly E[], readVisibility: (element: E) => string, allowHidden: boolean,
-  locator?: ParsedLocator, legacyFirstMatch = false):
+  tagName?: string;
+  type?: string;
+}>>(elements: readonly E[], readVisibility: (element: E) => string, mode: BrowserAutomationTargetMode,
+  locator?: ParsedLocator):
     | Readonly<{ element: E; fragmentIndex: number | null }>
-    | Readonly<{ errorCode: 'selector_ambiguous' | 'selector_not_found' }> {
-  const snapshotIdentity = locator?.strategy === 'role' && locator.context !== undefined;
-  if (!snapshotIdentity && legacyFirstMatch && elements[0]) return { element: elements[0], fragmentIndex: null };
-  let target: Readonly<{ element: E; fragmentIndex: number }> | null = null;
+    | Readonly<{ errorCode: 'selector_ambiguous' | 'selector_not_found' | 'unsupported_action' }> {
+  let target: Readonly<{ element: E; fragmentIndex: number | null }> | null = null;
   for (const element of elements) {
-    if (readVisibility(element) !== 'visible') continue;
-    const rects = element.getClientRects();
-    const fragmentIndex = Array.prototype.findIndex.call(rects, rect => rect.width > 0 && rect.height > 0);
-    if (fragmentIndex < 0) continue;
+    let fragmentIndex: number | null = null;
+    if (mode === 'fileInput') {
+      if (element.tagName?.toLowerCase() !== 'input' || element.type !== 'file') continue;
+    } else {
+      if (readVisibility(element) !== 'visible') continue;
+      const rects = element.getClientRects();
+      fragmentIndex = Array.prototype.findIndex.call(rects, rect => rect.width > 0 && rect.height > 0);
+      if (fragmentIndex < 0) continue;
+    }
     if (target) return { errorCode: 'selector_ambiguous' };
     target = { element, fragmentIndex };
   }
   if (target) return target;
-  if (snapshotIdentity && elements.length > 1) return { errorCode: 'selector_ambiguous' };
-  if (allowHidden && elements.length === 1) return { element: elements[0], fragmentIndex: null };
+  if (mode === 'fileInput') return { errorCode: elements.length > 0 ? 'unsupported_action' : 'selector_not_found' };
+  if (locator?.strategy === 'role' && locator.context !== undefined && elements.length > 1) {
+    return { errorCode: 'selector_ambiguous' };
+  }
+  if (mode === 'allowHidden' && elements.length === 1) return { element: elements[0], fragmentIndex: null };
   return { errorCode: 'selector_not_found' };
 }
 
@@ -518,7 +528,7 @@ export const BROWSER_ELEMENT_REFERENCE_RUNTIME = `
           }
           // Within one row, issue a reference for the same single rendered control an edit would resolve.
           if (!first.row || matches.some(entry => entry.row !== first.row)) continue;
-          const target = resolveReferenceTarget(matches.map(entry => entry.el), el => window.getComputedStyle(el).visibility, false);
+          const target = resolveReferenceTarget(matches.map(entry => entry.el), el => window.getComputedStyle(el).visibility, 'rendered');
           if (target.element) elementByLabel.set(label, target.element);
         }
         for (const entry of group) {

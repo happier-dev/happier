@@ -297,7 +297,7 @@ certification.
 In development source, injected and managed engines share the Protocol locator parser and
 page resolver. `selector` and string `locator` inputs accept CSS, `role=`, `text=` and test-id
 locators; retained structured locators normalize at that same boundary. Field contents never
-select the target. Queries return every match. Locator-based click, tap, type, focus, press,
+select the target. Queries return every match. Locator-based click, tap, hover, scroll, drag, type, focus, press,
 `setValue` and managed `select` use the unique visible, rendered match. Several visible matches
 return `selector_ambiguous` before input or focus. Voice asks the person which element they meant.
 If none are visible, direct edits (`setValue` and managed `select`) can use a sole overall match,
@@ -308,7 +308,9 @@ field before changing its value or moving focus. An explicit empty value clears 
 Targeted `type` on a native select returns `field_value_rejected` before scrolling, focusing, or
 dispatching input. Use `select` to choose an option on a CDP-owned page.
 Managed keyboard input establishes focus before dispatch and
-refuses an unfocusable target. Uploads can target hidden file inputs. Injected uploads attach the
+refuses an unfocusable target. Off-screen elements with rendered geometry remain eligible for
+scrolling. Locator-based upload requires exactly one matching file input, including a hidden one.
+Several matching file inputs return `selector_ambiguous` before any files are attached. Injected uploads attach the
 complete admitted file set or return a typed refusal. `waitFor` uses the containing Action's deadline, and cancellation retires its page timer.
 
 `browser.automation.check` reads one expectation and returns `check.met`, `check.expected`, and

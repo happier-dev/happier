@@ -1,4 +1,4 @@
-import { BROWSER_LOCATOR_READERS_RUNTIME, resolveBrowserLocatorElements, resolveBrowserPointerTarget, type ParsedLocator } from '@happier-dev/protocol/browser/automation/locators';
+import { BROWSER_LOCATOR_READERS_RUNTIME, resolveBrowserLocatorElements, resolveBrowserPointerTarget, type BrowserAutomationTargetMode, type ParsedLocator } from '@happier-dev/protocol/browser/automation/locators';
 
 /** Shared page-realm label extraction; response owners apply their wire projection afterwards. */
 export function synthesizeLocatorNameExpression(element: string): string {
@@ -15,8 +15,8 @@ export function synthesizeLocatorElementsExpression(locator: ParsedLocator, allo
 }
 
 /** Shared page expression for command targets, including protected snapshot identities. */
-export function synthesizeLocatorTargetExpression(locator: ParsedLocator, allowHidden: boolean, legacyFirstMatch = false): string {
+export function synthesizeLocatorTargetExpression(locator: ParsedLocator, mode: BrowserAutomationTargetMode): string {
   return `(${resolveBrowserPointerTarget.toString()})(
-    ${synthesizeLocatorElementsExpression(locator)}, el => getComputedStyle(el).visibility, ${allowHidden},
-    ${JSON.stringify(locator)}, ${legacyFirstMatch})`;
+    ${synthesizeLocatorElementsExpression(locator)}, el => getComputedStyle(el).visibility, ${JSON.stringify(mode)},
+    ${JSON.stringify(locator)})`;
 }

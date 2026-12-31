@@ -381,14 +381,14 @@ export const INJECTED_ELEMENTS_RUNTIME = `
     return locatorElements(normalizeBrowserAutomationLocator(payload || {}), true);
   }
 
-  function automationEditTarget(payload, allowHidden, legacyFirstMatch) {
-    return resolveAutomationTarget(normalizeBrowserAutomationLocator(payload || {}), allowHidden, legacyFirstMatch);
+  function automationEditTarget(payload, mode) {
+    return resolveAutomationTarget(normalizeBrowserAutomationLocator(payload || {}), mode);
   }
 
-  function resolveAutomationTarget(locator, allowHidden, legacyFirstMatch) {
+  function resolveAutomationTarget(locator, mode) {
     return resolveBrowserPointerTarget(locatorElements(locator), function (element) {
       return window.getComputedStyle(element).visibility;
-    }, allowHidden, locator, legacyFirstMatch);
+    }, mode, locator);
   }
 
   // Returns whether the event actually reached the page. The construction/dispatch failure used to
@@ -515,7 +515,7 @@ export const INJECTED_ELEMENTS_RUNTIME = `
         if (!directEdit || field.value !== prepared.value) {
           field.focus();
           var result = setAutomationValue(field, prepared, function () {
-            return focused ? { element: readBrowserFocusedElement(document) } : automationEditTarget(payload, directEdit);
+            return focused ? { element: readBrowserFocusedElement(document) } : automationEditTarget(payload, directEdit ? 'allowHidden' : 'rendered');
           });
           if (result.errorCode) {
             postAutomationResult(command, startedAt, false, { matched: result.matched }, result.errorCode);
@@ -565,14 +565,10 @@ export const INJECTED_ELEMENTS_RUNTIME = `
 
   function handleAutomationUpload(command, startedAt) {
     var payload = command.payload || {};
-    var target = automationEditTarget(payload, true, true);
+    var target = automationEditTarget(payload, 'fileInput');
     var node = target.element;
     if (!node) {
       postAutomationResult(command, startedAt, false, {}, target.errorCode);
-      return;
-    }
-    if (String(node.tagName || '').toLowerCase() !== 'input' || String(node.type || '') !== 'file') {
-      postAutomationResult(command, startedAt, false, {}, 'unsupported_action');
       return;
     }
     var descriptors = Array.isArray(payload.files) ? payload.files : [];
@@ -641,8 +637,8 @@ export const INJECTED_ELEMENTS_RUNTIME = `
 
   function handleAutomationDrag(command, startedAt) {
     var payload = command.payload || {};
-    var from = automationEditTarget({ locator: payload.from || payload.locator || payload.source }, true);
-    var to = automationEditTarget({ locator: payload.to || payload.target || payload.destination }, true);
+    var from = automationEditTarget({ locator: payload.from || payload.locator || payload.source }, 'rendered');
+    var to = automationEditTarget({ locator: payload.to || payload.target || payload.destination }, 'rendered');
     var source = from.element;
     var target = to.element;
     if (!source || !target) {
@@ -678,7 +674,7 @@ export const INJECTED_ELEMENTS_RUNTIME = `
   // command router had no case for them, so each one round-tripped to 'unsupported_action' at the
   // engine. Found by the UB-1 matrix pass; these are the missing halves of that promise.
   function handleAutomationHover(command, startedAt) {
-    var target = automationEditTarget(command.payload || {}, true);
+    var target = automationEditTarget(command.payload || {}, 'rendered');
     var node = target.element;
     if (!node) {
       postAutomationResult(command, startedAt, false, {}, target.errorCode);
@@ -773,7 +769,7 @@ export const INJECTED_ELEMENTS_RUNTIME = `
     var deltaX = Number(payload.deltaX || 0);
     var deltaY = Number(payload.deltaY || payload.y || 0);
     var locator = normalizeBrowserAutomationLocator(payload);
-    var target = locator ? resolveAutomationTarget(locator, true) : null;
+    var target = locator ? resolveAutomationTarget(locator, 'rendered') : null;
     if (target && target.errorCode) {
       postAutomationResult(command, startedAt, false, {}, target.errorCode);
       return;
@@ -888,7 +884,7 @@ export const INJECTED_ELEMENTS_RUNTIME = `
         var visibleTarget = ${JSON.stringify(INJECTED_PAGE_AUTOMATION_ACTIONS.filter(({ handler }) => renderedTargetHandlers.has(handler)).map(({ action }) => action))}.indexOf(message.commandName) !== -1;
         var focusedType = message.commandName === 'type' && payload.locator == null && payload.selector == null
           && !normalizeBrowserAutomationLocator(payload);
-        var target = visibleTarget && !focusedType ? automationEditTarget(payload, message.commandName === 'setValue') : null;
+        var target = visibleTarget && !focusedType ? automationEditTarget(payload, message.commandName === 'setValue' ? 'allowHidden' : 'rendered') : null;
         if (target && target.errorCode
             && (target.errorCode === 'selector_ambiguous' || message.commandName !== 'press' || payload.locator || payload.selector)) {
           postAutomationResult(message, startedAt, false, {}, target.errorCode);

@@ -2284,6 +2284,86 @@ describe('control adapter automation transport bridge', () => {
     }
   });
 
+  it.each(['hover', 'scroll', 'drag'] as const)('uses only rendered selector targets for %s', async (actionKind) => {
+    const hidden = bridgeElement({ tagName: 'div', textContent: '', rect: { left: 10, top: 10, width: 0, height: 0 } });
+    const offscreenRect = { left: 40, top: 900, width: 20, height: 20 };
+    const offscreen = {
+      ...bridgeElement({ tagName: 'div', textContent: '', rect: offscreenRect }),
+      scrollIntoView() { offscreenRect.top = 10; },
+    };
+    const destination = bridgeElement({ tagName: 'div', textContent: '', rect: { left: 70, top: 40, width: 20, height: 20 } });
+    let matches = [hidden];
+    const documentValue = { querySelectorAll: (selector: string) => selector === '#destination' ? [destination] : matches };
+    const { surface, calls } = fakeContextCapture((method, params) => method === 'Runtime.evaluate'
+      ? cdpEvaluateValue(evaluateBridgeExpression(String(params?.expression), documentValue)) : {});
+    const transport = createControlAdapterAutomationTransport({ adapter: controlAdapter(), contextCapture: surface });
+    const execute = (elements: FakeBridgeElement[]) => {
+      matches = elements;
+      calls.length = 0;
+      return transport.dispatchInputCommand?.({
+        ...view, actionKind, navigationGeneration: 1,
+        payload: actionKind === 'drag' ? { from: '.match', to: '#destination' } : { selector: '.match', deltaY: 28 },
+      });
+    };
+
+    expect.soft(await execute([hidden])).toEqual({ ok: false, errorCode: 'selector_not_found' });
+    expect.soft(calls.filter(call => call.method === 'Input.dispatchMouseEvent')).toEqual([]);
+    expect(await execute([hidden, offscreen])).toEqual({ ok: true });
+    expect(calls.find(call => call.method === 'Input.dispatchMouseEvent')?.params).toMatchObject({ x: 50, y: 20 });
+    expect(await execute([offscreen, destination])).toEqual({ ok: false, errorCode: 'selector_ambiguous' });
+    expect(calls.filter(call => call.method === 'Input.dispatchMouseEvent')).toEqual([]);
+  });
+
+  it('sets only a unique file field even when selector matches include hidden and non-file elements', async () => {
+    const hiddenRect = { left: 0, top: 0, width: 0, height: 0 };
+    const decoy = bridgeElement({ tagName: 'button', textContent: 'Pick', rect: { left: 0, top: 0, width: 30, height: 20 } });
+    const hidden = { ...bridgeElement({ tagName: 'input', textContent: '', rect: hiddenRect }), type: 'file' };
+    const visible = { ...bridgeElement({ tagName: 'input', textContent: '', rect: { ...hiddenRect, width: 30, height: 20 } }), type: 'file' };
+    let matches: FakeBridgeElement[] = [];
+    const documentValue = { querySelectorAll: () => matches };
+    const { surface, calls } = fakeContextCapture((method, params) => {
+      if (method === 'Runtime.callFunctionOn') {
+        const node = params?.objectId === 'visible-file' ? visible : hidden;
+        const read = Function('innerWidth', 'innerHeight', `return (${params?.functionDeclaration});`)(200, 100);
+        return cdpEvaluateValue(read.call(node));
+      }
+      if (method !== 'Runtime.evaluate') return {};
+      const value = evaluateBridgeExpression(String(params?.expression), documentValue);
+      if (params?.returnByValue === false && (value === hidden || value === visible)) {
+        return { result: { objectId: value === hidden ? 'hidden-file' : 'visible-file' } };
+      }
+      return cdpEvaluateValue(value);
+    });
+    const stageUpload = vi.fn(async () => ['/staging/example.txt']);
+    const transport = createControlAdapterAutomationTransport({
+      adapter: controlAdapter(),
+      contextCapture: {
+        ...surface,
+        interactions: { stageUpload, getState: () => null, subscribe: () => () => {}, execute: async () => ({ ok: false, errorCode: 'unsupported_action' }), dispose: async () => {} },
+      },
+    });
+    const activeTargets: unknown[] = [];
+    const execute = (elements: FakeBridgeElement[]) => {
+      matches = elements;
+      return transport.dispatchInputCommand?.({
+        ...view, actionKind: 'upload', navigationGeneration: 1,
+        payload: { selector: '.match', files: [{ name: 'example.txt', text: 'sample' }] },
+        onActiveTarget: target => activeTargets.push(target),
+      });
+    };
+    const assignments = () => calls.filter(call => call.method === 'DOM.setFileInputFiles');
+
+    expect.soft(await execute([visible, { ...visible }])).toEqual({ ok: false, errorCode: 'selector_ambiguous' });
+    expect.soft(await execute([hidden, visible])).toEqual({ ok: false, errorCode: 'selector_ambiguous' });
+    expect.soft(stageUpload).not.toHaveBeenCalled();
+    expect.soft(assignments()).toEqual([]);
+    expect(await execute([decoy, hidden])).toEqual({ ok: true, data: { fileCount: 1 } });
+    expect(assignments().at(-1)?.params).toEqual({ objectId: 'hidden-file', files: ['/staging/example.txt'] });
+    expect(activeTargets).toEqual([]);
+    expect(await execute([visible])).toEqual({ ok: true, data: { fileCount: 1 } });
+    expect(activeTargets).toEqual([{ x: 0.075, y: 0.1, width: 0.15, height: 0.2 }]);
+  });
+
   it('resolves semantic and CSS locators before dispatching input commands', async () => {
     const documentValue = createLocatorBridgeDocument();
     const { surface, calls } = fakeContextCapture((method, params) => {

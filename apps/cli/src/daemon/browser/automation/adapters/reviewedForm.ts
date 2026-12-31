@@ -153,7 +153,7 @@ export function releaseHeldFormExpression(): string {
   })()`;
 }
 
-const locate = (locator: ParsedLocator): string => synthesizeLocatorTargetExpression(locator, false);
+const locate = (locator: ParsedLocator): string => synthesizeLocatorTargetExpression(locator, 'rendered');
 
 export function readReviewedFormExpression(locator: ParsedLocator): string {
   return `(() => {
