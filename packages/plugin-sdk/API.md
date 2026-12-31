@@ -3345,6 +3345,7 @@
 | `./protocol` | `ReviewAttentionV1ProtocolSchema` | value | any |
 | `./protocol` | `ReviewRoundBindingV1` | type | any |
 | `./protocol` | `ReviewRoundBindingV1ProtocolSchema` | value | any |
+| `./protocol` | `RoleWorkspaceWritesV1` | type | any |
 | `./protocol` | `RoleWorkspaceWritesV1Schema` | value | any |
 | `./protocol` | `SESSION_PRESET_BODY_VERSION` | value | any |
 | `./protocol` | `SETTINGS_GET_ACTION_ID_V1` | value | any |

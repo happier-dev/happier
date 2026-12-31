@@ -247,6 +247,7 @@ export type { ReviewAttentionV1 } from './reviews.js';
 export { ReviewAttentionV1ProtocolSchema } from './reviews.js';
 export type { ReviewRoundBindingV1 } from './reviews.js';
 export { ReviewRoundBindingV1ProtocolSchema } from './reviews.js';
+export type { RoleWorkspaceWritesV1 } from './roleWorkspaceWrites.js';
 export { RoleWorkspaceWritesV1Schema } from './roleWorkspaceWrites.js';
 export { SESSION_PRESET_BODY_VERSION } from './launchProfilePreferences.js';
 export { SETTINGS_GET_ACTION_ID_V1 } from './launchProfilePreferences.js';

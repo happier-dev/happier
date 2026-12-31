@@ -65,8 +65,8 @@ export type ProvidersActionInputById = {
         displayName: null | string;
         connectionId: string;
         action: 'createContribution';
-        contributionKey: string;
         savedSecretId: null | string;
+        contributionKey: string;
         enable: boolean;
         authoringReview?: undefined | {
             candidateId: null | string;
@@ -74,15 +74,15 @@ export type ProvidersActionInputById = {
             revision: number;
             endpointOverrides?: ActionDtoShape_62ef66ea8ab71b8d;
         };
-        roleModels?: Record<string, string> | null | undefined;
         deployment?: ActionDtoShape_8a38464082810d9b;
+        roleModels?: Record<string, string> | null | undefined;
         gatewayPlacement?: ActionDtoShape_8ca4a38154ecc653;
     };
     readonly "providers.connections.create_custom": {
         connectionId: string;
         action: 'createCustom';
-        savedSecretId: null | string;
         template: ActionDtoShape_606eac3cdd2b56d4;
+        savedSecretId: null | string;
         manualModels?: undefined | ActionDtoShape_171788ee781709df[];
         enable: boolean;
         machineId?: string | undefined;
@@ -106,12 +106,12 @@ export type ProvidersActionInputById = {
         displayName?: string | undefined;
         connectionId: string;
         action: 'update';
-        roleModels?: Record<string, string> | null | undefined;
-        deployment?: ActionDtoShape_8a38464082810d9b;
         template?: undefined | ActionDtoShape_606eac3cdd2b56d4;
-        displayNameMode?: 'automatic' | 'custom' | undefined;
-        gatewayPlacement?: ActionDtoShape_8ca4a38154ecc653;
+        deployment?: ActionDtoShape_8a38464082810d9b;
         modelSettings?: Record<string, null | ActionDtoShape_f4cd9d89e29ec08e> | undefined;
+        roleModels?: Record<string, string> | null | undefined;
+        gatewayPlacement?: ActionDtoShape_8ca4a38154ecc653;
+        displayNameMode?: 'automatic' | 'custom' | undefined;
         machineId?: string | undefined;
     };
     readonly "providers.connections.endpoint.set": {
@@ -159,8 +159,8 @@ export type ProvidersActionInputById = {
     readonly "providers.models.projection": {
         mode?: 'management' | 'native_inventory' | 'picker' | undefined;
         connectedAccountTarget?: ActionDtoShape_d6cdae8f0954230c;
-        agentTargetKey: string;
         application?: ActionDtoShape_60aff03e69a6ecab;
+        agentTargetKey: string;
         connectedServices?: ActionDtoShape_545fef31e0a5b41d;
         nativeSource?: ActionDtoShape_1e52173b2f5af9e7;
         refreshPolicy?: 'current_only' | undefined;

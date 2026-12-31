@@ -145,9 +145,9 @@ export type ScmGitActionInputById = {
             includeUndo?: boolean | undefined;
         })[] | undefined;
         cwd?: string | undefined;
-        backendPreference?: ActionDtoShape_35743730220635d7;
         gitIdentity?: ActionDtoShape_af55101c431f3f28;
         gitIdentityOfTurn?: ActionDtoShape_191c2f0f15b6a34c;
+        backendPreference?: ActionDtoShape_35743730220635d7;
         outcomeVersion?: 1 | undefined;
         unchangedSince?: number | undefined;
     };

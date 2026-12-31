@@ -7331,6 +7331,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `retryDeploymentId` (json): Retry deployment id
 - `brokerReview` (json): Broker review
 - `hostedReview` (json): Hosted review
+- `pushApproval` (json): Push approval
 
 ## `deployments.domains.add`
 
@@ -21020,6 +21021,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `reviewId` (text, required): Review
 - `roundOrdinal` (integer): Round ordinal
+- `includeRoundEvidence` (boolean): Include round evidence
 - `includeContentArtifact` (boolean): Include content artifact
 - `includeHeaderArtifact` (boolean): Include header artifact
 - `knownContentArtifactTag` (text): Known content artifact tag
@@ -33637,6 +33639,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `source.sourceSavedBy` (json): Source saved by
 - `source.definition` (json): Definition
 - `source.visibleTeamId` (json): Visible team id
+- `source.frozenChildren` (json): Frozen children
 - `source.testStep` (json): Test step
 - `source.definitionId` (json): Definition id
 - `source.revision` (json): Revision
