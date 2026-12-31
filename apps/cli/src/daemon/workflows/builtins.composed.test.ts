@@ -2835,6 +2835,166 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     expect(h.scmRequests).toEqual([]);
   });
 
+  it('forks the next visitor round from the checked live commit after reopening the Run', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'visitor-round-checkout-'));
+    onTestFinished(() => rm(directory, { force: true, recursive: true }));
+    const repo = join(directory, 'repo');
+    await mkdir(repo);
+    runGit(repo, ['init', '-b', 'main']);
+    runGit(repo, ['config', 'user.name', 'Visitor fixture']);
+    runGit(repo, ['config', 'user.email', 'visitor@example.test']);
+    await writeFile(join(repo, 'A'), 'original');
+    runGit(repo, ['add', 'A']);
+    runGit(repo, ['commit', '-m', 'Initial site']);
+    const original = runGit(repo, ['rev-parse', 'HEAD']).trim();
+
+    const environment = createDeploymentEnvironmentHeaderV1({ id: 'visitor-env', serverId: 'home', projectSourceId: 'source' });
+    const address = { kind: 'visitors', serverId: 'home', environmentId: environment.id, key: 'pricing' } as const;
+    const day = 86_400_000;
+    const now = Date.now();
+    const endsAtMs = now + 5 * day;
+    const started: { revision: number; allocationRevision: number; round: number; testId: string; environmentId: string; key: string }[] = [];
+    let checked = '';
+    let checkout = '';
+    let kept = 'A';
+    let deployed = original;
+    const servingVersion = (id: string) => {
+      const files = runGit(repo, ['ls-tree', '--name-only', deployed]).trim().split('\n');
+      return files.includes(id) ? id : 'A';
+    };
+    const h = harness({
+      workSessionId: 'visitor-builder',
+      projectDirectory: repo,
+      originalCommittedRevision: original,
+      bypassCommandApprovals: true,
+      workspaceScm: {
+        realizeWorktree: async ({ baseRef, displayName }) => {
+          checkout = join(directory, displayName);
+          runGit(repo, ['worktree', 'add', '-b', displayName, checkout, baseRef]);
+          return { directory: checkout, checkoutRootPath: checkout, branchName: displayName };
+        },
+        verifyRecordedWorkspace: async (workspace) => {
+          runGit(workspace.checkoutRootPath, ['rev-parse', '--verify', 'HEAD']);
+          return 'available';
+        },
+      },
+      session: async id => {
+        if (id === 'visitor-check') {
+          checked = runGit(checkout, ['rev-parse', 'HEAD']).trim();
+          return { commit: checked, fallback: true, previews: [] };
+        }
+        expect(id).toBe('visitor-build');
+        const additions = started.length === 0 ? ['B'] : ['C', 'D'];
+        for (const name of additions) await writeFile(join(checkout, name), name);
+        runGit(checkout, ['add', ...additions]);
+        runGit(checkout, ['commit', '-m', 'New versions']);
+        return { branch: runGit(checkout, ['branch', '--show-current']).trim(), base: 'main',
+          title: 'Visitor previews', body: '', previewAddresses: additions.map(versionId => ({ versionId, address: 'https://site.test/' + versionId, name: versionId })) };
+      },
+      deploymentAction: async id => {
+        expect(id).toBe(DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1);
+        return { ok: true, environment, targetLinks: [] };
+      },
+      homeDomainAction: async ({ actionId, input }) => {
+        switch (actionId) {
+          case DEPLOYMENT_VERSION_START_ACTION_ID_V1: {
+            deployed = checked;
+            const round = started.length + 1;
+            const split = { environmentId: address.environmentId, key: address.key, testId: 'allocation',
+              round, revision: 10 * round, allocationRevision: 10 * round };
+            started.push(split);
+            return split;
+          }
+          case DEPLOYMENT_VERSION_KEEP_ACTION_ID_V1:
+            expect(input).toMatchObject({ versionId: 'B', expectedRevision: 10 });
+            kept = 'B';
+            return { ...started[0]!, revision: 11 };
+          case DEPLOYMENT_VERSION_STOP_ACTION_ID_V1:
+            expect(input).toMatchObject({ expectedRevision: 20, allocationRevision: 20 });
+            return { ...started[1]!, revision: 21 };
+          default:
+            throw new Error(`Unexpected Home Action ${actionId}`);
+        }
+      },
+    });
+
+    // The deploy provider and Home are outside this run. Keep the starter's real builder,
+    // check result and switch receipts, with test answers in place of waiting for visitors.
+    const starter = builtin('improve-through-experiments');
+    const round = starter.blocks.find(block => block.id === 'visitor-rounds');
+    if (round?.kind !== 'loop') throw new Error('Missing visitor round');
+    const literal = (value: WorkflowJsonValue) => ({ kind: 'literal' as const, value });
+    const iteration = { kind: 'iteration', field: 'index' } as const;
+    const isRound = (index: number) => ({ kind: 'compare' as const, operator: 'eq' as const, left: iteration, right: literal(index) });
+    const exists = (blockId: string, ...path: string[]) => ({ kind: 'exists' as const,
+      value: { kind: 'result' as const, producer: { blockId, scope: { kind: 'current' as const } }, path } });
+    const body = round.body.flatMap((block): typeof round.body => {
+      switch (block.id) {
+        case 'visitor-build':
+          if (block.kind !== 'step') throw new Error('Missing visitor builder');
+          return [{ ...block, onlyWhen: { kind: 'not', condition: isRound(2) }, input: [literal(address)] }];
+        case 'visitor-check':
+          if (block.kind !== 'step') throw new Error('Missing visitor checker');
+          return [{ ...block, input: [literal(address)], execution: { ...block.execution, executionTarget: { kind: 'session' } } }];
+        case 'visitor-switch':
+          if (block.kind !== 'action') throw new Error('Missing visitor switch');
+          return [{ ...block, onlyWhen: exists('visitor-check', 'commit'), input: {
+            serverId: literal(address.serverId), environmentId: literal(address.environmentId), key: literal(address.key),
+            expectedRevision: literal(9), ruleId: literal('ordinary'), newVisitorsUntilMs: literal(now + day),
+            resultOnMs: literal(now + 2 * day), endsAtMs: literal(endsAtMs),
+            shares: literal([{ versionId: 'A', percent: 50 }, { versionId: 'B', percent: 50 }]),
+          } }, {
+            kind: 'wait', id: 'visitor-fixture-continue', name: 'Wait to continue the test', onlyWhen: isRound(0),
+            document: { text: 'Continue the visitor experiment.', references: [], attachments: [] },
+            choices: [{ id: 'continue', label: 'Continue' }],
+          }];
+        case 'visitor-keep':
+          if (block.kind !== 'action') throw new Error('Missing visitor keep');
+          return [{ ...block, onlyWhen: isRound(1), input: { serverId: literal(address.serverId),
+            environmentId: literal(address.environmentId), key: literal(address.key), expectedRevision: literal(10), versionId: literal('B') } }];
+        case 'visitor-restore':
+          if (block.kind !== 'action') throw new Error('Missing visitor restore');
+          return [{ ...block, onlyWhen: isRound(2), input: { serverId: literal(address.serverId),
+            environmentId: literal(address.environmentId), key: literal(address.key), expectedRevision: literal(20), allocationRevision: literal(20) } }];
+        default:
+          return [];
+      }
+    });
+    const definition = WorkflowDefinitionV1Schema.parse({ ...starter,
+      blocks: [starter.blocks.find(block => block.id === 'visitor-environment'), { ...round, body }],
+      finalOutput: { kind: 'result', producer: { blockId: 'visitor-rounds', scope: { kind: 'current' } }, path: [] },
+    });
+    const input = {
+      objective: 'Increase sign-ups', conditions: [{ kind: 'measure', id: 'signup', name: 'Sign-ups',
+        measure: 'signup', unit: 'rate', subject: 'pricing', comparator: 'gt', target: '0.1', precision: 2,
+        mustStay: false, proof: 'self' }], mode: 'keep_trying', maxTries: 2, maxElapsedMs: 60_000,
+      answer: address, winner: 'person', nextRound: 'ask', maxRounds: 2,
+      shares: [50, 25, 25], roundDays: 1, readingAfterDays: 1, endsAtMs,
+      comparison: { goal: { id: 'signup', kind: 'rate', direction: 'higher', unit: 'rate',
+        windowMs: day, step: { event: 'signup' } }, furtherGoals: [], limits: [] },
+    };
+    const runId = 'builtin-run';
+    const describeRows = () => h.store.list().map(({ blockId, lifecycle, reason, validationIssues }) => ({ blockId, lifecycle, reason, validationIssues }));
+    const waiting = await h.run(definition, input, false, runId);
+    expect(waiting, JSON.stringify(describeRows())).toMatchObject({ state: 'waiting_for_review' });
+    const hold = h.store.list().find(row => row.blockId === 'visitor-fixture-continue' && row.lifecycle === 'waiting_for_review');
+    if (!hold) throw new Error('Expected the continue wait');
+    expect(servingVersion('B')).toBe('B');
+    await writeFile(join(checkout, 'unchecked'), 'not deployed');
+    runGit(checkout, ['add', 'unchecked']);
+    runGit(checkout, ['commit', '-m', 'An unchecked edit after going live']);
+    await h.store.commitFact({ key: hold.key, lifecycle: 'completed', result: 'continue',
+      review: { decision: { kind: 'use_result', requestedFromContentRevision: '0' } } });
+
+    // A fresh coordinator still has the preceding checkout's commit in the same repository.
+    const finished = await h.runRetained(runId);
+    expect(finished, JSON.stringify(describeRows())).toMatchObject({ state: 'succeeded' });
+    expect(h.store.list().find(row => row.blockId === 'visitor-restore' && row.lifecycle === 'completed')).toBeDefined();
+    expect(started).toHaveLength(2);
+    expect(runGit(repo, ['ls-tree', '--name-only', deployed]).trim().split('\n')).toEqual(['A', 'B', 'C', 'D']);
+    expect(servingVersion(kept)).toBe('B');
+  });
+
   it.each([true, false])('starts a catalog experiment without a Session only with its role agents (selected: %s)', async (selected) => {
     const accountId = 'experiment-starter';
     const h = harness({ accountId, noDefaultAgent: true });

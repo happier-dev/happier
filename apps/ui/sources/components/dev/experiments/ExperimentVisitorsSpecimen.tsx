@@ -40,7 +40,7 @@ const IDEAS: ExperimentVisitorRound['ideas'] = ([['broken', FOUR], ['shown', PIE
 const RUNNING: ExperimentVisitorRound = { order: 1, best: { ...TODAYS, percent: 50, reading: { value: '3 of 100' } }, shown: [{ ...PIECES, percent: 25 }, { ...ADDRESS, percent: 25 }], made: 12, working: 8, ideas: IDEAS, dropped: ['didn’t fit on a phone', 'loaded too slowly', 'two said the same'] };
 const READ: ExperimentVisitorRound = { ...RUNNING, best: { ...TODAYS, percent: 50, reading: { value: '3 of 100', visitors: 3712 } }, shown: [{ ...PIECES, percent: 25, reading: { value: '5 of 100', visitors: 1851 } }, { ...ADDRESS, percent: 25, reading: { value: '4 of 100', visitors: 1844 } }] };
 const waiting = { kind: 'waiting', startedAtMs: at(3, 23), newVisitorsUntilMs: at(3, 30), resultOnMs: at(3, 30) } as const;
-const question = { kind: 'question', favoured: { ...PIECES, numbers: '5 instead of 3 of 100, with 1,851 visitors.' }, next: [FOUR, SAY], nextPercent: 50, nextResultOnMs: at(4, 6), answerUntilMs: END } as const;
+const question = { kind: 'question', asks: ['winner', 'next_round'], favoured: { ...PIECES, numbers: '5 instead of 3 of 100, with 1,851 visitors.' }, next: [FOUR, SAY], nextPercent: 50, nextResultOnMs: at(4, 6), answerUntilMs: END } as const;
 const kept = { kind: 'kept', by: 'person', name: 'What comes on Friday', line: '10 of 100 sign up instead of 3.', state: 'confirmed', code: 'in_code' } as const;
 const PLACE = 'Shop, live';
 
@@ -53,8 +53,8 @@ export const EXPERIMENT_VISITOR_STATES: Readonly<Record<string, ExperimentVisito
     closed: { ...waiting, startedAtMs: at(3, 12), newVisitorsUntilMs: at(3, 23) },
     late: { kind: 'reading', problem: 'Analytics doesn’t answer.' },
     question,
-    next_only: { ...question, favoured: null, nothingBetter: true },
-    last: { ...question, next: [], nextResultOnMs: null },
+    next_only: { ...question, asks: ['next_round'], favoured: null, nothingBetter: true },
+    last: { ...question, asks: ['winner'], next: [], nextResultOnMs: null },
     too_late: { kind: 'too_late' },
     stopping: { kind: 'back', state: 'asked', place: PLACE },
     unconfirmed: { kind: 'back', state: 'unconfirmed', place: PLACE },

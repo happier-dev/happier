@@ -257,14 +257,16 @@ export function recordWorkflowVisitorRoundsV1(rows: readonly WorkflowVisitorRoun
                 versions.set(versionId, { id: versionId, name: madeName ?? versionId, value: { kind: 'branch', name: versionId },
                     ...(picture ? { picture } : {}) });
             }
-            roundViews.set(view?.round ?? row.round, view ?? { round: row.round, ideas });
+            // The Workflow's iteration orders the page. Home's allocation number can start higher.
+            roundViews.set(row.round, view ? { ...view, round: row.round } : { round: row.round, ideas });
         }
         // A later round shows the kept version again without having made it.
         for (const version of view?.versions ?? []) versions.set(version.id, { ...version, name: names.get(version.id) ?? version.name });
         if (row.reading) {
             stage = 'reading';
             readingProblem = row.reading.readingRefusal;
-            if (row.reading.split && row.reading.tries) readings.set(row.reading.split.round, row.reading.tries);
+            // The starter reads the preceding iteration's live allocation before making this iteration's previews.
+            if (row.reading.split && row.reading.tries) readings.set(row.round - 1, row.reading.tries);
         }
         if (view && (!row.reading || (row.reading.split?.round ?? view.round) < view.round)) {
             stage = view.stage;
@@ -327,10 +329,15 @@ export async function executeWorkflowVisitorPhaseV1(
             }
             const rule = resolveDeploymentVersionTestRuleV1(serving, input.address.ruleId);
             if (!rule) return refuse('no_rule');
-            return { ...plan, baselineVersionId: rule.baselineVersionId, versions: input.shares.slice(1).map((percent, index) => {
-                const id = `${context.runId}-${input.round}-${index + 1}`;
-                return { id, branch: id, share: percent };
-            }) };
+            return {
+                ...plan,
+                baselineVersionId: rule.baselineVersionId,
+                existingVersionIds: serving.versions.map(version => version.id),
+                versions: input.shares.slice(1).map((percent, index) => {
+                    const id = `${context.runId}-${input.round}-${index + 1}`;
+                    return { id, branch: id, share: percent };
+                }),
+            };
         }
         case 'visitor_previews': {
             const byId = new Map(input.previews.map(preview => [preview.versionId, preview]));

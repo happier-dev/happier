@@ -249,6 +249,57 @@ describe('an experiment read from the rows its visitors’ rounds leave behind',
         expect(run.look().now).toMatchObject({ kind: 'question', favoured: null, choices: [{ id: 'original' }, { id: 'run-a-1-1' }, { id: 'run-a-1-2' }] });
     });
 
+    it('shows the counted versions from the live allocation beside the next iteration’s previews', () => {
+        // Trimmed results from visitor-round-r1. The capture was taken after Stop, so reopen its answer wait.
+        const id = (suffix: string) => '73af4b01-eb49-4c91-83f4-e950a8cac7da-' + suffix;
+        const baseline = '63c16e9f-6697-43a1-a439-70fb5753289e-1-1';
+        const split = { serverId: "srv_qOIBQnpFERu9f6Z9or0PpbxJ5pAxGEat", environmentId: "ae67568d-6efe-819c-bb06-ba032c274434", key: "walk2-signup-1", testId: "954b9035-67fb-400a-aeaf-c3fa2b4cc253", round: 2, allocationRevision: 7 };
+        const run = visitorRun();
+        run.put('visitor-record', 1, {
+            round: 1, keep: null,
+            view: {
+                stage: 'visitors', round: split.round, split, bestVersionId: baseline, shown: [id('1-1'), id('1-2')], shares: [50, 25, 25],
+                enrollmentStartsAtMs: 1798732727271, newVisitorsUntilMs: 1798732906938, resultOnMs: 1798732966938,
+                versions: [
+                    { id: baseline, name: baseline, value: { kind: 'branch', name: baseline } },
+                    { id: id("1-1"), name: "Get the first look at new paper", value: { kind: "branch", name: id("1-1") } },
+                    { id: id("1-2"), name: "A letter with new paper, once a month", value: { kind: "branch", name: id("1-2") } },
+                ],
+                ideas: [{ versionId: id("1-1"), name: "Get the first look at new paper", fate: "shown" }, { versionId: id("1-2"), name: "A letter with new paper, once a month", fate: "shown" }],
+            },
+        });
+        run.put('visitor-read', 2, {
+            state: 'settled', split, revision: 8, limitReached: false,
+            tries: [
+                { round: split.round, split, ...{ versionId: id("1-1"), assigned: 8, confirmed: null, limits: [], value: 0.75, baseValue: 0.25, baseAssigned: 16 } },
+                { round: split.round, split, ...{ versionId: id("1-2"), assigned: 5, confirmed: null, limits: [], value: 0.6, baseValue: 0.25, baseAssigned: 16 } },
+            ],
+        }, 'completed', undefined, [{ kind: 'iteration', blockId: 'visitor-reading', index: 0 }],
+        { comparison: { goal: { id: "goal", kind: "rate", direction: "higher", unit: "rate", windowMs: 60000, step: { event: "signup_completed" } }, furtherGoals: [], limits: [] }, goodEnough: null });
+        run.put('visitor-previews', 2, { ideas: [{ versionId: id("2-1"), name: "Get the first look at new paper" }, { versionId: id("2-2"), name: "A letter with new paper, once a month" }] });
+        run.put('visitor-question', 2, {
+            askWinner: true, askNext: true, eligibleVersions: [baseline, id('1-1'), id('1-2')], answerUntil: '2026-12-31T21:56:36.664Z',
+            question: {
+                asks: ["winner", "next_round"], answerUntilMs: 1798754196664, nextResultOnMs: 1798733212702,
+                nextVersionIds: [id("2-1"), id("2-2")],
+                choices: [{ id: "go_back", label: "Leave it out" }, { id: "keep", label: "Only keep it" }, { id: "keep_and_show", label: "Keep it and show the next ones" }],
+            },
+        });
+        run.answer(2, 'waiting_for_review');
+
+        const { experiment } = run.look();
+        expect(experiment.visitorAnswer?.blockId).toBe('visitor-answer');
+        expect(drawn(experiment).visitors?.now).toMatchObject({
+            kind: 'question', favoured: null,
+            choices: [
+                { id: baseline, reading: { value: t('visitorVersions.ofHundred', { count: 25 }), visitors: 16 } },
+                { id: id('1-1'), reading: { value: t('visitorVersions.ofHundred', { count: 75 }), visitors: 8 } },
+                { id: id('1-2'), reading: { value: t('visitorVersions.ofHundred', { count: 60 }), visitors: 5 } },
+            ],
+            next: [{ id: id('2-1') }, { id: id('2-2') }],
+        });
+    });
+
     it('calls a question too late only when its day passed, and remembers one that was left out', async () => {
         const passed = visitorRun();
         await passed.first();

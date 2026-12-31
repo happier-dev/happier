@@ -126,9 +126,13 @@ function visitorRound(): WorkflowBlock[] {
     }, exists(result('visitor-admission-list'))),
     {
       kind: 'step', id: 'visitor-build', name: 'Make the versions for this round', onlyWhen: planned,
-      document: document('Build all supplied version names in one worktree and commit them together as one commit. Use the site’s existing version function for the supplied key. It returns one of those names. Keep the approved baseline as the fallback. Give each new version a private preview address. Keep prior versions available. Return the branch, default branch, pull request title and body, and for each version ID the preview address and a name. The name says in at most six words what visitors see there, in the language of the objective, without the ID. If a version produced a finished file, save it as an Artifact and include a reports entry with its versionId and report. Give the report summary and deliverables, with each finished Artifact as kind: artifact, artifactId, and the exact bodyVersion. Do not publish or change live traffic.'),
-      execution: { roleId: 'builder', workspace: { kind: 'new_worktree', source: { kind: 'original' } }, conversation: { kind: 'fresh' } },
-      input: [input('objective'), input('conditions'), address, result('visitor-plan', ['versions']), result('visitor-plan', ['baselineVersionId']), input('note'), optional(reading(['tries']))],
+      document: document('Build all supplied version names in one worktree and commit them together as one commit. Use the site’s existing version function for the supplied key. It returns one of those names. Keep the approved baseline as the fallback. Give each new version a private preview address. Keep earlier versions in the code because visitors may still have them, and merge in changes made on the default branch since the previous round. Return the branch, default branch, pull request title and body, and for each version ID the preview address and a name. The name says in at most six words what visitors see there, in the language of the objective, without the ID. If a version produced a finished file, save it as an Artifact and include a reports entry with its versionId and report. Give the report summary and deliverables, with each finished Artifact as kind: artifact, artifactId, and the exact bodyVersion. Do not publish or change live traffic.'),
+      execution: { roleId: 'builder', workspace: {
+        kind: 'new_worktree', source: { kind: 'original' }, baseRevision: optional(prior('visitor-check', ['commit'])),
+      }, conversation: { kind: 'fresh' } },
+      input: [input('objective'), input('conditions'), address, result('visitor-plan', ['versions']),
+        result('visitor-plan', ['baselineVersionId']), result('visitor-plan', ['existingVersionIds']),
+        input('note'), optional(reading(['tries']))],
       result: { kind: 'json', schema: { type: 'object', additionalProperties: false,
         required: ['branch', 'base', 'title', 'body', 'previewAddresses'], properties: {
           branch: { type: 'string', minLength: 1 }, base: { type: 'string', minLength: 1 },
@@ -141,10 +145,11 @@ function visitorRound(): WorkflowBlock[] {
     },
     {
       kind: 'step', id: 'visitor-check', name: 'Check each private preview', onlyWhen: exists(result('visitor-build', ['previewAddresses'])),
-      document: document('In the assigned workspace, check the exact committed revision. Open each supplied preview and verify that it serves the named version and satisfies the supplied conditions. Report whether the default still serves the approved baseline. Mark a missing or unverified version unavailable. Report a picture only when you captured it. Return the git object ID you actually checked. Do not modify the workspace.'),
+      document: document('In the assigned workspace, check the exact committed revision. Open each supplied preview and verify that it serves the named version and satisfies the supplied conditions. Verify that the default still serves the approved baseline and that the checked commit still serves every supplied existing version, including any previously kept version. Report fallback as false if the approved baseline or any supplied existing version is missing or unverified. Mark a missing or unverified version unavailable. Report a picture only when you captured it. Return the git object ID you actually checked. Do not modify the workspace.'),
       execution: { roleId: 'second_opinion', workspace: builderWorkspace, executionTarget: { kind: 'detached_run' },
         conversation: { kind: 'fresh' }, permissionMode: 'read-only' },
-      input: [result('visitor-plan', ['versions']), result('visitor-build', ['previewAddresses']), input('conditions')],
+      input: [address, result('visitor-plan', ['baselineVersionId']), result('visitor-plan', ['existingVersionIds']),
+        result('visitor-plan', ['versions']), result('visitor-build', ['previewAddresses']), input('conditions')],
       result: checks,
     },
     action('visitor-previews', 'Keep the versions that passed their checks', actionId, {

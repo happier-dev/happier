@@ -23,18 +23,31 @@ describe('visitor round release', () => {
             phase: 'visitor_plan', address, list, round: 1, shares: [50, 25, 25], maxRounds: 2,
             timing: { roundDays: 1, readingAfterDays: 1, endsAtMs: 200_000_000 },
         }, { nowMs: 0, runId: 'run-a' });
+        const [site] = list.items;
+        const kept = { id: 'run-a-1-2', value: { kind: 'branch' as const, name: 'kept' } };
+        const earlier = { id: 'run-a-1-1', value: { kind: 'branch' as const, name: 'earlier' } };
+        const nextList = { items: [{ ...site, serving: {
+            ...site.serving,
+            versions: [...site.serving.versions, earlier, kept],
+            rules: [{ ...site.serving.rules[0], versionId: kept.id }],
+        } }] };
         const next = await executeWorkflowVisitorPhaseV1({
-            phase: 'visitor_plan', address, list, round: 2, shares: [50, 25, 25], maxRounds: 2,
+            phase: 'visitor_plan', address, list: nextList, round: 2, shares: [50, 25, 25], maxRounds: 2,
             timing: { roundDays: 1, readingAfterDays: 1, endsAtMs: 200_000_000 },
         }, { nowMs: 0, runId: 'run-a' });
         expect(first).toMatchObject({ ok: true, versions: [
             { id: 'run-a-1-1', branch: 'run-a-1-1' },
             { id: 'run-a-1-2', branch: 'run-a-1-2' },
         ] });
-        expect(next).toMatchObject({ ok: true, versions: [
-            { id: 'run-a-2-1', branch: 'run-a-2-1' },
-            { id: 'run-a-2-2', branch: 'run-a-2-2' },
-        ] });
+        expect(next).toMatchObject({
+            ok: true,
+            baselineVersionId: kept.id,
+            existingVersionIds: ['original', earlier.id, kept.id],
+            versions: [
+                { id: 'run-a-2-1', branch: 'run-a-2-1' },
+                { id: 'run-a-2-2', branch: 'run-a-2-2' },
+            ],
+        });
     });
 
     it('preserves the release owner’s typed answer and refuses unchecked live code', async () => {
@@ -134,7 +147,9 @@ describe('visitor recorded view', () => {
         ] } };
         const result = await executeWorkflowVisitorPhaseV1({
             phase: 'visitor_finish', address, endsAtMs: 200_000_000, rounds: [{
-                'visitor-record': { ...round, reading: { state: 'settled', split, tries: [
+                'visitor-record': round,
+            }, {
+                'visitor-record': { round: 2, reading: { state: 'settled', split, tries: [
                     { versionId: 'b', assigned: 30, confirmed: null, outcome: 'broke',
                         limits: [{ id: 'errors', name: 'Checkout still works', judgment: 'worse' }] },
                     { versionId: 'c', assigned: 24, confirmed: null, outcome: 'worse', limits: [] },

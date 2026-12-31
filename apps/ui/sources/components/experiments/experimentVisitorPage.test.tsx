@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { describe, expect, it } from 'vitest';
+import { prepareWorkflowVisitorQuestionV1 } from '@happier-dev/protocol/workflows/workflowVisitorRoundsV1';
 
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 import { EXPERIMENT_VISITOR_STATES } from '@/components/dev/experiments/ExperimentVisitorsSpecimen';
@@ -65,6 +66,30 @@ describe('an experiment whose visitors decide, from its window to its page', () 
         const asked = await renderScreen(<ExperimentNow view={{ ...view, visitors: { now: EXPERIMENT_VISITOR_STATES.question!, rounds: [], pictures: {} } }} visitorQuestion={{ onAnswer: (value) => answers.push(value), answering: null, problem: null, chosenId: null, onChoose: () => {} }} />);
         await asked.pressByTestIdAsync('experiment-visitor-keep_and_show');
         expect(answers).toEqual(['keep_and_show']);
+    });
+
+    it('only offers answers the issued wait accepts when its version cards are unavailable', async () => {
+        const { ExperimentNow } = await import('./ExperimentNow');
+        const answers: string[] = [];
+        const record = { versions: [{ id: 'next', name: 'Next', value: { kind: 'text' as const, text: 'next' } }], rounds: [] };
+        for (const askWinner of [true, false]) {
+            const question = prepareWorkflowVisitorQuestionV1({
+                askWinner, nextRound: 'ask', nextVersionIds: ['next'], nextResultOnMs: NOW + DAY, answerUntilMs: NOW + 2 * DAY,
+            })!;
+            const view = readExperimentVisitorView(BARE, { ...record, question }, EXPERIMENT_VISITOR_WORDS);
+            const screen = await renderScreen(<ExperimentNow view={view} visitorQuestion={{
+                onAnswer: answer => answers.push(answer), answering: null, problem: null, chosenId: null, onChoose: () => {},
+            }} />);
+            if (askWinner) {
+                expect(screen.findByTestId('experiment-visitor-show')).toBeNull();
+                expect(screen.findByTestId('experiment-visitor-not_now')).toBeNull();
+                await screen.pressByTestIdAsync('experiment-visitor-leave_out');
+            } else {
+                expect(screen.findByTestId('experiment-visitor-leave_out')).toBeNull();
+                await screen.pressByTestIdAsync('experiment-visitor-show');
+            }
+        }
+        expect(answers).toEqual(['leave_out', 'show']);
     });
 
     it('says on the page that a small difference can be chance, and which limit nobody can vouch for', async () => {

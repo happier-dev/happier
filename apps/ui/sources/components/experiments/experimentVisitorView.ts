@@ -1,5 +1,7 @@
 import type { DeploymentVersionValueV1 } from '@happier-dev/protocol';
 
+import type { ExperimentVisitorRecord } from '@/sync/domains/workflows/experimentVisitorRecord';
+
 /** A version as visitors see it: its picture, or the value itself where there is none. */
 export type ExperimentVisitorVersion = Readonly<{ id: string; name: string; value: DeploymentVersionValueV1; picture: Readonly<{ uri: string }> | null }>;
 
@@ -32,6 +34,7 @@ export type ExperimentVisitorNow =
     | Readonly<{ kind: 'reading'; problem?: string }>
     | Readonly<{
         kind: 'question';
+        asks: NonNullable<ExperimentVisitorRecord['question']>['asks'];
         /** The version the numbers favour, when the winner is asked about. */
         favoured: (ExperimentVisitorVersion & Readonly<{ /** What its visitors did, in one sentence. */ numbers?: string }>) | null;
         /** Asked about the winner where the numbers favour none: every version of the round, the one from before first, as equals. */

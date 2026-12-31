@@ -20,16 +20,18 @@ export type ExperimentVisitorAnswering = Readonly<{ /** With the version it is a
 /** After a round: one question for both, whether the better one stays and whether the next ones may be shown. */
 export function ExperimentVisitorQuestion(props: ExperimentVisitorAnswering & Readonly<{ question: Extract<ExperimentVisitorNow, { kind: 'question' }>; beside: boolean }>) {
     const { question, beside, onAnswer, answering, chosenId, onChoose } = props;
-    const { favoured, next, choices = [] } = question;
+    const { asks, favoured, next, choices = [] } = question;
+    const asksWinner = asks.includes('winner');
+    const showsNext = asks.includes('next_round') && next.length > 0;
     const choosing = favoured === null && choices.length > 0;
     const keptId = favoured?.id ?? choices.find((version) => version.id === chosenId)?.id;
     const keeps = favoured !== null || choosing;
     // With versions to choose from and next ones too, the pictures need the whole width.
     const pictured = beside && choices.length + next.length <= 3;
     const { theme } = useUnistyles();
-    const title = choosing ? t('experimentVisitors.question.noWinner') : !favoured ? t('experimentVisitors.question.ready', { count: next.length })
-        : next.length === 0 ? t('experimentVisitors.question.favours', { name: favoured.name })
-        : t('experimentVisitors.question.favoursAndNext', { name: favoured.name, next: next.length });
+    const title = favoured
+        ? showsNext ? t('experimentVisitors.question.favoursAndNext', { name: favoured.name, next: next.length }) : t('experimentVisitors.question.favours', { name: favoured.name })
+        : asksWinner ? t('experimentVisitors.question.noWinner') : t('experimentVisitors.question.ready', { count: next.length });
     const brought = favoured ? favoured.numbers : choosing ? undefined : question.nothingBetter ? t('experimentVisitors.question.nothingBetter') : undefined;
     const then = next.length > 0 && question.nextResultOnMs !== null && question.nextPercent !== null
         ? t('experimentVisitors.question.wouldSee', { share: formatWithCachedNumberFormatter(question.nextPercent), count: next.length, date: testDayWords(question.nextResultOnMs) }) : null;
@@ -37,10 +39,15 @@ export function ExperimentVisitorQuestion(props: ExperimentVisitorAnswering & Re
         <RoundButton key={answer} testID={`experiment-visitor-${answer}`} size={beside ? 'small' : 'answer'} display={display} title={words} style={beside || display === 'default' ? undefined : styles.half}
             loading={answering === answer} disabled={answering !== null || (answer.startsWith('keep') && keptId === undefined)} onPress={() => answer.startsWith('keep') ? onAnswer?.(answer, keptId) : onAnswer?.(answer)} />
     );
-    const out = favoured ? button('leave_out', t('experimentVisitors.question.leaveOut'), 'ghost') : null;
-    const other = keeps ? next.length > 0 ? button('keep', t('experimentVisitors.question.onlyKeep'), 'secondary') : null : button('not_now', t('experimentVisitors.question.notNow'), 'secondary');
-    const yes = keeps ? next.length > 0 ? button('keep_and_show', t('experimentVisitors.question.keepAndShow', { count: next.length }), 'default') : button('keep', t('experimentVisitors.question.keep'), 'default')
-        : button('show', t('experimentVisitors.question.show', { count: next.length }), 'default');
+    const out = asksWinner && !choosing ? button('leave_out', t('experimentVisitors.question.leaveOut'), 'ghost') : null;
+    const other = asksWinner
+        ? keeps && showsNext ? button('keep', t('experimentVisitors.question.onlyKeep'), 'secondary') : null
+        : showsNext ? button('not_now', t('experimentVisitors.question.notNow'), 'secondary') : null;
+    const yes = asksWinner
+        ? !keeps ? null
+            : showsNext ? button('keep_and_show', t('experimentVisitors.question.keepAndShow', { count: next.length }), 'default')
+                : button('keep', t('experimentVisitors.question.keep'), 'default')
+        : showsNext ? button('show', t('experimentVisitors.question.show', { count: next.length }), 'default') : null;
     return (
         <View testID="experiment-visitor-question" style={styles.root}>
             <View style={pictured ? styles.wide : styles.near}>

@@ -153,15 +153,17 @@ function readNow(view: ExperimentView, record: ExperimentVisitorRecord, versions
     }
     if (question?.expired) return { kind: 'too_late' };
     if (question && view.end === null) {
-        const favoured = question.asks.includes('winner') && question.favouredVersionId !== undefined ? versions.get(question.favouredVersionId) : undefined;
-        const next = question.asks.includes('next_round') ? question.nextVersionIds.flatMap((id) => versions.get(id) ?? []) : [];
+        const { asks } = question;
+        const asksWinner = asks.includes('winner');
+        const favoured = asksWinner && question.favouredVersionId !== undefined ? versions.get(question.favouredVersionId) : undefined;
+        const next = asks.includes('next_round') ? question.nextVersionIds.flatMap((id) => versions.get(id) ?? []) : [];
         const lastRead = findLast(record.rounds, (round) => round.results !== undefined);
-        const drawn = favoured === undefined && question.asks.includes('winner') && lastRead ? readRound(view, lastRead, versions) : null;
+        const drawn = favoured === undefined && asksWinner && lastRead ? readRound(view, lastRead, versions) : null;
         const choices = drawn === null ? [] : [...(drawn.best ? [drawn.best] : []), ...drawn.shown];
-        if (favoured === undefined && next.length === 0 && choices.length === 0) return null;
+        if (!asksWinner && next.length === 0) return null;
         const shares = findLast(record.rounds, (round) => round.shares !== undefined)?.shares;
         return {
-            kind: 'question', nothingBetter: lastRead?.results?.every((result) => result.outcome !== undefined && result.outcome !== 'kept') === true, favoured: favoured ? { ...draw(favoured), numbers: numbers(favoured.id) } : null, ...(choices.length > 0 ? { choices, ...(drawn?.best ? { beforeId: drawn.best.id } : {}) } : {}), next: next.map(draw),
+            kind: 'question', asks, nothingBetter: lastRead?.results?.every((result) => result.outcome !== undefined && result.outcome !== 'kept') === true, favoured: favoured ? { ...draw(favoured), numbers: numbers(favoured.id) } : null, ...(choices.length > 0 ? { choices, ...(drawn?.best ? { beforeId: drawn.best.id } : {}) } : {}), next: next.map(draw),
             nextPercent: shares?.[0] === undefined ? null : 100 - shares[0], nextResultOnMs: question.nextResultOnMs ?? null, answerUntilMs: question.answerUntilMs,
         };
     }
