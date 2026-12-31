@@ -889,7 +889,7 @@ describe('execution-run retained WorkerUpdate inbox custody', () => {
     });
     try {
       expect(await host.takeWorkerUpdate(sessionId, new AbortController().signal)).toBeNull();
-      await expect(host.getForRequest('retained-run', sessionId, undefined, {})).resolves.toMatchObject({
+      await expect(host.getForRequest('retained-run', sessionId, undefined, { scopedWorkProof: undefined })).resolves.toMatchObject({
         status: 'succeeded', latestToolResult: answer,
       });
       expect(returnAdmission).not.toHaveBeenCalled();

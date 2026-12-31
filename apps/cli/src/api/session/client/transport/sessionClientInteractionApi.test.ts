@@ -795,7 +795,7 @@ describe('createSessionClientInteractionApi diagnostics', () => {
       getSocket: () => socket as never,
       getSessionSyncPendingInputServerContractResult: () => contract,
       getSessionConnectionSupervisor: () => ({ getState: () => ({ phase: 'online' }) }) as never,
-      getStoredContentCryptoContext: () => ({ mode: 'plain' }),
+      getStoredContentCryptoContext: () => ({ mode: 'plain', ctx: null }),
     });
     const consume = vi.fn(() => true);
     expect(await api.materializeNextExecutionRunPendingMessageSafely({

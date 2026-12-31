@@ -1365,13 +1365,13 @@ describe('startExecutionRun', () => {
   });
 
   it.each([
-    ['review', 'bounded', undefined, true],
-    ['plan', 'bounded', undefined, true],
-    ['delegate', 'bounded', undefined, true],
-    ['agent', 'long_lived', undefined, false],
-    ['delegate', 'long_lived', undefined, false],
-    ['review', 'bounded', false, false],
-    ['agent', 'long_lived', true, true],
+    ['review', 'bounded', undefined, true, undefined],
+    ['plan', 'bounded', undefined, true, undefined],
+    ['delegate', 'bounded', undefined, true, undefined],
+    ['agent', 'long_lived', undefined, false, undefined],
+    ['delegate', 'long_lived', undefined, false, undefined],
+    ['review', 'bounded', false, false, undefined],
+    ['agent', 'long_lived', true, true, undefined],
     ['agent', 'long_lived', undefined, true, 'starter-run'],
     ['agent', 'long_lived', false, false, 'starter-run'],
   ] as const)('resolves report defaults for %s/%s with override %s to %s (starter %s)', async (intent, runClass, notifyParentOnCompletion, expected, workerUpdateParentRunId) => {
