@@ -689,8 +689,12 @@ class ProjectManager {
             project.scmOperationLog = [];
         }
 
+        // The result of the running operation keeps that operation's id, so a reader can tell it is the same one.
+        const running = project.scmOperationInFlight;
+        const runningId = running?.operation === entry.operation
+            && !project.scmOperationLog.some((logged) => logged.id === running.id) ? running.id : null;
         const next: ScmProjectOperationLogEntry = {
-            id: `${entry.timestamp}-${Math.random().toString(36).slice(2, 10)}`,
+            id: runningId ?? `${entry.timestamp}-${Math.random().toString(36).slice(2, 10)}`,
             sessionId,
             operation: entry.operation,
             status: entry.status,

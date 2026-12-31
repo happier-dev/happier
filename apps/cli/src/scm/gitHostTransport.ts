@@ -142,8 +142,10 @@ export async function runHostGitPush(input: ScmCommandInput, runHost: ScmCommand
         || (symbolicReference !== undefined && !new RegExp(`^${refName}$`).test(symbolicReference))) {
         return { success: false, stdout: '', stderr: 'Git transport references are invalid', exitCode: -1 };
     }
-    const directory = createHappierTempDir({ purpose: 'scm-transport' });
+    let pushStarted = false;
+    let scratch: string | undefined;
     try {
+        const directory = scratch = createHappierTempDir({ purpose: 'scm-transport' });
         const hooks = join(directory, 'hooks');
         await Promise.all([
             mkdir(join(directory, 'objects')),
@@ -267,6 +269,7 @@ export async function runHostGitPush(input: ScmCommandInput, runHost: ScmCommand
             ? 'git --config-env=core.hooksPath=HAPPIER_SCM_EMPTY_HOOKS -c core.bare=true -c receive.denyCurrentBranch=refuse -c core.fsmonitor=false -c core.alternateRefsCommand= -c gc.auto=0 -c maintenance.auto=false -c receive.autogc=false receive-pack'
             : 'git-receive-pack';
         fixedEnvironment.HAPPIER_SCM_EMPTY_HOOKS = hooks;
+        pushStarted = true;
         const result = await runHost({ ...input, cwd: directory, env: fixedEnvironment,
             args: [...safeOverrides, 'push', ...commandArguments,
                 `--receive-pack=${receivePack}`, '--recurse-submodules=no', '--signed=false'],
@@ -312,9 +315,12 @@ export async function runHostGitPush(input: ScmCommandInput, runHost: ScmCommand
             }
         }
         return result;
+    } catch (error) {
+        // Nothing was sent yet: the caller reports a refusal instead of an unknown end.
+        throw !pushStarted && error instanceof Error ? Object.assign(error, { execLaunch: 'notStarted' }) : error;
     } finally {
         try {
-            await removeHappierTempDirAsync(directory);
+            if (scratch) await removeHappierTempDirAsync(scratch);
         } catch {
             logger.warnLocalFile('[SCM] Git push scratch cleanup failed');
         }

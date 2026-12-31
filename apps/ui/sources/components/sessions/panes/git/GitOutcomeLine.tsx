@@ -390,7 +390,11 @@ function successCopy(
     operation: Extract<ScmWriteTerminalOperation, { phase: 'succeeded' | 'effect_applied_with_warning' }>,
     facts: GitOutcomeFacts | null,
 ): { title: string; detail: string | null } {
-    const target = facts?.upstream ?? t('sessionGitPane.flow.failed.origin');
+    // The result names where a push went; the pane's own facts are gone when it opened after the push started.
+    const effect = operation.outcome.effect;
+    const target = effect?.kind === 'remote'
+        ? [effect.remote, effect.branch].filter(Boolean).join('/')
+        : facts?.upstream ?? t('sessionGitPane.flow.failed.origin');
     switch (operation.action) {
         case 'commit_undo': return { title: t('sessionGitPane.flow.undo.done'), detail: t('sessionGitPane.flow.undo.staged') };
         case 'commit': {
