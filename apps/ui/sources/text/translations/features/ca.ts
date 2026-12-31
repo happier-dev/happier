@@ -16624,6 +16624,8 @@ const pluginWebhookAdministrationTranslations = { ca: {
         retryReason: {
             gitlabVersionUnavailable: 'Happier no ha pogut llegir la versió de la merge request des de GitLab. Ho torna a provar automàticament.',
             bitbucketCommitUnavailable: 'Happier no ha pogut llegir el commit des de Bitbucket. Ho torna a provar automàticament.',
+            accountAccessLost: 'Pot ser que el compte connectat hagi perdut l’accés a aquest projecte. Comprova-hi el seu accés. Happier ho torna a provar automàticament.',
+            accountUnusable: 'Happier no ha pogut fer servir el compte connectat. Comprova a Credencials si cal tornar-hi a iniciar la sessió. Happier ho torna a provar automàticament.',
             computerOffline: 'L’ordinador d’aquest webhook està desconnectat. El lliurament continua quan torni a estar en línia.',
             other: 'L’últim intent de lliurament ha fallat. Happier ho torna a provar automàticament.',
         },
@@ -16663,6 +16665,8 @@ const pluginWebhookAdministrationTranslations = { ca: {
         endedReason: {
             gitlabVersionUnavailable: 'Happier no ha pogut llegir la versió de la merge request des de GitLab i ha deixat d’intentar-ho.',
             bitbucketCommitUnavailable: 'Happier no ha pogut llegir el commit des de Bitbucket i ha deixat d’intentar-ho.',
+            accountAccessLost: 'Pot ser que el compte connectat hagi perdut l’accés a aquest projecte, i Happier ha deixat d’intentar-ho. Comprova-hi el seu accés i repeteix el lliurament.',
+            accountUnusable: 'Happier no ha pogut fer servir el compte connectat i ha deixat d’intentar-ho. Comprova a Credencials si cal tornar-hi a iniciar la sessió i repeteix el lliurament.',
             computerOffline: 'L’ordinador d’aquest webhook ha estat desconnectat massa temps i Happier ha deixat d’intentar-ho.',
             other: 'Aquest lliurament ha fallat i Happier ha deixat d’intentar-ho.',
         },

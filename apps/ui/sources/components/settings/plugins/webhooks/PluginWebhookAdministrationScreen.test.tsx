@@ -657,6 +657,10 @@ describe('PluginWebhookAdministrationScreen', () => {
     it.each([
         ['gitlab.version-unavailable', 'gitlabVersionUnavailable'],
         ['bitbucket.revision-unavailable', 'bitbucketCommitUnavailable'],
+        ['not-found', 'accountAccessLost'],
+        ['insufficient-scope', 'accountAccessLost'],
+        ['unauthorized', 'accountUnusable'],
+        ['sentry-token-invalid', 'accountUnusable'],
         ['target_offline', 'computerOffline'],
         ['acme.unknown-code', 'other'],
     ] as const)('explains %s beside the endpoint queue counts without showing the code', async (retryErrorCode, reason) => {
@@ -684,6 +688,10 @@ describe('PluginWebhookAdministrationScreen', () => {
     it.each([
         ['gitlab.version-unavailable', 'gitlabVersionUnavailable'],
         ['bitbucket.revision-unavailable', 'bitbucketCommitUnavailable'],
+        ['not-found', 'accountAccessLost'],
+        ['insufficient-scope', 'accountAccessLost'],
+        ['unauthorized', 'accountUnusable'],
+        ['sentry-token-invalid', 'accountUnusable'],
         ['target_offline', 'computerOffline'],
         ['acme.unknown-code', 'other'],
         [null, 'other'],

@@ -115,6 +115,22 @@ function readFailureReason(code: string | null) {
     switch (code) {
         case 'gitlab.version-unavailable': return 'gitlabVersionUnavailable';
         case 'bitbucket.revision-unavailable': return 'bitbucketCommitUnavailable';
+        // The connected account's own refusals, as GitLab, Bitbucket and Sentry report them.
+        case 'forbidden':
+        case 'not-found':
+        case 'insufficient-scope':
+        case 'route-not-found':
+        case 'sentry-insufficient-permission':
+        case 'sentry-not-found-unverified': return 'accountAccessLost';
+        case 'unauthorized':
+        case 'materialization-failed':
+        case 'authorization-header-unavailable':
+        case 'credential-invalid':
+        case 'account-materialization-failed':
+        case 'account-authorization-unavailable':
+        case 'sentry-token-invalid':
+        case 'sentry-account-materialization-failed':
+        case 'sentry-authorization-header-unavailable': return 'accountUnusable';
         case 'target_offline': return 'computerOffline';
         default: return 'other';
     }

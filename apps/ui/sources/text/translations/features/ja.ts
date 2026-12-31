@@ -16577,6 +16577,8 @@ const pluginWebhookAdministrationTranslations = { ja: {
         retryReason: {
             gitlabVersionUnavailable: 'GitLab からマージリクエストのバージョンを読み取れませんでした。Happier が自動で再試行します。',
             bitbucketCommitUnavailable: 'Bitbucket からコミットを読み取れませんでした。Happier が自動で再試行します。',
+            accountAccessLost: '接続中のアカウントがこのプロジェクトにアクセスできなくなった可能性があります。プロジェクト側でアクセス権を確認してください。Happier が自動で再試行します。',
+            accountUnusable: '接続中のアカウントを使用できませんでした。再サインインが必要か、認証情報で確認してください。Happier が自動で再試行します。',
             computerOffline: 'この Webhook のコンピューターはオフラインです。オンラインに戻ると配信が続きます。',
             other: '前回の配信に失敗しました。Happier が自動で再試行します。',
         },
@@ -16616,6 +16618,8 @@ const pluginWebhookAdministrationTranslations = { ja: {
         endedReason: {
             gitlabVersionUnavailable: 'GitLab からマージリクエストのバージョンを読み取れなかったため、Happier は再試行を終了しました。',
             bitbucketCommitUnavailable: 'Bitbucket からコミットを読み取れなかったため、Happier は再試行を終了しました。',
+            accountAccessLost: '接続中のアカウントがこのプロジェクトにアクセスできなくなった可能性があるため、Happier は再試行を終了しました。プロジェクト側でアクセス権を確認してから、配信を再実行してください。',
+            accountUnusable: '接続中のアカウントを使用できなかったため、Happier は再試行を終了しました。再サインインが必要か認証情報で確認してから、配信を再実行してください。',
             computerOffline: 'この Webhook のコンピューターが長くオフラインだったため、Happier は再試行を終了しました。',
             other: 'この配信に失敗し、Happier は再試行を終了しました。',
         },

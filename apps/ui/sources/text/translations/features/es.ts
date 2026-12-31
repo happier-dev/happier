@@ -16519,6 +16519,8 @@ const pluginWebhookAdministrationTranslations = { es: {
         retryReason: {
             gitlabVersionUnavailable: 'Happier no pudo leer la versión de la merge request desde GitLab. Lo vuelve a intentar automáticamente.',
             bitbucketCommitUnavailable: 'Happier no pudo leer el commit desde Bitbucket. Lo vuelve a intentar automáticamente.',
+            accountAccessLost: 'Puede que la cuenta conectada haya perdido el acceso a este proyecto. Comprueba allí su acceso. Happier lo vuelve a intentar automáticamente.',
+            accountUnusable: 'Happier no pudo usar la cuenta conectada. Comprueba en Credenciales si necesita iniciar sesión de nuevo. Happier lo vuelve a intentar automáticamente.',
             computerOffline: 'El ordenador de este webhook está desconectado. La entrega continúa cuando vuelva a estar en línea.',
             other: 'El último intento de entrega falló. Happier lo vuelve a intentar automáticamente.',
         },
@@ -16558,6 +16560,8 @@ const pluginWebhookAdministrationTranslations = { es: {
         endedReason: {
             gitlabVersionUnavailable: 'Happier no pudo leer la versión de la merge request desde GitLab y dejó de intentarlo.',
             bitbucketCommitUnavailable: 'Happier no pudo leer el commit desde Bitbucket y dejó de intentarlo.',
+            accountAccessLost: 'Puede que la cuenta conectada haya perdido el acceso a este proyecto, y Happier dejó de intentarlo. Comprueba allí su acceso y repite la entrega.',
+            accountUnusable: 'Happier no pudo usar la cuenta conectada y dejó de intentarlo. Comprueba en Credenciales si necesita iniciar sesión de nuevo y repite la entrega.',
             computerOffline: 'El ordenador de este webhook estuvo desconectado demasiado tiempo y Happier dejó de intentarlo.',
             other: 'Esta entrega falló y Happier dejó de intentarlo.',
         },

@@ -16538,6 +16538,8 @@ const pluginWebhookAdministrationTranslations = { 'zh-Hant': {
         retryReason: {
             gitlabVersionUnavailable: 'Happier 無法從 GitLab 讀取合併請求的版本，會自動重試。',
             bitbucketCommitUnavailable: 'Happier 無法從 Bitbucket 讀取提交，會自動重試。',
+            accountAccessLost: '已連接的帳號可能已無法存取此專案。請在那裡檢查它的存取權限。Happier 會自動重試。',
+            accountUnusable: 'Happier 無法使用已連接的帳號。請在認證資料中檢查是否需要重新登入。Happier 會自動重試。',
             computerOffline: '此 Webhook 的電腦處於離線狀態。恢復連線後會繼續投遞。',
             other: '上一次投遞失敗。Happier 會自動重試。',
         },
@@ -16577,6 +16579,8 @@ const pluginWebhookAdministrationTranslations = { 'zh-Hant': {
         endedReason: {
             gitlabVersionUnavailable: 'Happier 無法從 GitLab 讀取合併請求的版本，已停止重試。',
             bitbucketCommitUnavailable: 'Happier 無法從 Bitbucket 讀取提交，已停止重試。',
+            accountAccessLost: '已連接的帳號可能已無法存取此專案，Happier 已停止重試。請在那裡檢查它的存取權限，然後重播此投遞。',
+            accountUnusable: 'Happier 無法使用已連接的帳號，已停止重試。請在認證資料中檢查是否需要重新登入，然後重播此投遞。',
             computerOffline: '此 Webhook 的電腦離線時間過長，Happier 已停止重試。',
             other: '此次投遞失敗，Happier 已停止重試。',
         },

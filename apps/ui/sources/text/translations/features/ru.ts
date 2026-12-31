@@ -16667,6 +16667,8 @@ const pluginWebhookAdministrationTranslations = { ru: {
         retryReason: {
             gitlabVersionUnavailable: 'Happier не удалось прочитать версию merge request из GitLab. Повторная попытка будет автоматической.',
             bitbucketCommitUnavailable: 'Happier не удалось прочитать коммит из Bitbucket. Повторная попытка будет автоматической.',
+            accountAccessLost: 'Подключённый аккаунт, возможно, потерял доступ к этому проекту. Проверьте его доступ там. Happier повторит попытку автоматически.',
+            accountUnusable: 'Happier не удалось использовать подключённый аккаунт. Проверьте в разделе учётных данных, не нужно ли войти снова. Happier повторит попытку автоматически.',
             computerOffline: 'Компьютер для этого вебхука не в сети. Доставка продолжится, когда он снова будет в сети.',
             other: 'Последняя попытка доставки не удалась. Happier повторит её автоматически.',
         },
@@ -16706,6 +16708,8 @@ const pluginWebhookAdministrationTranslations = { ru: {
         endedReason: {
             gitlabVersionUnavailable: 'Happier не удалось прочитать версию merge request из GitLab, попытки прекращены.',
             bitbucketCommitUnavailable: 'Happier не удалось прочитать коммит из Bitbucket, попытки прекращены.',
+            accountAccessLost: 'Подключённый аккаунт, возможно, потерял доступ к этому проекту, попытки прекращены. Проверьте его доступ там и повторите доставку.',
+            accountUnusable: 'Happier не удалось использовать подключённый аккаунт, попытки прекращены. Проверьте в разделе учётных данных, не нужно ли войти снова, и повторите доставку.',
             computerOffline: 'Компьютер для этого вебхука слишком долго был не в сети. Happier прекратил попытки.',
             other: 'Эта доставка не удалась. Happier прекратил попытки.',
         },

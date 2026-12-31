@@ -16517,6 +16517,8 @@ const pluginWebhookAdministrationTranslations = { 'zh-Hans': {
         retryReason: {
             gitlabVersionUnavailable: 'Happier 无法从 GitLab 读取合并请求的版本，会自动重试。',
             bitbucketCommitUnavailable: 'Happier 无法从 Bitbucket 读取提交，会自动重试。',
+            accountAccessLost: '已连接的账号可能已无法访问此项目。请在那里检查它的访问权限。Happier 会自动重试。',
+            accountUnusable: 'Happier 无法使用已连接的账号。请在凭据中检查是否需要重新登录。Happier 会自动重试。',
             computerOffline: '此 Webhook 的电脑处于离线状态。恢复在线后会继续投递。',
             other: '上一次投递失败。Happier 会自动重试。',
         },
@@ -16556,6 +16558,8 @@ const pluginWebhookAdministrationTranslations = { 'zh-Hans': {
         endedReason: {
             gitlabVersionUnavailable: 'Happier 无法从 GitLab 读取合并请求的版本，已停止重试。',
             bitbucketCommitUnavailable: 'Happier 无法从 Bitbucket 读取提交，已停止重试。',
+            accountAccessLost: '已连接的账号可能已无法访问此项目，Happier 已停止重试。请在那里检查它的访问权限，然后重放此投递。',
+            accountUnusable: 'Happier 无法使用已连接的账号，已停止重试。请在凭据中检查是否需要重新登录，然后重放此投递。',
             computerOffline: '此 Webhook 的电脑离线时间过长，Happier 已停止重试。',
             other: '此次投递失败，Happier 已停止重试。',
         },

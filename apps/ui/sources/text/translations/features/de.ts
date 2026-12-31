@@ -16642,6 +16642,8 @@ const pluginWebhookAdministrationTranslations = { de: {
         retryReason: {
             gitlabVersionUnavailable: 'Happier konnte die Version des Merge Requests nicht aus GitLab lesen. Der nächste Versuch startet automatisch.',
             bitbucketCommitUnavailable: 'Happier konnte den Commit nicht aus Bitbucket lesen. Der nächste Versuch startet automatisch.',
+            accountAccessLost: 'Das verbundene Konto hat vielleicht keinen Zugriff mehr auf dieses Projekt. Prüfe dort den Zugriff. Happier versucht es automatisch erneut.',
+            accountUnusable: 'Happier konnte das verbundene Konto nicht verwenden. Prüfe unter Zugangsdaten, ob es neu angemeldet werden muss. Happier versucht es automatisch erneut.',
             computerOffline: 'Der Computer für diesen Webhook ist offline. Die Zustellung geht weiter, sobald er wieder online ist.',
             other: 'Der letzte Zustellversuch ist fehlgeschlagen. Happier versucht es automatisch erneut.',
         },
@@ -16681,6 +16683,8 @@ const pluginWebhookAdministrationTranslations = { de: {
         endedReason: {
             gitlabVersionUnavailable: 'Happier konnte die Version des Merge Requests nicht aus GitLab lesen und versucht es nicht weiter.',
             bitbucketCommitUnavailable: 'Happier konnte den Commit nicht aus Bitbucket lesen und versucht es nicht weiter.',
+            accountAccessLost: 'Das verbundene Konto hat vielleicht keinen Zugriff mehr auf dieses Projekt. Happier versucht es nicht weiter. Prüfe dort den Zugriff und wiederhole dann die Zustellung.',
+            accountUnusable: 'Happier konnte das verbundene Konto nicht verwenden und versucht es nicht weiter. Prüfe unter Zugangsdaten, ob es neu angemeldet werden muss, und wiederhole dann die Zustellung.',
             computerOffline: 'Der Computer für diesen Webhook war zu lange offline. Happier versucht es nicht weiter.',
             other: 'Diese Zustellung ist fehlgeschlagen. Happier versucht es nicht weiter.',
         },
