@@ -3,6 +3,7 @@ import { InternalTaskCreateOutputSchema, InternalTaskListOutputSchema, InternalT
 import type { TaskResourceClientOptionsV1 } from './taskResourceClientV1.js';
 import { executeInternalTaskAction, type AccountJsonKvCollectionPort, type AccountJsonKvMutation } from './todoActionOperationsV1.js';
 import { planTodoRemovalV1 } from './todoRemovalV1.js';
+import { savedWorkRunNameV1 } from './todoPlanSaveV1.js';
 import { createTodoItemV1, hasTodoEarlierWorkV1, matchTodoFormerWorkerSessionsV1, type TodoItemV1 } from './todoSessionLinkV1.js';
 
 type PlanTask = { id: string; title: string; details?: string; howTested?: string; blockedBy?: string[]; baseFromTaskId?: string; work?: unknown; endedAttempt?: unknown; representedBy?: unknown };
@@ -200,6 +201,43 @@ describe('Saving work underway', () => {
       claim: { kind: 'release' } });
     expect(released, JSON.stringify(released)).toMatchObject({ status: 'applied' });
     expect(await home.run('tasks.internal.list', { ready: true })).toMatchObject({ status: 'ok', todos: [{ id: taskId }] });
+  });
+
+  it('reuses one released Always-saved Run Task when manual Save follows', async () => {
+    const home = planHome();
+    const runName = savedWorkRunNameV1('helper-1');
+    const source = { kind: 'session_work' as const, id: runName };
+    const first = await home.saved([{ id: runName, title: 'Build', work: {
+      state: 'working', attempt: { sessionId: 'lead', runId: 'helper-1' },
+    } }], { source, sessionId: 'lead' });
+    const taskId = first.tasks[0]!.taskId;
+    expect(await home.run('tasks.internal.transition', { taskId, expectedVersion: 0, state: 'unstarted', claim: { kind: 'release' } }))
+      .toMatchObject({ status: 'applied' });
+    const second = await home.saved([{ id: runName, title: 'Build' }], { source, sessionId: 'lead' });
+    expect(second.tasks).toEqual([{ planTaskId: runName, taskId }]);
+    expect(await home.run('tasks.internal.list', {})).toMatchObject({ status: 'ok', todos: [{ id: taskId }] });
+  });
+
+  it('keeps an Always-saved helper Task taken while manual Save adds the next helper once', async () => {
+    const home = planHome();
+    const firstName = savedWorkRunNameV1('helper-1');
+    const secondName = savedWorkRunNameV1('helper-2');
+    const source = { kind: 'session_work' as const, id: firstName };
+    const first = await home.saved([{ id: firstName, title: 'Build', work: {
+      state: 'working', attempt: { sessionId: 'lead', runId: 'helper-1' },
+    } }], { source, sessionId: 'lead' });
+    const firstTaskId = first.tasks[0]!.taskId;
+    const manual = await home.saved([
+      { id: firstName, title: 'Build', work: { state: 'working', attempt: { sessionId: 'lead', runId: 'helper-1' } } },
+      { id: secondName, title: 'Check', work: { state: 'working', attempt: { sessionId: 'lead', runId: 'helper-2' } } },
+    ], { source, sessionId: 'lead' });
+    expect(manual.jobTaskId).toBeDefined();
+    expect(manual.tasks.find(({ planTaskId }) => planTaskId === firstName)?.taskId).toBe(firstTaskId);
+    expect(home.todo(firstTaskId)).toMatchObject({ state: 'started' });
+    const secondTask = manual.tasks.find(({ planTaskId }) => planTaskId === secondName)?.taskId;
+    expect(secondTask).toBeDefined();
+    expect(secondTask).not.toBe(firstTaskId);
+    expect(home.todo(secondTask!)).toMatchObject({ state: 'started' });
   });
 
   it('compares a new version without changing the dependencies of finished work', async () => {

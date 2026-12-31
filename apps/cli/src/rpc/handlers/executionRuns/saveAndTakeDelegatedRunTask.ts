@@ -1,4 +1,5 @@
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
+import { savedWorkRunNameV1 } from '@happier-dev/protocol/todos/todoPlanSaveV1';
 import {
   ActionApprovalRequestCreatedResultSchema,
   createActionExecuteFailureError,
@@ -41,19 +42,20 @@ export async function saveAndTakeDelegatedRunTask(input: Readonly<{
 
   const attempt = { sessionId, runId };
   let taskId = input.taskId;
+  const workName = savedWorkRunNameV1(runId);
   if (taskId === undefined) {
     const title = input.title?.trim() || input.instructions?.trim();
     if (!title) refuse('invalid_input');
 
     const saved = InternalTaskCreateOutputSchema.parse(taskActionOutput(await executor.execute(
       INTERNAL_TASK_CREATE_ACTION_ID_V1,
-      { plan: { source: { kind: 'session_work', id: runId }, sessionId, tasks: [
-        { id: runId, title, details: input.instructions },
+      { plan: { source: { kind: 'session_work', id: workName }, sessionId, tasks: [
+        { id: workName, title, details: input.instructions },
       ] } },
       { ...context, actionRequestId: JSON.stringify([runId, INTERNAL_TASK_CREATE_ACTION_ID_V1]) },
     )));
     if (saved.status !== 'plan_applied') refuse('reason' in saved ? saved.reason : 'task_save_unavailable');
-    taskId = saved.tasks.find(({ planTaskId }) => planTaskId === runId)?.taskId;
+    taskId = saved.tasks.find(({ planTaskId }) => planTaskId === workName)?.taskId;
     if (taskId === undefined) refuse('task_save_unavailable');
   }
 

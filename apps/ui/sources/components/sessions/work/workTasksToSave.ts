@@ -2,6 +2,7 @@ import { resolvePieceGroup, type PieceGroup } from '@happier-dev/plugin-ui/prese
 import type { InternalTaskListOutput, InternalTaskPlanCreateInputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { classifyWorkerUpdateEventV1, type WorkerUpdateV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import type { TaskResourceAddressV1 } from '@happier-dev/protocol/todos/taskResourceV1';
+import { savedWorkRunNameV1 } from '@happier-dev/protocol/todos/todoPlanSaveV1';
 import type { Message } from '@happier-dev/session-core/messages';
 
 import { readUnreadableRunAnswer } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
@@ -96,7 +97,7 @@ export function hasWorkTasksToSave(input: Pick<WorkTasksToSaveInput, 'sessionId'
 export function projectWorkTasksToSave(input: WorkTasksToSaveInput, includeRepresented = false): WorkTasksToSave {
     const candidates: { part: WorkTaskSavePart; started: number }[] = [];
     for (const { item, title, attempt, working, failed, returned, update, groupInput } of readCandidates(input, includeRepresented)) {
-        const key = attempt.runId ? `run:${attempt.runId}` : item.key;
+        const key = attempt.runId ? savedWorkRunNameV1(attempt.runId) : item.key;
         let work: Work | undefined;
         let endedAttempt: Attempt | undefined;
         if (working) {

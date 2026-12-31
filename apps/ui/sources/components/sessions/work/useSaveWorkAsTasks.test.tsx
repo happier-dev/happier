@@ -19,6 +19,7 @@ import { createPluginUiClientExecutableRegistrationIndex } from '@/components/pl
 import { createExternalWorkItemsPluginFixture, createWorkItemsAccountFixture } from '@/dev/testkit/fixtures/workItemsPlugin';
 import { readSessionWorkStatusFacts } from '@/components/work/status/sessionWorkStatusFacts';
 import { useSessionAgentActivity } from '@/hooks/session/useSessionAgentActivity';
+import type { SessionSubagent } from '@/sync/domains/session/subagents/types';
 import {
     ServerCredentialAccountScopeBindingProvider,
     useServerCredentialAccountScopeBinding,
@@ -94,15 +95,18 @@ function work(sessionId: string, overrides: Partial<WorkProjectionInput> = {}): 
     });
 }
 
-function WorkPane({ session, projection, waitingForSaveBinding, taskItems, own = true }: Readonly<{
+function WorkPane({ session, projection, waitingForSaveBinding, taskItems, own = true, readSubagentForEntry }: Readonly<{
     session: Session;
     projection: WorkProjection;
     waitingForSaveBinding?: boolean;
     taskItems?: PresentedSessionTaskItems;
     own?: boolean;
+    readSubagentForEntry?: (entryId: string) => SessionSubagent | null;
 }>) {
     const { id: sessionId, serverId } = session;
-    const agentActivity = useSessionAgentActivity({ sessionId, serverId, session });
+    const liveAgentActivity = useSessionAgentActivity({ sessionId, serverId, session });
+    const agentActivity = readSubagentForEntry === undefined ? liveAgentActivity
+        : { ...liveAgentActivity, readSubagentForEntry };
     const credential = useServerCredentialAccountScopeBinding(serverId);
     const bindings = useServerCredentialAccountScopes([serverId]);
     const operationBinding = serverId ? bindings.get(serverId) : undefined;
@@ -148,8 +152,8 @@ async function setup() {
     });
     list.mockImplementation((_input, accountId, resolvedHome) => listed([], accountId, resolvedHome));
     write.mockImplementation(success);
-    const mount = async (initialProjection = work(lead.id), waitingForSaveBinding = false, taskItems?: PresentedSessionTaskItems) => {
-        const screen = await renderScreen(<WorkPane session={lead} projection={initialProjection} waitingForSaveBinding={waitingForSaveBinding} taskItems={taskItems} />,
+    const mount = async (initialProjection = work(lead.id), waitingForSaveBinding = false, taskItems?: PresentedSessionTaskItems, readSubagentForEntry?: (entryId: string) => SessionSubagent | null) => {
+        const screen = await renderScreen(<WorkPane session={lead} projection={initialProjection} waitingForSaveBinding={waitingForSaveBinding} taskItems={taskItems} readSubagentForEntry={readSubagentForEntry} />,
             { wrapper: WorkTasksPressProvider });
         await vi.waitFor(() => expect(screen.findHostByTestId(SAVE)).toBeTruthy());
         return Object.assign(screen, {
@@ -514,6 +518,43 @@ it('shows that nothing was added when all pressed helpers already stand on Tasks
 });
 
 
+const delegatedRun = (runId: string): SessionSubagent => ({
+    id: `execution_run:${runId}`, kind: 'execution_run', status: 'succeeded',
+    display: { title: runId }, transcript: {}, runRef: { runId, intent: 'delegate' }, recipient: null,
+    capabilities: { canOpen: false, canSend: false, canStop: false, canLaunchChild: false, canDelete: false, canOpenAdvancedRun: true },
+    timestamps: {},
+});
+
+it('sends an ended Run once and shows nothing added when the reply already names it', async () => {
+    const { mount, listed, success } = await setup();
+    const run = (id: string, status: 'running' | 'succeeded' | 'failed', endedAtMs: number | null): WorkProjectionInput['agentEntries'][number] => ({
+        id, kind: 'execution_run', status, title: id, metaDetail: null, startedAtMs: 1, endedAtMs,
+        provenance: 'local', detailState: 'loaded', parentId: null, runId: id, sidechainId: null, subagentId: id, attentionKinds: [],
+    });
+    const todos = [
+        task('saved-working', { state: 'started', attemptBinding: { sessionId: 'lead', runId: 'run-working' }, runLink: { sessionId: 'lead', runId: 'run-working' } }),
+        task('saved-returned', { state: 'ready_for_review', lastReturned: { by: { sessionId: 'lead', runId: 'run-returned' }, version: 1 }, runLink: { sessionId: 'lead', runId: 'run-returned' } }),
+        task('saved-ended', { state: 'unstarted' }),
+    ];
+    list.mockResolvedValueOnce(listed(todos));
+    write.mockImplementationOnce(input => {
+        const reply = success(input);
+        if (!reply.ok) return reply;
+        return { ...reply, result: { ...InternalTaskPlanCreateAppliedSchema.parse(reply.result), alreadySaved: ['run:run-ended'] } };
+    });
+    const projection = work('lead', { reportSessions: [], agentEntries: [
+        run('run-working', 'running', null), run('run-returned', 'succeeded', 2), run('run-ended', 'failed', 3),
+    ], pieceSources: [
+        { ref: { kind: 'task', ownerAccountId: 'owner', taskId: 'saved-working' }, title: 'run-working', classification: { state: 'started' as const }, workerRunId: 'run-working', workerKeys: ['agent:run-working'] },
+        { ref: { kind: 'task', ownerAccountId: 'owner', taskId: 'saved-returned' }, title: 'run-returned', classification: { state: 'ready_for_review' as const }, workerRunId: 'run-returned', workerKeys: ['agent:run-returned'] },
+    ] });
+    const screen = await mount(projection, false, undefined, id => delegatedRun(id));
+    await screen.save();
+    await vi.waitFor(() => expect(screen.lineText()).toContain(t('session.planOutput.nothingAdded')));
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(InternalTaskPlanCreateInputSchema.parse(write.mock.calls[0]?.[0]).plan.tasks.map(task => task.id)).toContain(savedWorkRunNameV1('run-ended'));
+});
+
 it('saves once when the Task list contains an unreadable Task', async () => {
     const { lead, mount } = await setup();
     list.mockResolvedValueOnce({ ok: true, result: {
@@ -546,3 +587,4 @@ it('drops the line and skips the write when the Account changes during the Task 
     expect(write).not.toHaveBeenCalled();
     expect(screen.findHostByTestId(LINE)).toBeNull();
 });
+import { savedWorkRunNameV1 } from '@happier-dev/protocol/todos/todoPlanSaveV1';

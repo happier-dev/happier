@@ -16,6 +16,11 @@ type TodoPlanSaveOutput = Applied | Changed | { status: 'refused' | 'uncertain';
   | ({ status: 'refused' } & (ReferenceRefusal | { reason: 'task_has_discussion'; taskId: string }));
 
 const LOOK_UP_IDS_PER_REQUEST = 50;
+
+/** Canonical saved-work name for a Run, shared by every Task save surface. */
+export function savedWorkRunNameV1(runId: string): string {
+  return `run:${runId}`;
+}
 const INDEX_KEY = 'todo.index';
 const workSessionKey = (sessionId: string) => digest('work-session', sessionId);
 const taskKey = (id: string) => ACCOUNT_JSON_KV_PREFIXES.todo + id;
