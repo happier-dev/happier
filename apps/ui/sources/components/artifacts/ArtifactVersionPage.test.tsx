@@ -242,6 +242,35 @@ describe('An Artifact opened at the version its link names', () => {
         await screen.unmount();
     });
 
+    it('says who accepted the version that is open, on every reopening, and nothing for one nobody accepted', async () => {
+        const { screen } = await openVersion({ v2: 'Two customers replied.', v3: 'Nine customers replied.', ownTitle: true,
+            acceptance: { 2: { acceptedBy: { bodyVersion: 2, displayName: 'Sam' }, acceptedAt: 12_345 }, 3: null } });
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('sessionWork.allResults.acceptedByPerson', { name: 'Sam', version: 2 })));
+        expect(screen.findByTestId('artifact:earlierVersion')).not.toBeNull();
+        await screen.pressByTestIdAsync('artifact:version');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('artifact:version:3')).not.toBeNull());
+        await screen.pressByTestIdAsync('artifact:version:3');
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Nine customers replied.'));
+        expect(screen.findByTestId('artifact:accepted')).toBeNull();
+        await screen.unmount();
+
+        navigation.resetParams();
+        const reopened = await renderScreen(<ArtifactDetailScreen />);
+        await waitForHomeGovernance(() => expect(reopened.getTextContent()).toContain(t('sessionWork.allResults.acceptedByPerson', { name: 'Sam', version: 2 })));
+        await reopened.unmount();
+    });
+
+    it.each([
+        [{ acceptedBy: { bodyVersion: 3, displayName: null } }, 'acceptedByYou'],
+        [{ acceptedBy: { bodyVersion: 3, displayName: 'Sam' }, actor: { kind: 'session' } }, 'acceptedByAgent'],
+        [{}, 'wasAccepted'],
+    ] as const)('words the acceptance of the newest version as this reader may know it: %j', async (acceptance, words) => {
+        const { screen } = await openVersion({ v2: 'Two customers replied.', v3: 'Nine customers replied.', bodyVersion: 3,
+            acceptance: { 3: { ...acceptance, acceptedAt: 12_345 } } });
+        await waitForHomeGovernance(() => expect(screen.getTextContent(screen.findByTestId('artifact:accepted')!)).toBe(t(`sessionWork.allResults.${words}`, { version: 3 })));
+        await screen.unmount();
+    });
+
     it('shows the version chosen in its head in the same place', async () => {
         const { screen } = await openVersion({ v2: 'Two customers replied.', v3: 'Nine customers replied.', ownTitle: true });
         await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Two customers replied.'));

@@ -1,6 +1,17 @@
+import type { ArtifactRevisionAcceptanceV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+
 import { t } from '@/text';
 
 import type { ReturnedResultRow } from './useReturnedResults';
+
+/** Who accepted a result, as far as this reader may know it. Something other than a person never reads as one. */
+export function describeAcceptance({ acceptedBy, actor }: Pick<ArtifactRevisionAcceptanceV1, 'acceptedBy' | 'actor'>, version: number | null): string {
+    if (actor?.kind === 'session') return t('sessionWork.allResults.acceptedByAgent', { version });
+    if (actor?.kind === 'workflowRun') return t('sessionWork.allResults.acceptedInWorkflow', { version });
+    if (!acceptedBy) return t('sessionWork.allResults.wasAccepted', { version });
+    return acceptedBy.displayName === null ? t('sessionWork.allResults.acceptedByYou', { version })
+        : t('sessionWork.allResults.acceptedByPerson', { name: acceptedBy.displayName, version });
+}
 
 /**
  * Whether somebody accepted this result, in one line. Null when the Home doesn't say: an older Home, or a row
@@ -11,11 +22,6 @@ export function describeResultAcceptance(row: Pick<ReturnedResultRow, 'artifact'
     const acceptedVersions = artifact.isDecrypted ? artifact.acceptedVersions : undefined;
     if (acceptedVersions === undefined) return null;
     if (acceptedVersions.length === 0) return t('sessionWork.allResults.notAccepted');
-    const { bodyVersion, acceptedBy, actor } = acceptedVersions.reduce((newest, one) => one.bodyVersion > newest.bodyVersion ? one : newest);
-    const version = bodyVersion === returnedVersion && bodyVersion === latestVersion ? null : bodyVersion;
-    if (actor?.kind === 'session') return t('sessionWork.allResults.acceptedByAgent', { version });
-    if (actor?.kind === 'workflowRun') return t('sessionWork.allResults.acceptedInWorkflow', { version });
-    if (!acceptedBy) return t('sessionWork.allResults.wasAccepted', { version });
-    return acceptedBy.displayName === null ? t('sessionWork.allResults.acceptedByYou', { version })
-        : t('sessionWork.allResults.acceptedByPerson', { name: acceptedBy.displayName, version });
+    const accepted = acceptedVersions.reduce((newest, one) => one.bodyVersion > newest.bodyVersion ? one : newest);
+    return describeAcceptance(accepted, accepted.bodyVersion === returnedVersion && accepted.bodyVersion === latestVersion ? null : accepted.bodyVersion);
 }

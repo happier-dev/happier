@@ -11,7 +11,7 @@ import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/
 import { createArtifactListHttpResponse, createArtifactReadBatchHttpResponse, projectArtifactBoundaryReadRow, type ArtifactStoreBoundary } from './artifactStoreBoundary';
 import { installSessionOpsNetworkBoundary, type SessionOpsNetworkBoundary } from './sessionOpsNetworkBoundary';
 import { loadSyncSingletonForTests } from './syncSingletonLoader';
-import type { Artifact } from '@/sync/domains/artifacts/artifactTypes';
+import type { Artifact, ArtifactReadableListItem } from '@/sync/domains/artifacts/artifactTypes';
 import type { InvalidateSync } from '@/utils/sessions/sync';
 import type { ChangesCursorScope } from '@/sync/domains/state/persistence';
 
@@ -30,7 +30,7 @@ export async function createArtifactInventoryDemandHarness(options?: Readonly<{
     const fixture: {
         network: SessionOpsNetworkBoundary;
         pages: Array<{ kinds: string | null; headers: number }>;
-        inventory: Artifact[];
+        inventory: ArtifactReadableListItem[];
         artifactStore: ArtifactStoreBoundary | null;
         artifactWrites: Array<{ path: string; body: unknown }>;
         holdList: ((signal?: AbortSignal | null, url?: URL) => Promise<void>) | null;

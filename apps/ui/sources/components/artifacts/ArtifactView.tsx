@@ -22,7 +22,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { BareSectionContent } from '@/components/ui/lists/BareSectionContent';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { formatRelativeTime, formatRelativeTimeShort, formatShortRelativeTime } from '@/utils/time/formatShortRelativeTime';
-import { ResultChecks } from '@/components/results/ResultChecks';
+import { ResultAccepted, ResultChecks } from '@/components/results/ResultChecks';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { PaneLoadingFallback } from '@/components/ui/panels/PaneLoadingFallback';
 import { Text } from '@/components/ui/text/Text';
@@ -429,6 +429,7 @@ function ArtifactDocumentView(props: React.ComponentProps<typeof ArtifactView> &
     const result = openedVersion === undefined ? null : <>
         {unreachable}
         {content}
+        <ResultAccepted acceptance={body.result && 'acceptance' in body.result ? body.result.acceptance : undefined} bodyVersion={openedVersion} />
         {pinned ? null : resultActions}
         <ArtifactResultFacts {...facts} earlier={earlier !== null} openThreadList={openThreadList} />
         {openedVersion === undefined ? null : <ResultChecks checks={artifact.provenance?.checks} bodyVersion={openedVersion}
