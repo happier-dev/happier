@@ -25,7 +25,7 @@ export function useManagedSessionDefaults(input: Omit<ManagedSessionDefaultsRead
     const enabled = input.enabled !== false;
     const { serverId, agentTargetKey, explicitChoices } = input;
     const hasProject = Boolean(input.projectContext?.projectRef || input.projectContext?.sourceRef);
-    const sharedTeamIds = React.useMemo(() => input.sharedTeamIds ?? [...new Set(input.access?.grants.flatMap(({ subject }) =>
+    const sharedTeamIds = React.useMemo(() => [...input.sharedTeamIds ?? new Set(input.access?.grants.flatMap(({ subject }) =>
         subject.kind === 'account' ? [] : [subject.teamId]))], [input.access, input.sharedTeamIds]);
     const projectRead = useProjectSessionDefaults({ ...input.projectContext,
         primaryTeamId: input.teamId, sharedTeamIds, demanded: enabled && hasProject });

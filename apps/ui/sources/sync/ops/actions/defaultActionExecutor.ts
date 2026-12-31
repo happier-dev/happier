@@ -5591,7 +5591,7 @@ function deferActionPort<T>(create: () => T): () => T {
     recordActionOutputDiagnostic: diagnostic => {
       if (diagnostic.source === REVIEW_IMPROVE_DEFAULTS_DIAGNOSTIC) {
         publishPresentationNotice({ key: diagnostic.source, severity: 'warning', message: t('common.unavailable'),
-          code: diagnostic.failureCause?.errorCode });
+          code: diagnostic.failureCause?.errorCode ?? undefined });
       }
     },
     readReviewManagedDefaults: async (selection, context) => {
@@ -5608,7 +5608,7 @@ function deferActionPort<T>(create: () => T): () => T {
       context.signal?.throwIfAborted();
       return { ...defaults.context,
         ...(member && 'settings' in member ? { memberDefaults: { ...defaults.context.memberDefaults, settings: member.settings } } : {}),
-        ...(member?.failure ? { readFailures: { ...defaults.context.readFailures, member: member.failure } } : {}) };
+        ...(member && 'failure' in member ? { readFailures: { ...defaults.context.readFailures, member: member.failure } } : {}) };
     },
     get projectSourcesMoveToTeam() { return readProjectSourceTeamMove()?.projectSourcesMoveToTeam; },
     get deploymentAction() { return readDeploymentActionDeps?.()?.deploymentAction; },
