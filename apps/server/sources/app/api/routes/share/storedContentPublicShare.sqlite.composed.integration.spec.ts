@@ -439,7 +439,7 @@ describe("stored-content public share owner (real SQLite)", () => {
             const guest = await openGuest('portable fixture', viewerOrigin, lookupId);
             const posted = await guest.post({ name: 'Ada', text: 'Keep this review while updating the Workflow' });
             if (!posted.ok) throw new Error(`Could not post a Workflow review (${posted.failure})`);
-            expect(await updateArtifact({ artifactId: copy, actorUserId: sourceOwner.ownerId, body: {
+            expect(await updateArtifact({ artifactId: copy, actorUserId: sourceOwner.ownerId, expectedHeaderVersion: 1, body: {
                 bytes: await encode({ body: 'updated portable fixture' }, copyKey), expectedVersion: 1,
             } })).toMatchObject({ ok: true, didWrite: true, body: { version: 2 } });
             const reopened = await openGuest('updated portable fixture', viewerOrigin, lookupId);
