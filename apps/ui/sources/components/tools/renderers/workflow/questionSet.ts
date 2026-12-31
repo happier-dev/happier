@@ -5,6 +5,7 @@ import { readRunScopedExecutionPermissionRequestIdentity } from '@happier-dev/pr
 import { isSessionActionConfirmationRequest } from '@happier-dev/protocol/sessions/metadata/sessionActionConfirmationsV1';
 import { matchesPendingRequestOccurrence, pendingRequestOccurrenceFacts, type PendingRequestOccurrence } from '@happier-dev/session-core/pending';
 
+import { isRequestHeldByPerson } from '@/activity/presentation/questionSummary';
 import { markSessionPendingAnswer } from '@/activity/source/pendingNavigationRuntime';
 import { createAppSessionTranscriptActions } from '@/components/sessions/transcript/source/appSessionTranscriptActions';
 import {
@@ -353,7 +354,8 @@ export const questionSet: QuestionSet = {
         }
         const arrivals = set.arrivals.filter(member => open.has(member.key) || isHeldByAwaySession(set, member));
         for (const member of open.values()) {
-            if (set.seen.has(member.key)) continue;
+            // One that somebody else answers now joins only once it is passed on to the person.
+            if (set.seen.has(member.key) || !isRequestHeldByPerson(member.request, set.lifetime.scope.accountId)) continue;
             set.seen.add(member.key);
             if (set.hasOpenList && questionSetExclusion(member.request) === null) arrivals.push(member);
         }

@@ -4572,6 +4572,25 @@ describe('default Action executor mode and catalog contracts', () => {
         text: investigationPrompt('What do these have in common?', [{ kind: 'question', id: 'live-away', name: 'live-away', evidence: 'live-away',
           route: '/inbox', sessionId: 'live-away', requestId: 'live-away', facts: { turnId: 'turn', requestCreatedAt: 123 } }]) } });
     await vi.waitFor(() => expect(reopened?.compare(1)?.status).toBe('noDraft'));
+    // An answer kept for that computer waits for it: opened anew, the reply is on its way and not ready to send again.
+    const { PENDING_NATIVE_ANSWER_REQUESTED_ACTION } = await import('@happier-dev/protocol/sessions/pending/pendingRequestedActionV1');
+    homes.answer(serverId, '/v2/sessions/live-away/pending?includeDiscarded=1&includeNativeAnswers=1&reconcileAdmittedStart=1', { body: { pendingVersion: 1, pending: [{
+      localId: 'kept-answer', requestedAction: PENDING_NATIVE_ANSWER_REQUESTED_ACTION, status: 'queued', position: 0, createdAt: 200, updatedAt: 200,
+      content: { t: 'plain', v: { id: 'live-away', turnId: 'turn', requestCreatedAt: 123, approved: true, answers: { color: ['teal'] } } },
+    }] } });
+    const kept = openInvestigation({ lifetime, sessionId: 'live-kept', availability: 'unavailable',
+      firstUserMessage: { kind: 'user-text', id: 'prompt', localId: 'prompt', seq: 1, createdAt: 1,
+        accountActor: { v: 1, accountId: lifetime.scope.accountId, serverId, profile: null },
+        text: investigationPrompt('What do these have in common?', [{ kind: 'question', id: 'live-away', name: 'live-away', evidence: 'live-away',
+          route: '/inbox', sessionId: 'live-away', requestId: 'live-away', facts: { turnId: 'turn', requestCreatedAt: 123 } }]) } });
+    kept?.updateTranscript([{ kind: 'agent-text', id: 'kept-finding', localId: null, seq: 2, createdAt: 2, text: ['investigation-finding',
+      JSON.stringify({ cause: 'One color', proposals: [{ position: 1, text: 'Red' }] }), 'end-investigation-finding'].join('\n') }]);
+    await vi.waitFor(() => expect(kept?.compare(1)?.status).toBe('waiting'));
+    const sentBefore = outgoing.length;
+    await kept?.send();
+    await kept?.checkAgain(1);
+    expect(kept?.compare(1)?.status).toBe('waiting');
+    expect(outgoing).toHaveLength(sentBefore);
   });
 
   it('observes only registered Inbox investigation Sessions and follows their finding', async () => {

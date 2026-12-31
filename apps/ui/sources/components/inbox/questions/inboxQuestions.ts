@@ -1,6 +1,8 @@
 import * as React from 'react';
 import { pendingRequestOccurrenceFacts, pendingRequestOccurrenceKey } from '@happier-dev/session-core/pending';
 
+import { isRequestHeldByPerson } from '@/activity/presentation/questionSummary';
+import { rankPendingRequest } from '@/activity/presentation/rankPendingOccurrences';
 import { questionSetExclusion, type QuestionSetMember } from '@/components/tools/renderers/workflow/questionSet';
 import type { InboxModel } from '@/hooks/inbox/useInboxModel';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
@@ -12,11 +14,16 @@ import {
     readSessionPresentationInputDisplay,
 } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
 import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
-import { inboxNeedsYouSections } from '../inboxItemSelection';
+import { compareInboxNeedsYouRanks, inboxNeedsYouGroupOf, inboxNeedsYouSections } from '../inboxItemSelection';
 import type { InboxItem } from '../inboxItems';
 import { isInboxSessionStatusOnly, readInboxSessionTitle } from '../sessionAttention/inboxSessionPrivacy';
 
-export type InboxQuestion = Readonly<{ itemKey: string; member: QuestionSetMember }>;
+export type InboxQuestion = Readonly<{
+    itemKey: string;
+    member: QuestionSetMember;
+    /** Somebody else, such as the lead, answers it now. Only the person's own pick of its row takes it along. */
+    heldElsewhere?: true;
+}>;
 export type InboxQuestionModel = Pick<InboxModel, 'sessionCandidates' | 'sessionPresentation' | 'order'>;
 
 type InboxQuestionEntry = InboxQuestionModel['sessionPresentation']['sessionsNeedingAttention'][number];
@@ -45,13 +52,14 @@ export function readInboxEntryQuestions(entry: InboxQuestionEntry, address: Ques
     }));
 }
 
+/** Every question in the order the Inbox asks for them: the most urgent first, also between two Sessions with several each. */
 export function projectInboxQuestions(items: readonly InboxItem[], model: InboxQuestionModel): readonly InboxQuestion[] {
     const entries = new Map(model.sessionPresentation.sessionsNeedingAttention.flatMap(entry => {
         const { candidate } = entry;
         const serverId = candidate.address?.serverId ?? candidate.serverId;
         return serverId ? [[sessionAddressKey({ serverId, sessionId: candidate.sessionId }), entry] as const] : [];
     }));
-    const questions: InboxQuestion[] = [];
+    const ranked: Readonly<{ question: InboxQuestion; rank: Parameters<typeof compareInboxNeedsYouRanks>[0] }>[] = [];
     const seen = new Set<string>();
     for (const section of inboxNeedsYouSections(items, model.order)) {
         for (const item of section.items) {
@@ -59,15 +67,20 @@ export function projectInboxQuestions(items: readonly InboxItem[], model: InboxQ
             const address = { serverId: item.focus.serverId, sessionId: item.focus.id };
             const entry = entries.get(sessionAddressKey(address));
             if (!entry?.pendingUserActions.length) continue;
+            const accountId = readCurrentServerCredentialAccountScopeLifetime(address.serverId)?.scope.accountId ?? '';
             for (const member of readInboxEntryQuestions(entry, address)) {
-                const { key } = member;
+                const { key, request } = member;
                 if (seen.has(key)) continue;
                 seen.add(key);
-                questions.push({ itemKey: item.key, member });
+                ranked.push({
+                    question: { itemKey: item.key, member, ...(isRequestHeldByPerson(request, accountId) ? {} : { heldElsewhere: true as const }) },
+                    rank: { ...rankPendingRequest(request), ...address,
+                        group: inboxNeedsYouGroupOf({ ...item, type: request.questionV1?.type ?? 'decision' }) },
+                });
             }
         }
     }
-    return questions;
+    return ranked.sort((left, right) => compareInboxNeedsYouRanks(left.rank, right.rank, model.order)).map(({ question }) => question);
 }
 
 export function useInboxQuestions(items: readonly InboxItem[], model: InboxQuestionModel): readonly InboxQuestion[] {

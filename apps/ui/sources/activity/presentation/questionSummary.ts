@@ -33,11 +33,15 @@ export function readQuickQuestion(request: SessionPendingRequest): Question | nu
     return readQuickChoiceQuestion(normalizeAskUserQuestionInput(request.arguments));
 }
 
+/** Whether the request waits for this person: nobody else, such as their lead, a Bot or a colleague, holds it now. */
+export function isRequestHeldByPerson({ currentHandler }: Pick<SessionPendingRequest, 'currentHandler'>, accountId: string): boolean {
+    return !currentHandler || currentHandler.kind === 'person' && (!currentHandler.accountId || currentHandler.accountId === accountId);
+}
+
 export function isQuestionForPerson(request: SessionPendingRequest, accountId: string): boolean {
     return request.kind === 'user_action' && request.questionV1?.type !== 'blocked'
         && isStructuredAgentQuestion({ toolName: request.tool, requestKind: request.kind, questionV1: request.questionV1 })
-        && (!request.currentHandler || request.currentHandler.kind === 'person'
-            && (!request.currentHandler.accountId || request.currentHandler.accountId === accountId));
+        && isRequestHeldByPerson(request, accountId);
 }
 
 export function summarizeQuestion(request: SessionPendingRequest): QuestionSummary {

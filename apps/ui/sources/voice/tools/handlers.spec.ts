@@ -4057,10 +4057,12 @@ describe('voice tool handlers', () => {
     const sessions = [
       createSessionFixture({ ...storage.getState().sessions.s1, id: helperId, serverId: answerHome, activeAt: now,
         manager: hasLead ? { sessionId: leadId } : null,
-        agentState: { requests: { first: ask('First question?', now - 4), second: ask('Second question?', now - 3) } },
+        agentState: { requests: { first: ask('First question?', now - 5), second: ask('Second question?', now - 3) } },
         pendingUserActionRequestCount: 2 }),
       createSessionFixture({ ...storage.getState().sessions.s2, id: leadId, serverId: answerHome, presence: 'online', activeAt: now,
-        agentState: { requests: { third: ask('Third question?', now - 2) } }, pendingUserActionRequestCount: 1 }),
+        // Older than the second question, and still with the lead.
+        agentState: { requests: { third: ask('Third question?', now - 2),
+          held: { ...ask('Held question?', now - 4), currentHandler: { kind: 'session' as const, sessionId: leadId } } } }, pendingUserActionRequestCount: 2 }),
       ...(!crossHome ? [createSessionFixture({ id: 's-private', serverId: homeB, active: true, activeAt: now,
         agentState: { requests: { private: ask('Other Home private text?', now - 1) } }, pendingUserActionRequestCount: 1 })] : []),
     ];
@@ -4211,6 +4213,17 @@ describe('voice tool handlers', () => {
     ledger.markReadoutFinished();
     await expect(review({ operation: 'skip' }))
       .resolves.toMatchObject({ ok: true, result: { status: 'finished', sent: 1, waiting: 0, open: 3, privateCount: 1 } });
+    const passHeldOn = (holder: { kind: 'session'; sessionId: string } | { kind: 'person' }) => {
+      sessions[1] = createSessionFixture({ ...sessions[1], agentState: { requests: { third: ask('Third question?', now - 2),
+        held: { ...ask('Held question?', now - 4), currentHandler: holder } } } });
+      storage.getState().sessions[leadId] = sessions[1];
+      sessionDetailReplies.set(leadId, sessions[1]);
+    };
+    passHeldOn({ kind: 'person' });
+    expect(JSON.stringify(await review({ operation: 'start' }))).toContain('Held question?');
+    ledger.markReadoutFinished();
+    await expect(review({ operation: 'skip' })).resolves.toMatchObject({ ok: true, result: { status: 'finished', open: 4 } });
+    passHeldOn({ kind: 'session', sessionId: leadId });
     // No question is open now, so there is nothing to wait for.
     await expect(review(firstAnswer)).resolves.toMatchObject({ ok: false, errorCode: 'action_unavailable' });
     const { createRealtimeToolBarrierForVoiceHandlers } = await import('./defaultRealtimeToolBarrier');

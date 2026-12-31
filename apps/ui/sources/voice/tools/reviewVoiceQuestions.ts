@@ -130,7 +130,7 @@ export async function reviewVoiceQuestions({
     if (review.settling) return fail('spoken_decision_required');
     const { visited, sent, waiting } = review;
     const state = getStorage().getState();
-    const projected = projectInboxQuestions(model.items, model);
+    const projected = projectInboxQuestions(model.items, model).filter(question => !question.heldElsewhere);
     const questions = projected.flatMap(({ member }): Question[] => {
         const admittedScope = areServerProfileIdentifiersEquivalent(member.address.serverId, scope.serverId)
             ? scope : model.source.audienceScopes?.get(member.address.serverId);

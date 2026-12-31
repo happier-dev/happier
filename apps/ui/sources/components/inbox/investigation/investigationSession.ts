@@ -28,6 +28,7 @@ import { readSessionListRowForServerId, resolveSessionListHomeSubscriptionKeys }
 import { withRequestsHeldByAwayMachine } from '@/sync/domains/session/pending/listPendingSessionRequests';
 import { readRetainedSessionAnswerOutcome, readWaitingSessionAnswerMessage } from '@/sync/engine/pending/readWaitingSessionAnswer';
 import { serverFetch } from '@/sync/http/client';
+import { sync } from '@/sync/sync';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import {
     buildManualSessionCreationKey, executeManualSessionSpawnNewAction, readCommittedSessionSpawnNewActionResult,
@@ -150,6 +151,9 @@ function createReturns(lifetime: ServerAccountScopeLifetime, availability: Sessi
         const request = findAskedQuestion({ ...session, presence: session.presence ?? 0 }, source);
         return { session, request, completion: readSessionPresentationRequestCompletionDetails(session, occurrence) };
     };
+    /** An answer that was kept for this question and hasn't reached its computer yet. */
+    const readWaitingAnswer = (source: QuestionSource, request: Parameters<typeof readWaitingSessionAnswerMessage>[1]) =>
+        readWaitingSessionAnswerMessage(readRegisteredStorageState()?.sessionPending[source.sessionId]?.messages, request, scope);
     const readAddressed = (source: Extract<InvestigationReturn, { kind: 'addressed' }>) =>
         readSessionMessageReply({ scope, sessionId: source.sessionId, localId: source.requestLocalId, isCurrent: lifetime.isCurrent });
     const readDiscussionPost = (source: Extract<InvestigationReturn, { kind: 'discussion' }>) =>
@@ -203,9 +207,13 @@ function createReturns(lifetime: ServerAccountScopeLifetime, availability: Sessi
                 const current = await readQuestion(source);
                 const name = current.session ? readSessionNameOnceRead(current.session, scope.serverId) : source.name;
                 const { completion, request } = current;
+                // Opened anew, the App may not have read what waits in this Session's queue. Sending checks it once more.
+                if (request && !completion) await sync.fetchPendingMessages(source.sessionId, undefined, undefined,
+                    { reason: 'session_open', accountLifetime: lifetime }).catch(() => undefined);
                 const outcome = completion?.status === 'approved' || completion?.status === 'denied'
                     ? questionAnswer(completion)
-                    : request && !questionSetExclusion(request) && !completion ? { status: 'ready' } as const
+                    : request && !questionSetExclusion(request) && !completion
+                        ? { status: readWaitingAnswer(source, request) ? 'waiting' : 'ready' } as const
                         : goneQuestion(current) ?? { status: 'unconfirmed' } as const;
                 return { source: { ...source, name }, outcome };
             }
@@ -255,8 +263,7 @@ function createReturns(lifetime: ServerAccountScopeLifetime, availability: Sessi
                 const address = { serverId: scope.serverId, sessionId: source.sessionId };
                 const requestKey = sessionQuestionAnswerKey(address, scope.accountId, request);
                 if (isPermissionAnswerUnconfirmed(requestKey)) return { status: 'unconfirmed' };
-                const pending = readRegisteredStorageState()?.sessionPending[source.sessionId];
-                const waiting = readWaitingSessionAnswerMessage(pending?.messages, request, scope);
+                const waiting = readWaitingAnswer(source, request);
                 if (waiting) {
                     if (waiting.localId) retainedAnswers.set(source.id, waiting.localId);
                     return { status: 'waiting' };

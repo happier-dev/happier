@@ -609,7 +609,7 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
         .map(({ key: type, items }) => ({ type, items, icon: type === 'oldest' ? undefined : GROUP_MARKS[type],
             attention: type === 'approval' || type === 'decision' })), [viewItems, model.order]);
     // The first section with questions in it offers to answer them all in one go.
-    const headQuestions = React.useMemo(() => filterInboxQuestionsToFirstHome(questions), [questions]);
+    const headQuestions = React.useMemo(() => filterInboxQuestionsToFirstHome(questions.filter(question => !question.heldElsewhere)), [questions]);
     // Rows an Agent looks into together stand in a group of their own; once they are all answered its head stands alone.
     const needsYouParts = React.useMemo(() => groupInvestigatedRows(needsYouSections, investigations), [investigations, needsYouSections]);
     const loneInvestigations = React.useMemo(() => investigations.filter(group => !needsYouParts.some(part => part.investigation === group)), [investigations, needsYouParts]);

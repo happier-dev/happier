@@ -16,8 +16,9 @@ import { useSyncOpenInboxQuestions } from './useSyncOpenInboxQuestions';
 const scope = { serverId: 'inbox-questions-home', accountId: 'inbox-questions-account' };
 const otherHome = 'inbox-questions-second-home';
 
-const request = (id: string, createdAt: number, kind: PendingPermissionRequest['kind'] = 'user_action'): PendingPermissionRequest => ({
-    id, createdAt, turnId: 'turn', tool: 'AskUserQuestion', kind, arguments: { questions: [{ question: 'Where?' }] },
+const request = (id: string, createdAt: number, kind: PendingPermissionRequest['kind'] = 'user_action',
+    more: Partial<PendingPermissionRequest> = {}): PendingPermissionRequest => ({
+    id, createdAt, turnId: 'turn', tool: 'AskUserQuestion', kind, arguments: { questions: [{ question: 'Where?' }] }, ...more,
 });
 function inboxRow(id: string, type: InboxItem['type'], serverId = scope.serverId): InboxItem {
     const kind = type === 'approval' ? 'approval' : 'session';
@@ -40,7 +41,7 @@ function snapshot(entries: ReadonlyArray<Readonly<{ row: InboxItem; requests: re
 
 afterEach(() => questionSet.close());
 
-it('follows Needs you section order and each Session order while excluding approvals, permissions and unreadable content', () => {
+it('follows Needs you section order and the Inbox order within it while excluding approvals, permissions and unreadable content', () => {
     captureServerCredentialAccountScopeLifetime({ kind: 'bound', scope });
     captureServerCredentialAccountScopeLifetime({ kind: 'bound', scope: { serverId: otherHome, accountId: 'other-account' } });
     const blocked = inboxRow('blocked', 'blocked');
@@ -49,8 +50,8 @@ it('follows Needs you section order and each Session order while excluding appro
     const locked = inboxRow('locked', 'decision');
     const items = [blocked, first, approval, locked];
     const model = snapshot([
-        { row: blocked, requests: [request('blocked-q', 1)] },
-        { row: first, warm: true, requests: [request('first-q', 5), request('not-an-answer', 2, 'permission'), request('second-q', 3)] },
+        { row: blocked, requests: [request('blocked-q', 1, 'user_action', { questionV1: { mode: 'wait', type: 'blocked', lasting: false } })] },
+        { row: first, warm: true, requests: [request('first-q', 3), request('not-an-answer', 2, 'permission'), request('second-q', 5)] },
         { row: approval, requests: [request('approval-q', 2)] },
         { row: locked, locked: true, requests: [request('private-q', 2)] },
     ]);
@@ -59,10 +60,42 @@ it('follows Needs you section order and each Session order while excluding appro
         .toEqual([['first', 'first-q'], ['first', 'second-q'], ['blocked', 'blocked-q']]);
     expect(result[0]?.member.session).toMatchObject({ id: first.key, serverId: otherHome, active: true });
     expect(result[0]?.member.key).toBe(pendingRequestOccurrenceKey({
-        serverId: otherHome, accountId: 'other-account', sessionId: 'first', requestId: 'first-q', turnId: 'turn', requestCreatedAt: 5,
+        serverId: otherHome, accountId: 'other-account', sessionId: 'first', requestId: 'first-q', turnId: 'turn', requestCreatedAt: 3,
     }));
     expect(filterInboxQuestionsToFirstHome(result)).toEqual(result.slice(0, 2));
     expect(projectInboxQuestions(items, { ...model, order: 'oldest' }).map(question => question.itemKey)).toEqual(['blocked', 'first', 'first']);
+});
+
+it('asks the questions of several Sessions in one order and leaves out what somebody else holds until it is passed on', async () => {
+    captureServerCredentialAccountScopeLifetime({ kind: 'bound', scope });
+    const a = inboxRow('session-a', 'decision');
+    const b = inboxRow('session-b', 'decision');
+    const wait = { questionV1: { mode: 'wait' as const, lasting: false } };
+    const waiting = request('a-waits', 1, 'user_action', wait);
+    const goesOn = request('a-goes-on', 100, 'user_action', { questionV1: { mode: 'continue', assumption: 'Blue', lasting: false } });
+    const second = request('b-waits', 2, 'user_action', wait);
+    const held = request('b-held', 0, 'user_action', { ...wait, currentHandler: { kind: 'session', sessionId: 'lead' } });
+    const read = (heldNow: PendingPermissionRequest, order?: InboxQuestionModel['order']) => snapshot(
+        [{ row: a, requests: [waiting, goesOn] }, { row: b, requests: [heldNow, second] }], order);
+    const offered = (model: InboxQuestionModel) => projectInboxQuestions([a, b], model)
+        .filter(question => !question.heldElsewhere).map(({ member }) => member.request.id);
+    expect(offered(read(held))).toEqual(['a-waits', 'b-waits', 'a-goes-on']);
+    expect(offered(read(held, 'oldest'))).toEqual(['a-waits', 'b-waits', 'a-goes-on']);
+    // The person picked that row: its question comes along, whoever holds it.
+    expect(projectInboxQuestions([a, b], read(held)).filter(({ itemKey }) => itemKey === b.key)).toHaveLength(2);
+
+    questionSet.start(projectInboxQuestions([a, b], read(held)).filter(question => !question.heldElsewhere).map(({ member }) => member));
+    const Probe = ({ model }: { model: InboxQuestionModel }) => {
+        useSyncOpenInboxQuestions([a, b], model, true);
+        return null;
+    };
+    const screen = await renderScreen(<Probe model={read(held)} />);
+    await screen.update(<Probe model={read({ ...held })} />);
+    expect(questionSet.readState().arrivals).toEqual([]);
+    const passedOn = { ...held, currentHandler: { kind: 'person' as const, accountId: scope.accountId } };
+    await screen.update(<Probe model={read(passedOn)} />);
+    expect(questionSet.readState().arrivals.map(member => member.request.id)).toEqual(['b-held']);
+    expect(offered(read(passedOn))).toEqual(['b-held', 'a-waits', 'b-waits', 'a-goes-on']);
 });
 
 it('preserves both edits until a selected occurrence is replaced and ignores a different device answering outside the set', async () => {
