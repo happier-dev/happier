@@ -65,9 +65,10 @@ function readTexts(leaf: TranslationLeaf): ReadonlyArray<string | null> {
         const params = new Proxy({}, { get: (_target, name) => typeof name === 'symbol' ? undefined : sample });
         try {
             const text: unknown = leaf.value(params);
-            return typeof text === 'string'
-                ? text.replaceAll(INSERTED, ' ').replace(/undefined|true/g, ' ')
-                : null;
+            if (typeof text !== 'string') return null;
+            // Intl may print NaN when a synthetic non-number is passed to a count formatter.
+            const withoutSample = typeof sample === 'number' ? text : text.replace(/\bNaN\b/g, ' ');
+            return withoutSample.replaceAll(INSERTED, ' ').replace(/undefined|true/g, ' ');
         } catch {
             return null;
         }
