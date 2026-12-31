@@ -5,7 +5,7 @@ import { serverAccountScopedResourceKey, type ServerAccountScope } from '@/sync/
 import type { DiscussionDraftAddress } from './useDiscussionDraft';
 import { prepareAttachmentPayloads, type PreparedAttachmentPayloads } from '@/sync/domains/attachments/prepareAttachmentPayloads';
 import { assertAttachmentDraftSourcesAvailable, type AttachmentDraft } from '@/components/sessions/attachments/attachmentDraftModel';
-import { bindAttachmentDraftPersistence } from '@/components/sessions/attachments/attachmentDraftMemoryStore';
+import { areAttachmentDraftsLoadedForKey, bindAttachmentDraftPersistence, loadAttachmentDraftsForKey } from '@/components/sessions/attachments/attachmentDraftMemoryStore';
 import type { DiscussionMutationStatus } from '@/sync/ops/discussions/discussionRepository';
 import type { PreparedAttachmentSource } from '@/sync/domains/attachments/prepareAttachmentPayloads';
 import { discussionFailureLabel } from './discussionFailureLabel';
@@ -57,6 +57,8 @@ export function useDiscussionAttachmentDrafts(options: DiscussionAttachmentDraft
         const isCurrent = () => mounted.current && mountedKey.current === key && input.isCurrent?.() !== false;
         if (!isCurrent() || input.signal?.aborted) throw Object.assign(new Error('Attachment preparation canceled'), { code: 'canceled' });
         if (!options.enabled) throw Object.assign(new Error('Attachment intake is unavailable'), { code: 'unsupported_action' });
+        // The text already names files this device is still reading; if it can't read them, nothing is sent without them.
+        if (!areAttachmentDraftsLoadedForKey(key)) await loadAttachmentDraftsForKey(key);
         const drafts = getDraftsSnapshot();
         // The row already asks to attach a missing file again; sending would turn it into an empty one.
         assertAttachmentDraftSourcesAvailable(drafts);

@@ -79,6 +79,8 @@ vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).creat
 // The helper's later `@/modal` registration replaces the module that this file's static imports saw, so
 // read the confirmation boundary from the module registry the mounted composer resolves.
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
+vi.mock('@/sync/domains/state/browserRecordStorage', async () =>
+    (await import('@/dev/testkit/mocks/browserRecordStorage')).createBrowserRecordStorageModuleMock());
 vi.mock('expo-image', () => ({ Image: (props: Record<string, unknown>) => React.createElement('Image', props, null) }));
 
 const mounted = vi.hoisted(() => ({ screen: null as null | { root: { findByType: (type: unknown) => { props: Record<string, unknown> } } } }));
@@ -596,6 +598,39 @@ describe('DiscussionComposer (the one composer with the discussion adapter)', ()
         // An observed success clears only the sent file from the tray.
         await act(async () => { submission.settle('observed_success'); });
         expect(composer().attachmentRowItems ?? []).toEqual([]);
+    });
+
+    it('sends nothing while the file its text names cannot be read back, and says why', async () => {
+        const records = await import('@/sync/domains/state/browserRecordStorage');
+        const read = vi.spyOn(records, 'readBrowserRecord').mockRejectedValue(new Error('storage closed'));
+        const { Modal } = await import('@/modal');
+        const onSend = vi.fn();
+        const token = formatInlineReferenceTokenV1({ label: 'price-list.txt', ref: 'attachment:file-1' });
+        const value = { text: `${token} here it is`, mentions: [{ start: 0, end: token.length, token, kind: 'attachment',
+            ref: 'attachment:file-1', label: 'price-list.txt' }] } as unknown as DiscussionComposerValue;
+        const props = { scope: accountLifetime.scope, accountLifetime, address: { serverId: 'server-b' }, discussionId: 'unread-file',
+            draftAddress: { kind: 'discussion' as const, discussionId: 'unread-file' }, availability: 'available' as const,
+            onChange: () => {}, disabled: false, onSend };
+        const screen = await render(<DiscussionComposer {...props} value={value} />);
+        // Sending at once, before the read has settled, waits for it.
+        await act(async () => { composer().onSend?.(); });
+        await vi.waitFor(async () => {
+            await settle();
+            expect(Modal.alert).toHaveBeenCalledWith(t('common.error'), t('attachments.alerts.recoveryFailedBody'));
+        });
+        vi.mocked(Modal.alert).mockClear();
+        await act(async () => { composer().onSend?.(); });
+        await settle();
+        expect(onSend).not.toHaveBeenCalled();
+        expect(composer().value).toBe(value.text);
+        expect(Modal.alert).toHaveBeenCalledWith(t('common.error'), t('attachments.alerts.recoveryFailedBody'));
+
+        // Without the file's name, the text is a message of its own.
+        await screen.update(<DiscussionComposer {...props} value={{ text: 'here it is', mentions: [] }} />);
+        await act(async () => { composer().onSend?.(); });
+        await settle();
+        expect(onSend).toHaveBeenCalledTimes(1);
+        read.mockRestore();
     });
 
     it.each(['', '\n \n'])('posts the selected participant after an opening prefix of %j', async (prefix) => {

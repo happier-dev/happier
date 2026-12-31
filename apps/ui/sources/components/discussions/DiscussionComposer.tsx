@@ -50,7 +50,10 @@ import {
 import type { SessionCollaborationAvailability } from '@/hooks/session/useSessionCollaborationAvailability';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { reportDiscussionTypingEdit, stopDiscussionTyping } from '@/sync/domains/session/humanPresence/sessionHumanPresenceRuntime';
+import { Modal } from '@/modal';
 import { t } from '@/text';
+import { INLINE_REFERENCE_ATTACHMENT_SCHEME_V1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
+import { parseMentionRefV1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
 import { DISCUSSION_MODEL_SUGGESTION_KEY_PREFIX, orderDiscussionMentionSuggestions } from './discussionMentionOrder';
 import type { DiscussionHomeAddress } from './discussionDetailsTarget';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
@@ -272,7 +275,7 @@ export function DiscussionComposer(props: Readonly<{
     const attachments = useDiscussionAttachmentDrafts({ scope, address: props.draftAddress,
         enabled: availability === 'available', maxFileBytes: uploadConfig.maxFileBytes,
         onPickedDrafts: insertPickedTokens, onRemoveDraft: removeAttachmentToken });
-    const { filePickerRef, prepareSubmission, settleSubmission, getDraftsSnapshot, pasteClipboardImage } = attachments;
+    const { filePickerRef, prepareSubmission, settleSubmission, getDraftsSnapshot, pasteClipboardImage, draftsLoading } = attachments;
 
     const internal = externalComment === undefined;
     const presenceTarget = React.useMemo(() => internal && props.discussionId
@@ -476,7 +479,9 @@ export function DiscussionComposer(props: Readonly<{
         const latest = latestRef.current;
         const inputText = options?.inputTextOverride ?? latest.text;
         const active = sending.current;
-        const hasFiles = getDraftsSnapshot().length > 0;
+        // Until this device's stored files are read, the tray is empty although the text names one.
+        const hasFiles = getDraftsSnapshot().length > 0 || (draftsLoading && (latest.mentions ?? []).some(mention =>
+            parseMentionRefV1(mention.ref)?.scheme === INLINE_REFERENCE_ATTACHMENT_SCHEME_V1));
         if (disabled || (active?.accountLifetime === accountLifetime && active.discussionId === props.discussionId)
             || !accountLifetime.isCurrent()) return;
         if (externalComment) {
@@ -529,7 +534,11 @@ export function DiscussionComposer(props: Readonly<{
             }
             // The tray shows these files uploading until the page settles them from its mutation status.
             // A file that cannot be read stays in the tray marked failed (the shared owner settles it), and nothing is sent.
-            const submission = await prepareSubmission({ isCurrent }).catch(() => null);
+            const submission = await prepareSubmission({ isCurrent }).catch((error: unknown) => {
+                // Files that could not be read back have no tray row to say why.
+                if (isCurrent() && getDraftsSnapshot().length === 0 && error instanceof Error) Modal.alert(t('common.error'), error.message);
+                return null;
+            });
             if (!submission) return;
             if (!isCurrent()) { settleSubmission(submission.drafts, 'failed', 'canceled'); return; }
             let content: ReturnType<typeof buildDiscussionContent>;
@@ -543,7 +552,7 @@ export function DiscussionComposer(props: Readonly<{
             }
             onSendProp(content, { sources: submission.sources, settle: (status, errorCode) => settleSubmission(submission.drafts, status, errorCode) });
         } finally { if (sending.current === attempt) sending.current = null; }
-    }, [accountLifetime, disabled, externalComment, getDraftsSnapshot, onSendProp, prepareSubmission, presenceTarget, prepareParticipantMentions, props.discussionId, scope.accountId, scope.serverId, settleSubmission, write]);
+    }, [accountLifetime, disabled, draftsLoading, externalComment, getDraftsSnapshot, onSendProp, prepareSubmission, presenceTarget, prepareParticipantMentions, props.discussionId, scope.accountId, scope.serverId, settleSubmission, write]);
 
     // `@` as a control and the one-line addressing rule beside send (lab T2-A): the trigger is written into
     // the document and the field focused, so the composer's own suggestions open on it.
