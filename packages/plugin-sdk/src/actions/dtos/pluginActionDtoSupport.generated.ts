@@ -613,6 +613,7 @@ export type SessionGoalControlFailureV1 = {
 export type SessionTranscriptGetExternalShareableInputV1 = {
     sessionId: string;
     projection: 'externalShareableV1';
+    localId?: string | undefined;
     limit?: number | undefined;
     cursor?: null | string | undefined;
 };

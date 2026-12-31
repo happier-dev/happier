@@ -173,6 +173,7 @@ export type InternalTasksActionInputById = {
     };
     readonly "tasks.internal.delete": {
         taskId: string;
+        expectedVersion?: number | undefined;
         expected?: ActionDtoShape_1699307357bcb923;
         ownerAccountId?: string | undefined;
         scope?: ActionDtoShape_72bcfcc4a90a44d6;

@@ -26896,6 +26896,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `cursor` (text): Cursor
 - `direction` (select): Direction — Page away from the cursor: before reads older items (the default), after reads newer ones.
 - `maxCharsPerMessage` (text): Message truncation chars — Optional per-message truncation budget. Omit or pass null for full message text.
+- `localId` (text): Local id
 - `projection` (text): Projection
 - `scope` (select): Scope
 - `sidechainId` (json): Sidechain id
@@ -28356,6 +28357,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `scope` (json): Scope
 - `taskId` (text, required): Task id
 - `ownerAccountId` (text): Owner account id
+- `expectedVersion` (integer): Expected version
 - `expected` (json): Expected
 
 ## `tasks.internal.edit`
