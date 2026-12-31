@@ -418,6 +418,7 @@ function resolveAnnouncementTerminal(
 ): WorkflowAnnouncementTerminalKind | null {
     switch (state) {
         case 'succeeded': return knownFailure ? 'completed_with_failures' : 'completed';
+        case 'skipped': return knownFailure ? 'completed_with_failures' : null;
         case 'failed': return isWorkflowNotSetUpCodeV1(errorCode) ? 'not_set_up' : errorCode === WORKFLOW_TESTS_FAILED ? 'tests_failed' : 'failed';
         case 'outcome_uncertain': return 'outcome_uncertain';
         case 'paused': return 'paused';

@@ -32,6 +32,7 @@ import type { WorkflowInvocationStructureEntry } from './workflowInvocationStruc
 import { findWorkflowBlock, findWorkflowBlockListRef, getWorkflowBlockList } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
 import type { WorkStatusPresentation } from '@/components/work/status/resolveWorkStatusTone';
+import { workflowRunEndShowsFailedSteps } from '@/components/work/status/workflowWorkStatusFacts';
 import { formatWorkflowWaitTime } from '@/sync/domains/workflows/workflowWaitDate';
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
 import { hasSessionUsageLimitResetElapsed, presentSessionRuntimeIssue, presentSessionStartupFailureCause, presentSessionStartupFailureRecovery } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
@@ -1203,7 +1204,7 @@ export function formatWorkflowRunOutcomeLabel(params: Readonly<{
     if (isWorkflowRunStopPending(params)) return describeWorkflowRunState(params.state, params).label;
     if (params.dateWait != null) return params.dateWait.until === null ? t('workStatus.words.waiting')
         : t('workflows.review.waitingUntil', { time: formatWorkflowWaitTime(params.dateWait.until) });
-    if (params.state === 'succeeded' && params.coverage.knownFailure) {
+    if (workflowRunEndShowsFailedSteps(params.state) && params.coverage.knownFailure) {
         return t('workflows.runState.completed_with_failures');
     }
     const loopEnd = params.state === 'succeeded' ? formatWorkflowLoopEnd(params.loopOutcome, params.catalogRef) : null;

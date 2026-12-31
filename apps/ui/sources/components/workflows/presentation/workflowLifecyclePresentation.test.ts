@@ -69,10 +69,10 @@ describe('describeWorkflowInvocationLifecycle', () => {
             variant: 'danger', terminal: true, marker: { kind: 'icon', icon: 'warning-circle' } });
         expect(describeWorkflowRunState('succeeded').marker).toEqual({ kind: 'icon', icon: 'check-circle' });
     });
-    it('presents a successful Run with failed steps from its public summary alone', () => {
-        const run = { state: 'succeeded', hasFailedSteps: true } as const;
+    it.each(['succeeded', 'skipped'] as const)('presents a Run that ended %s with failed steps from its public summary alone', state => {
+        const run = { state, hasFailedSteps: true };
         expect(describeWorkflowRunState(run)).toMatchObject({
-            state: 'succeeded', label: 'workflows.runState.completed_with_failures', variant: 'danger',
+            state, label: 'workflows.runState.completed_with_failures', variant: 'danger',
             terminal: true, marker: { kind: 'icon', icon: 'warning-circle' },
         });
     });

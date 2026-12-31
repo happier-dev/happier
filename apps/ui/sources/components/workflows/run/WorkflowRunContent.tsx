@@ -14,7 +14,7 @@ import { normalizeResultPreview } from '@/components/workflows/presentation/resu
 import type { WorkStatusPresentation } from '@/components/work/status/resolveWorkStatusTone';
 import type { PluginUiWaitingMachine } from '@happier-dev/plugin-ui/advanced';
 import type { ManagedMachineIncludedHoursV1 } from '@/sync/ops/machines/managedMachineReadBasis';
-import { presentWorkflowRunMachineWait } from '@/components/work/status/workflowWorkStatusFacts';
+import { presentWorkflowRunMachineWait, workflowRunEndShowsFailedSteps } from '@/components/work/status/workflowWorkStatusFacts';
 import { HAPPIER_PAGE_METRICS, HappierPressable, projectWorkflowWaitV1 } from '@happier-dev/plugin-ui/presentation';
 import {
     Platform,
@@ -1342,8 +1342,8 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         approvalOnly: props.run.state === 'running' && coverage.approvalOnly,
         // A live Run whose own outcome is not a hold keeps its calm mark even when a separate item asks for attention.
         inAttentionWindow: isTerminalWorkflowRunState(props.run.state) ? props.run.attentionRequired : outcomeIsAttention,
-        outcome: props.run.state !== 'succeeded' ? undefined
-            : coverage.knownFailure ? 'completed_with_failures'
+        outcome: coverage.knownFailure && workflowRunEndShowsFailedSteps(props.run.state) ? 'completed_with_failures'
+            : props.run.state !== 'succeeded' ? undefined
             : workflowLoopEndedWithWorkLeft(props.loopOutcome) ? 'exhausted' : undefined,
     });
     // A Run made only of Machine setup steps says what they installed instead of counting steps.
@@ -1403,7 +1403,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     });
     // A test Run is read by its tests: how many failed, how many never got ready, and whether anything ran at all.
     const stoppedStep = testStop?.step ?? failedStepFacts?.step?.name ?? null;
-    const testHeadline = stopPending || outcomeIsAttention || props.run.hasFailedSteps && props.run.state === 'succeeded' ? null
+    const testHeadline = stopPending || outcomeIsAttention || props.run.hasFailedSteps && workflowRunEndShowsFailedSteps(props.run.state) ? null
         : purpose === 'test' ? describeWorkflowTestOutcome({ run: props.run, stoppedStep })
             : suiteResults === null ? null : describeWorkflowSuiteOutcome({ run: props.run, counts: suiteCounts, stoppedStep });
     const headlineWord = testHeadline?.word ?? outcomeWord;

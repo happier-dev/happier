@@ -31,6 +31,11 @@ export function presentWorkflowRunMachineWait(state: WorkflowRunWorkStatusSummar
         : machine.name ? t('workflows.run.waitsForMachineOnline', { machine: machine.name }) : null;
 }
 
+/** A Run that ended without failing itself, done or with nothing to do, still says that some of its steps failed. */
+export function workflowRunEndShowsFailedSteps(state: WorkflowRunSummaryV1['state']): boolean {
+    return state === 'succeeded' || state === 'skipped';
+}
+
 /** Normalize already-admitted Run facts; failure identity and attention stay with the Run owner. */
 export function readWorkflowRunWorkStatusFacts(
     summary: WorkflowRunWorkStatusSummary,
@@ -47,7 +52,7 @@ export function readWorkflowRunWorkStatusFacts(
         : state === 'waiting_for_review' || summary.heldStep
             ? t('workflows.runState.waiting_for_review') : t('workStatus.buckets.needs_you')) : undefined;
     // A test Run says what its tests know: nothing yet when their setup stopped them, never that the Run broke.
-    const outcome = summary.hasFailedSteps && state === 'succeeded' ? 'completed_with_failures'
+    const outcome = summary.hasFailedSteps && workflowRunEndShowsFailedSteps(state) ? 'completed_with_failures'
         : state === 'failed' && isWorkflowNotSetUpCodeV1(summary.errorCode) ? 'not_set_up' : context.outcome;
     const testWord = state !== 'failed' ? undefined : outcome === 'not_set_up' ? t('workflowSuites.word.notSetUp')
         : summary.errorCode === WORKFLOW_TESTS_FAILED ? t('workflowSuites.word.testsFailed') : undefined;

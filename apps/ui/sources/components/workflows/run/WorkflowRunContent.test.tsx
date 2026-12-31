@@ -6218,10 +6218,13 @@ describe('WorkflowRunContent', () => {
     expect(screen.findAllByTestId('workflow-run-result')).toHaveLength(0);
   });
 
-  it('leads a Run whose outcomes include failures with See failures on the exact failed row', async () => {
+  it.each([
+    { state: 'succeeded' as const },
+    { state: 'skipped' as const, skippedReason: 'no_work' as const, hasFailedSteps: true as const },
+  ])('leads a $state Run whose outcomes include failures with See failures on the exact failed row', async outcome => {
     const onSelectInvocation = vi.fn();
     const screen = await renderContent({
-      run: createWorkflowRunSummaryFixture({ id: 'run-1', state: 'succeeded' }),
+      run: createWorkflowRunSummaryFixture({ id: 'run-1', ...outcome }),
       invocations: [
         createWorkflowInvocationIndexFixture({
           id: 'inv-1',
