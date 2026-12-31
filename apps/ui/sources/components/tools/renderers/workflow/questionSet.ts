@@ -352,10 +352,18 @@ export const questionSet: QuestionSet = {
                 recordOutcome(set, row, 'replaced');
             }
         }
-        const arrivals = set.arrivals.filter(member => open.has(member.key) || isHeldByAwaySession(set, member));
+        const isHeldByPerson = (member: QuestionSetMember) => isRequestHeldByPerson(member.request, set.lifetime.scope.accountId);
+        const arrivals = set.arrivals.filter(member => {
+            const current = open.get(member.key);
+            if (!current) return isHeldByAwaySession(set, member);
+            if (isHeldByPerson(current)) return true;
+            // Given to somebody else before the person took it in: it arrives anew once it is passed on.
+            set.seen.delete(member.key);
+            return false;
+        });
         for (const member of open.values()) {
             // One that somebody else answers now joins only once it is passed on to the person.
-            if (set.seen.has(member.key) || !isRequestHeldByPerson(member.request, set.lifetime.scope.accountId)) continue;
+            if (set.seen.has(member.key) || !isHeldByPerson(member)) continue;
             set.seen.add(member.key);
             if (set.hasOpenList && questionSetExclusion(member.request) === null) arrivals.push(member);
         }

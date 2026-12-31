@@ -95,6 +95,11 @@ it('asks the questions of several Sessions in one order and leaves out what some
     const passedOn = { ...held, currentHandler: { kind: 'person' as const, accountId: scope.accountId } };
     await screen.update(<Probe model={read(passedOn)} />);
     expect(questionSet.readState().arrivals.map(member => member.request.id)).toEqual(['b-held']);
+    // Given away again on another device before the person took it in: no longer offered, and back once it is passed on.
+    await screen.update(<Probe model={read({ ...held })} />);
+    expect(questionSet.readState().arrivals).toEqual([]);
+    await screen.update(<Probe model={read({ ...passedOn })} />);
+    expect(questionSet.readState().arrivals.map(member => member.request.id)).toEqual(['b-held']);
     expect(offered(read(passedOn))).toEqual(['b-held', 'a-waits', 'b-waits', 'a-goes-on']);
 });
 

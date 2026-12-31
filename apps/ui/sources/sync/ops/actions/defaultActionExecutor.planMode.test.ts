@@ -4271,6 +4271,10 @@ describe('default Action executor mode and catalog contracts', () => {
     expect(outcome).toMatchObject({ kind: 'launch', outcome: { status: 'executed', action: { ok: true, result: { type: 'pending', outcome: 'accepted', sessionId } } } });
   });
 
+  /** What an opened Session's queue holds; nothing waits there unless a case says so. */
+  const answerQueue = (id: string, answer: Parameters<typeof homes.answer>[2] = { body: { pendingVersion: 1, pending: [] } }) =>
+    homes.answer(serverId, `/v2/sessions/${id}/pending?includeDiscarded=1&includeNativeAnswers=1&reconcileAdmittedStart=1`, answer);
+
   it('returns an investigation’s own replies to their sources through the existing Action owners', async () => {
     const { projectInvestigationSelection } = await import('@/components/inbox/investigation/investigationSelection');
     const { buildInboxItems } = await import('@/components/inbox/inboxItems');
@@ -4302,6 +4306,7 @@ describe('default Action executor mode and catalog contracts', () => {
       agentState: JSON.stringify({ requests: { [requestId]: question }, completedRequests: {} }) };
     homes.answer(serverId, `/v2/sessions/${questionSession}`, { body: { session: row } });
     homes.answer(serverId, `/v2/sessions/${questionSession}?accessProjectionVersion=1`, { body: { session: row } });
+    answerQueue(questionSession);
     storage.setState({ sessions: { ...storage.getState().sessions, [questionSession]: createSessionFixture({
       ...storage.getState().sessions[questionSession], agentState: { requests: { [requestId]: question }, completedRequests: {} },
     }) } });
@@ -4458,6 +4463,7 @@ describe('default Action executor mode and catalog contracts', () => {
         ? { requests: {}, completedRequests: { [id]: { ...request, status: 'canceled', completedAt: 200 } } }
         : { requests: id === 'exact-replaced' ? {} : requests, completedRequests: {} };
       const read = installSession(id, { name: id, machineId: 'machine-a', flavor: 'claude' });
+      answerQueue(id);
       const row = { ...read(), agentStateVersion: 1, agentState: id === 'exact-unread' ? null : JSON.stringify(state) };
       homes.answer(serverId, `/v2/sessions/${id}`, { body: { session: row } });
       homes.answer(serverId, `/v2/sessions/${id}?accessProjectionVersion=1`, { body: { session: row } });
@@ -4526,6 +4532,7 @@ describe('default Action executor mode and catalog contracts', () => {
       [id]: { ...request, status: 'approved' as const, completedAt: 5_000, structuredAnswersV1: { color: ['red'] } } } });
     for (const id of names) {
       publish(id, 1, waiting(id));
+      answerQueue(id);
       show(id, { agentStateVersion: 1, agentState: waiting(id) });
     }
     const review = openInvestigation({ lifetime, sessionId: 'live-investigation', availability: 'unavailable',
@@ -4575,10 +4582,11 @@ describe('default Action executor mode and catalog contracts', () => {
     await vi.waitFor(() => expect(reopened?.compare(1)?.status).toBe('noDraft'));
     // An answer kept for that computer waits for it: opened anew, the reply is on its way and not ready to send again.
     const { PENDING_NATIVE_ANSWER_REQUESTED_ACTION } = await import('@happier-dev/protocol/sessions/pending/pendingRequestedActionV1');
-    homes.answer(serverId, '/v2/sessions/live-away/pending?includeDiscarded=1&includeNativeAnswers=1&reconcileAdmittedStart=1', { body: { pendingVersion: 1, pending: [{
+    const keptAnswer = { body: { pendingVersion: 1, pending: [{
       localId: 'kept-answer', requestedAction: PENDING_NATIVE_ANSWER_REQUESTED_ACTION, status: 'queued', position: 0, createdAt: 200, updatedAt: 200,
       content: { t: 'plain', v: { id: 'live-away', turnId: 'turn', requestCreatedAt: 123, approved: true, answers: { color: ['teal'] } } },
-    }] } });
+    }] } };
+    answerQueue('live-away', { status: 503, body: {} });
     const kept = openInvestigation({ lifetime, sessionId: 'live-kept', availability: 'unavailable',
       firstUserMessage: { kind: 'user-text', id: 'prompt', localId: 'prompt', seq: 1, createdAt: 1,
         accountActor: { v: 1, accountId: lifetime.scope.accountId, serverId, profile: null },
@@ -4586,7 +4594,11 @@ describe('default Action executor mode and catalog contracts', () => {
           route: '/inbox', sessionId: 'live-away', requestId: 'live-away', facts: { turnId: 'turn', requestCreatedAt: 123 } }]) } });
     kept?.updateTranscript([{ kind: 'agent-text', id: 'kept-finding', localId: null, seq: 2, createdAt: 2, text: ['investigation-finding',
       JSON.stringify({ cause: 'One color', proposals: [{ position: 1, text: 'Red' }] }), 'end-investigation-finding'].join('\n') }]);
-    await vi.waitFor(() => expect(kept?.compare(1)?.status).toBe('waiting'));
+    // While its queue can't be read, nothing says whether an answer waits there: the reply isn't offered as ready.
+    await vi.waitFor(() => expect(kept?.compare(1)?.status).toBe('unconfirmed'));
+    answerQueue('live-away', keptAnswer);
+    await kept?.checkAgain(1);
+    expect(kept?.compare(1)?.status).toBe('waiting');
     const sentBefore = outgoing.length;
     await kept?.send();
     await kept?.checkAgain(1);

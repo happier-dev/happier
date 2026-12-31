@@ -18,7 +18,7 @@ import { createDiscussionClient } from '@/sync/api/discussions/discussionActions
 import { readSessionTranscriptForAction } from '@/sync/api/session/sessionTranscriptActions';
 import { readSessionMessageReply } from '@/sync/api/session/sessionMessageReplyApi';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
-import { readServerAccountScopeOwnerLifetime, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, readServerAccountScopeOwnerLifetime, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { readSessionPresentationRequestCompletionDetails } from '@/sync/domains/session/presentation/readSessionPresentationCompletedRequests';
 import { readRegisteredStorageState, subscribeRegisteredStorageState } from '@/sync/domains/state/storageStateReaderBridge';
@@ -208,12 +208,16 @@ function createReturns(lifetime: ServerAccountScopeLifetime, availability: Sessi
                 const name = current.session ? readSessionNameOnceRead(current.session, scope.serverId) : source.name;
                 const { completion, request } = current;
                 // Opened anew, the App may not have read what waits in this Session's queue. Sending checks it once more.
-                if (request && !completion) await sync.fetchPendingMessages(source.sessionId, undefined, undefined,
-                    { reason: 'session_open', accountLifetime: lifetime }).catch(() => undefined);
+                const queueKnown = request && !completion && await sync.fetchPendingMessages(source.sessionId, undefined, undefined,
+                    { reason: 'session_open', accountLifetime: lifetime }).then(() => {
+                    // Only a read that brought the whole queue leaves its snapshot; a refused one keeps just what was known here.
+                    const snapshot = readRegisteredStorageState()?.sessionPending[source.sessionId]?.mainSnapshot;
+                    return snapshot !== undefined && areServerAccountScopesEqual(snapshot.scope, scope);
+                }, () => false);
                 const outcome = completion?.status === 'approved' || completion?.status === 'denied'
                     ? questionAnswer(completion)
                     : request && !questionSetExclusion(request) && !completion
-                        ? { status: readWaitingAnswer(source, request) ? 'waiting' : 'ready' } as const
+                        ? { status: readWaitingAnswer(source, request) ? 'waiting' : queueKnown ? 'ready' : 'unconfirmed' } as const
                         : goneQuestion(current) ?? { status: 'unconfirmed' } as const;
                 return { source: { ...source, name }, outcome };
             }
