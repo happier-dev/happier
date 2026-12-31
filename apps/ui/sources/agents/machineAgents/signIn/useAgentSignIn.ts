@@ -12,6 +12,7 @@ import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot'
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import type { AgentSignInNativeLaunchReview } from '@happier-dev/protocol/daemon/startAgentSignIn';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { serverAccountScopedResourceKey, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { replaceTerminalSurfaceState, createEmptyTerminalSurfaceState } from '@/components/sessions/terminal/terminalSurfaceStateCache';
@@ -102,10 +103,10 @@ async function checkAgain(entry: Entry, target: BoundTarget, signal?: AbortSigna
     } else publish(entry, { failure: entry.state.failure === 'agent_login_not_confirmed' ? entry.state.failure : null }, accountLabel);
     return result;
   } catch (error) {
-    if (!signal?.aborted && target.lifetime.isCurrent()) {
-      publish(entry, { phase: 'failed', failure: error instanceof Error ? error.message : 'sign_in_status_unavailable' });
-    }
-    return null;
+    if (signal?.aborted || !target.lifetime.isCurrent()) return null;
+    const failure = readRpcErrorCode(error) ?? (error instanceof Error ? error.message : 'sign_in_status_unavailable');
+    publish(entry, { phase: 'failed', failure });
+    throw error;
   }
 }
 async function start(entry: Entry, target: StartTarget, signal?: AbortSignal, restartTerminalId?: string) {
@@ -221,7 +222,7 @@ export async function executeAgentSignInLifecycle(
   const entry = getEntry(signInEntryKey(target));
   if (operation === 'status') {
     const result = await checkAgain(entry, target, target.signal);
-    if (!result) throw new Error(entry.state.failure ?? 'sign_in_status_unavailable');
+    if (!result) throw new Error('sign_in_status_unavailable');
     return result;
   }
   const launchId = target.launchId ?? (operation === 'restart' ? entry.state.launchId : undefined);
@@ -317,7 +318,7 @@ export function useAgentSignIn(target: Readonly<{ serverId?: string | null; mach
       entry.terminalExited = true;
       await entry.checking?.catch(() => null);
       if (!entry.state.terminalKey || !boundTarget.lifetime.isCurrent() || entry.terminalId !== terminalId || entry.state.phase === 'signedIn') return;
-      const result = await checkAgain(entry, boundTarget);
+      const result = await checkAgain(entry, boundTarget).catch(() => null);
       if (boundTarget.lifetime.isCurrent() && entry.state.terminalKey && entry.terminalId === terminalId && result?.status !== 'signedIn') {
         publish(entry, { phase: 'failed', failure: entry.state.failure ?? 'agent_login_not_confirmed' });
       }

@@ -5,6 +5,7 @@ import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { installTimerCensus } from '@/dev/testkit/performance/timerCensus';
+import { RPC_ERROR_CODES, RPC_ERROR_MESSAGES, RpcError } from '@happier-dev/protocol/rpcErrors';
 import type { DaemonTerminalEnsureResponse } from '@happier-dev/protocol/daemon/terminal';
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { createServerScopedMachineRpcBoundaryMock } from '@/dev/testkit/mocks/serverScopedRpc';
@@ -162,6 +163,24 @@ describe('shared Agent sign-in', () => {
       expect(presenter.getCurrent()).toMatchObject({ signInScope: null });
     } finally { await presenter.unmount(); }
   });
+  it('passes the original status refusal to the Action and its code to the sign-in presenter', async () => {
+    const target = { serverId, machineId: 'refused-status', agentId: 'codex' };
+    const refusal = new RpcError(RPC_ERROR_MESSAGES.FORBIDDEN, RPC_ERROR_CODES.FORBIDDEN);
+    boundary.rpc.mockRejectedValue(refusal);
+    const account = await renderHook(() => useServerCredentialAccountScopeBinding(serverId));
+    const presenter = await renderHook(() => useAgentSignIn(target));
+    try {
+      await act(async () => {
+        await expect(executeAgentSignInLifecycle({ ...target, lifetime: account.getCurrent().binding! }, 'status')).rejects.toBe(refusal);
+        expect(await presenter.getCurrent().checkAgain()).toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });
+      });
+      expect(presenter.getCurrent()).toMatchObject({ phase: 'failed', failure: RPC_ERROR_CODES.FORBIDDEN });
+    } finally {
+      await presenter.unmount();
+      await account.unmount();
+    }
+  });
+
   it('rechecks a failed status read without launching and starts only on an explicit retry', async () => {
     let reads = 0;
     boundary.rpc.mockImplementation(async ({ method }: { method: string }) => {
