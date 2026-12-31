@@ -21,6 +21,8 @@ export type WorkflowDocumentStepSlots = Readonly<{
     nestedDefinition?: WorkflowDefinitionV1 | null;
     /** The state word with its tone, in the block heading line. */
     state?: React.ReactNode;
+    /** What a phone's step card says under the step instead of `state`, where a sentence would squeeze the step's name. */
+    cardFoot?: React.ReactNode;
     /** The step's Run has settled: hints about what the step will do no longer apply. */
     settled?: boolean;
     /** A repeated body's occurrence selector, in the container heading line. */
@@ -41,5 +43,7 @@ export type WorkflowDocumentPresentation = Readonly<{
     editable: boolean;
     /** One line above the first block (the frozen-version or read-only sentence). */
     note?: React.ReactNode;
+    /** What a step's Output says on a page that doesn't read what the step returned, instead of offering a test of it. */
+    outputNote?: string;
     step?: (blockId: string) => WorkflowDocumentStepSlots | null;
 }>;

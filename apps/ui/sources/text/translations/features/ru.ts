@@ -27652,6 +27652,7 @@ const ru = translated(workflowValueReferenceTranslations.ru, {
             reaches: ({ count }: { count: number }) => count === 1 ? "Ещё затронет частей: 1" : `Ещё затронет частей: ${count}`,
             tooLate: "Поздно, шаг уже начался",
             fixed: "Нельзя изменить в этом запуске",
+            outputOnRunPage: "То, что возвращает этот шаг, показано на странице запуска.",
             needsNewStart: "Нужен новый запуск",
             needsNewStartBody: "Идущий запуск не может принять это изменение. Отмените его или начните новый запуск.",
             accepted: "Изменение принято. Оно действует для всего, что ещё не началось.",

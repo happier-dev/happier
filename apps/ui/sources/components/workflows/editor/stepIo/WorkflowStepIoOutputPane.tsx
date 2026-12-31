@@ -201,6 +201,8 @@ export function WorkflowStepIoOutputPane(
     /** The overlay's Run and loop-item choice, drawn here beside the output it selects. */
     runSelectors?: React.ReactNode;
     runSelectionIncomplete?: boolean;
+    /** The host's own line where there is no output to show. */
+    emptyNote?: string;
     scrollRef?: React.Ref<ScrollView>;
     testIDPrefix: string;
   }>,
@@ -391,7 +393,7 @@ export function WorkflowStepIoOutputPane(
             <WorkflowStepIoReadFailure failure={run.failure} retry={run.retry} />
           ) : endedLifecycle !== null || (props.runId === null && props.runSelectionIncomplete) ? null : (
             <Text style={styles.note} testID={`${testIDPrefix}-output-empty`}>
-              {t('workflows.run.stepIo.noOutput')}
+              {props.emptyNote ?? t('workflows.run.stepIo.noOutput')}
             </Text>
           )}
         </View>}

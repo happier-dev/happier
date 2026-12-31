@@ -23,6 +23,7 @@ import type { WorkflowValueReference } from '@happier-dev/protocol/workflows/wor
 import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 
+import { useSideChatLauncherReservePx } from '@/components/sessions/sideChat/sideChatLauncherReserve';
 import { ExecutionRunAgentMark } from '@/components/sessions/runs/ExecutionRunAgentMark';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
@@ -186,6 +187,8 @@ export function WorkflowStepIoOverlay(
     editable: boolean;
     /** One line under the step's kind: what a running Run still takes for it. */
     stepNote?: React.ReactNode;
+    /** What an empty Output says instead of its own line (`WorkflowDocumentPresentation.outputNote`). */
+    outputNote?: string;
     compact: boolean;
     /** The control that opened it: focus returns here. */
     anchorRef: React.RefObject<View | null>;
@@ -455,6 +458,7 @@ export function WorkflowStepIoOverlay(
       pins={pins}
       runSelectors={runSelectors}
       runSelectionIncomplete={props.runSelectionIncomplete}
+      emptyNote={props.outputNote}
       testIDPrefix={id}
     />
   );
@@ -737,6 +741,8 @@ export function WorkflowStepIoFrame(props: Readonly<{
   const chromeClearance = useFloatingChromeClearance();
   // A phone's step page hides the route header, so its Back line clears the status bar itself.
   const statusBarInset = useChromeSafeAreaInsets().top;
+  // The Side Chat launcher floats over the line's trailing corner there: the step's own controls end before it.
+  const launcherReservePx = useSideChatLauncherReservePx();
   const { theme } = useUnistyles();
   const [hostWidth, setHostWidth] = React.useState<number | null>(null);
   const [localExpanded, setLocalExpanded] = React.useState(false);
@@ -796,7 +802,8 @@ export function WorkflowStepIoFrame(props: Readonly<{
   const header = (
     <>
     {pushed ? (
-      <View testID={`${id}-back-line`} style={[styles.backLine, props.compact ? [styles.headerCompact, { marginTop: statusBarInset }] : null]}>
+      <View testID={`${id}-back-line`} style={[styles.backLine, props.compact ? [styles.headerCompact, { marginTop: statusBarInset }] : null,
+        launcherReservePx > 0 ? { paddingRight: theme.space.s12 + launcherReservePx } : null]}>
         <View style={styles.backLabel}>
           <StepIoBack label={props.backLabel!} onPress={props.onClose} testID={`${id}-close`} />
         </View>

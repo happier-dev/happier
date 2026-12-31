@@ -51,7 +51,7 @@ export function WorkflowSuiteRepairAgentField(props: Readonly<{
     }, [chosen, draftStore, editable, onChange]);
     return renderWorkflowCardFieldRow('repair-agent', t('workflowSuites.settings.repairAgent'),
         <View style={styles.field}>
-            <SessionAuthoringControls presentation="selects" disabled={!editable} fields={FIELDS} values={values}
+            <SessionAuthoringControls presentation={editable ? 'selects' : 'values'} disabled={!editable} fields={FIELDS} values={values}
                 engine={readWorkflowEngineChoiceV1(defaults)} engineLeadingOptions={leadingOptions}
                 onChangeFields={changeFields} onChangeField={changeField}
                 {...(props.authoringFacts === undefined ? {} : { facts: props.authoringFacts })} testIDPrefix={props.testID} />

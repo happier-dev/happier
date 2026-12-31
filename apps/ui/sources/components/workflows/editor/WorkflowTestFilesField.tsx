@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
+import { FieldValueText } from '@/components/ui/forms/FieldValueText';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
@@ -33,10 +34,9 @@ export function WorkflowTestFilesField(props: Readonly<{
     const label = t('workflows.page.sections.testFiles');
     return renderWorkflowCardFieldRow('test-files', label,
         <View style={styles.field}>
-            <FieldTextInput
+            {!props.editable ? <FieldValueText testID={props.testID}>{saved || t('workflows.page.blocks.notSet')}</FieldValueText> : <FieldTextInput
                 value={typed !== null && parsePatterns(typed).join('\n') === saved ? typed : saved}
                 multiline
-                editable={props.editable}
                 placeholder="apps/shop/**"
                 accessibilityLabel={label}
                 autoCapitalize="none"
@@ -47,7 +47,7 @@ export function WorkflowTestFilesField(props: Readonly<{
                     props.onChange(pathPatterns.length === 0 ? draft : { ...draft, pathPatterns });
                 }}
                 testID={props.testID}
-            />
+            />}
             <Text style={styles.note}>{t('workflows.page.sections.testFilesNote')}</Text>
         </View>);
 }

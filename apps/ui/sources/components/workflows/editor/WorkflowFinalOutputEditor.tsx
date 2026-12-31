@@ -8,6 +8,7 @@ import { SessionAuthoringFieldSelectTrigger } from '@/components/sessions/author
 import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
+import { FieldValueText } from '@/components/ui/forms/FieldValueText';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
@@ -42,6 +43,12 @@ export function WorkflowFinalOutputEditor(props: Readonly<{
     const selected = props.draft.finalOutput;
     const unavailable = selected !== undefined && !options.some(option => option.blockId === selected.producer.blockId);
     const selectedId = selected === undefined ? 'none' : `result:${selected.producer.blockId}`;
+    if (props.editable === false && (props.presentation ?? 'field') === 'field') return (
+        <View testID={`${props.testIDPrefix}-final-output-editor`}>
+            {selected === undefined ? <FieldValueText>{t('workflows.finalOutput.none')}</FieldValueText>
+                : <WorkflowValueReferenceToken draft={props.draft} reference={selected} numberOfLines={1} />}
+        </View>
+    );
     return (
         <View testID={`${props.testIDPrefix}-final-output-editor`}>
             <DropdownMenu

@@ -2,6 +2,7 @@ import { HappierPageRowFieldLayoutContext } from '@happier-dev/plugin-ui/present
 import { readWorkflowPullRequestPolicyV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import * as React from 'react';
 
+import { FieldValueText } from '@/components/ui/forms/FieldValueText';
 import { SegmentedTabBar, type SegmentedTabBarProps } from '@/components/ui/navigation/SegmentedTabBar';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import {
@@ -68,7 +69,7 @@ export function useWorkflowPullRequestChoices(props: Readonly<{
     return [{
         key: 'comment', label: commentLabel,
         note: comment === 'off' && status ? t('workflowSuites.settings.statusOnly') : null,
-        control: <ChoiceBar<WorkflowPullRequestComment>
+        control: !props.editable ? <FieldValueText testID={`${props.testIDPrefix}-comment`}>{t(COMMENT_NAMES[comment])}</FieldValueText> : <ChoiceBar<WorkflowPullRequestComment>
             tabs={COMMENTS.map((id) => ({ id, label: t(COMMENT_NAMES[id]) }))}
             activeTabId={comment}
             onSelectTab={(next) => {
@@ -76,19 +77,18 @@ export function useWorkflowPullRequestChoices(props: Readonly<{
                 if (next === 'off') statusBeforeNever.current = props.draftStore.get().pullRequests?.status;
                 change((current) => chooseWorkflowPullRequestComment(current, next, statusBeforeNever.current));
             }}
-            disabled={!props.editable}
             accessibilityLabel={commentLabel}
             testIDPrefix={`${props.testIDPrefix}-comment`}
         />,
     }, {
         key: 'pictures', label: picturesLabel,
         note: comment === 'off' || pictures === 'none' ? null : t('workflowSuites.settings.picturesNote'),
-        control: <ChoiceBar<WorkflowPullRequestPictures>
+        control: !props.editable ? <FieldValueText testID={`${props.testIDPrefix}-pictures`}>{t(PICTURE_NAMES[comment === 'off' ? 'none' : pictures])}</FieldValueText> : <ChoiceBar<WorkflowPullRequestPictures>
             tabs={PICTURES.map((id) => ({ id, label: t(PICTURE_NAMES[id]) }))}
             activeTabId={pictures}
             onSelectTab={(next) => { if (next !== pictures) change((current) => chooseWorkflowPullRequestPictures(current, next)); }}
             // Pictures stand in the comment: without one there is nothing to put them in.
-            disabled={!props.editable || comment === 'off'}
+            disabled={comment === 'off'}
             accessibilityLabel={picturesLabel}
             testIDPrefix={`${props.testIDPrefix}-pictures`}
         />,

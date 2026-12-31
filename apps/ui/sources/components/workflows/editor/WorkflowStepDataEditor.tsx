@@ -22,6 +22,7 @@ import { Text, TextInput } from '@/components/ui/text/Text';
 import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { renderDropdownItemTriggerRightElement } from '@/components/ui/forms/dropdown/renderDropdownItemTriggerRightElement';
 import { FIELD_BOX_METRICS, resolveFieldBoxColors } from '@/components/ui/forms/fieldBox';
+import { FieldValueInsetContext } from '@/components/ui/forms/FieldValueText';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { usePopoverScrollSourceRef } from '@/components/ui/popover/PopoverScrollSource';
 import { revealInScrollSource } from '@/components/ui/popover/revealInScrollSource';
@@ -404,7 +405,11 @@ export function WorkflowFieldPair(props: Readonly<{
             <View ref={props.valueRef} style={[workflowEditorStyles.actionFieldValue, stacked ? workflowEditorStyles.actionFieldValueStacked : null]}>
                 {/* The value track owns its width: a field box in it spans the track, the room this row gives it,
                     rather than holding a page field's inline minimum past a narrow card's edge. */}
-                <HappierPageRowFieldLayoutContext.Provider value={VALUE_TRACK_FIELD_LAYOUT}>{props.children}</HappierPageRowFieldLayoutContext.Provider>
+                <HappierPageRowFieldLayoutContext.Provider value={VALUE_TRACK_FIELD_LAYOUT}>
+                    <FieldValueInsetContext.Provider value={!stacked && props.labelAlign === 'control' ? CONTROL_LABEL_ALIGN.paddingTop : 0}>
+                        {props.children}
+                    </FieldValueInsetContext.Provider>
+                </HappierPageRowFieldLayoutContext.Provider>
                 {props.note == null ? null : <View style={workflowEditorStyles.actionFieldNoteLine}>{props.note}</View>}
             </View>
         </View>

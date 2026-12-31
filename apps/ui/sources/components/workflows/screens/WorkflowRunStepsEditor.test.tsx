@@ -8,6 +8,7 @@ import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createWorkflowRunStepsFixture } from '@/dev/testkit/fixtures/workflowRunStepsFixture';
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { MultiTextInput } from '@/components/ui/forms/MultiTextInput';
 import { AgentInputChipPickerPopover } from '@/components/sessions/agentInput/components/AgentInputChipPickerPopover';
 import { workflowRunRowFromSummary } from '@/sync/store/domains/workflowRuns';
@@ -83,6 +84,7 @@ const triesOf = (input: Record<string, unknown>, blockId = 'write') => (input.de
 
 beforeEach(() => {
     boundary.execute.mockReset();
+    boundary.window = { width: 1440, height: 900 };
     getStorage().setState({ settings: settingsDefaults, localSettings: localSettingsDefaults, workflowRunsById: {}, workflowRunDetailsById: {} });
 });
 afterEach(async () => { await standardCleanup(); });
@@ -101,6 +103,27 @@ describe('WorkflowRunStepsEditor', () => {
         await screen.pressByTestIdAsync(`${P}-step-collect-customize`);
         expect(screen.findByTestId(`${P}-inspector-retry.increment`)).toBeNull();
         expect(screen.findByTestId(`${P}-inspector-timeout`)).toBeNull();
+    });
+
+    it('says on a phone too who changed a step and what a change still reaches, and lets the step be changed', async () => {
+        boundary.window = { width: 390, height: 844 };
+        serve({ run: { revision: 4, definition: definition(),
+            history: [{ revision: 4, blockIds: ['write'], attribution: { editorAccountId: 'account-1', editedAtMs: 1_790_000_000_000 } }] } });
+        const screen = await open();
+        expect(reach(screen, 'write')).toBe(t('workflows.run.stepsEdit.reaches', { count: 3 }));
+        expect(screen.findByTestId(`${P}-write-edited`)).not.toBeNull();
+        // A phone's step opens on what it is told; how often it tries stands on its Settings tab, as in every Workflow.
+        await screen.pressByTestIdAsync(`${P}-step-write-open`);
+        await screen.pressByTestIdAsync(`${P}-step-io-tabs:settings`);
+        await screen.pressByTestIdAsync(`${P}-inspector-retry.increment`);
+        expect(screen.findByTestId(`${P}-save`)).not.toBeNull();
+    });
+
+    it('never says that a running Run has no Machine', async () => {
+        serve({ run: { revision: 4, definition: definition() } });
+        const screen = await open();
+        expect(screen.getTextContent()).toContain(t('workflows.editor.targetOtherMachine'));
+        expect(screen.getTextContent()).not.toContain(t('workflows.page.sections.howWhereNoMachineSession', { agent: null }));
     });
 
     it('sends the changed steps with the revision they were opened from, and says from when they count', async () => {
@@ -264,5 +287,64 @@ describe('WorkflowRunStepsEditor', () => {
         await act(async () => { await Promise.resolve(); });
         await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('workflows.run.stepsEdit.notAllowed')));
         expect(screen.findByTestId(`${P}-save`)).toBeNull();
+        expect(screen.findByType(SurfaceStateCard).props.kind).toBe('denied');
+    });
+
+    it('shows how the Run ended where its steps can no longer change', async () => {
+        serve({ run: { revision: 4, definition: definition(), unavailable: 'ineligible_state' } });
+        const lifetime = { scope: { serverId: 'home-1', accountId: 'account-1' }, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+        const screen = await renderScreen(<AppPaneProvider><WorkflowRunStepsEditor runId={RUN} lifetime={lifetime} onBackToRun={vi.fn()} /></AppPaneProvider>);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('workflows.run.stepsEdit.ended')));
+        expect(screen.findByType(SurfaceStateCard).props).toMatchObject({ kind: 'empty', iconName: 'check-circle' });
+    });
+
+    it('keeps how and where the Run works folded, and reads it as names and values that nobody can press', async () => {
+        serve({ run: { revision: 4, definition: definition() } });
+        const screen = await open();
+        expect(screen.findByTestId(`${P}-how-where-each-step`)).toBeNull();
+        await screen.pressByTestIdAsync(`${P}-how-where-toggle`);
+        await screen.pressByTestIdAsync(`${P}-more-settings-toggle`);
+        const card = screen.findHostByTestId(`${P}-how-where`)!;
+        expect(screen.getTextContent()).toContain(t('workflows.page.sections.agentTitle'));
+        // The folds and the list of Roles open; no value does.
+        const pressable = new Set(card.findAll(node => typeof node.props.onPress === 'function' && typeof node.props.testID === 'string').map(node => node.props.testID as string));
+        expect([...pressable].filter(id => !/-(toggle|caret)$/.test(id) && id !== `${P}-more-settings-roles`)).toEqual([]);
+        expect(card.findAll(node => typeof node.props.onChangeText === 'function')).toEqual([]);
+        // The Run was started without inputs, so nothing is asked for.
+        expect(screen.findByTestId(`${P}-how-where-asks`)).toBeNull();
+    });
+
+    it('reads a step\'s closed settings as names and values, on a phone too, beside the limits that can still change', async () => {
+        boundary.window = { width: 390, height: 844 };
+        serve({ run: { revision: 4, definition: definition() } });
+        const screen = await open();
+        await screen.pressByTestIdAsync(`${P}-step-write-open`);
+        await screen.pressByTestIdAsync(`${P}-step-io-tabs:settings`);
+        const settings = screen.findHostByTestId(`${P}-inspector-control`)!;
+        // Nobody set the tools, so the field says that; it never shows the sample of an empty input.
+        expect(screen.findHostByTestId(`${P}-inspector-control-allowedTools`)?.props.children).toContain(t('workflows.page.blocks.notSet'));
+        expect(screen.getTextContent(settings)).toContain(t('workflows.page.sections.agentTitle'));
+        expect(settings.findAll(node => typeof node.props.onPress === 'function' || typeof node.props.onChangeText === 'function')
+            .map(node => node.props.testID)).toEqual([]);
+        expect(screen.findByTestId(`${P}-inspector-retry.increment`)).not.toBeNull();
+    });
+
+    it('says what is not chosen for the Run instead of repeating the field\'s name, and what the Run reports without a menu', async () => {
+        serve({ run: { revision: 4, definition: { ...definition(), defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } } } } });
+        const screen = await open();
+        await screen.pressByTestIdAsync(`${P}-how-where-toggle`);
+        await screen.pressByTestIdAsync(`${P}-more-settings-toggle`);
+        expect(screen.findHostByTestId(`${P}-more-settings-session-capabilitySelection-mcp-select`)?.props.children).toBe(t('workflows.page.blocks.notSet'));
+        const reports = screen.findHostByTestId(`${P}-result-final-output-editor`)!;
+        expect(screen.getTextContent(reports)).toBe(t('workflows.finalOutput.none'));
+        expect(reports.findAll(node => typeof node.props.onPress === 'function')).toEqual([]);
+    });
+
+    it('says where a step\'s output is, and offers no test that would start work beside the Run', async () => {
+        serve({ run: { revision: 4, definition: definition() } });
+        const screen = await open();
+        await screen.pressByTestIdAsync(`${P}-step-collect-customize`);
+        expect(screen.findByTestId(`${P}-step-io-output-empty`)?.props.children).toBe(t('workflows.run.stepsEdit.outputOnRunPage'));
+        expect(screen.findByTestId(`${P}-step-io-test-step`)).toBeNull();
     });
 });

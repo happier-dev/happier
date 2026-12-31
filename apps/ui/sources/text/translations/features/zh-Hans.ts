@@ -27489,6 +27489,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
             reaches: ({ count }: { count: number }) => count === 1 ? "仍会影响 1 项" : `仍会影响 ${count} 项`,
             tooLate: "太晚了，它已经开始",
             fixed: "本次运行中不能更改",
+            outputOnRunPage: "此步骤返回的内容在运行页面上。",
             needsNewStart: "需要重新开始",
             needsNewStartBody: "正在进行的运行无法接受此更改。请撤销，或开始新的运行。",
             accepted: "更改已生效，适用于所有尚未开始的内容。",

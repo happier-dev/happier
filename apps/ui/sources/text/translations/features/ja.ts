@@ -27549,6 +27549,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
             reaches: ({ count }: { count: number }) => count === 1 ? "あと1件に反映" : `あと${count}件に反映`,
             tooLate: "すでに始まっているため変更できません",
             fixed: "この実行では変更できません",
+            outputOnRunPage: "このステップが返す内容は、実行のページで確認できます。",
             needsNewStart: "新しい開始が必要",
             needsNewStartBody: "進行中の実行にはこの変更を反映できません。元に戻すか、新しく実行を開始してください。",
             accepted: "変更を反映しました。まだ始まっていないものすべてに適用されます。",

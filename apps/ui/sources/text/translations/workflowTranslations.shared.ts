@@ -1046,6 +1046,7 @@ export const en = {
             reaches: ({ count }: { count: number }) => count === 1 ? "Still reaches 1 piece" : `Still reaches ${count} pieces`,
             tooLate: "Too late, it has begun",
             fixed: "Can't change in this Run",
+            outputOnRunPage: "What this step returns is on the Run's page.",
             needsNewStart: "Needs a new start",
             needsNewStartBody: "A Run that is already going can't take this change. Undo it, or start a new Run.",
             accepted: "Your change is in. It counts for everything that hasn't begun yet.",

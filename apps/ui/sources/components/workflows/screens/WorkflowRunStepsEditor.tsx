@@ -34,6 +34,7 @@ import type { WorkflowDocumentPresentation, WorkflowDocumentStepSlots } from '..
 import { createWorkflowEditorReadable } from '../editor/workflowEditorDraftStore';
 import { useWorkflowEditorHistory } from '../editor/useWorkflowEditorHistory';
 import type { WorkflowSaveConflict, WorkflowSaveStatusState } from '../editor/WorkflowSaveStatus';
+import { describeWorkflowRunState } from '../presentation/workflowLifecyclePresentation';
 import { formatWorkflowProblemMessage } from '../presentation/workflowProblemPresentation';
 import { readWorkflowStepEdits, useWorkflowStepEditLabels } from '../run/workflowStepEdits';
 import { WorkflowAccountLifetimeProvider } from '../workflowAccountScope';
@@ -43,7 +44,7 @@ import { WorkflowEditorBody, type WorkflowEditorView } from './WorkflowEditorBod
 type AvailableEditor = Extract<WorkflowRunEditorV1, { kind: 'available' }>;
 type OpenedRun = Readonly<{ detail: WorkflowRunGetResultV1; editor: AvailableEditor }>;
 type ReadState = Readonly<{ kind: 'loading' }> | Readonly<{ kind: 'failed'; message: string }>
-    | Readonly<{ kind: 'unavailable'; reason: Extract<WorkflowRunEditorV1, { kind: 'unavailable' }>['reason'] }>
+    | Readonly<{ kind: 'unavailable'; reason: Extract<WorkflowRunEditorV1, { kind: 'unavailable' }>['reason']; run: WorkflowRunGetResultV1['run'] }>
     | Readonly<{ kind: 'open'; opened: OpenedRun }>;
 
 const selectMachineName = (machine: Machine | null): string | null => machine ? getMachineDisplayName(machine) : null;
@@ -104,7 +105,7 @@ export function WorkflowRunStepsEditor(props: Readonly<{
                     if (detail.editor === undefined) throw new WorkflowActionError({ message: 'content_unavailable', rawCode: 'content_unavailable' });
                     opened = detail.editor.kind === 'available' ? { detail, editor: detail.editor } : null;
                     setState(detail.editor.kind === 'available' ? { kind: 'open', opened: { detail, editor: detail.editor } }
-                        : { kind: 'unavailable', reason: detail.editor.reason });
+                        : { kind: 'unavailable', reason: detail.editor.reason, run: detail.run });
                 } while (current.again);
             } catch (error) {
                 opened = null;
@@ -127,13 +128,18 @@ export function WorkflowRunStepsEditor(props: Readonly<{
     if (state.kind === 'failed') return <EditorState kind="error" title={state.message} action={{ label: t('common.retry'), onPress: () => { void read(); } }} />;
     const unavailable = state.kind === 'unavailable'
         ? t(state.reason === 'run_access_denied' ? 'workflows.run.stepsEdit.notAllowed' : 'workflows.run.stepsEdit.ended') : null;
-    if (lastOpened.current === null) return <EditorState kind="unavailable" title={unavailable ?? t('workflows.run.stepsEdit.ended')} action={backAction} />;
+    if (lastOpened.current === null) {
+        // Nothing is broken or unreachable here: somebody may only look, or the Run is over and shows how it ended.
+        const mark = state.kind === 'unavailable' && state.reason !== 'run_access_denied' ? describeWorkflowRunState(state.run).marker : null;
+        return <EditorState kind={mark === null ? 'denied' : 'empty'} {...(mark?.kind === 'icon' ? { iconName: mark.icon } : {})}
+            title={unavailable ?? t('workflows.run.stepsEdit.ended')} action={backAction} />;
+    }
     return <WorkflowAccountLifetimeProvider value={lifetime}>
         <OpenedStepsEditor {...props} opened={lastOpened.current} unavailable={unavailable} actions={actions} read={read} />
     </WorkflowAccountLifetimeProvider>;
 }
 
-function EditorState(props: Pick<React.ComponentProps<typeof SurfaceStateCard>, 'kind' | 'title' | 'action'>): React.ReactElement {
+function EditorState(props: Pick<React.ComponentProps<typeof SurfaceStateCard>, 'kind' | 'title' | 'action' | 'iconName'>): React.ReactElement {
     return <View style={styles.state}><SurfaceStateCard testID={`${TEST_ID}-state`} {...props} /></View>;
 }
 
@@ -262,6 +268,7 @@ function OpenedStepsEditor(props: Readonly<{
         return {
             editable: false,
             note: <Text style={styles.note}>{props.unavailable ?? t('workflows.run.stepsEdit.note')}</Text>,
+            outputNote: t('workflows.run.stepsEdit.outputOnRunPage'),
             step: blockId => {
                 const known = slots.get(blockId);
                 if (known !== undefined) return known;
@@ -278,12 +285,13 @@ function OpenedStepsEditor(props: Readonly<{
                     : open.length === 0 ? t('workflows.run.stepsEdit.fixed')
                     : count === null ? null : t('workflows.run.stepsEdit.reaches', { count });
                 const edited = editLabels.get(blockId);
+                const state = words === null ? undefined : <Text testID={`${TEST_ID}-${blockId}-reach`}
+                    style={needsNewStart === blockId ? styles.warning : styles.fact}>{words}</Text>;
+                const footer = edited === undefined ? undefined : <Text testID={`${TEST_ID}-${blockId}-edited`} style={styles.fact}>{edited}</Text>;
                 const next: WorkflowDocumentStepSlots = {
                     openFields: open.length === 0 ? NO_FIELDS : new Set(open),
                     ...(open.includes('engine') && engines !== undefined ? { openEngines: engines } : {}),
-                    ...(words === null ? {} : { state: <Text testID={`${TEST_ID}-${blockId}-reach`}
-                        style={needsNewStart === blockId ? styles.warning : styles.fact}>{words}</Text> }),
-                    ...(edited === undefined ? {} : { footer: <Text testID={`${TEST_ID}-${blockId}-edited`} style={styles.fact}>{edited}</Text> }),
+                    state, footer, cardFoot: state || footer ? <>{state}{footer}</> : undefined,
                 };
                 slots.set(blockId, next);
                 return next;
@@ -295,7 +303,9 @@ function OpenedStepsEditor(props: Readonly<{
         const project = detail.acceptedContext.workspaceTarget?.project;
         return project === undefined ? null : projectAcceptedWorkflowRunTarget(project);
     }, [detail.acceptedContext]);
-    const machineName = useServerScopedMachine(lifetime.scope.serverId, target?.machineId ?? null, selectMachineName);
+    // A Run always has its Machine; one this person can't see is somebody else's, never "not chosen yet".
+    const machineName = useServerScopedMachine(lifetime.scope.serverId, target?.machineId ?? null, selectMachineName)
+        ?? (target === null ? null : t('workflows.editor.targetOtherMachine'));
     const host = useWorkflowAuthoringHost({ projectTarget: target, serverId: lifetime.scope.serverId });
     const [selectedBlockId, setSelectedBlockId] = React.useState<string | null>(null);
     const [view, setView] = React.useState<WorkflowEditorView>('steps');

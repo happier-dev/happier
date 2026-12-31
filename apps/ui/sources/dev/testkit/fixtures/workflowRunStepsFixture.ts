@@ -25,7 +25,8 @@ export function createWorkflowRunStepsFixture(input: Readonly<{
         ...(input.held?.[blockId] === undefined ? {} : { heldEngines: input.held[blockId] }),
     }));
     return WorkflowRunGetResultV1Schema.parse({
-        run: createWorkflowRunSummaryFixture({ id: input.runId, revision, state: 'running',
+        run: createWorkflowRunSummaryFixture({ id: input.runId, revision,
+            ...(input.unavailable === 'ineligible_state' ? { state: 'succeeded' as const, finishedAt: '2026-09-08T10:40:00.000Z' } : { state: 'running' as const }),
             ...(input.ownerAccountId === undefined ? {} : { ownerAccountId: input.ownerAccountId }) }),
         callerAccess: { canEdit: input.unavailable !== 'run_access_denied' },
         definition, authoredDefinition: definition, displayMetadata: { title: input.title },

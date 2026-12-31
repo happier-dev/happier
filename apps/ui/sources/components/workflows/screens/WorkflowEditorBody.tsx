@@ -1375,7 +1375,8 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         if (onChangeInspectorGroup !== undefined) onChangeInspectorGroup(cardId, expanded);
         else setLocalCardDisclosure((current) => new Map(current).set(cardId, expanded));
     }, [onChangeInspectorGroup]);
-    const newWorkflow = props.currentWorkflowRef === null || props.currentWorkflowRef === undefined;
+    // A Run's own steps have no saved Workflow behind them, yet nothing about them is new.
+    const newWorkflow = (props.currentWorkflowRef === null || props.currentWorkflowRef === undefined) && props.documentPresentation?.step === undefined;
     // Read once: a page that opened wide keeps its cards, and what is being typed in them, when it narrows.
     const [startsWithSteps] = React.useState(phoneNavigation);
     const openAtRest = newWorkflow && !startsWithSteps;
@@ -1848,6 +1849,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
             onInsertPromptValue={composerCustody.insertPromptValue}
             editable={documentEditable}
             {...(stepIoRunSlots?.openFields === undefined ? {} : { stepNote: stepIoRunSlots.state })}
+            outputNote={props.documentPresentation?.outputNote}
             compact={!detailsPaneAvailable}
             anchorRef={settingsPopover.anchorRef}
             renderStepTab={workflowStepIoEditorTab(settingsBlockKind, {

@@ -30,6 +30,7 @@ import { useSessionAuthoringChipRenderContext } from '@/components/sessions/auth
 import { normalizeNodeForView } from '@/components/ui/rendering/normalizeNodeForView';
 import { Item, type ItemProps } from '@/components/ui/lists/Item';
 import { SelectionListFilterChip } from '@/components/ui/selectionList';
+import { FieldValueText } from '@/components/ui/forms/FieldValueText';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { storage, useActiveServerAccountScope } from '@/sync/domains/state/storage';
@@ -121,9 +122,6 @@ const styles = StyleSheet.create((theme) => ({
         color: theme.colors.text.placeholder,
     },
     fixedPath: {
-        ...Typography.mono(),
-    },
-    path: {
         ...Typography.mono(),
     },
     chip: { maxWidth: '100%', flexShrink: 1 },
@@ -384,16 +382,15 @@ export const WorkflowProjectTargetControl = React.forwardRef<
         // Read-only: what is, on the same rows (FIN-DESIGN-REVIEW M7).
         return (
             <>
-                {props.renderRow('machine', t('newSession.wizardSection.machine'), <Text testID={`${testIDPrefix}-machine`}
-                    style={place.machineName === null ? styles.unresolved : styles.value}>
+                {props.renderRow('machine', t('newSession.wizardSection.machine'), <FieldValueText testID={`${testIDPrefix}-machine`}>
                     {place.machineName ?? (target === undefined || target === null ? t('workflows.editor.targetNotChosen') : t('workflows.editor.targetOtherMachine'))}
-                </Text>)}
+                </FieldValueText>)}
                 {target === undefined || target === null ? null : props.renderRow('folder', t('newSession.wizardSection.folder'),
-                    <Text testID={`${testIDPrefix}-project-directory-readonly`} style={place.code?.kind === 'directory' ? [styles.value, styles.path] : styles.value}>
+                    <FieldValueText testID={`${testIDPrefix}-project-directory-readonly`} mono={place.code?.kind === 'directory'}>
                         {place.folderLabel ?? t('newSession.folder.noFolder')}
-                    </Text>)}
+                    </FieldValueText>)}
                 {props.workspace === undefined ? null : props.renderRow('workspace', t('workflows.workspace.title'),
-                    <Text testID={`${testIDPrefix}-workspace-readonly`} style={styles.value}>{workflowWorkspaceFieldLabel(props.workspace.value)}</Text>)}
+                    <FieldValueText testID={`${testIDPrefix}-workspace-readonly`}>{workflowWorkspaceFieldLabel(props.workspace.value)}</FieldValueText>)}
             </>
         );
     }

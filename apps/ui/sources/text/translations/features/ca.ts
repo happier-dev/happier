@@ -27630,6 +27630,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
             reaches: ({ count }: { count: number }) => count === 1 ? "Encara arriba a 1 part" : `Encara arriba a ${count} parts`,
             tooLate: "Massa tard, ja ha començat",
             fixed: "No es pot canviar en aquesta execució",
+            outputOnRunPage: "El que retorna aquest pas és a la pàgina de l’execució.",
             needsNewStart: "Necessita un inici nou",
             needsNewStartBody: "Una execució en marxa no pot rebre aquest canvi. Desfés-lo o inicia una execució nova.",
             accepted: "El canvi ja hi és. Compta per a tot el que encara no ha començat.",

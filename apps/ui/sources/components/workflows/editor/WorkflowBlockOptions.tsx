@@ -835,13 +835,15 @@ function StepMainPage(props: WorkflowInspectorProps & Readonly<{
                 : t('workflows.page.inspector.deadline', { duration: formatWorkflowTimeLimit(step.timeoutMs) })} mode="info" />}
         </ItemGroup>
         <RunStepLimits {...props} block={step} />
-        <ItemGroup title={t('workflows.page.sections.agentTitle')}>
-            <SessionAuthoringControls presentation="fields" disabled fields={WORKFLOW_SESSION_AUTHORING_SELECTION_FIELD_IDS}
-                engineFieldTitle={null}
+        <ItemGroup title={t('workflows.page.sections.groupWho')}><BareSectionContent>
+            <View style={[styles.fieldStack, props.presentation === 'pane' ? styles.fieldStackPane : null]}>
+            <SessionAuthoringControls presentation="values" renderFieldRow={renderWorkflowCardFieldRow} disabled
+                fields={WORKFLOW_SESSION_AUTHORING_SELECTION_FIELD_IDS}
                 values={effectiveExecution} engine={readWorkflowEngineChoiceV1(draft.defaults, step.execution)} workflowRoles={draft.roles}
                 onChangeField={() => {}} onChangeFields={() => {}} onChangeEngine={() => {}}
                 facts={props.authoringFacts} testIDPrefix={`${testIDPrefix}-control`} />
-        </ItemGroup>
+            </View>
+        </BareSectionContent></ItemGroup>
     </>;
 
     const detachedUnavailable = props.runAsTargets?.find((target) => target.kind === 'detached_run' && !target.available);

@@ -27613,6 +27613,7 @@ const it = translated(workflowValueReferenceTranslations.it, {
             reaches: ({ count }: { count: number }) => count === 1 ? "Raggiunge ancora 1 parte" : `Raggiunge ancora ${count} parti`,
             tooLate: "Troppo tardi, è già iniziato",
             fixed: "Non modificabile in questa esecuzione",
+            outputOnRunPage: "Ciò che restituisce questo passaggio si trova nella pagina dell’esecuzione.",
             needsNewStart: "Serve un nuovo avvio",
             needsNewStartBody: "Un’esecuzione in corso non può ricevere questa modifica. Annullala o avvia una nuova esecuzione.",
             accepted: "La modifica è attiva. Vale per tutto ciò che non è ancora iniziato.",

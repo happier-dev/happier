@@ -14,6 +14,7 @@ import type { SessionAuthoringControlFacts } from '@/components/sessions/authori
 import { SESSION_COMPOSER_CHIP_FIELDS } from '@/components/sessions/new/sessionComposerChipFields';
 import { WORKFLOW_SETTING_IDS, WORKFLOW_SETTINGS } from '@/components/settings/levels/offeredLeveledSettings';
 import { describeOwnWorkSettings, WorkSettingField, type WorkSettingsReading } from '@/components/settings/levels/WorkLeveledSettings';
+import { FieldValueText } from '@/components/ui/forms/FieldValueText';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -84,10 +85,6 @@ const styles = StyleSheet.create((theme) => ({
   note: {
     ...Typography.variant('meta'),
     color: theme.colors.text.tertiary,
-  },
-  readOnlyValue: {
-    ...Typography.variant('label'),
-    color: theme.colors.text.primary,
   },
 }));
 
@@ -341,7 +338,8 @@ export function WorkflowHowAndWhereCard(
               {props.showsWorkflowAgent || props.hasSteps === true ? t('workflows.page.sections.groupWho') : t('inbox.approvals')}
             </Text>
             <SessionAuthoringControls
-              presentation="selects"
+              // What can't be changed here reads as name and value, like Runs in below (M7).
+              {...(readOnly ? { presentation: 'values' as const, renderFieldRow: renderWorkflowCardFieldRow } : { presentation: 'selects' as const })}
               // The workflow's unset fields follow the Machine's defaults when a step runs (lab round 1116b bhow-card).
               inheritsUnsetValues
               {...(unsetApproval === null ? {} : { inheritedApprovalLabel: unsetApproval.label })}
@@ -383,9 +381,9 @@ export function WorkflowHowAndWhereCard(
                   />
                 ) : (
                   // A read-only value, not a disabled choice with a reason that asks to choose (M7).
-                  <Text testID={`${props.testIDPrefix}-run-as-readonly`} style={styles.readOnlyValue}>
+                  <FieldValueText testID={`${props.testIDPrefix}-run-as-readonly`}>
                     {background ? t('workflows.page.sections.aBackgroundRun') : t('workflows.page.sections.aSession')}
-                  </Text>
+                  </FieldValueText>
                 )}
                 {/* An unavailable class stays visible with its reason; never downgraded. */}
                 {props.documentEditable && runsInReasons.length > 0 ? (
@@ -411,12 +409,12 @@ export function WorkflowHowAndWhereCard(
           {WORKFLOW_SETTING_IDS.map((settingId) => {
             const { work } = WORKFLOW_SETTINGS[settingId];
             return renderWorkflowCardFieldRow(work.testID, t(work.title),
-              <WorkSettingField id={settingId} settings={defaults.settings} {...readWorkSetting(settingId)} disabled={readOnly}
+              <WorkSettingField id={settingId} settings={defaults.settings} {...readWorkSetting(settingId)} readOnly={readOnly}
                 onChange={(settings) => { if (!readOnly) onChange(setWorkflowDefaultField(readDraft(), 'settings', settings)); }}
                 testID={`${id}-${work.testID}`} />);
           })}
         </View>
-        <View ref={inputsGroupRef} collapsable={false} style={[styles.group, styles.groupRule]} testID={`${id}-asks`}>
+        {readOnly && inputs.length === 0 ? null : <View ref={inputsGroupRef} collapsable={false} style={[styles.group, styles.groupRule]} testID={`${id}-asks`}>
           {props.documentEditable ? (
             <WorkflowInputsEditor
               title={t('workflows.inputs.title')}
@@ -439,7 +437,7 @@ export function WorkflowHowAndWhereCard(
               <Text style={styles.note}>{t('workflows.page.sections.asksNote')}</Text>
             </>
           )}
-        </View>
+        </View>}
         <WorkflowMoreSettings
           draftStore={props.draftStore}
           onChange={onChange}

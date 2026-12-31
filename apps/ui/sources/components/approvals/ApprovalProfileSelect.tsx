@@ -6,6 +6,7 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { buildApprovalProfileSettingsRoute } from '@/components/settings/actions/approvalProfileSettingsRoute';
 import { showNewApprovalProfile } from '@/components/settings/actions/profile/NewApprovalProfileModal';
 import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { FieldValueText } from '@/components/ui/forms/FieldValueText';
 import { Item } from '@/components/ui/lists/Item';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { SessionAuthoringFieldSelectTrigger } from '@/components/sessions/authoring/controls/SessionAuthoringFieldSelectTrigger';
@@ -144,9 +145,10 @@ export function ApprovalProfileSelect(props: Choice & Readonly<{
     /**
      * `fields` (default) a labelled field; `chips` the composer chip; `row` a value row among glyph-led rows
      * (Session Info's Setup: glyph, label, current choice, chevron), collapsed until pressed; `selects` the
-     * bordered field select of the Session controls' `selects` presentation, naming the choice alone.
+     * bordered field select of the Session controls' `selects` presentation, naming the choice alone; `values` the
+     * same words where they can only be read.
      */
-    presentation?: 'chips' | 'fields' | 'row' | 'selects';
+    presentation?: 'chips' | 'fields' | 'row' | 'selects' | 'values';
     /** The leading glyph of the `row` and `fields` presentations, in their section's glyph column. */
     icon?: React.ReactNode;
     /** The fields presentation's control placement: `stacked` under the words (default), or `adaptive` beside them. */
@@ -201,10 +203,11 @@ export function ApprovalProfileSelect(props: Choice & Readonly<{
         else if (value !== undefined) props.onChange(value);
     };
     const selectAnchorRef = React.useRef<React.ComponentRef<typeof View> | null>(null);
-    const chip = props.presentation === 'chips' || props.presentation === 'selects' ? approvalProfileChipLabel({ value: props.value,
+    const chip = props.presentation === 'chips' || props.presentation === 'selects' || props.presentation === 'values' ? approvalProfileChipLabel({ value: props.value,
         profiles: displayProfiles, machineDefault, ready: displayReady, ...(props.inherited === true ? { inherited: true } : {}) }) : null;
     const row = props.presentation === 'row';
     const chipLabel = chip === null ? '' : props.inheritedLabel ?? chip.label;
+    if (props.presentation === 'values') return <FieldValueText testID={props.testID}>{chipLabel}</FieldValueText>;
     // A chip keeps its own width wherever it is placed; only the field presentation spans its row.
     return <View style={chip ? styles.chipHost : undefined}>
         <DropdownMenu testID={props.testID} open={open}

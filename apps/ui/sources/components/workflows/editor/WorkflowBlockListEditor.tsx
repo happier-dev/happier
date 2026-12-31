@@ -963,7 +963,7 @@ const WorkflowBlockListItem = React.memo(function WorkflowBlockListItem(
   // A phone's step: one card that opens its Step page, for a listed step and for a loop's deciding step.
   const stepCard = (
     step: WorkflowBlock,
-    facts: Pick<React.ComponentProps<typeof WorkflowStepListCard>, 'ordinal' | 'visibleOrdinal' | 'total' | 'actions' | 'issue' | 'accessory'>,
+    facts: Pick<React.ComponentProps<typeof WorkflowStepListCard>, 'ordinal' | 'visibleOrdinal' | 'total' | 'actions' | 'issue' | 'accessory' | 'foot'>,
   ) => (
     <WorkflowStepListCard
       block={step}
@@ -1120,7 +1120,7 @@ const WorkflowBlockListItem = React.memo(function WorkflowBlockListItem(
 
           {drawsStepCard ? stepCard(block, {
             ordinal, visibleOrdinal: row.visibleOrdinal, total: blocks.length, actions, issue: row.waitIssue,
-            accessory: slots?.occurrenceSelector ?? slots?.state,
+            accessory: slots?.occurrenceSelector ?? (slots?.cardFoot === undefined ? slots?.state : undefined), foot: slots?.cardFoot,
           }) : null}
 
           {block.kind === 'step' && !drawsStepCard && row.summary === null ? (

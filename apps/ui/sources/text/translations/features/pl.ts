@@ -27641,6 +27641,7 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
             reaches: ({ count }: { count: number }) => count === 1 ? "Obejmie jeszcze części: 1" : `Obejmie jeszcze części: ${count}`,
             tooLate: "Za późno, już się zaczął",
             fixed: "Nie można zmienić w tym uruchomieniu",
+            outputOnRunPage: "To, co zwraca ten krok, jest na stronie uruchomienia.",
             needsNewStart: "Wymaga nowego startu",
             needsNewStartBody: "Trwające uruchomienie nie może przyjąć tej zmiany. Cofnij ją lub zacznij nowe uruchomienie.",
             accepted: "Zmiana działa. Obejmuje wszystko, co jeszcze się nie zaczęło.",

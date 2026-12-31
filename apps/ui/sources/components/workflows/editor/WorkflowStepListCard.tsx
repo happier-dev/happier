@@ -42,6 +42,8 @@ export function WorkflowStepListCard(props: Readonly<{
   issue: string | null;
   /** A selected Run's state word for this step. */
   accessory?: React.ReactNode;
+  /** What the host says about this step, on lines of their own under its name. */
+  foot?: React.ReactNode;
   onOpen: (blockId: string, anchorRef: React.RefObject<View | null>) => void;
   registerPromptRef?: (blockId: string, focus: (() => void) | null) => void;
   testIDPrefix: string;
@@ -105,8 +107,9 @@ export function WorkflowStepListCard(props: Readonly<{
         {props.accessory ?? null}
         <WorkflowBlockActionsMenu blockLabel={name} actions={props.actions} testID={`${rowPrefix}-actions`} />
       </View>
-      {condition === null && props.issue === null ? null : (
+      {condition === null && props.issue === null && props.foot == null ? null : (
         <View style={workflowEditorStyles.stepCardFoot}>
+          {props.foot}
           {condition}
           {props.issue === null ? null : (
             <Text testID={`${rowPrefix}-issue`} style={workflowEditorStyles.issueText}>{props.issue}</Text>

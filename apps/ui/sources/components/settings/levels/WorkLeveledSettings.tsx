@@ -7,6 +7,7 @@ import {
 import { SessionAuthoringChipTrigger } from '@/components/sessions/authoring/controls/SessionAuthoringChipTrigger';
 import { SessionAuthoringFieldMark } from '@/components/sessions/authoring/controls/SessionAuthoringControls';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { FieldValueText } from '@/components/ui/forms/FieldValueText';
 import { t } from '@/text';
 
 import { LeveledSettingField } from './LeveledSettingField';
@@ -143,7 +144,8 @@ export function WorkSettingField<Id extends WorkflowSettingId>(props: Readonly<{
     next: WorkSettingDecision<Id>;
     names: LeveledSettingNames;
     onChange: (settings: LeveledSettingChoicesV1 | undefined) => void;
-    disabled?: boolean;
+    /** The value alone, for somebody who can't change it. */
+    readOnly?: boolean;
     testID: string;
 }>) {
     const [open, setOpen] = React.useState(false);
@@ -151,10 +153,13 @@ export function WorkSettingField<Id extends WorkflowSettingId>(props: Readonly<{
     const { words, work } = WORKFLOW_SETTINGS[id];
     const value = decision.state === 'known' ? decision.value : null;
     const values = optionsWith(id, value);
+    const detail = value ? words.field(value) : decision.state === 'unreadable' ? t('leveledSettings.source.unreadable') : t('common.default');
+    const secondary = decision.state === 'known' && decision.source === 'default' ? t('common.default') : null;
+    if (props.readOnly === true) return <FieldValueText testID={props.testID}>{secondary === null ? detail : `${detail} \u00b7 ${secondary}`}</FieldValueText>;
     return <LeveledSettingField testID={props.testID} title={t(work.title)}
-        detail={value ? words.field(value) : decision.state === 'unreadable' ? t('leveledSettings.source.unreadable') : t('common.default')}
+        detail={detail}
         quiet={value === null}
-        secondary={decision.state === 'known' && decision.source === 'default' ? t('common.default') : null}
+        secondary={secondary}
         options={values.all.map(option => ({ id: option.id, title: words.field(option.value) }))}
         selectedId={values.selectedId}
         back={hasOwnWorkSetting(settings, id) ? {
@@ -162,7 +167,7 @@ export function WorkSettingField<Id extends WorkflowSettingId>(props: Readonly<{
                 : t('leveledSettings.work.useDefault'),
             onBack: () => props.onChange(withoutLeveledSettingChoice(settings, id)),
         } : undefined}
-        disabled={props.disabled} open={open} onOpenChange={setOpen}
+        open={open} onOpenChange={setOpen}
         onSelect={selected => {
             const option = values.all.find(candidate => candidate.id === selected);
             if (option) props.onChange({ ...settings, [id]: option.value });

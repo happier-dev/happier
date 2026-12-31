@@ -27510,6 +27510,7 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
             reaches: ({ count }: { count: number }) => count === 1 ? "仍會影響 1 項" : `仍會影響 ${count} 項`,
             tooLate: "太晚了，它已經開始",
             fixed: "這次執行中不能變更",
+            outputOnRunPage: "此步驟傳回的內容在執行頁面上。",
             needsNewStart: "需要重新開始",
             needsNewStartBody: "進行中的執行無法接受這項變更。請復原，或開始新的執行。",
             accepted: "變更已生效，適用於所有尚未開始的內容。",

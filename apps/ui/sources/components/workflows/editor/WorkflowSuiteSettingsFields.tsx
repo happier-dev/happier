@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import type { SessionAuthoringControlFacts } from '@/components/sessions/authoring/controls/sessionAuthoringFieldControls';
+import { FieldValueText } from '@/components/ui/forms/FieldValueText';
 import { Switch } from '@/components/ui/forms/Switch';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -51,8 +52,9 @@ export function WorkflowSuiteSettingsFields(props: Readonly<{
     const row = (key: string, label: string, note: string, on: boolean, set: (on: boolean, draft: WorkflowEditorDraft) => WorkflowEditorDraft, more: React.ReactNode = null) =>
         renderWorkflowCardFieldRow(key, label,
             <View style={styles.field}>
-                <Switch testID={`${props.testIDPrefix}-${key}`} accessibilityLabel={label} accessibilityHint={note} value={on}
-                    disabled={!props.editable} onValueChange={(next) => props.onChange(set(next, props.draftStore.get()))} />
+                {props.editable ? <Switch testID={`${props.testIDPrefix}-${key}`} accessibilityLabel={label} accessibilityHint={note} value={on}
+                    onValueChange={(next) => props.onChange(set(next, props.draftStore.get()))} />
+                    : <FieldValueText testID={`${props.testIDPrefix}-${key}`}>{t(on ? 'common.on' : 'common.off')}</FieldValueText>}
                 <Text style={styles.note}>{note}</Text>
                 {more}
             </View>, 2);

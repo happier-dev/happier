@@ -22,6 +22,7 @@ import type { AgentInputChipPickerOption } from '@/components/sessions/agentInpu
 import { Text, TextInput } from '@/components/ui/text/Text';
 import { resolveFieldBoxColors } from '@/components/ui/forms/fieldBox';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
+import { FieldValueText } from '@/components/ui/forms/FieldValueText';
 import { renderDropdownItemTriggerRightElement } from '@/components/ui/forms/dropdown/renderDropdownItemTriggerRightElement';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { Item } from '@/components/ui/lists/Item';
@@ -219,6 +220,7 @@ export function SessionAuthoringOptionChip(props: Readonly<{
         />
     );
     const openDemand = open ? props.openDemand : null;
+    if (props.presentation === 'values') return <FieldValueText testID={props.testID}>{currentLabel}</FieldValueText>;
     if (props.presentation === 'selects') {
         // The bordered field select, unlabelled: the host's group names the set (WF-REDESIGN-1116 change b).
         return (
@@ -374,7 +376,7 @@ function SessionAuthoringFieldControl(props: Readonly<{
                     value={values.connectedServices}
                     onChange={(bindings) => onChangeField('connectedServices', bindings)}
                     chipRenderContext={props.chipRenderContext}
-                    trigger={props.presentation === 'selects' ? 'select' : 'chip'}
+                    trigger={props.presentation === 'selects' ? 'select' : props.presentation === 'values' ? 'value' : 'chip'}
                     testID={`${testID}-connected-services`}
                 />
             );
@@ -387,12 +389,15 @@ function SessionAuthoringFieldControl(props: Readonly<{
                     value={values.capabilitySelection}
                     onChange={(selection) => onChangeField('capabilitySelection', selection)}
                     chipRenderContext={props.chipRenderContext}
-                    trigger={props.presentation === 'selects' ? 'select' : 'chip'}
+                    trigger={props.presentation === 'selects' ? 'select' : props.presentation === 'values' ? 'value' : 'chip'}
+                    // Read beside its field's name, nothing chosen says so rather than repeating that name.
+                    {...(props.presentation === 'values' ? { unsetLabel: t('workflows.page.blocks.notSet') } : {})}
                     testID={`${testID}-mcp`}
                 />
             );
 
         case 'text':
+            if (props.presentation === 'values') return <FieldValueText testID={testID}>{control.value || t('workflows.page.blocks.notSet')}</FieldValueText>;
             return (
                 <TextInput
                     testID={`${testID}-input`}
@@ -406,6 +411,9 @@ function SessionAuthoringFieldControl(props: Readonly<{
             );
 
         case 'toolList':
+            if (props.presentation === 'values') return <FieldValueText testID={testID}>
+                {formatSessionAuthoringToolList(control.value) || t('workflows.page.blocks.notSet')}
+            </FieldValueText>;
             return (
                 <SessionAuthoringToolListInput
                     boxed={props.presentation === 'selects'}
@@ -442,7 +450,7 @@ function SessionAuthoringFieldControl(props: Readonly<{
             );
             // A preserved value states its repair beside the chip; the fields
             // presentation states it as the row's description instead.
-            if (control.preserved === undefined || props.presentation === 'fields') return chip;
+            if (control.preserved === undefined || props.presentation === 'fields' || props.presentation === 'values') return chip;
             return (
                 <View style={styles.preservedChip}>
                     {chip}
@@ -481,7 +489,7 @@ function SessionAuthoringFieldControl(props: Readonly<{
  * outside the composer that names the set in its own group ("Who runs it").
  * All present the same field models and open the same pickers.
  */
-export type SessionAuthoringControlsPresentation = 'chips' | 'fields' | 'selects';
+export type SessionAuthoringControlsPresentation = 'chips' | 'fields' | 'selects' | 'values';
 
 export type SessionAuthoringLeadingEngineOption = Readonly<{
     /** This choice means "not set here", so a form reads it as quietly as its other unset rows. */
@@ -552,7 +560,7 @@ export type SessionAuthoringControlsProps = Readonly<{
     /** The `fields` presentation: a row's leading mark and what it decides, for a host whose rows carry them. */
     fieldRows?: Readonly<Partial<Record<SessionAuthoringFieldId, Readonly<{ icon?: React.ReactNode; description?: string }>>>>;
     /**
-     * `selects` in a host with its own label track (a workflow's More settings): each field on a row
+     * `selects` or `values` in a host with its own label track (a workflow's More settings): each field on a row
      * the host draws from the field's canonical title and its field select, as Machine and Folder are.
      */
     renderFieldRow?: (field: SessionAuthoringFieldId, title: string, control: React.ReactNode) => React.ReactNode;
@@ -853,8 +861,8 @@ export function SessionAuthoringControls(props: SessionAuthoringControlsProps): 
         const upTo = at < 0 ? fields.length : at + 1;
         return <>{fields.slice(0, upTo)}{after?.options}{fields.slice(upTo)}{props.trailing}</>;
     };
-    // `selects` on a host's label track: the row names the field with its canonical title.
-    const inRow = (field: SessionAuthoringFieldId, control: React.ReactNode): React.ReactNode => presentation !== 'selects' || renderFieldRow === undefined
+    // `selects` and `values` on a host's label track: the row names the field with its canonical title.
+    const inRow = (field: SessionAuthoringFieldId, control: React.ReactNode): React.ReactNode => (presentation !== 'selects' && presentation !== 'values') || renderFieldRow === undefined
         ? control
         : <React.Fragment key={field}>{renderFieldRow(field, resolveSessionAuthoringFieldTitle(field,
             findSessionAuthoringAgentTargetOption(facts.agentTargets, props.values.agentTarget)) ?? field, control)}</React.Fragment>;
@@ -894,7 +902,9 @@ export function SessionAuthoringControls(props: SessionAuthoringControlsProps): 
                         controlId="engine" title={t('workflows.page.sections.agentTitle')}
                         options={[]} pickerOptions={enginePicker.options}
                         selectedOptionId={leadingSelection?.option.id ?? enginePicker.selectedOptionId ?? ''}
-                        valueLabel={leadingSelection?.valueLabel ?? engineSummary}
+                        // Somebody who can only read isn't asked to choose one.
+                        valueLabel={leadingSelection?.valueLabel ?? (presentation === 'values' && !props.engine && !props.values.agentTarget
+                            ? t('workflows.page.blocks.notSet') : engineSummary)}
                         quietValue={leadingSelection?.quiet === true}
                         // The Session list's own agent mark, read on the picker's Machine (it knows Machine-contributed Agents).
                         {...(leadingSelection === null && agentId !== null ? { leading: <SessionAgentCatalogIdentityIcon agentId={agentId}
@@ -907,6 +917,9 @@ export function SessionAuthoringControls(props: SessionAuthoringControlsProps): 
                         onSelect={enginePicker.onSelect} testID={`${testIDPrefix}-${engineField}`}
                         openDemand={<>{enginePicker.readinessDemand}{props.engineOpenDemand}</>}
                     />;
+                    if (presentation === 'values' && renderFieldRow !== undefined) {
+                        return <React.Fragment key={field}>{renderFieldRow(field, t('workflows.page.sections.agentTitle'), rendered)}</React.Fragment>;
+                    }
                     return presentation !== 'fields' || props.engineFieldTitle === null ? <React.Fragment key={field}>{rendered}</React.Fragment>
                         : <Item key={field} testID={`${testIDPrefix}-${engineField}-row`}
                             title={props.engineFieldTitle === undefined ? t('workflows.page.sections.agentTitle') : props.engineFieldTitle} mode="info"
@@ -951,6 +964,8 @@ export function SessionAuthoringControls(props: SessionAuthoringControlsProps): 
                     return props.engineChipBeside === true && (isNeverOfferedHere(control)
                         || (control.kind === 'unavailable' && control.reason === 'feature_disabled')) ? null : rendered;
                 }
+                // What nobody can choose here has no value to read either.
+                if (presentation === 'values') return control.kind === 'unavailable' ? null : inRow(field, rendered);
                 // A row of field selects, like a form, holds only the decisions this subject has (see below).
                 if (presentation === 'selects') return control.kind === 'unavailable' && (control.reason === 'not_supported_on_target'
                     || control.reason === 'agent_has_no_options' || control.reason === 'owned_by_host'

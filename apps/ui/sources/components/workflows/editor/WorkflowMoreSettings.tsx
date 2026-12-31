@@ -24,6 +24,7 @@ import type {
 import { useRoleCatalog } from '@/components/roles/catalog/useRoleCatalog';
 import { SESSION_COMPOSER_CHIP_FIELDS } from '@/components/sessions/new/sessionComposerChipFields';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
+import { FieldValueInsetContext, FieldValueText } from '@/components/ui/forms/FieldValueText';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
@@ -102,10 +103,6 @@ const styles = StyleSheet.create((theme) => ({
   note: {
     ...Typography.variant('meta'),
     color: theme.colors.text.tertiary,
-  },
-  readOnlyValue: {
-    ...Typography.variant('label'),
-    color: theme.colors.text.primary,
   },
   dispatchField: { gap: theme.space.s4 },
 }));
@@ -287,7 +284,7 @@ export function WorkflowMoreSettings(
           )}
           {/* Each field on the card's label track, named by its canonical title (round 1116b review). */}
           <SessionAuthoringControls
-            presentation="selects"
+            presentation={readOnly ? 'values' : 'selects'}
             renderFieldRow={renderWorkflowCardFieldRow}
             disabled={readOnly}
             fields={MORE_SESSION_FIELDS}
@@ -311,10 +308,9 @@ export function WorkflowMoreSettings(
             editable={!readOnly} reveal={reveal} testIDPrefix={id} />
           {props.description === undefined && props.onChangeDescription === undefined ? null
             : renderWorkflowCardFieldRow('description', t('workflows.page.descriptionLabel'),
-              <FieldTextInput
+              readOnly || props.onChangeDescription === undefined ? <FieldValueText testID={`${id}-description`}>{props.description?.trim() || t('workflows.page.blocks.notSet')}</FieldValueText> : <FieldTextInput
                 value={props.description ?? ''}
                 multiline
-                editable={!readOnly && props.onChangeDescription !== undefined}
                 placeholder={t('workflows.page.descriptionPlaceholder')}
                 accessibilityLabel={t('workflows.page.descriptionLabel')}
                 onChangeText={(next) => props.onChangeDescription?.(next)}
@@ -365,9 +361,9 @@ function WorkflowTriggerDispatchRows(
   return (
     <>
       {renderWorkflowCardFieldRow('priority', t('workflows.page.sections.priorityRow'), dispatch.onChange === undefined ? (
-        <Text testID={`${id}-priority-readonly`} style={styles.readOnlyValue}>
+        <FieldValueText testID={`${id}-priority-readonly`}>
           {dispatch.priority === 'high' ? t('workflows.page.sections.priorityHigh') : t('workflows.page.sections.priorityNormal')}
-        </Text>
+        </FieldValueText>
       ) : (
         <View style={styles.dispatchField}>
           <SegmentedTabBar<AutomationV3RulePriority>
@@ -382,11 +378,12 @@ function WorkflowTriggerDispatchRows(
           <Text style={styles.note}>{t('workflows.page.sections.priorityNote')}</Text>
         </View>
       ))}
-      {renderWorkflowCardFieldRow('concurrency', t('workflows.page.sections.concurrencyRow'), (
+      {renderWorkflowCardFieldRow('concurrency', t('workflows.page.sections.concurrencyRow'), dispatch.onChange === undefined ? (
+        <FieldValueText testID={`${id}-concurrency`}>{savedText || t('workflows.page.sections.concurrencyNoLimit')}</FieldValueText>
+      ) : (
         <View style={styles.dispatchField}>
           <FieldTextInput
             value={text}
-            editable={dispatch.onChange !== undefined}
             placeholder={t('workflows.page.sections.concurrencyNoLimit')}
             accessibilityLabel={t('workflows.page.sections.concurrencyRow')}
             keyboardType="number-pad"
@@ -420,13 +417,15 @@ function WorkflowRolesValue(
   const [open, setOpen] = React.useState(false);
   const anchorRef = React.useRef<React.ComponentRef<typeof View> | null>(null);
   useWorkflowSettingsReveal(anchorRef, 'roles', props.reveal);
+  const valueInset = React.useContext(FieldValueInsetContext);
   return (
     <>
       <View
         ref={anchorRef}
         testID={`${props.testID}-row`}
         collapsable={false}
-        style={{ alignSelf: 'flex-start' }}
+        // Level with its name, as every other value on the card.
+        style={{ alignSelf: 'flex-start', paddingVertical: valueInset }}
       >
         <HappierPressable
           testID={props.testID}
