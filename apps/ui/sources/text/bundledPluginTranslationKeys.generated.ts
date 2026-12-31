@@ -10658,6 +10658,9 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.approval.configured.single'
     | 'plugins.triage.approval.configured.start'
     | 'plugins.triage.approval.configured.title'
+    | 'plugins.triage.cameBack.answer'
+    | 'plugins.triage.cameBack.comment'
+    | 'plugins.triage.cameBack.commentLine'
     | 'plugins.triage.cameBack.earlierCode'
     | 'plugins.triage.cameBack.title'
     | 'plugins.triage.comparison.choose'
@@ -11211,18 +11214,26 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.stands.byYou'
     | 'plugins.triage.stands.changesRequested'
     | 'plugins.triage.stands.closeIssue'
+    | 'plugins.triage.stands.closeNamed'
     | 'plugins.triage.stands.deploy'
     | 'plugins.triage.stands.deployFailed'
     | 'plugins.triage.stands.deployed'
     | 'plugins.triage.stands.deploying'
+    | 'plugins.triage.stands.doneLeftOpen'
     | 'plugins.triage.stands.issueClosed'
+    | 'plugins.triage.stands.issueOpen'
+    | 'plugins.triage.stands.issueStillOpen'
     | 'plugins.triage.stands.label'
     | 'plugins.triage.stands.merge'
+    | 'plugins.triage.stands.mergeLeftOpen'
     | 'plugins.triage.stands.merged'
     | 'plugins.triage.stands.merging'
+    | 'plugins.triage.stands.moveNamed'
+    | 'plugins.triage.stands.namedStillOpen'
     | 'plugins.triage.stands.notMerged'
     | 'plugins.triage.stands.review'
     | 'plugins.triage.stands.reviewed'
+    | 'plugins.triage.stands.stillOpen'
     | 'plugins.triage.stands.takenBack'
     | 'plugins.triage.stands.waitsFor'
     | 'plugins.triage.status.abandoned'
@@ -11323,6 +11334,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.surface.actions.blocker.instruction'
     | 'plugins.triage.surface.actions.blocker.label'
     | 'plugins.triage.surface.actions.cancel'
+    | 'plugins.triage.surface.actions.changesDefaults'
     | 'plugins.triage.surface.actions.close'
     | 'plugins.triage.surface.actions.configure'
     | 'plugins.triage.surface.actions.conflict'
@@ -11349,11 +11361,13 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.surface.actions.field.promptMissing'
     | 'plugins.triage.surface.actions.field.promptNone'
     | 'plugins.triage.surface.actions.field.promptRequiresSession'
+    | 'plugins.triage.surface.actions.field.takesTask'
     | 'plugins.triage.surface.actions.field.workspaceMode'
     | 'plugins.triage.surface.actions.findSession'
     | 'plugins.triage.surface.actions.fixDeploy'
     | 'plugins.triage.surface.actions.form.create'
     | 'plugins.triage.surface.actions.form.update'
+    | 'plugins.triage.surface.actions.handoverDefaults'
     | 'plugins.triage.surface.actions.investigateRun'
     | 'plugins.triage.surface.actions.linkOnly'
     | 'plugins.triage.surface.actions.linkTask'
@@ -11507,6 +11521,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.surface.detail.agent.work'
     | 'plugins.triage.surface.detail.agent.workUnnamed'
     | 'plugins.triage.surface.detail.agent.working'
+    | 'plugins.triage.surface.detail.chooseJob'
     | 'plugins.triage.surface.detail.connection'
     | 'plugins.triage.surface.detail.entryAbsent'
     | 'plugins.triage.surface.detail.entryIdentity'
@@ -11605,6 +11620,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.surface.detail.tab.session'
     | 'plugins.triage.surface.detail.tabs'
     | 'plugins.triage.surface.detail.taskDeleted'
+    | 'plugins.triage.surface.detail.trackerUnavailable'
+    | 'plugins.triage.surface.detail.trackerUnavailableUnnamed'
     | 'plugins.triage.surface.detail.type'
     | 'plugins.triage.surface.detail.via'
     | 'plugins.triage.surface.drop.linkSession'
@@ -23431,6 +23448,9 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.approval.configured.single",
   "plugins.triage.approval.configured.start",
   "plugins.triage.approval.configured.title",
+  "plugins.triage.cameBack.answer",
+  "plugins.triage.cameBack.comment",
+  "plugins.triage.cameBack.commentLine",
   "plugins.triage.cameBack.earlierCode",
   "plugins.triage.cameBack.title",
   "plugins.triage.comparison.choose",
@@ -23984,18 +24004,26 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.stands.byYou",
   "plugins.triage.stands.changesRequested",
   "plugins.triage.stands.closeIssue",
+  "plugins.triage.stands.closeNamed",
   "plugins.triage.stands.deploy",
   "plugins.triage.stands.deployFailed",
   "plugins.triage.stands.deployed",
   "plugins.triage.stands.deploying",
+  "plugins.triage.stands.doneLeftOpen",
   "plugins.triage.stands.issueClosed",
+  "plugins.triage.stands.issueOpen",
+  "plugins.triage.stands.issueStillOpen",
   "plugins.triage.stands.label",
   "plugins.triage.stands.merge",
+  "plugins.triage.stands.mergeLeftOpen",
   "plugins.triage.stands.merged",
   "plugins.triage.stands.merging",
+  "plugins.triage.stands.moveNamed",
+  "plugins.triage.stands.namedStillOpen",
   "plugins.triage.stands.notMerged",
   "plugins.triage.stands.review",
   "plugins.triage.stands.reviewed",
+  "plugins.triage.stands.stillOpen",
   "plugins.triage.stands.takenBack",
   "plugins.triage.stands.waitsFor",
   "plugins.triage.status.abandoned",
@@ -24096,6 +24124,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.surface.actions.blocker.instruction",
   "plugins.triage.surface.actions.blocker.label",
   "plugins.triage.surface.actions.cancel",
+  "plugins.triage.surface.actions.changesDefaults",
   "plugins.triage.surface.actions.close",
   "plugins.triage.surface.actions.configure",
   "plugins.triage.surface.actions.conflict",
@@ -24122,11 +24151,13 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.surface.actions.field.promptMissing",
   "plugins.triage.surface.actions.field.promptNone",
   "plugins.triage.surface.actions.field.promptRequiresSession",
+  "plugins.triage.surface.actions.field.takesTask",
   "plugins.triage.surface.actions.field.workspaceMode",
   "plugins.triage.surface.actions.findSession",
   "plugins.triage.surface.actions.fixDeploy",
   "plugins.triage.surface.actions.form.create",
   "plugins.triage.surface.actions.form.update",
+  "plugins.triage.surface.actions.handoverDefaults",
   "plugins.triage.surface.actions.investigateRun",
   "plugins.triage.surface.actions.linkOnly",
   "plugins.triage.surface.actions.linkTask",
@@ -24280,6 +24311,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.surface.detail.agent.work",
   "plugins.triage.surface.detail.agent.workUnnamed",
   "plugins.triage.surface.detail.agent.working",
+  "plugins.triage.surface.detail.chooseJob",
   "plugins.triage.surface.detail.connection",
   "plugins.triage.surface.detail.entryAbsent",
   "plugins.triage.surface.detail.entryIdentity",
@@ -24378,6 +24410,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.surface.detail.tab.session",
   "plugins.triage.surface.detail.tabs",
   "plugins.triage.surface.detail.taskDeleted",
+  "plugins.triage.surface.detail.trackerUnavailable",
+  "plugins.triage.surface.detail.trackerUnavailableUnnamed",
   "plugins.triage.surface.detail.type",
   "plugins.triage.surface.detail.via",
   "plugins.triage.surface.drop.linkSession",
