@@ -2,7 +2,8 @@ import { isNextTurnHostInput, isNextTurnReturnedAnswer } from '@/sync/domains/se
 import { PENDING_MESSAGE_COLLAPSED_LINES, PENDING_QUEUE_MAX_HEIGHT_PX } from './pendingQueueContentClipping';
 import { isSessionRuntimeRunning } from '@/sync/domains/session/attention/runtimePresentation';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { isHostSentLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
+import { isContinuationLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
+import { readHostManagerNotice, type HostManagerNotice } from '@happier-dev/session-core/messages';
 import { PendingNativeAnswerRefusalV1Schema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { executeSessionMessageReactionAction } from '@/components/sessions/transcript/reactions/executeSessionMessageReactionAction';
 import { reportMessageReactionMutationOutcome } from '@/components/sessions/transcript/reactions/MessageReactions';
@@ -166,9 +167,9 @@ const MESSAGE_ACTION_HIT_REACH = Object.freeze({
 });
 
 /** Words Happier sent, as the quiet line their committed row will be. */
-function PendingHostInputRow(props: Readonly<{ localId: string | null; text: string }> & Omit<React.ComponentProps<typeof TranscriptEventRow>, 'event'>) {
-    const { localId, text, ...row } = props;
-    const message = useManagerNoticeText(localId, row.serverId) ?? text;
+function PendingHostInputRow(props: Readonly<{ notice: HostManagerNotice | null; text: string }> & Omit<React.ComponentProps<typeof TranscriptEventRow>, 'event'>) {
+    const { notice, text, ...row } = props;
+    const message = useManagerNoticeText(notice, row.serverId) ?? text;
     return <TranscriptEventRow {...row} event={{ type: 'message', message }} />;
 }
 
@@ -790,6 +791,8 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
         // nothing that reads or delivers the content is offered until the real text arrives.
         const isContentLoading = message.pendingDecryption?.kind === 'loading';
         const isHostFollowInput = presentation.isHostInput;
+        const managerNotice = isHostFollowInput ? readHostManagerNotice({ localId: message.localId, meta: readPendingMessageMeta(message) }) : null;
+        const isHostNotice = managerNotice !== null || isContinuationLocalId(message.localId);
         const hostStatusInline = hostStatusReadsInline(presentation, phone);
         // A new Bot's first-run seed is the host's line: the person never copies, edits or resends it as their words,
         // and a delivery that cannot run is the Session's failure, said once by its delivery presenter.
@@ -1215,11 +1218,11 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                             }
                             : null)}
                     >
-                        {!fillsRow && (!isHostFollowInput || isHostOnboarding || isHostSentLocalId(message.localId)) && <SessionMessageAccountByline
+                        {!fillsRow && (!isHostFollowInput || isHostOnboarding || isHostNotice) && <SessionMessageAccountByline
                             messageId={message.id}
                             actor={message.accountActor}
                             viewerScope={accountActorViewerScope}
-                            hasOtherNamedCollaborator={authorship.hasOtherNamedCollaborator && !isHostSentLocalId(message.localId)}
+                            hasOtherNamedCollaborator={authorship.hasOtherNamedCollaborator && !isHostNotice}
                             sentByAgent={presentation.sentByAgent}
                         />}
                         {presentation.returnedAnswer ? null : <MessageProvenanceAttribution message={pendingMessageAsUserText(message)} serverId={props.serverId} />}
@@ -1295,7 +1298,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                                         count={presentation.aggregate ? presentation.count : undefined}
                                         messageId={message.id} sessionId={props.sessionId} serverId={props.serverId} createdAt={message.createdAt} />
                                 ) : isHostFollowInput ? (
-                                    <PendingHostInputRow localId={message.localId} text={text}
+                                    <PendingHostInputRow notice={managerNotice} text={text}
                                         messageId={message.id} sessionId={props.sessionId} serverId={props.serverId} createdAt={message.createdAt} />
                                 ) : workerUpdate ? (
                                     <PendingWorkerUpdate message={message} sessionId={props.sessionId} serverId={props.serverId} />
@@ -1461,6 +1464,8 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
         }
         const text = getPendingText(message, accountActorViewerScope).trim();
         const { isHostInput: isHostFollowInput, followInput, returnedAnswer, quotedAnswer, workerUpdate, sentByAgent } = resolvePendingMessageContentPresentation(message);
+        const managerNotice = isHostFollowInput ? readHostManagerNotice({ localId: message.localId, meta: readPendingMessageMeta(message) }) : null;
+        const isHostNotice = managerNotice !== null || isContinuationLocalId(message.localId);
         const fillsRow = quotedAnswer !== null || workerUpdate;
         const menuKey = `discarded:${message.id}`;
         const menuOpen = openMenuKey === menuKey;
@@ -1550,11 +1555,11 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                             }
                             : null)}
                     >
-                        {!fillsRow && (!isHostFollowInput || isHostSentLocalId(message.localId)) && <SessionMessageAccountByline
+                        {!fillsRow && (!isHostFollowInput || isHostNotice) && <SessionMessageAccountByline
                             messageId={message.id}
                             actor={message.accountActor}
                             viewerScope={accountActorViewerScope}
-                            hasOtherNamedCollaborator={authorship.hasOtherNamedCollaborator && !isHostSentLocalId(message.localId)}
+                            hasOtherNamedCollaborator={authorship.hasOtherNamedCollaborator && !isHostNotice}
                             sentByAgent={sentByAgent}
                         />}
                         {returnedAnswer ? null : <MessageProvenanceAttribution message={pendingMessageAsUserText(message)} serverId={props.serverId} />}
@@ -1597,7 +1602,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                         >
                             {followInput ? <TranscriptFollowSourceNotice followInput={followInput}
                                 messageId={message.id} sessionId={props.sessionId} serverId={props.serverId} createdAt={message.createdAt} />
-                                : isHostFollowInput ? <PendingHostInputRow localId={message.localId} text={text}
+                                : isHostFollowInput ? <PendingHostInputRow notice={managerNotice} text={text}
                                 messageId={message.id} sessionId={props.sessionId} serverId={props.serverId} createdAt={message.createdAt} />
                                 : workerUpdate ? <PendingWorkerUpdate message={message} sessionId={props.sessionId} serverId={props.serverId} /> : <Text numberOfLines={collapsedLines} style={{ color: theme.colors.text.primary, ...Typography.default() }}>
                                 {text}

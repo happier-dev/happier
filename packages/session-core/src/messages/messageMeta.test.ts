@@ -1,5 +1,50 @@
 import { describe, it, expect } from 'vitest';
+import {
+    buildProtectedSessionInputTextRecordV1,
+    buildTrustedHostSessionInputAdmissionV1,
+    projectSettledSessionInputMeta,
+    settleSessionInputRequest,
+    SESSION_MESSAGE_PROVENANCE_META_KEY,
+} from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { deriveManagerNoticeLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
+import { readPublishedSessionTranscript } from '../transcript/publishedTranscript.js';
+import { isHostSentInput, isHostWrittenInput } from './hostAuthoredInput.js';
 import { buildOutgoingMessageMeta } from "./messageMeta.js";
+
+describe('host-authored input', () => {
+    const localId = deriveManagerNoticeLocalId({ sessionId: 'child', version: 1, managerSessionId: null });
+    const admission = buildTrustedHostSessionInputAdmissionV1('agent');
+    const pending = buildProtectedSessionInputTextRecordV1({ text: 'You were detached from your manager.', admission });
+    const inputAdmissionReceipt = { v: 1, issuer: 'authenticatedAccount', actorAccountId: 'owner', sessionRelationship: 'owner' };
+    const authority = settleSessionInputRequest({ request: admission.request, currentSessionPermissionCeiling: 'default', inputAdmissionReceipt });
+    const deliveredMeta = projectSettledSessionInputMeta({
+        meta: pending.meta, request: admission.request, authority, inputAdmissionReceipt,
+    });
+
+    it('recognizes the real manager notice with its waiting request or delivered authority', () => {
+        for (const meta of [pending.meta, deliveredMeta]) {
+            expect(isHostSentInput({ localId, meta })).toBe(true);
+            expect(isHostWrittenInput({ localId, meta })).toBe(true);
+        }
+    });
+
+    it.each([
+        undefined,
+        { [SESSION_MESSAGE_PROVENANCE_META_KEY]: { v: 1, kind: 'happierSession', sourceSessionId: 'lead', via: 'mcp' } },
+        { ...deliveredMeta, sentFrom: 'web' },
+    ])('preserves ordinary words with a notice id in the published transcript (%j)', (meta) => {
+        const raw = { ...pending, content: { type: 'text', text: 'Please continue with the review.' }, meta };
+        const transcript = readPublishedSessionTranscript([{ id: 'ordinary', seq: 1, localId, createdAt: 1, raw }]);
+        expect(transcript.messages).toMatchObject([{ kind: 'user-text', text: raw.content.text }]);
+    });
+
+    it('keeps the delivered manager prompt out of the published transcript', () => {
+        const raw = { ...pending, meta: deliveredMeta };
+        const transcript = readPublishedSessionTranscript([{ id: 'notice', seq: 1, localId, createdAt: 1, raw }]);
+        expect(transcript.normalizedMessages).toHaveLength(1);
+        expect(transcript.messages).toEqual([]);
+    });
+});
 
 describe('buildOutgoingMessageMeta', () => {
     it('does not include model fields by default', () => {

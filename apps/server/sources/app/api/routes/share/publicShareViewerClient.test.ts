@@ -760,7 +760,7 @@ describe("isolated public viewer browser boundary", () => {
         const hostLine = (id: string, seq: number, localId: string, text: string, extra: Partial<SessionInputRequestV1> = {}) => {
             const { permission: _requested, ...request } = { ...admission.request, ...extra };
             return { id, publishedSessionId: 'session', seq, localId, createdAt: seq, reference: null,
-                raw: { role: 'user', content: { type: 'text', text }, meta: { happierProvenanceV1: admission.provenance,
+                raw: { role: 'user', content: { type: 'text', text }, meta: { happierProvenanceV1: admission.provenance, sentFrom: 'cli', source: 'ui',
                     ...withSessionInputAuthorityV1({}, { ...request, permission: { admittedPermissionCeiling: 'default' } }) } } };
         };
         const person = (id: string, seq: number, text: string) => ({ id, publishedSessionId: 'session', seq, localId: id, createdAt: seq, reference: null,
@@ -772,18 +772,20 @@ describe("isolated public viewer browser boundary", () => {
             hostLine('receipt', 2, 'approval-result:internal-approval-id', receipt),
             hostLine('follow', 3, 'follow-1', 'Worker internal-worker-id finished.', { followDeliveryV1: { v: 1, delivery: 'next_turn',
                 original: { sourceSessionId: 'internal-worker-id', sourceTurn: { id: 'turn-1', status: 'completed' } }, event: { kind: 'finished' } } }),
-            { ...person('manager', 4, 'Session internal-manager-id manages you now.'),
-                localId: deriveManagerNoticeLocalId({ sessionId: 'session', version: 1, managerSessionId: 'internal-manager-id' }) },
+            hostLine('manager', 4, deriveManagerNoticeLocalId({ sessionId: 'session', version: 1, managerSessionId: 'internal-manager-id' }),
+                'Session internal-manager-id manages you now.'),
             hostLine('answer', 5, 'question-reply-v1:1', 'Use the blue one', { returnedAnswer: { requestSessionId: 'session', requestLocalId: 'ask',
                 outcome: 'answer', delivery: 'wake' } }),
             hostLine('agent-sent', 6, 'action-request:request-1', 'A note from a colleague’s Agent'),
             // Words that only look like a receipt stay the person's own.
             person('pasted', 7, '{"status":"executed"}'),
+            { ...person('review', 8, 'Please continue with the review.'),
+                localId: deriveManagerNoticeLocalId({ sessionId: 'session', version: 2, managerSessionId: null }) },
         ];
         const { root, elements } = createBrowserBoundary();
         renderPublicShareViewer(root as unknown as HTMLElement, { status: 'ready', title: 'Shared Session', text: '',
             messages, nextBeforeSeq: null, messagesAccessToken: null });
-        const said = ['Share the page', 'Use the blue one', 'A note from a colleague’s Agent', '{"status":"executed"}'];
+        const said = ['Share the page', 'Use the blue one', 'A note from a colleague’s Agent', '{"status":"executed"}', 'Please continue with the review.'];
         expect(openedTexts(elements)).toEqual(said);
         expect(readPublicSessionTranscriptText(messages)).toBe(said.join('\n\n'));
     });

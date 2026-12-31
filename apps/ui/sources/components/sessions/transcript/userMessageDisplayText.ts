@@ -1,4 +1,4 @@
-import type { TranscriptAccountActor, UserTextMessage } from '@happier-dev/session-core/messages';
+import { readHostManagerNotice, type HostManagerNotice, type TranscriptAccountActor, type UserTextMessage } from '@happier-dev/session-core/messages';
 import { normalizeVoiceAgentTurnTranscriptText } from '@happier-dev/agents';
 import { readConversationTurnOriginV1FromMessageMeta } from '@happier-dev/protocol/messages/structured/conversationTurnOriginV1';
 import { readSessionMessageProvenance } from '@happier-dev/protocol/sessions/messages/sessionMessageProvenanceV1';
@@ -6,7 +6,6 @@ import type { SessionReactionWakeMetaV1 } from '@happier-dev/protocol/sessions/m
 import { readSessionHostOnboardingPresentationV1 } from '@happier-dev/protocol/sessions/creation/hostOnboardingPresentationV1';
 import { scanInlineReferenceTokensV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
 import { projectInlineReferenceLabelsV1 } from '@happier-dev/protocol/sessions/messages/sessionInputReferenceProjectionV1';
-import { readManagerNoticeLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { t } from '@/text';
 import { resolveAccountActorPresentation, resolveUnknownAccountActorName } from '@/sync/domains/account/accountActorPresentation';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -71,9 +70,8 @@ function readHostOnboardingDisplayText(meta: unknown): string | null {
 }
 
 /** A manager notice is written for the Agent, in English and with Session ids; the person reads what changed. */
-export function readManagerNoticeDisplayText(localId: string | null | undefined): string | null {
-    const notice = readManagerNoticeLocalId(localId);
-    return notice && t(notice.managerSessionId === null ? 'message.managerRemoved' : 'message.managerChanged');
+export function formatManagerNoticeDisplayText(notice: HostManagerNotice): string {
+    return t(notice.managerSessionId === null ? 'message.managerRemoved' : 'message.managerChanged');
 }
 
 /**
@@ -97,8 +95,8 @@ export function prepareUserTextMessageBody(
     }
     const hostOnboarding = readHostOnboardingDisplayText(message.meta);
     if (hostOnboarding !== null) return { text: hostOnboarding, isVoiceAgentTurn };
-    const managerNotice = readManagerNoticeDisplayText(message.localId);
-    if (managerNotice !== null) return { text: managerNotice, isVoiceAgentTurn };
+    const managerNotice = readHostManagerNotice(message);
+    if (managerNotice !== null) return { text: formatManagerNoticeDisplayText(managerNotice), isVoiceAgentTurn };
     const workerUpdate = readWorkerUpdateInput(message);
     if (workerUpdate !== null) return { text: workerUpdate.result ?? workerUpdate.headline, isVoiceAgentTurn };
     // A decided approval's result is the Agent's input; the person reads a receipt, never its payload.

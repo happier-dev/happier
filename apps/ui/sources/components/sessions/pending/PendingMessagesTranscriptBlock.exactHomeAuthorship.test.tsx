@@ -1,7 +1,8 @@
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createSessionFixture, createSessionListRenderableSessionFixture, renderScreen, standardCleanup } from '@/dev/testkit';
-import { CONTINUATION_LOCAL_ID_PREFIX } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
+import { CONTINUATION_LOCAL_ID_PREFIX, deriveManagerNoticeLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
+import { buildProtectedSessionInputTextRecordV1, buildTrustedHostSessionInputAdmissionV1, SESSION_MESSAGE_PROVENANCE_META_KEY } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SessionMessageAccountActorV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageAccountActorV1';
 import { buildSessionPermissionRespondRpcParamsV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import { serveSessionActionHome } from '@/dev/testkit/harness/sessionActionHome';
@@ -157,6 +158,35 @@ describe('pending queue authorship is decided by the exact Home', () => {
         }));
 
         await vi.waitFor(() => expect(screen.findByTestId('transcript-account-attribution:p2')?.props.children).toBe('Alice'));
+    });
+
+    it('shows who wrote a waiting message with a notice id', async () => {
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const { PendingMessagesTranscriptBlock } = await import('./PendingMessagesTranscriptBlock');
+        const lead = createSessionFixture({ id: 'lead', serverId: homeA });
+        storage.getState().applySessions([{ ...lead, metadata: { ...lead.metadata!, name: 'Lead A' } }]);
+        const localId = (version: number) => deriveManagerNoticeLocalId({ sessionId: SHARED_SESSION_ID, version, managerSessionId: null });
+        const person = { ...pending('person', homeA, 'bob', 'Bob'), localId: localId(1), text: 'Words from the person' };
+        const agent = {
+            ...pending('agent', homeA, 'bob', 'Bob'), localId: localId(2), text: 'Words from the Agent',
+            rawRecord: { meta: { [SESSION_MESSAGE_PROVENANCE_META_KEY]: { v: 1, kind: 'happierSession', sourceSessionId: 'lead', via: 'mcp' } } },
+        };
+        const text = 'Words for the managed Agent';
+        const notice = {
+            ...pending('notice', homeA, 'alice', 'Alice'), localId: localId(3), text,
+            rawRecord: buildProtectedSessionInputTextRecordV1({ text, admission: buildTrustedHostSessionInputAdmissionV1('agent') }),
+        };
+        const screen = await renderScreen(<PendingMessagesTranscriptBlock
+            sessionId={SHARED_SESSION_ID} serverId={homeA} pendingMessages={[person, agent, notice]} discardedMessages={[]}
+        />);
+        await vi.waitFor(() => expect(screen.findByTestId('transcript-account-attribution:person')?.props.children).toBe('Bob'));
+        expect(screen.findByTestId('transcript-provenance-attribution:agent')?.props.accessibilityLabel)
+            .toBe(t('message.provenanceFrom', { source: 'Lead A' }));
+        const renderedWords = screen.findAllByType('MarkdownView').map((view) => view.props.markdown);
+        expect(renderedWords).toEqual(expect.arrayContaining([person.text, agent.text]));
+        expect(renderedWords).not.toContain(notice.text);
+        expect(screen.getTextContent()).toContain(t('message.managerRemoved'));
+        expect(screen.findHostByTestId('transcript-account-attribution:notice')).toBeNull();
     });
 
     it('shows the shared approver without waiting-message controls after Home accepts the answer', async () => {

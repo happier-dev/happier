@@ -5,6 +5,7 @@ import type { Message, UserTextMessage } from "@happier-dev/session-core/message
 import { installMessageViewCommonModuleMocks } from './messageViewTestHelpers';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { SessionFollowInputV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
+import { deriveManagerNoticeLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import type { SessionMessageProvenance } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { renderWorkerUpdatePromptBlockV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import type { WorkerUpdateV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
@@ -1419,12 +1420,47 @@ describe('MessageView Account attribution', () => {
                     sessionId="transcript"
                     serverId={home.id}
                     metadata={null}
-                    message={{ ...authoredMessage(home.id, 'continuation', { accountId, firstName: 'Alice' }), localId, text: 'Continue where you left off' }}
+                    message={{ ...authoredMessage(home.id, 'continuation', { accountId, firstName: 'Alice' }), localId, text: 'Continue where you left off', meta: { source: 'ui', sentFrom: _case === 'sent by Happier' ? 'cli' : 'web' } }}
                 />,
             );
             expect(screen.getTextContent()).toContain('Continue where you left off');
             expect(screen.findAllByType(UserMessageBubble)).toHaveLength(bubbles);
             expect(screen.findHostByTestId('transcript-account-attribution:continuation')?.props.accessibilityLabel).toBe(sentBy);
+        });
+
+        function deliveredManagerNoticeMeta() {
+            const { provenance, request } = buildTrustedHostSessionInputAdmissionV1('agent');
+            return {
+                ...withSessionInputAuthorityV1({}, { ...request, permission: { admittedPermissionCeiling: 'default' } }),
+                [SESSION_MESSAGE_PROVENANCE_META_KEY]: provenance,
+                sentFrom: 'cli',
+                source: 'ui',
+            };
+        }
+
+        it.each(['person', 'Agent', 'Embed visitor'] as const)('shows who wrote a message with a notice id (%s)', async (author) => {
+            const { UserMessageBubble } = await import('./UserMessageBubble');
+            const home = await seedSessionWithAudienceSignal({ hasOtherNamedCollaborator: true });
+            const lead = createSessionFixture({ id: 'lead', serverId: home.id });
+            storage.setState((state) => ({ sessions: { ...state.sessions, lead: { ...lead,
+                metadata: { ...lead.metadata!, summary: { text: 'Lead A', updatedAt: 1 } } } } }));
+            const message = {
+                ...authoredMessage(home.id, 'ordinary-message', { accountId: 'account-alice', firstName: 'Alice' }),
+                localId: deriveManagerNoticeLocalId({ sessionId: 'transcript', version: 'relation-2', managerSessionId: null }),
+                meta: author === 'Agent'
+                    ? { [SESSION_MESSAGE_PROVENANCE_META_KEY]: { v: 1, kind: 'happierSession', sourceSessionId: 'lead', via: 'mcp' } }
+                    : author === 'Embed visitor' ? { ...deliveredManagerNoticeMeta(), sentFrom: 'web' } : { sentFrom: 'web', source: 'ui' },
+            };
+            const screen = await renderScreen(<MessageView sessionId="transcript" serverId={home.id} metadata={null} message={message} />);
+            expect(screen.getTextContent()).toContain(message.text);
+            expect(screen.findAllByType(UserMessageBubble)).toHaveLength(1);
+            if (author === 'Agent') {
+                expect(screen.findHostByTestId('transcript-provenance-attribution:ordinary-message')?.props.accessibilityLabel)
+                    .toBe('message.provenanceFrom(source=Lead A)');
+            } else {
+                expect(screen.findHostByTestId('transcript-account-attribution:ordinary-message')?.props.accessibilityLabel)
+                    .toBe('message.accountActorSentBy(name=Alice)');
+            }
         });
 
         it('shows that a Session was detached from its manager as a quiet line, never as the person\u2019s words', async () => {
@@ -1434,6 +1470,7 @@ describe('MessageView Account attribution', () => {
                 <MessageView sessionId="transcript" serverId={home.id} metadata={null} message={{
                     ...authoredMessage(home.id, 'manager-notice', { accountId: 'viewer-a', firstName: 'Alice' }),
                     localId: 'manager-notice:transcript:relation-2:detached', text: 'You were detached from your manager.',
+                    meta: deliveredManagerNoticeMeta(),
                 }} />,
             );
             expect(screen.getTextContent()).toContain('message.managerRemoved');
@@ -1449,6 +1486,7 @@ describe('MessageView Account attribution', () => {
             const notice = (managerSessionId: string) => ({
                 ...authoredMessage(home.id, 'manager-notice', { accountId: 'viewer-a', firstName: 'Alice' }),
                 localId: `manager-notice:transcript:relation-3:${managerSessionId}`, text: `Your immediate manager is now Session ${managerSessionId}.`,
+                meta: deliveredManagerNoticeMeta(),
             });
             const named = await renderScreen(<MessageView sessionId="transcript" serverId={home.id} metadata={null} message={notice('lead')} />);
             expect(named.getTextContent()).toContain('message.managerChanged · Tidy the pantry');

@@ -20,7 +20,8 @@ import {
 } from './pendingMessageVisualState';
 import { INPUT_STOPPED_BEFORE_READ, PENDING_DELIVERY_BLOCKED_REASONS } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { buildSessionHostOnboardingInputV1 } from '@happier-dev/protocol/sessions';
-import { buildTrustedHostSessionInputAdmissionV1, SESSION_INPUT_REQUEST_META_KEY, SESSION_MESSAGE_PROVENANCE_META_KEY } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { deriveManagerNoticeLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
+import { buildProtectedSessionInputTextRecordV1, buildTrustedHostSessionInputAdmissionV1, SESSION_INPUT_REQUEST_META_KEY, SESSION_MESSAGE_PROVENANCE_META_KEY } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { isHostAuthoredInputMeta } from '@/sync/domains/session/input/hostAuthoredInput';
 import { writeSessionExplicitStopV1ToMetadata } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { createSessionAccessFixture } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -884,15 +885,26 @@ describe('a new Bot\'s first-run seed while it is pending', () => {
 
     it('reads the continuation Happier sends after a limit as its own quiet line, and the same words typed by a person as theirs', () => {
         const text = 'Continue where you left off';
-        const [sent] = resolvePendingMessagesPresentation([pendingMessage({ localId: 'connected-service-continuation:0123', text })]).rows;
+        const [sent] = resolvePendingMessagesPresentation([pendingMessage({ localId: 'connected-service-continuation:0123', text, rawRecord: { meta: { sentFrom: 'cli', source: 'ui' } } })]).rows;
         const [typed] = resolvePendingMessagesPresentation([pendingMessage({ text })]).rows;
         expect([sent?.isHostInput, typed?.isHostInput]).toEqual([true, false]);
     });
 
     it('reads a waiting change of manager as Happier\u2019s own quiet line', () => {
-        const [row] = resolvePendingMessagesPresentation([pendingMessage({
-            localId: 'manager-notice:child:relation-2:detached', text: 'You were detached from your manager.' })]).rows;
+        const localId = deriveManagerNoticeLocalId({ sessionId: 'child', version: 'relation-2', managerSessionId: null });
+        const text = 'You were detached from your manager.';
+        const rawRecord = buildProtectedSessionInputTextRecordV1({ text, admission: buildTrustedHostSessionInputAdmissionV1('agent') });
+        const [row] = resolvePendingMessagesPresentation([pendingMessage({ localId, text, rawRecord })]).rows;
         expect(row?.isHostInput).toBe(true);
+    });
+
+    it.each([
+        { sentFrom: 'web', source: 'ui' },
+        { [SESSION_MESSAGE_PROVENANCE_META_KEY]: { v: 1, kind: 'happierSession', sourceSessionId: 'lead', via: 'mcp' } },
+    ])('keeps waiting messages with a notice id as ordinary inputs (%j)', (meta) => {
+        const localId = deriveManagerNoticeLocalId({ sessionId: 'child', version: 'relation-2', managerSessionId: null });
+        const [row] = resolvePendingMessagesPresentation([pendingMessage({ localId, rawRecord: { meta } })]).rows;
+        expect(row?.isHostInput).toBe(false);
     });
 
     it('leaves an ordinary message the person typed as their own', () => {

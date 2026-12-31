@@ -155,7 +155,7 @@ import { TranscriptJumpAttention } from '@/components/sessions/transcript/naviga
 import { TranscriptMessageCursorAddressContext, useTranscriptMessageCursorFocused } from '@/components/sessions/transcript/messageCursor/transcriptMessageCursorStore';
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import { useManagerNoticeText } from './useManagerNoticeText';
-import { readManagerNoticeLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
+import { readHostManagerNotice, type HostManagerNotice } from '@happier-dev/session-core/messages';
 import { readExternalSessionInputProvenance } from '@/sync/domains/session/input/readExternalSessionInputProvenance';
 import { UserMessageBubble, userMessageBubbleAlignerStyle } from './UserMessageBubble';
 
@@ -776,8 +776,10 @@ export const MessageViewWithSessionCommon = React.memo(function MessageViewWithS
   );
 });
 
-function ManagerNoticeRow(props: Readonly<{ message: UserTextMessage; sessionId: string; serverId?: string | null }>) {
-  const displayText = useManagerNoticeText(props.message.localId, props.serverId);
+function ManagerNoticeRow({ notice, ...props }: Readonly<{
+  notice: HostManagerNotice; message: UserTextMessage; sessionId: string; serverId?: string | null;
+}>) {
+  const displayText = useManagerNoticeText(notice, props.serverId);
   return <TranscriptTextNoticeRow {...props} displayText={displayText ?? undefined} />;
 }
 
@@ -865,8 +867,9 @@ function RenderBlock(props: {
               serverId={props.serverId} messageId={props.message.id} createdAt={props.message.createdAt} />
           </>;
         }
-        if (readManagerNoticeLocalId(props.message.localId)) {
-          return <ManagerNoticeRow message={props.message} sessionId={props.sessionId} serverId={props.serverId} />;
+        const managerNotice = readHostManagerNotice(props.message);
+        if (managerNotice) {
+          return <ManagerNoticeRow notice={managerNotice} message={props.message} sessionId={props.sessionId} serverId={props.serverId} />;
         }
         const receipt = readApprovalResultReceipt(props.message, presentAutomaticCheckReason);
         const actionResult = receipt && 'actionResult' in receipt ? receipt.actionResult : null;

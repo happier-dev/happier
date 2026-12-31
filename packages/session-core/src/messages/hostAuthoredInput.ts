@@ -4,7 +4,7 @@ import {
     readSessionMessageProvenance,
 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { SessionInputReturnedAnswerV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { isHostSentLocalId, readActionRequestIdFromPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
+import { isContinuationLocalId, readActionRequestIdFromPendingLocalId, readManagerNoticeLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import type { SessionFollowInputV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import type { DiscussionAddressingV1 } from '@happier-dev/protocol/discussions/references';
 import type { SentFrom } from '@happier-dev/protocol/sentFrom';
@@ -97,6 +97,13 @@ export function isHostSentInput(message: Readonly<{ localId?: string | null; met
         && !request.discussionAddressing && !isWrittenInApp(message.meta);
 }
 
+export type HostManagerNotice = NonNullable<ReturnType<typeof readManagerNoticeLocalId>>;
+
+export function readHostManagerNotice(message: Readonly<{ localId?: string | null; meta?: unknown }>): HostManagerNotice | null {
+    const notice = readManagerNoticeLocalId(message.localId);
+    return notice && isHostSentInput(message) ? notice : null;
+}
+
 /** The existing admitted Follow facts distinguish a model prompt from a person's text. */
 export function readHostFollowInputMeta(meta: unknown, admittedPendingFollowInput?: SessionFollowInputV1 | null): SessionFollowInputV1 | null {
     return admittedPendingFollowInput ?? readHostInputAuthority(meta)?.followDeliveryV1 ?? null;
@@ -116,6 +123,6 @@ export function readReturnedAnswer(message: Message): SessionInputReturnedAnswer
  */
 export function isHostWrittenInput(message: Readonly<{ localId?: string | null; meta?: unknown }>,
     admittedPendingFollowInput?: SessionFollowInputV1 | null): boolean {
-    return isHostSentLocalId(message.localId)
+    return isContinuationLocalId(message.localId) || readHostManagerNotice(message) !== null
         || (!isAgentSentInput(message) && isHostAuthoredInputMeta(message.meta, admittedPendingFollowInput));
 }
