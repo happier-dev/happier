@@ -7,7 +7,7 @@ import { buildAgentEventLocalId } from '@happier-dev/protocol/sessions/messages/
 import { deriveSessionFollowInputLocalIdV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import type { WorkerUpdateFollowMatchV1 } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { isSessionAwarenessContentReadableV1 } from '@happier-dev/protocol/sessions/awareness/availability';
-import { renderSessionInputContextPromptV1, renderWorkerUpdatePromptBlockV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
+import { renderSessionInputContextPromptV1, renderWorkerUpdatePromptBlockV1, type WorkerUpdatePromptInputV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import type { SessionFollowUpdateEnvelopeV1, WorkerUpdateV1 } from '@happier-dev/protocol';
 import type { SessionFollowDiscussionPendingObservationV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -52,6 +52,11 @@ export type SessionFollowHydrateObservation = (input: Readonly<{
   SessionFollowHydratedUpdate,
   'sourceRecencyMs' | 'transcriptConsumedThroughByRenderedMessageCount' | 'pendingHumanIngress' | 'workerUpdate' | 'recheckWorkerUpdateAdmission' | 'isOriginalRequestWithdrawn' | 'isOwnSource' | 'terminalAnswerMessageId'
 >>) | null>;
+
+function withWorkerPromptTitle(worker: WorkerUpdateV1, update: SessionFollowUpdateEnvelopeV1): WorkerUpdatePromptInputV1 {
+  const sessionTitle = update.awareness.title;
+  return sessionTitle ? { ...worker, sessionTitle } : worker;
+}
 
 /** One hydrated-source decision shared by active and absent-host Follow admission. */
 export function shouldWakeForSessionFollowObservation(
@@ -99,7 +104,7 @@ export type SessionFollowPreparedContext = Readonly<{
   representedFollowLocalInputIds?: readonly string[];
   withdrawnFollowLocalInputIds?: readonly string[];
   updates: readonly SessionFollowUpdateEnvelopeV1[];
-  workerUpdates?: readonly WorkerUpdateV1[];
+  workerUpdates?: readonly WorkerUpdatePromptInputV1[];
   /** Per-worker cards share the incumbent frontier identity owner, independently of batch membership. */
   workerUpdateEvents?: readonly Readonly<{ localId: string; update: WorkerUpdateV1;
     followMatches?: readonly WorkerUpdateFollowMatchV1[]; followInputLocalId?: string }>[];
@@ -628,11 +633,15 @@ export function createSessionFollowContextReconciler(input: Readonly<{
           : update.awareness.operational.reasons.includes('blocked_input') ? 'blocked' : 'decision' }
         : { kind: event } }).selected)) return [];
       const shared = fittedWorkers.get(observation.sourceSessionId);
-      const fitted = shared ?? fitWorkerUpdateWithinHostContextAllowance(workerUpdate, Math.max(0, remainingBytes - 2));
+      const fitted = shared ?? fitWorkerUpdateWithinHostContextAllowance(
+        workerUpdate, Math.max(0, remainingBytes - 2), update.awareness.title,
+      );
       if (!fitted) return [];
       if (!shared) {
         fittedWorkers.set(observation.sourceSessionId, fitted);
-        remainingBytes -= measureSessionFollowUtf8Bytes(renderWorkerUpdatePromptBlockV1(fitted)) + 2;
+        remainingBytes -= measureSessionFollowUtf8Bytes(renderWorkerUpdatePromptBlockV1(
+          withWorkerPromptTitle(fitted, update),
+        )) + 2;
       }
       return [{ observation, update, workerUpdate: fitted, recheckWorkerUpdateAdmission, isOwnSource, ackable: update.reason !== 'source_unavailable' }];
     });
@@ -683,14 +692,16 @@ export function createSessionFollowContextReconciler(input: Readonly<{
                 sessionFollowUpdates: projection.renderFollow ? [projection.update] : [], transformedUserText: '',
               });
               const framingCost = measureSessionFollowUtf8Bytes(`${followPrompt}${followPrompt ? '\n\n' : ''}\n\n`);
-              const fitted = fitWorkerUpdateWithinHostContextAllowance(entry.workerUpdate!, Math.max(0, maxUtf8Bytes - framingCost));
+              const fitted = fitWorkerUpdateWithinHostContextAllowance(
+                entry.workerUpdate!, Math.max(0, maxUtf8Bytes - framingCost), update.awareness.title,
+              );
               if (!fitted) return null;
               fittedOriginalWorkers.set(budgetKey(observation), fitted);
               projection.workerUpdate = fitted;
             }
             return `${renderSessionInputContextPromptV1({
               sessionFollowUpdates: projection.renderFollow ? [projection.update] : [],
-              ...(projection.workerUpdate ? { workerUpdates: [projection.workerUpdate] } : {}),
+              ...(projection.workerUpdate ? { workerUpdates: [withWorkerPromptTitle(projection.workerUpdate, projection.update)] } : {}),
               transformedUserText: '',
             })}\n\n`;
           },
@@ -804,8 +815,10 @@ export function createSessionFollowContextReconciler(input: Readonly<{
       ...(representedDeliveries.length ? { representedFollowLocalInputIds: representedDeliveries.map(delivery => delivery.localInputId) } : {}),
       updates: prefixPrepared.filter(entry => entry.renderFollow).map(({ update }) => update),
       ...(prepared.some(entry => entry.workerUpdate) ? {
-        workerUpdates: [...renderedWorkers.map(entry => entry.workerUpdate),
-          ...prefixPrepared.flatMap(entry => entry.workerUpdate ? [entry.workerUpdate] : [])],
+        workerUpdates: [
+          ...renderedWorkers.map(({ workerUpdate, update }) => withWorkerPromptTitle(workerUpdate, update)),
+          ...prefixPrepared.flatMap(({ workerUpdate, update }) => workerUpdate ? [withWorkerPromptTitle(workerUpdate, update)] : []),
+        ],
       } : {}),
       ...((deliveryIntent === 'wake' && workerPrepared.length) || prefixPrepared.some(entry => entry.workerUpdate && 'kind' in entry.observation) ? {
         workerUpdateEvents: [...(deliveryIntent === 'wake' ? renderedWorkers : []).map(({ observation, update, workerUpdate }) => ({

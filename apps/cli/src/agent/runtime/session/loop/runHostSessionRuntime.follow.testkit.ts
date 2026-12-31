@@ -40,11 +40,12 @@ export function createAdmittedFollowInputFixture(input: Readonly<{
   observed: SessionFollowFrontierV1;
   relation?: 'follower' | 'manager';
   delivery?: 'wake' | 'next_turn';
+  event?: 'person_wrote' | 'helper_quiet';
 }>) {
   const delivery = SessionFollowInputV1Schema.parse({ v: 1, delivery: input.delivery ?? 'wake',
     original: { sourceSessionId: input.sourceSessionId,
       sourceMessage: { localId: input.sourceLocalId, seq: input.observed.transcriptSeq } },
-    event: { kind: 'person_wrote' } });
+    event: { kind: input.event ?? 'person_wrote' } });
   const localId = deriveSessionFollowInputLocalIdV1({ destinationSessionId: input.destinationSessionId, original: delivery.original });
   const admission = buildTrustedHostSessionInputAdmissionV1('agent');
   const request = SessionInputRequestV1Schema.parse({ ...admission.request, followDeliveryV1: delivery });

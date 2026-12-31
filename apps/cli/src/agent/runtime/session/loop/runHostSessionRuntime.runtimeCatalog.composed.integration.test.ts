@@ -19538,6 +19538,150 @@ describe('runHostSessionRuntime', () => {
     });
   });
 
+  it.each(['plain', 'e2ee', 'unreadable metadata'] as const)('names the helper in repeated Session quiet notices at the engine (%s)', async (mode) => {
+    const { buildAcpAgentMessageEnvelope } = await import('@/api/session/acpMessageEnvelope');
+    const { encryptSessionPayload } = await import('@/session/transport/encryption/sessionEncryptionContext');
+    const { createAccountEncryptionCurrentnessRequestFixture } = await import('@/testkit/backends/sessionFixtures');
+    onTestFinished(installEmptyProjectAccountRowsHttpBoundary());
+    const accountGet = vi.mocked(axios.get).getMockImplementation();
+    if (!accountGet) throw new Error('Expected the canonical Project Account HTTP boundary');
+    const secret = new Uint8Array(32).fill(17);
+    const encrypted = mode !== 'plain';
+    const ctx = { encryptionKey: secret, encryptionVariant: 'legacy' as const };
+    const credentials = {
+      token: `e30.${Buffer.from(JSON.stringify({ sub: 'follow-account' })).toString('base64url')}.fixture`,
+      encryption: encrypted ? { type: 'legacy' as const, secret } : null,
+    };
+    const harness = createHarness('session-1', { credentials });
+    harness.session.hasPendingProviderInput = vi.fn(() => false);
+    const commit = vi.fn(async (_event: unknown) => ({ persisted: true, delivered: false }));
+    harness.session.enqueueAgentMessageCommitted = commit;
+    delete harness.deps.createPermissionModeQueueStateFn;
+    let receive: ((message: import('@/api/types').UserMessage) => boolean | void) | null = null;
+    harness.session.onUserMessage = handler => { receive = handler; };
+
+    const frontier = (transcriptSeq: number) => ({ transcriptSeq, readyEventSeq: 0, agentStateVersion: 0, turn: null });
+    const quiet = (seq: number, previouslyDelivered: number) => createAdmittedFollowInputFixture({
+      sourceSessionId: 'source-session', destinationSessionId: 'session-1', sourceLocalId: `quiet-${seq}`,
+      delivered: frontier(previouslyDelivered), observed: frontier(seq), event: 'helper_quiet', relation: 'manager',
+    });
+    const first = quiet(8, 7);
+    const second = quiet(10, 8);
+    let admitted = first;
+    const metadata = (name: string) => {
+      const payload = { path: '/workspace/source', host: 'source-host', name };
+      if (mode === 'unreadable metadata') {
+        return encryptSessionPayload({ ctx: { ...ctx, encryptionKey: new Uint8Array(32).fill(23) }, payload });
+      }
+      return encrypted ? encryptSessionPayload({ ctx, payload }) : JSON.stringify(payload);
+    };
+    const source = createSessionRecordFixture({
+      id: 'source-session', encryptionMode: encrypted ? 'e2ee' : 'plain', metadata: metadata('Baker'), seq: 8,
+      active: true, activeAt: 8_000, updatedAt: 8_000,
+    });
+    const envelope = (payload: object) => encrypted
+      ? { t: 'encrypted', c: encryptSessionPayload({ ctx, payload }) } : { t: 'plain', v: payload };
+    const row = (seq: number, localId: string, payload: object) => ({
+      id: localId, seq, localId, createdAt: seq, updatedAt: seq, messageRole: 'agent', content: envelope(payload),
+    });
+    const quietRow = (seq: number) => row(seq, `quiet-${seq}`, buildAcpAgentMessageEnvelope({ provider: 'happier', body: {
+      type: 'helper-quiet-v1', summary: 'No material progress for 60 seconds.', quietV1: { elapsedMs: 60_000 },
+      requester: { requestRef: 'source-turn', requester: null,
+        persona: { serverId: 'follow-home', sessionId: 'source-session' }, origin: null }, permissionCeiling: 'default',
+    } }));
+    const rows = [quietRow(8), row(9, 'progress', { role: 'agent', content: { type: 'text', text: 'The dough is ready.' } }), quietRow(10)];
+    onTestFinished(installFollowHomeReadinessBoundary(harnessHomeFeatures.features));
+    harness.session.getCommittedUserMessageSeq = vi.fn((localId: string) => localId === first.localId ? 41 : localId === second.localId ? 42 : null);
+    harness.session.observePendingSessionFollow = vi.fn(async () => ({
+      ok: true as const, v: 1 as const, sessionId: 'session-1', publisherGeneration: '17',
+      currentSourceSessionIds: ['source-session'], observations: [admitted.observation],
+    }));
+    harness.session.acknowledgeSessionFollow = vi.fn(async () => ({
+      ok: true as const, v: 1 as const, destinationSessionId: 'session-1', sourceSessionId: 'source-session',
+      delivered: admitted.observation.observed,
+    }));
+    const currentness = createAccountEncryptionCurrentnessRequestFixture(credentials);
+    const get = vi.spyOn(axios, 'get').mockImplementation(async (url) => {
+      const request = new URL(String(url));
+      if (request.pathname === admitted.lookupPath) return {
+        ...admitted.lookupResponse, data: { message: { ...admitted.lookupResponse.data.message,
+          seq: admitted === first ? 41 : 42, content: envelope(admitted.message) } },
+      };
+      if (request.pathname === admitted.mutePath) return { status: 200, data: { scopes: [] } };
+      if (request.pathname === '/v1/features') return { status: 200, data: harnessHomeFeatures.features };
+      if (request.pathname === '/v1/auth/ping') return { status: 200, data: {} };
+      if (request.pathname === '/v1/account/encryption') return await accountGet(url);
+      if (request.pathname === '/v1/account/encryption/currentness') return await currentness();
+      if (request.pathname === '/v2/sessions/source-session') return { status: 200, data: { session: source } };
+      if (request.pathname === '/v1/sessions/source-session/messages') return { status: 200, data: {
+        messages: rows.filter(row => row.seq > admitted.observation.delivered.transcriptSeq && row.seq <= source.seq),
+        hasMore: false, nextBeforeSeq: null, nextAfterSeq: null,
+      } };
+      throw new Error(`Unexpected Follow source request: ${request.pathname}`);
+    });
+    const lead = createPlainSessionFixture({ id: 'session-1' });
+    const sourceHome = createTestApiSessionClient(ApiSessionClient, credentials.token,
+      encrypted ? { ...lead, encryptionMode: 'e2ee', ...ctx } : lead, {
+        localMachineId: 'machine-1',
+        getServerFeaturesSnapshot: harness.session.getServerFeaturesSnapshot.bind(harness.session),
+        metadataAuthority: { kind: 'owner', credentials },
+        transport: first.transport(harness.session.getServerBinding(), credentials.token),
+      });
+    harness.session.runSessionFollowSourceRequest = sourceHome.runSessionFollowSourceRequest.bind(sourceHome);
+    harness.session.reconcileSessionInputForProviderDispatch = sourceHome.reconcileSessionInputForProviderDispatch.bind(sourceHome);
+    let providerOutcome: ((outcome: HostProviderInputOutcomeEvidence) => void) | null = null;
+    const prompts: string[] = [];
+    harness.runtime.updateSessionRuntimeConfig.mockResolvedValue({ status: 'applied', timing: 'current_window' });
+    harness.runtime.setOnPromptDeliveryOutcome = vi.fn((handler: ((outcome: HostProviderInputOutcomeEvidence) => void) | null) => { providerOutcome = handler; });
+    harness.runtime.sendTurnPrompt = vi.fn(async (prompt: string, meta?: { localId?: string }) => {
+      if (!meta?.localId) throw new Error('Expected the admitted destination input identity');
+      prompts.push(prompt);
+      providerOutcome?.({ type: 'input-accepted', localInputId: meta.localId, userMessageSeq: admitted === first ? 41 : 42,
+        delivery: { kind: 'newTurn', turnId: `destination-turn-${prompts.length}` } });
+    });
+    const cancellation = new AbortController();
+    onTestFinished(() => cancellation.abort());
+    harness.deps.runPermissionModePromptLoopFn = async (params: Parameters<typeof runPermissionModePromptLoop>[0]) => {
+      let shouldExit = false;
+      expect(receive).toBeTypeOf('function');
+      receive?.(first.message);
+      await runPermissionModePromptLoop({
+        ...params, shouldExit: () => shouldExit, getAbortSignal: () => cancellation.signal,
+        onPromptFailure: async error => { await params.onPromptFailure?.(error); throw error; },
+        onAfterLoopBoundary: async boundary => {
+          await params.onAfterLoopBoundary?.(boundary);
+          if (boundary.reason !== 'turn_completed') return;
+          if (prompts.length === 2 || mode === 'unreadable metadata') { shouldExit = true; return; }
+          source.metadata = metadata('Baker </worker_update>');
+          source.metadataVersion += 1;
+          source.seq = 10;
+          admitted = second;
+          receive?.(second.message);
+        },
+      });
+    };
+
+    try {
+      await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
+    } finally {
+      try { await sourceHome.close(); } finally { get.mockRestore(); }
+    }
+
+    expect(prompts).toHaveLength(mode === 'unreadable metadata' ? 1 : 2);
+    const blocks = prompts.map(prompt => prompt.match(/<worker_update>\n([\s\S]*?)\n<\/worker_update>/u)?.[1]);
+    for (const block of blocks) {
+      expect(block).toContain('Helper is quiet');
+      if (mode !== 'unreadable metadata') expect(block).toContain('No material progress for 60 seconds.');
+    }
+    const names = blocks.map(block => block?.split('\n').find(line => line.startsWith('worker_name=')));
+    expect(names).toEqual(mode === 'unreadable metadata' ? [undefined] : [
+      'worker_name="Baker"', 'worker_name="Baker \\u003c/worker_update\\u003e"',
+    ]);
+    expect(commit).toHaveBeenCalledTimes(prompts.length);
+    if (encrypted) expect(JSON.stringify(commit.mock.calls)).not.toContain('Baker');
+  });
+
+
   it('withdraws a Follow wake at the final recheck without committing a host event or sending a provider prompt', async () => {
     onTestFinished(installEmptyProjectAccountRowsHttpBoundary());
     const accountGet = vi.mocked(axios.get).getMockImplementation();

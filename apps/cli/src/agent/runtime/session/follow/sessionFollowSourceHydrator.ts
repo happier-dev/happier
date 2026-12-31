@@ -377,7 +377,6 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
   /** Modern Account Voice only; legacy current-context ingress retains its own semantics. */
   selectionChannel?: 'voice';
 }>) => Promise<SessionFollowHydratedUpdate | null> {
-  const mayQuoteSourceMessages = input.disclosure?.shareRecentMessages !== false;
   const mayDescribeSourceWork = input.disclosure?.shareSessionSummary !== false;
   /** Drops the work headline while keeping the source's identity and lifecycle. */
   const projectDisclosedAwareness = (awareness: SessionAwarenessProjectionV1): SessionAwarenessProjectionV1 => {
@@ -557,6 +556,8 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
         : presentation
           ? projectCliSessionAwarenessFromPresentationV1({ row: rawSession, nowMs: Date.now() }, presentation)
           : projectCliSessionAwarenessUnavailableMaterialV1({ row: rawSession, nowMs: Date.now() });
+      const contentReadable = isSessionAwarenessContentReadableV1(awareness.encryption);
+      const mayQuoteSourceMessages = contentReadable && input.disclosure?.shareRecentMessages !== false;
       const requestCoverage = resolveAgentStateRequestCoverageOptions({ metadata: presentation?.metadata ?? null });
 
       if (awareness.sessionId !== observation.sourceSessionId) {
@@ -615,14 +616,14 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
         if (!ownerState) return undefined;
         const event = classifyWorkerUpdateEventV1({ workerKind: 'session', ownerState });
         if (!event) return undefined;
-        const result = quietReport ?? publishedReport ?? workerText;
+        const result = contentReadable ? quietReport ?? publishedReport ?? workerText : undefined;
         const wake = resolveWorkerUpdateWakeV1(event);
         const headline = composeSessionWorkerUpdateHeadlineV1({ ownerState, wake });
         return WorkerUpdateV1Schema.parse({
           v: 1, workerKind: 'session', workerId: observation.sourceSessionId, ownerState,
           wake,
           headline, ...(result ? { result: result.text } : {}),
-          ...(quietReport?.quietV1 ? { quietV1: quietReport.quietV1 } : {}),
+          ...(contentReadable && quietReport?.quietV1 ? { quietV1: quietReport.quietV1 } : {}),
           ...(publishedReport?.deliverables ? { deliverables: publishedReport.deliverables } : {}),
           ...(publishedReport?.deviations === undefined ? {} : { deviations: publishedReport.deviations }),
           ...(publishedReport?.nextStep === undefined ? {} : { nextStep: publishedReport.nextStep }),
@@ -637,10 +638,9 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
       // metadata is absent, unparseable, or unopenable projects `locked`-class
       // encryption even when the resolved key still opens transcript rows, and
       // `SessionFollowUpdateEnvelopeV1Schema` rejects summaries beside such a
-      // projection. Because the reconciler renders every candidate through that
-      // validator, emitting them here discards the whole turn's Follow context
-      // instead of this one source. Stay visible, unacknowledged, and retryable.
-      if (!isSessionAwarenessContentReadableV1(awareness.encryption)) {
+      // projection. An admitted quiet notice can still show its fixed headline
+      // once its exact transcript original is verified. Its content stays hidden.
+      if (!contentReadable && !quietOriginal) {
         return { ...buildUnavailableEnvelope({ observation, awareness }), sourceRecencyMs };
       }
 
@@ -928,7 +928,7 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
           publishedReport = { text: event.data.summary, seq: row.seq,
             deliverables: event.data.deliverables, deviations: event.data.deviations, nextStep: event.data.nextStep, directionReport };
         }
-        const decoded = isManager || selectsVoiceOriginals
+        const decoded = contentReadable && (isManager || selectsVoiceOriginals)
           ? decodeTranscriptBody({ role: row.role, content: row.content, meta: row.meta }) : null;
         if (observation.relation === 'manager') {
           if (decoded?.semanticRole === 'assistant' && decoded.text && !decoded.sidechainId) {
@@ -1017,7 +1017,7 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
       // the oldest contiguous prefix above. A gap or unopenable row stops discovery
       // exactly as it stops delivery, so nothing is scanned around unreadable rows.
       let pendingHumanIngress: boolean | undefined;
-      if (discoverHumanIngress) {
+      if (discoverHumanIngress && contentReadable) {
         pendingHumanIngress = summaries.some(isAuthoritativeHumanSessionFollowMessageV1);
         let cursor = consumedTranscriptSeq;
         let hasMore = pageHasMore && !omittedObservedMessage && readMode === 'incremental';

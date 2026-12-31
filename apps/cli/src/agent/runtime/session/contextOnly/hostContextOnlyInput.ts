@@ -49,7 +49,6 @@ export type HostContextOnlyInputPort = Readonly<{
 }>;
 
 export type HostPreparedContext = SessionFollowPreparedContext & Readonly<{
-  workerUpdates?: readonly WorkerUpdateV1[];
   userTextPlacement?: 'beforeContext';
   prepareLiveWorkPrompt?: (readUsedOptionalUtf8Bytes: () => number) => string | undefined;
   /** Admit each represented worker card to durable transcript custody before provider effect. */
@@ -62,8 +61,15 @@ export type HostPreparedContext = SessionFollowPreparedContext & Readonly<{
 }>;
 
 /** Optional blocks share Follow's allowance; required workflow text never enters this owner. */
-export function fitWorkerUpdateWithinHostContextAllowance(update: WorkerUpdateV1, maxUtf8Bytes: number): WorkerUpdateV1 | null {
-  if (measureSessionFollowUtf8Bytes(renderWorkerUpdatePromptBlockV1(update)) <= maxUtf8Bytes) return update;
+export function fitWorkerUpdateWithinHostContextAllowance(
+  update: WorkerUpdateV1,
+  maxUtf8Bytes: number,
+  sessionTitle?: string,
+): WorkerUpdateV1 | null {
+  const measure = (candidate: WorkerUpdateV1) => measureSessionFollowUtf8Bytes(
+    renderWorkerUpdatePromptBlockV1(sessionTitle ? { ...candidate, sessionTitle } : candidate),
+  );
+  if (measure(update) <= maxUtf8Bytes) return update;
   if (!update.transcriptPointer) return null;
   const characters = Array.from(update.result ?? '');
   let low = 0;
@@ -72,7 +78,7 @@ export function fitWorkerUpdateWithinHostContextAllowance(update: WorkerUpdateV1
   while (low <= high) {
     const middle = Math.floor((low + high) / 2);
     const candidate: WorkerUpdateV1 = { ...update, result: characters.slice(0, middle).join(''), truncated: true };
-    if (measureSessionFollowUtf8Bytes(renderWorkerUpdatePromptBlockV1(candidate)) <= maxUtf8Bytes) {
+    if (measure(candidate) <= maxUtf8Bytes) {
       fitted = candidate;
       low = middle + 1;
     } else high = middle - 1;
