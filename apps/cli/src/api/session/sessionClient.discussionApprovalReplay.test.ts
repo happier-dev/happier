@@ -14,7 +14,7 @@ import { deriveDiscussionIdV1 } from '@happier-dev/protocol/discussions/sealedId
 import { DiscussionSummaryV1Schema, DiscussionMessageV1Schema } from '@happier-dev/protocol/discussions/models';
 import { DiscussionMessageContentV1Schema } from '@happier-dev/protocol/discussions/content';
 import { deriveDiscussionMutationEqualityTagV1, serializeDiscussionMutationEqualityIntentV1 } from '@happier-dev/protocol/discussions/equality';
-import { deriveSessionMessageReplyReturnLocalIdV1, SessionMessageReplyAccountMutationV1Schema,
+import { bindPeerSessionReturn, deriveSessionMessageReplyReturnLocalIdV1, PEER_SESSION_RETURN_BINDING_META_KEY, SessionMessageReplyAccountMutationV1Schema,
   type SessionMessageReplyProgressV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { createApiSessionSocketStub, createAvailableSessionSpawnMachineSnapshot, createSessionTranscriptHomeStub, createSessionRuntimeActivityHomeStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { createAccountSealCurrentnessFixture, createPlainSessionFixture, createSessionNotificationContextFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
@@ -35,6 +35,7 @@ import { artifactListResponse, artifactReadResponse, storedDocumentHeaderRow } f
 import { createDaemonApprovalExecutionOriginCurrentnessFromCredentials } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createResourceDataKey, openResourceDataKey } from '@/api/encryption/resourceDataKey';
+import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { deriveKey } from '@/utils/deriveKey';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
@@ -161,6 +162,8 @@ it.each([
       persona: { serverId: 'srv_fixture_home', sessionId },
       origin: { kind: 'discussion', discussion: { serverId: 'srv_fixture_home', discussionId: summary.id }, messageId: 'question-1' } },
   };
+  const returnBinding = colleagueReturn ? bindPeerSessionReturn(resolveAccountProofKeys(credentials), sessionId, 'native-draft-input',
+    { kind: 'discussion', address: colleagueReply.discussion! }) : undefined;
   const httpCalls: { method?: string; path: string }[] = [];
   let createdDiscussion: ReturnType<typeof DiscussionSummaryV1Schema.parse> | null = null;
   let createdFirstMessage: ReturnType<typeof DiscussionMessageV1Schema.parse> | null = null;
@@ -201,7 +204,8 @@ it.each([
     });
     if (hasNativeAnswer && path === `/v2/sessions/${sessionId}/messages/by-local-id/native-draft-input`) return reply({ message: {
       id: 'native-input-message', seq: 1, localId: 'native-draft-input', createdAt: 1, updatedAt: 1,
-      content: sealSessionStoredContent({ mode: 'plain', ctx: null, payload: { role: 'user', content: { type: 'text', text: 'The original question' } } }),
+      content: sealSessionStoredContent({ mode: 'plain', ctx: null, payload: { role: 'user', content: { type: 'text', text: 'The original question' },
+        ...(returnBinding ? { meta: { [PEER_SESSION_RETURN_BINDING_META_KEY]: returnBinding } } : {}) } }),
     } });
     if (!answerReadable && path === `/v1/sessions/${sessionId}/messages`) return reply({ error: 'internal' }, 503);
     // Like the Home, a read that names one message answers with that message only.

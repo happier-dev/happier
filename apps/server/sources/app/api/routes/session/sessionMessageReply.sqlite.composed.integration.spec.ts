@@ -29,7 +29,7 @@ import { publishSessionOnline } from '@/app/presence/publishSessionPublisherReac
 import { sessionUpdateHandler } from '@/app/api/socket/sessionUpdateHandler';
 import { createAuthenticatedFakeSocket, getSocketHandler } from '@/app/api/testkit/socketHarness';
 import { SESSION_MESSAGE_REPLY_MUTATE_EVENT_V1, SessionMessageReplyMutationResultV1Schema, type SessionMessageReplyMutationResultV1,
-    deriveSessionMessageReplyAnswerLocalIdV1, deriveSessionMessageReplyReturnLocalIdV1, SessionMessageReplyProgressV1Schema, SESSION_MESSAGE_REPLY_RELEASE_SOURCE_TURN_EVENT_V1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
+    bindPeerSessionReturn, PEER_SESSION_RETURN_BINDING_META_KEY, deriveSessionMessageReplyAnswerLocalIdV1, deriveSessionMessageReplyReturnLocalIdV1, SessionMessageReplyProgressV1Schema, SESSION_MESSAGE_REPLY_RELEASE_SOURCE_TURN_EVENT_V1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { enqueuePendingMessageByAuthenticatedMachine, updatePendingMessage, sendPendingDeliveryAsNew, deletePendingMessage, enqueuePendingMessage, discardPendingMessage,
     materializeNextPendingMessage, settlePendingInputAdmission, resolveAcceptedPendingDelivery, blockPendingDelivery } from '@/app/session/pending/pendingMessageService';
 import type { SessionInputSettlementValidationV1 } from '@happier-dev/protocol/sessions/messages/sessionPendingAdmissionSettlementV1';
@@ -1568,8 +1568,13 @@ describe('original Session input reply custody', () => {
                         sessionId: session.id, recipientAccountId: bob.id, encryptedDataKey,
                     } });
                 }
+                // The second question carries no binding of the current key, as after a new recovery key.
+                for (const confirmed of [true, false]) {
                 const withdrawnId = randomUUID();
-                const originalContent = sealSessionStoredContent({ mode: 'e2ee', ctx: targetCtx, payload: plainContent.v });
+                const binding = confirmed ? bindPeerSessionReturn({ contentKey: bobKeys.secretKey }, target.id, withdrawnId,
+                    { kind: 'human', address: humanOrigin }) : undefined;
+                const originalContent = sealSessionStoredContent({ mode: 'e2ee', ctx: targetCtx, payload: { ...plainContent.v,
+                    meta: { ...plainContent.v.meta, ...(binding ? { [PEER_SESSION_RETURN_BINDING_META_KEY]: binding } : {}) } } });
                 const asked = await app.inject({ method: 'POST', url, headers, payload: {
                     localId: withdrawnId, content: originalContent, targetMachineId: machine.id, reply,
                 } });
@@ -1581,7 +1586,7 @@ describe('original Session input reply custody', () => {
 
                 const exactUrl = `/v2/sessions/${target.id}/messages/by-local-id/${withdrawnId}`;
                 expect((await app.inject({ method: 'GET', url: exactUrl, headers })).statusCode).toBe(404);
-                await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: target.id, createdByAccountId: alice.id,
+                if (confirmed) await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: target.id, createdByAccountId: alice.id,
                     accountId: outsider.id, accessLevel: 'view' } });
                 const unrelatedRead = await app.inject({ method: 'GET', url: `${exactUrl}?include=retainedInput`,
                     headers: { 'x-test-user-id': outsider.id } });
@@ -1628,12 +1633,14 @@ describe('original Session input reply custody', () => {
                 expect(returnedInput, JSON.stringify(reads)).not.toBeNull();
                 expect(openSessionStoredContent({ mode: 'e2ee', ctx: sourceCtx, content: returnedInput?.content })).toMatchObject({
                     meta: { happierInputRequestV1: { returnedAnswer: {
-                        requestSessionId: target.id, requestLocalId: withdrawnId, outcome: 'cancelled',
+                        requestSessionId: target.id, requestLocalId: withdrawnId, outcome: confirmed ? 'cancelled' : 'failed',
                     } } },
                 });
+                expect((await inventory()).json()).toMatchObject({ entries: [] });
                 const authoredRead = await app.inject({ method: 'GET', url: `${exactUrl}?include=retainedInput`, headers });
                 expect(authoredRead.statusCode, authoredRead.body).toBe(200);
                 expect(authoredRead.json()).toMatchObject({ message: { localId: withdrawnId, content: originalContent } });
+                }
             }
 
             // The other members of the same requester fanout settle independently.

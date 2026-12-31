@@ -1013,6 +1013,17 @@ it.each([
       const recover = () => recoverSessionMessageRepliesForMachine({ credentials, serverId: serverIdentityId, machineId: 'guest-machine',
         signal: new AbortController().signal, isCurrent: async () => true,
         machineAdmissionTransport: deliver, machineResumeTransport: wake, markReturned: acknowledge });
+      const expectOnlyNotice = (destinationSessionId: string, name: string) => {
+        const requests = deliver.mock.calls.map(([request]) => request);
+        expect.soft(requests, name).toEqual([expect.objectContaining({ sessionId: destinationSessionId,
+          content: { t: 'plain', v: expect.objectContaining({ meta: expect.objectContaining({ happierInputRequestV1: expect.objectContaining({
+            returnedAnswer: expect.objectContaining({ outcome: 'failed', delivery: 'next_turn' }) }) }) }) } })]);
+        expect.soft(JSON.stringify(requests), name).not.toContain('On Monday');
+        expect.soft(acknowledge, name).toHaveBeenCalledTimes(1);
+        deliver.mockClear();
+        acknowledge.mockClear();
+        wake.mockClear();
+      };
       if (hasAccountKey) {
         if (originalContent.t === 'plain') {
           const retainedContent = originalContent;
@@ -1021,18 +1032,12 @@ it.each([
           originalContent = { t: 'plain', v: { ...Object(retainedContent.v), meta } };
           returnedProgress = completed;
           await recover();
-          expect.soft(deliver, 'Original without a binding').not.toHaveBeenCalled();
-          expect.soft(acknowledge).not.toHaveBeenCalled();
-          deliver.mockClear();
-          acknowledge.mockClear();
+          expectOnlyNotice(ownSessionId, 'Original without a binding');
           originalContent = retainedContent;
         }
         returnedProgress = { ...completed, sourceSession: { ...agent.sessionInputSource, sourceSessionId: otherSessionId } };
         await recover();
-        expect.soft(deliver, 'Different asking Session').not.toHaveBeenCalled();
-        expect.soft(acknowledge).not.toHaveBeenCalled();
-        deliver.mockClear();
-        acknowledge.mockClear();
+        expectOnlyNotice(otherSessionId, 'Different asking Session');
       } else {
         Object.assign(own, { active: false, metadata: JSON.stringify({ machineId: 'guest-machine', path: '/repo',
           claudeSessionId: 'native-source', runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {} },

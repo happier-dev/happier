@@ -5,12 +5,14 @@ import type { SessionPendingEnqueueByMachineRequestV1, SessionPendingExecutionRu
 import { buildCausalSessionInputAdmissionV1 } from './sessionInputAdmissionIdentity';
 import { buildProtectedSessionInputTextRecordV1, buildTrustedHostSessionInputAdmissionV1, readSessionInputRequest, settleSessionInputRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { deriveSessionInputActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { encodeBase64, encrypt } from '@/api/encryption';
 import { deriveCliX25519PublicKey } from '@/api/encryption/native25519';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { bindRequesterSessionCredentialScope } from '@/persistence';
-import { sealSessionStoredContent } from '@/session/transport/encryption/sessionStoredContentCodec';
+import { openSessionStoredContent, sealSessionStoredContent } from '@/session/transport/encryption/sessionStoredContentCodec';
 import { UserMessageSchema } from '@/api/types';
 import { bindPeerSessionReturn, deriveSessionMessageReplyReturnLocalIdV1, PEER_SESSION_RETURN_BINDING_META_KEY,
   type SessionMessageReplyProgressV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
@@ -598,6 +600,11 @@ it.each([
       mentionedAccountIds: [], createdAt: 2,
     } } };
   });
+  const settled: unknown[] = [];
+  vi.spyOn(axios, 'post').mockImplementation(async (_url, body) => {
+    settled.push(body);
+    return { status: 200, data: { v: 1, ok: true, progress: { v: 1, mode: 'return', disposition: 'released', discussion, outcome } } };
+  });
   await recoverSessionMessageRepliesForMachine({
     credentials, machineId: 'machine', serverId: 'home',
     ...(requesterScoped ? { requesterSessionId: requestSessionId } : {}),
@@ -607,17 +614,20 @@ it.each([
   });
   if (address === 'matching' || address === 'bound') expect(publishDiscussionReply).toHaveBeenCalledWith(expect.objectContaining({ discussion, outcome }), expect.anything());
   else expect(publishDiscussionReply).not.toHaveBeenCalled();
+  // Only a computer with the Account's key can end the question; a requester's computer compares the sealed destination.
+  expect(settled).toEqual(address === 'different-proof' ? [{ kind: 'discussion_publication', discussionId: 'discussion', messageId: 'question',
+    publication: { kind: 'failed', failure: { code: 'discussion_data_key_changed', phase: 'machine_publisher', retryable: false } } }] : []);
   if (retained) expect(get.mock.calls.map(([url]) => url)).not.toContainEqual(expect.stringMatching(/\/v2\/sessions\/[^/]+\/pending$/));
 });
 
 it.each([
-  { name: 'active keys, matching binding', custody: 'active', answering: 'plain', proof: 'matching', delivered: true },
-  { name: 'active keys, different binding', custody: 'active', answering: 'plain', proof: 'different', delivered: false },
-  { name: 'active keys, missing binding', custody: 'active', answering: 'plain', proof: 'missing', delivered: false },
-  { name: 'active keys, encrypted shared Session with no binding', custody: 'active', answering: 'e2ee', proof: 'missing', delivered: false },
-  { name: 'historical keys, plain Account and Session with no binding', custody: 'historical', answering: 'plain', proof: 'missing', delivered: true },
-  { name: 'historical keys, plain Account and Session with a different binding', custody: 'historical', answering: 'plain', proof: 'different', delivered: true },
-] as const)('recovers a Session return ($name)', async ({ custody, answering, proof, delivered }) => {
+  { name: 'active keys, matching binding', custody: 'active', answering: 'plain', proof: 'matching', returned: 'pass' },
+  { name: 'active keys, different binding', custody: 'active', answering: 'plain', proof: 'different', returned: 'failed' },
+  { name: 'active keys, missing binding', custody: 'active', answering: 'plain', proof: 'missing', returned: 'failed' },
+  { name: 'active keys, encrypted shared Session with no binding', custody: 'active', answering: 'e2ee', proof: 'missing', returned: 'failed' },
+  { name: 'historical keys, plain Account and Session with no binding', custody: 'historical', answering: 'plain', proof: 'missing', returned: 'pass' },
+  { name: 'historical keys, plain Account and Session with a different binding', custody: 'historical', answering: 'plain', proof: 'different', returned: 'pass' },
+] as const)('recovers a Session return ($name)', async ({ custody, answering, proof, returned }) => {
   const requestSessionId = 'c' + '9'.repeat(24);
   const localId = 'original';
   const destinationId = 'c' + '7'.repeat(24);
@@ -663,12 +673,12 @@ it.each([
     if (url.endsWith('/delivery-mutes')) return { status: 200, data: { scopes: [] } };
     throw new Error(`Unexpected Home read ${url}`);
   });
-  const admitted: string[] = [];
+  const admitted: unknown[] = [];
   const acknowledged: string[] = [];
   await recoverSessionMessageRepliesForMachine({ credentials, machineId: 'machine', serverId: 'home',
     signal: new AbortController().signal, isCurrent: async () => true,
     machineAdmissionTransport: async request => {
-      admitted.push(request.sessionId);
+      admitted.push([request.sessionId, readReturned(request, accountMode === 'e2ee' ? credentials.encryption.secret : null).outcome]);
       return { status: 'accepted', localId: request.localId };
     },
     markReturned: async request => {
@@ -676,6 +686,89 @@ it.each([
       return { v: 1, ok: true, progress: { ...progress, disposition: 'returned' } };
     },
   });
-  expect(admitted).toEqual(delivered ? [destinationId] : []);
-  expect(acknowledged).toHaveLength(delivered ? 1 : 0);
+  // Without a confirmed binding the asking Session learns that the answer stays where it is.
+  expect(admitted).toEqual([[destinationId, returned]]);
+  expect(acknowledged).toHaveLength(1);
+});
+
+function readReturned(request: Readonly<{ content?: unknown; ciphertext?: string }>, secret: Uint8Array | null) {
+  const { content, ciphertext } = request;
+  const opened = openSessionStoredContent({ ...(secret
+    ? { mode: 'e2ee' as const, ctx: { encryptionKey: secret, encryptionVariant: 'legacy' as const } } : { mode: 'plain' as const, ctx: null }),
+    content: content ?? { t: 'encrypted', c: ciphertext } });
+  const record = UserMessageSchema.parse(opened);
+  const admitted = readSessionInputRequest(record.meta, 'stored');
+  return { text: record.content.text, outcome: admitted?.v === 1 ? admitted.returnedAnswer?.outcome : undefined };
+}
+
+it.each([
+  { name: 'a new recovery key', asked: 'earlier key', holds: 'current key', ended: true },
+  { name: 'the first upgrade of an older sign-in', asked: 'older sign-in', holds: 'current key', ended: true },
+  { name: 'turning encryption on', asked: 'no key', holds: 'current key', ended: true },
+  { name: 'a new recovery key this computer does not have yet', asked: 'current key', holds: 'earlier key', ended: false },
+] as const)('tells the asking Session that its answer was not returned after $name', async ({ asked, holds, ended }) => {
+  const requestSessionId = 'c' + '9'.repeat(24), destinationId = 'c' + '7'.repeat(24), localId = 'original';
+  const root = (fill: number) => ({ token: 'token', encryption: { type: 'rotatedContent' as const,
+    contentRoot: new Uint8Array(32).fill(fill), recoveryLocator: new Uint8Array(32).fill(fill + 1) } });
+  const signIns = { 'earlier key': root(3), 'current key': root(5),
+    'older sign-in': { token: 'token', encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) } },
+    'no key': { token: 'token', encryption: null } };
+  const rotatedContentKeyFingerprint = computeAccountEncryptionMigrateKeyFingerprintV1(
+    await deriveAccountXWingDraft11PublicKey(signIns['current key'].encryption.contentRoot));
+  const sourceSession = { sourceSessionId: destinationId, sourceTurnId: 'asking-turn', via: 'action' } as const;
+  const binding = bindPeerSessionReturn(resolveAccountProofKeys(signIns[asked]), requestSessionId, localId, { kind: 'session', address: sourceSession });
+  expect(Boolean(binding)).toBe(asked !== 'no key');
+  const host = buildTrustedHostSessionInputAdmissionV1('agent');
+  const content = sealSessionStoredContent({ mode: 'plain', ctx: null, payload: buildProtectedSessionInputTextRecordV1({
+    text: 'Original request', meta: binding ? { [PEER_SESSION_RETURN_BINDING_META_KEY]: binding } : {},
+    admission: { ...host, request: { ...host.request, replyIntent: { mode: 'return' } } },
+  }) });
+  let progress: SessionMessageReplyProgressV1 = { v: 1, mode: 'return', disposition: 'return_pending', acceptedTurnId: 'answering-turn',
+    sourceSession, outcome: { kind: 'answer', result: { sessionId: requestSessionId, messageId: 'answer' } } };
+  const reads: string[] = [];
+  vi.spyOn(axios, 'get').mockImplementation(async url => {
+    reads.push(url);
+    if (url.endsWith('/session-message-replies/pending')) return { status: 200, data: { v: 1, nextAfter: null,
+      entries: progress.disposition === 'return_pending' ? [{ requestSessionId, requestLocalId: localId, progress }] : [] } };
+    if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: { mode: 'e2ee', version: 2,
+      signingKeyFingerprint: null, contentKeyFingerprint: null, rotatedContentKeyFingerprint, accountScopedWriteV2At: 1, updatedAt: 1 } };
+    for (const id of [requestSessionId, destinationId]) if (url.endsWith(`/v2/sessions/${id}`)) return { status: 200, data: {
+      session: createSessionRecordFixture({ id, encryptionMode: 'plain', active: true, dataEncryptionKey: null,
+        metadata: JSON.stringify({ machineId: 'machine', path: '/repo' }) }) } };
+    if (url.endsWith(`/messages/by-local-id/${localId}`)) return { status: 200, data: {
+      message: { id: 'original-message', localId, seq: 1, content, createdAt: 1, updatedAt: 1 } } };
+    if (url.endsWith(`/v2/sessions/${destinationId}/pending`)) return { status: 200, data: { pending: [] } };
+    if (url.endsWith('/delivery-mutes')) return { status: 200, data: { scopes: [] } };
+    throw new Error(`Unexpected Home read ${url}`);
+  });
+  const kept = new Map<string, ReturnType<typeof readReturned>>();
+  let acknowledgements = 0;
+  const recover = () => recoverSessionMessageRepliesForMachine({ credentials: signIns[holds], machineId: 'machine', serverId: 'home',
+    signal: new AbortController().signal, isCurrent: async () => true,
+    machineAdmissionTransport: async request => {
+      expect(request.sessionId).toBe(destinationId);
+      const status = kept.has(request.localId) ? 'alreadyAccepted' : 'accepted';
+      if (status === 'accepted') kept.set(request.localId, readReturned(request, null));
+      return { status, localId: request.localId };
+    },
+    markReturned: async request => {
+      // The computer stops before Home records the first return.
+      if (++acknowledgements === 1) return { v: 1, ok: false, error: 'unavailable' };
+      progress = { ...progress, disposition: 'returned', returnedInputLocalId: request.returnedInputLocalId };
+      return { v: 1, ok: true, progress };
+    },
+  });
+  if (!ended) {
+    await recover();
+    expect({ kept: kept.size, acknowledgements, progress: progress.disposition }).toEqual({ kept: 0, acknowledgements: 0, progress: 'return_pending' });
+    return;
+  }
+  await expect(recover()).rejects.toThrow('unavailable');
+  await recover();
+  await recover();
+  expect([...kept]).toEqual([[deriveSessionMessageReplyReturnLocalIdV1({ sessionId: requestSessionId, localId, acceptedTurnId: 'answering-turn' }),
+    { outcome: 'failed', text: expect.stringContaining('could not be returned') }]]);
+  expect({ acknowledgements, disposition: progress.disposition }).toEqual({ acknowledgements: 2, disposition: 'returned' });
+  // The answer itself isn't even read.
+  expect(reads.filter(url => url.endsWith('/reply') || url.endsWith('/messages'))).toEqual([]);
 });

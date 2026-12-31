@@ -157,6 +157,12 @@ active Account keys requires the binding for every answer. A computer with only
 the answering Session's key checks the destination in the sealed original. A
 plain Session on a plain Account can return an answer without a binding,
 including after the person turns encryption off and keeps historical keys.
+When a computer with the Account's current key can read the question but can't
+confirm its binding, for example after a new recovery key, the asking Session
+receives a `failed` returned answer that says why, without the answer itself. A
+Discussion return ends with a final `discussion_data_key_changed` failure on the
+question. The answer stays in the Session that wrote it. Earlier keys don't count.
+A computer without the current key leaves the question waiting.
 The answer uses the asking Session's storage mode. A Session stopped by a person
 holds the answer until it resumes. A Session put to sleep while idle can wake to
 receive it.

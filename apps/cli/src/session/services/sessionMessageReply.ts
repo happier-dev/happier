@@ -28,6 +28,7 @@ import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import { readAccountE2eeCustody, type StoredCredentials } from '@/persistence';
 import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
+import { holdsCurrentAccountKeys } from '@/daemon/sessionEncryption/ownMachineAccountKeys';
 import { readProtectedSessionDataKeyScope } from '@/api/client/openSessionDataEncryptionKey';
 import { resolveSessionMessageAdmissionTimeoutMs } from '@/session/transport/shared/sessionTimeouts';
 import { callMachineRpc } from '@/session/transport/rpc/machineRpc';
@@ -188,6 +189,10 @@ export async function projectSessionMessageReplyOutcome(input: Readonly<{
     failed: 'The requested session failed.', cancelled: 'The requested work was cancelled.',
     terminal_no_result: 'The requested session finished without an answer.' }[outcome.kind] };
 }
+
+/** Ends a question whose binding no current key confirms. The answer stays in the Session that wrote it. */
+const UNCONFIRMED_RETURN_MESSAGE = 'The answer could not be returned here. The question can no longer be confirmed with your current encryption key, '
+  + 'for example because the key changed after it was sent. The answer stays in the requested session. Read it there or ask again.';
 
 /** Existing original-input mutation for observation or a non-publishing private review. */
 export async function mutateSessionMessageReplyObservation(input: ReplyAddress & Readonly<{
@@ -351,6 +356,7 @@ export async function recoverSessionMessageRepliesForMachine(input: Readonly<{
         });
         continue;
       }
+      let unconfirmed = false;
       if (target.mode === 'e2ee' || target.accountEncryptionCurrentness?.mode !== 'plain' || custody === 'active') {
         if (custody === 'absent' && target.mode === 'plain') continue;
         const original = await findPersistedSessionUserMessageAdmission({
@@ -375,11 +381,15 @@ export async function recoverSessionMessageRepliesForMachine(input: Readonly<{
           logger.debug('[SessionReply] Original return destination unavailable or inconsistent', {
             requestSessionId: entry.requestSessionId, requestLocalId: entry.requestLocalId,
           });
-          continue;
+          // An unread question, or a computer without the Account's current key, says nothing about the binding.
+          if (!original || custody !== 'active'
+            || !await holdsCurrentAccountKeys(target.accountEncryptionCurrentness, input.credentials, input.signal)) continue;
+          unconfirmed = true;
         }
       }
       if (!await current()) return;
-      const projection = await projectSessionMessageReplyOutcome({ credentials: input.credentials, serverId: input.serverId,
+      const projection: Awaited<ReturnType<typeof projectSessionMessageReplyOutcome>> = unconfirmed ? { message: UNCONFIRMED_RETURN_MESSAGE }
+        : await projectSessionMessageReplyOutcome({ credentials: input.credentials, serverId: input.serverId,
         sessionId: entry.requestSessionId, localId: entry.requestLocalId, outcome, signal: input.signal, resolvedSessionTarget: target });
       if (!projection) continue;
       const { message, sourceMessageRef } = projection;
@@ -388,7 +398,9 @@ export async function recoverSessionMessageRepliesForMachine(input: Readonly<{
         // A Discussion destination never falls back to its descriptive causal
         // source Session. Missing publisher custody leaves this original pending.
         if (!input.publishDiscussionReply) continue;
-        const published = await input.publishDiscussionReply({ serverId: input.serverId,
+        const published: DiscussionReplyReturnPublicationResult = unconfirmed ? { v: 1, ok: false, error: 'discussion_data_key_changed',
+          failure: { code: 'discussion_data_key_changed', phase: 'machine_publisher', retryable: false } }
+          : await input.publishDiscussionReply({ serverId: input.serverId,
           requestSessionId: entry.requestSessionId, requestLocalId: entry.requestLocalId,
           ...(progress.acceptedTurnId ? { acceptedTurnId: progress.acceptedTurnId } : {}),
           discussion: destination.address, outcome, message,
@@ -422,7 +434,7 @@ export async function recoverSessionMessageRepliesForMachine(input: Readonly<{
         requestSessionId: entry.requestSessionId, requestLocalId: entry.requestLocalId,
         requestKind: 'session_input', acceptedTurnId: progress.acceptedTurnId,
         ...(entry.returnRecipient ? { recipient: entry.returnRecipient } : {}),
-        message, outcome: outcome.kind, mode: 'wait', signal: input.signal,
+        message, outcome: unconfirmed ? 'failed' : outcome.kind, mode: 'wait', signal: input.signal,
         deferToNextTurn: destination.kind === 'session' && readSessionAccessProjectionRoleV1(target.rawSession) === 'recipient',
         answeredBy: { v: 1, kind: 'happierSession', sourceSessionId: entry.requestSessionId, via: 'action' },
         ...(progress.actionRequestAttributionV1 ? { actionRequestAttributionV1: progress.actionRequestAttributionV1 } : {}),
