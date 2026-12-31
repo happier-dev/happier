@@ -1,7 +1,7 @@
 import type { WorkspaceWriteRefusalReasonV1 } from '@happier-dev/protocol/sessions/permissions/v1';
 import type { AgentSessionRuntimeEvent } from '@happier-dev/protocol/runtime';
 import type { TranscriptPeerSenderV1, TranscriptRawAgentEventV1 } from '@happier-dev/protocol';
-import type { NativePermissionChoiceAnswerV1, NativePermissionChoicesV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
+import type { CHANGED_PLAN_OPENING, NativePermissionChoiceAnswerV1, NativePermissionChoicesV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 
 import type { TranscriptQuestionFormV1 } from '@happier-dev/protocol/sessions/permissions/questionV1';
 
@@ -62,7 +62,7 @@ export type ACPMessageData = AcpSidechainMeta & (
       permission?:
         | { id: string; status: 'pending'; toolCallId?: string; turnId?: string; revisesPlanRequestId?: string; source?: string; nativeChoices?: NativePermissionChoicesV1; questionFormV1?: TranscriptQuestionFormV1 }
         | { id: string; status: 'approved' | 'denied' | 'canceled'; toolCallId?: string; turnId?: string; revisesPlanRequestId?: string; decision?: string;
-            reason?: WorkspaceWriteRefusalReasonV1; nativeChoices?: NativePermissionChoicesV1;
+            reason?: WorkspaceWriteRefusalReasonV1 | typeof CHANGED_PLAN_OPENING; nativeChoices?: NativePermissionChoicesV1;
             nativeChoice?: Pick<NativePermissionChoiceAnswerV1, 'requirementId' | 'choiceId'> } }
   | { type: 'tool-result'; callId: string; output: unknown; id: string; isError?: boolean;
       permissions?: { date: number; result: 'approved' | 'denied' | 'canceled'; decision?: string } }

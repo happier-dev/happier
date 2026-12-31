@@ -27,6 +27,7 @@ import { AgentModelSearchRankSchema } from '@happier-dev/protocol/models/descrip
 import { areSameAgentRoutingIdentity } from '@happier-dev/agents/runtime/identity/routing';
 import { readSessionModelCatalogV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { resolveSessionSpawnMultiProviderPool } from '@happier-dev/protocol/connect/multiProviderPoolV1';
+import { projectManagedSessionDefaultsLayers } from '@happier-dev/protocol/teams/managedDefaults';
 
 import type { resolveAccountSettingsHttpBaseUrl } from '@/settings/accountSettings/resolveAccountSettingsHttpBaseUrl';
 import { readSettings, type StoredCredentials } from '@/persistence';
@@ -796,8 +797,13 @@ export function createCliActionInventoryDeps(params: Readonly<{
         : accountSettings !== undefined && resolveSessionSpawnMultiProviderPool({
           settings: accountSettings, authoredProviderBinding: false,
         }).kind === 'pool';
-      const defaultAgentTarget = !usesDefaultPool
-        ? context?.sessionCreationDefaults?.context.agentTarget.value ?? readDefaultSessionAgentTarget(agentCatalogSnapshot) : undefined;
+      const installedDefault = usesDefaultPool ? undefined : readDefaultSessionAgentTarget(agentCatalogSnapshot);
+      const admittedDefaults = context?.sessionCreationDefaults?.context;
+      // A Project can name its own default Agent.
+      const projectDefault = !usesDefaultPool && admittedDefaults ? projectManagedSessionDefaultsLayers({
+        ...admittedDefaults, agentTargetKey: installedDefault ? buildBackendTargetKeyV2(installedDefault) : '',
+      }).agentTarget.value : undefined;
+      const defaultAgentTarget = projectDefault ?? installedDefault;
       const defaultTargetKey = defaultAgentTarget ? buildBackendTargetKeyV2(defaultAgentTarget) : undefined;
       const listedEnabledDefaultTargetKey = defaultTargetKey && items.some(item => item.targetKey === defaultTargetKey && item.enabled)
         ? defaultTargetKey : undefined;

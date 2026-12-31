@@ -969,7 +969,7 @@ export function createCliWorkflowFamily(
                   if (startContext && 'ok' in startContext) throw createActionExecuteFailureError({
                     ...startContext,
                     effectAttempted: false,
-                    failureCause: { phase: args.actionId, errorClass: 'Error', errorCode: startContext.errorCode,
+                    failureCause: { phase: WORKFLOW_RUN_START_ACTION_ID_V1, errorClass: 'Error', errorCode: startContext.errorCode,
                       nativeErrorReason: startContext.details.reason, httpStatus: null },
                   });
                   const baseline = startContext?.baseline;

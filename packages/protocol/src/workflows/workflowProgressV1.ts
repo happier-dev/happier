@@ -1017,8 +1017,8 @@ export function workflowWaitDateSettlementReasonV1(
 
 /** The first admitted settings of a step or Action. Rows without an admission can still take an edit. */
 export function readWorkflowInvocationDefinitionPinV1(
-  progress: Pick<WorkflowProgressEnvelopeV1, 'definitionRevision' | 'previousAttemptRecordId' | 'execution' | 'input' | 'resultContract'>
-    & Partial<Pick<WorkflowProgressEnvelopeV1, 'blockKind'>>,
+  progress: Pick<WorkflowProgressEnvelopeV1, 'definitionRevision' | 'previousAttemptRecordId' | 'execution' | 'resultContract'>
+    & Partial<Pick<WorkflowProgressEnvelopeV1, 'blockKind'>> & Readonly<{ input?: unknown }>,
   lifecycle: WorkflowInvocationLifecycleV1,
 ): WorkflowRunDefinitionRevisionV1 | undefined {
   if (progress.blockKind !== 'step' && progress.blockKind !== 'action') return undefined;

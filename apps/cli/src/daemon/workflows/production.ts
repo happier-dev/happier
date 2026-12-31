@@ -2549,7 +2549,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
           const requiredSecrets = preset?.requirements.filter(requirement => requirement.required) ?? [];
           if (connection || accounts.length || teamBindings.length || secretBindings.length || requiredSecrets.length) {
             const held = accepted.materializedLeaves.flatMap(listWorkflowAcceptedLeafSelectionsV1);
-            const comparable = { omitUndefinedObjectMembers: true };
+            const comparable = { omitUndefinedObjectMembers: true } as const;
             const hasHeldCredentialChoice = held.some(choice => {
               if (!sameStrictJsonValue(choice.executionTarget, original.executionTarget)) return false;
               const heldModel = readAuthoredSessionModelSelection(choice.selection)?.ref;
@@ -2599,7 +2599,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
         for (const donor of choices) {
           if (donor.role?.roleId !== roleId) continue;
           if (!roleId && ((requestedAgent !== undefined
-            && (donor.selection.agentTarget === undefined || !backendTargetKeysMatch(donor.selection.agentTarget, requestedAgent)))
+            && (requestedAgent === null || donor.selection.agentTarget == null || !backendTargetKeysMatch(donor.selection.agentTarget, requestedAgent)))
             || !sameStrictJsonValue(requestedModel ?? null, comparableModel(donor.selection) ?? null))) continue;
           const choice = { ...donor, sourceKey: '$root', blockId: settings.blockId };
           if (offered && !sameStrictJsonValue(offered, choice, { omitUndefinedObjectMembers: true })) continue;

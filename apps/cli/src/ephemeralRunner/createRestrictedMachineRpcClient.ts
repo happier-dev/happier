@@ -260,7 +260,8 @@ export function createRestrictedMachineRpcClient(input: Readonly<{
     rpc,
     enqueueSessionPending: async (request: MachinePendingEnqueueRequest, options?: MachinePendingEnqueueOptions) => {
       // This Runner's authority ends at its own Session; the Home enforces the same boundary.
-      if (request.sessionId !== input.principal.sessionId || request.targetMachineId !== input.principal.machineId) {
+      if (request.sessionId !== input.principal.sessionId
+        || !('targetMachineId' in request) || request.targetMachineId !== input.principal.machineId) {
         return { status: 'rejected' as const, code: 'session_input_unauthorized' as const };
       }
       return await enqueueSessionPendingByMachineOnSocket({

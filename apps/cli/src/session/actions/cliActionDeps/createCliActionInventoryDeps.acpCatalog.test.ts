@@ -12,6 +12,7 @@ import { ACP_CATALOG_ROWS_ROUTE_V1, type AcpCatalogRecordV1 } from '@happier-dev
 import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1, emptyConnectedAccountCatalogRecordV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import type { ProjectSessionDefaultsV1 } from '@happier-dev/protocol/projects/projectSessionDefaultsV1';
 import { PUBLIC_ACTION_OUTPUT_SCHEMAS } from '@happier-dev/protocol/actions/actionSpecs';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
@@ -222,6 +223,20 @@ describe('ACP Action inventory row authority', () => {
     if (expectedEnabled) expect(result.items).toContainEqual(expect.objectContaining({ agentId: 'claude', enabled: true }));
     else expect(result.items).not.toContainEqual(expect.objectContaining({ agentId: 'claude' }));
     expect(result.defaultTargetKey !== undefined).toBe(expectedDefault);
+  });
+
+  it('publishes the default Agent of the admitted start', async () => {
+    const { deps } = await createInventory();
+    if (!deps.agentsBackendsList) throw new Error('Agent inventory is unavailable');
+    const read = (projectDefaults?: ProjectSessionDefaultsV1) => deps.agentsBackendsList!({}, {
+      sessionCreationDefaults: { context: projectDefaults ? { projectDefaults } : {}, authoredChoices: {} },
+    }, undefined);
+    const withoutProject = await read();
+    expect(withoutProject.items.find(item => item.targetKey === withoutProject.defaultTargetKey)?.agentId).toBe('claude');
+    const projectAgent = withoutProject.items.find(item => item.backendId === 'row-review')?.agentTarget;
+    if (!projectAgent) throw new Error('The configured Agent is missing');
+    const withProject = await read({ defaultAgentTarget: projectAgent });
+    expect(withProject.defaultTargetKey).toBe(buildBackendTargetKeyV2(projectAgent));
   });
 
   it('uses the admitted Session Machine for CLI Run Agent readiness and reflects recovery', async () => {

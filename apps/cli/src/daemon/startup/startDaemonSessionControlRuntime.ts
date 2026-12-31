@@ -17996,7 +17996,7 @@ export async function startDaemonSessionControlRuntime(
                       status: 'rejected' as const,
                       code: 'session_input_source_authority_mismatch' as const,
                     }
-                  : admissionRequest.targetMachineId !== params.machineId
+                  : !('targetMachineId' in admissionRequest) || admissionRequest.targetMachineId !== params.machineId
                     ? {
                         status: 'rejected' as const,
                         code: 'session_input_source_authority_mismatch' as const,

@@ -1380,7 +1380,7 @@ export async function openWorkflowCodeModeMcpBroker(params: Readonly<{
     if (observation) {
       const catalog = await readCatalog(signal);
       if (catalog.status !== 'ready') {
-        const error = new McpServerCatalogUnavailableError(catalog.reason);
+        const error = new McpServerCatalogUnavailableError('reason' in catalog ? catalog.reason : catalog.status);
         if (isRetryableMcpServerCatalogUnavailableError(error)) throw error;
         return null;
       }

@@ -2298,7 +2298,7 @@ export class AgentStateRequestStore {
         const { source, nativeChoices, turnId, sidechainId, toolCallId, createdAt, tool } = request;
         const completed = 'status' in request ? request : undefined;
         const planChanged = completed?.status === 'denied' && isNativePlanExit(tool) && isNativePlanRevisionFeedback(completed.nativeChoice?.feedback);
-        const reason = completed?.status !== 'denied' ? undefined
+        const reason: WorkspaceWriteRefusalReasonV1 | typeof CHANGED_PLAN_OPENING | undefined = completed?.status !== 'denied' ? undefined
             // The others read that the plan was changed. The person's words stay in the private answer.
             : planChanged ? CHANGED_PLAN_OPENING : readWorkspaceWriteRefusalReasonV1(completed.reason);
         const raisedQuestion = source === SESSION_NEEDS_YOU_REQUEST_SOURCE;

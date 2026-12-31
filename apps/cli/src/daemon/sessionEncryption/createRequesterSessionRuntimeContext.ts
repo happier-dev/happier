@@ -183,7 +183,7 @@ async function prepareRequesterSessionRuntime(input: RequesterSessionRuntimeInpu
       throw new ProfileCatalogUnavailableError('unavailable');
     }
     return { ...readProfilesFromAccountSettings(readProfileSettingsFromAccountSnapshot(current), projection.artifactsById,
-      { lastUsedProfile }, projection.catalog), artifactsById: projection.artifactsById };
+      { lastUsedProfile }, projection.catalog), artifactsById: projection.artifactsById, profileCatalog: projection.catalog };
   };
   const directMaterial = createRequesterTeamCredentialDirectMaterialClient({
     credentials: bootstrap.credentials, serverHttpBaseUrl: bootstrap.serverHttpBaseUrl,

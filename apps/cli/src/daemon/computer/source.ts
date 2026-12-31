@@ -16,7 +16,7 @@ export const computerTargetKey = computerTargetKeyV1;
 
 export type ComputerCaptureSource = ReturnType<typeof createComputerCaptureSource>;
 export type ComputerTargetLossReason = 'target_not_found' | 'target_mismatch';
-export function isComputerTargetLossReason(code: string | undefined): code is ComputerTargetLossReason {
+export function isComputerTargetLossReason(code: string | null | undefined): code is ComputerTargetLossReason {
   return code === 'target_not_found' || code === 'target_mismatch';
 }
 
