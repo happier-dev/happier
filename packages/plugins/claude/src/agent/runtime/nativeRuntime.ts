@@ -1859,9 +1859,16 @@ async function openClaudeNativeAgentSdkConversation(input: ClaudeNativeSdkOpenIn
       ? Promise.resolve().then(() => context.services.exec.agentCli.checkReadiness({
         candidates: [AGENT_DEFINITION.id], requirement: 'all', includeVersion: true,
         cwd: request.cwd, signal: context.signal,
-      })).catch(() => undefined)
+      })).catch(() => {
+        context.signal.throwIfAborted();
+        return undefined;
+      })
       : undefined,
   ]);
+  const installedVersion = readiness?.launchable[0]?.version;
+  if (input.scope === 'session' && installedVersion === undefined) {
+    context.services.logger.warn('Claude CLI version could not be read. Session file checkpointing is unavailable.');
+  }
   const providerModel = request.providerBinding?.model;
   const initialModelId = providerModel?.id ?? readClaudeRuntimeConfigModelUpdate(request.configuration?.model.value) ?? null;
   const requestedEffort = request.configuration?.options.reasoning_effort?.value;
@@ -1875,7 +1882,7 @@ async function openClaudeNativeAgentSdkConversation(input: ClaudeNativeSdkOpenIn
     && (requestedUltracode === true || requestedUltracode === 'true')
     && isClaudeUltracodeSupportedModelId(initialModelId, providerModel);
   const scopeOptions = input.scope === 'session'
-    ? await prepareClaudeSdkSessionPublication(input, launchSettings.launchEnv, readiness?.launchable[0]?.version)
+    ? await prepareClaudeSdkSessionPublication(input, launchSettings.launchEnv, installedVersion)
     : {
       executionRunId: input.request.runId,
       initialProviderSessionId: input.request.kind === 'resume' ? input.request.checkpointId : null,

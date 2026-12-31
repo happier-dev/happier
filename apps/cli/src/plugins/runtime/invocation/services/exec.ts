@@ -1,5 +1,6 @@
 import { managedServiceUnavailable } from './managedServiceUnavailable';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/sessions/creation/spawnSessionErrorCode';
 import type { PluginAgentCliReadinessServiceForHost } from '../../context/agents';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { realpath } from 'node:fs/promises';
@@ -1855,36 +1856,42 @@ export function createStablePluginExecService(params: Readonly<{
             const result = await params.agentCli.checkReadiness(request, {
                 processEnv: inheritedEnvironment,
                 ...(params.environment ? { environment: params.environment } : {}),
-                runVersionCommand: request.includeVersion === true ? async (input) => {
+                resolveVersionProbe: async (agentId) => {
                     const { findCatalogEntry } = await import('@/agent/catalog/registry');
-                    guard(input.signal);
-                    const toolId = findCatalogEntry(input.agentId)?.agentCliSystemTool?.toolId;
-                    if (!toolId) fail('plugin_exec_agent_cli_version_unavailable', 'Agent CLI has no declared system-tool execution binding');
-                    const resolved = await resolvePluginExecSystemToolForHost(service, {
-                        toolId,
-                        purpose: 'Read the installed Agent CLI version',
-                        preferredPath: input.launch.resolvedPath,
-                        signal: input.signal,
-                    });
-                    if (resolved.command !== input.launch.command
-                        || (resolved.args ?? []).length !== input.launch.args.length
-                        || !(resolved.args ?? []).every((arg, index) => arg === input.launch.args[index])) {
-                        fail('plugin_exec_agent_cli_version_unavailable', 'Authorized Agent CLI launch does not match the resolved CLI');
-                    }
-                    const processResult = await service.run({
-                        executable: resolved.executable,
-                        args: input.args,
-                        timeoutMs: input.timeoutMs,
-                    }, { signal: input.signal });
-                    guard(input.signal);
-                    if (processResult.termination.observed.kind !== 'exit' || processResult.termination.observed.exitCode !== 0) {
-                        fail('plugin_exec_agent_cli_version_failed', 'Agent CLI version execution did not finish successfully');
+                    guard(request.signal);
+                    const toolId = findCatalogEntry(agentId)?.agentCliSystemTool?.toolId;
+                    if (!toolId) return null;
+                    let resolved: HostResolvedSystemToolExecutable;
+                    try {
+                        resolved = await resolvePluginExecSystemToolForHost(service, {
+                            toolId,
+                            purpose: 'Read the installed Agent CLI version',
+                            cwd: request.cwd,
+                            signal: request.signal,
+                        });
+                    } catch (error) {
+                        if (isPluginError(error) && error.code === SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING) return null;
+                        throw error;
                     }
                     return {
-                        stdout: Buffer.from(processResult.stdout).toString('utf8'),
-                        stderr: Buffer.from(processResult.stderr).toString('utf8'),
+                        launch: { resolvedPath: resolved.executablePath, command: resolved.command, args: resolved.args ?? [] },
+                        runVersionCommand: async (input) => {
+                            const processResult = await service.run({
+                                executable: resolved.executable,
+                                args: input.args,
+                                timeoutMs: input.timeoutMs,
+                            }, { signal: input.signal });
+                            guard(input.signal);
+                            if (processResult.termination.observed.kind !== 'exit' || processResult.termination.observed.exitCode !== 0) {
+                                fail('plugin_exec_agent_cli_version_failed', 'Agent CLI version execution did not finish successfully');
+                            }
+                            return {
+                                stdout: Buffer.from(processResult.stdout).toString('utf8'),
+                                stderr: Buffer.from(processResult.stderr).toString('utf8'),
+                            };
+                        },
                     };
-                } : undefined,
+                },
             });
             guard(request.signal);
             return Object.freeze({ launchable: Object.freeze([...result.launchable]) });
