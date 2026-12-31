@@ -566,6 +566,7 @@ export type ExecutionRunControlActionResultById = {
         ok: true;
         status?: 'cancelled' | 'failed' | 'succeeded' | 'timeout' | undefined;
         outcome?: 'already_finished' | undefined;
+        queuedPersonMessageCount?: number | undefined;
     };
     readonly "execution.run.cancel_turn": {
         ok: false;
@@ -577,6 +578,7 @@ export type ExecutionRunControlActionResultById = {
         runId: string;
         occurrenceId: string;
         turnId: string;
+        queuedPersonMessageCount?: number | undefined;
     };
     readonly "execution.run.action": ActionDtoShape_018437f8f05070dd;
     readonly "execution.run.permission.respond": {

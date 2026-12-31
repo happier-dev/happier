@@ -3863,6 +3863,8 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/workflows/builtins/improveThroughExperiments': () => require('@happier-dev/protocol/workflows/builtins/improveThroughExperiments'),
     '@happier-dev/protocol/workflows/builtins/keepGoing': () => require('@happier-dev/protocol/workflows/builtins/keepGoing'),
     '@happier-dev/protocol/workflows/builtins/machineUpdatesV1': () => require('@happier-dev/protocol/workflows/builtins/machineUpdatesV1'),
+    '@happier-dev/protocol/workflows/builtins/morningDigest': () => require('@happier-dev/protocol/workflows/builtins/morningDigest'),
+    '@happier-dev/protocol/workflows/builtins/morningDigestProjection': () => require('@happier-dev/protocol/workflows/builtins/morningDigestProjection'),
     '@happier-dev/protocol/workflows/builtins/openAPullRequest': () => require('@happier-dev/protocol/workflows/builtins/openAPullRequest'),
     '@happier-dev/protocol/workflows/builtins/planWithAPanel': () => require('@happier-dev/protocol/workflows/builtins/planWithAPanel'),
     '@happier-dev/protocol/workflows/builtins/pullRequestReview': () => require('@happier-dev/protocol/workflows/builtins/pullRequestReview'),

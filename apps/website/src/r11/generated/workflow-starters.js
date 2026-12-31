@@ -95,8 +95,8 @@ export const WORKFLOW_STARTERS = [
    "label": "Run now",
    "note": "or add a trigger"
   },
-  "agentSteps": 1,
-  "actions": 1,
+  "agentSteps": 0,
+  "actions": 7,
   "waitsForYou": false
  },
  {

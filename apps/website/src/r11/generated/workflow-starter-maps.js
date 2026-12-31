@@ -128,16 +128,52 @@ export const WORKFLOW_STARTER_MAPS = {
  ],
  "morning-digest": [
   {
-   "nodeId": "digest",
-   "kind": "step",
+   "nodeId": "lead-reads",
+   "kind": "loop",
    "parentNodeId": null,
-   "label": "Prepare the morning digest"
+   "label": "Read the selected leads"
   },
   {
-   "nodeId": "notify",
+   "nodeId": "awareness",
+   "kind": "action",
+   "parentNodeId": "lead-reads",
+   "label": "Read lead state"
+  },
+  {
+   "nodeId": "recap",
+   "kind": "action",
+   "parentNodeId": "lead-reads",
+   "label": "Read lead changes"
+  },
+  {
+   "nodeId": "helpers",
+   "kind": "action",
+   "parentNodeId": "lead-reads",
+   "label": "Read lead helpers"
+  },
+  {
+   "nodeId": "runs",
+   "kind": "action",
+   "parentNodeId": "lead-reads",
+   "label": "Read lead runs"
+  },
+  {
+   "nodeId": "returned-documents-and-files",
    "kind": "action",
    "parentNodeId": null,
-   "label": "Tell me about it"
+   "label": "Read returned documents and files"
+  },
+  {
+   "nodeId": "decisions",
+   "kind": "action",
+   "parentNodeId": null,
+   "label": "Read decisions"
+  },
+  {
+   "nodeId": "private-notice",
+   "kind": "action",
+   "parentNodeId": null,
+   "label": "Send private notice"
   }
  ],
  "deploy-on-push": [

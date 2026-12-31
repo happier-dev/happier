@@ -3862,6 +3862,8 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/workflows/builtins/improveThroughExperiments',
     '@happier-dev/protocol/workflows/builtins/keepGoing',
     '@happier-dev/protocol/workflows/builtins/machineUpdatesV1',
+    '@happier-dev/protocol/workflows/builtins/morningDigest',
+    '@happier-dev/protocol/workflows/builtins/morningDigestProjection',
     '@happier-dev/protocol/workflows/builtins/openAPullRequest',
     '@happier-dev/protocol/workflows/builtins/planWithAPanel',
     '@happier-dev/protocol/workflows/builtins/pullRequestReview',
