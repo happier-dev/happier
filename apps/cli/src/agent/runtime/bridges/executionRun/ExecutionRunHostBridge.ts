@@ -1721,7 +1721,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
               // Results of Sessions and Workflows waited for the same message.
               void this.recoverWorkerUpdates({ startedSessionSourceReconnected: true }).catch(() =>
                 logger.warn('[EXECUTION RUN] Held returns could not be retried', { runId }));
-              publishSessionWorkflowOriginInvalidation(run.sessionId);
+              if (run.sessionId !== null) publishSessionWorkflowOriginInvalidation(run.sessionId);
             },
           };
         } catch {
@@ -4638,7 +4638,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   ) {
     const run = this.runs.get(runId);
     const requester = input.actionRequestAttributionV1?.requester;
-    const receipt = input.inputAdmissionReceipt;
+    const receipt = input.inputAdmissionReceipt ?? undefined;
     const work = receipt?.issuer === 'authenticatedMachine' ? receipt.startedWorkReturn : undefined;
     if (work?.kind !== 'workflow_run' || !run || work.sessionId !== run.sessionId
       || work.localId !== input.localId || !requester || this.readWorkerReturnRequester(run) !== requester.accountId) return undefined;
