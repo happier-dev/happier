@@ -24,6 +24,9 @@ import { isDeploymentActionIdV1 } from '@happier-dev/protocol/deployments/deploy
 import { DeploymentMissingRequiredSecretsV1Schema } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 import { FiniteCommandFailureDetailsV1Schema, MachineSetupFailureDetailsV1Schema } from '@happier-dev/protocol/actions/operations/v1';
 
+import { MachineAccessRefusalCodeV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
+import { isMachineAccessApproval } from '@/components/approvals/machineAccessApproval';
+import { presentMachineShareFailure } from '@/components/sharing/machines/machineShareFailure';
 import { OpenProjectRefusalV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 import { describeMissingMachinePrograms } from '@/sync/domains/machines/agentIsolationUnavailableCopy';
 import { describeMachineSetupStoppedCommand } from '@/components/machines/setup/machineSetupReasonText';
@@ -449,6 +452,12 @@ export function presentApprovalFailureOutcome(approval: ApprovalRequest, failure
         requestId: failure.requestId ?? (approval.v === 2 ? approval.executionOriginV1.requestId : undefined),
     }, isDeploymentActionIdV1(approval.actionId) ? 'deployment' : undefined);
     const serviceStartFailure = readServiceStartFailure(approval, failure);
+    const machineAccessRefusal = isMachineAccessApproval(approval.actionId)
+        ? MachineAccessRefusalCodeV1Schema.safeParse(failure.errorCode).data : undefined;
+    const machineShareReason = machineAccessRefusal
+        ? presentMachineShareFailure(machineAccessRefusal, machineName ?? t('machines.sharing.approval.unnamed.machine'),
+            undefined, undefined, approval.actionId).message
+        : null;
     // A refused or unconfirmed confidential entry is named by what became of it, not as a failed Action.
     const fill = readConfidentialFillSettlement(approval);
     const fillOutcome = fill && fill.status !== 'filled' ? resolveConfidentialFillOutcome(fill) : null;
@@ -463,7 +472,8 @@ export function presentApprovalFailureOutcome(approval: ApprovalRequest, failure
                 // Sign-in rules share this code, so only the friend request says what it means here.
                 : approval.actionId === 'friends.add' && failure.errorCode === 'provider-required' ? t('friends.bothMustHaveGithub')
                 // The Home refused the signed request before any effect: its cause, said once.
-                : readSecondOpinionRecovery(approval, failure, machineName) ?? presented.reason ?? readUnwordedFailureReason(failure, presented.message),
+                : machineShareReason ?? readSecondOpinionRecovery(approval, failure, machineName)
+                    ?? presented.reason ?? readUnwordedFailureReason(failure, presented.message),
         message: presented.message,
         code: presented.code,
         technicalDetails,

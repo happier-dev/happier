@@ -1196,6 +1196,93 @@ const approvalDetailScreenModule = await import('./ApprovalDetailScreen');
 await import('@/components/ui/forms/valueRefs/presentSavedSecretReferencePicker');
 
 describe('ApprovalDetailScreen', () => {
+  it.each([
+    { actionId: 'machines.access.grant.set', method: 'PUT', code: 'principal_ineligible', reasonKey: 'session.access.subjectIneligible' },
+    { actionId: 'machines.access.grant.remove', method: 'DELETE', code: 'principal_not_found', reasonKey: 'session.access.subjectNotFound' },
+    { actionId: 'machines.access.leave', method: 'DELETE', code: 'custodian_protected', reasonKey: 'machines.sharing.custodianProtected' },
+  ] as const)('shows a Home refusal after App approval of a CLI $actionId request', async ({ actionId, method, code, reasonKey }) => {
+    const { default: axios } = await import('axios');
+    const { createCliActionExecutorFromCredentials } = await import('../../../../cli/src/session/actions/createCliActionExecutorFromCredentials');
+    const { createCliActionExecutorHarness } = await import('../../../../cli/src/session/actions/createCliActionExecutorHarness');
+    const { createAccountServerActionDeps } = await import('../../../../cli/src/api/accountServerActionDeps');
+    const { formatCliActionFailureText } = await import('../../../../cli/src/cli/commands/session/shared/normalizeActionExecuteResult');
+    const { ActionApprovalRequestCreatedResultSchema } = await import('@happier-dev/protocol/actions/actionExecutionResult');
+    const { buildActionExecuteResultFromRecordedApprovalExecution } = await import('@happier-dev/protocol/actions/actionExecutor');
+    currentArtifact = null;
+    await prepareApprovalFixture();
+    const serverApiUrl = 'https://provider-settings-account.test';
+    const home = homes.findByServerUrl(serverApiUrl);
+    if (!home?.token) throw new Error('Expected the signed-in test Home');
+    const { token } = home;
+    await homes.requireActionApproval(account.serverId, actionId, 'cli');
+    const serverIdentityId = approvalHomeFixture.profile?.serverIdentityId ?? 'srv_approval_home_b';
+    const adapter = axios.defaults.adapter;
+    onTestFinished(() => { axios.defaults.adapter = adapter; });
+    // The App and terminal use the same Home and its stateful Artifact API.
+    axios.defaults.adapter = async config => {
+      const response = await homes.request(String(config.url), { method: config.method,
+        headers: Object.fromEntries(Object.entries(config.headers.toJSON()).map(([key, value]) => [key, String(value)])),
+        ...(config.data === undefined ? {} : { body: typeof config.data === 'string' ? config.data : JSON.stringify(config.data) }) });
+      return { config, status: response.status, statusText: response.statusText,
+        headers: Object.fromEntries(response.headers), data: await response.json() };
+    };
+    const credentials = { token, encryption: null, credentialProvenance: 'stored_session' as const };
+    const cli = createCliActionExecutorFromCredentials({ credentials, serverApiUrl, serverId: account.serverId, serverIdentityId });
+    const appHome = { credentials: { token, encryption: null }, token, serverId: account.serverId,
+      serverIdentityId, serverHttpBaseUrl: serverApiUrl };
+    const appAccountPort = createAccountServerActionDeps(appHome);
+    const { executor: appExecutor } = createCliActionExecutorHarness({ ...appHome,
+      sessionId: 'cli-global', mode: 'plain', ctx: null }, {
+      machineAccessAction: appAccountPort.machineAccessAction,
+      isApprovalExecutionOriginCurrent: async ({ origin }) => origin.accountId === 'account-1' && origin.serverIdentityId === serverIdentityId,
+    });
+    homes.answer(account.serverId, '/v1/actions/approval.request.decide', { select: async input => {
+      const envelope = ExternalActionRequestEnvelopeV1Schema.parse(input);
+      const execution = await appExecutor.execute('approval.request.decide', envelope.input, {
+        surface: 'ui', authority: 'present_user', serverId: account.serverId, serverIdentityId,
+        runtimeAccountId: 'account-1', actionRequestId: envelope.requestId,
+      });
+      return { body: ExternalActionResponseEnvelopeV1Schema.parse({
+        v: 1, actionId: 'approval.request.decide', requestId: envelope.requestId, execution,
+      }) };
+    } });
+    const path = '/v1/machines/machine-exact/access';
+    const target = { serverId: serverIdentityId, machineId: 'machine-exact' };
+    const principal = actionId === 'machines.access.grant.remove'
+      ? { kind: 'group', teamId: 'team-1', groupId: 'recipient-private-id' }
+      : { kind: 'account', accountId: 'recipient-private-id' };
+    const input = actionId === 'machines.access.leave' ? target : { ...target, principal,
+      ...(actionId === 'machines.access.grant.set' ? { level: 'view', accessClass: 'full' } : {}) };
+    homes.answer(account.serverId, 'POST /v1/session-access/principals/resolve', { body: { v: 1, principals: [] } });
+    homes.answer(account.serverId, `${method} ${path}`, { body: { kind: 'refused', code } });
+    const cliContext = { surface: 'cli', authority: 'account_automation', actionRequestId: '190de380-d35e-4695-b832-838aa5953d66' } as const;
+    const created = await cli.execute(actionId, input, cliContext);
+    if (!created.ok) throw new Error(JSON.stringify(created));
+    const { artifactId } = ActionApprovalRequestCreatedResultSchema.parse(created.result);
+    expect(homes.requestsFor(path).filter(request => request.method === method)).toHaveLength(0);
+
+    const { ApprovalDetailScreen } = approvalDetailScreenModule;
+    const screen = await renderScreen(<ApprovalDetailScreen artifactId={artifactId} />);
+    await waitForHomeGovernance(() => expect(screen.findByTestId('approvals.approve')).not.toBeNull());
+    await screen.pressByTestIdAsync('approvals.approve');
+    await waitForHomeGovernance(() => {
+      const stored = JSON.parse(homes.artifacts(account.serverId).readPlainBody(artifactId)!);
+      expect(stored).toMatchObject({ status: 'failed', execution: { ok: false, errorCode: code } });
+      expect(homes.requestsFor(path).filter(request => request.method === method)).toHaveLength(1);
+    });
+    const receipt = ApprovalRequestV2Schema.parse(JSON.parse(homes.artifacts(account.serverId).readPlainBody(artifactId)!));
+    expect(receipt.execution).toMatchObject({ ok: false, errorCode: code, error: code });
+    const { ApprovalRequestGetResultV1Schema } = await import('@happier-dev/protocol/approvals/approvalRequestPublicRead');
+    const read = await cli.execute('approval.request.get', { artifactId }, cliContext);
+    if (!read.ok) throw new Error(read.error);
+    const { request } = ApprovalRequestGetResultV1Schema.parse(read.result);
+    const terminal = buildActionExecuteResultFromRecordedApprovalExecution(request);
+    if (!terminal || terminal.ok) throw new Error('Expected the CLI receipt to be a failure');
+    expect(formatCliActionFailureText(undefined, terminal)).toBe(code);
+    await vi.waitFor(() => expect(approvalStatus(screen)).toBe(t('approvals.status.failed')));
+    expect(approvalItem(screen, 'approvals.status')?.props.subtitle).toBe(t(reasonKey));
+  });
+
   it.each(['session', 'project', 'managed-project', 'retained-project', 'machine-only', 'wrong-machine'] as const)('opens a file write only with its workspace scope (%s)', async (scope) => {
     const { WorkspaceNavigationProvider } = await import('@/components/appShell/workspace/WorkspaceNavigationContext');
     const { registerMountedWorkspaceAction } = await import('@/components/appShell/workspace/workspaceActionRuntime');

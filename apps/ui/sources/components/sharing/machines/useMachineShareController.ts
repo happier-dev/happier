@@ -1,4 +1,3 @@
-import { MACHINE_OWNER_SHARE_WRITE_INCOMPLETE } from '@happier-dev/protocol/machines/machineAccessV1';
 import type { MachineWorkSummaryV1 } from '@happier-dev/protocol/machines/machineWorkSummaryV1';
 import { describeMachineWorkCounts } from './MachineWorkSummarySection';
 import { machineWorkSummaryKey, useMachineWorkSummaries } from './machineWorkSummary';
@@ -33,6 +32,7 @@ import { useShareViewerProfile } from '../useShareViewerProfile';
 import { useActiveHomeSettling } from '@/components/navigation/connectionStatus/HomeReachabilityGate';
 import { useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { describeMachineShareTrust } from './machineShareTrust';
+import { isMachineShareAuthorityLoss, machineShareLevelLabel, presentMachineShareFailure } from './machineShareFailure';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { useTeamGroupNameProjectionDisplayNames } from '@/hooks/teams/useTeamGroupDisplayNames';
 
@@ -53,44 +53,9 @@ type State = Readonly<{ response: MachineAccessGrantsListResponseV1 | null; phas
 const IDLE: ShareOperationModel = { kind: 'idle' };
 const NO_TEAMS: readonly [] = [];
 
-function isAuthorityLoss(code: string): boolean {
-    return ['access_denied', 'account_scope_mismatch', 'action_account_scope_changed', 'not_authenticated', 'machine_access_stale_scope'].includes(code);
-}
-
-/** A role change that did not save: what was asked for, and the access that still holds. */
-type UnsavedRoleChange = Readonly<{ draft: MachineAccessLevelV1; current: MachineAccessLevelV1 }>;
-const levelLabel = (level: MachineAccessLevelV1) => t(level === 'admin' ? 'machines.sharing.manage' : 'machines.sharing.use');
 export const accessClassLabel = (accessClass: MachineAccessClassV1) => t(accessClass === 'restricted'
     ? 'machines.sharing.accessClass.restricted' : 'machines.sharing.accessClass.full');
 
-function failure(code: string, machine: string, person = t('shareSheet.person'), change?: UnsavedRoleChange,
-    actionId?: Mutation['actionId'], reason = code): ShareUiError {
-    // Each cause names who can fix it; none clears by retrying until that person acts.
-    if (code === 'content_unpublished') return { code, message: t('machines.sharing.unpublished', { machine }), retryable: false };
-    if (code === 'custodian_only') return { code, message: t('machines.sharing.custodianOnly', { machine }), retryable: false };
-    if (code === 'daemon_upgrade_required') return { code, message: t('machines.sharing.upgradeRequired', { machine }), retryable: false };
-    if (code === 'principal_not_found') return { code, message: t('session.access.subjectNotFound'), retryable: false };
-    if (code === 'principal_ineligible') return { code, message: t('session.access.subjectIneligible'), retryable: false };
-    if (code === 'unsupported_operation') return { code, message: t('machines.sharing.unsupportedOperation'), retryable: false };
-    if (code === MACHINE_OWNER_SHARE_WRITE_INCOMPLETE) return { code, message: t('errors.machineOwnerShareWriteIncomplete'), retryable: true };
-    if (code === 'outcome_unknown') return { code, message: t('machines.sharing.outcomeUnknown'), retryable: false };
-    if (code === 'recipient_encryption_incompatible') return { code,
-        message: t('machines.sharing.incompatible', { machine, person }), retryable: false };
-    // Key preparation skipped an encrypted Account whose original key can't receive it; that Account's own upgrade clears it.
-    if (code === 'recipient_incompatible') return { code, message: t('machines.sharing.keyUpgradePending', { machine, person }), retryable: false };
-    if (isAuthorityLoss(code) || code === 'custodian_protected') return { code,
-        message: code === 'custodian_protected' ? t('machines.sharing.custodianProtected') : t('machines.sharing.denied', { machine }), retryable: false };
-    // An issued mutation without acknowledgement cannot safely be replayed by a row Retry, and a
-    // phone build without its required native crypto worker cannot open the key until it is updated.
-    const retryable = !['outcome_unknown', 'machine_access_stale_scope', 'unsupported_action', 'native_crypto_worker_unavailable'].includes(code);
-    // A failed change says the earlier access still holds and keeps its code for support; only a read "could not be checked".
-    const message = change && retryable
-        ? t('machines.sharing.saveFailed', { person, draft: levelLabel(change.draft), current: levelLabel(change.current) })
-        : actionId === 'machines.access.grant.remove' ? t('machines.sharing.removeFailed', { person, machine })
-            : actionId === 'machines.access.grant.set' || actionId === 'machines.access.leave' ? t('machines.sharing.changeFailed')
-                : t('machines.sharing.unavailable', { machine });
-    return { code, retryable, message: actionId ? t('errors.errorWithCode', { message, code: reason }) : message };
-}
 function errorCode(value: unknown): string {
     if (value && typeof value === 'object') {
         if ('code' in value && typeof value.code === 'string') return value.code;
@@ -182,7 +147,7 @@ export function useMachineShareController(input: Readonly<{ machineId: string; m
         else if (grant?.success && grant.data.level) {
             const trust = describeMachineShareTrust(trustRef.current.guestExecution.placement, !isCustodian, machineName,
                 trustRef.current.guestExecution.isolation, trustRef.current.hostsHome);
-            message = [[names.current.get(sessionAccessSubjectKey(grant.data.principal)) ?? t('shareSheet.person'), levelLabel(grant.data.level),
+            message = [[names.current.get(sessionAccessSubjectKey(grant.data.principal)) ?? t('shareSheet.person'), machineShareLevelLabel(grant.data.level),
                 ...(grant.data.accessClass ? [`${t('machines.sharing.accessClass.grantLabel')}: ${accessClassLabel(grant.data.accessClass)}`] : [])].join(' · '),
                 trust.lead, trust.detail].join('\n\n');
         }
@@ -250,7 +215,7 @@ export function useMachineShareController(input: Readonly<{ machineId: string; m
                 const code = result?.ok
                     ? answer && 'kind' in answer ? answer.code : 'machine_access_invalid_response'
                     : errorCode(result);
-                const issue = failure(code, machineName);
+                const issue = presentMachineShareFailure(code, machineName);
                 // Only transport unavailability permits retaining the old privileged census.
                 if (code === 'machine_unavailable' || code === 'machine_access_request_failed') {
                     setState(previous => ({ ...previous, phase: 'error', issue: { ...issue,
@@ -297,7 +262,7 @@ export function useMachineShareController(input: Readonly<{ machineId: string; m
             try { actor = event.credentials ? parseToken(event.credentials.token) : null; } catch { /* Invalid identity retires this census. */ }
             if (event.kind === 'credentials_removed' || actor !== scope.accountId) {
                 lifetime.abort();
-                clearProjection(failure('not_authenticated', machineName));
+                clearProjection(presentMachineShareFailure('not_authenticated', machineName));
             } else {
                 // Old requests keep their retired lifetime even after this Account returns.
                 if (lifetime.signal.aborted) {
@@ -358,14 +323,14 @@ export function useMachineShareController(input: Readonly<{ machineId: string; m
                 return;
             }
             const row = stateRef.current.response?.grants.find(candidate => sessionAccessSubjectKey(candidate.principal) === key);
-            const issue = failure(code, machineName, names.current.get(key) ?? row?.display.name ?? undefined,
+            const issue = presentMachineShareFailure(code, machineName, names.current.get(key) ?? row?.display.name ?? undefined,
                 mutation.actionId === 'machines.access.grant.set' && !('restrictSelf' in mutation) && row && row.level !== mutation.level
                     ? { draft: mutation.level, current: row.level } : undefined, mutation.actionId,
                 // `action_failed` only says that something threw; the result carries what it was.
                 code === 'action_failed' ? resolveActionExecutionFailureMessage(result, code) ?? code : code);
             // Replace the previous successful mutation's live-region status too.
             announceAccessibilityMessage(issue.message);
-            if (isAuthorityLoss(code)) { clearProjection(issue); return; }
+            if (isMachineShareAuthorityLoss(code)) { clearProjection(issue); return; }
             setState(previous => ({ ...previous, operations: { ...previous.operations,
                 [key]: { kind: 'error', error: issue } } }));
         };
@@ -499,7 +464,7 @@ export function useMachineShareController(input: Readonly<{ machineId: string; m
             audience: row.audience, canPrepareKeys: row.audience.some(member => member.canPrepareKeys),
             ...(row.accessClass ? { accessClass: row.accessClass } : {}),
             level: incompatible ? { kind: 'locked', value: row.level,
-                reason: failure('recipient_encryption_incompatible', machineName, displayName ?? undefined) }
+                reason: presentMachineShareFailure('recipient_encryption_incompatible', machineName, displayName ?? undefined) }
                 : { kind: 'editable', value: draft?.actionId === 'machines.access.grant.set' && 'level' in draft ? draft.level : row.level, options: ['view', 'admin'] },
             removal: removal(row.principal, removalConsequences(row.removal.losesAccessAccountIds, row.audience)), operation };
     }), [response, state.operations, machineName, scope?.accountId, viewerProfile, confirmingRemoval, workRequesters, groupDisplayNames]);
