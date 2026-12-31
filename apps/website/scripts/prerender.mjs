@@ -158,8 +158,8 @@ async function waitForFile(file, timeoutMs = 5000) {
 function stripAuthoringComments(html) {
     return html
         .replace(/<!--(?!\$|\/\$)[\s\S]*?-->/g, '')
-        // The same for the notes in a page's own <style>: 2.4 KB gzipped on Home.
-        .replace(/(<style\b[^>]*>)([\s\S]*?)(<\/style>)/g, (_, open, css, close) => open + css.replace(/\/\*[\s\S]*?\*\//g, '') + close);
+        // The same for the notes in a page's own <style>, and the spaces around its marks: 2.7 KB gzipped on Home.
+        .replace(/(<style\b[^>]*>)([\s\S]*?)(<\/style>)/g, (_, open, css, close) => open + css.replace(/\/\*[\s\S]*?\*\//g, '').replace(/("[^"]*"|'[^']*')|\s*([{};,])\s*/g, (_all, quoted, mark) => quoted ?? mark).trim() + close);
 }
 
 /**

@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef } from 'react';
 import { alphaOAuthRoutes } from '../../../worker/alphaOAuth';
+import { planetDots } from '../engines/stamp-planet.js';
 import { keepDialogFocus } from './keepDialogFocus';
 import styles from '../styles/alpha-welcome.css?inline'; // with this module only: every other stylesheet here is part of every page's first load
 
@@ -14,6 +15,8 @@ const BITS = Array.from({ length: 44 }, (_, i) => {
   const turn = r(1) * Math.PI * 2, far = 24 + r(2) * 34;
   return { '--x': `${(Math.cos(turn) * far * 1.25).toFixed(1)}vmax`, '--y': `${(Math.sin(turn) * far * 0.8).toFixed(1)}vmax`, '--r': `${Math.round(r(3) * 900 - 450)}deg`, '--s': (0.6 + r(4) * 0.9).toFixed(2), '--d': `${Math.round(r(5) * 120)}ms`, '--c': ['#f5a742', '#1f8f74', '#8fdcd6', '#5a7be0', '#f08aa6', '#d8cff7', '#ffd34d'][i % 7] } as React.CSSProperties;
 });
+/** The same planet as in the app and at the end of the homepage, with the smile of the logo. */
+const PLANET = planetDots();
 const STARS = [[26, 34], [58, 18], [92, 44], [131, 22], [172, 38], [204, 20], [40, 78], [196, 82], [110, 12], [150, 66]];
 
 export function R11AlphaWelcome({ waiting, onClose }: { waiting: boolean; onClose: () => void }) {
@@ -31,14 +34,13 @@ export function R11AlphaWelcome({ waiting, onClose }: { waiting: boolean; onClos
               <svg viewBox="0 0 230 300">
                 <defs>
                   <linearGradient id="aw-sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="#2b2f78" /><stop offset=".5" stopColor="#b2578f" /><stop offset=".78" stopColor="#ff9a6b" /></linearGradient>
-                  <radialGradient id="aw-sun"><stop offset="0" stopColor="#fff3c4" /><stop offset=".55" stopColor="#ffd34d" /><stop offset="1" stopColor="#ffb93d" /></radialGradient>
                 </defs>
                 <path d="M0 0h230v300H0z" fill="url(#aw-sky)" />
                 <g fill="#fff">{STARS.map(([x, y], i) => <circle key={i} cx={x} cy={y + 60} r={i % 3 ? 1.3 : 2} />)}</g>
-                <g transform="translate(0 -28)"><g className="aw__rise">
-                  <g className="aw__rays" stroke="#ffe08a" strokeWidth="5" strokeLinecap="round">{Array.from({ length: 12 }, (_, i) => <path key={i} d="M115 98v-15" transform={`rotate(${i * 30} 115 170)`} />)}</g>
-                  <circle cx="115" cy="170" r="58" fill="url(#aw-sun)" />
-                  <g className="aw__face" fill="none" stroke="#3a1f2c" strokeWidth="6" strokeLinecap="round"><path d="M96 160v7M134 160v7" /><path d="M91 182q24 24 48 0" /></g>
+                <g transform="translate(115 142)"><g className="aw__rise">
+                  <circle r="66" fill="#1a1240" />
+                  {PLANET.map(([x, y, r, colour], i) => <circle key={i} cx={x} cy={y} r={r} fill={colour} />)}
+                  <g className="aw__face" fill="none" stroke="#fff8ee" strokeWidth="8" strokeLinecap="round"><path d="M-20-10v9M20-10v9" /><path d="M-29 16q29 30 58 0" /></g>
                 </g></g>
                 <path d="M0 232l38-24 30 16 44-24 40 26 30-16 48 28v62H0z" fill="#6b3a78" />
                 <path d="M0 250q60-28 118-6t112-8v64H0z" fill="#38245c" />

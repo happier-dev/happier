@@ -1,7 +1,7 @@
 // The Swiss paint their bunkers: from the path it is a chalet with geraniums, and the wooden front is a door in front of a metre of concrete. Inside sit
 // the agents, round your sessions. When somebody comes up the path the front shuts, the cow looks the other way, and it is a lovely chalet again.
-// What is true: Happier is developed in Switzerland. The servers of Happier Cloud run in the EU, so never write that data is kept in Switzerland, and
-// don't draw the Swiss cross. Also shown on /security.
+// What is true: Happier is developed in Switzerland. The servers of Happier Cloud run in the EU, so never write that data is kept in Switzerland. The flag
+// says where Happier is made (the owner asked for it on 31 December). Also shown on /security.
 import { head } from '../../scenes/markup.js';
 import { STILL, clamp, ease, lerp, press, set, timeline } from '../../scenes/scene.js';
 import { at, figure, stage } from './crew/parts.js';
@@ -21,6 +21,11 @@ const BUNKER = `<path d="M${L} ${G}V${TOP}L0 92L${R} ${TOP}V${G}z" fill="#9ba1a6
   ${[['codex', -112, 0.74], ['antigravity', 112, 0.74], ['claude', 0, 0.8]].map(([who, x, k]) => `<g class="nsw__a" transform="translate(${x} 452) scale(${k})"><g>${figure(who, { legs: false })}</g></g>`).join('')}
   <path d="M-150 418h300v14h-300z" fill="#8f542c"/><path d="M-138 432h276v30h-276z" fill="#7b4826"/><path d="M-32 384h64l7 34h-78z" fill="#2c2f45"/><path d="M-26 389h52l5 24h-62z" fill="#8fdcd6"/><path d="M-86 418v-16h22v16zM66 418v-16h22v16z" fill="#fffaf0"/>`;
 const ROOF = '<path d="M0 60L338 244l-20 24L0 96l-318 172-20-24z" fill="#5d3a28"/><path d="M0 44L342 232q8 14-10 14-22-2-34-20-12 14-32-8-14 12-34-14-16 12-34-14-14 12-34-16-16 10-36-18-14 8-36-16-14 8-46-22-32 30-46 22-22 24-36 16-20 28-36 18-20 28-34 16-18 26-34 14-20 26-34 14-20 22-32 8-12 18-34 20-18 0-10-14z" fill="var(--snow)"/><path d="M168 96h40v64l-40-22z" fill="#d9d2c4"/><path d="M160 88h56v12h-56z" fill="#b9b09e"/>';
+/** The flag on the roof: a square, and a cross whose arms are a sixth longer than wide. It hangs on its pole at the right and waves to the left. */
+const FLAG = 106, U = FLAG / 32, wave = (x, t) => Math.sin(t * 4.2 - x * 0.055) * 7 * (x / FLAG);
+const cloth = (points, t) => `M${points.map(([x, y]) => `${(-x * U).toFixed(1)} ${(y * U + wave(x * U, t)).toFixed(1)}`).join('L')}z`, ALONG = Array.from({ length: 9 }, (_, i) => i * 4);
+const RED = [...ALONG.map((x) => [x, 0]), ...[...ALONG].reverse().map((x) => [x, 32])], CROSS = [[6, 13], [9.5, 13], [13, 13], [13, 6], [16, 6], [19, 6], [19, 13], [22.5, 13], [26, 13], [26, 19], [22.5, 19], [19, 19], [19, 26], [16, 26], [13, 26], [13, 19], [9.5, 19], [6, 19]];
+const POLE = `<g transform="translate(-184 34)"><path d="M0-6v122" stroke="#f0e6d2" stroke-width="7" stroke-linecap="round"/><circle cy="-10" r="7" fill="#ffd34d"/><path class="nsw__red" d="${cloth(RED, 0)}" fill="#da291c"/><path class="nsw__cross" d="${cloth(CROSS, 0)}" fill="#fff"/></g>`;
 const smoke = '<g class="nsw__smoke" fill="var(--snow)">' + '<circle r="12"/>'.repeat(4) + '</g>';
 /** A cow from the side, her feet on 0,0, looking to the right. */
 const COW = `<path d="M-66-52v52M-44-50v50M34-50v50M54-52v52" stroke="#f7efe2" stroke-width="13" stroke-linecap="square"/><path d="M-66-6v6M-44-6v6M34-6v6M54-6v6" stroke="#3a2a24" stroke-width="13" stroke-linecap="square"/><path class="nsw__tail" d="M-82-96q-22 22-14 58" fill="none" stroke="#f7efe2" stroke-width="6" stroke-linecap="round"/><path d="M-84-88q0-30 32-30h88q30 0 30 34v14q0 30-30 30h-86q-34 0-34-30z" fill="#f7efe2"/><path d="M-60-118h42q10 26-14 34t-40-8q0-18 12-26zM14-118h32q12 14 4 26-22 12-38-4-6-12 2-22zM-10-42q8-22 34-16 14 6 8 18z" fill="#9a5a36"/><path d="M8-40q10 12 24 0z" fill="#f0a6a0"/>
@@ -32,8 +37,8 @@ const bits = Array.from({ length: 40 }, (_, i) => { const x = -980 + ((i * 397) 
 
 const SAY = { open: 'Behind the wood: a metre of concrete, a steel lining, and your sessions.', shut: 'Nothing to see here.' };
 const scene_ = `${stage('nsw', H, `<defs><radialGradient id="nsw-warm" gradientUnits="userSpaceOnUse" cx="0" cy="300" r="190"><stop offset="0" stop-color="#fff3c8"/><stop offset="1" stop-color="#e79a4e" stop-opacity=".75"/></radialGradient><clipPath id="nsw-l"><path d="M-400 0h400v600h-400z"/></clipPath><clipPath id="nsw-h"><path d="M-400 270L-250 226L0 92L250 226L400 270V600H-400z"/></clipPath><clipPath id="nsw-r"><path d="M0 0h400v600H0z"/></clipPath></defs>
-    ${PEAKS}<path d="M-1000 96L1000 214" stroke="var(--wire)" stroke-width="3"/><g class="nsw__car"><path d="M0-34v22" stroke="var(--wire)" stroke-width="4"/><rect x="-34" y="-14" width="68" height="40" rx="9" fill="#d8443a"/><path d="M-26-6h23v16h-23zM3-6h23v16H3z" fill="#d8eef6"/></g>${MEADOW}${pine(-420, 440, 1)}${pine(-352, 452, 0.7)}${pine(410, 444, 1.1)}${pine(486, 452, 0.8)}${pine(-900, 440, 1.2)}${pine(880, 440, 1.2)}${bits}
-    <g transform="translate(188 84)">${smoke}</g>${BUNKER}<g clip-path="url(#nsw-h)"><g class="nsw__f"><g clip-path="url(#nsw-l)">${FRONT}</g></g><g class="nsw__f"><g clip-path="url(#nsw-r)">${FRONT}</g></g></g>${ROOF}
+    ${PEAKS}<path d="M-1000 96L1000 214" stroke="var(--wire)" stroke-width="3"/><g class="nsw__car"><path d="M0-34v22" stroke="var(--wire)" stroke-width="4"/><rect x="-34" y="-14" width="68" height="40" rx="9" fill="#d8443a"/><path d="M-28-8h17v14h-17zM11-8h17v14H11z" fill="#d8eef6"/><path d="M-3-8h6v6h6v6h-6v6h-6v-6h-6v-6h6z" fill="#fff"/></g>${MEADOW}${pine(-420, 440, 1)}${pine(-352, 452, 0.7)}${pine(410, 444, 1.1)}${pine(486, 452, 0.8)}${pine(-900, 440, 1.2)}${pine(880, 440, 1.2)}${bits}
+    <g transform="translate(188 84)">${smoke}</g>${POLE}${BUNKER}<g clip-path="url(#nsw-h)"><g class="nsw__f"><g clip-path="url(#nsw-l)">${FRONT}</g></g><g class="nsw__f"><g clip-path="url(#nsw-r)">${FRONT}</g></g></g>${ROOF}
     <g class="nsw__cow" transform="translate(-590 540) scale(1.25)">${COW}</g><g transform="translate(700 500) scale(-.8 .8)">${COW}</g>
     <g class="nsw__hiker"><g transform="scale(.98)"><path d="M24-150h34q14 0 14 16v50q0 12-14 12H24z" fill="#c8562f"/>${figure({ hair: 'beanie', tint: 0, skin: 1, cloth: '#3f7d5a' })}<path d="M-28-126q-22 18-8 44" fill="none" stroke="#3f7d5a" stroke-width="15" stroke-linecap="round"/><rect x="-46" y="-98" width="40" height="27" rx="5" fill="#2a2a33"/><circle cx="-26" cy="-84" r="9" fill="#8fdcd6"/></g><g class="nsw__flash" transform="translate(-26 -84)"><path d="M0-46L10-12 44-8 14 8 24 42 0 18-24 42-14 8-44-8-10-12z" fill="#fff"/></g></g>`,
   `<p class="nsw__w nsw__w--a" style="${at(-300, 330)}">End-to-end encrypted<small>On encrypted Accounts</small></p><p class="nsw__w nsw__w--b" style="${at(300, 330)}">Post-quantum ready<small>On encrypted Accounts</small></p><p class="nsw__say" style="${at(330, 262)}">What a lovely chalet!</p>`)}
@@ -45,7 +50,7 @@ export const html = ({ id, more }) => `${head({ id, more, h2: 'Looks like a chal
 /** Seconds: it opens at once; somebody comes, it shuts, they take their picture and go. */
 const COMES = 4.6, SHUT = 5.3, SEES = 5.9, GOES = 8.3, END = 9.6;
 export function mount(el) {
-  const q = (s) => el.querySelector(s), all = (s) => [...el.querySelectorAll(s)], fronts = all('.nsw__f'), hiker = q('.nsw__hiker'), flash = q('.nsw__flash'), say = q('.nsw__say'), tags = all('.nsw__w'), agents = all('.nsw__a > g'), cow = q('.nsw__cow .nsw__h'), eye = q('.nsw__cow .nsw__eye'), chew = all('.nsw__chew'), tails = all('.nsw__tail'), car = q('.nsw__car'), puffs = [...q('.nsw__smoke').children], line = q('.nsw__do p'), buttons = all('.nsw__do button'), n = (v) => v.toFixed(1);
+  const q = (s) => el.querySelector(s), all = (s) => [...el.querySelectorAll(s)], fronts = all('.nsw__f'), hiker = q('.nsw__hiker'), flash = q('.nsw__flash'), say = q('.nsw__say'), tags = all('.nsw__w'), agents = all('.nsw__a > g'), cow = q('.nsw__cow .nsw__h'), eye = q('.nsw__cow .nsw__eye'), chew = all('.nsw__chew'), tails = all('.nsw__tail'), car = q('.nsw__car'), red = q('.nsw__red'), cross = q('.nsw__cross'), puffs = [...q('.nsw__smoke').children], line = q('.nsw__do p'), buttons = all('.nsw__do button'), n = (v) => v.toFixed(1);
   let t = STILL ? 2.5 : 0.15, open = STILL ? 1 : 0, scene;
   function frame(now, dt) {
     t += dt; if (t > END) t = 0;
@@ -57,6 +62,7 @@ export function mount(el) {
     agents.forEach((a, i) => a.setAttribute('transform', `translate(0 ${n(-Math.abs(Math.sin(now * 2.2 + i * 1.4)) * 4)}) rotate(${n(Math.sin(now * 1.6 + i * 2) * 3)})`));
     // The cow knows. She looks at the open front, and very much elsewhere when somebody comes.
     const away = t > COMES + 0.3 && t < GOES + 0.4 ? 1 : 0; eye.setAttribute('transform', `translate(${away ? -2.4 : 2.4} ${away ? -2.6 : 0})`); cow.setAttribute('transform', `rotate(${n(away ? -7 : Math.sin(now * 0.9) * 2)} 60 -90)`); chew.forEach((c, i) => c.setAttribute('transform', `translate(${n(Math.sin(now * (6 - i)) * 2.4)} 0)`)); tails.forEach((c, i) => c.setAttribute('transform', `rotate(${n(Math.sin(now * 2.6 + i) * 11)} -82 -96)`));
+    red.setAttribute('d', cloth(RED, now)); cross.setAttribute('d', cloth(CROSS, now));
     const c = ((now * 0.022 + 0.3) % 1) * 2000 - 1000; car.setAttribute('transform', `translate(${n(c)} ${n(155 + c * 0.059 + 34)})`); puffs.forEach((p, i) => { const u = (now * 0.22 + i / 4) % 1; p.setAttribute('transform', `translate(${n(Math.sin(u * 5 + i) * 10 + u * 26)} ${n(-u * 76)}) scale(${(0.5 + u).toFixed(2)})`); p.style.opacity = n((1 - u) * 0.8); });
     set(line, want ? SAY.open : SAY.shut); press(buttons, want ? 0 : 1);
   }

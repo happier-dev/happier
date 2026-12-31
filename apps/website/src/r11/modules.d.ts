@@ -118,6 +118,8 @@ declare module '*.js' {
     export function scenesHTML(): string;
     export function stampsHTML(): string;
     export function mountScenes(root?: ParentNode): void;
+    // engines/stamp-planet.js: Happier's planet as printed dots, [x, y, size, colour].
+    export function planetDots(r?: number, pitch?: number): [number, number, number, string][];
     export function draw(section: Element, html: (words: { id: string; more: string }) => string): void;
     // A live scene (home/scenes, scenes/<page>): its settled markup, and what moves it in its section.
     export const html: string;
