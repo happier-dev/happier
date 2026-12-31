@@ -542,6 +542,7 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
 
   async function dispatchRichSnapshot(
     query: BrowserAutomationCdpPageQueryInput,
+    options?: Readonly<{ includeScreenshot?: boolean }>,
   ): Promise<BrowserAutomationCdpPageQueryResult> {
     if (!input.browserContext?.captureSnapshot) return { ok: false, errorCode: 'runtime_unavailable' };
     const document = await contextCapture?.awaitInitialDocument?.(query);
@@ -551,6 +552,7 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
       viewId: query.viewId,
       navigationGeneration: query.navigationGeneration,
       contextId: browserViewContextId(query),
+      ...(options?.includeScreenshot === undefined ? {} : { includeScreenshot: options.includeScreenshot }),
     }, { signal: query.signal, deadlineMs: query.deadlineMs });
     const payload = record(snapshot);
     if (!payload) {
@@ -725,7 +727,7 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
       return dispatchRichSnapshot(query);
     }
     if (query.actionKind === 'semanticSnapshot') {
-      const richSnapshot = await dispatchRichSnapshot(query);
+      const richSnapshot = await dispatchRichSnapshot(query, { includeScreenshot: false });
       if (!richSnapshot.ok) return richSnapshot;
       const snapshot = record(richSnapshot.data) ?? {};
       return { ok: true, data: { ...snapshot,

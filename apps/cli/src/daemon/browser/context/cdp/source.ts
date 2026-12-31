@@ -534,16 +534,20 @@ export function createCdpBrowserContextSource(input: CdpBrowserContextSourceInpu
                 }) ?? null;
 
                 // Keep raw pixels in memory until the late privacy census settles. A page
-                // with masked fields has a useful structural snapshot but no pixel artifact.
+                // with masked fields (or a semantic-only read) has a useful structural
+                // snapshot with no pixel artifact.
+                const includeScreenshot = view.includeScreenshot !== false;
                 let pngBase64: string | undefined;
-                try {
-                    const captured = masking.hasSensitiveFields ? null : await dispatch(handle, 'Page.captureScreenshot', {
-                        format: 'png',
-                        captureBeyondViewport: false,
-                    }, view);
-                    pngBase64 = stringField(captured, 'data');
-                } catch {
-                    // Screenshot is best-effort; the structural snapshot still resolves without it.
+                if (includeScreenshot) {
+                    try {
+                        const captured = masking.hasSensitiveFields ? null : await dispatch(handle, 'Page.captureScreenshot', {
+                            format: 'png',
+                            captureBeyondViewport: false,
+                        }, view);
+                        pngBase64 = stringField(captured, 'data');
+                    } catch {
+                        // Screenshot is best-effort; the structural snapshot still resolves without it.
+                    }
                 }
 
                 const after = await readMasking(handle, view);
@@ -551,7 +555,7 @@ export function createCdpBrowserContextSource(input: CdpBrowserContextSourceInpu
                     || masking.values.length !== after.values.length
                     || masking.values.some((value, index) => value !== after.values[index])) return CAPTURE_FAILED;
                 let media;
-                if (pngBase64 && !input.resolveInputControl?.(view)?.isObservationHeld()) {
+                if (includeScreenshot && pngBase64 && !input.resolveInputControl?.(view)?.isObservationHeld()) {
                     const written = await input.screenshotMediaWriter.write({
                         browserSessionId: view.browserSessionId, viewId: view.viewId,
                         navigationGeneration: view.navigationGeneration, pngBase64,

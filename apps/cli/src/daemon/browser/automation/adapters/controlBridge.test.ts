@@ -1979,6 +1979,73 @@ describe('control adapter automation transport bridge', () => {
     expect(calls.some((c) => c.method === 'Runtime.evaluate')).toBe(true);
   });
 
+  it('skips Page.captureScreenshot and media persistence for semanticSnapshot while keeping them for snapshot', async () => {
+    const elements = [
+      { role: 'button', name: 'Save', tag: 'button', selector: '#save', rect: { x: 10, y: 20, width: 80, height: 30 } },
+    ];
+    const { surface, calls } = fakeContextCapture((method, params) => {
+      if (method === 'Page.captureScreenshot') return { data: Buffer.from('fake-png').toString('base64') };
+      if (method === 'Runtime.evaluate') {
+        const expression = typeof params?.expression === 'string' ? params.expression : '';
+        if (expression === browserContextSensitiveFieldsExpression) return cdpEvaluateValue(false);
+        if (expression.includes('innerText')) return cdpEvaluateValue('Public form');
+        return { result: { type: 'object', value: elements } };
+      }
+      return {};
+    });
+    const writeMedia = vi.fn(async () => ({
+      ok: true as const,
+      media: {
+        mediaId: 'media_snap_1',
+        mediaKind: 'image' as const,
+        width: 1024,
+        height: 768,
+        sizeBytes: 2048,
+      },
+    }));
+    const routes = createBrowserContextRoutes({
+      ownerAccountId: 'owner',
+      resolveGate: () => ({ featureEnabled: true, policyAllowed: true, runtimeAvailable: true }),
+      source: createCdpBrowserContextSource({
+        transport: surface.transport,
+        resolveView: surface.resolvePageHandle,
+        screenshotMediaWriter: { write: writeMedia },
+      }),
+    });
+    const transport = createControlAdapterAutomationTransport({
+      adapter: controlAdapter(),
+      contextCapture: surface,
+      browserContext: routes,
+    });
+
+    const semantic = await transport.dispatchPageQuery({
+      ...view,
+      actionKind: 'semanticSnapshot',
+      navigationGeneration: 1,
+      payload: {},
+    });
+    expect(semantic.ok).toBe(true);
+    if (!semantic.ok) return;
+    expect(semantic.data).toMatchObject({ visibleText: 'Public form' });
+    expect((semantic.data as { elements?: unknown[] }).elements).toHaveLength(1);
+    expect(semantic.data).not.toHaveProperty('media');
+    expect(calls.filter((c) => c.method === 'Page.captureScreenshot')).toHaveLength(0);
+    expect(writeMedia).toHaveBeenCalledTimes(0);
+
+    // Negative control: full snapshot still captures the screenshot and persists media.
+    const full = await transport.dispatchPageQuery({
+      ...view,
+      actionKind: 'snapshot',
+      navigationGeneration: 1,
+      payload: {},
+    });
+    expect(full.ok).toBe(true);
+    if (!full.ok) return;
+    expect(calls.filter((c) => c.method === 'Page.captureScreenshot')).toHaveLength(1);
+    expect(writeMedia).toHaveBeenCalledTimes(1);
+    expect(full.data).toHaveProperty('media');
+  });
+
   it.each([
     { url: 'https://example.test/reset-password?token=8f3a#access_token=private', expectedUrl: 'https://example.test/reset-password' },
     { url: 'https://example.test/search?q=private#private', expectedUrl: 'https://example.test/search?q' },

@@ -105,6 +105,7 @@ export type BrowserContextSourceSnapshotResult =
   | BrowserContextSourceFailure;
 
 type BrowserScreenshotCaptureOptions = Readonly<{ includeDesignStyles?: boolean; wholePage?: boolean }>;
+type BrowserSnapshotCaptureOptions = Readonly<{ includeScreenshot?: boolean }>;
 
 export type BrowserContextSource = Readonly<{
   /** Reads only privacy facts before any context or pixel capture. */
@@ -124,7 +125,7 @@ export type BrowserContextSource = Readonly<{
    * source / in-memory QA) leaves the combined op fail-closed (`adapter_unavailable`).
    */
   captureSnapshot?(
-    target: BrowserContextSourceTargetRef,
+    target: BrowserContextSourceTargetRef & BrowserSnapshotCaptureOptions,
   ): Promise<BrowserContextSourceSnapshotResult>;
 }>;
 
@@ -156,8 +157,8 @@ export type BrowserContextCaptureService = Readonly<{
   captureScreenshot(request: BrowserContextCaptureRequest & BrowserScreenshotCaptureOptions): Promise<BrowserContextCaptureResult>;
   captureSummary(request: BrowserContextSummaryCaptureRequest): Promise<BrowserContextCaptureResult>;
   captureSelectedElement(request: BrowserContextCaptureRequest): Promise<BrowserContextCaptureResult>;
-  /** BA-2: combined rich agent snapshot (AX tree + interactive elements + text + console + screenshot). */
-  captureSnapshot(request: BrowserContextCaptureRequest): Promise<BrowserContextSnapshotCaptureResult>;
+  /** BA-2: combined rich agent snapshot (AX tree + interactive elements + text + console + optional screenshot). */
+  captureSnapshot(request: BrowserContextCaptureRequest & BrowserSnapshotCaptureOptions): Promise<BrowserContextSnapshotCaptureResult>;
 }>;
 
 /**
@@ -445,7 +446,10 @@ export function createBrowserContextCaptureService(input: Readonly<{
       if (!input.source.captureSnapshot) {
         return { status: 'unavailable', disabledReason: 'browser snapshot producer unavailable' };
       }
-      const capture = await input.source.captureSnapshot(targetRef(request));
+      const capture = await input.source.captureSnapshot({
+        ...targetRef(request),
+        ...(request.includeScreenshot === undefined ? {} : { includeScreenshot: request.includeScreenshot }),
+      });
       if (!capture.ok) {
         return { status: 'unavailable', disabledReason: disabledReasonFor(capture) };
       }

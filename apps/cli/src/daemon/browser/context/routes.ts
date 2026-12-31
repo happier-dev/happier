@@ -139,6 +139,7 @@ function parseSnapshotInput(input: unknown): Readonly<{
   viewId: string;
   navigationGeneration: number;
   contextId: string;
+  includeScreenshot?: boolean;
 }> | null {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
   const data = input as Record<string, unknown>;
@@ -152,7 +153,13 @@ function parseSnapshotInput(input: unknown): Readonly<{
   const contextId = typeof data.contextId === 'string' && data.contextId.length > 0
     ? data.contextId
     : browserViewContextId({ browserSessionId, viewId, navigationGeneration });
-  return { browserSessionId, viewId, navigationGeneration, contextId };
+  return {
+    browserSessionId,
+    viewId,
+    navigationGeneration,
+    contextId,
+    ...(typeof data.includeScreenshot === 'boolean' ? { includeScreenshot: data.includeScreenshot } : {}),
+  };
 }
 
 function mapCaptureResult(
@@ -298,6 +305,7 @@ export function createBrowserContextRoutes(input: Readonly<{
         viewId: parsed.viewId,
         navigationGeneration: parsed.navigationGeneration,
         contextId: parsed.contextId,
+        ...(parsed.includeScreenshot === undefined ? {} : { includeScreenshot: parsed.includeScreenshot }),
         ...(scope?.signal ? { signal: scope.signal } : {}),
         ...(scope?.deadlineMs !== undefined ? { deadlineMs: scope.deadlineMs } : {}),
       });
