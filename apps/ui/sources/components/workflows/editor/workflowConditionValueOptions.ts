@@ -13,7 +13,7 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import type { PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contributions/publicTypes';
 import { resolveAutomationEventFilterScalarLeafV1 } from '@happier-dev/protocol/automations/automationEventV1';
 
-import { listWorkflowProducerOptions, resolveWorkflowReferenceScopeFacts, type WorkflowProducerOption, type WorkflowReferenceConsumer, type WorkflowReferenceConsumerTarget } from '@/sync/domains/workflows/workflowAuthoring';
+import { listWorkflowProducerOptions, resolveWorkflowItemsReference, resolveWorkflowReferenceScopeFacts, type WorkflowProducerOption, type WorkflowReferenceConsumer, type WorkflowReferenceConsumerTarget } from '@/sync/domains/workflows/workflowAuthoring';
 import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { t } from '@/text';
@@ -175,14 +175,27 @@ function resultFieldsOf(draft: WorkflowEditorDraft, blockId: string) {
   return block === null ? null : projectWorkflowBlockResultFields(block);
 }
 
-/**
- * The value's type, as far as the authored definition says it. A value nothing types (a child
- * workflow's result, a loop's item) is `unknown`, and every test stays available for it.
- */
+function factsForItem(draft: WorkflowEditorDraft, source: WorkflowValueReference | undefined): WorkflowConditionValueFacts {
+  if (source?.kind === 'literal' && Array.isArray(source.value) && source.value.length > 0) {
+    const [item] = source.value;
+    if (source.value.every(value => typeof value === typeof item)) {
+      return resolveWorkflowConditionValueFacts(draft, { kind: 'literal', value: item! });
+    }
+  }
+  if (source?.kind === 'result') {
+    const target = resolveWorkflowDraftResultPathTarget(draft, source.producer.blockId, source.path);
+    const field = readWorkflowAuthoredComparisonField(source, target ?? undefined);
+    if (field?.type === 'list' && field.itemType !== undefined) return { type: field.itemType };
+  }
+  return UNKNOWN;
+}
+
+/** The authored type of a value. Conditions allow every test for an unknown type. */
 export function resolveWorkflowConditionValueFacts(
   draft: WorkflowEditorDraft,
   reference: WorkflowValueReference,
   context?: WorkflowValueContext,
+  consumer?: WorkflowReferenceConsumer & Readonly<{ blockId: WorkflowReferenceConsumerTarget }>,
 ): WorkflowConditionValueFacts {
   switch (reference.kind) {
     case 'literal':
@@ -236,7 +249,9 @@ export function resolveWorkflowConditionValueFacts(
     case 'iteration':
       return reference.field === 'stopReason' ? TEXT : NUMBER;
     case 'item':
-      return reference.field === 'value' ? UNKNOWN : NUMBER;
+      if (reference.field !== 'value') return NUMBER;
+      return consumer === undefined ? UNKNOWN
+        : factsForItem(draft, resolveWorkflowItemsReference(draft, consumer.blockId, consumer));
     default:
       return UNKNOWN;
   }
@@ -335,7 +350,7 @@ export function listWorkflowConditionValueOptions(
       category,
       title,
       reference,
-      resolveWorkflowConditionValueFacts(draft, reference, presentation),
+      resolveWorkflowConditionValueFacts(draft, reference, presentation, { blockId: consumerBlockId, ...consumer }),
       typeLabelOverride,
     );
   };

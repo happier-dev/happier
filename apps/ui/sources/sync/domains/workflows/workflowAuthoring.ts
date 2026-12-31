@@ -455,6 +455,17 @@ export function resolveWorkflowReferenceScopeFacts(
   };
 }
 
+export function resolveWorkflowItemsReference(
+  draft: WorkflowEditorDraft,
+  consumerBlockId: WorkflowReferenceConsumerTarget,
+  consumer?: WorkflowReferenceConsumer,
+): WorkflowValueReference | undefined {
+  const scope = locateWorkflowConsumerLevels(draft, consumerBlockId, consumer)?.findLast(level => level.loop?.kind === 'items');
+  if (scope?.loop === undefined) return undefined;
+  const loop = getWorkflowDraftBlockIndex(draft).blocksById.get(scope.loop.blockId);
+  return loop?.kind === 'loop' && loop.repetition.kind === 'items' ? loop.repetition.items : undefined;
+}
+
 export function listWorkflowProducerOptions(
   draft: WorkflowEditorDraft,
   consumerBlockId: WorkflowReferenceConsumerTarget,

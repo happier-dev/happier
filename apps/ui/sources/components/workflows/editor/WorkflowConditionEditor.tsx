@@ -284,7 +284,8 @@ function ConditionRule(props: RuleContext & Readonly<{
     const rule = readWorkflowConditionRule(props.condition);
     const unset = isWorkflowConditionUnset(props.condition);
     const left = rule?.left ?? null;
-    const facts = left === null || unset ? { type: 'unknown' as const } : resolveWorkflowConditionValueFacts(props.draft, left, valueContext);
+    const facts = left === null || unset ? { type: 'unknown' as const } : resolveWorkflowConditionValueFacts(props.draft, left, valueContext,
+        { blockId: props.consumerBlockId, continuation: props.continuation });
     const remove = props.onRemove === undefined ? null : (
         <IconButton testID={`${props.testIDPrefix}-remove`} variant="plain" iconName="x"
             accessibilityLabel={t('workflows.condition.removeCondition')} tooltip={t('workflows.condition.removeCondition')} onPress={props.onRemove} />

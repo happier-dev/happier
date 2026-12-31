@@ -771,7 +771,7 @@ export function readWorkflowAuthoredComparisonField(
   reference: WorkflowResultPathReference,
   target?: NonNullable<ReturnType<typeof resolveWorkflowResultPathTarget>>,
   projection = target === undefined ? null : projectWorkflowBlockResultFields(target.block),
-): Pick<WorkflowResultField, 'type' | 'choices'> | undefined {
+): Pick<WorkflowResultField, 'type' | 'choices' | 'itemType'> | undefined {
   if (reference.kind === 'loop_trailing_count') return { type: 'number' };
   if (target === undefined) return undefined;
   const { block, pathIndex } = target;
