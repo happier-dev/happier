@@ -95,6 +95,8 @@ export type InboxTaskReturn = Readonly<{
     owner?: string | null;
     /** The Session that brought it back. */
     worker: string;
+    /** What it says it did. */
+    report?: string;
     /** The job it belongs to, when this person can see that job. */
     job?: string;
     at?: number;

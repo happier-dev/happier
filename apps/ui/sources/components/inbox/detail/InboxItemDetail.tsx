@@ -23,6 +23,7 @@ import { PaneLoadingFallback } from '@/components/ui/panels/PaneLoadingFallback'
 import { useOptionalInboxModel } from '@/hooks/inbox/useInboxModel';
 import { useInboxItemResolved } from '@/hooks/inbox/useInboxItemResolved';
 import { InboxPluginAvailability } from '../InboxPluginAvailability';
+import { InboxProducerMark } from '../InboxProducerMark';
 import { InboxCauseDetail } from '../sharedCause/InboxCauseDetail';
 import { PluginSurfaceFallback } from '@/components/sessions/panes/PluginSurfaceFallback';
 import { buildPluginDetailRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
@@ -418,9 +419,11 @@ function TaskReturnsDetailAdapter({ taskReturnTargets }: DetailBodyProps) {
   if (!taskReturnTargets?.length) return <SurfaceStateCard kind="unavailable" title={t('common.unavailable')} />;
   return <ItemList><ItemGroup>
     {taskReturnTargets.map(target => {
-      const state = t('status.readyForReview');
+      // Tasks about one issue often share its title: who brought each back, and what it says it did, tell them apart.
+      const state = target.report ?? t('status.readyForReview');
       const subtitle = target.owner === undefined ? state : `${state} · ${target.owner ?? t('common.unknown')}`;
-      return <Item key={target.id} title={target.title} subtitle={subtitle}
+      return <Item key={target.id} title={target.title} subtitle={subtitle} subtitleLines={2}
+        icon={<InboxProducerMark session={target.worker} />}
         onPress={() => router.push(target.pageRoute as never)} />;
     })}
   </ItemGroup></ItemList>;

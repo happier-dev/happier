@@ -173,7 +173,8 @@ export type InboxItem = Readonly<SharedCheckNotice & {
     remindAt?: number;
     focus: Exclude<InboxItemFocus, { kind: 'cause' }>;
     pageRoute: string;
-    taskReturnTargets?: readonly Readonly<{ id: string; title: string; pageRoute: string; owner?: string | null }>[];
+    taskReturnTargets?: readonly Readonly<{ id: string; title: string; pageRoute: string; owner?: string | null;
+        worker: SessionAddress; report?: string }>[];
     workStatus?: WorkStatusPresentation;
     phase?: 'attention' | 'live';
     /** The owning record, never a mirrored Inbox lifecycle. */
@@ -407,6 +408,7 @@ export function buildInboxItems(input: InboxItemsInput, previous: readonly Inbox
             const { title, at } = item.returns[0];
             const targets = item.returns.map(row => ({
                 id: triageEntryRowKey(row.task), title: row.title, owner: row.owner,
+                worker: { serverId: row.serverId, sessionId: row.worker }, ...(row.report === undefined ? {} : { report: row.report }),
                 pageRoute: buildPluginAppPageRoutePath(buildTriageEntryPageV1(row.task)),
             }));
             rows.push({ key: item.key, producer: 'live', type, view, title, context: null,

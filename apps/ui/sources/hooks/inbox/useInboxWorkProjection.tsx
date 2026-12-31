@@ -163,7 +163,7 @@ function useInboxTaskReturns(profileScope: ServerAccountScope | null, enabled: b
                 serverId, issue: about, task: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(todo.id, sharedOwner) },
                 title, ...(sharedOwner === undefined ? {} : { owner: ownerDisplayName ?? null }),
                 ...(todo.version === lastReturned.version ? { at: todo.updatedAt } : {}),
-                worker: lastReturned.by.sessionId, ...(job === undefined ? {} : { job }),
+                worker: lastReturned.by.sessionId, ...(todo.report ? { report: todo.report } : {}), ...(job === undefined ? {} : { job }),
                 needsReview, ...(needsReview && !accepts ? { merges: true as const } : {}),
             });
         }

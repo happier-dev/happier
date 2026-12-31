@@ -1367,7 +1367,7 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             ...(ownerAccountId === lifetime.scope.accountId ? {} : { ownerDisplayName: 'Nora' }),
             content: { t: 'plain', v: {
                 id, title, about: issueRef, ...(parentId ? { parentId } : {}), state, done: state === 'completed', createdAt: 1, updatedAt: 30,
-                settledClaim: { attempt, expectedVersion: 2 },
+                settledClaim: { attempt, expectedVersion: 2 }, report: `What ${id} did`,
                 ...(deploy || merge ? { handoff: {
                     kind: 'mark_completed_on_merge', taskId: id, attempt, returnVersion: 3,
                     prRef: { url: 'https://github.com/acme/widgets/pull/42' },
@@ -1648,6 +1648,8 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             expect.soft(screen.getTextContent()).not.toContain('Payments phase');
             await screen.update(view(true, true, 'needs_you'));
             expect.soft(screen.getTextContent()).toContain(t('taskReturned.ready', { title: 'Returned widgets' }));
+            const { isSessionListRowVisible } = await import('@/sync/domains/session/sessionSurfaceVisibility');
+            expect.soft(isSessionListRowVisible(attempt.sessionId, serverId), 'The row reads a worker the Session list lacks, for its mark').toBe(true);
             expect.soft(screen.getTextContent()).toContain(t('taskReturned.several', { count: 2 }));
             expect.soft(screen.getTextContent()).toContain(t('taskReturned.accept'));
             expect.soft(screen.getTextContent(), 'A return that only needs its merge does not ask for an Accept').toContain(t('taskReturned.merge'));
@@ -1658,8 +1660,9 @@ describe('useInboxModel work groups (ORC R-10)', () => {
                 'A merged PR waiting for deployment is not a review').toBe('updates');
             expect.soft(returnRows().find(row => row.title === 'Returned widgets'), 'Two admitted Tasks keep distinct targets and a shared owner')
                 .toMatchObject({ taskReturnTargets: [
-                    expect.objectContaining({ pageRoute: expect.stringContaining('own') }),
-                    expect.objectContaining({ pageRoute: expect.stringContaining('shared'), owner: 'Nora' }),
+                    expect.objectContaining({ pageRoute: expect.stringContaining('own'), report: 'What own did',
+                        worker: { serverId, sessionId: attempt.sessionId } }),
+                    expect.objectContaining({ pageRoute: expect.stringContaining('shared'), owner: 'Nora', report: 'What shared did' }),
                 ] });
             expect.soft(initialInventoryReads).toEqual([null]);
             // One read for the changed Task, then one for each Task above it: a job's pause and access decide its readiness.
