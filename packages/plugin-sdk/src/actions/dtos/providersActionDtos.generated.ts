@@ -109,9 +109,9 @@ export type ProvidersActionInputById = {
         roleModels?: Record<string, string> | null | undefined;
         deployment?: ActionDtoShape_8a38464082810d9b;
         template?: undefined | ActionDtoShape_606eac3cdd2b56d4;
-        displayNameMode?: 'automatic' | 'custom' | undefined;
-        modelSettings?: Record<string, null | ActionDtoShape_f4cd9d89e29ec08e> | undefined;
         gatewayPlacement?: ActionDtoShape_8ca4a38154ecc653;
+        modelSettings?: Record<string, null | ActionDtoShape_f4cd9d89e29ec08e> | undefined;
+        displayNameMode?: 'automatic' | 'custom' | undefined;
         machineId?: string | undefined;
     };
     readonly "providers.connections.endpoint.set": {

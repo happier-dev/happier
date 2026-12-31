@@ -11520,6 +11520,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.detail.linkedTasks.none": "No hay ninguna tarea para vincular",
   "plugins.triage.surface.detail.linkedTasks.readFailed": "No se pudieron leer las tareas vinculadas.",
   "plugins.triage.surface.detail.linkedTasks.unlinkFailed": "No se pudo desvincular {task}. Inténtalo de nuevo.",
+  "plugins.triage.surface.detail.machineUnreachable.description": "Happier no pudo contactar con ningún ordenador para leer esto. La página vuelve a leerlo sola en cuanto haya uno disponible.",
   "plugins.triage.surface.detail.moreActions": "Más acciones",
   "plugins.triage.surface.detail.mountError.description": "Happier no pudo abrir la vista propia de la fuente para esta entrada. El resumen de arriba es lo que esta lista ya sabe de ella.",
   "plugins.triage.surface.detail.mountError.title": "La vista detallada de esta fuente no está disponible",

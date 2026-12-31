@@ -11532,6 +11532,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.detail.linkedTasks.none": "No Task to link",
   "plugins.triage.surface.detail.linkedTasks.readFailed": "Linked Tasks could not be read.",
   "plugins.triage.surface.detail.linkedTasks.unlinkFailed": "{task} could not be unlinked. Try again.",
+  "plugins.triage.surface.detail.machineUnreachable.description": "Happier could not reach a computer to read this. The page reads again by itself as soon as one is back.",
   "plugins.triage.surface.detail.moreActions": "More actions",
   "plugins.triage.surface.detail.mountError.description": "Happier couldn't open the source's own view of this entry. The summary above is what this list already knows about it.",
   "plugins.triage.surface.detail.mountError.title": "This source's detail view is unavailable",

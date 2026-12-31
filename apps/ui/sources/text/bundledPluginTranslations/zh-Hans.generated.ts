@@ -11520,6 +11520,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.detail.linkedTasks.none": "没有可关联的任务",
   "plugins.triage.surface.detail.linkedTasks.readFailed": "无法读取关联的任务。",
   "plugins.triage.surface.detail.linkedTasks.unlinkFailed": "无法取消关联 {task}。请重试。",
+  "plugins.triage.surface.detail.machineUnreachable.description": "Happier 无法连接到任何电脑来读取此内容。电脑恢复连接后，页面会自动重新读取。",
   "plugins.triage.surface.detail.moreActions": "更多操作",
   "plugins.triage.surface.detail.mountError.description": "Happier 无法打开来源自己的此条目视图。上方摘要是此列表已知的全部内容。",
   "plugins.triage.surface.detail.mountError.title": "此源的详情视图不可用",

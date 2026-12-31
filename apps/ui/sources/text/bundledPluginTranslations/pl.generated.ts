@@ -11520,6 +11520,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.detail.linkedTasks.none": "Brak zadań do połączenia",
   "plugins.triage.surface.detail.linkedTasks.readFailed": "Nie udało się odczytać połączonych zadań.",
   "plugins.triage.surface.detail.linkedTasks.unlinkFailed": "Nie udało się odłączyć: {task}. Spróbuj ponownie.",
+  "plugins.triage.surface.detail.machineUnreachable.description": "Happier nie mógł połączyć się z żadnym komputerem, aby to odczytać. Strona odczyta to ponownie sama, gdy komputer wróci.",
   "plugins.triage.surface.detail.moreActions": "Więcej działań",
   "plugins.triage.surface.detail.mountError.description": "Happier nie mógł otworzyć widoku źródła dla tej pozycji. Podsumowanie powyżej to wszystko, co ta lista już o niej wie.",
   "plugins.triage.surface.detail.mountError.title": "Widok szczegółowy tego źródła jest niedostępny",

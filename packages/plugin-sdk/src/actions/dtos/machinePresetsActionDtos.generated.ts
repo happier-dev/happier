@@ -29,8 +29,8 @@ export type MachinePresetsActionInputById = {
             sources: ({
                 kind: 'accountPresetOpaque';
                 presetId: string;
-                contentEncryptionMode: 'e2ee' | 'plain';
                 presetRevision: number;
+                contentEncryptionMode: 'e2ee' | 'plain';
                 setupRevision?: number | undefined;
             } | {
                 kind: 'bundledPreset';

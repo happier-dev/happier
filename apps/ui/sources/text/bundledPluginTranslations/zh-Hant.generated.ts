@@ -11520,6 +11520,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.detail.linkedTasks.none": "沒有可連結的任務",
   "plugins.triage.surface.detail.linkedTasks.readFailed": "無法讀取連結的任務。",
   "plugins.triage.surface.detail.linkedTasks.unlinkFailed": "無法取消連結 {task}。請再試一次。",
+  "plugins.triage.surface.detail.machineUnreachable.description": "Happier 無法連線到任何電腦來讀取此內容。電腦恢復連線後，頁面會自動重新讀取。",
   "plugins.triage.surface.detail.moreActions": "更多動作",
   "plugins.triage.surface.detail.mountError.description": "Happier 無法開啟來源本身的此項目檢視。上方摘要是此清單已知的全部內容。",
   "plugins.triage.surface.detail.mountError.title": "此來源的細節視窗無法使用",

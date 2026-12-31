@@ -11520,6 +11520,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.detail.linkedTasks.none": "Aucune tâche à associer",
   "plugins.triage.surface.detail.linkedTasks.readFailed": "Les tâches associées n’ont pas pu être lues.",
   "plugins.triage.surface.detail.linkedTasks.unlinkFailed": "Impossible de dissocier {task}. Réessayez.",
+  "plugins.triage.surface.detail.machineUnreachable.description": "Happier n’a joint aucun ordinateur pour lire ceci. La page relit d’elle-même dès qu’un ordinateur est de retour.",
   "plugins.triage.surface.detail.moreActions": "Plus d’actions",
   "plugins.triage.surface.detail.mountError.description": "Happier n'a pas pu ouvrir la vue propre à la source pour cette entrée. Le résumé ci-dessus est tout ce que cette liste en sait déjà.",
   "plugins.triage.surface.detail.mountError.title": "La vue de détail de cette source n'est pas disponible",

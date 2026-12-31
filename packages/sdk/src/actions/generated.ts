@@ -1265,6 +1265,7 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "workflow.run.resume",
   "workflow.run.review.draft.set",
   "workflow.run.start",
+  "workflow.run.update",
   "workflow.run.view.reset",
   "workflow.run.view.set",
   "workflow.store.adopt",
@@ -4909,6 +4910,7 @@ export type GeneratedActions = Readonly<{
       }> ;
       readonly start: (input: PublicActionInputById["workflow.run.start"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"workflow.run.start">>;
       readonly summaries: (input: PublicActionInputById["workflow.run.summaries"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"workflow.run.summaries">>;
+      readonly update: (input: PublicActionInputById["workflow.run.update"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"workflow.run.update">>;
       readonly wait: (input: PublicActionInputById["workflow.run.wait"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"workflow.run.wait">>;
     }> ;
     readonly runView: Readonly<{
@@ -8806,6 +8808,7 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
           },
           start: (input: PublicActionInputById["workflow.run.start"], options?: ActionExecutionOptions) => execute("workflow.run.start", input, options),
           summaries: (input: PublicActionInputById["workflow.run.summaries"], options?: ActionExecutionOptions) => execute("workflow.run.summaries", input, options),
+          update: (input: PublicActionInputById["workflow.run.update"], options?: ActionExecutionOptions) => execute("workflow.run.update", input, options),
           wait: (input: PublicActionInputById["workflow.run.wait"], options?: ActionExecutionOptions) => execute("workflow.run.wait", input, options),
         },
         runView: {

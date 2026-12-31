@@ -100,8 +100,8 @@ export type LocalDaemonServicesActionInputById = {
             deployerMode: 'chosen' | 'managers' | 'members';
             name: string;
             projectSourceId?: string | undefined;
-            buildMachineId?: string | undefined;
             deployerPrincipals?: ActionDtoShape_117dda1690097b36;
+            buildMachineId?: string | undefined;
             newProject?: ActionDtoShape_2eb1dfeec4cd6964;
             managedRetention?: 'keep' | 'until-delete' | undefined;
             controllerMachineId?: string | undefined;

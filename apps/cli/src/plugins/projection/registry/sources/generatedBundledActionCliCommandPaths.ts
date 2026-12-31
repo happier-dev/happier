@@ -942,6 +942,7 @@ export const BUNDLED_ACTION_CLI_COMMAND_PATHS: readonly ActionCliCommandPathDecl
   {"actionId":"workflow.run.edit","path":["workflow","run","edit"],"visibility":"canonical","pattern":["workflow","run","edit"]},
   {"actionId":"workflow.run.pause","path":["workflow","run","pause"],"visibility":"canonical","pattern":["workflow","run","pause"]},
   {"actionId":"workflow.run.resume","path":["workflow","run","resume"],"visibility":"canonical","pattern":["workflow","run","resume"]},
+  {"actionId":"workflow.run.update","path":["workflow","run","update"],"visibility":"canonical","pattern":["workflow","run","update"]},
   {"actionId":"workflow.run.cancel","path":["workflow","run","cancel"],"visibility":"canonical","pattern":["workflow","run","cancel"]},
   {"actionId":"workflow.run.invocations.list","path":["workflow","run","invocations","list"],"visibility":"canonical","pattern":["workflow","run","invocations","list"]},
   {"actionId":"workflow.run.invocations.get","path":["workflow","run","invocations","get"],"visibility":"canonical","pattern":["workflow","run","invocations","get"]},
