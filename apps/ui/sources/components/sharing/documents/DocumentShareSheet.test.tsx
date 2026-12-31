@@ -4295,6 +4295,17 @@ describe('DocumentShareSheet', () => {
         expect(host.publicRequests.map(request => request.method)).toEqual(['GET']);
     });
 
+    it('says that a finished preview loads linked photos before its first link exists, and lets the link refuse them', async () => {
+        host.document = { header: { kind: 'design_preview.v1', title: 'Review', unsplashPhotoDelivery: 'linked_unsplash' }, body: '{}' };
+        const scope = { serverId: host.serverId, accountId: 'owner' };
+        const hook = await renderHook(() => useDocumentPublicLinkController({ scope, artifactId: 'wf-1', enabled: true, canManage: true }));
+        await settle();
+        expect(hook.getCurrent()).toMatchObject({ publication: null, loaded: true, unsplashPhotoDelivery: 'linked_unsplash' });
+        await act(async () => { await hook.getCurrent().create({ isConsentRequired: false, networkOff: true }); });
+        expect(host.publicShare).toMatchObject({ networkOff: true });
+        await hook.unmount();
+    });
+
     it.each(['embedded', 'linked_unsplash'] as const)('updates a link with its own %s photos and no further question', async photos => {
         host.document = { header: { kind: 'design_preview.v1', title: 'Review', unsplashPhotoDelivery: photos }, body: '{}' };
         host.publicShare = { id: 'existing-share', subject: { kind: 'artifact', id: 'wf-1' },

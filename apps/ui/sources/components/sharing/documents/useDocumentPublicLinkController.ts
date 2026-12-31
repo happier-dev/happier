@@ -213,7 +213,7 @@ export function useDocumentPublicLinkController(input: Readonly<{
         setState(previous => ({ ...previous, loading: true, error: false, failure: undefined }));
         try {
             const current = () => isReadCurrent() && reading === revision.current;
-            async function readPublication(): Promise<(PublicationFacts & { active: StoredContentPublicShareV1 }) | null | undefined> {
+            async function readPublication(): Promise<(PublicationFacts & { active: StoredContentPublicShareV1 | null }) | null | undefined> {
                 const candidates = subject ? await subject.list(current) : artifactId ? [{ artifactId }] : [];
                 if (!current()) return undefined;
                 const preferred = candidates.find(row => row.artifactId === (preferredArtifactId ?? publication.current?.subject.id));
@@ -234,7 +234,11 @@ export function useDocumentPublicLinkController(input: Readonly<{
                         ? response.publicShares.find(row => row.id === response.selectedShareId)
                         : response.publicShares.find(row => row.subject.kind === 'artifact' && (workflow
                             || (batch ? batch.some(({ artifactId }) => row.subject.id === artifactId) : row.subject.id === candidate)));
-                    if (!active) continue;
+                    if (!active) {
+                        // A finished preview shared by itself keeps its photos, so its choice is needed before the link exists.
+                        if (!subject && response.unsplashPhotoDelivery) return { active: null, unsplashPhotoDelivery: response.unsplashPhotoDelivery };
+                        continue;
+                    }
                     // The served copy states its own facts. A Cloud link reports only Cloud's copy, which a refused
                     // update leaves behind the Home preview; an unstamped Home copy falls back to the Home list.
                     const listed = batch ? batch.find(({ artifactId }) => active.subject.id === artifactId) : row;
@@ -256,7 +260,7 @@ export function useDocumentPublicLinkController(input: Readonly<{
                 ) : null,
             ]);
             if (!current() || publicationRead === undefined) return;
-            if (publicationRead) targetArtifact.current = { id: publicationRead.active.subject.id };
+            if (publicationRead?.active) targetArtifact.current = { id: publicationRead.active.subject.id };
             const facts = publicationRead || workflow ? {
                 unsplashPhotoDelivery: publicationRead?.unsplashPhotoDelivery, frozen: publicationRead?.frozen,
                 publishedVersion: publicationRead?.publishedVersion, reviewQuestion: publicationRead?.reviewQuestion,
