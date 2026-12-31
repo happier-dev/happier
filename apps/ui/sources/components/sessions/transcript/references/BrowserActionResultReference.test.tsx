@@ -124,7 +124,7 @@ describe('BrowserActionResultReference', () => {
         expect(boundary.requests).toContainEqual(expect.objectContaining({ serverId: 'server_1', sessionId: 'shared_1' }));
     });
 
-    it('says the previous tab stayed open beside a successful Agent replacement', async () => {
+    it.each(['tool call', 'approval receipt'] as const)('offers Watch after an opened page (%s)', async (entry) => {
         const dispatched = {
             "v": 1,
             "commandId": "L47-r3-replace-replacement",
@@ -176,24 +176,45 @@ describe('BrowserActionResultReference', () => {
                     }
                 }
             ],
-            "cleanupFailure": {
-                "viewId": "ext-view-42474312-5f28-45b3-a150-dfe9fc3c060b",
-                "error": {
-                    "code": "tab_still_open",
-                    "message": "Chrome refused to close or ungroup the attached tab."
-                }
-            }
         };
-        const screen = await renderScreen(<BrowserActionResultReference sessionId="session_1" tool={tool({
-            input: { actionId: 'browser.view.open', input: {
-                kind: 'openView', commandId: dispatched.commandId, browserSessionId: dispatched.events[0].browserSessionId,
-                viewId: dispatched.events[0].viewId, engineOverride: 'userBrowser', platform: 'web',
-                target: dispatched.events[0].target,
-            } },
-            result: { content: [{ type: 'text', text: JSON.stringify(dispatched) }] },
-        })} />);
-        expect(screen.getTextContent()).toContain('browserTool.opened:{"page":"127.0.0.1:44147/one.html"}');
-        expect(screen.getTextContent()).toContain('browserPresence.replacedTabKept');
+        const actionId = 'browser.view.open';
+        const withCleanupFailure = {
+            ...dispatched,
+            cleanupFailure: {
+                viewId: 'ext-view-42474312-5f28-45b3-a150-dfe9fc3c060b',
+                error: { code: 'tab_still_open', message: 'Chrome refused to close or ungroup the attached tab.' },
+            },
+        };
+        const screen = await renderScreen(entry === 'approval receipt' ? (
+            <BrowserActionResultReference sessionId="session_1" actionResult={{ actionId, result: dispatched }} />
+        ) : (
+            <BrowserActionResultReference sessionId="session_1" tool={tool({
+                input: { actionId, input: {
+                    kind: 'openView', commandId: dispatched.commandId, browserSessionId: dispatched.events[0].browserSessionId,
+                    viewId: dispatched.events[0].viewId, engineOverride: 'userBrowser', platform: 'web',
+                    target: dispatched.events[0].target,
+                } },
+                result: { content: [{ type: 'text', text: JSON.stringify(withCleanupFailure) }] },
+            })} />
+        ));
+        expect(screen.findByTestId(`transcript-browser-action-${actionId}-watch`)).not.toBeNull();
+        if (entry === 'tool call') {
+            expect(screen.getTextContent()).toContain('browserTool.opened:{"page":"127.0.0.1:44147/one.html"}');
+            expect(screen.getTextContent()).toContain('browserPresence.replacedTabKept');
+        } else {
+            expect(screen.findByTestId(`transcript-browser-action-${actionId}-label`)).toBeNull();
+        }
+    });
+
+    it.each([
+        { kind: 'approval_request_created', artifactId: 'open-approval' },
+        { v: 1, commandId: 'open-command', status: 'failed', error: { code: 'view_not_found', message: 'The tab is gone' } },
+    ])('offers no Watch for an Open result without an opened page', async (result) => {
+        const actionId = 'browser.view.open';
+        const screen = await renderScreen(
+            <BrowserActionResultReference sessionId="session_1" actionResult={{ actionId, result }} />,
+        );
+        expect(screen.findByTestId(`transcript-browser-action-${actionId}-watch`)).toBeNull();
     });
 
     it('offers nothing to watch while the open still waits for an answer', async () => {

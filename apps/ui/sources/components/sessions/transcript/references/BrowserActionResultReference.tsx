@@ -152,9 +152,9 @@ function MountedBrowserActionReference(props: Readonly<{
     }] : []), [screenshot]);
     const testID = `transcript-browser-action-${reference.actionId}`;
     // An open that failed, or still waits for its answer, has no page yet, so there is nothing to watch.
-    const watch = props.outcome === null || props.outcome === 'failed' || (props.outcome === 'pending' && reference.verb === 'open')
+    const watch = props.outcome === 'failed' || (props.outcome === 'pending' && reference.verb === 'open')
         ? null : reference.watch;
-    if (props.outcome === null && !screenshot && !reference.cleanupFailure) return null;
+    if (props.outcome === null && !screenshot && !reference.cleanupFailure && !(watch && props.sessionId)) return null;
 
     return (
         <View style={stylesheet.root} testID={testID}>
