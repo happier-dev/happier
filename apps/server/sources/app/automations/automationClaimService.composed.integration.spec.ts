@@ -94,6 +94,7 @@ import {
 } from "./automationAccountCurrentness";
 import {
     AutomationTemplateMutationConflictError,
+    createAutomation,
     deleteAutomation,
     deleteAutomationTrigger,
     setAutomationEnabled,

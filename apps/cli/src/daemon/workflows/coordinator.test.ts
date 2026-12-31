@@ -910,7 +910,7 @@ describe('workflow coordinator', () => {
     expect(previousState?.notice?.missingUpdatesSince).toBeUndefined();
 
     const missing = await run('first-missed-day', 81, 80, 40);
-    expect(missing).toEqual({ at: 81 * day, outcome: 'failed', reason: 'missing_updates' });
+    expect(missing).toEqual({ at: 81 * day, outcome: 'failed', reason: 'missing_updates', told: false });
     const firstLapse = notifyOnMissingUpdates ? ['Orders', 'Orders stopped updating'] : ['Orders'];
     expect(deliveries).toEqual(firstLapse);
     expect(previousState?.notice).toMatchObject({
