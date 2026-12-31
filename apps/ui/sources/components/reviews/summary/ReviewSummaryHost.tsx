@@ -5,7 +5,9 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { t } from '@/text';
 import { useReviewDetail } from '../useReviewDetail';
 import { ReviewReadFailure } from '../ReviewReadFailure';
+import { useSharePrincipalNames } from '@/components/sharing/sharePrincipalNames';
 import { projectReviewGlance } from '../detail/reviewGlance';
+import { awaitedPrincipals, presentRequiredPeopleWaiting } from '../detail/reviewRequiredPeople';
 import { ReviewerSignInLink } from '../ReviewerSignInLink';
 import { projectReviewRoundReviewers, reviewRosterOf, reviewRoundCrew, reviewRoundFailureReason } from '../reviewRoundReviewers';
 import { useReviewRoundSignInRoutes } from '../useReviewRoundSignInRoutes';
@@ -35,8 +37,11 @@ export function ReviewSummaryHost(props: Readonly<{
     const reviewers = round?.state === 'failed' ? projectReviewRoundReviewers(round, undefined, reviewRosterOf(told?.record?.rounds ?? [])) : undefined;
     const signInRoute = useReviewRoundSignInRoutes(props.reviewId, round, reviewers, detail.lifetime).values().next().value;
     const readingRecord = told !== null && told.record === undefined && !detail.error;
+    const awaited = awaitedPrincipals(detail.data?.human);
+    const { names } = useSharePrincipalNames(awaited.length > 0 ? awaited : null, detail.scope?.serverId ?? null);
     const metadataGlance = readingRecord ? null : projectReviewGlance(undefined, detail.data?.review ?? null,
-        { ...(round ? { crew: reviewRoundCrew(round) } : {}), failureReason: reviewRoundFailureReason(reviewers), needsYou: detail.data?.human.needsYou, workflowFailureCode: props.workflowFailureCode,
+        { ...(round ? { crew: reviewRoundCrew(round) } : {}), failureReason: reviewRoundFailureReason(reviewers), needsYou: detail.data?.human.needsYou,
+            waitingFor: presentRequiredPeopleWaiting(detail.data?.human, names), workflowFailureCode: props.workflowFailureCode,
             workflowTranscript: props.workflowTranscript, progress: props.progress });
     const glance = metadataGlance ?? (detail.error ? props.transcriptGlance : undefined);
     const relevantServerIds = detail.scope ? [detail.scope.serverId] : [];

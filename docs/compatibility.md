@@ -1516,9 +1516,13 @@ body. It returns the requested round's reviewer requests and verdicts in
 `human`. The Review summary and admitted Artifact still describe the whole
 Review. Requests with no ordinal retain the current attention and all verdicts.
 An ordinal beyond the admitted rounds returns `review_round_not_admitted`.
-Historical rounds have no live attention or verdict submission. Earlier strict
-development readers require a matching 0.3 Home and Action caller for explicit
-ordinals. The stored formats keep their existing shapes.
+Historical rounds have no live attention or verdict submission. Admitted
+round detail includes `awaitingRequiredResponse: true` on each required request
+that has yet to receive a verdict from one of its admitted Accounts. This fact
+applies to the addressed round and uses the principal already in the request.
+Earlier strict development readers need matching 0.3 Home and Action caller
+versions for explicit ordinals and the new detail field. An earlier Home omits
+the field. Stored formats keep their existing shapes.
 
 ## Saved Review decoder discovery (unreleased 0.3)
 

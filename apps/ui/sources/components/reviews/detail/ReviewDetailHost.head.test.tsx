@@ -46,15 +46,22 @@ const checkedBy = (runId: string) => [[REVIEWER, `run-${REVIEWER}`], [CHECKER, r
   ({ reviewerId, outcome: 'completed', runId: reviewerRunId, startedAt: 1, finishedAt: 2 }));
 
 async function open(input: Readonly<{ reviewId: string; comments: readonly ReviewCommentV1[]; needsDecision: number; requested?: boolean;
+  /** Requests by round: the open Review's own read holds the current round's alone. */
+  requests?: Readonly<Record<number, ReviewHumanStateV1['requests']>>; waiting?: true;
   round?: Readonly<Record<string, unknown>>; rounds?: readonly Readonly<Record<string, unknown>>[]; cursor?: string; blockingCount?: number }>) {
   const { reviewId } = input;
   const asked = input.requested === true;
   const lastRound = input.rounds?.length ?? 1;
-  const human: ReviewHumanStateV1 = { reviewId, roundOrdinal: lastRound, requests: [], verdicts: [],
+  const current: ReviewHumanStateV1 = { reviewId, roundOrdinal: lastRound, requests: input.requests?.[lastRound] ?? [], verdicts: [],
     needsYou: { reviewId, roundOrdinal: lastRound, reason: 'review_needs_you', needsYou: asked || input.needsDecision > 0, requestedVerdict: asked,
-      pendingDecisions: input.needsDecision > 0, canSubmitVerdict: asked } };
-  fixture = await createSessionFilesViewFixture({ serverUrl: `https://${reviewId}.test`, request: async url => {
+      pendingDecisions: input.needsDecision > 0, canSubmitVerdict: asked,
+      ...(input.waiting ? { waitingForRequiredPerson: true as const } : {}) } };
+  fixture = await createSessionFilesViewFixture({ serverUrl: `https://${reviewId}.test`, request: async (url, init) => {
     const path = new URL(String(url)).pathname;
+    if (path === '/v1/session-access/principals/resolve') return Response.json({ v: 1, principals: [{ kind: 'account', accountId: 'sam', name: 'Sam Okafor', firstName: null, lastName: null, username: null, avatarUrl: null }] });
+    const ordinal = path === '/v1/reviews/get' ? (JSON.parse(String(init?.body ?? '{}')) as { roundOrdinal?: number }).roundOrdinal : undefined;
+    const human = ordinal === undefined ? current : { ...current, roundOrdinal: ordinal, requests: input.requests?.[ordinal] ?? [],
+      needsYou: { reviewId, roundOrdinal: ordinal, reason: 'review_needs_you', needsYou: false, requestedVerdict: false, pendingDecisions: false, canSubmitVerdict: false } };
     if (path === '/v1/reviews/get') return Response.json({ review: { reviewId, projectSourceId: null, workflowId: null, subjectKind: 'pull_request', sourceKind: 'direct',
       state: 'completed', currentRoundOrdinal: lastRound, startedAt: 1, finishedAt: 2, createdAt: 1, updatedAt: 2,
       counts: { total: input.comments.length, needsDecision: input.needsDecision, ...(input.blockingCount === undefined ? {} : { blockingCount: input.blockingCount }) } }, human });
@@ -103,6 +110,37 @@ it('shows the opened round’s size and the file count alone for older coverage'
     await act(async () => view().onSelectRound(1));
     expect(screen.getTextContent()).toContain('2 files');
     expect(screen.getTextContent()).not.toContain('+14');
+  } finally { await screen.unmount(); }
+});
+
+const askedSam = (roundOrdinal: number): ReviewHumanStateV1['requests'] => [{ id: `sam-${roundOrdinal}`, roundOrdinal,
+  principal: { kind: 'account', accountId: 'sam' }, required: true, needsAccess: false, awaitingRequiredResponse: true }];
+
+it('names who still has to answer beside a round that found nothing, and in the sentence when only people review it', async () => {
+  const waitingForSam = t('reviewWalkthrough.detail.waitingForPerson', { name: 'Sam Okafor' });
+  const checked = await open({ reviewId: 'head-waiting', needsDecision: 0, comments: [], waiting: true, requests: { 1: askedSam(1) } });
+  try {
+    await vi.waitFor(() => expect(checked.screen.getTextContent()).toContain(waitingForSam));
+    expect(checked.view().glance?.sentence).toBe('Nothing to fix');
+  } finally { await checked.screen.unmount(); }
+  await fixture?.dispose();
+  // Nobody has looked yet, so the page never says there is nothing to fix.
+  const people = await open({ reviewId: 'head-only-people', needsDecision: 0, comments: [], waiting: true, requests: { 1: askedSam(1) },
+    round: { reviewerIds: [], reviewerOutcomes: [] } });
+  try {
+    await vi.waitFor(() => expect(people.view().glance).toMatchObject({ sentence: waitingForSam, tone: 'quiet' }));
+  } finally { await people.screen.unmount(); }
+});
+
+it('reads whom an earlier round asked when it is opened, and only says that they didn’t answer', async () => {
+  const { screen, view } = await open({ reviewId: 'head-earlier-people', needsDecision: 0, comments: [], rounds: [{}, {}], requests: { 1: askedSam(1) } });
+  try {
+    expect(screen.getTextContent()).toContain(t('reviewWalkthrough.detail.peopleNone'));
+    await act(async () => view().onSelectRound(1));
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('Sam Okafor'));
+    expect(screen.getTextContent()).toContain(t('reviewWalkthrough.detail.didNotAnswer'));
+    expect(screen.getTextContent()).not.toContain(t('reviewWalkthrough.detail.peopleNone'));
+    expect(screen.getTextContent()).not.toContain('Waiting for');
   } finally { await screen.unmount(); }
 });
 

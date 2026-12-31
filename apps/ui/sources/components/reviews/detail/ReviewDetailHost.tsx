@@ -31,7 +31,8 @@ import { reviewViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
-import { useSharePrincipalNames } from '@/components/sharing/sharePrincipalNames';
+import { useScopedSharingRead, useSharePrincipalNames } from '@/components/sharing/sharePrincipalNames';
+import { readReviewRoundRequests } from '@/sync/api/reviews/detail';
 import { presentSharePrincipal, sharePrincipalKey } from '@/components/sharing/sharePrincipalPresentation';
 import { Avatar } from '@/components/ui/avatar/Avatar';
 import { presentActionExecutionResult } from '@/sync/ops/actions/alertActionExecutionFailure';
@@ -112,6 +113,7 @@ import { useReviewNewRound } from './useReviewNewRound';
 import type { ReviewRoundChoice } from './ReviewRoundPicker';
 import { projectTryItExpectations, testersOf } from '../tryIt/tryItReport';
 import { tryItFact } from '../tryIt/tryItWords';
+import { presentRequiredPeopleWaiting } from './reviewRequiredPeople';
 import { projectReviewGlance, reviewHeadFacts, type ReviewRoundCounts } from './reviewGlance';
 import { reviewSubjectFact, reviewSubjectIcon } from '../list/reviewSubjectLabel';
 import { reviewStateLabel } from '../list/reviewStateLabel';
@@ -490,7 +492,7 @@ function humanPrincipals(human: ReviewHumanActionStateV1 | null, requesterAccoun
  * The round's people: each requested reviewer with its own mark, Required or Optional, and what they did in
  * this round, plus retained verdict authors whose original request is no longer present. A verdict belongs
  * to its round; a person who answered an earlier round and not this one reads
- * "asked again". Eligibility to answer is the Review owner's `needsYou`, never re-derived here.
+ * "asked again". An earlier round only says who didn't answer. Eligibility to answer is the Review owner's `needsYou`, never re-derived here.
  */
 export function projectPeople(input: Readonly<{
   human: ReviewHumanActionStateV1;
@@ -503,6 +505,7 @@ export function projectPeople(input: Readonly<{
   if (requests.length === 0 && verdicts.length === 0) return null;
   const current = input.human.roundOrdinal === input.round;
   const waitingForViewer = current && input.human.needsYou.requestedVerdict;
+  const waitingFor = current ? presentRequiredPeopleWaiting(input.human, input.names) : null;
   const presentPerson = (principal: PrincipalRefV1) => {
     const presented = presentSharePrincipal({ ref: principal, name: input.names?.get(sharePrincipalKey(principal)) ?? null,
       viewerAccountId: input.viewerAccountId });
@@ -520,7 +523,9 @@ export function projectPeople(input: Readonly<{
     // A viewer the round waits for reads it once, on the row ("Waiting for you"), not again beside "You".
     const state = verdict ? t(VERDICT_KEYS[verdict.verdict])
       : isViewer && waitingForViewer ? null
-        : earlier ? t('reviewWalkthrough.detail.askedAgain') : null;
+        : request.awaitingRequiredResponse && !current ? t('reviewWalkthrough.detail.didNotAnswer')
+        : earlier ? t('reviewWalkthrough.detail.askedAgain')
+          : request.awaitingRequiredResponse ? t('reviewWalkthrough.detail.asked') : null;
     return {
       id: request.id,
       ...presentPerson(request.principal),
@@ -544,9 +549,10 @@ export function projectPeople(input: Readonly<{
   return {
     id: 'people',
     title: t('reviewWalkthrough.detail.people'),
-    detail: waitingForViewer ? t('reviewWalkthrough.detail.waitingForYou') : null,
+    detail: waitingForViewer ? t('reviewWalkthrough.detail.waitingForYou') : waitingFor?.label ?? null,
     detailTone: waitingForViewer ? 'attention' : null,
-    status: waitingForViewer || (current && input.human.needsYou.waitingForRequiredPerson) ? 'waiting' : 'done',
+    // An earlier round somebody never answered isn't ticked off.
+    status: waitingForViewer || waitingFor || (!current && requests.some(request => request.awaitingRequiredResponse)) ? 'waiting' : 'done',
     participants,
   };
 }
@@ -721,7 +727,15 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const requester = reviewRequesterPrincipal(record?.requestedBy, scope?.serverId);
   const requesterAccountId = requester?.accountId ?? null;
   const principals = React.useMemo(() => humanPrincipals(human, requesterAccountId, scope?.accountId ?? null), [human, requesterAccountId, scope?.accountId]);
-  const { names } = useSharePrincipalNames(!embedded && !personPending && principals.length > 0 ? principals : null, scope?.serverId ?? null);
+  const { names: currentNames } = useSharePrincipalNames(!embedded && !personPending && principals.length > 0 ? principals : null, scope?.serverId ?? null);
+  // The Review's own read says whom the current round asked; an earlier round's requests are read when it is opened.
+  const earlierRound = useScopedSharingRead(!embedded && human && selectedRound < human.roundOrdinal
+    ? JSON.stringify([artifact.id, selectedRound]) : null, scope?.serverId ?? null,
+  (readScope, signal) => readReviewRoundRequests(readScope, artifact.id, selectedRound, signal));
+  const earlierRequests = earlierRound.value;
+  const earlierHuman = React.useMemo(() => human && earlierRequests ? { ...human, requests: [...earlierRequests] } : null, [earlierRequests, human]);
+  const earlierPrincipals = React.useMemo(() => humanPrincipals(earlierHuman, null, scope?.accountId ?? null), [earlierHuman, scope?.accountId]);
+  const { names } = useSharePrincipalNames(earlierPrincipals.length > 0 ? earlierPrincipals : null, scope?.serverId ?? null, currentNames ?? undefined);
   const humanActions = useReviewHumanActions(scope, human);
   const storedRound = record?.rounds.find((item) => item.ordinal === selectedRound) ?? record?.rounds.at(-1);
   const hasTester = storedRound?.reviewerOutcomes?.some(outcome => (outcome.tryIt?.steps.length ?? 0) > 0) ?? false;
@@ -910,16 +924,18 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const rounds = React.useMemo(() => countedRounds.map(item => {
     // The People row keeps its place (FINALISE B2): held while its read is on its way, and saying so when nobody was
     // asked, so the tabs under it never move when the read lands.
-    const people = personPending ? { id: 'people', title: t('reviewWalkthrough.detail.people'), status: 'waiting' as const,
+    const opensEarlier = item.ordinal === selectedRound && human !== null && item.ordinal < human.roundOrdinal;
+    const people = personPending || (opensEarlier && earlierRound.resolving) ? { id: 'people', title: t('reviewWalkthrough.detail.people'), status: 'waiting' as const,
       participants: [], pending: true }
       : !human ? null
       : (item.ordinal === lastOrdinal ? lastRoundPeople
-        : projectPeople({ human, round: item.ordinal, names, viewerAccountId: scope?.accountId ?? null }))
+        : projectPeople({ human: opensEarlier && earlierHuman ? earlierHuman : human, round: item.ordinal, names, viewerAccountId: scope?.accountId ?? null }))
         ?? { id: 'people', title: t('reviewWalkthrough.detail.people'), status: 'waiting' as const, participants: [],
-          note: t('reviewWalkthrough.detail.peopleNone'),
+          // Unread, an earlier round doesn't claim that nobody was asked.
+          note: opensEarlier && !earlierHuman ? undefined : t('reviewWalkthrough.detail.peopleNone'),
           action: askPeople && item.ordinal === human.roundOrdinal ? askPeople : undefined };
     return people ? { ...item, groups: [...item.groups, people] } : item;
-  }), [askPeople, countedRounds, human, lastOrdinal, lastRoundPeople, names, personPending, scope?.accountId]);
+  }), [askPeople, countedRounds, earlierHuman, earlierRound.resolving, human, lastOrdinal, lastRoundPeople, names, personPending, scope?.accountId, selectedRound]);
   const retryReviewers = round?.ordinal === lastOrdinal ? newRound.retry : null;
   const unfinishedReviewers = React.useMemo(
     () => (round?.state !== 'partial' ? [] : selectedRoundProjection?.unfinished ?? []),
@@ -1295,6 +1311,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   [improve, record, findings.rows, commentById]);
   // The sentence says where the findings stand; the verdict asked of this person has the primary and the People row.
   const humanNeed = human?.roundOrdinal === round?.ordinal ? human?.needsYou : undefined;
+  const awaited = React.useMemo(() => presentRequiredPeopleWaiting(human, names), [human, names]);
   // The opened round's own counts, from the findings listed under it: known once every one of them is read. The only round's
   // are the Review's.
   const roundCounts = React.useMemo((): ReviewRoundCounts | null => {
@@ -1309,11 +1326,11 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const glance = React.useMemo(
     () => (improve && round ? projectReviewImproveGlance(improve, { worker: workerName, roundOrdinal: round.ordinal, openCount,
       unfinishedNames: (selectedRoundProjection?.unfinished ?? []).map(reviewer => reviewer.name) })
-      : record ? projectReviewGlance(round, review, { countsOnChips: true, fixedCount, needsYou: humanNeed, roundCounts, headFacts,
+      : record ? projectReviewGlance(round, review, { countsOnChips: true, fixedCount, needsYou: humanNeed, waitingFor: awaited, roundCounts, headFacts,
       failureReason: round?.state === 'failed' ? reviewRoundFailureReason(selectedRoundProjection?.reviewers) : null,
       waiting: waitingReviewer ? reviewRoundReviewerWaitingLabel(waitingReviewer) : null,
       reviewersDone: round?.state === 'running' ? reviewersDoneOf(selectedRoundProjection?.reviewers) : undefined }) : null),
-    [fixedCount, headFacts, humanNeed, improve, openCount, workerName, record, review, round, roundCounts, selectedRoundProjection, waitingReviewer],
+    [awaited, fixedCount, headFacts, humanNeed, improve, openCount, workerName, record, review, round, roundCounts, selectedRoundProjection, waitingReviewer],
   );
 
   const listSelection = React.useMemo(

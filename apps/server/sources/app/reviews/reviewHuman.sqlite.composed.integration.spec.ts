@@ -5,7 +5,7 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from
 import { encodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
-import { REVIEW_NEW_ROUND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { REVIEW_GET_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createReviewRecordPortV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { ScmComparisonCaptureInputSchema, ScmComparisonCaptureOutputSchema } from '@happier-dev/protocol/scm/diffSummary';
 import { REVIEW_HUMAN_ACTION_IDS_V1, isReviewHumanActionIdV1 } from '@happier-dev/protocol/actions/actionIdsReviewHumanV1';
@@ -191,11 +191,25 @@ describe('Review requested-person HTTP flow', () => {
                 const access = await resolveReviewAccessInTx(tx, { actorAccountId: owner.id, reviewId });
                 return (await readAdmittedReviewNeedsYouInTx(tx, { actorAccountId: owner.id, reviews: [access!] })).get(reviewId);
             });
-            const ownerPage = async () => (await app.inject({ method: 'GET', url: `/v1/reviews/${reviewId}/human`, headers: headers(owner.id) })).json().needsYou;
+            const ownerPage = async () => {
+                const page = await app.inject({ method: 'GET', url: `/v1/reviews/${reviewId}/human`, headers: headers(owner.id) });
+                expect(page.statusCode, page.body).toBe(200);
+                return ReviewHumanStateV1Schema.parse(page.json());
+            };
             const waiting = { reviewId, roundOrdinal: 1, reason: 'review_needs_you', needsYou: false, requestedVerdict: false,
                 pendingDecisions: false, canSubmitVerdict: true, waitingForRequiredPerson: true };
             expect(await ownerFacts()).toEqual(waiting);
-            expect(await ownerPage()).toEqual(waiting);
+            const open = await ownerPage();
+            expect(open.needsYou).toEqual(waiting);
+            expect(open.requests.filter(request => request.awaitingRequiredResponse)
+                .map(request => request.principal)).toEqual([{ kind: 'account', accountId: recipient.id }]);
+            const answered = await app.inject({ method: 'POST', url: `/v1/reviews/${reviewId}/verdicts`, headers: headers(recipient.id),
+                payload: { roundOrdinal: 1, verdict: 'request_changes' } });
+            expect(answered.statusCode, answered.body).toBe(200);
+            const reopened = await ownerPage();
+            expect(reopened.needsYou).not.toHaveProperty('waitingForRequiredPerson');
+            expect(reopened.requests.filter(request => request.awaitingRequiredResponse)).toEqual([]);
+            expect(reopened.verdicts).toContainEqual(expect.objectContaining({ accountId: recipient.id, verdict: 'request_changes' }));
             for (const content of [title, prose, header.toString('base64'), body.toString('base64')]) {
                 expect(response.body).not.toContain(content);
             }
@@ -413,8 +427,16 @@ describe('Review requested-person HTTP flow', () => {
                     expect.objectContaining({ roundOrdinal: 2, principal: groupPrincipal, required: true,
                         blockedReason: 'required_group_archived' }),
                 ]));
+                expect(requests.map(request => request.awaitingRequiredResponse)).toEqual([true, true]);
                 expect(human.json().requests).toHaveLength(2);
                 expect(human.json().verdicts).toHaveLength(2);
+                const historical = await post(ownerToken, homeDomainActionPathForMethod(REVIEW_GET_ACTION_ID_V1, 'POST'),
+                    { reviewId, roundOrdinal: 1 });
+                expect(historical.statusCode, historical.body).toBe(200);
+                const oldHuman = ReviewHumanStateV1Schema.parse(historical.json().human);
+                expect(oldHuman).toMatchObject({ roundOrdinal: 1, needsYou: { requestedVerdict: false, canSubmitVerdict: false } });
+                expect(oldHuman.requests.map(request => request.roundOrdinal)).toEqual([1, 1]);
+                expect(oldHuman.requests.filter(request => request.awaitingRequiredResponse)).toEqual([]);
             }
             expect(await db.reviewRequestedReviewer.findMany({ where: { reviewId, roundOrdinal: 1 }, orderBy: { id: 'asc' } })).toEqual(oldRequests);
             expect(await db.reviewVerdict.findMany({ where: { reviewId, roundOrdinal: 1 }, orderBy: { accountId: 'asc' } })).toEqual(oldVerdicts);
@@ -540,7 +562,13 @@ describe('Review requested-person HTTP flow', () => {
                 roundOrdinal: 1, verdict: 'approve',
             }));
             expect(submitted.statusCode).toBe(200);
-            expect(submitted.json().requests).toEqual(requested.json().requests);
+            const requestedRows = ReviewHumanStateV1Schema.parse(requested.json()).requests;
+            const submittedRows = ReviewHumanStateV1Schema.parse(submitted.json()).requests;
+            const [requiredRequest, ...otherRequests] = requestedRows;
+            expect(requiredRequest).toMatchObject({ principal: { kind: 'account', accountId: person.id },
+                awaitingRequiredResponse: true });
+            const { awaitingRequiredResponse: _answered, ...settledRequest } = requiredRequest;
+            expect(submittedRows).toEqual([settledRequest, ...otherRequests]);
             expect(submitted.json()).toMatchObject({ verdicts: [{ accountId: person.id, roundOrdinal: 1, verdict: 'approve', revision: 1 }],
                 needsYou: { needsYou: false, canSubmitVerdict: true } });
             expect((await listFor(person.id)).json().items[0].needsYou).toMatchObject({ needsYou: false, requestedVerdict: false });

@@ -54,9 +54,37 @@ describe('Review page people', () => {
     expect(round2?.status).toBe('waiting');
     // A required person who owes an answer keeps the row waiting for everyone else too.
     const others = { ...human, needsYou: { ...human.needsYou, needsYou: false, requestedVerdict: false, waitingForRequiredPerson: true as const } };
-    expect(projectPeople({ human: others, round: 2, names: null, viewerAccountId: 'owner' })).toMatchObject({ status: 'waiting', detail: null });
+    expect(projectPeople({ human: others, round: 2, names: null, viewerAccountId: 'owner' })).toMatchObject({ status: 'waiting', detail: 'reviewWalkthrough.detail.glanceWaitingForRequired' });
     expect(projectPeople({ human: others, round: 1, names: null, viewerAccountId: 'owner' })?.status).toBe('done');
     expect(round2?.detail).toBe('reviewWalkthrough.detail.waitingForYou');
+  });
+
+  it('names whose required answer is missing, counts several, and only states the fact for an earlier round', () => {
+    const sam = { id: 'sam-2', roundOrdinal: 2, principal: { kind: 'account' as const, accountId: 'sam' }, required: true, needsAccess: false, awaitingRequiredResponse: true as const };
+    const mika = { ...sam, id: 'mika-2', principal: { kind: 'account' as const, accountId: 'mika' } };
+    const design = { ...sam, id: 'design-2', principal: { kind: 'group' as const, teamId: 'acme', groupId: 'design' } };
+    const ari = { id: 'ari-2', roundOrdinal: 2, principal: { kind: 'account' as const, accountId: 'ari' }, required: false, needsAccess: false };
+    const names = new Map([['account:sam', 'Sam Okafor'], ['account:mika', 'Mika Tanaka'], ['group:acme:design', 'Design, Acme']]);
+    const waiting = { ...human, needsYou: { ...human.needsYou, needsYou: false, requestedVerdict: false, waitingForRequiredPerson: true as const } };
+    const row = (requests: ReviewHumanStateV1['requests'], known: ReadonlyMap<string, string> | null = names) =>
+      projectPeople({ human: { ...waiting, requests }, round: 2, names: known, viewerAccountId: 'owner' });
+
+    const one = row([sam, ari]);
+    expect(one).toMatchObject({ status: 'waiting', detail: 'reviewWalkthrough.detail.waitingForPerson(name=Sam Okafor)', detailTone: null });
+    // Who still owes an answer reads apart from who may give one.
+    expect(one?.participants.map(person => [person.id, person.state])).toEqual([['sam-2', 'reviewWalkthrough.detail.asked'], ['ari-2', null]]);
+    expect(row([design])?.detail).toBe('reviewWalkthrough.detail.waitingForPerson(name=Design, Acme)');
+    expect(row([sam, mika])?.detail).toBe('reviewWalkthrough.detail.waitingForPeople(count=2)');
+    // A group is not a person, so the count is of answers.
+    expect(row([sam, design])?.detail).toBe('reviewWalkthrough.detail.waitingForAnswers(count=2)');
+    // An unread name is never replaced by an Account id.
+    expect(row([sam], null)?.detail).toBe('reviewWalkthrough.detail.glanceWaitingForRequired');
+
+    const self = projectPeople({ human: { ...human, requests: [sam] }, round: 2, names: null, viewerAccountId: 'sam' });
+    expect(self).toMatchObject({ detail: 'reviewWalkthrough.detail.waitingForYou', participants: [{ state: null }] });
+
+    const earlier = projectPeople({ human: { ...waiting, verdicts: [], requests: [{ ...sam, roundOrdinal: 1 }] }, round: 1, names, viewerAccountId: 'owner' });
+    expect(earlier).toMatchObject({ status: 'waiting', detail: null, participants: [{ state: 'reviewWalkthrough.detail.didNotAnswer' }] });
   });
 
   it('has no people row for a round nobody was asked to review', () => {

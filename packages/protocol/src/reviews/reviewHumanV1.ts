@@ -67,6 +67,8 @@ export const ReviewRequestedReviewerV1Schema = lazyZodSchema(() => z.strictObjec
   roundOrdinal: z.number().check(z.int(), z.positive()),
   ...ReviewRequestedReviewerInputV1Schema.shape,
   needsAccess: z.boolean(),
+  /** This required request still has no verdict from an Account admitted to answer it in this round. */
+  awaitingRequiredResponse: z.optional(z.literal(true)),
   blockedReason: z.optional(z.literal('required_group_archived')),
 }));
 export type ReviewRequestedReviewerV1 = z.infer<typeof ReviewRequestedReviewerV1Schema>;
@@ -120,23 +122,28 @@ export async function prepareReviewVerdictTransportInputV1(input: ReviewVerdictA
       accountId: context.accountId, revision: revision + 1, body }) };
 }
 
-type ReviewRequestProjectionInputV1 = Readonly<{
+type ReviewRequestProjectionRowV1 = Readonly<{ roundOrdinal: number; eligibleAccountIds: readonly string[]; required?: boolean }>;
+type ReviewRequestProjectionInputV1<Request extends ReviewRequestProjectionRowV1 = ReviewRequestProjectionRowV1> = Readonly<{
   roundOrdinal: number;
   actorAccountId: string;
-  requests: readonly Readonly<{ roundOrdinal: number; eligibleAccountIds: readonly string[]; required?: boolean }>[];
+  requests: readonly Request[];
   verdicts: readonly Pick<ReviewVerdictV1, 'roundOrdinal' | 'accountId'>[];
 }>;
 type ReviewRequestStateV1 = Readonly<{ eligible: boolean; open: boolean; requiredOpen: boolean }>;
 
-export function projectReviewRequestStateV1(input: ReviewRequestProjectionInputV1): ReviewRequestStateV1 {
+export function projectReviewRequestStateV1<Request extends ReviewRequestProjectionRowV1>(
+  input: ReviewRequestProjectionInputV1<Request>,
+): ReviewRequestStateV1 & Readonly<{ requiredOpenRequests: readonly Request[] }> {
   const submitted = new Set(input.verdicts.filter(verdict => verdict.roundOrdinal === input.roundOrdinal).map(verdict => verdict.accountId));
   const requests = input.requests.filter(request => request.roundOrdinal === input.roundOrdinal);
-  const ownRequests = requests.filter(request => request.eligibleAccountIds.includes(input.actorAccountId));
-  const isOpen = (request: typeof requests[number]) => !request.eligibleAccountIds.some(accountId => submitted.has(accountId));
+  const openRequests = requests.filter(request => !request.eligibleAccountIds.some(accountId => submitted.has(accountId)));
+  const requiredOpenRequests = openRequests.filter(request => request.required === true);
+  const isOwnRequest = (request: Request) => request.eligibleAccountIds.includes(input.actorAccountId);
   return {
-    eligible: ownRequests.length > 0,
-    open: ownRequests.some(isOpen),
-    requiredOpen: requests.some(request => request.required === true && isOpen(request)),
+    eligible: requests.some(isOwnRequest),
+    open: openRequests.some(isOwnRequest),
+    requiredOpen: requiredOpenRequests.length > 0,
+    requiredOpenRequests,
   };
 }
 

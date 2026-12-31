@@ -1,6 +1,7 @@
 import { hasResourceAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import {
     projectReviewNeedsYouV1,
+    projectReviewRequestStateV1,
     ReviewVerdictContentV1Schema,
     type ReviewHumanStateV1,
     type ReviewNeedsYouV1,
@@ -257,25 +258,27 @@ async function projectHumanRows(tx: Tx, input: Readonly<{
         });
         for (const group of groups) archivedTeamsByGroup.set(group.id, group.teamId);
     }
-    const requests = principals.map(({ row, principal, emptyRequiredGroup }): ReviewRequestedReviewerV1 => ({
-        id: row.id, roundOrdinal: row.roundOrdinal, principal, required: row.required,
-        needsAccess: row.eligibleAccounts.some(account => !input.audience.has(account.accountId)),
-        ...(emptyRequiredGroup && archivedTeamsByGroup.get(emptyRequiredGroup.groupId) === emptyRequiredGroup.teamId
-            ? { blockedReason: 'required_group_archived' } : {}),
-    }));
     const verdicts = verdictRows.map(row => ({ accountId: row.accountId, roundOrdinal: row.roundOrdinal,
         verdict: row.verdict as ReviewVerdictV1['verdict'], content: row.content === null ? undefined : parseStoredContentEnvelope(row.content),
         submittedAt: row.submittedAt.getTime(), revision: row.revision }));
+    const requestState = projectReviewRequestStateV1({
+        roundOrdinal: input.roundOrdinal, actorAccountId: input.actorAccountId, verdicts,
+        requests: currentRequests.map(request => ({ id: request.id, roundOrdinal: request.roundOrdinal, required: request.required,
+            eligibleAccountIds: request.eligibleAccounts.map(account => account.accountId) })),
+    });
+    const requiredOpenIds = new Set(requestState.requiredOpenRequests.map(request => request.id));
+    const requests = principals.map(({ row, principal, emptyRequiredGroup }): ReviewRequestedReviewerV1 => ({
+        id: row.id, roundOrdinal: row.roundOrdinal, principal, required: row.required,
+        needsAccess: row.eligibleAccounts.some(account => !input.audience.has(account.accountId)),
+        ...(requiredOpenIds.has(row.id) ? { awaitingRequiredResponse: true } : {}),
+        ...(emptyRequiredGroup && archivedTeamsByGroup.get(emptyRequiredGroup.groupId) === emptyRequiredGroup.teamId
+            ? { blockedReason: 'required_group_archived' } : {}),
+    }));
     const needsYou = projectReviewNeedsYouV1({ reviewId: input.access.reviewId,
         roundOrdinal: input.roundOrdinal, canRead: true,
         canDecide: !input.historical && hasResourceAccessLevelV1(input.access.level, 'edit'),
         pendingDecisionCount: input.pendingDecisionCount,
-        ...(input.historical ? { requestState: NO_CURRENT_REQUEST } : {
-            actorAccountId: input.actorAccountId,
-            requests: currentRequests.map(request => ({ roundOrdinal: request.roundOrdinal, required: request.required,
-                eligibleAccountIds: request.eligibleAccounts.map(account => account.accountId) })),
-            verdicts,
-        }) });
+        requestState: input.historical ? NO_CURRENT_REQUEST : requestState });
     return { requests, verdicts, needsYou };
 }
 

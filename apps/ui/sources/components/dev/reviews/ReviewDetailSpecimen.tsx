@@ -6,7 +6,7 @@ import { useListMultiSelectionController } from '@happier-dev/plugin-ui/componen
 import type { ReviewFinding } from '@happier-dev/protocol/reviews/ReviewFinding';
 import type { ReviewArtifactV1, ReviewRoundQualityV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { Stack } from '@/components/appShell/workspace/destinationRoute';
-import { ReviewRoundRuns } from '@/components/reviews/detail/ReviewDetailHost';
+import { projectPeople, ReviewRoundRuns } from '@/components/reviews/detail/ReviewDetailHost';
 import { reviewerProgressFacts, reviewRoundReviewerOutcomeLabel, reviewRoundReviewerRowCount } from '@/components/reviews/reviewRoundReviewers';
 import { ReviewChangesUnavailable } from '@/components/reviews/ReviewChangesHost';
 import { ReviewCommentReadControls } from '@/components/reviews/ReviewCommentReadControls';
@@ -372,7 +372,19 @@ const limitWaysOn = (unread: boolean): readonly ReviewWayOn[] => [
 ];
 
 /** The head's states: what waits, everything decided and sent, nothing found, a round at work, a Document. */
-const HEAD_SCENES = ['head-undecided', 'head-decided', 'head-empty', 'head-running', 'head-document'] as const;
+const HEAD_SCENES = ['head-undecided', 'head-decided', 'head-empty', 'head-running', 'head-document', 'head-waiting', 'head-waiting-several', 'head-unanswered'] as const;
+const WAITING_SCENES: readonly (string | undefined)[] = ['head-waiting', 'head-waiting-several', 'head-unanswered'];
+/** Whom the round asked, through the page's own People owner: Sam alone, Sam and Mika, or Sam in an earlier round. */
+const askedPeople = (scene: string) => {
+  const current = scene !== 'head-unanswered';
+  const asked = (scene === 'head-waiting-several' ? ['sam', 'mika'] : ['sam']).map(accountId => ({ id: accountId, roundOrdinal: 1,
+    principal: { kind: 'account' as const, accountId }, required: true, needsAccess: false, awaitingRequiredResponse: true as const }));
+  return projectPeople({ round: 1, viewerAccountId: 'you', names: new Map([['account:sam', 'Sam Okafor'], ['account:mika', 'Mika Tanaka'], ['account:ari', 'Ari Novak']]),
+    human: { reviewId: 'specimen-review', roundOrdinal: current ? 1 : 2, verdicts: [],
+      requests: [...asked, { id: 'ari', roundOrdinal: 1, principal: { kind: 'account', accountId: 'ari' }, required: false, needsAccess: false }],
+      needsYou: { reviewId: 'specimen-review', roundOrdinal: current ? 1 : 2, reason: 'review_needs_you', needsYou: false, requestedVerdict: false,
+        pendingDecisions: false, canSubmitVerdict: false, waitingForRequiredPerson: true } } })!;
+};
 const headRound = (state: ReviewDetailRound['state'], people: 'waiting' | 'submitted', found: number): ReviewDetailRound => {
   const [, , asked] = roundOf(1, people, true).groups;
   // The rows' own words, as `projectRound` says them: numbers once the round's findings are read, else the outcome.
@@ -417,7 +429,8 @@ export function ReviewDetailSpecimen(
   const selectionStore = useListMultiSelectionController({ scopeKey: `review-specimen:${scene}`, rows: 'collection' });
   const rounds = React.useMemo(
     () =>
-      head ? [headRound(head === 'head-running' ? 'running' : 'completed', head === 'head-decided' ? 'submitted' : 'waiting', head === 'head-empty' || head === 'head-running' ? 0 : 3)]
+      head ? [headRound(head === 'head-running' ? 'running' : 'completed', head === 'head-decided' ? 'submitted' : 'waiting', head === 'head-empty' || head === 'head-running' || WAITING_SCENES.includes(head) ? 0 : 3)]
+          .map(round => WAITING_SCENES.includes(head) ? { ...round, groups: [...round.groups.slice(0, 1), askedPeople(head)] } : round)
         : IMPROVE_SCENES[scene]
         ? (improveKeepsRounds(scene) ? [1, 2, 3, 4] : [1, 2]).map(round => ({ ...roundOf(round, 'waiting'), groups: roundOf(round, 'waiting').groups.slice(0, 1) }))
         : scene === 'round2'
@@ -535,7 +548,7 @@ export function ReviewDetailSpecimen(
   if (scene === 'failed')
     return <ReviewDetailState kind="failed" onRetry={() => undefined} />;
 
-  const rows = (head === 'head-empty' || head === 'head-running' ? [] : head ? FIXTURES.slice(0, 3) : FIXTURES).map((fixture, index) => ({
+  const rows = (head === 'head-empty' || head === 'head-running' || WAITING_SCENES.includes(head) ? [] : head ? FIXTURES.slice(0, 3) : FIXTURES).map((fixture, index) => ({
     rowId: fixture.finding.id,
     severity: fixture.finding.severity,
     decision: decisions[fixture.finding.id] ?? 'undecided',
@@ -548,7 +561,7 @@ export function ReviewDetailSpecimen(
     FIXTURES.map((fixture) => [fixture.finding.id, fixture] as const),
   );
   const improve = IMPROVE_SCENES[scene];
-  const waiting = scene !== 'newround' && !improve && !submitOpen && head !== 'head-decided' && head !== 'head-running';
+  const waiting = scene !== 'newround' && !improve && !submitOpen && head !== 'head-decided' && head !== 'head-running' && !WAITING_SCENES.includes(head);
   const blockers = rows.filter(row => row.severity === 'blocker' && row.decision === 'undecided').length;
   const verifiedFacts = reviewHeadFacts({ doubleCheck: rows.length > 0 ? { verified: head ? rows.length : 4, total: rows.length } : null, appCheck: null });
   return (
@@ -644,7 +657,7 @@ export function ReviewDetailSpecimen(
         ) : null
       }
       tabs={[
-        { id: 'findings', count: head && head !== 'head-empty' && head !== 'head-running' ? 3 : null },
+        { id: 'findings', count: head && head !== 'head-empty' && head !== 'head-running' && !WAITING_SCENES.includes(head) ? 3 : null },
         { id: 'changes', count: head ? null : 9 },
         ...(head === 'head-document' ? [] : [{ id: 'walkthrough' as const }]),
         { id: 'runs', count: head ? 2 : reviewRoundReviewerRowCount(SPECIMEN_RUNS_ROUND) },

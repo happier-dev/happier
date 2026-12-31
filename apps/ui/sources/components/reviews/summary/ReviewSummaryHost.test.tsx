@@ -52,6 +52,29 @@ it.each([false, true])('opens an embedded verdict from the addressed Review meta
     } finally { await screen.unmount(); }
 });
 
+it.each([['sam'], ['sam', 'mika']])('names who still has to answer a Review that found nothing (%s, %s)', async (...awaited: string[]) => {
+    const reviewId = 'awaited-review';
+    const names: Readonly<Record<string, string>> = { sam: 'Sam Okafor', mika: 'Mika Tanaka' };
+    const serverId = await homes.addHome({ serverUrl: 'https://awaited-review.example', name: 'Awaited', accountId: 'alice', active: true });
+    homes.answer(serverId, 'POST /v1/session-access/principals/resolve', { body: { v: 1, principals: awaited.map(accountId => ({ kind: 'account', accountId, name: names[accountId], firstName: null, lastName: null, username: null, avatarUrl: null })) } });
+    homes.answer(serverId, 'POST /v1/reviews/get', { select: () => ({ body: {
+        review: { reviewId, projectSourceId: null, workflowId: null, subjectKind: 'repository', sourceKind: 'direct',
+            state: 'completed', currentRoundOrdinal: 1, startedAt: 1, finishedAt: 2, createdAt: 1, updatedAt: 2,
+            counts: { total: 0, needsDecision: 0 } },
+        human: { reviewId, roundOrdinal: 1, verdicts: [], requests: awaited.map(accountId => ({ id: accountId, roundOrdinal: 1,
+            principal: { kind: 'account', accountId }, required: true, needsAccess: false, awaitingRequiredResponse: true })),
+            needsYou: { reviewId, roundOrdinal: 1, reason: 'review_needs_you', needsYou: false,
+                requestedVerdict: false, pendingDecisions: false, canSubmitVerdict: false, waitingForRequiredPerson: true } },
+    } }) });
+    const screen = await renderScreen(<ReviewSummaryHost reviewId={reviewId} scope={{ serverId, accountId: 'alice' }} />);
+    try {
+        await waitForHomeGovernance(() => { for (const accountId of awaited) expect(screen.getTextContent()).toContain(names[accountId]); });
+        expect(screen.getTextContent()).toContain(awaited.length === 1 ? t('reviewWalkthrough.detail.waitingForPerson', { name: 'Sam Okafor' })
+            : t('reviewWalkthrough.detail.waitingForPeople', { count: 2 }));
+        expect(screen.getTextContent()).not.toContain(t('reviewWalkthrough.detail.glanceWaitingForRequired'));
+    } finally { await screen.unmount(); }
+});
+
 it('says that the app is being tried while only testers run', async () => {
     const reviewId = 'tried-review';
     const serverId = await homes.addHome({ serverUrl: 'https://tried-review.example', name: 'Tried', accountId: 'alice', active: true });

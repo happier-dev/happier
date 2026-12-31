@@ -1,5 +1,6 @@
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ReviewGetResponseV1Schema, computeReviewContentArtifactTagV1 } from '@happier-dev/protocol/reviews/reviewListV1';
+import type { ReviewRequestedReviewerV1 } from '@happier-dev/protocol/reviews/reviewHumanV1';
 import { openReviewHumanStateV1, reviewVerdictKeyUnavailableError } from '@happier-dev/protocol/reviews/reviewHumanTransportV1';
 import { openReviewArtifactV1, type ReviewArtifactV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
@@ -15,6 +16,16 @@ import type { ReviewDetailData } from '@/sync/store/domains/reviews/detail';
 
 export type ReviewDetailReadResult = Readonly<{ kind: 'completed'; value: ReviewDetailData }>
     | Readonly<{ kind: 'failed'; failure: HomeActionFailure }>;
+
+/** Whom an earlier round asked. The open Review's own state holds the current round's requests alone. */
+export async function readReviewRoundRequests(scope: ServerAccountScope, reviewId: string, roundOrdinal: number,
+    signal: AbortSignal): Promise<readonly ReviewRequestedReviewerV1[]> {
+    const result = await scopedHomeActionExecutor(scope, {
+        hostActionApprovalLifetime: { actionId: 'review.get', signal, surface: 'ui' },
+    })('review.get', { reviewId, roundOrdinal }, { surface: 'ui', authority: 'present_user', serverId: scope.serverId, signal });
+    requireActionSuccess(result, 'review.get');
+    return ReviewGetResponseV1Schema.parse(result.result).human.requests;
+}
 
 /** Metadata and person state use the existing Account-bound Action front door. */
 export async function readReviewDetail(scope: ServerAccountScope, reviewId: string, signal: AbortSignal,

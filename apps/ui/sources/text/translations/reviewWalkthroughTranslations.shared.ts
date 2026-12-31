@@ -397,6 +397,11 @@ export type ReviewWalkthroughTranslations = {
         continuesSavedWork: string;
         startsFresh: string;
         askedAgain: string;
+        waitingForPerson: (params: Readonly<{ name: string }>) => string;
+        waitingForPeople: (params: Readonly<{ count: number }>) => string;
+        waitingForAnswers: (params: Readonly<{ count: number }>) => string;
+        asked: string;
+        didNotAnswer: string;
         needsAccess: string;
         requiredGroupArchived: string;
         editRequirements: string;
@@ -921,7 +926,12 @@ export const en: ReviewWalkthroughTranslations = {
         continuesSession: 'continues its session',
         continuesSavedWork: 'continues saved work',
         startsFresh: 'starts fresh',
-        askedAgain: 'asked again',
+        askedAgain: 'Asked again',
+        waitingForPerson: ({ name }) => `Waiting for ${name}`,
+        waitingForPeople: ({ count }) => `Waiting for ${count} people`,
+        waitingForAnswers: ({ count }) => `Waiting for ${count} answers`,
+        asked: 'Asked',
+        didNotAnswer: 'Didn’t answer',
         needsAccess: 'Needs access',
         requiredGroupArchived: 'Required Group archived. No eligible reviewers.',
         editRequirements: 'Edit requirements',

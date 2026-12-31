@@ -9,6 +9,7 @@ import { reviewStateLabel } from '../list/reviewStateLabel';
 import { REVIEW_CREW_WORDS, reviewRoundCrew, type ReviewRoundCrew } from '../reviewRoundReviewers';
 import { countBlockedTryIt } from '../tryIt/tryItReport';
 import type { ReviewDetailGlance } from './ReviewDetailView';
+import type { RequiredPeopleWaiting } from './reviewRequiredPeople';
 
 /**
  * The Review page's one facts line (lab 10-4 "Verified 3 of 3 by the double-check"): what the checks found, each said
@@ -38,7 +39,9 @@ export function projectReviewGlance(round: ReviewArtifactV1['rounds'][number] | 
     roundCounts?: ReviewRoundCounts | null;
     /** `reviewHeadFacts`: when there are any, they stand in the place of the round's own summary. */
     headFacts?: readonly string[];
-    fixedCount?: number; needsYou?: ReviewNeedsYouV1; workflowFailureCode?: string | null;
+    fixedCount?: number; needsYou?: ReviewNeedsYouV1;
+    /** `presentRequiredPeopleWaiting`: whose answer is still missing. */
+    waitingFor?: RequiredPeopleWaiting | null; workflowFailureCode?: string | null;
     /** The failed round's one recorded cause in words, from its reviewers' settled reasons: the verdict's one fact. */
     failureReason?: string | null; workflowTranscript?: boolean;
     /** A running round's reviewers so far, from the opened round's runs ("1 of 2 reviewers done"). */
@@ -62,12 +65,14 @@ export function projectReviewGlance(round: ReviewArtifactV1['rounds'][number] | 
   const partialNoFindings = checksBlocked ?? t('reviewWalkthrough.detail.glancePartialNoFindings');
   // The Review's findings may all be decided in other rounds, so an unread round only says how it ended.
   const allDecided = roundCounts === null && round ? reviewStateLabel(round.state) : t('reviewWalkthrough.detail.glanceAllDecided');
-  // Submit review and the People row already ask the page's reader for the verdict; its sentence says where the findings stand.
-  const requestedFromYou = roundCounts === undefined || !counts || !round || round.state === 'running' || round.reviewerIds.length === 0
-    ? t('reviewWalkthrough.detail.requestedFromYou')
+  // The page's People row says whose answer is missing, and Submit review asks its reader; its sentence says where the
+  // findings stand (lab story 10). Elsewhere, and in a round only people review, the sentence says it.
+  const standing = roundCounts === undefined || !counts || !round || round.state === 'running' || round.reviewerIds.length === 0
+    ? null
     : counts.needsDecision > 0 ? toDecide(counts.needsDecision)
       : counts.total > 0 ? allDecided : round.state === 'partial' ? partialNoFindings : noFindings;
-  const projected = projectHappierReviewGlance(round, review ? { ...review, needsYou: options?.needsYou,
+  const waitingLabel = options?.waitingFor?.label ?? t('reviewWalkthrough.detail.glanceWaitingForRequired');
+  const said = projectHappierReviewGlance(round, review ? { ...review, needsYou: options?.needsYou,
     ...(roundCounts === undefined || !round || !counts ? {} : { state: round.state, counts }) } : null, {
     running: progress ? t(REVIEW_CREW_WORDS.runningProgress[crew], progress) : t(REVIEW_CREW_WORDS.running[crew]),
     // The sentence says what happened to the review; its one cause follows on the facts line (J5 N2, lab detail-failed).
@@ -78,11 +83,14 @@ export function projectReviewGlance(round: ReviewArtifactV1['rounds'][number] | 
         : t('reviewWalkthrough.detail.glanceFailed')
     ),
     failedCause: options?.failureReason ?? null,
-    requestedFromYou,
-    waitingForRequiredPerson: t('reviewWalkthrough.detail.glanceWaitingForRequired'),
+    requestedFromYou: standing ?? t('reviewWalkthrough.detail.requestedFromYou'),
+    waitingForRequiredPerson: standing ?? waitingLabel,
     noFindings, partialNoFindings, allDecided, toDecide,
     ...(options?.countsOnChips ? {} : { findingsCount: (count: number) => t('reviewWalkthrough.detail.findingsCount', { count }) }),
   });
+  // Without the page's People row, a sentence that only counts them is followed by who they are.
+  const awaitedNames = roundCounts === undefined ? options?.waitingFor?.names : undefined;
+  const projected = said && awaitedNames?.length && said.sentence === waitingLabel ? { ...said, facts: [...awaitedNames, ...said.facts] } : said;
   const glance = projected && options?.headFacts?.length && (round?.state === 'completed' || round?.state === 'partial')
     ? { ...projected, facts: options.headFacts } : projected;
   if (glance?.live && options?.progress?.length) return { ...glance, facts: options.progress };
