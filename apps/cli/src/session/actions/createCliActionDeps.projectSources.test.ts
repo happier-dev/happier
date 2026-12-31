@@ -410,16 +410,23 @@ describe('Source Actions through the CLI Account front door', () => {
   });
 
   it('retains the caller create request key across explicit recovery without replacing it with an Action invocation id', async () => {
-    const request = vi.spyOn(axios, 'request').mockRejectedValueOnce(new Error('connection_reset'))
-      .mockResolvedValueOnce({ status: 200, data: { ok: true, source, canManage: true } });
+    const createRequests: unknown[] = [];
+    vi.spyOn(axios, 'request').mockImplementation(async config => {
+      if (config.method !== 'POST' || new URL(config.url!).pathname !== '/v1/projects/sources') {
+        return { status: 404, data: {} };
+      }
+      createRequests.push(config.data);
+      if (createRequests.length === 1) throw new Error('connection_reset');
+      return { status: 200, data: { ok: true, source, canManage: true } };
+    });
     const owner = createActionExecutor(deps());
     const input = { serverId: 'source-home', requestKey: 'same-create-intent', name: source.name, repository: source.repository };
     expect(await owner.execute('projects.sources.create', input, { surface: 'cli', bypassApprovals: true, actionRequestId: 'first-invocation' }))
       .toMatchObject({ ok: false, errorCode: 'outcome_unknown' });
-    expect(request).toHaveBeenCalledTimes(1);
+    expect(createRequests).toEqual([input]);
     expect(await owner.execute('projects.sources.create', input, { surface: 'cli', bypassApprovals: true, actionRequestId: 'recovery-invocation' }))
       .toMatchObject({ ok: true, result: { source, canManage: true } });
-    expect(request.mock.calls.map(([config]) => config.data)).toEqual([input, input]);
+    expect(createRequests).toEqual([input, input]);
   });
 
   it('admits qualified foreign Artifacts without confusing same-id local rows or borrowing saved credentials for public callers', async () => {
