@@ -73,6 +73,8 @@ type CallOptions = Readonly<{
     renewal?: true;
     /** The identity of the trigger to add. Adding it again after a lost answer changes the one the Home saved. */
     newTriggerId?: AutomationTriggerId;
+    /** A schedule policy write can refresh its exact trigger at the same definition revision. */
+    schedulePolicyTriggerId?: AutomationTriggerId;
     /** The captured list observation still owns publication after awaiting its transport. */
     isTriggerListCurrent?: () => boolean;
     focusedAccountRead?: ReturnType<AutomationsDomain['beginFocusedAccountTriggerRead']>;
@@ -190,6 +192,7 @@ async function callTriggerAction<TResult>(
                 : written.target?.kind === 'inline' || written.observationOnly ? 'account_inline' : undefined;
         getStorage().getState().upsertWorkflowTriggerSet({
             set: written,
+            ...(options.schedulePolicyTriggerId === undefined ? {} : { schedulePolicyTriggerId: options.schedulePolicyTriggerId }),
             ...(writtenQueryKey === undefined ? {} : { queryKey: writtenQueryKey }),
         });
     }
@@ -378,7 +381,9 @@ export async function updateWorkflowTrigger(
 ): Promise<WorkflowTriggerWriteResult> {
     const input = WorkflowTriggerUpdateRequestV1Schema.parse(request);
     if (input.patch.pausedUntil !== undefined) {
-        return writeTrigger('workflow.trigger.update', input, { enabled: false, project: undefined }, options);
+        return writeTrigger('workflow.trigger.update', input, { enabled: false, project: undefined }, {
+            ...options, schedulePolicyTriggerId: input.triggerId,
+        });
     }
     const scope = options.accountLifetime === undefined ? getActiveServerAccountScope() : options.accountLifetime?.scope ?? null;
     const saved = options.previousSet?.automationId === input.automationId

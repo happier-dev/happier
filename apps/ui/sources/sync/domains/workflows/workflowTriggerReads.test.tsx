@@ -451,6 +451,42 @@ describe('Account trigger reads through real Action and Automation owners', () =
         expect(home.requests.filter(request => request.path.split('?')[0] === '/v3/automations/query')).toHaveLength(2);
     });
 
+    it('clears a resumed schedule in its mounted Account without waiting for another read', async () => {
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { resumeMonitoringMetricCheck } = await import('@/components/workflows/checks/monitoringMetricChecks');
+        const automationId = 'resumed-schedule';
+        const triggerId = '00000000-0000-4000-8000-000000000001';
+        const trigger = createWorkflowAutomationDetailFixture({ id: automationId, revision: 1, triggerId }).triggers[0];
+        const pausedUntil = Date.now() + 60_000;
+        const row = { ...automation(automationId), triggers: [{ ...trigger, pausedUntil, updatedAt: 2 }] };
+        const resumed = { ...row, triggers: [{ ...trigger, nextRunAt: pausedUntil + 60_000, updatedAt: 3 }] };
+        home.answer(serverId, 'POST /v3/automations/query', { body: { automations: [row], nextCursor: null } });
+        home.answer(serverId, `GET /v3/automations/${automationId}`, { body: row });
+        home.answer(serverId, `PATCH /v3/automations/${automationId}/triggers`, { select: input => {
+            expect(input).toEqual({ triggerId, expectedRevision: 1, pausedUntil: null });
+            return { body: resumed };
+        } });
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected the mounted Account lifetime');
+        const hook = await renderHook(() => useWorkflowTriggerSets({ scope: 'account_all' }, lifetime));
+        const getSchedule = () => hook.getCurrent().sets.find(set => set.automationId === automationId)?.triggers[0];
+        await waitForHomeGovernance(() => expect(getSchedule()).toMatchObject({ id: triggerId, pausedUntil }));
+
+        const nextRead = createDeferred<void>();
+        home.answer(serverId, 'POST /v3/automations/query', {
+            body: { automations: [resumed], nextCursor: null }, respondAfter: nextRead.promise,
+        });
+        try {
+            await act(async () => { await resumeMonitoringMetricCheck({ automationId, triggerId }, lifetime); });
+            expect(getSchedule()).not.toHaveProperty('pausedUntil');
+            expect(getSchedule()).toMatchObject({ id: triggerId, revision: 1, nextRunAt: pausedUntil + 60_000 });
+            expect(hook.getCurrent().sets[0]?.revision).toBe(1);
+        } finally {
+            await hook.unmount();
+            nextRead.resolve();
+        }
+    });
+
     it('reuses a covered empty Account trigger query across warm remounts', async () => {
         home.answer(serverId, 'POST /v3/automations/query', { body: { automations: [], nextCursor: null } });
         const reads = () => home.requests.filter(request => request.path.split('?')[0] === '/v3/automations/query').length;

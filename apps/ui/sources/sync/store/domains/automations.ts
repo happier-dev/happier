@@ -310,7 +310,9 @@ export type AutomationsDomain = {
     }>) => void;
     beginFocusedAccountTriggerRead: (lifetime: ServerAccountScopeLifetime) => FocusedAccountTriggerRead;
     invalidateFocusedAccountTriggerRead: () => void;
-    upsertWorkflowTriggerSet: (input: Readonly<{ queryKey?: string; set: WorkflowTriggerSetV1 }>) => void;
+    upsertWorkflowTriggerSet: (input: Readonly<{
+        queryKey?: string; set: WorkflowTriggerSetV1; schedulePolicyTriggerId?: WorkflowTriggerSetV1['triggers'][number]['id'];
+    }>) => void;
     automations: Record<string, AutomationDefinition>;
     workflowTriggerChanges: TriggerChanges;
     automationDefinitionNextCursor: string | null;
@@ -732,9 +734,21 @@ export function createAutomationsDomain<S extends AutomationsDomain & Automation
                 };
             });
         },
-        upsertWorkflowTriggerSet: ({ queryKey, set: written }) => {
+        upsertWorkflowTriggerSet: ({ queryKey, set: written, schedulePolicyTriggerId }) => {
             set((state) => {
-                if (!state.profileScope || !isNewerTriggerReceipt(state.workflowTriggerSetsById[written.automationId], written)
+                if (!state.profileScope) return state;
+                const known = state.workflowTriggerSetsById[written.automationId];
+                // A policy write advances the schedule observation while keeping its signed revision.
+                if (schedulePolicyTriggerId !== undefined && known?.revision === written.revision) {
+                    const previous = known.triggers.find(trigger => trigger.id === schedulePolicyTriggerId);
+                    const schedule = written.triggers.find(trigger => trigger.id === schedulePolicyTriggerId);
+                    if (previous?.kind !== 'schedule' || schedule?.kind !== 'schedule'
+                        || previous.revision !== schedule.revision || schedule.updatedAt <= previous.updatedAt) return state;
+                    const next = { ...known, triggers: known.triggers.map(trigger => trigger === previous ? schedule : trigger) };
+                    const facts = mergeTriggerSets(state.workflowTriggerSetsById, [next], state.profileScope, triggerReceiptOrdering);
+                    return { ...state, workflowTriggerSetsById: facts, focusedAccountDetailCensus: null };
+                }
+                if (!isNewerTriggerReceipt(known, written)
                     || !triggerReceiptOrdering.admit(state.profileScope, written.automationId, written.revision)) return state;
                 const facts = mergeTriggerSets(state.workflowTriggerSetsById, [written], state.profileScope, triggerReceiptOrdering);
                 let windows = state.workflowTriggerSetIdsByQuery;
