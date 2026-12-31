@@ -398,7 +398,11 @@ export function usePluginSurfaceExecutionOrigin(params: Readonly<{
             });
             const machine = mounted?.kind === 'ready' ? mounted.inputs.pluginUiProjection : null;
             const placement = machine?.surfacePlacementsById[params.entry.pagePlacementId ?? params.entry.id];
-            if (!machine || !placement || placement.availability.state !== 'available' || placement.pluginId !== params.pluginId
+            // The App draws the page from its own copy, so a computer whose package has no built page can still run its Actions.
+            const pageless = placement?.availability.state === 'fallback'
+                && placement.availability.reason === 'hosted_web_static_artifact_missing';
+            if (!machine || !placement || (placement.availability.state !== 'available' && !pageless)
+                || placement.pluginId !== params.pluginId
                 || placement.occurrenceId !== selectedSupply.occurrenceId
                 || !hasCurrentPluginUiProjectionOccurrence(machine, placement)) return false;
             const origin = readPluginUiProjectionEntryOrPackageExecutionOrigin(machine, placement);
