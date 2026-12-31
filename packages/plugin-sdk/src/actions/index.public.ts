@@ -19,7 +19,7 @@ export {
     PromptInvocationAvailabilityV1Schema,
     type PromptInvocationAvailabilityV1,
 } from './promptInvocations.js';
-export { DESIGN_BUILD_SAVE_ACTION_REF_V1 } from './designBuildIdentity.js';
+export { DESIGN_BUILD_SAVE_ACTION_REF_V1, DESIGN_REPO_LIST_LOCAL_IDS_V1 } from './designBuildIdentity.js';
 export { SIDE_CHAT_ACTION_IDS, SideChatListResultSchema } from './sideChat.js';
 export { formatQualifiedPluginActionId, measureApprovalPostLength, parseQualifiedPluginActionId } from './socialPosting.js';
 export { TEAM_LIST_ACTION_ID_V1, TeamsPageV1Schema } from './teamDirectory.js';
