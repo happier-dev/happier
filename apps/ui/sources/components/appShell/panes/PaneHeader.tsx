@@ -451,7 +451,11 @@ export const PaneHeader = React.memo(function PaneHeader(props: PaneHeaderProps)
             </View> : null;
     // A large header is a page header with its mark on the title's row (`PageHeader` `markSpan="title"`): the mark's
     // slot is one title line tall, so the mark centres on the title's first line however the name wraps, and the
-    // facts line runs under both from the mark's left edge, the page header's line gap below the title (polish-1130).
+    // facts line runs under the whole row, controls included, from the mark's left edge, the page header's line gap
+    // below the title (polish-1130): only the name shares its room with the controls, as in the page header's `hang`.
+    // Without a name the line stands alone, beside the controls.
+    const lineAlone = !hasTitle && !path?.ruled;
+    const titleLine = { height: Math.ceil(HAPPIER_PAGE_TEXT.pageTitle.lineHeight * textGrowth) };
     const identity = large ? (
         <View style={styles.largeIdentityColumn}>
             {props.overline ?? null}
@@ -467,11 +471,11 @@ export const PaneHeader = React.memo(function PaneHeader(props: PaneHeaderProps)
                     </>}
                     <Text style={styles.pathText}>/</Text>
                 </> : chipVisible ? <PaneMainRestoreChip /> : null}
-                {props.leading ? <View testID={`${testID}.mark`} style={[styles.largeMarkSlot, { height: Math.ceil(HAPPIER_PAGE_TEXT.pageTitle.lineHeight * textGrowth) }]}>{props.leading}</View> : null}
+                {props.leading ? <View testID={`${testID}.mark`} style={[styles.largeMarkSlot, titleLine]}>{props.leading}</View> : null}
                 {/* A host that already names the thing (a breadcrumb ending on it) passes no title: the live line stands alone. */}
                 <View style={path === undefined ? styles.titleBlock : styles.pathTitle}>{titleRow}</View>
             </View>
-            {path?.ruled ? null : lineView}
+            {lineAlone ? lineView : null}
         </View>
     ) : (
         <View style={[styles.identity, props.toolbar ? styles.identityBesideToolbar : null]}>
@@ -526,7 +530,7 @@ export const PaneHeader = React.memo(function PaneHeader(props: PaneHeaderProps)
                 it cannot (a narrow phone, a large text size) the controls take their own line above it, so the name
                 wraps between words, never inside one. */}
             {large ? <View style={[styles.largeIdentity, { flexBasis: nameRoomPx }]}>{identity}</View> : identity}
-            {large ? <View style={styles.largeTrailing}>
+            {large ? <View style={[styles.largeTrailing, lineAlone ? null : titleLine]}>
             {props.actions ? <View style={styles.actions}>{props.actions}</View> : null}
             {props.onClose ? (
                 <IconButton
@@ -563,7 +567,8 @@ export const PaneHeader = React.memo(function PaneHeader(props: PaneHeaderProps)
             // On the navigation plane (a side panel standing on the canvas) the band takes the plane's paint.
             { backgroundColor: onNavigationPlane ? 'transparent' : materialColor(theme.colors.surface.base, 'transparent') }]}>
             {large ? <><View style={styles.largeTop}>{contents}</View>
-                {path?.ruled ? <><View testID={`${testID}.rule`} style={[styles.pathRule, lineView ? null : styles.pathRuleLast]} />{lineView}</> : null}</> : columnMaxWidthPx === null ? contents : (
+                {path?.ruled ? <View testID={`${testID}.rule`} style={[styles.pathRule, lineView ? null : styles.pathRuleLast]} /> : null}
+                {lineAlone ? null : lineView}</> : columnMaxWidthPx === null ? contents : (
                 <View testID={`${testID}.column`} style={[styles.column, { maxWidth: columnMaxWidthPx }]}>{contents}</View>
             )}
             {props.shade === false ? null : <PaneHeaderShade />}
@@ -643,12 +648,13 @@ const stylesheet = StyleSheet.create((theme) => ({
         columnGap: theme.space.s8,
         rowGap: theme.space.s4,
     },
+    // One title line tall, so controls taller than the name never push the facts away from it.
     largeTrailing: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s2, marginLeft: 'auto' },
     identity: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
     // So much more than the toolbar's 1 that its share stays under a pixel's fraction: less ends its words with an ellipsis.
     identityBesideToolbar: { flexGrow: 0, flexShrink: 100_000, flexBasis: 'auto', minWidth: HAPPIER_PAGE_METRICS.sectionTextMinWidthPx },
     toolbar: { flexGrow: 1, flexShrink: 1, flexBasis: 'auto', minWidth: 0, marginLeft: theme.space.s8, flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end' },
-    // A large header's identity: the mark and title on one row, the facts beneath at its full width.
+    // A large header's identity: the mark and title on one row.
     largeIdentity: { flexGrow: 1, flexShrink: 1, minWidth: 0 },
     largeIdentityColumn: { minWidth: 0 },
     largeIdentityRow: { minWidth: 0, flexDirection: 'row', alignItems: 'flex-start', gap: theme.space.s8 },
@@ -821,7 +827,8 @@ const stylesheet = StyleSheet.create((theme) => ({
         color: theme.colors.text.primary,
     },
     largeSubtitle: {
-        ...happierPageTextMetrics('pageDescription'),
+        // The page header's facts line, so an item reads the same in the pane and as its own page.
+        ...happierPageTextMetrics('meta'),
         marginTop: 0,
     },
     emphasis: {
