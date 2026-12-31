@@ -1424,9 +1424,12 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
   };
   const encryption = async (signal?: AbortSignal) => await deps.resolveEncryption(signal);
   const readEncryption = deps.resolveReadEncryption ?? encryption;
-  const retainedDisplay = (context: ActionExecutorContext) => {
+  const retainedDisplay = (context: ActionExecutorContext) =>
+    canRequestWorkflowRunRetainedHistoryV1(context) ? openRetainedHistory(context.signal) : undefined;
+  /** Only the signed-in person's own App has this opener. */
+  const openRetainedHistory = (signal?: AbortSignal) => {
     const borrowOpener = deps.resolveRetainedRunDataKeyOpener;
-    if (!borrowOpener || !canRequestWorkflowRunRetainedHistoryV1(context)) return undefined;
+    if (!borrowOpener) return undefined;
     let opener: ReturnType<typeof borrowOpener> | undefined;
     return {
       isHistory: isRetainedWorkflowRunCensusV1,
@@ -1434,9 +1437,9 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         const witness = census.ownerAccountCurrentness;
         if (census.encryptionMode === 'plain') return { witness, runCrypto: { mode: 'plain' } };
         if (!census.callerDataEncryptionKey) throw workflowError('history_not_readable');
-        const open = await (opener ??= borrowOpener(context.signal));
+        const open = await (opener ??= borrowOpener(signal));
         const runDataKey = await open?.(census.callerDataEncryptionKey);
-        context.signal?.throwIfAborted();
+        signal?.throwIfAborted();
         if (runDataKey?.length !== 32) throw workflowError('history_not_readable');
         return { witness, runCrypto: { mode: 'e2ee', runDataKey, ownerOnly: true } };
       },
@@ -6436,6 +6439,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       })
       : undefined;
     let accountEncryption: Promise<Awaited<ReturnType<typeof readEncryption>> | undefined> | undefined;
+    const retained = openRetainedHistory(signal);
     const history = new Map<string, readonly WorkflowCheckHistoryReading[]>();
     let hasUnreadableReadings = false;
     for (const triggerId of triggerIds) {
@@ -6456,14 +6460,23 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           continue;
         }
         const { runId, keyCensus, rootProgress } = entry;
-        const caller = keyCensus.runId === runId
-          ? await (accountEncryption ??= readEncryption(signal).catch(() => undefined)) : undefined;
-        const resolved = caller && await resolveRunContentKey(keyCensus, caller, signal);
-        if (resolved?.kind !== 'available') {
+        let encryption: WorkflowRunEncryptionV1 | undefined;
+        if (keyCensus.runId === runId && retained?.isHistory(keyCensus)) {
+          encryption = await retained.open(keyCensus).catch(() => {
+            signal?.throwIfAborted();
+            deps.assertCurrent?.();
+            return undefined;
+          });
+        } else if (keyCensus.runId === runId) {
+          const caller = await (accountEncryption ??= readEncryption(signal).catch(() => undefined));
+          const resolved = caller && await resolveRunContentKey(keyCensus, caller, signal);
+          if (resolved?.kind === 'available') encryption = resolved.encryption;
+        }
+        if (!encryption) {
           hasUnreadableReadings = true;
           continue;
         }
-        const { checkReading, rootContentAvailable } = openRootProgress({ id: runId }, rootProgress, resolved.encryption, keyCensus.ownerAccountId);
+        const { checkReading, rootContentAvailable } = openRootProgress({ id: runId }, rootProgress, encryption, keyCensus.ownerAccountId);
         if (!rootContentAvailable) hasUnreadableReadings = true;
         if (checkReading) readings.push({ ...checkReading, runId });
       }
