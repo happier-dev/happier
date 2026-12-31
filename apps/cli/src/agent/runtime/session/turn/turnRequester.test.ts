@@ -63,7 +63,11 @@ it.each([
 ])('says after reopening with a Goal whether only the owner worked: $who', async ({ grants, onlyOwner }) => {
   const session = openSession(undefined, false, undefined, undefined, { goal: 'Finish the report', grants });
   expect(await session.onlyOwnerWorked()).toBe(onlyOwner);
-  expect(await session.onlyOwnerWorked()).toBe(onlyOwner);
+  // A program's question reads the settled answer while it arrives; it cannot wait for a second one.
+  const settled = session.readOwnerSignal();
+  expect(settled instanceof AbortSignal && !settled.aborted).toBe(onlyOwner);
+  session.goalSet('guest');
+  expect(session.readOwnerSignal()).toBe(null);
 });
 
 it('keeps the owner’s own typing, rights and Goal apart from work somebody or something else sent', async () => {

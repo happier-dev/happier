@@ -86,6 +86,8 @@ export function createTurnRequester(openedSession: RequesterSession, onPersonInp
   let openingGoal = session.createdHere ? null : readActiveGoal(session);
   let ownGoalSetHere = false;
   let ownerGoalAccess: Promise<boolean | undefined> | undefined;
+  /** The settled answer of `isOpeningGoalOwners`; undefined until it is known. */
+  let openingGoalOwners: boolean | undefined;
   const readOthersWrote = async (signal?: AbortSignal): Promise<boolean | undefined> => {
     if (othersWrote !== undefined) return othersWrote;
     const asked = session.sessionId;
@@ -105,6 +107,7 @@ export function createTurnRequester(openedSession: RequesterSession, onPersonInp
     const allowed = await access;
     if (ownerGoalAccess !== access) return false;
     if (allowed === undefined) ownerGoalAccess = undefined;
+    openingGoalOwners = allowed;
     return allowed === true;
   };
   const ownAccount = (turnId: string): Readonly<{ person?: ActionRequestAttributionV1 }> => {
@@ -137,7 +140,7 @@ export function createTurnRequester(openedSession: RequesterSession, onPersonInp
         openingGoal = session.createdHere ? null : readActiveGoal(session);
         ownerAlone = new AbortController();
         ownGoalSetHere = false;
-        ownerGoalAccess = undefined;
+        [ownerGoalAccess, openingGoalOwners] = [undefined, undefined];
       }
     },
     observe: (message) => {
@@ -219,7 +222,8 @@ export function createTurnRequester(openedSession: RequesterSession, onPersonInp
     onlyOwnerWorked: () => {
       const { signal } = ownerAlone;
       if (signal.aborted || session.hasOwnerMetadataAuthority?.() !== true) return null;
-      if (othersWrote !== undefined && (othersWrote || !openingGoal)) return othersWrote ? null : signal;
+      if (othersWrote || (openingGoal && openingGoalOwners === false)) return null;
+      if (othersWrote === false && (!openingGoal || openingGoalOwners)) return signal;
       return readOthersWrote().then(async others =>
         others === false && (!openingGoal || await isOpeningGoalOwners()) && !signal.aborted ? signal : null);
     },
