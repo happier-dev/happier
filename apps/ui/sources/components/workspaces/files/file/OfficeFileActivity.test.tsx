@@ -65,7 +65,7 @@ function phone(file: string, active = true, docked = true) {
     return <PhoneAskSheetProvider value={sheet}><PhoneComposerDockContext.Provider value={docked && 'composer'}>
         <SurfaceStateSizeProvider size="phone"><PageBottomBarSeatProvider>
             <OfficeFileActivity scope={fixture.scope} sessionId={fixture.session.id} path={file} active={active} edition={edition}>
-                {(activity, notice) => <FilePageHeader fileName="prices.xlsx" filePath={file} summaryFacts={['8.16 KB']} activityFact={activity} notice={notice} />}
+                {(activity, notice) => <FilePageHeader {...{ fileName: 'prices.xlsx', filePath: file, summaryFacts: ['8.16 KB'], activityFact: activity, notice } as React.ComponentProps<typeof FilePageHeader>} />}
             </OfficeFileActivity>
             <PhoneWorkingCapsule sessionId={fixture.session.id} serverId={fixture.scope.serverId} onView={() => {}} />
         </PageBottomBarSeatProvider></SurfaceStateSizeProvider>
