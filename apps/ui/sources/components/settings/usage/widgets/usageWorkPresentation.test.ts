@@ -686,6 +686,12 @@ describe('the cost of one merged PR', () => {
     expect(projectUsageCostPerMergedPr({ workSummary: summary }, null, pageCost(false))).toEqual({ amountUsd: 10, atLeast: true });
   });
 
+  it('counts the merges of a read that brings its Work rows, whose summary has no period count', () => {
+    const mergedOutcomes = { mergedInPeriodCount: 4 } as Parameters<typeof projectUsageCostPerMergedPr>[0]['mergedOutcomes'];
+    expect(projectUsageCostPerMergedPr({ workSummary: { pullRequestsRead: true, mergedPrCount: 4 }, mergedOutcomes }, null, pageCost(true)))
+      .toEqual({ amountUsd: 5, atLeast: false });
+  });
+
   it('says nothing without an exact number of merges in the period', () => {
     expect(projectUsageCostPerMergedPr({ workSummary: { mergedPrCount: 3 } }, null, pageCost(true))).toBeNull();
     const undated = allocate({ contributions: [contribution('a', 's1', 't1')], evidence: [evidence('s1', 't1', 1)] });

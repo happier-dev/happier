@@ -368,14 +368,19 @@ export function usageWorkAmountPer(amount: number | null, count: number | null):
   return amount !== null && count !== null && count > 0 ? amount / count : null;
 }
 
+/** The PRs merged in the period. A read with its Work rows counts them in its merged outcomes, a summary read in its summary. */
+export function readUsageMergedInPeriodCount(slice: Partial<Pick<UsageQueryResultSlice, 'workSummary' | 'mergedOutcomes'>>): number | null {
+  return slice.workSummary?.mergedInPeriodCount ?? slice.mergedOutcomes?.mergedInPeriodCount ?? null;
+}
+
 /** How many PRs the period's cost is divided over: those merged in it. Null when the owner has no exact count, or a linked merge has no date. */
-export function readUsagePeriodMergeDivisor(slice: Pick<UsageQueryResultSlice, 'work' | 'workSummary'>): number | null {
+export function readUsagePeriodMergeDivisor(slice: Pick<UsageQueryResultSlice, 'work' | 'workSummary' | 'mergedOutcomes'>): number | null {
   const undated = slice.work?.outcomes.some(({ pullRequest }) => pullRequest.state === 'merged' && pullRequest.mergedAtMs == null);
-  return undated ? null : slice.workSummary?.mergedInPeriodCount ?? null;
+  return undated ? null : readUsageMergedInPeriodCount(slice);
 }
 
 /** The period's cost per PR merged in it, as Efficiency and Recap say it: a cost that can only be too low leaves a lower bound. */
-export function projectUsageCostPerMergedPr(slice: Pick<UsageQueryResultSlice, 'work' | 'workSummary'>, session: UsageQuery['session'],
+export function projectUsageCostPerMergedPr(slice: Pick<UsageQueryResultSlice, 'work' | 'workSummary' | 'mergedOutcomes'>, session: UsageQuery['session'],
   pageCost: Pick<UsagePageCostProjection, 'amountUsd' | 'selection' | 'accounting'> | undefined): Readonly<{ amountUsd: number; atLeast: boolean }> | null {
   if (typeof session === 'string' || session?.length === 1) return null;
   const amountUsd = usageWorkAmountPer(pageCost?.amountUsd ?? null, readUsagePeriodMergeDivisor(slice));
@@ -388,7 +393,7 @@ export function projectUsageCostPerMergedPr(slice: Pick<UsageQueryResultSlice, '
  * the PRs merged in the period as Efficiency divides it. A branch shipped when one of its linked PRs merged. The median
  * needs every shipped branch's amount in the total's own basis.
  */
-export function summarizeUsageWorkBought(summary: UsageWorkSummary, slice: Pick<UsageQueryResultSlice, 'work' | 'workSummary'>): Readonly<{
+export function summarizeUsageWorkBought(summary: UsageWorkSummary, slice: Pick<UsageQueryResultSlice, 'work' | 'workSummary' | 'mergedOutcomes'>): Readonly<{
   mergedPrs: number | null; perMergedPr: number | null;
   branches: number; medianBranch: number | null;
   commits: number; perCommit: number | null;
@@ -401,7 +406,7 @@ export function summarizeUsageWorkBought(summary: UsageWorkSummary, slice: Pick<
   const medianBranch = amounts.length === 0 || amounts.length !== shipped.length ? null
     : amounts.length % 2 ? amounts[middle]! : (amounts[middle - 1]! + amounts[middle]!) / 2;
   const commits = new Set(summary.branches.flatMap(row => row.commits)).size;
-  return { mergedPrs: slice.workSummary?.mergedInPeriodCount ?? null, perMergedPr: usageWorkAmountPer(summary.total, readUsagePeriodMergeDivisor(slice)),
+  return { mergedPrs: readUsageMergedInPeriodCount(slice), perMergedPr: usageWorkAmountPer(summary.total, readUsagePeriodMergeDivisor(slice)),
     branches: shipped.length, medianBranch, commits, perCommit: usageWorkAmountPer(summary.total, commits) };
 }
 
