@@ -14,7 +14,7 @@ import type { CloudAutomationClaim } from '@/app/automations/automationCloudClai
 import { openScheduledArtifactKey, readAdmittedScheduledArtifactBlob } from '@/app/artifacts/scheduledArtifactBlobCustody';
 import { createHostedGrowthStore, type CloudScheduledSocialPost, type CloudScheduledSocialPostRow } from '@/app/growth/growthStore';
 import { openAdmittedGrowthMediaBytes, type AdmittedGrowthMedia } from '@/app/growth/growthMediaDelivery';
-import { ENCRYPTED_DATA_KEY_LEGACY_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import type { ScheduledMediaWorkerRecipientTag } from '@happier-dev/protocol/artifacts/scheduledMediaKeyHandoff';
 import { readConfiguredGrowthWorkerRecipientSecret } from '@/app/growth/growthWorkerRecipient';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
@@ -38,11 +38,10 @@ function prepareScheduledSocialMedia(input: ScheduledSocialJob, detectSocialMedi
     ReturnType<typeof hostedBrokerPluginImports[typeof SOCIAL_PLUGIN_ID]['load']>
 >['detectSocialMediaType']) {
     const { claim, signal } = input;
-    let legacyWorker: ReturnType<typeof readConfiguredGrowthWorkerRecipientSecret> | undefined;
     let xWingWorker: ReturnType<typeof readConfiguredGrowthWorkerRecipientSecret> | undefined;
-    const readWorkerRecipient = (tag: ScheduledMediaWorkerRecipientTag) => tag === ENCRYPTED_DATA_KEY_LEGACY_TAG
-        ? (legacyWorker ??= readConfiguredGrowthWorkerRecipientSecret(tag, input.env))
-        : (xWingWorker ??= readConfiguredGrowthWorkerRecipientSecret(tag, input.env));
+    const readWorkerRecipient = (tag: ScheduledMediaWorkerRecipientTag) => tag === ENCRYPTED_DATA_KEY_OTHER_TAG
+        ? (xWingWorker ??= readConfiguredGrowthWorkerRecipientSecret(tag, input.env))
+        : Promise.resolve(null);
     return async (scheduledPostId: string, providerId: string | undefined, parts: readonly CloudScheduledSocialPost['parts'][number][]) => {
         const resolved: HostedSocialPart[] = [];
         for (const part of parts) {

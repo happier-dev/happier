@@ -2529,19 +2529,14 @@ describe('Growth worker SQLite execution', () => {
         { encryptionMode: 'plain', teamScoped: false, grouped: true, start: 'due' },
     ] as const)('publishes admitted $encryptionMode Artifact media (Team scope $teamScoped, grouped $grouped, $start)', async ({ encryptionMode, teamScoped, grouped, start }) => {
         await worker.stop();
-        const workerKeys = tweetnacl.box.keyPair();
         const seed = tweetnacl.randomBytes(32);
         const xWingWorker = await createXWingDraft11Recipient(seed);
-        const workerEnv = encryptionMode === 'plain' ? {} : xWingWorker ? {
+        const workerEnv = encryptionMode === 'plain' ? {} : {
             HAPPIER_GROWTH_WORKER_XWING_PUBLIC_KEY: encodeBase64(xWingWorker.publicKey),
             HAPPIER_GROWTH_WORKER_XWING_SEED: encodeBase64(seed),
-        } : {
-            HAPPIER_GROWTH_WORKER_RECIPIENT_PUBLIC_KEY: encodeBase64(workerKeys.publicKey),
-            HAPPIER_GROWTH_WORKER_RECIPIENT_SECRET_KEY: encodeBase64(workerKeys.secretKey),
         };
         if (encryptionMode === 'e2ee') {
-            if (xWingWorker) vi.stubEnv('HAPPIER_GROWTH_WORKER_XWING_PUBLIC_KEY', encodeBase64(xWingWorker.publicKey));
-            else vi.stubEnv('HAPPIER_GROWTH_WORKER_RECIPIENT_PUBLIC_KEY', encodeBase64(workerKeys.publicKey));
+            vi.stubEnv('HAPPIER_GROWTH_WORKER_XWING_PUBLIC_KEY', encodeBase64(xWingWorker.publicKey));
         }
         const recipient = encryptionMode === 'e2ee' ? readConfiguredGrowthWorkerRecipientPublic()! : undefined;
         const owner = await db.account.create({ data: { plan: 'pro', encryptionMode,
