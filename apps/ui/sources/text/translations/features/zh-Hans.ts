@@ -16520,6 +16520,7 @@ const translated = Shared_profilesPageTranslations.translated;
 const profilesPageTranslations = { 'zh-Hans': translated({
         profilesPage: {
             namePlaceholder: "为此预设命名",
+            createPreset: '创建预设',
             descriptionPlaceholder: "它有什么用途？",
             usesDefaults: "使用你的默认设置",
             roleOrCrew: "角色或团队",
@@ -17437,7 +17438,7 @@ const rolesTranslations = { 'zh-Hans': {
         settings: {
             duplicate: '创建副本',
             duplicateName: ({ name }) => `${name} 副本`,
-            platformDefault: '平台默认 · 随更新变化',
+            platformDefault: 'Happier 的版本 · 随更新变化',
             runsAsThisSession: '在会话中运行',
             runsAsOrchestratorDescription: '协调者就是你开启它的那个会话。',
             readOnly: '只读',
@@ -17460,6 +17461,9 @@ const rolesTranslations = { 'zh-Hans': {
             migratedNote: ({ names }) => (names.length === 1 ? `${names[0]} 来自你的 0.2 子智能体指引：其描述成为指令，并保留其智能体和模型。` : `${names.join('、')} 来自你的 0.2 子智能体指引：各自的描述成为指令，并保留智能体和模型。`),
             nameTitle: '名称',
             newRoleName: '未命名角色',
+            nameRole: '为此角色命名',
+            createRole: '创建角色',
+            instructionsExample: '检查改动中的错误、风险和缺少的测试。不要编辑文件…',
             instructionsTitle: '指令',
             instructionsDescription: '它做什么、何时使用以及如何汇报。智能体分派工作时会读取这些内容。',
             resetToDefault: '恢复默认',

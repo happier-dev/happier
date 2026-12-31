@@ -16522,6 +16522,7 @@ const translated = Shared_profilesPageTranslations.translated;
 const profilesPageTranslations = { es: translated({
         profilesPage: {
             namePlaceholder: "Ponle nombre a este ajuste predefinido",
+            createPreset: 'Crear ajuste predefinido',
             descriptionPlaceholder: "¿Para qué sirve?",
             usesDefaults: "Usa tus valores predeterminados",
             roleOrCrew: "Rol o equipo",
@@ -17445,7 +17446,7 @@ const rolesTranslations = { es: {
         settings: {
             duplicate: 'Duplicar',
             duplicateName: ({ name }) => `Copia de ${name}`,
-            platformDefault: 'Valor de la plataforma · sigue las actualizaciones',
+            platformDefault: 'Versión de Happier · sigue las actualizaciones',
             runsAsThisSession: 'Se ejecuta en la sesión',
             runsAsOrchestratorDescription: 'Un coordinador es la sesión en la que lo activas.',
             readOnly: 'Solo lectura',
@@ -17468,6 +17469,9 @@ const rolesTranslations = { es: {
             migratedNote: ({ names }) => (names.length === 1 ? `${names[0]} viene de tu guía de subagentes 0.2: su descripción ahora son las instrucciones, y conserva su agente y modelo.` : `${names.join(', ')} vienen de tu guía de subagentes 0.2: cada descripción ahora son las instrucciones, y conservan su agente y modelo.`),
             nameTitle: 'Nombre',
             newRoleName: 'Rol sin título',
+            nameRole: 'Ponle nombre a este rol',
+            createRole: 'Crear rol',
+            instructionsExample: 'Revisa un cambio en busca de errores, riesgos y pruebas que faltan. No edites archivos…',
             instructionsTitle: 'Instrucciones',
             instructionsDescription: 'Qué hace, cuándo usarlo y cómo informar. Los agentes lo leen al repartir trabajo.',
             resetToDefault: 'Restablecer',

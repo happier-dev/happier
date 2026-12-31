@@ -16621,6 +16621,7 @@ const translated = Shared_profilesPageTranslations.translated;
 const profilesPageTranslations = { pt: translated({
         profilesPage: {
             namePlaceholder: "Dê um nome a esta predefinição",
+            createPreset: 'Criar predefinição',
             descriptionPlaceholder: "Para que serve?",
             usesDefaults: "Usa as suas predefinições",
             roleOrCrew: "Papel ou equipe",
@@ -17540,7 +17541,7 @@ const rolesTranslations = { pt: {
         settings: {
             duplicate: 'Duplicar',
             duplicateName: ({ name }) => `Cópia de ${name}`,
-            platformDefault: 'Predefinição da plataforma · acompanha as atualizações',
+            platformDefault: 'Versão do Happier · acompanha as atualizações',
             runsAsThisSession: 'Executa na sessão',
             runsAsOrchestratorDescription: 'Um coordenador é a sessão em que o ativa.',
             readOnly: 'Só de leitura',
@@ -17563,6 +17564,9 @@ const rolesTranslations = { pt: {
             migratedNote: ({ names }) => (names.length === 1 ? `${names[0]} vem das suas orientações de subagentes 0.2: a descrição é agora a instrução, e mantém o agente e o modelo.` : `${names.join(', ')} vêm das suas orientações de subagentes 0.2: cada descrição é agora a instrução, e mantêm o agente e o modelo.`),
             nameTitle: 'Nome',
             newRoleName: 'Função sem título',
+            nameRole: 'Dê um nome a esta função',
+            createRole: 'Criar função',
+            instructionsExample: 'Revise uma mudança em busca de erros, riscos e testes ausentes. Não edite arquivos…',
             instructionsTitle: 'Instruções',
             instructionsDescription: 'O que faz, quando usá-la e como reportar. Os agentes leem isto ao distribuir trabalho.',
             resetToDefault: 'Repor predefinição',

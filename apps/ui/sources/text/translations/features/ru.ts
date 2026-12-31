@@ -16670,6 +16670,7 @@ const translated = Shared_profilesPageTranslations.translated;
 const profilesPageTranslations = { ru: translated({
         profilesPage: {
             namePlaceholder: "Назовите этот пресет",
+            createPreset: 'Создать пресет',
             descriptionPlaceholder: "Для чего он?",
             usesDefaults: "По вашим настройкам",
             roleOrCrew: "Роль или команда",
@@ -17589,7 +17590,7 @@ const rolesTranslations = { ru: {
         settings: {
             duplicate: 'Дублировать',
             duplicateName: ({ name }) => `${name} — копия`,
-            platformDefault: 'По умолчанию от платформы · следует обновлениям',
+            platformDefault: 'Версия Happier · следует обновлениям',
             runsAsThisSession: 'Работает в сессии',
             runsAsOrchestratorDescription: 'Координатор — это сессия, в которой вы его включаете.',
             readOnly: 'Только чтение',
@@ -17612,6 +17613,9 @@ const rolesTranslations = { ru: {
             migratedNote: ({ names }) => (names.length === 1 ? `${names[0]} — из ваших указаний для субагентов 0.2: описание стало инструкциями, агент и модель сохранились.` : `${names.join(', ')} — из ваших указаний для субагентов 0.2: каждое описание стало инструкциями, агент и модель сохранились.`),
             nameTitle: 'Название',
             newRoleName: 'Роль без названия',
+            nameRole: 'Назовите эту роль',
+            createRole: 'Создать роль',
+            instructionsExample: 'Проверь изменение: ошибки, риски и недостающие тесты. Не редактируй файлы…',
             instructionsTitle: 'Инструкции',
             instructionsDescription: 'Что она делает, когда её использовать и как отчитываться. Агенты читают это, раздавая работу.',
             resetToDefault: 'Сбросить по умолчанию',

@@ -847,6 +847,22 @@ describe('Settings › Roles detail', () => {
         await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith(`/settings/roles/${created.id}`));
         expect(storedRole(created.id).name).toBe('Payments reviewer');
     });
+    it('waits for a name, then creates the role with how it runs as chosen on the same page', async () => {
+        const screen = await renderScreen(<RoleDetailScreen target={{ kind: 'draft' }} />);
+        expect(screen.findHostByTestId('settings.roles.draft.create')?.props.accessibilityState?.disabled).toBe(true);
+        await act(async () => { screen.findByTestId('settings.roles.draft.name')!.props.onChangeText('Payments reviewer'); });
+        const handsOff = screen.findByTestId('settings.roles.draft.handsOff')!
+            .findAll(node => typeof node.props?.onValueChange === 'function')[0]!;
+        await act(async () => { handsOff.props.onValueChange(true); });
+        await screen.pressByTestIdAsync('settings.roles.draft.secondOpinion:encouraged');
+        await screen.pressByTestIdAsync('settings.roles.draft.create');
+        const created = await vi.waitFor(() => {
+            const row = home.artifacts.list().find(row => row.id !== roleId);
+            expect(row).toBeTruthy();
+            return row!;
+        });
+        expect(storedRole(created.id)).toMatchObject({ name: 'Payments reviewer', workspaceWrites: 'deny', secondOpinion: 'encouraged' });
+    });
     it('names the unreachable Home and keeps the instructions draft when a write loses its connection', async () => {
         const alert = vi.spyOn(Modal, 'alertAsync').mockResolvedValue(undefined);
         const screen = await renderRole();
@@ -916,6 +932,7 @@ describe('Settings › Roles detail', () => {
             pathname="/settings/roles/new" focused visible navigation={navigation}><NewRoleRoute /></DestinationInstanceHost>);
         await vi.waitFor(() => expect(screen.findHostByTestId('settings.roles.draft.owner.trigger')?.props.accessibilityLabel)
             .toContain('Release Team'));
+        await act(async () => { screen.findByTestId('settings.roles.draft.name')!.props.onChangeText('Release reviewer'); });
         await screen.pressByTestIdAsync('settings.roles.draft.create');
         await vi.waitFor(() => expect(home.artifacts.list().find(row => row.id !== roleId)?.owner).toEqual(teamOwner));
         await vi.waitFor(() => expect(vi.mocked(router.replace).mock.lastCall?.[0]).toBe(teamSharedKindPath(address, 'roles')));

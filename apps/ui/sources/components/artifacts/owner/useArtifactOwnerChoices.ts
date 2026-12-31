@@ -13,7 +13,7 @@ export function canCreateTeamOwnedArtifact(team: Pick<TeamSummaryV1, 'capabiliti
     return team.capabilities.manageSettings;
 }
 
-function personalChoice() {
+function personalChoice(): Readonly<{ id: string; title: string; logo?: TeamSummaryV1['logo'] }> {
     return { id: 'yours', title: t('projects.sources.groupYours') };
 }
 
@@ -28,7 +28,7 @@ export function useArtifactOwnerChoices(serverId: string | null, enabled: boolea
     const choices = React.useMemo(() => [
         personalChoice(),
         ...directory.rows.filter(({ team }) => canCreateTeamOwnedArtifact(team))
-            .map(({ team }) => ({ id: team.id, title: team.name })),
+            .map(({ team }) => ({ id: team.id, title: team.name, logo: team.logo })),
     ], [directory.rows]);
     const unavailable = directory.unavailableHomes[0];
     return {

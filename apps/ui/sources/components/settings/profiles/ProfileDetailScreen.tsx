@@ -661,6 +661,9 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
             fromSession={props.fromSession}
             onOpenSession={sessionId => router.push(buildScopedSessionRouteHref({ sessionId, serverId: accountScope?.serverId }) as never)}
             onCancel={isDraft ? cancel : undefined}
+            onOwnerChange={isDraft && !props.fromDraftId && isLaunchProfileV2(profile) ? setCreateOwner : undefined}
+            owner={createOwner}
+            serverId={accountScope?.serverId ?? null}
             profile={profile}
             isDraft={isDraft}
             builtIn={builtIn}
@@ -681,9 +684,6 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
         ) : null}
         {removed ? <SurfaceStateCard testID="settings.profiles.detail.notFound" kind="unavailable"
             title={t('profilesPage.notFoundTitle')} reason={t('profilesPage.notFoundDescription')} /> : null}
-        {isDraft && !props.fromDraftId && isLaunchProfileV2(profile) ? <ArtifactCreateOwnerField
-            testID="settings.profiles.draft.owner" serverId={accountScope?.serverId ?? null}
-            owner={createOwner} onChange={setCreateOwner} /> : null}
         {isDraft && props.staysBehind ? <StaysBehindNotice testID="settings.profiles.draft.staysBehind" removed={props.staysBehind} /> : null}
         {openApproval ? (
             <ActionApprovalPendingNotice testID="settings.profiles.detail.approval"
@@ -730,6 +730,10 @@ const ProfileDetailHeader = React.memo(function ProfileDetailHeader(props: Reado
     /** The name and description as they are typed; `null` where they are not edited here. */
     identity: PresetIdentityEditor | null;
     isDraft: boolean;
+    /** Choosing who a new preset belongs to; absent where that is settled. */
+    onOwnerChange?: (owner: ArtifactTeamOwner | undefined) => void;
+    owner?: ArtifactTeamOwner;
+    serverId: string | null;
     builtIn: boolean;
     sourcePresetName?: string;
     fromSession?: Readonly<{ sessionId: string; name: string }>;
@@ -753,6 +757,9 @@ const ProfileDetailHeader = React.memo(function ProfileDetailHeader(props: Reado
         || (props.isDraft ? t('profilesPage.newProfileTitle') : getProfileDisplayName(legacy));
     const status = props.isDraft ? null : collection.describeStatus(legacy);
     const meta: PageHeaderMetaFact[] = props.isDraft ? [
+        ...(props.onOwnerChange ? [{ key: 'owner', text: t('crews.factYours'), control: <ArtifactCreateOwnerField
+            testID="settings.profiles.draft.owner" presentation="fact" question={t('crews.ownerQuestion.preset')}
+            serverId={props.serverId} owner={props.owner} onChange={props.onOwnerChange} /> }] : []),
         { key: 'draft', text: t('crews.notSavedYet') },
         ...(props.sourcePresetName ? [{ key: 'source', text: t('profilesPage.fromInNewSession', { name: props.sourcePresetName }),
             testID: 'settings.profiles.detail.source' }] : []),
@@ -789,7 +796,7 @@ const ProfileDetailHeader = React.memo(function ProfileDetailHeader(props: Reado
             meta={meta}
             primaryAction={props.onSave ? {
                 testID: 'settings.profiles.detail.save',
-                title: props.builtIn ? t('common.saveAs') : t('common.save'),
+                title: props.builtIn ? t('common.saveAs') : props.isDraft ? t('profilesPage.createPreset') : t('common.save'),
                 disabled: saveUnavailableReason !== null,
                 ...(saveUnavailableReason ? { disabledReason: saveUnavailableReason } : {}),
                 onPress: props.onSave,

@@ -16580,6 +16580,7 @@ const translated = Shared_profilesPageTranslations.translated;
 const profilesPageTranslations = { ja: translated({
         profilesPage: {
             namePlaceholder: "このプリセットに名前を付ける",
+            createPreset: 'プリセットを作成',
             descriptionPlaceholder: "何に使いますか？",
             usesDefaults: "既定の設定を使用",
             roleOrCrew: "ロールまたはクルー",
@@ -17497,7 +17498,7 @@ const rolesTranslations = { ja: {
         settings: {
             duplicate: '複製',
             duplicateName: ({ name }) => `${name} のコピー`,
-            platformDefault: 'プラットフォームの既定 · 更新に追従',
+            platformDefault: 'Happier の標準版 · 更新に追従',
             runsAsThisSession: 'セッション内で実行',
             runsAsOrchestratorDescription: 'コーディネーターは、オンにしたそのセッションです。',
             readOnly: '読み取り専用',
@@ -17520,6 +17521,9 @@ const rolesTranslations = { ja: {
             migratedNote: ({ names }) => (names.length === 1 ? `${names[0]} は 0.2 のサブエージェントのガイダンスから移行されました。説明が指示になり、エージェントとモデルはそのままです。` : `${names.join('、')} は 0.2 のサブエージェントのガイダンスから移行されました。それぞれの説明が指示になり、エージェントとモデルはそのままです。`),
             nameTitle: '名前',
             newRoleName: '無題のロール',
+            nameRole: 'このロールに名前を付ける',
+            createRole: 'ロールを作成',
+            instructionsExample: '変更をレビューし、バグ、リスク、不足しているテストを探します。ファイルは編集しません…',
             instructionsTitle: '指示',
             instructionsDescription: '何をするか、いつ使うか、どう報告するか。エージェントが作業を割り当てるときに読みます。',
             resetToDefault: 'デフォルトに戻す',

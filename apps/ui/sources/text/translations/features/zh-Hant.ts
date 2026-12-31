@@ -16541,6 +16541,7 @@ const translated = Shared_profilesPageTranslations.translated;
 const profilesPageTranslations = { 'zh-Hant': translated({
         profilesPage: {
             namePlaceholder: "為此預設命名",
+            createPreset: '建立預設',
             descriptionPlaceholder: "它有什麼用途？",
             usesDefaults: "使用你的預設值",
             roleOrCrew: "角色或團隊",
@@ -17458,7 +17459,7 @@ const rolesTranslations = { 'zh-Hant': {
         settings: {
             duplicate: '建立副本',
             duplicateName: ({ name }) => `${name} 副本`,
-            platformDefault: '平台預設 · 隨更新變動',
+            platformDefault: 'Happier 的版本 · 隨更新變動',
             runsAsThisSession: '在工作階段中執行',
             runsAsOrchestratorDescription: '協調者就是你開啟它的那個工作階段。',
             readOnly: '唯讀',
@@ -17481,6 +17482,9 @@ const rolesTranslations = { 'zh-Hant': {
             migratedNote: ({ names }) => (names.length === 1 ? `${names[0]} 來自你的 0.2 子代理指引：其描述成為指令，並保留其代理和模型。` : `${names.join('、')} 來自你的 0.2 子代理指引：各自的描述成為指令，並保留代理和模型。`),
             nameTitle: '名稱',
             newRoleName: '未命名角色',
+            nameRole: '為此角色命名',
+            createRole: '建立角色',
+            instructionsExample: '檢查變更中的錯誤、風險和缺少的測試。不要編輯檔案…',
             instructionsTitle: '指令',
             instructionsDescription: '它做什麼、何時使用以及如何回報。代理分派工作時會讀取這些內容。',
             resetToDefault: '恢復預設',

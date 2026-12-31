@@ -214,6 +214,9 @@ const ProfileRow = React.memo(function ProfileRow(props: ProfileRowProps) {
                 accessibilityRole: selection.isSelectionMode ? 'checkbox' as const : 'button' as const,
                 accessibilityChecked: selection.isSelectionMode ? selection.isSelected : undefined } : {})}
             rightElement={props.rightElement}
+            // A page row opens its preset and its own menu stands beside that press, never inside it.
+            keepChevronWithRightElement={props.showChevron}
+            rightElementOutsidePressable={props.showChevron && props.rightElement != null}
             showDivider={props.showDivider}
         />
     );

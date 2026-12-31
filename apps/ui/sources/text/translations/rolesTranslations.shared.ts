@@ -46,6 +46,10 @@ export type RolesTranslations = Readonly<{
         engineChooseMigrated: string;
         nameTitle: string;
         newRoleName: string;
+        nameRole: string;
+        createRole: string;
+        /** What stands in an empty instructions field. */
+        instructionsExample: string;
         instructionsTitle: string;
         instructionsDescription: string;
         resetToDefault: string;
@@ -201,7 +205,7 @@ export function createRolesTranslationsEnglish(depthUnlimited: string) {
         settings: {
             duplicate: 'Duplicate',
             duplicateName: ({ name }) => `${name} copy`,
-            platformDefault: 'Platform default · follows updates',
+            platformDefault: 'Happier’s version · follows updates',
             runsAsThisSession: 'Runs in the session',
             runsAsOrchestratorDescription: 'A coordinator is the session you switch it on in.',
             readOnly: 'Read-only',
@@ -224,6 +228,9 @@ export function createRolesTranslationsEnglish(depthUnlimited: string) {
             migratedNote: ({ names }) => (names.length === 1 ? `${names[0]} came from your 0.2 sub-agents guidance: its description is now its instructions, and it kept its agent and model.` : `${names.join(', ')} came from your 0.2 sub-agents guidance: each description is now the instructions, and each kept its agent and model.`),
             nameTitle: 'Name',
             newRoleName: 'Untitled role',
+            nameRole: 'Name this role',
+            createRole: 'Create role',
+            instructionsExample: 'Review a change for bugs, risks and missing tests. Don’t edit files…',
             instructionsTitle: 'Instructions',
             instructionsDescription: 'What it does, when to use it and how to report. Agents read this when they hand out work.',
             resetToDefault: 'Reset to default',

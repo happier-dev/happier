@@ -9,6 +9,7 @@ export function translated(value: typeof english): typeof english {
 export const english = {
     profilesPage: {
         namePlaceholder: 'Name this preset',
+        createPreset: 'Create preset',
         descriptionPlaceholder: 'What is it for?',
         usesDefaults: 'Uses your defaults',
         roleOrCrew: "Role or Crew",

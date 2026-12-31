@@ -16635,6 +16635,7 @@ const translated = Shared_profilesPageTranslations.translated;
 const profilesPageTranslations = { it: translated({
         profilesPage: {
             namePlaceholder: "Dai un nome a questa preimpostazione",
+            createPreset: 'Crea preimpostazione',
             descriptionPlaceholder: "A cosa serve?",
             usesDefaults: "Usa i tuoi valori predefiniti",
             roleOrCrew: "Ruolo o squadra",
@@ -17554,7 +17555,7 @@ const rolesTranslations = { it: {
         settings: {
             duplicate: 'Duplica',
             duplicateName: ({ name }) => `Copia di ${name}`,
-            platformDefault: 'Predefinito della piattaforma · segue gli aggiornamenti',
+            platformDefault: 'Versione di Happier · segue gli aggiornamenti',
             runsAsThisSession: 'Gira nella sessione',
             runsAsOrchestratorDescription: 'Un coordinatore è la sessione in cui lo attivi.',
             readOnly: 'Sola lettura',
@@ -17577,6 +17578,9 @@ const rolesTranslations = { it: {
             migratedNote: ({ names }) => (names.length === 1 ? `${names[0]} viene dalle tue indicazioni per i sub-agent 0.2: la descrizione ora è l’istruzione, e conserva agente e modello.` : `${names.join(', ')} vengono dalle tue indicazioni per i sub-agent 0.2: ogni descrizione ora è l’istruzione, e conservano agente e modello.`),
             nameTitle: 'Nome',
             newRoleName: 'Ruolo senza titolo',
+            nameRole: 'Dai un nome a questo ruolo',
+            createRole: 'Crea ruolo',
+            instructionsExample: 'Controlla una modifica: bug, rischi e test mancanti. Non modificare i file…',
             instructionsTitle: 'Istruzioni',
             instructionsDescription: 'Cosa fa, quando usarlo e come riferire. Gli agenti lo leggono quando distribuiscono il lavoro.',
             resetToDefault: 'Ripristina predefinito',

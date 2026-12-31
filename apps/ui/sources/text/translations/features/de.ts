@@ -16645,6 +16645,7 @@ const translated = Shared_profilesPageTranslations.translated;
 const profilesPageTranslations = { de: translated({
         profilesPage: {
             namePlaceholder: "Gib dieser Voreinstellung einen Namen",
+            createPreset: 'Voreinstellung erstellen',
             descriptionPlaceholder: "Wofür ist sie?",
             usesDefaults: "Verwendet deine Standardwerte",
             roleOrCrew: "Rolle oder Crew",
@@ -17547,7 +17548,7 @@ const rolesTranslations = { de: {
         settings: {
             duplicate: 'Duplizieren',
             duplicateName: ({ name }) => `${name} (Kopie)`,
-            platformDefault: 'Plattformstandard · folgt Updates',
+            platformDefault: 'Version von Happier · folgt Updates',
             runsAsThisSession: 'Läuft in der Session',
             runsAsOrchestratorDescription: 'Ein Koordinator ist die Session, in der du ihn einschaltest.',
             readOnly: 'Schreibgeschützt',
@@ -17570,6 +17571,9 @@ const rolesTranslations = { de: {
             migratedNote: ({ names }) => (names.length === 1 ? `${names[0]} stammt aus deinen 0.2-Sub-Agent-Hinweisen: Die Beschreibung ist jetzt die Anweisung, Agent und Modell bleiben.` : `${names.join(', ')} stammen aus deinen 0.2-Sub-Agent-Hinweisen: Jede Beschreibung ist jetzt die Anweisung, Agent und Modell bleiben.`),
             nameTitle: 'Bezeichnung',
             newRoleName: 'Unbenannte Rolle',
+            nameRole: 'Rolle benennen',
+            createRole: 'Rolle erstellen',
+            instructionsExample: 'Prüfe eine Änderung auf Fehler, Risiken und fehlende Tests. Bearbeite keine Dateien…',
             instructionsTitle: 'Anweisungen',
             instructionsDescription: 'Was sie tut, wann man sie nutzt und wie sie berichtet. Agenten lesen das, wenn sie Arbeit verteilen.',
             resetToDefault: 'Auf Standard zurücksetzen',

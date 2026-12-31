@@ -16658,6 +16658,7 @@ const translated = Shared_profilesPageTranslations.translated;
 const profilesPageTranslations = { fr: translated({
         profilesPage: {
             namePlaceholder: "Nommez ce préréglage",
+            createPreset: 'Créer le préréglage',
             descriptionPlaceholder: "À quoi sert-il ?",
             usesDefaults: "Utilise vos valeurs par défaut",
             roleOrCrew: "Rôle ou équipe",
@@ -17582,7 +17583,7 @@ const rolesTranslations = { fr: {
         settings: {
             duplicate: 'Dupliquer',
             duplicateName: ({ name }) => `Copie de ${name}`,
-            platformDefault: 'Valeur de la plateforme · suit les mises à jour',
+            platformDefault: 'Version de Happier · suit les mises à jour',
             runsAsThisSession: 'Tourne dans la session',
             runsAsOrchestratorDescription: 'Un coordinateur est la session dans laquelle tu l’actives.',
             readOnly: 'Lecture seule',
@@ -17605,6 +17606,9 @@ const rolesTranslations = { fr: {
             migratedNote: ({ names }) => (names.length === 1 ? `${names[0]} vient de tes consignes de sous-agents 0.2 : sa description est devenue les instructions, et il garde son agent et son modèle.` : `${names.join(', ')} viennent de tes consignes de sous-agents 0.2 : chaque description est devenue les instructions, et ils gardent leur agent et leur modèle.`),
             nameTitle: 'Nom',
             newRoleName: 'Rôle sans titre',
+            nameRole: 'Nommez ce rôle',
+            createRole: 'Créer le rôle',
+            instructionsExample: 'Vérifie une modification : bugs, risques et tests manquants. Ne modifie aucun fichier…',
             instructionsTitle: 'Consignes',
             instructionsDescription: 'Ce qu’il fait, quand l’utiliser et comment rendre compte. Les agents le lisent quand ils distribuent le travail.',
             resetToDefault: 'Rétablir la valeur par défaut',

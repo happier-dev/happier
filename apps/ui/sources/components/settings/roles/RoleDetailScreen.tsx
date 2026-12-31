@@ -2,13 +2,11 @@ import * as React from 'react';
 import { useCollectionDraftTitle } from '@/components/ui/lists/collection/CollectionDraftTitle';
 import { useNavigation, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { readRoleInlineInstructionsV1, replaceRoleInlineInstructionsV1, roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
-import { RoleArtifactV1Schema, resolveRoleRunsAsKindV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
+import { RoleArtifactV1Schema } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
 import { ActionApprovalRequestCreatedResultSchema, isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { RoleInstructionsOverrideV1 } from '@happier-dev/protocol/prompts/roles/rolesV1';
 import type {
   RoleArtifactV1,
-  RoleEngineV1,
-  RoleRunsAsV1,
 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
 
 import {
@@ -50,7 +48,6 @@ import { Item } from '@/components/ui/lists/Item';
 import { ReusableAutomationsSection } from '@/components/workflows/triggers/ReusableAutomationsSection';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
-import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { Text } from '@/components/ui/text/Text';
@@ -82,7 +79,7 @@ import { useUnsavedDraftNavigationGuard } from '@/utils/navigation/useUnsavedDra
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
-import { RoleEngineField } from '@/components/roles/engine/RoleEngineField';
+import { RoleHowItRuns, type RoleRuntimeChoices } from './RoleHowItRuns';
 import { readRoleInstructionsMarkdown } from './roleInstructionsMarkdown';
 import {
   ROLES_COLLECTION_ROOT,
@@ -446,110 +443,15 @@ const RoleDetail = React.memo(function RoleDetail(
           }}
         />
       </ItemGroup>
-      <ItemGroup title={t('roles.settings.howItRunsTitle')}>
-        <Item
-          testID="settings.roles.detail.engine"
-          title={t('roles.settings.engineTitle')}
-          subtitle={
-            engine.unavailable && role.engine
-              ? t('roles.settings.engineUnavailable')
-              : role.engine
-                ? t('roles.settings.engineDescription')
-                : entry.migratedFromV0_2
-                  ? t('roles.settings.engineChooseMigrated')
-                  : t('roles.settings.engineFollowsDefault')
-          }
-          accessoryLayout="adaptive"
-          showChevron={false}
-          rightElement={
-            <RoleEngineField
-              testID="settings.roles.detail.engine.field"
-              engine={roleForEdits.engine}
-              label={engine.label}
-              leading={engine.icon}
-              pending={engine.pending}
-              onChange={(next: RoleEngineV1) => {
-                void commit({ engine: next });
-              }}
-            />
-          }
-        />
-        {entry.roleId === 'orchestrator' ? (
-          // An orchestrator is the session it is switched on in: there is no runs-as to choose.
-          <Item
-            testID="settings.roles.detail.runsAs"
-            title={t('roles.settings.runsAsTitle')}
-            subtitle={t('roles.settings.runsAsOrchestratorDescription')}
-            detail={t('roles.settings.runsAsThisSession')}
-            detailTestID="settings.roles.detail.runsAs.thisSession"
-            showChevron={false}
-          />
-        ) : <SegmentedChoiceItem<'session' | 'background_run'>
-          testIDPrefix="settings.roles.detail.runsAs"
-          title={t('roles.settings.runsAsTitle')}
-          value={role.runsAs.kind}
-          options={[
-            {
-              id: 'session',
-              label: describeRoleRunsAs('session'),
-              description: t('roles.settings.runsAsSessionDescription'),
-            },
-            {
-              id: 'background_run',
-              label: describeRoleRunsAs('background_run'),
-              description: t('roles.settings.runsAsBackgroundDescription'),
-            },
-          ]}
-          onChange={(kind) => {
-            const runsAs: RoleRunsAsV1 =
-              resolveRoleRunsAsKindV1(kind, roleForEdits.runsAs);
-            void commit({ runsAs });
-          }}
-        />}
-        <Item
-          testID="settings.roles.detail.handsOff"
-          title={t('roles.settings.handsOffTitle')}
-          subtitle={t('roles.settings.handsOffDescription')}
-          showChevron={false}
-          rightElement={
-            <Switch
-              value={role.workspaceWrites === 'deny'}
-              onValueChange={(on) => {
-                void commit({ workspaceWrites: on ? 'deny' : 'allow' });
-              }}
-            />
-          }
-        />
-        <SegmentedChoiceItem<'off' | 'encouraged'>
-          testIDPrefix="settings.roles.detail.secondOpinion"
-          title={t('roles.settings.secondOpinionTitle')}
-          subtitle={t('roles.settings.secondOpinionDescription')}
-          value={role.secondOpinion}
-          options={[
-            { id: 'off', label: t('roles.settings.secondOpinionOff') },
-            {
-              id: 'encouraged',
-              label: t('roles.settings.secondOpinionEncouraged'),
-            },
-          ]}
-          onChange={(secondOpinion) => {
-            void commit({ secondOpinion });
-          }}
-        />
-        <Item
-          testID="settings.roles.detail.canDelegateToOtherRoles"
-          title={t('roles.settings.canDelegateToOtherRolesTitle')}
-          subtitle={t('roles.settings.canDelegateToOtherRolesDescription')}
-          showChevron={false}
-          rightElement={
-            <Switch
-              value={role.canDelegateToOtherRoles === true}
-              onValueChange={(canDelegateToOtherRoles) => {
-                void commit({ canDelegateToOtherRoles });
-              }}
-            />
-          }
-        />
+      <RoleHowItRuns
+        testIDPrefix="settings.roles.detail"
+        role={role}
+        engine={roleForEdits.engine}
+        runsAs={roleForEdits.runsAs}
+        orchestrator={entry.roleId === 'orchestrator'}
+        migratedFromV0_2={entry.migratedFromV0_2 === true}
+        onChange={commit}
+      >
         {ownRole ? (
           <Item
             testID="settings.roles.detail.enabled"
@@ -566,7 +468,7 @@ const RoleDetail = React.memo(function RoleDetail(
             }
           />
         ) : null}
-      </ItemGroup>
+      </RoleHowItRuns>
       {role.runsAs.kind === 'session' ? (
         <ReusableAutomationsSection
           testID="settings.roles.detail.automations"
@@ -699,6 +601,8 @@ const RoleDraft = React.memo(function RoleDraft({ scope, fromTeam }: Readonly<{
   const action = useMountedActionExecution(scope);
   const [name, setName] = React.useState('');
   const [instructions, setInstructions] = React.useState('');
+  const [runtime, setRuntime] = React.useState<RoleRuntimeChoices>({ runsAs: { kind: 'session' }, workspaceWrites: 'allow', secondOpinion: 'off' });
+  const roleMark = useRoleMark(scope?.serverId);
   const [owner, setOwner] = React.useState<ArtifactTeamOwner | undefined>(fromTeam ? { kind: 'team', teamId: fromTeam.teamId } : undefined);
   const collectionPath = fromTeam ? teamSharedKindPath(fromTeam, 'roles') : ROLES_COLLECTION_ROOT;
   const [saving, setSaving] = React.useState(false);
@@ -712,11 +616,9 @@ const RoleDraft = React.memo(function RoleDraft({ scope, fromTeam }: Readonly<{
     setSaving(true);
     const body = await prepareTeamArtifactDraft<RoleArtifactV1>({
       body: {
-        name: name.trim() || t('roles.settings.newRoleName'),
+        name: name.trim(),
         instructions: roleInstructionsFromTextV1(instructions),
-        runsAs: { kind: 'session' },
-        workspaceWrites: 'allow',
-        secondOpinion: 'off',
+        ...runtime,
         enabled: true,
       },
       owner, scope, collect: collectRoleTeamReferencesV1, parse: value => RoleArtifactV1Schema.parse(value),
@@ -732,14 +634,32 @@ const RoleDraft = React.memo(function RoleDraft({ scope, fromTeam }: Readonly<{
   return (
     <ItemList testID="settings.roles.draft">
       <PageHeader
-        title={name.trim() || t('roles.settings.newRoleName')}
+        title={name.trim() || t('roles.settings.newRole')}
         alwaysShowTitle
-        meta={[{ key: 'draft', text: t('crews.notSavedYet') }]}
+        markSpan="title"
+        leading={<PageHeaderMarkSlot>{roleMark(runtime, 28)}</PageHeaderMarkSlot>}
+        titleEditor={{
+          testID: 'settings.roles.draft.name',
+          accessibilityLabel: t('roles.settings.nameTitle'),
+          placeholder: t('roles.settings.nameRole'),
+          value: name,
+          autoFocus: true,
+          onChangeText: (next) => {
+            setName(next);
+            roleDraftTitle.publish(next);
+          },
+        }}
+        meta={[
+          { key: 'owner', text: t('crews.factYours'), control: <ArtifactCreateOwnerField testID="settings.roles.draft.owner" presentation="fact"
+            question={t('crews.ownerQuestion.role')} serverId={fromTeam?.serverId ?? scope?.serverId ?? null}
+            owner={owner} onChange={setOwner} disabled={saving} /> },
+          { key: 'draft', text: t('crews.notSavedYet') },
+        ]}
         primaryAction={{
-          title: t('common.create'),
+          title: t('roles.settings.createRole'),
           onPress: create,
           loading: saving,
-          disabled: Boolean(fromTeam) && !action.ready,
+          disabled: !name.trim() || (Boolean(fromTeam) && !action.ready),
           testID: 'settings.roles.draft.create',
         }}
         cancelAction={{
@@ -748,21 +668,6 @@ const RoleDraft = React.memo(function RoleDraft({ scope, fromTeam }: Readonly<{
             leave(router, collectionPath, 'RoleDraft.cancel'),
         }}
       />
-      <ItemGroup title={t('roles.settings.nameTitle')} surface="none">
-        <FieldTextInput
-          testID="settings.roles.draft.name"
-          value={name}
-          onChangeText={(next) => {
-            setName(next);
-            roleDraftTitle.publish(next);
-          }}
-          accessibilityLabel={t('roles.settings.nameTitle')}
-          placeholder={t('roles.settings.newRoleName')}
-          autoFocus
-        />
-      </ItemGroup>
-      <ArtifactCreateOwnerField testID="settings.roles.draft.owner" serverId={fromTeam?.serverId ?? scope?.serverId ?? null}
-        owner={owner} onChange={setOwner} disabled={saving} />
       <ItemGroup
         title={t('roles.settings.instructionsTitle')}
         description={t('roles.settings.instructionsDescription')}
@@ -775,8 +680,11 @@ const RoleDraft = React.memo(function RoleDraft({ scope, fromTeam }: Readonly<{
           accessibilityLabel={t('roles.settings.instructionsTitle')}
           multiline
           minLines={4}
+          placeholder={t('roles.settings.instructionsExample')}
         />
       </ItemGroup>
+      <RoleHowItRuns testIDPrefix="settings.roles.draft" serverId={fromTeam?.serverId ?? scope?.serverId} role={runtime}
+        engine={runtime.engine} runsAs={runtime.runsAs} onChange={patch => setRuntime(current => ({ ...current, ...patch }))} />
     </ItemList>
   );
 });

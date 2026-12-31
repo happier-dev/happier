@@ -16660,6 +16660,7 @@ const translated = Shared_profilesPageTranslations.translated;
 const profilesPageTranslations = { pl: translated({
         profilesPage: {
             namePlaceholder: "Nazwij to ustawienie wstępne",
+            createPreset: 'Utwórz ustawienie wstępne',
             descriptionPlaceholder: "Do czego służy?",
             usesDefaults: "Używa twoich ustawień domyślnych",
             roleOrCrew: "Rola lub zespół",
@@ -17579,7 +17580,7 @@ const rolesTranslations = { pl: {
         settings: {
             duplicate: 'Duplikuj',
             duplicateName: ({ name }) => `${name} — kopia`,
-            platformDefault: 'Domyślna z platformy · podąża za aktualizacjami',
+            platformDefault: 'Wersja Happier · podąża za aktualizacjami',
             runsAsThisSession: 'Działa w sesji',
             runsAsOrchestratorDescription: 'Koordynator to sesja, w której go włączasz.',
             readOnly: 'Tylko do odczytu',
@@ -17602,6 +17603,9 @@ const rolesTranslations = { pl: {
             migratedNote: ({ names }) => (names.length === 1 ? `${names[0]} pochodzi z twoich wskazówek dla sub-agentów 0.2: opis stał się instrukcjami, agent i model zostały zachowane.` : `${names.join(', ')} pochodzą z twoich wskazówek dla sub-agentów 0.2: każdy opis stał się instrukcjami, agent i model zostały zachowane.`),
             nameTitle: 'Nazwa',
             newRoleName: 'Rola bez nazwy',
+            nameRole: 'Nazwij tę rolę',
+            createRole: 'Utwórz rolę',
+            instructionsExample: 'Sprawdź zmianę pod kątem błędów, ryzyk i brakujących testów. Nie edytuj plików…',
             instructionsTitle: 'Instrukcje',
             instructionsDescription: 'Co robi, kiedy jej używać i jak raportować. Agenci czytają to, gdy przydzielają pracę.',
             resetToDefault: 'Przywróć domyślne',

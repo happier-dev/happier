@@ -118,7 +118,7 @@ export type DropdownMenuItem = Readonly<{
 
 export type DropdownMenuSelection = Readonly<{ anchor: PopoverAnchor; primaryModifier?: true }>;
 
-export type DropdownMenuFooterNote = Readonly<{ icon: React.ComponentProps<typeof Icon>['name']; text: string; testID?: string }>;
+export type DropdownMenuFooterNote = Readonly<{ icon?: React.ComponentProps<typeof Icon>['name']; text: string; testID?: string }>;
 
 export type DropdownMenuSubmenu = Readonly<{
     items: ReadonlyArray<DropdownMenuItem>;
@@ -215,7 +215,8 @@ export type DropdownMenuProps = Readonly<{
     leadingContent?: React.ReactNode;
     /**
      * One quiet line under the rows (where an account's key stays), set on the rows' own columns: its glyph in the
-     * row-glyph column, its words just before the row titles, with the rows' own inset around it.
+     * row-glyph column, its words just before the row titles, with the rows' own inset around it; without a glyph the
+     * words start on the rows' inset. It follows `footer`.
      */
     footerNote?: DropdownMenuFooterNote;
     /** Replace rows with a domain chooser inside this menu's existing overlay and dismissal lifecycle. */
@@ -1202,8 +1203,8 @@ function DropdownMenuOpenPopover(hostProps: DropdownMenuLevelProps & Readonly<{
         );
     };
 
-    const footer = props.footerNote ? <DropdownMenuFooterNoteLine note={props.footerNote} />
-        : typeof props.footer === 'function' ? props.footer(selection) : props.footer;
+    const ownFooter = typeof props.footer === 'function' ? props.footer(selection) : props.footer;
+    const footer = props.footerNote ? <>{ownFooter}<DropdownMenuFooterNoteLine note={props.footerNote} /></> : ownFooter;
     const renderMenu = ({ maxHeight, maxWidth, placement, presentation, pushesSubmenus, requestClose }: PopoverRenderProps) => {
         requestPopoverCloseRef.current = requestClose;
         // A phone's menu pushes its submenus in place: no hover intent opens or closes them.
@@ -1378,9 +1379,9 @@ function DropdownMenuFooterNoteLine(props: Readonly<{ note: DropdownMenuFooterNo
             // The words start just before the row titles: the glyph column, then the title gap less one small step.
             gap: MENU_ROW_METRICS.iconMarginRightPx - theme.space.s6,
         }}>
-            <View style={{ width: MENU_ROW_METRICS.iconBoxSizePx, height: NOTE_GLYPH_LINE.lineHeight, alignItems: 'center', justifyContent: 'center' }}>
+            {props.note.icon ? <View style={{ width: MENU_ROW_METRICS.iconBoxSizePx, height: NOTE_GLYPH_LINE.lineHeight, alignItems: 'center', justifyContent: 'center' }}>
                 <Icon name={props.note.icon} size={ICON_SIZE.xs} color={theme.colors.text.tertiary} />
-            </View>
+            </View> : null}
             <Text variant="meta" style={{ flex: 1, minWidth: 0, color: theme.colors.text.secondary }}>{props.note.text}</Text>
         </View>
     );

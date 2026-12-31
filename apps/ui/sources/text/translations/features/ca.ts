@@ -16627,6 +16627,7 @@ const translated = Shared_profilesPageTranslations.translated;
 const profilesPageTranslations = { ca: translated({
         profilesPage: {
             namePlaceholder: "Posa un nom a aquest predefinit",
+            createPreset: 'Crea el predefinit',
             descriptionPlaceholder: "Per a què serveix?",
             usesDefaults: "Fa servir els teus valors predeterminats",
             roleOrCrew: "Rol o equip",
@@ -17546,7 +17547,7 @@ const rolesTranslations = { ca: {
         settings: {
             duplicate: 'Duplica',
             duplicateName: ({ name }) => `Còpia de ${name}`,
-            platformDefault: 'Valor de la plataforma · segueix les actualitzacions',
+            platformDefault: 'Versió de Happier · segueix les actualitzacions',
             runsAsThisSession: 'S’executa a la sessió',
             runsAsOrchestratorDescription: 'Un coordinador és la sessió on l’actives.',
             readOnly: 'Només lectura',
@@ -17569,6 +17570,9 @@ const rolesTranslations = { ca: {
             migratedNote: ({ names }) => (names.length === 1 ? `${names[0]} ve de la teva guia de subagents 0.2: la descripció ara és la instrucció, i conserva l’agent i el model.` : `${names.join(', ')} vénen de la teva guia de subagents 0.2: cada descripció ara és la instrucció, i conserven l’agent i el model.`),
             nameTitle: 'Nom',
             newRoleName: 'Rol sense títol',
+            nameRole: 'Posa un nom a aquest rol',
+            createRole: 'Crea el rol',
+            instructionsExample: 'Revisa un canvi per trobar errors, riscos i proves que falten. No editis fitxers…',
             instructionsTitle: 'Instruccions',
             instructionsDescription: 'Què fa, quan fer-lo servir i com informar. Els agents ho llegeixen quan reparteixen feina.',
             resetToDefault: 'Restableix el predeterminat',
