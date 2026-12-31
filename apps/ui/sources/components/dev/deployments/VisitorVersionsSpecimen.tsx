@@ -212,7 +212,7 @@ function Body({ state }: Readonly<{ state: VisitorVersionsSpecimenState }>) {
     const behind = useSpecimenParts(state === 'nobody-came' ? null : reading, state === 'numbers-way-refused');
     if (state === 'tests' || state === 'tests-empty') {
         return <DeploymentTestsView entries={state === 'tests' ? deploymentTestEntries(createVisitorChanges(), 'env-production') : []}
-            nowMs={VISITOR_VERSIONS_NOW} visible onOpen={NOOP} onNew={NOOP} onChangePage={NOOP} />;
+            nowMs={VISITOR_VERSIONS_NOW} visible onOpen={NOOP} onNew={NOOP} onChangePage={NOOP} onTakeOut={NOOP} removable={new Set(['hello'])} />;
     }
     const counted = state !== 'uncounted';
     const change = createVisitorChange(four ? { title: createVisitorChanges()[1]!.title } : {});

@@ -226,7 +226,10 @@ export type VisitorVersionsCopy = Readonly<{
     noDifference: string;
     stoppedRow: string;
     oldVersionInCode: string;
+    newVersionInCode: string;
+    newVersionsInCode: string;
     takeItOut: string;
+    takeThemOut: string;
     readyRow: string;
     stepDesigns: string;
     stepBuilt: string;

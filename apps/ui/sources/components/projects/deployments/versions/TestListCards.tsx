@@ -114,7 +114,7 @@ export const WaitingTestCard = React.memo(function WaitingTestCard({ change, ver
 export const DoneTestRow = React.memo(function DoneTestRow({ change, version, reading, answer, words, phone, first, onOpen, onTakeOut }: Entry & Readonly<{
     phone: boolean;
     first: boolean;
-    /** The version that wasn't kept is still in the code. */
+    /** What nobody gets any more is still in the code. */
     onTakeOut?: (key: string) => void;
 }>) {
     const { theme } = useUnistyles();
@@ -122,6 +122,8 @@ export const DoneTestRow = React.memo(function DoneTestRow({ change, version, re
     const kept = keptOf(version);
     const line = doneTestLine({ version, reading, answer, words });
     const endedAtMs = test?.endedAtMs ?? version.changedAtMs;
+    const wentBack = !kept || kept.original;
+    const several = wentBack && choices.filter((choice) => !choice.original).length > 1;
     return (
         <View style={first ? null : styles.divided}>
             <Pressable testID={`visitor-tests.${change.key}`} accessibilityRole="button" accessibilityLabel={`${changeTitle(change)}. ${line}`} onPress={() => onOpen(change.key)}
@@ -139,8 +141,8 @@ export const DoneTestRow = React.memo(function DoneTestRow({ change, version, re
             {onTakeOut ? (
                 <View style={[styles.left, phone ? styles.leftPhone : null]}>
                     <Icon name="code" size={14} color={theme.colors.text.secondary} />
-                    <Text variant="body" style={styles.quiet}>{t('visitorVersions.oldVersionInCode')}</Text>
-                    <TextLinkButton testID={`visitor-tests.${change.key}.takeOut`} label={t('visitorVersions.takeItOut')} onPress={() => onTakeOut(change.key)} />
+                    <Text variant="body" style={styles.quiet}>{t(several ? 'visitorVersions.newVersionsInCode' : wentBack ? 'visitorVersions.newVersionInCode' : 'visitorVersions.oldVersionInCode')}</Text>
+                    <TextLinkButton testID={`visitor-tests.${change.key}.takeOut`} label={t(several ? 'visitorVersions.takeThemOut' : 'visitorVersions.takeItOut')} onPress={() => onTakeOut(change.key)} />
                 </View>
             ) : null}
         </View>

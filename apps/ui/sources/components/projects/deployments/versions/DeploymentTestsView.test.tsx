@@ -46,6 +46,9 @@ it('lets someone take the old code out from a finished test', async () => {
     expect(screen.getTextContent()).toContain(t('visitorVersions.oldVersionInCode'));
     await screen.pressByTestIdAsync(`visitor-tests.${change.key}.takeOut`);
     expect(onTakeOut).toHaveBeenCalledWith(change.key);
+    await screen.update(<DeploymentTestsView nowMs={VISITOR_VERSIONS_NOW} visible onOpen={() => {}} onTakeOut={onTakeOut} removable={new Set([change.key])}
+        entries={[{ change, version: { ...done, test: { ...done.test!, keptVersionId: version.choices.find((choice) => choice.original)!.id } } }]} />);
+    expect(screen.getTextContent()).toContain(`${t('visitorVersions.newVersionsInCode')} ${t('visitorVersions.takeThemOut')}`);
 });
 
 it('leaves a test the results already closed out of what waits for somebody', async () => {
