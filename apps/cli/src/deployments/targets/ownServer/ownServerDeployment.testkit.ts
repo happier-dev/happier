@@ -312,6 +312,9 @@ if (args[0] === 'system' && args[1] === 'dial-stdio' && state.nativeInventoryUna
                 emitContainerEvent(row, 'health_status: '+(current.health[service] || 'healthy'));
             }
         }
+        for (const row of previous.containers) {
+            if (!current.containers.some(container => container.Id === row.Id)) emitContainerEvent(row, 'destroy');
+        }
         previous = current;
     };
     const watcher = fs.watch(__dirname, (_, file) => { if (String(file) === 'docker-state.json') changed(); });
@@ -1115,7 +1118,9 @@ else if (args[0] === 'image' && args[1] === 'inspect') {
 } else if (args[0] === 'inspect' && args[1] === '--type' && args[2] === 'container') {
     const emit = () => {
         const current = JSON.parse(fs.readFileSync(statePath, 'utf8'));
-        write(current.containers.filter(row => args.includes(row.Id)).map(row => ({ ...row,
+        const matching = current.containers.filter(row => args.includes(row.Id));
+        if (matching.length !== args.length - 3) process.exitCode = 1;
+        write(matching.map(row => ({ ...row,
             ...(row.State.Status === 'exited' && row.Config?.Env?.some(value => value.startsWith('OTEL_EXPORTER_OTLP_ENDPOINT='))
                 ? { NetworkSettings: { ...row.NetworkSettings, Networks: Object.fromEntries(
                     Object.keys(row.NetworkSettings.Networks).map(name => [name, { NetworkID: '' }])) } } : {}),

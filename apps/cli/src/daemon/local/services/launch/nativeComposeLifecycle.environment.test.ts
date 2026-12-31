@@ -98,6 +98,7 @@ describe('Environment project native activation', () => {
         { name: 'unchanged historical restarts', init: false, exited: false, historical: 3, delta: 0, exitCode: 0, accepts: true },
         { name: 'a new crash after historical restarts', init: false, exited: false, historical: 3, delta: 1, exitCode: 0, accepts: false },
         { name: 'a new-container crash', init: false, exited: false, historical: 0, delta: 1, exitCode: 0, accepts: false },
+        { name: 'a helper intentionally scaled to zero', init: false, exited: false, historical: 0, delta: 0, exitCode: 0, accepts: false, zeroCopies: true },
         { name: 'a successfully completed init dependency', init: true, exited: true, historical: 0, delta: 0, exitCode: 0, accepts: true },
         { name: 'an excluded successfully completed init dependency', init: true, exited: true, historical: 0, delta: 0, exitCode: 0, accepts: true, excluded: true },
         { name: 'a failed init dependency', init: true, exited: true, historical: 0, delta: 0, exitCode: 9, accepts: false },
@@ -111,7 +112,7 @@ describe('Environment project native activation', () => {
         { name: 'an excluded helper with a new crash', init: false, exited: false, historical: 0, delta: 1, exitCode: 0, accepts: false, excluded: true, unhealthy: false },
         { name: 'a participating helper becoming unhealthy after native wait', init: false, exited: false, historical: 0, delta: 0, exitCode: 0, accepts: false, excluded: false, unhealthy: true },
         { name: 'an excluded but stopped ordinary helper', init: false, exited: true, historical: 0, delta: 0, exitCode: 0, accepts: false, excluded: true, unhealthy: false },
-    ])('proves the native generation with $name', async ({ init, exited, historical, delta, exitCode, accepts, excluded, unhealthy, unhealthyDuringWait, allExcluded, requiresHealthy }) => {
+    ])('proves the native generation with $name', async ({ init, exited, historical, delta, exitCode, accepts, excluded, unhealthy, unhealthyDuringWait, allExcluded, requiresHealthy, zeroCopies }) => {
         const root = await mkdtemp(join(tmpdir(), 'happier-generation-proof-'));
         const source = { environmentId: 'env', environmentInstanceId: 'instance', deploymentId: 'deploy', machineId: 'machine',
             installationId: 'installation', rootPath: root, manifestFingerprint: 'manifest', async assertCurrent() {}, async commit() {}, async abort() {} };
@@ -120,9 +121,9 @@ describe('Environment project native activation', () => {
         const configDigest = `sha256:${createHash('sha256').update(config).digest('hex')}`;
         const manifestDigest = `sha256:${'b'.repeat(64)}`;
         const images = services.map(service => ({ service, platform: 'linux/amd64', configDigest, manifestDigest }));
-        const model = { services: { web: { image: 'example/web:1', depends_on: { dependency: {
-            condition: init ? 'service_completed_successfully' : requiresHealthy ? 'service_healthy' : 'service_started' } }, healthcheck: { disable: true } },
-            dependency: { image: 'example/dependency:1', healthcheck: unhealthy ? { test: ['CMD', 'true'] } : { disable: true } } } };
+        const model = { services: { web: { image: 'example/web:1', ...(zeroCopies ? {} : { depends_on: { dependency: {
+            condition: init ? 'service_completed_successfully' : requiresHealthy ? 'service_healthy' : 'service_started' } } }), healthcheck: { disable: true } },
+            dependency: { image: 'example/dependency:1', ...(zeroCopies ? { scale: 0 } : {}), healthcheck: unhealthy ? { test: ['CMD', 'true'] } : { disable: true } } } };
         await writeFile(join(root, 'compose.yaml'), JSON.stringify(model));
         const executable = { kind: 'systemTool', id: 'docker' } as const;
         const exec = createStablePluginExecService({ signal: new AbortController().signal,
@@ -164,11 +165,11 @@ describe('Environment project native activation', () => {
                 }
                 if (args.includes('ps')) {
                     snapshotReads++;
-                    return { exitCode: 0, stdout: activated || historical ? ['a'.repeat(64), 'c'.repeat(64)].join('\n') : '' };
+                    return { exitCode: 0, stdout: activated || historical ? (zeroCopies ? ['a'.repeat(64)] : ['a'.repeat(64), 'c'.repeat(64)]).join('\n') : '' };
                 }
                 if (args.includes('inspect') && args.includes('container')) {
                     snapshotReads++;
-                    return { exitCode: 0, stdout: JSON.stringify(services.map((service, index) => ({
+                    return { exitCode: 0, stdout: JSON.stringify((zeroCopies ? services.slice(0, 1) : services).map((service, index) => ({
                         Id: (index ? 'c' : 'a').repeat(64), Image: manifestDigest,
                         Config: { Labels: { 'com.docker.compose.project': `happier-${createHash('sha256').update('instance').digest('hex')}`,
                             'com.docker.compose.service': service } },
@@ -180,7 +181,7 @@ describe('Environment project native activation', () => {
                 return { exitCode: 0, stdout: JSON.stringify([{ Id: manifestDigest }]) };
             } };
         const createProject = () => createNativeComposeLifecycle({ kind: 'environmentProject', exec, envPort, source, files: ['compose.yaml'],
-            services: ['web'], images, io: nativeIo, async settleNative() {},
+            services: zeroCopies ? services : ['web'], images, io: nativeIo, async settleNative() {},
             ...(excluded === undefined ? {} : { health: [{ service: 'dependency', participates: !excluded },
                 ...(allExcluded ? [{ service: 'web', participates: false }] : [])] }) });
         const project = createProject();
@@ -226,9 +227,12 @@ describe('Environment project native activation', () => {
                 restartCount = historical + 1;
                 expect(await project.observe({ render })).toEqual({ status: 'different', health: 'unhealthy' });
                 expect(await project.observe({ render })).toEqual({ status: 'different', health: 'unhealthy' });
-            } else await expect(activate(project)).rejects.toMatchObject({ code: 'native_failed', details: {
-                reason: unhealthyDuringWait ? 'native_compose_command_failed' : 'deployment_activation_failed',
-            } });
+            } else {
+                const reason = unhealthyDuringWait ? 'native_compose_command_failed' : 'deployment_activation_failed';
+                await expect(activate(project)).rejects.toMatchObject({ code: 'native_failed', details: {
+                    reason: zeroCopies ? 'deployment_generation_unavailable' : reason,
+                } });
+            }
         } finally { await project.dispose(); await rm(root, { recursive: true, force: true }); }
     });
     it.each([

@@ -884,9 +884,11 @@ function createNativeComposeServiceCapture(input: NativeComposeServiceInput) {
     const observe = (rows: readonly Container[] | null): ManagedServiceNativeObservationV1 => {
         if (cleared) return stoppedObservation;
         if (!rows) return unknownObservation;
-        // A missing deployment generation is not a stopped incumbent that can
-        // be started again. Only deploy/rollback can recreate missing resources.
-        if (input.environment && rows.length === 0) return unknownObservation;
+        // Docker confirmed that no admitted replicas remain. This is distinct
+        // from an unavailable inspection and from stopped, retained replicas.
+        if (input.environment && rows.length === 0) {
+            return nativeContainers?.length === 0 ? { ...unknownObservation, readiness: 'not_ready' } : unknownObservation;
+        }
         if (rows.every(row => ['created', 'exited', 'dead'].includes(row.state))) return stoppedObservation;
         const selected = rows.filter(row => row.service === target
             && (!copyController || row.state !== 'created' && row.state !== 'exited'));
@@ -1082,7 +1084,7 @@ function createNativeComposeServiceCapture(input: NativeComposeServiceInput) {
                 changed(rows) {
                     const parsed = rows ? containers(JSON.stringify(rows), project) : null;
                     if (parsed) observedIds = parsed.map(row => row.id);
-                    engineRows = parsed && parsed.length === ids?.length ? parsed : null;
+                    engineRows = parsed && (parsed.length === ids?.length || input.environment && parsed.length === 0) ? parsed : null;
                     if (engineRows && input.environment && engineRows.some(row => row.service !== target)) engineRows = null;
                     const configuration = input.environment?.facts?.configuration;
                     // A replicated service has been fully up since its newest member started.
@@ -1114,7 +1116,7 @@ function createNativeComposeServiceCapture(input: NativeComposeServiceInput) {
                         nativeContainers = next;
                         if (changed) invalidateProcessLaunchDiscovery();
                     }
-                    if (!nativeContainers) accounting.cancel();
+                    if (!nativeContainers?.length) accounting.cancel();
                     listener(observe(engineRows));
                 },
             });

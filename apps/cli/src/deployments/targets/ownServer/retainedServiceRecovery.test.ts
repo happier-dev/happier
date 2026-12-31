@@ -20,7 +20,7 @@ import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/ma
 import { createDeploymentEnvironmentHeaderV1,
     createDeploymentReceiptHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { DeploymentTransitionInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { projectOpenedDeploymentHistoryEntryV1, readFailedDeploymentActivationV1,
+import { deploymentHealthServiceCauseV1, projectOpenedDeploymentHistoryEntryV1, readFailedDeploymentActivationV1,
     readOpenedDeploymentHistoryReceiptFactsV1, selectDeploymentReceiptRetainedHistoryV1 } from '@happier-dev/deployments';
 import { projectDeploymentReviewRevisionV1 } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 import { DeploymentContentV1Schema } from '@happier-dev/deployments/contracts/v1';
@@ -37,6 +37,7 @@ import type { StoredCredentials } from '@/persistence';
 import type { DeploymentServiceExportV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import { createScmBackendRegistry } from '@/scm/registry';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { machineNativeEffectAdmission } from '@/daemon/local/services/launch/machineNativeEffectAdmission';
 import { addServerProfile, adoptServerProfileHomeConnectionDescriptor } from '@/server/serverProfiles';
 import { createDeploymentSourceMaterializationPort } from './exactCommitRelease';
 import { createOwnServerDeploymentReads } from './ownServerDeploymentReads';
@@ -82,8 +83,8 @@ import { machineSecretGrantTestKeys, readMachineSecretGrantTestSeedForIdentity }
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
 
-async function createRestartedEnvironmentFixture(nativeState: 'running' | 'stopped' | 'removed' | 'partially-removed' = 'running',
-    homeInventoryMode?: 'plain' | 'e2ee' | 'plainInterruptedBuild' | 'plainInterruptedHealth' | 'plainInterruptedHealthAfterStop' | 'plainInterruptedBeforeSwitch' | 'plainInterruptedServiceRename', sourceCase?: 'reused-container' | 'foreign-environment' | 'mixed-service-sources' | 'scaled-service', publishedPorts = true, noHealthcheck = false,
+async function createRestartedEnvironmentFixture(nativeState: 'running' | 'stopped' | 'removed' | 'partially-removed' | 'running-pair' | 'completed-job' = 'running',
+    homeInventoryMode?: 'plain' | 'e2ee' | 'plainMoved' | 'plainInterruptedBuild' | 'plainInterruptedHealth' | 'plainInterruptedHealthAfterStop' | 'plainInterruptedBeforeSwitch' | 'plainInterruptedServiceRename', sourceCase?: 'reused-container' | 'foreign-environment' | 'mixed-service-sources' | 'scaled-service', publishedPorts = true, noHealthcheck = false,
     primaryService = 'app', appliedServiceExports: DeploymentServiceExportV1[] = [], restoration = false, prepareReadRole = false,
     referencePublication?: Readonly<{ host: string; port: string }>, includeUnreadableEnvironment = false, readTelemetryCollectorEndpoint?: () => string | null,
     nestedCompose = false, collectorDomain = false) {
@@ -91,7 +92,7 @@ async function createRestartedEnvironmentFixture(nativeState: 'running' | 'stopp
     const home = createHash('sha256').update(root).digest('hex').slice(0, 12);
     const docker = await createOwnServerDockerBoundary(join(root, 'tools'), { engineId: `recovery-${home}`, accounting: { memoryBytes: 2097152 } });
     const images = [await docker.registerImage(primaryService, 'retained')];
-    if (nativeState === 'partially-removed' || sourceCase === 'mixed-service-sources') images.push(await docker.registerImage('worker', 'retained'));
+    if (nativeState === 'partially-removed' || nativeState === 'running-pair' || nativeState === 'completed-job' || sourceCase === 'mixed-service-sources') images.push(await docker.registerImage('worker', 'retained'));
     const composeServices = images.map(image => image.service);
     vi.stubEnv('PATH', `${join(root, 'tools')}${delimiter}${process.env.PATH ?? ''}`);
     const serverUrl = `https://recovery-${home}.test`;
@@ -131,7 +132,10 @@ async function createRestartedEnvironmentFixture(nativeState: 'running' | 'stopp
         process.getuid!(), `recovery-${home}`, networkId, relayKey,
     ])).digest('hex').slice(0, 32) : undefined;
     const document = JSON.stringify({ services: Object.fromEntries(images.map(image => [image.service,
-        { image: image.registryReference, pull_policy: 'never', restart: 'unless-stopped',
+        { image: image.registryReference, pull_policy: 'never',
+            ...(nativeState === 'completed-job'
+                ? image.service === 'worker' ? { restart: 'no' } : { depends_on: { worker: { condition: 'service_completed_successfully' } } }
+                : { restart: 'unless-stopped' }),
             ...(exporterHost ? { environment: { OTEL_EXPORTER_OTLP_ENDPOINT: `http://${exporterHost}:8080` } } : {}),
             ...(noHealthcheck ? { healthcheck: { disable: true } } : {}),
             ports: image.service === primaryService && publishedPorts ? [{ target: 5432, published: referencePublication?.port ?? '25432', host_ip: referencePublication?.host ?? '100.64.0.7', protocol: 'tcp' },
@@ -205,16 +209,18 @@ async function createRestartedEnvironmentFixture(nativeState: 'running' | 'stopp
         await copyFacts.replace([{ service: primaryService, preference: { least: 1, most: 2, targetCpu: 79 },
             lastChange: { from: 1, to: 2, when: Date.now(), reason: 'cpu', cpuPercent: 100 } }]);
     }
-    if (nativeState !== 'running') {
+    if (nativeState === 'stopped' || nativeState === 'removed' || nativeState === 'partially-removed' || nativeState === 'completed-job') {
         const ids = await promisify(execFile)(docker.executablePath, ['ps', '--all',
-            ...(nativeState === 'partially-removed' ? ['--filter', 'label=com.docker.compose.service=worker'] : []), '--format', '{{.ID}}']);
-        await promisify(execFile)(docker.executablePath, ['container', ...(nativeState === 'stopped' ? ['stop'] : ['rm', '--force']),
+            ...(nativeState === 'partially-removed' || nativeState === 'completed-job' ? ['--filter', 'label=com.docker.compose.service=worker'] : []), '--format', '{{.ID}}']);
+        await promisify(execFile)(docker.executablePath, ['container', ...(nativeState === 'stopped' || nativeState === 'completed-job' ? ['stop'] : ['rm', '--force']),
             ...ids.stdout.trim().split('\n')]);
     }
     const environment = createDeploymentEnvironmentHeaderV1({ id: identity.environmentId, serverId: target.serverId,
         owner: { kind: 'account', accountId: 'bob' },
         ...(sourceCase ? { revision: 13 } : {}) });
-    const link = createDeploymentTargetLinkHeaderV1({ environmentId: environment.id, activeDeploymentId: servingDeploymentId });
+    const link = createDeploymentTargetLinkHeaderV1({ environmentId: environment.id, activeDeploymentId: servingDeploymentId,
+        ...(homeInventoryMode === 'plainMoved' ? { machines: ['machine-b'],
+            members: [{ machineId: 'machine-b', installationId: 'installation-b', state: 'active' as const }] } : {}) });
     const unreadableEnvironment = createDeploymentEnvironmentHeaderV1({ ...environment, id: 'unreadable-environment',
         runtimeTargetLinkId: 'unreadable-link' });
     const receiptHeader = (overrides?: Parameters<typeof createDeploymentReceiptHeaderV1>[0] & { contentArtifactId?: string }) => {
@@ -500,12 +506,18 @@ async function createRestartedEnvironmentFixture(nativeState: 'running' | 'stopp
     const context = { surface: 'cli' as const, authority: 'present_user' as const };
     const readInput = { ...target, environmentId: environment.id, deploymentId: receipt.deployment.id,
         targetLinkId: link.id, installationId: 'installation-a', service };
-    return { docker, runtime, reads, context, readInput, service, serviceFor, networkId, relayKey, copyFacts, engineId: `recovery-${home}`, get interruptedBuildState() { return interruptedBuildState; },
+    return { docker, runtime, reads, context, readInput, service, serviceFor, networkId, relayKey, copyFacts, projectName: identity.projectName, engineId: `recovery-${home}`, get interruptedBuildState() { return interruptedBuildState; },
         get interruptedContent() { return interruptedContent; },
         readInterruptedActivation: () => readInterruptedActivation?.(),
         readInterruptedHistory: () => readInterruptedHistory?.(),
         async startExporter() {
             await promisify(execFile)(docker.executablePath, ['compose', '--project-name', identity.projectName, 'start', primaryService]);
+        },
+        async removeNativeServices(...services: string[]) {
+            const ids = await Promise.all(services.map(service => promisify(execFile)(docker.executablePath, ['ps', '--all',
+                '--filter', `label=com.docker.compose.service=${service}`, '--format', '{{.ID}}'])));
+            await promisify(execFile)(docker.executablePath, ['container', 'rm', '--force',
+                ...ids.flatMap(result => result.stdout.trim().split('\n'))]);
         },
         async stopPrimaryService() {
             const ids = await promisify(execFile)(docker.executablePath, ['ps', '--all',
@@ -635,8 +647,11 @@ async function createRestartedEnvironmentFixture(nativeState: 'running' | 'stopp
         unreadableReads,
         detail: async () => MachineServicesDetailResultV1Schema.parse(await runtime.execute({ actionId: 'machines.services.detail',
             input: { ...target, serviceId: service.serviceId }, context, canReadEnvironments: async ids => new Set(ids) })),
-        list: async () => MachineServicesListResultV1Schema.parse(await runtime.execute({ actionId: 'machines.services.list',
-            input: { ...target, environmentId: environment.id }, context, canReadEnvironments: async ids => new Set(ids) })),
+        list: async (observation?: NonNullable<ActionExecutorContext['machineServicesListResource']>['observation']) =>
+            MachineServicesListResultV1Schema.parse(await runtime.execute({ actionId: 'machines.services.list',
+                input: { ...target, environmentId: environment.id },
+                context: observation ? { ...context, machineServicesListResource: { observation } } : context,
+                canReadEnvironments: async ids => new Set(ids), admitEnvironmentWatch: async ids => new Set(ids) })),
         async dispose() { await runtime.dispose();
             for (const composeService of composeServices)
                 await fixture.registry.projectManagedServices.resolveEnvironmentService(identity.homeServerIdentityId, serviceFor(composeService))?.dispose();
@@ -1464,21 +1479,95 @@ describe('retained Environment service recovery on first use', () => {
         } finally { await fixture.dispose(); }
     });
 
-    it('does not invent a running service after its native container was removed', async () => {
-        const fixture = await createRestartedEnvironmentFixture('removed');
+    it('reports the removed serving service as not running after daemon restart', async () => {
+        const fixture = await createRestartedEnvironmentFixture('removed', 'plain', undefined, false, true);
         try {
             const listed = await fixture.list();
-            expect(listed.kind).toBe('snapshot');
             if (listed.kind !== 'snapshot') throw new Error('Expected settled service inventory');
-            const retained = listed.services.find(service => service.serviceId === fixture.service.serviceId);
-            if (retained) expect(retained).toMatchObject({ state: 'stopped', native: { phase: 'stopped' } });
-            else expect(listed.services).toEqual([]);
-            const health = await fixture.reads('deployments.health.read', fixture.readInput, fixture.context);
-            expect(health).toMatchObject(retained
-                ? { ok: true, health: 'unhealthy', native: { phase: 'stopped' } }
-                : { ok: false, errorCode: 'service_unavailable' });
+            const removed = listed.services.find(service => service.serviceId === fixture.service.serviceId);
+            expect(removed).toMatchObject({
+                state: 'unhealthy', generation: null, runningCopies: 0,
+                health: { status: 'down', freshness: 'current' },
+                capabilities: { start: false, logs: false },
+            });
+            if (!removed?.health) throw new Error('Expected health for the removed service');
+            expect(deploymentHealthServiceCauseV1('machine-a', { ...removed.health,
+                serviceId: removed.serviceId, name: removed.name })?.state).toBe('notRunning');
+            expect(await fixture.reads('deployments.health.read', fixture.readInput, fixture.context))
+                .toMatchObject({ ok: false, errorCode: 'service_unavailable' });
             const invocations = await fixture.docker.readInvocations();
             expect(invocations.filter(call => call.args.includes('up'))).toHaveLength(1);
+        } finally { await fixture.dispose(); }
+    });
+
+    it.each(['deployments.deploy', 'deployments.backups.restore'])('holds cold absence as unknown while %s owns the Compose project', async kind => {
+        const fixture = await createRestartedEnvironmentFixture('removed', 'plain');
+        try {
+            await machineNativeEffectAdmission.run({ operation: { operationId: kind, kind },
+                keys: [{ kind: 'composeProject', dockerEndpoint: fixture.engineId, projectName: fixture.projectName }] }, async () => {
+                expect(await fixture.list()).toMatchObject({ kind: 'snapshot', services: [
+                    { serviceId: fixture.service.serviceId, state: 'unknown', health: { status: 'unknown', freshness: 'unavailable' } },
+                ] });
+            });
+            expect(await fixture.list()).toMatchObject({ kind: 'snapshot', services: [
+                { serviceId: fixture.service.serviceId, health: { status: 'down', reason: 'not_running' } },
+            ] });
+        } finally { await fixture.dispose(); }
+    });
+
+    it('leaves the old computer empty after the Environment moved to another installation', async () => {
+        const fixture = await createRestartedEnvironmentFixture('removed', 'plainMoved');
+        try {
+            expect(await fixture.list()).toEqual({ kind: 'snapshot', services: [] });
+        } finally { await fixture.dispose(); }
+    });
+
+    it.each(['partly', 'all at once'] as const)('pushes externally removed services on a warm computer (%s)', async removal => {
+        const fixture = await createRestartedEnvironmentFixture('running-pair', 'plain');
+        const lifetime = new AbortController();
+        const pushed: { result: ReturnType<typeof MachineServicesListResultV1Schema.parse>; when: number }[] = [];
+        const expectRemoval = (result: ReturnType<typeof MachineServicesListResultV1Schema.parse>, both: boolean) => {
+            if (result.kind !== 'snapshot') throw new Error('Expected machine service snapshot');
+            expect(result.services).toHaveLength(2);
+            for (const service of ['app', 'worker']) {
+                const row = result.services.find(row => row.serviceId === fixture.serviceFor(service).serviceId);
+                if (both || service === 'worker') {
+                    expect(row).toMatchObject({ state: 'unhealthy', runningCopies: 0, health: { status: 'down', freshness: 'current' } });
+                    if (!row?.health) throw new Error('Expected health for the removed service');
+                    expect(deploymentHealthServiceCauseV1('machine-a', { ...row.health, serviceId: row.serviceId, name: row.name })?.state)
+                        .toBe('notRunning');
+                } else {
+                    expect(row).toMatchObject({ native: { phase: 'running' }, runningCopies: 1 });
+                }
+            }
+        };
+        try {
+            const initial = await fixture.list({ signal: lifetime.signal, accept() {}, retire() {}, invalidate() {},
+                async emit(result) { pushed.push({ result: MachineServicesListResultV1Schema.parse(result), when: performance.now() }); } });
+            expect(initial).toMatchObject({ kind: 'snapshot', services: [
+                { native: { phase: 'running' } }, { native: { phase: 'running' } },
+            ] });
+            const start = performance.now();
+            const both = removal === 'all at once';
+            await fixture.removeNativeServices(...(both ? ['app', 'worker'] : ['worker']));
+            await vi.waitFor(() => {
+                if (!pushed.length) throw new Error('Expected a pushed service snapshot after Docker destroy');
+                expectRemoval(pushed.at(-1)!.result, both);
+            }, { timeout: 5000 });
+            console.info(`Docker destroy to service feed (${removal}): ${Math.round(pushed.at(-1)!.when - start)} ms from removal request`);
+            expectRemoval(await fixture.list(), both);
+            expect((await fixture.docker.readInvocations()).filter(call => call.args.includes('up'))).toHaveLength(1);
+        } finally { lifetime.abort(); await fixture.dispose(); }
+    });
+
+    it('keeps the successful completed Compose job as a retained stopped service', async () => {
+        const fixture = await createRestartedEnvironmentFixture('completed-job', 'plain');
+        try {
+            expect(await fixture.list()).toMatchObject({ kind: 'snapshot', services: [
+                { serviceId: fixture.service.serviceId, native: { phase: 'running' } },
+                { serviceId: fixture.serviceFor('worker').serviceId,
+                    state: 'stopped', native: { phase: 'stopped' }, health: { status: 'down', reason: 'stopped' } },
+            ] });
         } finally { await fixture.dispose(); }
     });
 
@@ -1488,9 +1577,15 @@ describe('retained Environment service recovery on first use', () => {
             const listed = await fixture.list();
             expect(listed).toMatchObject({ kind: 'snapshot', services: [
                 { serviceId: fixture.service.serviceId, state: 'healthy', native: { phase: 'running' } },
+                { serviceId: fixture.serviceFor('worker').serviceId },
             ] });
             if (listed.kind !== 'snapshot') throw new Error('Expected settled service inventory');
-            expect(listed.services.map(service => service.serviceId)).toEqual([fixture.service.serviceId]);
+            expect(listed.services).toHaveLength(2);
+            const missing = listed.services.find(service => service.serviceId === fixture.serviceFor('worker').serviceId);
+            expect(missing).toMatchObject({ generation: null, runningCopies: 0, health: { status: 'down', freshness: 'current' } });
+            if (!missing?.health) throw new Error('Expected health for the removed service');
+            expect(deploymentHealthServiceCauseV1('machine-a', { ...missing.health, serviceId: missing.serviceId, name: missing.name })?.state)
+                .toBe('notRunning');
             expect(await fixture.reads('deployments.health.read', fixture.readInput, fixture.context))
                 .toMatchObject({ ok: true, freshness: 'current', health: 'healthy', native: { phase: 'running' } });
             expect(await fixture.reads('deployments.health.read', { ...fixture.readInput, service: fixture.serviceFor('worker') }, fixture.context))

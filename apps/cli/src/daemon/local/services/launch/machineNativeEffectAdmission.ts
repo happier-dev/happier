@@ -172,6 +172,11 @@ export function createMachineNativeEffectAdmission() {
             }
             return undefined;
         },
+        hasActiveComposeProjectEffect(dockerEndpoint: string, projectName: string): boolean {
+            return [...active].some(entry => (entry.state === 'running' || entry.state === 'settling')
+                && entry.keys.some(key => key.kind === 'composeProject'
+                    && key.dockerEndpoint === dockerEndpoint && key.projectName === projectName));
+        },
         readObservedDockerEngineIds(): readonly string[] {
             // Includes settling/unknown custody, before any event observer has
             // attached and until the canonical native owner retires the effect.
