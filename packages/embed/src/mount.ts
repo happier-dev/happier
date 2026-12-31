@@ -85,10 +85,21 @@ export function mountHappierSession(container: HTMLElement, options: EmbedOption
   const skeleton = document.createElement('div');
   skeleton.setAttribute('aria-hidden', 'true');
   skeleton.style.cssText = `position:absolute;left:50%;transform:translateX(-50%);bottom:${EMBED_PLACEHOLDER_THEME.bottom}px;height:${EMBED_PLACEHOLDER_THEME.height}px;max-width:${EMBED_PLACEHOLDER_THEME.maxWidth}px;width:calc(100% - ${EMBED_PLACEHOLDER_THEME.horizontalInset * 2}px)`;
-  const failure = document.createElement('p');
+  const failure = document.createElement('div');
   failure.hidden = true;
-  failure.textContent = BOOTSTRAP_ERROR_MESSAGE;
-  failure.style.cssText = 'position:absolute;inset:0;display:none;align-items:center;justify-content:center;margin:0;padding:24px;text-align:center';
+  failure.style.cssText = 'position:absolute;inset:0;display:none;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:24px;text-align:center';
+  const failureMessage = document.createElement('p');
+  failureMessage.style.margin = '0';
+  const retry = document.createElement('button');
+  retry.type = 'button';
+  retry.textContent = 'Retry';
+  retry.style.cssText = 'pointer-events:auto;font:inherit;color:inherit;background:none;border:1px solid currentColor;border-radius:8px;padding:8px 14px;cursor:pointer';
+  retry.addEventListener('click', () => {
+    if (disposed || failure.hidden || retry.hidden || !readyPublicKey) return;
+    showLoading();
+    void initialise(readyPublicKey);
+  });
+  failure.append(failureMessage, retry);
   placeholder.append(skeleton, failure);
   root.append(frame, placeholder);
   container.append(root);
@@ -97,7 +108,7 @@ export function mountHappierSession(container: HTMLElement, options: EmbedOption
     frame.style.opacity = '0';
     placeholder.setAttribute('role', 'status');
     placeholder.setAttribute('aria-label', `Loading ${frame.title}`);
-    failure.removeAttribute('role');
+    failureMessage.removeAttribute('role');
     skeleton.hidden = false;
     failure.hidden = true;
     failure.style.display = 'none';
@@ -109,7 +120,12 @@ export function mountHappierSession(container: HTMLElement, options: EmbedOption
       skeleton.hidden = true;
       failure.hidden = false;
       failure.style.display = 'flex';
-      failure.setAttribute('role', 'alert');
+      const keyPending = code === 'session_key_pending';
+      failureMessage.setAttribute('role', 'alert');
+      failureMessage.textContent = keyPending
+        ? "This chat isn't ready yet. Its owner needs to open Happier once."
+        : BOOTSTRAP_ERROR_MESSAGE;
+      retry.hidden = !keyPending;
       frame.style.opacity = '0';
     }
     if (code !== 'frame_unreachable' && currentId !== null) {
@@ -234,7 +250,10 @@ export function mountHappierSession(container: HTMLElement, options: EmbedOption
       pendingCreatedSessionId = null;
       latestRequest = null;
       if (port) send(payload);
-      else if (readyPublicKey) void initialise(readyPublicKey);
+      else if (readyPublicKey) {
+        showLoading();
+        void initialise(readyPublicKey);
+      }
     },
     update(update) {
       if (disposed) return;

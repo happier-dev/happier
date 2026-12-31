@@ -386,6 +386,28 @@ describe('embed host', () => {
     expect(m.onError).toHaveBeenCalledWith('credential_unavailable');
     m.handle.destroy();
   });
+  it('retries the initial credential for a chat waiting for its owner to unlock it', async () => {
+    const m = mount('A');
+    m.getCredential.mockRejectedValueOnce(Object.assign(new Error('Credential unavailable'), { code: 'session_key_pending' }));
+    m.ready();
+    await flush();
+
+    expect(m.onError).toHaveBeenCalledWith('session_key_pending');
+    expect(m.post).not.toHaveBeenCalled();
+    expect(m.container.querySelector('[role="alert"]')?.textContent).toContain('owner needs to open Happier');
+    const retry = m.container.querySelector('button');
+    expect(retry?.textContent).toBe('Retry');
+    retry?.click();
+    await flush();
+
+    expect(m.getCredential).toHaveBeenLastCalledWith({ sessionId: 'A', embedPublicKey: publicKey, reason: 'initial' });
+    expect(m.post).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      payload: { kind: 'init', identity: m.identity, sessionId: 'A', credential },
+    }), 'https://app.happier.dev', [channels[0].port2]);
+    m.receive({ kind: 'state', sessionId: 'A', phase: 'ready' }, 0);
+    expect(m.container.querySelector('button')).toBeNull();
+    m.handle.destroy();
+  });
   it('projects the exact backend-issued credential without exposing its attribution id to the frame', async () => {
     const m = mount('A');
     m.getCredential.mockResolvedValueOnce({ ...credential, tokenId: '00000000-0000-4000-8000-000000000001' });

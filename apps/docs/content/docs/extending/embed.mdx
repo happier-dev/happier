@@ -164,7 +164,8 @@ sealed key on without receiving the opened one.
 
 In 0.3 development, your Happier app gives an embed the key of each encrypted Session
 you allow. It does this when the app starts, reconnects, or saves the embed. Until then the
-SDK answers `session_key_pending`; forward it so your user can see that the Session isn't ready.
+SDK answers `session_key_pending`; forward it, and the frame tells your user that the owner
+needs to open Happier once, with a **Retry** button.
 
 A visitor can read the allowed Session's conversation, title and status, along with approval prompts and the
 model and permission options available to the embed. The Account-wide Session list requires Account access.
