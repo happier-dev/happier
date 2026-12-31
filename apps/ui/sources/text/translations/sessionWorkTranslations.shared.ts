@@ -185,7 +185,7 @@ export const en = {
         without: 'Go on without',
         withoutTold: ({ count, source }: { count: number; source: string }) => `Those ${count} go on without ${source}`,
         withoutMessage: ({ source }: { source: string }) => `Go on without ${source}.`,
-        pieces: ({ count, behind }: { count: number; behind: number }) => `${count} pieces wait${behind === 0 ? '' : `, and ${behind} more come after them`}.`,
+        pieces: ({ count, behind }: { count: number; behind: number }) => `${count} pieces wait${behind === 0 ? '' : `, and ${behind} more ${behind === 1 ? 'comes' : 'come'} after them`}.`,
     },
     failedTogether: {
         title: ({ count }: { count: number }) => `${['Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten'][count - 2] ?? count} failed the same way`,

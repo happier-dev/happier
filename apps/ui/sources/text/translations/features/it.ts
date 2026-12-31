@@ -20185,7 +20185,7 @@ const it: typeof en = {
         without: 'Continua senza',
         withoutTold: ({ count, source }: { count: number; source: string }) => `Queste ${count} continuano senza ${source}`,
         withoutMessage: ({ source }: { source: string }) => `Continua senza ${source}.`,
-        pieces: ({ count, behind }: { count: number; behind: number }) => `${count} parti aspettano${behind === 0 ? '' : `, e altri ${behind} vengono dopo`}.`,
+        pieces: ({ count, behind }: { count: number; behind: number }) => `${count} parti aspettano${behind === 0 ? '' : `, e ${behind === 1 ? 'un’altra viene' : `altre ${behind} vengono`} dopo`}.`,
     },
     failedTogether: {
         title: ({ count }: { count: number }) => `${['Due', 'Tre', 'Quattro', 'Cinque', 'Sei', 'Sette', 'Otto', 'Nove', 'Dieci'][count - 2] ?? count} si sono fermati allo stesso modo`,

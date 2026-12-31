@@ -134,8 +134,14 @@ function SessionWorkUsedReading({ scope, sessionId, workers, omitsJobMembers, jo
     const limit = React.useMemo((): WorkSpendingLimitV1 | null => terms.value === null ? null : JSON.parse(terms.value), [terms.value]);
     const { busy, error, retry, hold } = useWorkHold(lifetime, sessionId);
     const usage = useSessionJobUsage({ ...scope, jobId: sessionId, members, omitsJobMembers, includeContributions: true, limit: limit ?? undefined });
+    const hasFinishedTurn = useStorage(({ sessions, sessionListRowsByServerId }) => workers.some(({ sessionId: id }) => {
+        const relation = readSessionRelationRecord(sessions, id, scope.serverId, sessionListRowsByServerId);
+        return relation !== undefined && readSessionPresentationRecord(relation).latestTurnStatus === 'completed';
+    }), React.useMemo(() => ({ sessions: workers.map(worker => worker.sessionId), sessionListRowsByServerId: [scope.serverId] }), [scope.serverId, workers]));
+    // Before the first turn is through nothing could be counted yet, also of an Agent that does report what it used.
+    const undecided = usage.decision?.status === 'unresolved' && (Boolean(usage.decision.amount) || hasFinishedTurn);
     const row = job ? <><WorkSpendingLimit limit={limit} first={firstWorkSpendingLimit({ rows: usage.contributions ?? NO_ROWS, tokens: usage.tokens.amount, money: usage.money.amount })}
-        used={usage.decision?.amount ?? null} undecided={usage.decision?.status === 'unresolved'} reached={job.reached} paused={job.held} busy={busy} problem={terms.problem ?? error}
+        used={usage.decision?.amount ?? null} undecided={undecided} reached={job.reached} paused={job.held} busy={busy} problem={terms.problem ?? error}
         onChange={job.mine ? next => terms.set?.(next && JSON.stringify(next)) : null} onAllow={() => hold([{ address: job.address, named: { name: job.title } }], null)} />
         {retry ? <WorkNoticeRetry id={job.address.taskId} busy={busy} retry={retry} /> : null}</>
         : job === null && saveAsTasks ? <WorkSpendingLimitNeedsTasks onSave={saveAsTasks} /> : null;

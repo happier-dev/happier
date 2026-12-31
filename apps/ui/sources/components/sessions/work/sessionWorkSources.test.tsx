@@ -492,6 +492,18 @@ describe('the Session Work operation source', () => {
         expect(activity('Finished its turn')).toBe('The page is ready.');
         expect(activity('Two of three drafts fit')).toBe('Two of three drafts fit');
     });
+    it('keeps a failed helper at the time it failed when something reaches its chat later', async () => {
+        const { buildSessionListRenderableFromSession } = await import('@/sync/domains/session/listing/sessionListRenderable');
+        const now = Date.now();
+        const failedAt = now - 3_000_000;
+        const failed = createSessionFixture({ id: 'report', manager: { sessionId: 'lead' }, active: false, activeAt: now,
+            createdAt: failedAt - 1_000, meaningfulActivityAt: now, latestTurnId: 'turn', latestTurnStatus: 'failed', latestTurnStatusObservedAt: failedAt,
+            lastRuntimeIssue: { v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error', occurredAt: failedAt, code: 'acp_turn_failed' } });
+        expect(toWorkReportSessionSource(failed, now).atMs).toBe(failedAt);
+        expect(toWorkReportSessionSource(buildSessionListRenderableFromSession(failed), now).atMs).toBe(failedAt);
+        // Once it works again its time is its own activity.
+        expect(toWorkReportSessionSource({ ...failed, active: true, latestTurnId: 'next', latestTurnStatus: 'in_progress' }, now).atMs).toBe(now);
+    });
     it('says since when a helper at work gave no word, until something comes from it again', async () => {
         const { projectWork } = await import('./workProjection');
         const now = Date.now();

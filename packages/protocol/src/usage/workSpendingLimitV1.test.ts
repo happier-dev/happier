@@ -57,6 +57,14 @@ describe('job spending limit', () => {
       .toEqual({ status: 'reached', amount: 2, bound: 'at_least', response: 'pause' });
   });
 
+  it('leaves the limit undecided while the Agents reported nothing that could be counted', () => {
+    const limit = spending.WorkSpendingLimitV1Schema.parse({ ...moneyLimit, basis: 'tokens', unit: 'total_tokens', amount: '10' });
+    expect(spending.decideWorkSpendingLimitV1(limit, accounting([], ['incomplete_history'], 0)))
+      .toEqual({ status: 'unresolved', amount: 0, bound: 'at_least' });
+    expect(spending.decideWorkSpendingLimitV1(limit, accounting([], ['incomplete_history'], 3)))
+      .toEqual({ status: 'below_limit', amount: 3, bound: 'at_least' });
+  });
+
   it('treats a measured empty population as zero in the selected money basis', () => {
     const limit = spending.WorkSpendingLimitV1Schema.parse(moneyLimit);
     const empty = accounting([], [], 0);

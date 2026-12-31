@@ -98,14 +98,15 @@ export function decideWorkSpendingLimitV1(limit: WorkSpendingLimitV1, accounting
   omitsOtherAccounts = false): WorkSpendingLimitDecisionV1 {
   const measure = workSpendingLimitMeasureV1(limit.basis);
   const { amount, bound, cost } = readWorkUsageMeasurement(accounting, measure, omitsOtherAccounts);
-  if (!accounting || amount === null || !canDecideWorkSpendingLimit(bound)) return { status: 'unresolved', amount, bound };
+  if (!accounting || amount === null || !canDecideWorkSpendingLimit(amount, bound)) return { status: 'unresolved', amount, bound };
   const measured = measure === 'tokens' ? readUsageMoney(accounting.totals.tokens, 'total', amount)
     : cost ? readUsageMoney(cost, 'amountUsd', amount) : usageMoneyFromNumber(amount);
   return decideMeasuredWorkSpendingLimit(limit, measured, amount, bound);
 }
 
-function canDecideWorkSpendingLimit(bound: UsageCoverageTotalBound): boolean {
-  return bound === 'exact' || bound === 'at_least';
+/** "At least nothing" is no measurement: the Agents reported no usage that could be counted. */
+function canDecideWorkSpendingLimit(amount: number, bound: UsageCoverageTotalBound): boolean {
+  return bound === 'exact' || (bound === 'at_least' && amount > 0);
 }
 
 function decideMeasuredWorkSpendingLimit(limit: WorkSpendingLimitV1, measured: ExactUsageMoney,
@@ -221,7 +222,7 @@ export async function checkWorkSpendingLimitV1(
     const bound = omitsOtherAccounts && total.bound === 'exact' ? 'at_least' : total.bound;
     if (total.amount === null) return { status: 'unresolved', amount: null, bound };
     const amount = usageMoneyToNumber(total.amount);
-    if (!canDecideWorkSpendingLimit(bound)) return { status: 'unresolved', amount, bound };
+    if (!canDecideWorkSpendingLimit(amount, bound)) return { status: 'unresolved', amount, bound };
     return decideMeasuredWorkSpendingLimit(limit, total.amount, amount, bound);
   }
   const sessionIds = new Set(members.flatMap(member => member.kind === 'session' ? [member.sessionId] : []));

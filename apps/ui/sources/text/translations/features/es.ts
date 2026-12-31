@@ -20075,7 +20075,7 @@ const es: typeof en = {
         without: 'Seguir sin esto',
         withoutTold: ({ count, source }: { count: number; source: string }) => `Esas ${count} siguen sin ${source}`,
         withoutMessage: ({ source }: { source: string }) => `Sigue sin ${source}.`,
-        pieces: ({ count, behind }: { count: number; behind: number }) => `${count} partes esperan${behind === 0 ? '' : `, y ${behind} más van después`}.`,
+        pieces: ({ count, behind }: { count: number; behind: number }) => `${count} partes esperan${behind === 0 ? '' : `, y ${behind} más ${behind === 1 ? 'va' : 'van'} después`}.`,
     },
     failedTogether: {
         title: ({ count }: { count: number }) => `${['Dos', 'Tres', 'Cuatro', 'Cinco', 'Seis', 'Siete', 'Ocho', 'Nueve', 'Diez'][count - 2] ?? count} fallaron por lo mismo`,

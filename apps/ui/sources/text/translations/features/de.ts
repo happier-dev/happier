@@ -20179,7 +20179,7 @@ const de: typeof en = {
         without: 'Ohne weitermachen',
         withoutTold: ({ count, source }: { count: number; source: string }) => `Diese ${count} machen ohne ${source} weiter`,
         withoutMessage: ({ source }: { source: string }) => `Mach ohne ${source} weiter.`,
-        pieces: ({ count, behind }: { count: number; behind: number }) => `${count} Stücke warten${behind === 0 ? '' : `, danach kommen noch ${behind}`}.`,
+        pieces: ({ count, behind }: { count: number; behind: number }) => `${count} Stücke warten${behind === 0 ? '' : `, danach ${behind === 1 ? 'kommt noch 1' : `kommen noch ${behind}`}`}.`,
     },
     failedTogether: {
         title: ({ count }: { count: number }) => `${['Zwei', 'Drei', 'Vier', 'Fünf', 'Sechs', 'Sieben', 'Acht', 'Neun', 'Zehn'][count - 2] ?? count} sind auf dieselbe Weise gescheitert`,

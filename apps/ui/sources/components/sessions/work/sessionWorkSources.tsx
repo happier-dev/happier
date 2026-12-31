@@ -256,7 +256,10 @@ export function toWorkReportSessionSource(
     const runtime = presentationSource ? readSessionListPresentationRuntime(presentationSource) : session;
     const title = sessionDisplayTitle(display);
     const update = context.workerUpdate;
-    const atMs = resolveSessionListRenderableMeaningfulActivityAt({ ...(presentationSource?.lifecycle ?? session), createdAt: session.createdAt });
+    const failure = readReportFailure(runtime, statusFacts, true);
+    // A failed helper stands at the moment it failed: what reached its chat since is no work of its own.
+    const atMs = failure.failureIssue?.occurredAt
+        ?? resolveSessionListRenderableMeaningfulActivityAt({ ...(presentationSource?.lifecycle ?? session), createdAt: session.createdAt });
     const quiet = update?.wake === 'quiet';
     // Its own computer told the lead that nothing came from it; whatever came since ends that.
     const quietSinceMs = quiet && update.quietV1 && atMs <= update.createdAt ? update.createdAt - update.quietV1.elapsedMs : undefined;
@@ -291,7 +294,7 @@ export function toWorkReportSessionSource(
             || context.lastWord),
         atMs,
         ...(quietSinceMs === undefined ? {} : { quietSinceMs }),
-        ...readReportFailure(runtime, statusFacts, true),
+        ...failure,
         ...(statusFacts.usageLimit && runtime.lastRuntimeIssue ? { limitIssue: runtime.lastRuntimeIssue } : {}),
         statusFacts: update?.workerKind === 'session' ? { ...statusFacts, latestWorkerUpdate: update } : statusFacts,
         stalled: sessionWorkStalledFromStatus(presentationSource?.lifecycle ?? session, statusFacts),
@@ -311,6 +314,7 @@ function toGuestWorkReportSessionSource(
     const row = { ...viewerRow, managedSessions: null, workDisplay: null, workflowHeadline: null, openApprovalObservedAt: null };
     const source = createSessionListPresentationSource(row, { serverId });
     const statusFacts = withReadFailure(readSessionWorkStatusFacts(row, nowMs, source));
+    const failure = readReportFailure(readSessionListPresentationRuntime(source), statusFacts, false);
     const display = readSessionListPresentationDisplay(source);
     return {
         sessionId: row.id,
@@ -321,8 +325,8 @@ function toGuestWorkReportSessionSource(
         agentId: null,
         facts: [],
         createdAt: row.createdAt,
-        atMs: resolveSessionListRenderableMeaningfulActivityAt({ ...source.lifecycle, createdAt: row.createdAt }),
-        ...readReportFailure(readSessionListPresentationRuntime(source), statusFacts, false),
+        atMs: failure.failureIssue?.occurredAt ?? resolveSessionListRenderableMeaningfulActivityAt({ ...source.lifecycle, createdAt: row.createdAt }),
+        ...failure,
         statusFacts,
         stalled: sessionWorkStalledFromStatus(source.lifecycle, statusFacts),
         archived: typeof row.archivedAt === 'number',

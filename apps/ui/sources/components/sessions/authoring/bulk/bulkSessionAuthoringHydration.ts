@@ -5,6 +5,7 @@ import { loadDaemonMergedProjectionCacheEntry } from '@/agents/backendCatalog/lo
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import type { BulkSessionAuthoringHydration } from '@/sync/store/bulkSessionAuthoringFacts';
 import { captureServerCredentialAccountScopeLifetime } from '@/sync/domains/scope/serverCredentialAccountScope';
+import { readSessionResumeCapabilityOptions } from '@/sync/domains/session/input/readSessionResumeCapabilityOptions';
 import { resolveSessionMachineId } from '@/sync/domains/session/external/resolveSessionMachineId';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
@@ -47,22 +48,29 @@ export async function readBulkSessionAuthoringSnapshots(
                         const agentId = resolveAgentIdFromSessionMetadata(metadata);
                         const machineId = resolveSessionMachineId(metadata);
                         const credentials = authority.context.credentials;
-                        if (!agentId || isBundledAgentId(agentId) || !machineId || !credentials) {
+                        if (session.active || !credentials) {
                             loaded.set(key, { session, errorCode: null });
+                            return;
+                        }
+                        const accountLifetime = captureServerCredentialAccountScopeLifetime({ kind: 'bound',
+                            scope: authority.scope, credentialKey: resolveAuthCredentialsScopeKey(credentials) });
+                        // The same facts the message itself is sent with, so a Session that can go on is never skipped.
+                        const resumeOptions = readSessionResumeCapabilityOptions(session, {
+                            serverId: authority.scope.serverId, accountLifetime, ...(machineId ? { machineId } : {}) });
+                        if (!agentId || isBundledAgentId(agentId) || !machineId) {
+                            loaded.set(key, { session, errorCode: null, resumeOptions });
                             return;
                         }
                         // Retry projects the now-current Agent after cutover. The Session's Machine owns
                         // that Agent's lifecycle declaration, including whether it can resume or start.
                         let pending = projectionsByMachine.get(machineId);
                         if (!pending) {
-                            const accountLifetime = captureServerCredentialAccountScopeLifetime({ kind: 'bound',
-                                scope: authority.scope, credentialKey: resolveAuthCredentialsScopeKey(credentials) });
                             pending = loadDaemonMergedProjectionCacheEntry({ machineId, serverId: authority.scope.serverId,
                                 accountLifetime, sections: ['agentsById'], reuseFreshReady: true, signal }).catch(() => null);
                             projectionsByMachine.set(machineId, pending);
                         }
                         const projection = await pending;
-                        loaded.set(key, { session, errorCode: null, resumeOptions: {
+                        loaded.set(key, { session, errorCode: null, resumeOptions: { ...resumeOptions,
                             currentAgentCapabilities: readCurrentProjectedAgentCapabilities({
                                 projection: projection?.kind === 'ready' ? projection.inputs.pluginProjectionV2 : null,
                                 agentId,

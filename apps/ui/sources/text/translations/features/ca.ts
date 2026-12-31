@@ -20176,7 +20176,7 @@ const ca: typeof en = {
         without: 'Continua sense això',
         withoutTold: ({ count, source }: { count: number; source: string }) => `Aquestes ${count} continuen sense ${source}`,
         withoutMessage: ({ source }: { source: string }) => `Continua sense ${source}.`,
-        pieces: ({ count, behind }: { count: number; behind: number }) => `${count} parts esperen${behind === 0 ? '' : `, i ${behind} més van després`}.`,
+        pieces: ({ count, behind }: { count: number; behind: number }) => `${count} parts esperen${behind === 0 ? '' : `, i ${behind} més ${behind === 1 ? 'va' : 'van'} després`}.`,
     },
     failedTogether: {
         title: ({ count }: { count: number }) => `${['Dos', 'Tres', 'Quatre', 'Cinc', 'Sis', 'Set', 'Vuit', 'Nou', 'Deu'][count - 2] ?? count} han fallat de la mateixa manera`,

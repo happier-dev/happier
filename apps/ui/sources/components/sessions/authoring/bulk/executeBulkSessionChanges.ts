@@ -74,7 +74,9 @@ function projectRow(target: BulkChangeTarget, actionId: ActionId, result: Action
         ...(typeof value.reason === 'string' ? { reason: value.reason } : {}),
     };
     if (actionId === 'session.message.send' && value.status !== 'accepted' && value.status !== 'alreadyAccepted' && value.status !== 'replied') {
-        return { target, actionId, result, state: value.status === 'held' ? 'approval_pending' : 'failed',
+        return { target, actionId, result, state: value.status === 'held' ? 'approval_pending'
+            // The sender keeps this message and still delivers it, so nobody is offered to send it again.
+            : value.status === 'outcomeUnknown' ? 'unconfirmed' : 'failed',
             code: typeof value.code === 'string' ? value.code : String(value.status),
             ...(typeof value.reason === 'string' ? { reason: value.reason } : {}) };
     }

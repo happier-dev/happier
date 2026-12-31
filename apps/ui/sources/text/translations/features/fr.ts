@@ -20213,7 +20213,7 @@ const fr: typeof en = {
         without: 'Continuer sans',
         withoutTold: ({ count, source }: { count: number; source: string }) => `Ces ${count} continuent sans ${source}`,
         withoutMessage: ({ source }: { source: string }) => `Continue sans ${source}.`,
-        pieces: ({ count, behind }: { count: number; behind: number }) => `${count} éléments attendent${behind === 0 ? '' : `, et ${behind} autres viennent après`}.`,
+        pieces: ({ count, behind }: { count: number; behind: number }) => `${count} éléments attendent${behind === 0 ? '' : `, et ${behind} ${behind === 1 ? 'autre vient' : 'autres viennent'} après`}.`,
     },
     failedTogether: {
         title: ({ count }: { count: number }) => `${['Deux', 'Trois', 'Quatre', 'Cinq', 'Six', 'Sept', 'Huit', 'Neuf', 'Dix'][count - 2] ?? count} ont échoué de la même façon`,

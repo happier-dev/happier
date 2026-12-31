@@ -20170,7 +20170,7 @@ const pt: typeof en = {
         without: 'Continuar sem isso',
         withoutTold: ({ count, source }: { count: number; source: string }) => `Essas ${count} continuam sem ${source}`,
         withoutMessage: ({ source }: { source: string }) => `Continue sem ${source}.`,
-        pieces: ({ count, behind }: { count: number; behind: number }) => `${count} partes esperam${behind === 0 ? '' : `, e mais ${behind} vêm depois`}.`,
+        pieces: ({ count, behind }: { count: number; behind: number }) => `${count} partes esperam${behind === 0 ? '' : `, e mais ${behind} ${behind === 1 ? 'vem' : 'vêm'} depois`}.`,
     },
     failedTogether: {
         title: ({ count }: { count: number }) => `${['Dois', 'Três', 'Quatro', 'Cinco', 'Seis', 'Sete', 'Oito', 'Nove', 'Dez'][count - 2] ?? count} falharam da mesma forma`,

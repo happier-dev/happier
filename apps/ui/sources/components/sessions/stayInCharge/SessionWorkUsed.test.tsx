@@ -555,6 +555,30 @@ describe('What it used', () => {
         }
     });
 
+    it('says that a limit with nothing counted does not act only once somebody has finished a turn', async () => {
+        const home = await setupHome({ usage: { ...runningTotal, totals: { ...runningTotal.totals, eventCount: 0, tokens: createEmptyUsageTokens() },
+            coverage: { ...runningTotal.coverage, status: 'partial', reasons: ['incomplete_history'], sources: [], missingDimensions: [] } } });
+        try {
+            const lead = report('lead', 'Lead', null, null);
+            const helper = report('helper', 'Visible helper', 'lead', null);
+            const job: WorkSpendingJob = { address: { ownerAccountId: home.scope.accountId, taskId: 'job' }, title: 'Checkout', mine: true, reached: false, held: false,
+                limit: { amount: '100000', unit: 'total_tokens', basis: 'tokens', period: { kind: 'job' }, response: 'pause' } };
+            installJob(home.scope, { lead, helper: { ...helper, latestTurnStatus: 'in_progress' } });
+            const screen = await renderScreenWithHappierUi(<WorkMenu scope={home.scope} job={job} />);
+            await screen.pressByTestIdAsync('work-used-action');
+            await expect.poll(() => screen.findByTestId('session-work-limit-used')).not.toBeNull();
+            expect(screen.findByTestId('session-work-limit-undecided')).toBeNull();
+            expect(screen.getTextContent()).toContain(t('stayInCharge.limitPauseLine'));
+
+            await React.act(async () => installJob(home.scope, { lead, helper: { ...helper, latestTurnStatus: 'completed' } }));
+            await expect.poll(() => screen.getTextContent()).toContain(t('stayInCharge.limitUndecidedUnknown'));
+            expect(screen.getTextContent()).not.toContain(t('stayInCharge.limitPauseLine'));
+            await screen.unmount();
+        } finally {
+            await home.dispose();
+        }
+    });
+
     it('keeps Usage incomplete until the ordinary Home listing has finished', async () => {
         const home = await setupHome({ hasMoreSessions: true });
         try {
