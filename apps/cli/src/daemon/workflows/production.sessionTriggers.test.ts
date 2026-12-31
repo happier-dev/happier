@@ -1759,7 +1759,7 @@ describe('scoped workflow claim admission', () => {
     async ({ viewId, viewRevision, limitReached }) => {
       const triggerId = AutomationTriggerIdSchema.parse('investigate-home-view');
       const request = claim({ ...definition, homeViewCheck: {
-        automationId: 'saved-check', triggerId: 'metric-trigger', granularity: 'day',
+        automationId: 'saved-check', triggerId: AutomationTriggerIdSchema.parse('metric-trigger'), granularity: 'day',
         viewRef: { artifactId: 'saved-view', revision: { headerVersion: 3, bodyVersion: 7 } },
       } });
       const eventRef = HOME_VIEW_CHECK_REACHED_EVENT_REF_V1;
