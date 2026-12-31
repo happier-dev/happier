@@ -16,6 +16,7 @@ import {
 import { readVoiceSessionOwnerMetadataFromState } from '@/voice/shared/readVoiceSessionOwnerMetadata';
 import { resolveSessionAddressFromLocalState } from '@/sync/domains/session/resolveSessionAddressFromLocalState';
 import { normalizeSessionAddress, type SessionAddress } from '@/sync/domains/session/sessionAddress';
+import { areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 
 /** A spoken name carries no reliable capitals, quotes or closing punctuation. */
 export function normalizeVoiceSessionLookupTitle(value: string | null | undefined): string | null {
@@ -117,7 +118,8 @@ export function resolveVoiceSessionReference(
   options?: VoiceSessionCorpusOptions,
 ): VoiceSessionReferenceResolution {
   const sessionId = normalizeNonEmptyString(input.sessionId);
-  const serverId = normalizeNonEmptyString(input.serverId);
+  const rawServerId = normalizeNonEmptyString(input.serverId);
+  const serverId = rawServerId ? (resolveServerProfileScopeIdForIdentifier(rawServerId) || rawServerId) : null;
   const normalizedTitle = normalizeVoiceSessionLookupTitle(input.sessionTitle);
   const hasTitle = normalizeNonEmptyString(input.sessionTitle) !== null;
   if (hasTitle && !normalizedTitle) return { kind: 'none' };
@@ -130,7 +132,9 @@ export function resolveVoiceSessionReference(
 
   if (!sessionId && !hasTitle) return { kind: 'none' };
   const corpus = collectVoiceSessionCorpus(state, options);
-  const rows = serverId ? corpus.rows.filter(row => row.serverId === serverId) : corpus.rows;
+  const rows = serverId
+    ? corpus.rows.filter(row => row.serverId === serverId || areServerProfileIdentifiersEquivalent(row.serverId, serverId))
+    : corpus.rows;
   const titleMatches = hasTitle ? findVoiceSessionTitleMatches(rows, normalizedTitle) : rows;
   const matches = sessionId ? titleMatches.filter(row => row.id === sessionId) : titleMatches;
   if (matches.length > 1) return { kind: 'ambiguous', candidates: matches.map(rowToCandidate) };
