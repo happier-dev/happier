@@ -1,6 +1,8 @@
 import { createAppMapTranslations } from '../appMapTranslations.shared';
 
 export const appMap = createAppMapTranslations({
+    startTitle: 'Scopri cosa sa fare la tua app',
+    startLine: ({ machine }) => machine ? `Un agente la percorre su ${machine} e annota ogni funzione, con un’immagine` : 'Un agente la percorre e annota ogni funzione, con un’immagine',
     goingThrough: ({ app }) => `Esplorazione di ${app}`,
     agentOn: ({ agent, address }) => `${agent} su ${address}`,
     canLeave: 'Puoi andare, continua senza di te',

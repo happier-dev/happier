@@ -17,7 +17,7 @@ export function reviewQaStartSeed(args: Readonly<{
     const step = createReviewTryItStep();
     const tryIt = args.address ? { ...step.tryIt, app: { url: args.address } } : step.tryIt;
     const instructions = args.exploreApp
-        ? ['Use the happier.qa explore-app skill to explore this app and report each feature as you finish it.', args.instructions]
+        ? [args.instructions, 'Use the happier.qa explore-app skill and report each feature as you finish it.']
             .filter(Boolean).join('\n\n')
         : args.instructions ?? '';
     const steps: ReviewDraftStep[] = [{ ...step, tryIt, ...(args.exploreApp ? { instructions } : {}) }];

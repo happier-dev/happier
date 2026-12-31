@@ -4,6 +4,8 @@ const plural = (count: number, one: string, few: string, many: string) => count 
     : count % 10 >= 2 && count % 10 <= 4 && (count % 100 < 12 || count % 100 > 14) ? few : many;
 
 export const appMap = createAppMapTranslations({
+    startTitle: 'Посмотрите, что умеет ваше приложение',
+    startLine: ({ machine }) => machine ? `Агент проходит по нему на ${machine} и записывает каждую функцию, с картинкой` : 'Агент проходит по нему и записывает каждую функцию, с картинкой',
     goingThrough: ({ app }) => `Обзор ${app}`,
     agentOn: ({ agent, address }) => `${agent} на ${address}`,
     canLeave: 'Можно уйти, всё продолжится без вас',

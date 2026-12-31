@@ -1,6 +1,8 @@
 import { createAppMapTranslations } from '../appMapTranslations.shared';
 
 export const appMap = createAppMapTranslations({
+    startTitle: 'アプリでできることを見る',
+    startLine: ({ machine }) => machine ? `エージェントが${machine} でアプリを一通り確認し、機能を画像付きで書き出します` : 'エージェントがアプリを一通り確認し、機能を画像付きで書き出します',
     goingThrough: ({ app }) => `${app} を見てまわっています`,
     agentOn: ({ agent, address }) => `${agent}（${address}）`,
     canLeave: '離れても、このまま続きます',

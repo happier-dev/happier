@@ -150,7 +150,8 @@ it('opens global Review authoring in the existing modal and closes it when its A
         expect(vi.mocked(Modal.show).mock.calls.at(-1)?.[0]).toMatchObject({
             props: { sessionId: null, serverId: scope.serverId, workspace: { machineId: 'qa-machine', cwd: '/checkout/ledger' },
                 draft: { ...input, scope: 'repository', cwd: '/checkout/ledger', instructions: expect.stringContaining('Start with payments.'),
-                    steps: [expect.objectContaining({ kind: 'try', instructions: expect.stringContaining('explore-app'),
+                    // The person's own words come first: the start shows only the beginning.
+                    steps: [expect.objectContaining({ kind: 'try', instructions: expect.stringMatching(/^Start with payments\.[^]*explore-app/),
                         tryIt: expect.objectContaining({ app: { url: 'http://localhost:5173' } }) })] } },
         });
         expect(getSessionDraftSnapshot(scope, { kind: 'session', sessionId: 's1' })).toBeNull();

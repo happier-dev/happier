@@ -1797,8 +1797,10 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     const sheetHeadChange = props.sheet?.onHeadChange;
     const headMachine = machine.name;
     // A plain review's lead names the folder it reads; with testers it says what the sheet's head says.
-    const testersWords = reviewKind === 'qa' || reviewKind === 'reviewAndTry' ? reviewStartHeadWords({ kind: reviewKind, machine: headMachine }) : null;
-    React.useLayoutEffect(() => { if (reviewKind) sheetHeadChange?.({ kind: reviewsDocument ? 'document' : reviewKind, machine: headMachine }); }, [headMachine, reviewKind, reviewsDocument, sheetHeadChange]);
+    // Testers alone on the whole repository have no changes to try: they go through the app.
+    const headKind = reviewKind === 'qa' && actionInput.scope === 'repository' ? 'app' as const : reviewKind;
+    const testersWords = headKind === 'qa' || headKind === 'app' || headKind === 'reviewAndTry' ? reviewStartHeadWords({ kind: headKind, machine: headMachine }) : null;
+    React.useLayoutEffect(() => { if (headKind) sheetHeadChange?.({ kind: reviewsDocument ? 'document' : headKind, machine: headMachine }); }, [headKind, headMachine, reviewsDocument, sheetHeadChange]);
     // The sheet's Machine is its footer's one chip beside Start, on every width (plan 04 Start anatomy; lab `start-sheet`).
     // A folder the person chooses, with its checkout, leads the body: the footer has room for one chip. A host's selector
     // (a Hunt's) keeps the whole place in its body, beside the choices it returns (U8 R9 B2). With no starting place the

@@ -79,6 +79,7 @@ import { reviewViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { ReviewTryItApp } from '@/components/reviews/start/ReviewTryItApp';
+import { createReviewTryItStep } from '@/components/reviews/start/reviewTryItDraft';
 import { ContextualStartLead } from '@/components/sessions/authoring/ContextualStartLead';
 import { snapshotSessionRolesAtSpawnV1, type SessionCrewRowV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { EMPTY_SESSION_SETUP } from '@/components/sessions/authoring/customAgent/setupAuthoringSelection';
@@ -5626,6 +5627,12 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         expect(startFoot()).toBe(t('reviewWalkthrough.start.tryIt.testerNeeded'));
         // What testers get when the person writes nothing is about trying, not about reading a change.
         expect(composer().emptyInputText).toBe(t('reviewWalkthrough.start.tryIt.defaultInstructions'));
+    });
+    it('says in its heading that testers go through the whole app when no change is under test', async () => {
+        await mount({ intent: 'review', initialActionInput: { scope: 'repository', cwd: '/repo', reviewers: [], steps: [createReviewTryItStep()] } });
+        const lead = screen.findByType(ContextualStartLead).props;
+        expect(lead.title).toBe('appMap.startTitle');
+        expect(lead.description).toMatch(/^appMap\.startLine/);
     });
     it('keeps a Try it step and its app when the draft reopens, and starts what it shows', async () => {
         // A Session keeps its start draft; a Review started without one begins anew.

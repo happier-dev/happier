@@ -1,6 +1,8 @@
 import { createAppMapTranslations } from '../appMapTranslations.shared';
 
 export const appMap = createAppMapTranslations({
+    startTitle: '看看你的应用能做什么',
+    startLine: ({ machine }) => machine ? `代理会在 ${machine} 上逐一查看应用，并写下每项功能，附上图片` : '代理会逐一查看应用，并写下每项功能，附上图片',
     goingThrough: ({ app }) => `正在浏览 ${app}`,
     agentOn: ({ agent, address }) => `${agent}，位于 ${address}`,
     canLeave: '你可以离开，它会继续进行',

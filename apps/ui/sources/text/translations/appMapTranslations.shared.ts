@@ -1,5 +1,7 @@
 /** What an app can do: going through it, correcting what was found, and keeping it in the project (QA lab `qmap`). */
 export type AppMapCopy = Readonly<{
+    startTitle: string;
+    startLine: (params: Readonly<{ machine: string | null }>) => string;
     goingThrough: (params: Readonly<{ app: string }>) => string;
     agentOn: (params: Readonly<{ agent: string; address: string }>) => string;
     canLeave: string;
