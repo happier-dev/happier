@@ -5632,6 +5632,54 @@ describe('Account Action placement through the executable dispatcher', () => {
     });
 
     it.each([
+        { label: 'mounted page', activeOwnHostedUi: true as const, surface: 'ui' as const },
+        { label: 'non-mounted caller', activeOwnHostedUi: undefined, surface: 'plugin' as const },
+    ])('returns a nested approval receipt to the $label caller', async ({ activeOwnHostedUi, surface }) => {
+        const { executeContributedActionAtRuntimeHost } = await import('./accountActionPlacement');
+        const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+        const home = rpcHomes.get('server-client-action')!;
+        const lifetime = clientAccountLifetime(home.id);
+        const action = { pluginId: 'acme.releases', localId: 'publish' };
+        const requestId = `account-nested-handoff-${surface}`;
+        const execute = vi.fn(() => ({
+            kind: 'approval_request_created', artifactId: 'pending-handoff-approval', actionId: 'session.input.handoff',
+        }));
+        const boundary = await createExternalActionAccountHttpBoundary({ serverUrl: 'https://server-client-action',
+            serverIdentityId: 'srv_client_action', accountId: lifetime.scope.accountId, machineId: 'machine-local',
+            actionId: 'action.invoke', tokenEpoch: 0, execute,
+        });
+        network.setHttpResponder(async (url, init) => await boundary.handle(new URL(String(url)), init)
+            ?? createEmptyAccountBootstrapHttpResponse(new URL(String(url)).pathname, init));
+        try {
+            await expect(executeContributedActionAtRuntimeHost({ accountScope: lifetime.scope, action,
+                execution: { target: 'account', account: { artifactId: 'fixture', exportName: 'handoff' } }, input: {},
+                ...(activeOwnHostedUi === undefined ? {} : { activeOwnHostedUi }),
+                context: { surface, authority: 'account_automation', actionRequestId: requestId, actionCaller: { kind: 'plugin', pluginId: action.pluginId, contributionLocalId: action.localId },
+                    externalActionTarget: { kind: 'machine', machineId: boundary.machine.id } },
+                signal: new AbortController().signal, executeLocal: () => { throw new Error('Expected relay'); },
+            })).resolves.toEqual({ kind: 'approval_request_created', artifactId: 'pending-handoff-approval', actionId: 'session.input.handoff' });
+            expect(execute).toHaveBeenCalledOnce();
+        } finally { lifetime.retire(); }
+    });
+
+    it('returns a nested approval receipt from direct local placement', async () => {
+        const { executeContributedActionAtRuntimeHost } = await import('./accountActionPlacement');
+        const home = rpcHomes.get('server-client-action')!;
+        const lifetime = clientAccountLifetime(home.id);
+        try {
+            const result = executeContributedActionAtRuntimeHost({ accountScope: lifetime.scope,
+                action: { pluginId: 'acme.releases', localId: 'publish' },
+                execution: { target: 'account', invokingUi: true, account: { artifactId: 'fixture', exportName: 'publish' } }, input: {},
+                context: { surface: 'plugin', authority: 'account_automation' },
+                signal: new AbortController().signal, executeLocal: () => ({
+                    kind: 'approval_request_created', artifactId: 'direct-nested-approval', actionId: 'session.input.handoff',
+                }),
+            });
+            expect(result).toEqual({ kind: 'approval_request_created', artifactId: 'direct-nested-approval', actionId: 'session.input.handoff' });
+        } finally { lifetime.retire(); }
+    });
+
+    it.each([
         { code: 'plugin_action_current_intent_unavailable', actionHandlerInvocation: 'notStarted', kind: 'refused' },
         { code: 'plugin_action_outcome_unknown', actionHandlerInvocation: undefined, kind: 'uncertain' },
     ] as const)('retains the daemon dispatch evidence for a nested source refusal ($kind)', async ({ code, actionHandlerInvocation, kind }) => {

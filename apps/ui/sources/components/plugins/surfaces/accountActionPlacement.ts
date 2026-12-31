@@ -5,7 +5,7 @@ import { randomUUID } from '@/platform/randomUUID';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { readPluginActionFailureAuthorPayload, readPluginActionFailureHandlerInvocation } from '@happier-dev/protocol/plugins/actions/invocation';
 import { createPluginActionHandlerNotStartedError } from '@happier-dev/cli-common/plugins/registration/actionHandlerInvocation';
-import { ActionExecuteResultSchema, actionTargetUnavailable } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionApprovalRequestCreatedResultSchema, ActionExecuteResultSchema, actionTargetUnavailable } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionDefinitionSummaryV1 } from '@happier-dev/protocol/actions/actionDefinitionV1';
 import { readContributedActionReview } from '@happier-dev/protocol/actions/executor/approvalPreparation';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
@@ -137,6 +137,10 @@ export function executeContributedActionAtRuntimeHost(params: ContributedActionR
                 const parsed = ActionExecuteResultSchema.safeParse(response);
                 if (parsed.success && !parsed.data.ok) {
                     return { ...parsed.data, requestId: parsed.data.requestId ?? context.actionRequestId ?? undefined };
+                }
+                const approval = ActionApprovalRequestCreatedResultSchema.safeParse(response);
+                if (approval.success && approval.data.actionId !== ACTION_INVOKE_ACTION_ID_V1) {
+                    return { ok: true, result: approval.data } as const;
                 }
                 return await resumeActionExecutionResult({ result: { ok: true, result: response },
                     actionId: ACTION_INVOKE_ACTION_ID_V1, actionInput: input, requestId: context.actionRequestId ?? undefined,
