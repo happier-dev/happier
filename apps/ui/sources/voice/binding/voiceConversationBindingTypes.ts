@@ -1,3 +1,4 @@
+import type { VoiceConversationMemorySnapshot } from '@/voice/persistence/voiceTranscriptMemory';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 
@@ -12,8 +13,8 @@ export type VoiceConversationTranscriptMode = 'native_session' | 'synthetic';
 
 /** Person-selected conversation identity, carried with Start rather than saved as a preference. */
 export type VoiceConversationSelection =
-    | Readonly<{ kind: 'new'; creationKey: string; authoredIntentKey?: string }>
-    | Readonly<{ kind: 'continue'; conversationSessionAddress: SessionAddress }>;
+    | Readonly<{ kind: 'new'; creationKey: string; authoredIntentKey?: string; memorySnapshot?: VoiceConversationMemorySnapshot }>
+    | Readonly<{ kind: 'continue'; conversationSessionAddress: SessionAddress; memorySnapshot?: VoiceConversationMemorySnapshot }>;
 
 export type VoiceSessionBinding = Readonly<{
     adapterId: string;

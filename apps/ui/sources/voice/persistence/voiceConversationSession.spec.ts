@@ -53,7 +53,15 @@ import { createMachineFixture, createMachineReadBatchResponseFixture, createPlai
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createSessionRunnerRuntimeStatusFixture } from '@/dev/testkit/fixtures/sessionRunnerRuntimeFixtures';
 import { createSessionProviderBindingFingerprintV1, SessionProviderBindingMetadataV1Schema } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
-import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import {
+  createAccountEncryptionCurrentnessFixtureForCredentials,
+  createPlainAccountEncryptionCurrentnessFixture,
+} from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
+import { encodeBase64 } from '@/encryption/base64';
+import { encodeAccountStoredJsonContent } from '@/sync/encryption/accountStoredJsonContent';
+import { decodeBase64StoredJsonContentEnvelope } from '@/sync/encryption/base64StoredJsonContent';
+import { VOICE_TRANSCRIPT_MEMORY_KV_KEY } from '@happier-dev/protocol/account/accountJsonKv';
 import { TeamCredentialProviderModelSelectionV1Schema } from '@happier-dev/protocol/teams';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { clearDaemonMergedProjectionCacheForTests } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
@@ -95,6 +103,9 @@ let state: TestState;
 let homeId = '';
 let runActionBoundaries: Awaited<ReturnType<typeof createRetainedVoiceAgentActionHttpBoundaries>> = [];
 const transcriptMemory = createAccountKvHttpFixture();
+let accountEncryption: Awaited<ReturnType<typeof createEncryptionFromAuthCredentials>> | null = null;
+let accountCurrentness = createPlainAccountEncryptionCurrentnessFixture();
+let holdTranscriptMemoryRead: Promise<void> | undefined;
 const spawnHttpBoundaries = new Map<string, Awaited<ReturnType<typeof createExternalActionAccountHttpBoundary>>>();
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>>;
 const sessionRecords = new Map<string, ReturnType<typeof sessionWireRecord>>();
@@ -212,6 +223,9 @@ async function respondToServerRequest(input: RequestInfo | URL, init?: RequestIn
       if (reply) return reply;
     }
   }
+  if (path === '/v1/kv/bulk' && JSON.parse(String(init?.body)).keys.includes(VOICE_TRANSCRIPT_MEMORY_KV_KEY)) {
+    await holdTranscriptMemoryRead;
+  }
   if (path.startsWith('/v1/kv')) {
     const reply = await transcriptMemory.handleFetch(input, init);
     if (reply) return reply;
@@ -226,13 +240,15 @@ async function respondToServerRequest(input: RequestInfo | URL, init?: RequestIn
   }
   if (path === '/v2/cursor') return json({ cursor: 0, changesFloor: 0 });
   if (path === '/v2/changes') return json({ changes: [], nextCursor: 0 });
-  if (path === '/v1/account/encryption') return json({ mode: 'plain', updatedAt: 0 });
+  if (path === '/v1/account/encryption') return json({ mode: accountCurrentness.mode, updatedAt: accountCurrentness.updatedAt });
   if (path === '/v1/account/profile') return json(AccountProfileSchema.parse({ id: 'account-1' }));
   if (path === '/v1/home/governance/get' && init?.method === 'POST') {
     return json(HomeSessionDefaultsProjectionV1Schema.parse({ homeDefaults: null }));
   }
-  if (path === '/v2/account/settings') return json({ content: { t: 'plain', v: state.settings }, version: 1 });
-  if (path === '/v1/account/encryption/currentness') return json(createPlainAccountEncryptionCurrentnessFixture());
+  if (path === '/v2/account/settings') return json({ content: accountEncryption
+    ? { t: 'encrypted', c: await accountEncryption.encryptRaw(state.settings) }
+    : { t: 'plain', v: state.settings }, version: 1 });
+  if (path === '/v1/account/encryption/currentness') return json(accountCurrentness);
   if (path === '/v1/account/entity-rows/connected-accounts/purposes') {
     purposeCatalogReads += 1;
     if (purposeCatalogNetworkDown) throw new TypeError('Failed to fetch');
@@ -257,7 +273,7 @@ async function respondToServerRequest(input: RequestInfo | URL, init?: RequestIn
   const machineAccess = /^\/v1\/machines\/([^/]+)\/access$/.exec(path);
   if (machineAccess) {
     const custodian = { accountId: 'account-1', displayName: 'Voice Account' };
-    const access = { custodian, role: 'manage', resourceMode: 'plain', accessState: 'ready' };
+    const access = { custodian, role: 'manage', resourceMode: accountCurrentness.mode, accessState: 'ready' };
     return json(MachineAccessGrantsListResponseV1Schema.parse({ machineId: decodeURIComponent(machineAccess[1]),
       custodian, access, canManage: true, grants: [], ownDirectGrant: false, ownAccessSources: [] }));
   }
@@ -329,19 +345,32 @@ async function respondToServerRequest(input: RequestInfo | URL, init?: RequestIn
   if (path === '/v1/machines' || path === '/v1/machines/read-batch' || machineDetail) {
     const defaults = createMachineFixture().metadata!;
     const boundaries = new Map(await Promise.all(Object.keys(state.machines).map(async id => [id, await spawnHttpBoundary(id)] as const)));
-    const machines = Object.values(state.machines).map(machine => ({
-    ...createPlainMachineRowFixture({ id: machine.id, accountId: 'account-1' }),
-    ...machine, seq: machine.seq ?? 1, createdAt: 1, updatedAt: 1, activeAt: machine.activeAt ?? Date.now(),
-    metadataVersion: machine.metadataVersion ?? 1, daemonStateVersion: 0,
-    // Bootstrap can read before loadConversationSession normalizes the client
-    // fixture. Publish the same complete Machine content at both times.
-    metadata: machine.metadata ? encodePlainMachineStoredContent({
-      host: defaults.host, platform: defaults.platform, happyCliVersion: defaults.happyCliVersion,
-      homeDir: '', happyHomeDir: '', ...machine.metadata,
-    }) : null,
-    daemonState: null, dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
-    installationId: boundaries.get(machine.id)!.machine.installationId,
-    installationPublicKey: boundaries.get(machine.id)!.machine.installationPublicKey,
+    const machines = await Promise.all(Object.values(state.machines).map(async machine => {
+      const row = createPlainMachineRowFixture({ id: machine.id, accountId: 'account-1' });
+      const metadata = machine.metadata ? { host: defaults.host, platform: defaults.platform,
+        happyCliVersion: defaults.happyCliVersion, homeDir: '', happyHomeDir: '', ...machine.metadata } : null;
+      const encryption = accountEncryption;
+      const key = new Uint8Array(32).fill(11);
+      if (encryption && !encryption.getMachineEncryption(machine.id)) {
+        await encryption.initializeMachines(new Map([[machine.id, key]]));
+      }
+      return {
+        ...row,
+        ...machine, seq: machine.seq ?? 1, createdAt: 1, updatedAt: 1, activeAt: machine.activeAt ?? Date.now(),
+        metadataVersion: machine.metadataVersion ?? 1, daemonStateVersion: 0,
+        // Bootstrap can read before loadConversationSession normalizes the client
+        // fixture. Publish the same complete Machine content at both times.
+        metadata: !metadata ? null : encryption
+          ? await encryption.getMachineEncryption(machine.id)!.encryptMetadata(metadata)
+          : encodePlainMachineStoredContent(metadata),
+        access: { ...row.access, resourceMode: accountCurrentness.mode },
+        daemonState: null,
+        dataEncryptionKey: encryption
+          ? encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'machine' }))
+          : MACHINE_PLAIN_DATA_KEY_MARKER,
+        installationId: boundaries.get(machine.id)!.machine.installationId,
+        installationPublicKey: boundaries.get(machine.id)!.machine.installationPublicKey,
+      };
     }));
     if (path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init?.body,
       id => machines.find(machine => machine.id === id) ?? null);
@@ -360,14 +389,17 @@ installDisconnectedServerSocketBoundary(socket => {
       const separator = request.method.indexOf(':');
       const targetId = request.method.slice(0, separator);
       const method = request.method.slice(separator + 1);
+      const machineEncryption = typeof request.params === 'string' ? accountEncryption?.getMachineEncryption(targetId) : null;
+      const decodedParams = machineEncryption && typeof request.params === 'string'
+        ? await machineEncryption.decryptRaw(request.params) : request.params;
       const result = method === 'session.agentRealtime.inspect'
         || method === SESSION_RPC_METHODS.EXECUTION_RUN_GET
         || method === SESSION_RPC_METHODS.EXECUTION_RUN_LIST
         || method === SESSION_RPC_METHODS.EXECUTION_RUN_STOP
         ? await sessionRpcResponse({ sessionId: targetId, serverId: homeId,
-          method, payload: request.params })
-        : await dispatchMachineRpc({ machineId: targetId, serverId: homeId, method, payload: request.params });
-      return { ok: true, result };
+          method, payload: decodedParams })
+        : await dispatchMachineRpc({ machineId: targetId, serverId: homeId, method, payload: decodedParams });
+      return { ok: true, result: machineEncryption ? await machineEncryption.encryptRaw(result) : result };
     }
     if (event !== 'update-metadata') throw new Error(`Unexpected socket event: ${event}`);
     return { result: 'success', version: payload.expectedVersion + 1, metadata: payload.metadata };
@@ -461,6 +493,12 @@ async function restoreAccount(account: Partial<Pick<Parameters<typeof restoreSer
   spawnHttpBoundaries.clear();
   runActionBoundaries = [];
   transcriptMemory.reset();
+  holdTranscriptMemoryRead = undefined;
+  accountCurrentness = account.credentials
+    ? createAccountEncryptionCurrentnessFixtureForCredentials(account.credentials)
+    : createPlainAccountEncryptionCurrentnessFixture();
+  accountEncryption = accountCurrentness.mode === 'e2ee' && account.credentials
+    ? await createEncryptionFromAuthCredentials(account.credentials) : null;
   metadataPatchStatuses.length = 0;
   runnerInitWritesBeforePatch = 0;
   omitCommittedVoiceBirth = false;
@@ -634,6 +672,30 @@ function enableBundledCodexAgentOnlyProjection(): void {
   });
 }
 
+async function seedRememberedVoiceCarrier(id: string) {
+  const value = await encodeAccountStoredJsonContent({ mode: accountCurrentness.mode, encryption: accountEncryption,
+    value: { v: 1, epoch: 0, lastConversationIds: { 'machine:machine-1': id } } });
+  await transcriptMemory.handleFetch('https://voice-conversation.example.test/v1/kv', { method: 'POST',
+    body: JSON.stringify({ mutations: [{ key: VOICE_TRANSCRIPT_MEMORY_KV_KEY, version: -1, value }] }) });
+}
+
+function readPlainVoiceMemory() {
+  const value = transcriptMemory.read(VOICE_TRANSCRIPT_MEMORY_KV_KEY)?.value;
+  const envelope = value ? decodeBase64StoredJsonContentEnvelope(value) : null;
+  return envelope?.t === 'plain' ? envelope.v : undefined;
+}
+
+function voiceMemoryReads() {
+  return transcriptMemory.readRequests().filter(({ path }) => path === '/v1/kv/bulk').length;
+}
+
+function homeVoiceCarrier(id: string, metadataLayoutVersion: 0 | 1 = 0) {
+  return sessionWireRecord(createSessionFixture({ id, metadataLayoutVersion, active: true, presence: 'online',
+    metadata: { ...voiceFixtureMetadataDefaults, machineId: 'machine-1',
+      systemSessionV1: { v: 1, key: 'voice_conversation', hidden: true },
+      voiceConversationScopeV1: { v: 1, kind: 'voice_home' } } }));
+}
+
 describe('ensureVoiceConversationSessionForVoiceHome', () => {
   beforeEach(async () => {
     useVoiceTargetStore.setState({ autoTargetMachineByScope: {}, primaryActionSessionAddress: null, lastFocusedSessionAddress: null });
@@ -716,6 +778,116 @@ describe('ensureVoiceConversationSessionForVoiceHome', () => {
     await restoreAccount();
     listResponse.mockClear();
     sessionDetailResponse.mockClear();
+  });
+
+  it.each(['plain', 'e2ee'] as const)('S316 continues a remembered carrier beyond 250 newer Sessions in a %s Account', async (mode) => {
+    if (mode === 'e2ee') {
+      await connection.dispose();
+      await restoreAccount({ credentials: {
+        token: createAccountTokenForTests('account-1', { currentAccount: true }),
+        secret: encodeBase64(new Uint8Array(32).fill(7), 'base64url'),
+      } });
+      listResponse.mockClear();
+    }
+    const carrierId = 'older-voice-conversation';
+    const newerSessions = Array.from({ length: 250 }, (_, index) =>
+      sessionWireRecord(createSessionFixture({ id: `newer-${index}`, createdAt: index + 10, updatedAt: index + 10 })));
+    sessionListWireOverride = createSessionListSourceFixture({ sessions: newerSessions.slice(0, 200),
+      hasNext: true, nextCursor: 'second-page' });
+    sessionRecords.set(carrierId, homeVoiceCarrier(carrierId));
+    await seedRememberedVoiceCarrier(carrierId);
+    const readsBefore = voiceMemoryReads();
+    const { ensureVoiceConversationSessionForVoiceHome } = await loadConversationSession();
+    await expect(ensureVoiceConversationSessionForVoiceHome()).resolves.toBe(carrierId);
+    expect(spawnResponse).not.toHaveBeenCalled();
+    expect(voiceMemoryReads() - readsBefore).toBe(1);
+    expect(listResponse).toHaveBeenCalledTimes(1);
+    expect(transcriptMemory.read(VOICE_TRANSCRIPT_MEMORY_KV_KEY)?.version).toBe(0);
+  });
+
+  it('S316 replaces a deleted carrier, remembers an explicit New, and clears both on Forget', async () => {
+    await seedRememberedVoiceCarrier('deleted-carrier');
+    const { ensureVoiceConversationSessionForVoiceHome } = await loadConversationSession();
+    await expect(ensureVoiceConversationSessionForVoiceHome()).resolves.toBe('voice-home-session');
+    await expect.poll(readPlainVoiceMemory).toEqual({ v: 1, epoch: 0,
+      lastConversationIds: { 'machine:machine-1': 'voice-home-session' } });
+    expect(voiceMemoryReads()).toBe(1);
+    spawnResponse.mockImplementationOnce(async ({ machineId, directory }) => {
+      state.sessions['explicit-new-carrier'] = { id: 'explicit-new-carrier', active: true,
+        metadata: { machineId, path: directory } };
+      return { type: 'success', sessionId: 'explicit-new-carrier' };
+    });
+    await expect(ensureVoiceConversationSessionForVoiceHome(null, undefined, {
+      kind: 'new', creationKey: 's316-explicit-new',
+    })).resolves.toBe('explicit-new-carrier');
+    await expect.poll(readPlainVoiceMemory).toEqual({ v: 1, epoch: 0,
+      lastConversationIds: { 'machine:machine-1': 'explicit-new-carrier' } });
+    const { invalidatePersistentVoiceTranscript } = await import('./invalidatePersistentVoiceTranscript');
+    await expect(invalidatePersistentVoiceTranscript(state.settingsScope ?? null)).resolves.toBe(1);
+    expect(readPlainVoiceMemory()).toEqual({ v: 1, epoch: 1 });
+  });
+
+  it('S316 keeps the two computers’ conversation IDs through separate cold Starts', async () => {
+    state.machines['machine-2'] = { ...state.machines['machine-1'], id: 'machine-2' };
+    state.settings.voice.executionMachine = { mode: 'fixed', machineId: 'machine-1' };
+    const { ensureVoiceConversationSessionForVoiceHome } = await loadConversationSession();
+    await expect(ensureVoiceConversationSessionForVoiceHome()).resolves.toBe('voice-home-session');
+    await expect.poll(readPlainVoiceMemory).toEqual({ v: 1, epoch: 0,
+      lastConversationIds: { 'machine:machine-1': 'voice-home-session' } });
+    state.settings.voice.executionMachine.machineId = 'machine-2';
+    spawnResponse.mockImplementationOnce(async ({ machineId, directory }) => {
+      state.sessions['other-machine-carrier'] = { id: 'other-machine-carrier', active: true,
+        metadata: { machineId, path: directory } };
+      return { type: 'success', sessionId: 'other-machine-carrier' };
+    });
+    await loadConversationSession();
+    await expect(ensureVoiceConversationSessionForVoiceHome()).resolves.toBe('other-machine-carrier');
+    await expect.poll(readPlainVoiceMemory).toEqual({ v: 1, epoch: 0, lastConversationIds: {
+      'machine:machine-1': 'voice-home-session', 'machine:machine-2': 'other-machine-carrier',
+    } });
+    state.sessions = {};
+    sessionListWireOverride = createSessionListSourceFixture({ sessions: [] });
+    for (const [machineId, carrierId] of [['machine-1', 'voice-home-session'], ['machine-2', 'other-machine-carrier']]) {
+      state.settings.voice.executionMachine.machineId = machineId;
+      await loadConversationSession();
+      await expect(ensureVoiceConversationSessionForVoiceHome()).resolves.toBe(carrierId);
+    }
+    expect(spawnResponse).toHaveBeenCalledTimes(2);
+  });
+
+  it('S316 starts from the first page without awaiting KV and skips remembered IDs for New or memory Off', async () => {
+    const carrier = homeVoiceCarrier('listed-carrier', 1);
+    sessionRecords.set(carrier.id, carrier);
+    sessionListWireOverride = createSessionListSourceFixture({ sessions: [carrier] });
+    await seedRememberedVoiceCarrier(carrier.id);
+    const { ensureVoiceConversationSessionForVoiceHome } = await loadConversationSession();
+    const releaseRead = createDeferred<void>();
+    holdTranscriptMemoryRead = releaseRead.promise;
+    try {
+      await expect(ensureVoiceConversationSessionForVoiceHome()).resolves.toBe(carrier.id);
+      expect(voiceMemoryReads()).toBe(0);
+    } finally {
+      holdTranscriptMemoryRead = undefined;
+      releaseRead.resolve(undefined);
+    }
+    await expect.poll(voiceMemoryReads).toBe(1);
+    const agent = state.settings.voice.providers.local_conversation.config.agent;
+    agent.transcript = { persistenceMode: 'ephemeral' };
+    sessionListWireOverride = createSessionListSourceFixture({ sessions: [] });
+    await loadConversationSession();
+    await expect(ensureVoiceConversationSessionForVoiceHome()).resolves.toBe('voice-home-session');
+    expect(voiceMemoryReads()).toBe(1);
+    agent.transcript.persistenceMode = 'persistent';
+    agent.rootSessionPolicy = 'new';
+    spawnResponse.mockImplementationOnce(async ({ machineId, directory }) => {
+      state.sessions['policy-new-carrier'] = { id: 'policy-new-carrier', active: true,
+        metadata: { machineId, path: directory } };
+      return { type: 'success', sessionId: 'policy-new-carrier' };
+    });
+    await loadConversationSession();
+    await expect(ensureVoiceConversationSessionForVoiceHome()).resolves.toBe('policy-new-carrier');
+    expect(voiceMemoryReads()).toBe(1);
+    expect(transcriptMemory.read(VOICE_TRANSCRIPT_MEMORY_KV_KEY)?.version).toBe(0);
   });
 
   it('cold Voice Home birth commits the initial binding and scope without PATCH conflicts', async () => {

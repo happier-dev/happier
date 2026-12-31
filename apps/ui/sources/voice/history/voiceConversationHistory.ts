@@ -25,6 +25,7 @@ export function readVoiceConversationHistory(state: Pick<StorageState, 'sessions
         nativeCarrierOnly?: boolean;
         isSessionVisible?: SessionRecordingVisibility;
         runningOnly?: boolean;
+        excludeArchived?: boolean;
     }>) {
     let readableDisplays = true;
     const conversations = new Map<string, Readonly<{
@@ -39,7 +40,7 @@ export function readVoiceConversationHistory(state: Pick<StorageState, 'sessions
         if (options && !areServerProfileIdentifiersEquivalent(serverId, options.serverId)) continue;
         const pageRows = options?.sessionIds ? [...options.sessionIds].map(id => rows[id]) : Object.values(rows);
         for (const row of pageRows) {
-            if (!row || (options?.runningOnly && row.active !== true)) continue;
+            if (!row || (options?.runningOnly && row.active !== true) || (options?.excludeArchived && row.archivedAt != null)) continue;
             if (!isSessionAccessOwner(row.access, row.accessLevel)) continue;
             if (row.metadata === null || row.metadataUnavailable === true) readableDisplays = false;
             const address = normalizeSessionAddress(options?.serverId ?? serverId, row.id);
@@ -69,7 +70,8 @@ export function readVoiceConversationHistory(state: Pick<StorageState, 'sessions
         const row = readSessionListRowForServerId(state.sessionListRowsByServerId, address.serverId, address.sessionId);
         // The Session-list owner may have a newer display than the last opened body.
         if (row && isSessionListRenderableNewerThanSession(row, session)) continue;
-        if (!isSessionAccessOwner(session.access, session.accessLevel) || (options?.runningOnly && session.active !== true)) {
+        if (!isSessionAccessOwner(session.access, session.accessLevel)
+            || (options?.runningOnly && session.active !== true) || (options?.excludeArchived && session.archivedAt != null)) {
             conversations.delete(sessionAddressKey(address));
             continue;
         }

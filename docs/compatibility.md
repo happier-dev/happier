@@ -11423,7 +11423,14 @@ The clean scoped moving predecessor at
 
 Default Start reads the person's last executable Voice conversation from the
 Account-scoped Session list, using its Voice marker and meaningful activity.
-History Continue selects the row's exact Session address; explicit New uses an
+In unreleased 0.3, when loaded rows and the first page offer no match, Start can
+open one remembered carrier by ID and validate it against the current Voice
+scope. With memory enabled and the continue policy selected, acquisition
+records one ID per Home computer or root Session in the existing mode-aware
+`voice:transcript-memory:v1` Account row. Forget increments the epoch and drops
+the IDs in one compare-and-set. Older Apps ignore the added field and omit it
+when rewriting the row at Forget. The next eligible acquisition can repopulate it.
+History Continue selects the row's exact Session address. Explicit New uses an
 ordinary Session creation-attempt key. Retry retains that admitted selection
 independently of later preference edits. Session metadata owns target and
 runtime facts. There is no device-local last-conversation pointer, recipe pool

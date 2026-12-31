@@ -82,6 +82,7 @@ import {
     writeVoiceConversationScopeMetadata,
     type VoiceConversationScopeMetadata,
 } from './voiceConversationScopeMetadata';
+import { rememberVoiceConversation, shouldRememberVoiceConversation, voiceConversationMemoryKey } from './voiceTranscriptMemory';
 import { persistVoiceAutoTargetMachineId } from './voiceAutoTargetMachineSettings';
 import {
     isVoiceConversationSystemSessionMetadata,
@@ -114,6 +115,26 @@ export type VoiceCarrierAttempt = Readonly<{
     initialBinding?: Omit<VoiceSessionBinding, 'conversationSessionId' | 'conversationSessionAddress' | 'updatedAt'>;
     onPrepared?: (preparation: VoiceCarrierPreparation) => void;
 }>;
+
+function completeVoiceConversationPreparation(params: Readonly<{
+    accountLifetime: ActiveServerAccountScopeLifetime;
+    voiceSettings: VoiceSettings;
+    scope: VoiceConversationScopeMetadata;
+    machineId?: string | null;
+    sessionId: string;
+    selection?: VoiceConversationSelection;
+    attempt?: VoiceCarrierAttempt;
+    preparation: VoiceCarrierPreparation;
+}>): string {
+    params.attempt?.onPrepared?.(params.preparation);
+    if (params.accountLifetime.isCurrent() && shouldRememberVoiceConversation(params.voiceSettings)) {
+        const key = voiceConversationMemoryKey(params.scope, params.machineId);
+        if (key) fireAndForget(rememberVoiceConversation({
+            lifetime: params.accountLifetime, key, sessionId: params.sessionId, observed: params.selection?.memorySnapshot,
+        }), { tag: 'voiceConversationSession.remember' });
+    }
+    return params.sessionId;
+}
 
 const VOICE_CONVERSATION_METADATA_COMMIT_FAILED =
     'VOICE_CONVERSATION_METADATA_COMMIT_FAILED';
@@ -929,6 +950,7 @@ async function ensureVoiceConversationSessionForVoiceHomeUnguarded(
     const implicitSelection = conversationSelection === undefined;
     conversationSelection = await resolveVoiceConversationSelection({
         settings: storage.getState().settings,
+        voiceSettings,
         conversationSelection,
         runningHomeConversationOnly: requirements !== null,
         signal,
@@ -940,9 +962,11 @@ async function ensureVoiceConversationSessionForVoiceHomeUnguarded(
         if (!areServerProfileIdentifiersEquivalent(retained.serverId, accountLifetime.scope.serverId)) {
             throw Object.assign(new Error('session_unavailable'), { code: 'session_unavailable' });
         }
-        await sync.ensureSessionVisibleForMessageRoute(retained.sessionId, {
-            serverId: retained.serverId, hydrateMessages: false, scopeCurrentness: accountLifetime.isCurrent,
-        });
+        if (!implicitSelection || !conversationSelection.memorySnapshot) {
+            await sync.ensureSessionVisibleForMessageRoute(retained.sessionId, {
+                serverId: retained.serverId, hydrateMessages: false, scopeCurrentness: accountLifetime.isCurrent,
+            });
+        }
         signal.throwIfAborted();
         assertVoiceConversationAccountCurrent(accountLifetime);
         const metadata = readVoiceSessionOwnerMetadataFromState(storage.getState(), retained);
@@ -961,20 +985,21 @@ async function ensureVoiceConversationSessionForVoiceHomeUnguarded(
                 }
                 // Implicit native Start can join a carrier while it is still running
                 // with the requested recipe. Either can change while preparing it.
-                conversationSelection = { kind: 'new', creationKey: createUiSessionSpawnUserAttemptId() };
+                conversationSelection = { kind: 'new', creationKey: createUiSessionSpawnUserAttemptId(),
+                    memorySnapshot: conversationSelection.memorySnapshot };
                 onConversationSelection?.(conversationSelection);
                 retained = null;
             }
         }
         signal.throwIfAborted();
-        if (retained) return await ensureVoiceConversationSessionForSessionRoot({
+        if (retained) return await prepareVoiceConversationSessionForSessionRoot({
             sessionRootAddress: retained, signal,
-            conversationSelection: { kind: 'continue', conversationSessionAddress: retained },
+            conversationSelection,
             onAgentSelection,
             attempt: attempt && { ...attempt, onPrepared: preparation => attempt.onPrepared?.({
                 ...preparation, hydratedInCurrentAttempt: true,
             }) },
-        });
+        }, voiceSettings);
     }
     // Start consumes the current prerequisite, rather than polling a missing
     // target while presenting an active connection attempt. Selection already
@@ -1085,12 +1110,14 @@ async function ensureVoiceConversationSessionForVoiceHomeUnguarded(
     if (spawned.disposition === 'rejoined') {
         await ensureVoiceConversationRuntime({ sessionId: spawnedSessionId, accountLifetime, signal });
     }
-    attempt?.onPrepared?.({
-        newlyCreated: spawned.disposition === 'created',
-        hydratedInCurrentAttempt: true,
-        catalog: { machineId: target.machineId, serverId, projectionInputs },
+    return completeVoiceConversationPreparation({
+        accountLifetime, voiceSettings, scope, machineId: target.machineId, sessionId: spawnedSessionId, selection: conversationSelection, attempt,
+        preparation: {
+            newlyCreated: spawned.disposition === 'created',
+            hydratedInCurrentAttempt: true,
+            catalog: { machineId: target.machineId, serverId, projectionInputs },
+        },
     });
-    return spawnedSessionId;
 }
 
 export function ensureVoiceConversationSessionForVoiceHome(
@@ -1171,14 +1198,20 @@ function matchesVoiceConversationExecutionSelection(params: Readonly<{
     }
 }
 
-export async function ensureVoiceConversationSessionForSessionRoot(params: Readonly<{
+type VoiceSessionRootPreparation = Readonly<{
     sessionRootAddress: SessionAddress;
     signal?: AbortSignal;
     conversationSelection?: VoiceConversationSelection;
     onAgentSelection?: VoiceAgentSelectionObserver;
     onConversationSelection?: (selection: VoiceConversationSelection) => void;
     attempt?: VoiceCarrierAttempt;
-}>): Promise<string> {
+}>;
+
+export async function ensureVoiceConversationSessionForSessionRoot(params: VoiceSessionRootPreparation): Promise<string> {
+    return await prepareVoiceConversationSessionForSessionRoot(params, readCanonicalVoiceSettingsFromState(storage.getState()));
+}
+
+async function prepareVoiceConversationSessionForSessionRoot(params: VoiceSessionRootPreparation, voiceSettings: VoiceSettings): Promise<string> {
     const rootAddress = normalizeSessionAddress(
         params.conversationSelection?.kind === 'continue' ? params.conversationSelection.conversationSessionAddress.serverId : params.sessionRootAddress?.serverId,
         params.conversationSelection?.kind === 'continue' ? params.conversationSelection.conversationSessionAddress.sessionId : params.sessionRootAddress?.sessionId,
@@ -1227,8 +1260,12 @@ export async function ensureVoiceConversationSessionForSessionRoot(params: Reado
         await recoverPendingVoiceConversationCustody({ sessionId, serverId: rootAddress.serverId,
             accountLifetime, failureMessage: 'Voice conversation custody could not be completed' });
         await ensureVoiceConversationRuntime({ sessionId, accountLifetime, signal: params.signal });
-        params.attempt?.onPrepared?.({ newlyCreated: false, hydratedInCurrentAttempt });
-        return sessionId;
+        return completeVoiceConversationPreparation({
+            accountLifetime, voiceSettings, scope: readVoiceConversationScopeMetadata(requestedMetadata) ?? { kind: 'voice_home' },
+            machineId: normalizeNonEmptyString(requestedMetadata?.machineId), sessionId,
+            selection: params.conversationSelection, attempt: params.attempt,
+            preparation: { newlyCreated: false, hydratedInCurrentAttempt },
+        });
     }
 
     if (params.conversationSelection?.kind === 'continue') {
@@ -1242,7 +1279,7 @@ export async function ensureVoiceConversationSessionForSessionRoot(params: Reado
     assertTargetMachineStructurallyReadyForSpawn(machineId);
 
     let state: any = storage.getState();
-    const agentCfg = readLocalConversationVoiceSettings(readCanonicalVoiceSettingsFromState(state)).agent;
+    const agentCfg = readLocalConversationVoiceSettings(voiceSettings).agent;
     const rootMetadata = readVoiceSessionOwnerMetadataFromState(state, rootAddress);
     const followsRoot = agentCfg.agentSource === 'session'
         && agentCfg.providerChat?.status !== 'configured'
@@ -1310,6 +1347,9 @@ export async function ensureVoiceConversationSessionForSessionRoot(params: Reado
         await ensureVoiceConversationRuntime({ sessionId: spawnedSessionId, accountLifetime, signal: params.signal });
     }
 
-    params.attempt?.onPrepared?.({ newlyCreated: spawned.disposition === 'created', hydratedInCurrentAttempt: true });
-    return spawnedSessionId;
+    return completeVoiceConversationPreparation({
+        accountLifetime, voiceSettings, scope, machineId, sessionId: spawnedSessionId,
+        selection: params.conversationSelection, attempt: params.attempt,
+        preparation: { newlyCreated: spawned.disposition === 'created', hydratedInCurrentAttempt: true },
+    });
 }
