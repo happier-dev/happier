@@ -5773,10 +5773,11 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         const recipe = await saveRoundsRecipe();
         expect(recipe.automaticFixRounds).toEqual({ kind: 'literal', value: expected });
         await send();
-        expect(relayedReviewStarts).toMatchObject([{ then: 'improve', automaticFixRounds: expected }]);
+        expect(relayedReviewStarts).toMatchObject([{ then: 'improve' }]);
+        expect(relayedReviewStarts[0]?.automaticFixRounds).toBe(typed === undefined ? undefined : expected);
     });
 
-    it.each(['pending', 'failed'] as const)('starts with the readable Me rounds while the Project read is %s', async state => {
+    it.each(['pending', 'failed'] as const)('leaves the deciding rounds to admission when the Project read is %s', async state => {
         let projectRequested = false;
         let release = (_response: Response) => {};
         improveProjectRead = () => {
@@ -5787,10 +5788,10 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         try {
             await openImproveRounds(5);
             await waitFor(() => expect(projectRequested).toBe(true));
-            const displayedAtPress = improveRoundsField()?.props.value;
+            await waitFor(() => expect(improveRoundsField()?.props.value).toBe(state === 'pending' ? '5' : '3'));
             await send();
-            expect(relayedReviewStarts).toMatchObject([{ then: 'improve', automaticFixRounds: 5 }]);
-            expect(displayedAtPress).toBe('5');
+            expect(relayedReviewStarts).toMatchObject([{ then: 'improve' }]);
+            expect(relayedReviewStarts[0]?.automaticFixRounds).toBeUndefined();
         } finally {
             release(Response.json({ status: 'absent' }));
         }
@@ -5813,21 +5814,22 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             await openImproveRounds(5, 8);
             await waitFor(() => expect(projectRequested).toBe(true));
             expect(improveRoundsField()?.props.value).toBe('5');
+            await act(async () => improveRoundsField()!.props.onChangeText('2'));
             await send('Review with a delayed reply', false);
-            await waitFor(() => expect(relayedReviewStarts).toMatchObject([{ then: 'improve', automaticFixRounds: 5 }]));
+            await waitFor(() => expect(relayedReviewStarts).toMatchObject([{ then: 'improve', automaticFixRounds: 2 }]));
 
             await act(async () => projectReply.resolve());
-            expect(improveRoundsField()?.props).toMatchObject({ value: '5', editable: false });
-            expect(relayedReviewStarts).toMatchObject([{ then: 'improve', automaticFixRounds: 5 }]);
+            expect(improveRoundsField()?.props).toMatchObject({ value: '2', editable: false });
+            expect(relayedReviewStarts).toMatchObject([{ then: 'improve', automaticFixRounds: 2 }]);
 
             await act(async () => startReply.resolve());
             await waitFor(() => expect(screen.findByTestId('execution-run-child-choice')).not.toBeNull());
-            expect(improveRoundsField()?.props).toMatchObject({ value: '5', editable: false });
+            expect(improveRoundsField()?.props).toMatchObject({ value: '2', editable: false });
             await screen.pressByTestIdAsync('execution-run-child-choice.default');
             await waitFor(() => expect(relayedReviewStarts).toMatchObject([
-                { then: 'improve', automaticFixRounds: 5 }, { then: 'improve', automaticFixRounds: 5 },
+                { then: 'improve', automaticFixRounds: 2 }, { then: 'improve', automaticFixRounds: 2 },
             ]));
-            await waitFor(() => expect(improveRoundsField()?.props).toMatchObject({ value: '8', editable: true }));
+            await waitFor(() => expect(improveRoundsField()?.props).toMatchObject({ value: '2', editable: true }));
         } finally {
             projectReply.resolve();
             startReply.resolve();
@@ -5851,7 +5853,8 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             await act(async () => release());
             await waitFor(() => expect(improveRoundsField()?.props.value).toBe(edited ? '2' : '8'));
             await send();
-            expect(relayedReviewStarts).toMatchObject([{ then: 'improve', automaticFixRounds: edited ? 2 : 8 }]);
+            expect(relayedReviewStarts).toMatchObject([{ then: 'improve' }]);
+            expect(relayedReviewStarts[0]?.automaticFixRounds).toBe(edited ? 2 : undefined);
         } finally {
             release();
         }

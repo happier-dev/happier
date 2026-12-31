@@ -5,6 +5,7 @@ import {
     prepareSessionCoordinatorSetupV1,
     type SessionCoordinatorCreationDefaultsV1,
     type SessionCoordinatorRuleCensusV1,
+    type SessionCoordinatorSetupV1,
 } from '@happier-dev/protocol/sessions/follow/sessionCoordinatorSetupV1';
 import type { FollowRulePreviewResultV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowRulePreviewV1';
 import type { QualifiedProjectKeyV1, WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
@@ -33,6 +34,7 @@ export type MakeCoordinatorDraft = Readonly<{
     keep: MakeCoordinatorKeep;
     /** True while the place is still the one the Settings default resolved to (the dialog says "From your setting"). */
     keepFromSetting: boolean;
+    settingsIssue?: SessionCoordinatorSetupV1['settingsIssue'];
     managedBySessionId: string | null;
     answersWorkerQuestions: boolean;
     rules: readonly MakeCoordinatorRuleDraft[];
@@ -97,6 +99,7 @@ export function buildMakeCoordinatorDraft(input: Readonly<{
         roleId: setup.roleId,
         keep: setup.keep,
         keepFromSetting: true,
+        ...(setup.settingsIssue ? { settingsIssue: setup.settingsIssue } : {}),
         managedBySessionId: setup.managedBySessionId,
         answersWorkerQuestions: setup.answersWorkerQuestions,
         rules,

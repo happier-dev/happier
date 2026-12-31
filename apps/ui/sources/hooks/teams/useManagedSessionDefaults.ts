@@ -18,14 +18,15 @@ import {
 export function useManagedSessionDefaults(input: Omit<ManagedSessionDefaultsReadInput, 'memberAccountId'> & Readonly<{
     enabled?: boolean;
     access?: SessionInitialAccessDraftV1 | null;
+    sharedTeamIds?: readonly string[];
     memberDefaults?: ManagedSessionDefaultsV1 | null;
     projectContext?: ProjectSessionDefaultsContextSelectionV1 | null;
 }>) {
     const enabled = input.enabled !== false;
     const { serverId, agentTargetKey, explicitChoices } = input;
     const hasProject = Boolean(input.projectContext?.projectRef || input.projectContext?.sourceRef);
-    const sharedTeamIds = React.useMemo(() => [...new Set(input.access?.grants.flatMap(({ subject }) =>
-        subject.kind === 'account' ? [] : [subject.teamId]))], [input.access]);
+    const sharedTeamIds = React.useMemo(() => input.sharedTeamIds ?? [...new Set(input.access?.grants.flatMap(({ subject }) =>
+        subject.kind === 'account' ? [] : [subject.teamId]))], [input.access, input.sharedTeamIds]);
     const projectRead = useProjectSessionDefaults({ ...input.projectContext,
         primaryTeamId: input.teamId, sharedTeamIds, demanded: enabled && hasProject });
     // Sharing does not change the Session's primary Team or its creation policy.

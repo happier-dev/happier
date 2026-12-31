@@ -41,6 +41,29 @@ describe('coordinator setup preparation', () => {
     expect(() => prepareSessionCoordinatorSetupV1({ ...input, project: { ...project, serverId: 'foreign' } })).toThrow('invalid_parameters');
   });
 
+  it('uses one set of choices for all lead defaults, with a Team fix overriding Me and both Projects', () => {
+    const memberDefaults = { settings: { coordinationCoordinatorRoleId: 'mine', coordinationCoordinatorKeep: 'suggest',
+      coordinationCoordinatorSuggestProjectRule: true, coordinationCoordinatorSuggestHomeRule: true,
+      coordinationCoordinatorAnswersWorkerQuestions: true } };
+    const projectDefaults = { settings: { coordinationCoordinatorRoleId: 'shared', coordinationCoordinatorKeep: 'none',
+      coordinationCoordinatorSuggestProjectRule: false, coordinationCoordinatorSuggestHomeRule: false,
+      coordinationCoordinatorAnswersWorkerQuestions: false } };
+    const personalProjectDefaults = { settings: { ...projectDefaults.settings, coordinationCoordinatorRoleId: 'personal' } };
+    const team = { settings: { ...memberDefaults.settings, coordinationCoordinatorRoleId: 'team',
+      coordinationCoordinatorKeep: 'list_pin' } };
+    const managedDefaults = { memberDefaults, projectDefaults, teamDefaults: { team, groups: {} } };
+    expect(prepareSessionCoordinatorSetupV1({ ...input, managedDefaults })).toMatchObject({
+      roleId: 'shared', keep: 'none', ruleSuggestions: [], answersWorkerQuestions: false,
+    });
+    expect(prepareSessionCoordinatorSetupV1({ ...input, managedDefaults: { ...managedDefaults, personalProjectDefaults } }))
+      .toMatchObject({ roleId: 'personal', keep: 'none', ruleSuggestions: [], answersWorkerQuestions: false });
+    expect(prepareSessionCoordinatorSetupV1({ ...input, managedDefaults: { ...managedDefaults, personalProjectDefaults,
+      teamDefaults: { team: { ...team, fixedSettings: team.settings }, groups: {} } } })).toMatchObject({
+      roleId: 'team', keep: 'list_pin', ruleSuggestions: [{ source: { ruleId: 'project-rule' } },
+        { source: { ruleId: 'home-rule' } }], answersWorkerQuestions: true,
+    });
+  });
+
   it('uses the Project to set up the lead and keeps a helper Preset out of job choices', () => {
     const personalProjectDefaults = { settings: {
       coordinationCoordinatorRoleId: 'incident-lead', coordinationCoordinatorKeep: 'none',
@@ -57,6 +80,20 @@ describe('coordinator setup preparation', () => {
     expect(prepareSessionCoordinatorSetupV1({ ...input, managedDefaults: { teamDefaults } })).toMatchObject({
       roleId: 'team-lead', keep: 'list_pin', answersWorkerQuestions: true,
     });
+  });
+
+  it('uses the ordinary default for an unreadable Project choice and keeps the repair result', () => {
+    const prepared = prepareSessionCoordinatorSetupV1({ ...input, managedDefaults: {
+      personalProjectDefaults: { settings: { coordinationCoordinatorRoleId: 7 } },
+      memberDefaults: { settings: { coordinationCoordinatorRoleId: 'member' } },
+      teamDefaults: { team: { settings: { coordinationCoordinatorRoleId: 'team' } }, groups: {} },
+    } });
+    expect(prepared).toMatchObject({
+      roleId: 'orchestrator', settingsIssue: { status: 'repair_required', source: 'personal-project', lock: null },
+    });
+    expect(() => prepareSessionCoordinatorSetupV1({ ...input, managedDefaults: {
+      teamDefaults: { team: { fixedSettings: { coordinationCoordinatorRoleId: 7 } }, groups: {} },
+    } })).toThrow('repair_required');
   });
 
   it('preselects only one other enabled Home-wide Session receiver from a complete admitted same-Home census', () => {

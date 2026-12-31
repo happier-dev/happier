@@ -380,8 +380,8 @@ export async function commitDaemonLaunchSession(input: Readonly<{
       organizationPlacement: birth.organizationPlacement };
     const { secretReferenceOverlay: _selectedGrants, ...launchOptions } = admittedOptions;
     const storedQuietInterval = existingSessionId === undefined ? undefined : snapshot.metadata.tellLeadWhenQuietAfterMs;
-    const quietInterval = typeof storedQuietInterval === 'number' || storedQuietInterval === null
-      ? storedQuietInterval : requester?.tellLeadWhenQuietAfterMs;
+    const quietInterval = typeof storedQuietInterval === 'number' ? storedQuietInterval
+      : storedQuietInterval === null ? null : requester?.tellLeadWhenQuietAfterMs;
     if (quietInterval !== undefined) launchOptions.tellLeadWhenQuietAfterMs = quietInterval;
     if ((requester?.guestWorkKey || mayUsePreviouslyLentAccounts) && connectedServices.data) {
       // Only a later pick gives Automatic a meaning here. Resolve it to the loan for this launch.

@@ -501,10 +501,7 @@ function decideManagedSessionDefaults<Placement extends ManagedSessionRequestPla
 
 function decideLeveledSettingV1<Id extends LeveledSettingIdV1, Placement extends ManagedSessionRequestPlacementV1>(
   context: ManagedSessionDefaultsContext, layers: readonly ManagedSessionDefaultsLayerV1<Placement>[], id: Id,
-  skipUnreadableSharedLayers = false,
 ): LeveledSettingDecisionV1<LeveledSettingValueV1<Id>> {
-  const skipsUnreadable = (source: ManagedSessionDefaultsLayerV1<Placement>['source']) => skipUnreadableSharedLayers
-    && (source === 'personal-project' || source === 'project' || source === 'group' || source === 'team' || source === 'home');
   const fixed = readLeveledSettingChoiceV1(context.teamDefaults?.team.fixedSettings, id);
   const teamFailure = context.readFailures?.team;
   const teamNeedsRepair = context.teamDefaultsStatus === 'repair_required';
@@ -512,15 +509,9 @@ function decideLeveledSettingV1<Id extends LeveledSettingIdV1, Placement extends
   const requirement = teamFailure ? { value: { failure: teamFailure }, lock: null }
     : teamNeedsRepair ? { value: { ok: false as const }, lock: null }
       : fixed ? { value: fixed, lock: { organization: context.teamName ?? context.primaryTeamId ?? '' } } : undefined;
-  const teamRequirement = skipsUnreadable('team') && requirement
-    && ('failure' in requirement.value || !requirement.value.ok) ? undefined : requirement;
   const { value: choice, source, lock, groupConflict } = createManagedSessionFieldDecision(context, layers)<Choice>(
-    (defaults, source) => {
-      if (source === 'team' && teamNeedsRepair && skipsUnreadable(source)) return undefined;
-      const choice = readLeveledSettingChoiceV1(defaults.settings, id);
-      return choice?.ok === false && skipsUnreadable(source) ? undefined : choice;
-    },
-    sameStrictJsonValue, (failure, source) => skipsUnreadable(source) ? undefined : { failure }, teamRequirement);
+    defaults => readLeveledSettingChoiceV1(defaults.settings, id),
+    sameStrictJsonValue, failure => ({ failure }), requirement);
   if (!choice || source === 'none' || source === 'explicit' || source === 'machine') return {
     status: 'available', value: LEVELED_SETTINGS_V1[id].defaultValue as LeveledSettingValueV1<Id>,
     source: 'default', lock, groupConflict,
@@ -552,6 +543,21 @@ type SessionBirthSettingOptions = Readonly<{
   /** Only the receiving Machine's own fixed policy can supersede an admission. */
   receiverPolicy?: ManagedSessionDefaultsContext['policyDefaults'];
 }>;
+
+export type LeveledSettingStartIssueV1 = Exclude<LeveledSettingDecisionV1<unknown>, { status: 'available' }>;
+
+/** Keep the deciding issue for the caller's notice. A known fixed choice cannot be defaulted. */
+export function readLeveledSettingStartValueV1<Value>(decision: LeveledSettingDecisionV1<Value>, ordinaryValue: Value):
+  | Readonly<{ ok: true; value: Value; issue?: LeveledSettingStartIssueV1 }>
+  | Readonly<{ ok: false; issue: LeveledSettingStartIssueV1 }> {
+  if (decision.status === 'available') return { ok: true, value: decision.value };
+  return decision.lock ? { ok: false, issue: decision } : { ok: true, value: ordinaryValue, issue: decision };
+}
+
+export function createLeveledSettingStartErrorV1(issue: LeveledSettingStartIssueV1) {
+  return issue.status === 'unavailable' ? createActionExecuteFailureError(issue.failure)
+    : Object.assign(new Error('repair_required'), { code: 'repair_required' });
+}
 
 function decideSessionBirthSettingsV1<Placement extends ManagedSessionRequestPlacementV1>(
   input: ManagedSessionDefaultsContext,
@@ -614,13 +620,6 @@ export function resolveSessionBirthSettingsV1(input: LeveledSettingResolutionInp
   return decideSessionBirthSettingsV1(input, projectLeveledSettingLayersV1(input, 'agent'), admitted, options);
 }
 
-/** An optional proposal uses the best readable choice without waiting for shared settings. */
-export function resolveAdvisoryLeveledSettingV1<Id extends LeveledSettingIdV1>(input: LeveledSettingResolutionInput & Readonly<{
-  id: Id;
-}>): LeveledSettingDecisionV1<LeveledSettingValueV1<Id>> {
-  return decideLeveledSettingV1(input, projectLeveledSettingLayersV1(input, LEVELED_SETTINGS_V1[input.id].scope), input.id, true);
-}
-
 /** The editor's clear result: the same resolver, with its edited project layer
  * and higher personal layer excluded at the canonical projection. */
 export function resolveInheritedManagedSessionDefaults(input: ManagedSessionDefaultsContext & ManagedAgentSandboxContext & Readonly<{
@@ -670,6 +669,13 @@ export type ManagedSessionDefaultsContextInput = Readonly<{
   primaryTeamId?: string | null;
   sharedTeamIds?: readonly string[];
 }>;
+
+/** Project the shared Teams from admitted Session access for the existing Team selector. */
+export function projectSessionDefaultsSharedTeamIdsV1(
+  access: Readonly<{ sources?: import('../sessions/access/sessionEffectiveAccessV1.js').SessionEffectiveAccessV1['sources'] }> | null | undefined,
+): string[] | undefined {
+  return access?.sources?.flatMap(source => 'teamId' in source ? [source.teamId] : []);
+}
 
 /** Select the launch Team once; transport loaders use this owner before reading its projection. */
 export function resolveManagedSessionDefaultsTeamId(input: Pick<ManagedSessionDefaultsContextInput,

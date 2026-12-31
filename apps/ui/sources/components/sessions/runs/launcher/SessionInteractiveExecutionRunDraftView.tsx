@@ -38,10 +38,8 @@ import { leafFolderName } from '@/utils/path/pathUtils';
 import { useRoleRailCatalog } from '@/components/roles/rail/useRoleRailItems';
 import { useDaemonScopedMachineCapabilitiesCache } from '@/hooks/server/useDaemonScopedMachineCapabilitiesCache';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
-import { resolveAdvisoryLeveledSettingV1 } from '@happier-dev/protocol/teams/managedDefaults';
-import { LEVELED_SETTINGS_V1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
 import { useSessionManagedDefaults } from '@/hooks/session/useSessionManagedDefaults';
-import { REVIEW_IMPROVE_MAX_FIX_ROUNDS_V1 } from '@happier-dev/protocol/workflows/builtins/reviewAndConverge';
+import { REVIEW_IMPROVE_MAX_FIX_ROUNDS_V1, resolveReviewImproveFixRoundsV1 } from '@happier-dev/protocol/workflows/builtins/reviewAndConverge';
 import { SESSION_EXECUTION_RUN_LAUNCH_UNAVAILABLE_KEYS, useSessionExecutionRunLaunchability } from '@/hooks/session/useSessionExecutionRunLaunchability';
 import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
 import { DAEMON_AGENT_CATALOG_SECTIONS } from '@/agents/backendCatalog/agentCatalogSections';
@@ -140,7 +138,6 @@ import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { KeyboardStickyFooter } from '@/components/ui/keyboardAvoidance/KeyboardStickyFooter';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import type { CurrentUiContextVoiceInvocationOutcome } from '@/components/appShell/currentUiContext/currentUiContextVoiceToolPort';
-import { ReviewChangeTypeSchema } from '@happier-dev/protocol/reviews/reviewStart';
 import type { ComposerRefV1 } from '@happier-dev/protocol/plugins/ui/composerRef';
 import { useDiscussionWorkflowProject } from '@/components/discussions/useDiscussionWorkflowProject';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
@@ -181,7 +178,7 @@ import { Switch } from '@/components/ui/forms/Switch';
 import { Item } from '@/components/ui/lists/Item';
 import { useRevealSelectedRow } from '@/components/ui/lists/collection/useRevealSelectedRow';
 import { ReviewStartBranchBase, useReviewStartBranchFacts } from '@/components/reviews/start/ReviewStartBranchBase';
-import { reviewReviewerIdForSelectionV1, reviewReviewerIdsForStartV1 } from '@happier-dev/protocol/reviews/reviewStart';
+import { ReviewChangeTypeSchema, reviewReviewerIdForSelectionV1, reviewReviewerIdsForStartV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ExecutionRunProfileEstimateSchema } from '@happier-dev/protocol/plugins/contributions/executionRunProfiles';
@@ -496,16 +493,18 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     const improvingReview = intent === 'review' && !selectingReviewInput && props.sessionId !== null
         && actionInput.then === 'improve' && canReviewLauncherImprove(actionInput);
     const improveDefaults = useSessionManagedDefaults({ session, serverId: serverId ?? '', enabled: improvingReview });
-    const automaticFixRounds = improvingReview
-        ? resolveAdvisoryLeveledSettingV1({ ...improveDefaults.read.context, id: 'automaticFixRounds' }) : undefined;
-    const configuredFixRounds = (automaticFixRounds?.value ?? LEVELED_SETTINGS_V1.automaticFixRounds.defaultValue).maxRounds;
     const roundsDraft = actionInput.automaticFixRounds;
-    const proposedFixRoundsText = configuredFixRounds !== null && configuredFixRounds < REVIEW_IMPROVE_MAX_FIX_ROUNDS_V1 ? String(configuredFixRounds) : '';
-    const fixRoundsText = roundsDraft === REVIEW_IMPROVE_MAX_FIX_ROUNDS_V1 ? '' : String(roundsDraft ?? proposedFixRoundsText);
-    const displayedFixRounds = improvingReview ? readReviewLauncherFixRounds(fixRoundsText) : undefined;
-    const submittedFixRounds = improvingReview ? displayedFixRounds ?? REVIEW_IMPROVE_MAX_FIX_ROUNDS_V1 : undefined;
-    const invalidFixRounds = displayedFixRounds !== undefined
-        && (!Number.isSafeInteger(displayedFixRounds) || displayedFixRounds < 1 || displayedFixRounds > REVIEW_IMPROVE_MAX_FIX_ROUNDS_V1);
+    const requestedRounds = roundsDraft === undefined ? undefined
+        : readReviewLauncherFixRounds(roundsDraft) ?? REVIEW_IMPROVE_MAX_FIX_ROUNDS_V1;
+    const automaticFixRounds = improvingReview
+        ? resolveReviewImproveFixRoundsV1(improveDefaults.read.context, requestedRounds) : undefined;
+    const fixedRounds = automaticFixRounds?.ok === true && automaticFixRounds.lock !== null;
+    const invalidFixRounds = improvingReview && !fixedRounds && requestedRounds !== undefined
+        && (!Number.isSafeInteger(requestedRounds) || requestedRounds < 1 || requestedRounds > REVIEW_IMPROVE_MAX_FIX_ROUNDS_V1);
+    const displayedFixRounds = automaticFixRounds?.ok ? automaticFixRounds.rounds : undefined;
+    const fixRoundsText = invalidFixRounds ? String(roundsDraft)
+        : displayedFixRounds === undefined || displayedFixRounds === REVIEW_IMPROVE_MAX_FIX_ROUNDS_V1 ? '' : String(displayedFixRounds);
+    const submittedFixRounds = improvingReview && !fixedRounds ? requestedRounds : undefined;
     const reviewInventory = useReviewEngineInventory({
         scope: reviewScopeForInput(actionInput),
         actionInput,
@@ -694,6 +693,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     const retryUnanswered = retryReviewInventory || detachedProtocol?.lost ? retryUnansweredReads : undefined;
     const reviewStartBlock = intent !== 'review' || selectingReviewInput ? null
         // A sleeping Machine names no running app either, so its testers need the address typed.
+        : automaticFixRounds?.ok === false ? t('common.unavailable')
         : invalidFixRounds ? t('workflows.editor.wholeNumberRequired')
         : wakesDetachedMachine ? tryItBlock
         : startsRun && reviewInventory.status !== 'ready' && reviewInventory.status !== 'error'
@@ -755,7 +755,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
         submitInFlightRef.current = true;
         childChoice.begin();
         setError(null);
-        setAttemptFixRounds(boundedIntent === 'review' ? readReviewLauncherFixRounds(input.automaticFixRounds) : undefined);
+        setAttemptFixRounds(boundedIntent === 'review' ? readReviewLauncherFixRounds(input.automaticFixRounds) ?? displayedFixRounds : undefined);
         setPhase('starting');
         // A comparison and a selection belong to their page; a plain Review start outlives it, except for Cancel.
         const reviewCancel = boundedIntent === 'review' && !props.comparisonReview && !props.reviewSelectionProjection ? new AbortController() : null;
@@ -906,7 +906,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
             stopWatchingLaunch?.();
             submitInFlightRef.current = false;
         }
-    }, [accountLifetime, childChoice.begin, childChoice.offer, chosenWorkspace, comparisonReview.submit, comparisonReview.launchInput, destinationFocus, isDestinationFocused, launcher, layoutPresentation, machineId, mounted, startAction, identity.correlationId, options.actionId, options.actionSpec, options.backendChoices, options.fields, props.comparisonReview, props.reviewSelectionProjection, props.selectionIsCurrent, props.onLaunchSelection, props.onRunStarted, props.onStartAccepted, props.sessionId, submittedFixRounds, readReviewInventory, reviewEngineInventory, reviewInheritedModel, selectingReviewInput, reviewStartBlocked, reviewProjectKey, resolveReviewProfile, rememberableReviewOptions, shownTryItApp, shownTryItAppName, router, secretOverlayState.overlay, secretOverlayState.readiness.ok, teamCredential.available, wakesDetachedMachine]);
+    }, [accountLifetime, childChoice.begin, childChoice.offer, chosenWorkspace, comparisonReview.submit, comparisonReview.launchInput, destinationFocus, isDestinationFocused, launcher, layoutPresentation, machineId, mounted, startAction, identity.correlationId, options.actionId, options.actionSpec, options.backendChoices, options.fields, props.comparisonReview, props.reviewSelectionProjection, props.selectionIsCurrent, props.onLaunchSelection, props.onRunStarted, props.onStartAccepted, props.sessionId, submittedFixRounds, displayedFixRounds, readReviewInventory, reviewEngineInventory, reviewInheritedModel, selectingReviewInput, reviewStartBlocked, reviewProjectKey, resolveReviewProfile, rememberableReviewOptions, shownTryItApp, shownTryItAppName, router, secretOverlayState.overlay, secretOverlayState.readiness.ok, teamCredential.available, wakesDetachedMachine]);
 
     submitBoundedStartRef.current = submitBoundedStart;
 
@@ -1501,7 +1501,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                     ...(secretOverlayState.overlay ? { secretReferenceOverlay: secretOverlayState.overlay } : {}),
                 }, rememberableReviewOptions), shownTryItApp, shownTryItAppName)),
                 instructions,
-                effectiveFixRounds: submittedFixRounds,
+                effectiveFixRounds: displayedFixRounds,
                 sourceSession: props.sessionId ? { sessionId: props.sessionId, serverId } : null,
                 name: resolveExecutionRunLaunchTitle({ intent: 'review', instructions }),
                 project: whereTarget?.directory ? whereTarget : undefined,
@@ -1516,7 +1516,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
             return { ok: false, code: 'internal_error' };
         }
     }, [accountLifetime, mountedComposerRef, serverId, launcher.prepareStartInput, comparisonReview.launchInput,
-        secretOverlayState.overlay, rememberableReviewOptions, shownTryItApp, shownTryItAppName, props.sessionId, whereTarget, router, invalidFixRounds, submittedFixRounds]);
+        secretOverlayState.overlay, rememberableReviewOptions, shownTryItApp, shownTryItAppName, props.sessionId, whereTarget, router, invalidFixRounds, displayedFixRounds]);
     const reviewDraftCommands = useCurrentUiContextLocalCommands(intent === 'review' && !selectingReviewInput && editable ? [{
         key: 'review.start.save_as_workflow',
         title: t('workflows.run.saveAsWorkflow'),
@@ -2006,7 +2006,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                     text: shownFixRoundsText,
                     noLimit: shownFixRoundsText.trim() === '',
                     invalid: pendingFixRounds === undefined && invalidFixRounds,
-                    onChange: pendingFixRounds === undefined
+                    onChange: !fixedRounds && pendingFixRounds === undefined
                         ? text => setActionInput(previous => ({ ...previous, automaticFixRounds: text })) : undefined,
                 } : undefined}
                 walkthrough={comparisonReview.fields.walkthrough} walkthroughOffered={!repositoryComposition}

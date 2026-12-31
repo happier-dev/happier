@@ -272,10 +272,12 @@ import {
     notifyComposerAttachmentsAfterMessageAccepted,
     type ComposerAttachmentMessageAcceptedNotifier,
 } from '@/session/composer/notifyComposerAttachmentsAfterMessageAccepted';
+import { HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1, TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
+import { isProjectSourceAccountChangeEntityIdV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
-import { resolveLeveledSettingV1, type LeveledSettingDecisionV1, type LeveledSettingNearerLayerV1, type ManagedSessionDefaultsContext } from '@happier-dev/protocol/teams/managedDefaults';
-import { projectStoredAccountLeveledSettingsV1, type LeveledSettingChoicesV1, type LeveledSettingIdV1, type LeveledSettingValueV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
+import { createLeveledSettingStartErrorV1, readLeveledSettingStartValueV1, resolveLeveledSettingV1, type LeveledSettingDecisionV1, type LeveledSettingNearerLayerV1, type ManagedSessionDefaultsContext } from '@happier-dev/protocol/teams/managedDefaults';
+import { LEVELED_SETTINGS_V1, projectStoredAccountLeveledSettingsV1, type LeveledSettingChoicesV1, type LeveledSettingIdV1, type LeveledSettingValueV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
 import type { DiscussionAddressV1 } from '@happier-dev/protocol/discussions/references';
 import { SESSION_PUBLISHER_AUTHORITY_CHECK_EVENT, SESSION_RUNTIME_ACTIVITY_CLOSE_EVENT, SessionPublisherAuthorityCheckAckSchema, SessionPublisherAuthorityCheckRequestSchema, SessionRuntimeActivityCloseAckSchema, SessionRuntimeActivityCloseRequestSchema } from '@happier-dev/protocol/sessions/runtime/activity/transport';
 import { SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -2886,8 +2888,14 @@ export class ApiSessionClient extends EventEmitter {
         };
         userSocket.on('connect', attach);
         userSocket.on('disconnect', detach);
+        userSocket.on('reconnect', () => this.dropAutonomousCheckInDefaults());
         userSocket.on('update', (data: Update) => {
-            if (isProjectAccountRowsAccountWake(data.body)) this.projectAccountRowsHold?.invalidate();
+            const change = data.body;
+            const projectRowsChanged = isProjectAccountRowsAccountWake(change);
+            if (projectRowsChanged) this.projectAccountRowsHold?.invalidate();
+            if (projectRowsChanged || change.t === 'account-change' && change.entityIds?.some(id =>
+                id === HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1 || id === TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1
+                || isProjectSourceAccountChangeEntityIdV1(id))) this.dropAutonomousCheckInDefaults();
         });
         if (userSocket.connected) attach();
     }
@@ -3534,7 +3542,14 @@ export class ApiSessionClient extends EventEmitter {
             readProtectedChoice: settings => settings.coordinationAutonomousCheckIn
                 ? { [id]: settings.coordinationAutonomousCheckIn } : undefined,
         });
-        return decision?.status === 'available' ? decision.value : null;
+        if (!decision) return null;
+        const start = readLeveledSettingStartValueV1(decision, LEVELED_SETTINGS_V1[id].defaultValue);
+        if (!start.ok) throw createLeveledSettingStartErrorV1(start.issue);
+        if (start.issue) logger.warnLocalFile('[session] Check-in preference unavailable; using ordinary check-in', {
+            source: start.issue.source, status: start.issue.status,
+            ...(start.issue.status === 'unavailable' ? { code: start.issue.failure.errorCode } : {}),
+        });
+        return start.value;
     }
 
     /** Resolve at repair-job admission; the next input sees the next settled Me settings. */
@@ -3553,12 +3568,19 @@ export class ApiSessionClient extends EventEmitter {
         }
     }
 
-    /** Read at the first wake that asks and kept for the later ones; a failed read is tried again at the next. */
+    /** A Team, Home or Project choice changed, or its push may have been missed: the next wake that asks reads again. */
+    private dropAutonomousCheckInDefaults(): void {
+        this.autonomousCheckInDefaults = undefined;
+    }
+
+    /** Read at the first wake that asks and kept until a push names a change; a failed read is tried again at the next. */
     private readAutonomousCheckInDefaults(): Promise<ManagedSessionDefaultsContext | null | undefined> {
-        return this.autonomousCheckInDefaults ??= this.readCurrentManagedDefaults().catch(() => {
-            this.autonomousCheckInDefaults = undefined;
+        if (this.autonomousCheckInDefaults) return this.autonomousCheckInDefaults;
+        const read = this.readCurrentManagedDefaults().catch(() => {
+            if (this.autonomousCheckInDefaults === read) this.autonomousCheckInDefaults = undefined;
             return null;
         });
+        return this.autonomousCheckInDefaults = read;
     }
 
     private async readCurrentSessionLeveledSetting<Id extends LeveledSettingIdV1>(

@@ -22,31 +22,28 @@ describe('Discussion check-in menu action', () => {
       buildDiscussionCheckInMenuAction({
         settings: settings({ canManage: false }),
         onSetOverride: vi.fn(),
-        accountAfterTurns: 5,
       }),
     ).toBeNull();
   });
 
-  it('inherits the Account value until chosen, then stops pausing this Discussion only', () => {
+  it('leaves the inherited choice to the receiving Session, then stops pausing this Discussion only', () => {
     const onSetOverride = vi.fn();
     const action = buildDiscussionCheckInMenuAction({
       settings: settings(),
       onSetOverride,
-      accountAfterTurns: 5,
     })!;
     expect(action.checked).toBe(false);
     expect(action.disabled).toBe(false);
-    expect(action.subtitle).toContain('5');
+    expect(action.subtitle).toBeUndefined();
     action.onSelect();
     expect(onSetOverride).toHaveBeenCalledExactlyOnceWith(null);
   });
 
-  it('shows Never as checked and returns to the Account value when chosen again', () => {
+  it('shows Never as checked and clears the override when chosen again', () => {
     const onSetOverride = vi.fn();
     const action = buildDiscussionCheckInMenuAction({
       settings: settings({ override: { afterTurns: null } }),
       onSetOverride,
-      accountAfterTurns: 5,
     })!;
     expect(action.checked).toBe(true);
     action.onSelect();
@@ -58,11 +55,9 @@ describe('Discussion check-in menu action', () => {
     const action = buildDiscussionCheckInMenuAction({
       settings: settings({ override: { afterTurns: 3 } }),
       onSetOverride,
-      accountAfterTurns: 5,
     })!;
     expect(action.checked).toBe(false);
     expect(action.subtitle).toContain('3');
-    expect(action.subtitle).not.toContain('5');
     action.onSelect();
     expect(onSetOverride).toHaveBeenCalledExactlyOnceWith(null);
   });
@@ -76,7 +71,6 @@ describe('Discussion check-in menu action', () => {
       const action = buildDiscussionCheckInMenuAction({
         settings: state,
         onSetOverride: vi.fn(),
-        accountAfterTurns: 5,
       })!;
       expect(action.disabled).toBe(true);
       expect(action.checked).toBeUndefined();
@@ -85,7 +79,6 @@ describe('Discussion check-in menu action', () => {
       buildDiscussionCheckInMenuAction({
         settings: settings({ saving: true }),
         onSetOverride: vi.fn(),
-        accountAfterTurns: 5,
       })!.loading,
     ).toBe(true);
   });

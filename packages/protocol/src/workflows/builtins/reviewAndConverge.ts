@@ -7,7 +7,7 @@ import { ReviewRoundBindingV1Schema, type ReviewRoundBindingV1 } from '../../rev
 import { REVIEW_DOCUMENT_SENTENCE_GUIDANCE_V1, ReviewDocumentEditionV1Schema, type ReviewDocumentEditionV1, type ReviewDocumentSubjectV1 } from '../../reviews/reviewKindsV1.js';
 import type { WorkflowAcceptedSnapshotV1 } from '../workflowDefinitionV1.js';
 import { ReviewPreparedRoundV1Schema, type ReviewPreparedRoundV1 } from '../../reviews/reviewRoundActionsV1.js';
-import { changeReviewReviewersV1, omitLegacyReviewCostFieldsV1, reviewReviewerIdForSelectionV1, reviewStepsForStartV1, ReviewWorkflowReviewerUpdateV1Schema, ReviewStartInputSchema, type ReviewStartInput } from '../../reviews/reviewStart.js';
+import { REVIEW_IMPROVE_MAX_FIX_ROUNDS_V1, changeReviewReviewersV1, omitLegacyReviewCostFieldsV1, reviewReviewerIdForSelectionV1, reviewStepsForStartV1, ReviewWorkflowReviewerUpdateV1Schema, ReviewStartInputSchema, type ReviewStartInput } from '../../reviews/reviewStart.js';
 import { ReviewStartNativeTerminalValueV1Schema } from '../../actions/specs/executionRunCompletion.js';
 import { zodSchemaToJsonSchemaObject } from '../../actions/actionInputJsonSchema.js';
 import { PluginJsonSchemaV2Schema } from '../../plugins/contributions/jsonSchema.js';
@@ -19,14 +19,27 @@ import { walkWorkflowBlocks } from '../workflowV1.js';
 import { rewriteWorkflowBlockReferences } from '../workflowDefinitionEditV1.js';
 import { buildReviewCorrectionStepV1 } from './implementReviewFindings.js';
 import { document, input, literal, result } from './definitionParts.js';
+import { readLeveledSettingStartValueV1, resolveLeveledSettingV1, type ManagedSessionDefaultsContext } from '../../teams/managedDefaults.js';
+import { LEVELED_SETTINGS_V1 } from '../../teams/leveledSettingsV1.js';
 
 export const REVIEW_WORKFLOW_AUTOMATIC_FIX_ROUNDS_INPUT_V1 = 'automaticFixRounds';
 export const REVIEW_WORKFLOW_IMPROVE_EVALUATIONS_INPUT_V1 = 'improveEvaluations';
-export { REVIEW_IMPROVE_MAX_FIX_ROUNDS_V1 } from '../../reviews/reviewStart.js';
+export { REVIEW_IMPROVE_MAX_FIX_ROUNDS_V1 };
+
+export const REVIEW_IMPROVE_DEFAULTS_DIAGNOSTIC = 'action.review.automatic_fix_rounds';
+
+export function resolveReviewImproveFixRoundsV1(context: ManagedSessionDefaultsContext, requested?: number) {
+  const decision = resolveLeveledSettingV1({ ...context, id: 'automaticFixRounds',
+    nearer: requested === undefined ? undefined : [{ source: 'request',
+      settings: { automaticFixRounds: { maxRounds: requested === REVIEW_IMPROVE_MAX_FIX_ROUNDS_V1 ? null : requested } } }],
+  });
+  const start = readLeveledSettingStartValueV1(decision, LEVELED_SETTINGS_V1.automaticFixRounds.defaultValue);
+  return start.ok ? { ...start, rounds: start.value.maxRounds ?? REVIEW_IMPROVE_MAX_FIX_ROUNDS_V1, lock: decision.lock } : start;
+}
 
 /** One initial Review (or settled replay seed), followed by the allowed correction cycles. */
 export function reviewImproveEvaluationCountV1(input: Pick<ReviewStartInput, 'automaticFixRounds'>): number {
-  return 1 + (input.automaticFixRounds ?? 3);
+  return 1 + (input.automaticFixRounds ?? LEVELED_SETTINGS_V1.automaticFixRounds.defaultValue.maxRounds ?? REVIEW_IMPROVE_MAX_FIX_ROUNDS_V1);
 }
 
 export const REVIEW_WORKFLOW_TRANSCRIPT_INPUT = 'transcriptInput';

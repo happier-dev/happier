@@ -12,8 +12,9 @@ type LeveledSettingTargetV1 = 'home' | 'project' | 'team' | 'group';
 
 function leveledSetting<Schema extends z.ZodMiniType, Scope extends LeveledSettingScopeV1>(
   schema: Schema, defaultValue: z.output<Schema>, scope: Scope, settingsTargets: readonly LeveledSettingTargetV1[] = [],
+  settingsAnchor = '',
 ) {
-  return { schema, defaultValue, scope, settingsTargets };
+  return { schema, defaultValue, scope, settingsTargets, settingsAnchor };
 }
 
 export const COORDINATOR_KEEP_VALUES = ['list_pin', 'none'] as const;
@@ -38,22 +39,22 @@ export type SessionMessageCollectBirthV1 = z.infer<typeof SessionMessageCollectB
  * and Account settings take their schema and default from here. */
 export const LEVELED_SETTINGS_V1 = {
   automaticFixRounds: leveledSetting(z.strictObject({ maxRounds: z.nullable(z.int().check(z.positive())) }),
-    Object.freeze({ maxRounds: 3 }), 'job'),
+    Object.freeze({ maxRounds: 3 }), 'job', SESSION_WORK_SETTING_TARGETS, 'coordination.automaticFixRounds'),
   [HELPER_QUIET_REPORT_SETTING_ID]: leveledSetting(leveledIntervalMinutesSchema,
-    Object.freeze({ afterMinutes: 10 }), 'agent', SESSION_WORK_SETTING_TARGETS),
+    Object.freeze({ afterMinutes: 10 }), 'agent', SESSION_WORK_SETTING_TARGETS, 'coordination.helperQuietReport'),
   [SESSION_MESSAGE_COLLECT_SETTING_ID]: leveledSetting(SessionMessageCollectV1Schema,
-    Object.freeze({ afterMinutes: 2 }), 'agent', SESSION_WORK_SETTING_TARGETS),
+    Object.freeze({ afterMinutes: 2 }), 'agent', SESSION_WORK_SETTING_TARGETS, 'coordination.sessionMessageCollect'),
   coordinationBigWork: leveledSetting(z.enum(['start_right_away', 'show_plan_first']),
-    'start_right_away', 'job', ['home', 'project', 'team', 'group']),
+    'start_right_away', 'job', ['home', 'project', 'team', 'group'], 'coordination.bigWork'),
   coordinationSaveAsTasks: leveledSetting(z.enum(['when_it_helps', 'always', 'only_when_i_ask']),
-    'when_it_helps', 'job', ['home', 'project', 'team', 'group']),
+    'when_it_helps', 'job', ['home', 'project', 'team', 'group'], 'coordination.saveAsTasks'),
   coordinationAutonomousCheckIn: leveledSetting(z.strictObject({ afterTurns: z.nullable(z.number().check(z.int(), z.positive())) }),
-    Object.freeze({ afterTurns: DEFAULT_AUTONOMOUS_EXCHANGE_AFTER_TURNS }), 'job'),
-  coordinationCoordinatorRoleId: leveledSetting(z.string().check(z.minLength(1)), 'orchestrator', 'job'),
-  coordinationCoordinatorKeep: leveledSetting(z.enum(COORDINATOR_KEEP_DEFAULT_VALUES), 'suggest', 'job'),
-  coordinationCoordinatorSuggestProjectRule: leveledSetting(z.boolean(), true, 'job'),
-  coordinationCoordinatorSuggestHomeRule: leveledSetting(z.boolean(), true, 'job'),
-  coordinationCoordinatorAnswersWorkerQuestions: leveledSetting(z.boolean(), true, 'agent'),
+    Object.freeze({ afterTurns: DEFAULT_AUTONOMOUS_EXCHANGE_AFTER_TURNS }), 'job', SESSION_WORK_SETTING_TARGETS, 'coordination.autonomousCheckIn'),
+  coordinationCoordinatorRoleId: leveledSetting(z.string().check(z.minLength(1)), 'orchestrator', 'job', SESSION_WORK_SETTING_TARGETS, 'coordination.newCoordinatorRole'),
+  coordinationCoordinatorKeep: leveledSetting(z.enum(COORDINATOR_KEEP_DEFAULT_VALUES), 'suggest', 'job', SESSION_WORK_SETTING_TARGETS, 'coordination.newCoordinatorKeep'),
+  coordinationCoordinatorSuggestProjectRule: leveledSetting(z.boolean(), true, 'job', SESSION_WORK_SETTING_TARGETS, 'coordination.suggestProjectRule'),
+  coordinationCoordinatorSuggestHomeRule: leveledSetting(z.boolean(), true, 'job', SESSION_WORK_SETTING_TARGETS, 'coordination.suggestHomeRule'),
+  coordinationCoordinatorAnswersWorkerQuestions: leveledSetting(z.boolean(), true, 'agent', SESSION_WORK_SETTING_TARGETS, 'coordination.newCoordinatorAnswersWorkerQuestions'),
 } as const satisfies Readonly<Record<string, Readonly<{ schema: z.ZodMiniType; defaultValue: unknown; scope: LeveledSettingScopeV1 }>>>;
 export type LeveledSettingIdV1 = keyof typeof LEVELED_SETTINGS_V1;
 export type LeveledSettingValueV1<Id extends LeveledSettingIdV1> = z.infer<(typeof LEVELED_SETTINGS_V1)[Id]['schema']>;

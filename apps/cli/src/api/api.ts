@@ -1,3 +1,4 @@
+import { getOrganizationPolicySessionDefaults } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { randomUUID } from 'node:crypto';
 import { readSessionHostHomeFeatures } from '@/features/sessionHostHomeFeatures';
 import { sealMachineInstallationKeySelfBindingV1, verifyMachineInstallationKeySelfBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
@@ -149,6 +150,7 @@ import { classifyServerEndpointError } from './client/classifyServerEndpointErro
 import { normalizeServerHttpBaseUrl, readVerifiedServerHttpRuntimeHomeIdentityId, resolveServerHttpBaseUrl } from './client/serverHttpBaseUrl';
 import { hashCommittedLaunchBearer } from '@/agent/runtime/sessionAttachPayload';
 import { createDiscussionAutonomousCheckInReader } from '@/discussions/discussionActionDeps';
+import { projectSessionDefaultsSharedTeamIdsV1 } from '@happier-dev/protocol/teams/managedDefaults';
 import { loadWorkspaceManagedSessionDefaultsContextV1 } from '@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1';
 import { createCliManagedSessionDefaultsContextLoader } from '@/session/creation/cliManagedSessionDefaultsContext';
 import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
@@ -2451,11 +2453,14 @@ export class ApiClient {
       : undefined;
     // The choices for this Session's own Project and Team, read with its own sign-in.
     // Folders name the Home by its identity, not by the name this computer saved it under.
+    const policyDefaults = getOrganizationPolicySessionDefaults(configuration.organizationPolicy);
     const readManagedDefaults = defaultsLoader?.readWorkspaceRefs ? async () => loadWorkspaceManagedSessionDefaultsContextV1({
       serverId: await capturedHomeIdentity ?? serverId, machineId: session.metadata.machineId ?? this.localMachineId ?? '',
       checkoutRootPath: session.metadata.path, projectKey: session.projectKey,
       workspaceRefId: session.metadata.workspaceId ?? undefined,
       primaryTeamId: session.committedLaunchTuple?.rawSession.effectiveAccess?.primaryTeamId,
+      sharedTeamIds: projectSessionDefaultsSharedTeamIdsV1(session.committedLaunchTuple?.rawSession.effectiveAccess),
+      policyDefaults,
     }, defaultsLoader) : undefined;
     const readDiscussionAutonomousCheckIn = createDiscussionAutonomousCheckInReader({
       credentials: this.credential,

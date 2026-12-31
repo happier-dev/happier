@@ -326,6 +326,7 @@ type Fixtures = {
   readRunControl?: () => Promise<'running' | 'cancel_requested'>;
   emptyReviewComparison?: boolean;
   realReviewComparison?: boolean;
+  readReviewManagedDefaults?: () => Promise<import('@happier-dev/protocol/teams/managedDefaults').ManagedSessionDefaultsContext>;
   observeReviewComparison?: (input: z.infer<typeof ScmComparisonCaptureInputSchema>, context: ActionExecutorContext) => void;
   reviewCreateFailure?: ActionExecuteFailure;
   onReviewCreated?: () => void;
@@ -674,6 +675,7 @@ function harness(fixtures: Fixtures = {}) {
   const listContributedActionDefinitions = () => fixtures.contributedActions ?? [];
   const nativeDeps: Partial<ActionExecutorDeps> = {
     reviewRecords: () => reviewRecords,
+    readReviewManagedDefaults: fixtures.readReviewManagedDefaults,
     ...(fixtures.actionAutomations ? { actionAutomations: fixtures.actionAutomations } : fixtures.deepSecEngine ? { actionAutomations: {
       select: async () => ({ status: 'ready' as const, subjects: [], before: [], after: [] }),
       settle: async () => {},
@@ -3193,11 +3195,20 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       const replayLeavesWorkUnchanged = correction === 'limit-unchanged' || correction === 'limit-options-unchanged';
       const correctionComparisons: z.infer<typeof ScmComparisonCaptureInputSchema>[] = [];
       const page = new AbortController();
+      let projectLimit = 1;
       const h = harness({ projectDirectory: cwd, realReviewComparison: true,
         ...(correction === 'none' ? { onReviewCreated: () => {
           expect(h.launches).toHaveLength(0);
           page.abort(createSocketRpcAbortError());
         } } : {}),
+        readReviewManagedDefaults: async () => ({
+          projectDefaults: { settings: { automaticFixRounds: { maxRounds: projectLimit } } },
+          memberDefaults: { settings: { automaticFixRounds: { maxRounds: 4 } } },
+          teamDefaults: { team: {
+            settings: { automaticFixRounds: { maxRounds: 7 } },
+            ...(correction === 'limit-options' ? { fixedSettings: { automaticFixRounds: { maxRounds: 1 } } } : {}),
+          }, groups: {} },
+        }),
         prepareWorkspace: input => prepareWorkflowAcceptedWorkspaceTarget({ ...input,
           inspectLocation: async ({ candidatePath }) => ({
             inspection: { rootPath: runGit(candidatePath, ['rev-parse', '--show-toplevel']).trim() },
@@ -3246,7 +3257,9 @@ describe('built-ins through accepted materialization and native leaf adapters', 
         defaultSessionId: 'origin', defaultSessionMachineId: workspace.machineId,
         externalActionTarget: { kind: 'session', sessionId: 'origin' }, signal: page.signal } as const;
       const start = await h.executeAction('review.start', {
-        sessionId: 'origin', cwd, scope: 'changes', instructions: 'Review the pending change.', then: 'improve', automaticFixRounds: correction === 'addressed' || correction === 'withdrawn' ? 2 : 1,
+        sessionId: 'origin', cwd, scope: 'changes', instructions: 'Review the pending change.', then: 'improve',
+        ...(correction === 'limit' ? {} : { automaticFixRounds: correction === 'addressed' || correction === 'withdrawn'
+          || correction === 'limit-options' ? 2 : 1 }),
         reviewers: [engine, otherEngine].slice(0, reviewerCount).map(engineId => ({ kind: 'engine', engineId })),
       }, ui);
       expect(start, JSON.stringify(start)).toMatchObject({ ok: true, result: { admission: 'created' } });
@@ -3288,6 +3301,7 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       expect(launchedReviewers()).toHaveLength(priorLaunchCount);
 
       if (atLimit) {
+        projectLimit = 6;
         if (correction === 'limit-resolved') fixed.add('a.ts');
         const next = await h.executeAction('review.new_round', { runId: run.id, continuedReviewId: reviewId,
           ...(correction === 'limit-retry' ? { reviewerIds: ['step-1-reviewer-2'] } : {}),

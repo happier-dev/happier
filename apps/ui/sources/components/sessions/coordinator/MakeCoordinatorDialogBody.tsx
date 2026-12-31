@@ -88,7 +88,8 @@ export function MakeCoordinatorDialogBody(props: MakeCoordinatorDialogProps) {
     const { sessionId, serverId } = props;
     const session = useSession(sessionId, serverId);
     const { ownerMetadata, read, projectRead, projectSelection } = useSessionManagedDefaults({ session, serverId });
-    const readyDefaults = read.status === 'ready' ? read.context : null;
+    const readyDefaults = read.status === 'ready' || projectRead.status === 'error'
+        || (read.status === 'unavailable' && read.reason === 'unavailable') ? read.context : null;
     const [previousDefaults, setPreviousDefaults] = React.useState(readyDefaults);
     React.useEffect(() => {
         if (readyDefaults) setPreviousDefaults(readyDefaults);
@@ -105,13 +106,16 @@ export function MakeCoordinatorDialogBody(props: MakeCoordinatorDialogProps) {
             return { error };
         }
     }, [serverId, sessionId, projectSelection, managedDefaults, ruleIds]);
-    const failure = setup?.error ?? (projectRead.status === 'error' || projectRead.status === 'unavailable' ? projectRead.error : null);
+    const failure = setup?.error ?? (projectRead.status === 'unavailable' ? projectRead.error : null);
+    const settingsIssue = setup?.draft?.settingsIssue;
     React.useEffect(() => {
-        if (!failure) return;
+        if (!failure && !settingsIssue) return;
         publishPresentationNotice({ key: `session-coordinator:${serverId}:${sessionId}`,
-            severity: 'error', message: t('sessionCoordinator.make.failed') });
-        props.onClose();
-    }, [failure, props.onClose, serverId, sessionId]);
+            severity: failure ? 'error' : 'warning',
+            message: failure ? t('sessionCoordinator.make.failed') : t('common.unavailable'),
+            code: settingsIssue?.status === 'unavailable' ? settingsIssue.failure.errorCode : settingsIssue?.status });
+        if (failure) props.onClose();
+    }, [failure, settingsIssue, props.onClose, serverId, sessionId]);
     if (!setup?.draft) return null;
     return <MakeCoordinatorAdmittedDialog {...props} preparedDraft={setup.draft} session={session}
         ownerMetadata={ownerMetadata} defaultsReady={readyDefaults !== null} />;

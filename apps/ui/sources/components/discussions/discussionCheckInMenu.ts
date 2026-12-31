@@ -16,15 +16,12 @@ export type DiscussionCheckInMenuSettings = Readonly<{
 
 /**
  * "Keep agents going here" (C3 DISC-17; positive since F11): one checked menu row whose subtitle says what applies now —
- * the Account's own value, Never here, or this Discussion's own count. Choosing it again returns to the
- * Account value; a Discussion-specific count is replaced by Never.
+ * Never here or the Discussion's own count. Clearing the override returns to the receiving Session's preference.
  */
 export function buildDiscussionCheckInMenuAction(
   input: Readonly<{
     settings: DiscussionCheckInMenuSettings;
     onSetOverride(afterTurns: number | null | undefined): Promise<void>;
-    /** The Account's `coordinationAutonomousCheckIn.afterTurns`; null is Never pause. */
-    accountAfterTurns: number | null;
   }>,
 ): PageHeaderMenuAction | null {
   const { settings } = input;
@@ -37,11 +34,7 @@ export function buildDiscussionCheckInMenuAction(
       ? t('session.collaboration.discussion.controls.unavailable')
       : undefined
     : override == null
-      ? input.accountAfterTurns === null
-        ? t('session.collaboration.discussion.controls.inheritsNever')
-        : t('session.collaboration.discussion.controls.inheritsTurns', {
-            count: input.accountAfterTurns,
-          })
+      ? undefined
       : override.afterTurns === null
         ? t('session.collaboration.discussion.controls.neverHere')
         : t('session.collaboration.discussion.controls.turnsHere', {

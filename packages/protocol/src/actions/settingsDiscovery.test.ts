@@ -15,6 +15,13 @@ describe('settings discovery', () => {
   });
   it.each([
     ['sessionMessageCollect', undefined],
+    ['automaticFixRounds', undefined],
+    ['autonomousCheckIn', undefined],
+    ['newCoordinatorRole', undefined],
+    ['newCoordinatorKeep', ['suggest', 'list_pin', 'none']],
+    ['suggestProjectRule', undefined],
+    ['suggestHomeRule', undefined],
+    ['newCoordinatorAnswersWorkerQuestions', undefined],
     ['bigWork', ['start_right_away', 'show_plan_first']],
     ['saveAsTasks', ['when_it_helps', 'always', 'only_when_i_ask']],
   ])('offers the %s setting at every shared work setting target', (id, allowedValues) => {

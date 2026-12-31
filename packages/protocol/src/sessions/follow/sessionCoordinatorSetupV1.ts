@@ -5,9 +5,11 @@ import { OpenedSessionFollowRuleV1Schema, type OpenedSessionFollowRuleV1, type S
 import { SessionCoordinatorRuleSuggestionV1Schema, type SessionCoordinatorEnableInputV1 } from './sessionCoordinatorActionsV1.js';
 import { projectNativeJsonValueForTransport, sameStrictJsonValue } from '../../json/strictJsonValue.js';
 
-import { createActionExecuteFailureError } from '../../actions/actionExecutionResult.js';
-import { resolveLeveledSettingV1, type LeveledSettingNearerLayerV1, type ManagedSessionDefaultsContext } from '../../teams/managedDefaults.js';
-import type { LeveledSettingIdV1 } from '../../teams/leveledSettingsV1.js';
+import {
+  createLeveledSettingStartErrorV1, readLeveledSettingStartValueV1, resolveLeveledSettingV1,
+  type LeveledSettingNearerLayerV1, type LeveledSettingStartIssueV1, type ManagedSessionDefaultsContext,
+} from '../../teams/managedDefaults.js';
+import { LEVELED_SETTINGS_V1, type LeveledSettingIdV1, type LeveledSettingValueV1 } from '../../teams/leveledSettingsV1.js';
 
 export type SessionCoordinatorCreationDefaultsV1 = ManagedSessionDefaultsContext & Readonly<{
   nearer?: readonly LeveledSettingNearerLayerV1[];
@@ -23,6 +25,7 @@ export type SessionCoordinatorSetupV1 = Readonly<{
   roleId: string;
   answersWorkerQuestions: boolean;
   keepPreference: CoordinatorKeepDefault;
+  settingsIssue?: LeveledSettingStartIssueV1;
   keep: SessionCoordinatorEnableInputV1['keep'];
   ruleSuggestions: SessionCoordinatorEnableInputV1['ruleSuggestions'];
   /** A suggestion only. The manager owner still supplies eligibility and the reviewed CAS value. */
@@ -78,13 +81,14 @@ export function prepareSessionCoordinatorSetupV1(input: Readonly<{
   if (!serverId || project && project.serverId !== serverId || input.scope === 'project' && !project) {
     throw Object.assign(new Error('invalid_parameters'), { code: 'invalid_parameters' });
   }
-  const choose = <Id extends LeveledSettingIdV1>(id: Id) => {
-    const decision = resolveLeveledSettingV1({ ...input.managedDefaults, id });
-    if (decision.status === 'unavailable') throw createActionExecuteFailureError(decision.failure);
-    if (decision.status === 'repair_required') throw Object.assign(new Error('repair_required'), { code: 'repair_required' });
-    return decision.value;
+  let settingsIssue: LeveledSettingStartIssueV1 | undefined;
+  const choose = <Id extends LeveledSettingIdV1>(id: Id, ordinaryValue: LeveledSettingValueV1<Id>) => {
+    const choice = readLeveledSettingStartValueV1(resolveLeveledSettingV1({ ...input.managedDefaults, id }), ordinaryValue);
+    if (!choice.ok) throw createLeveledSettingStartErrorV1(choice.issue);
+    settingsIssue ??= choice.issue;
+    return choice.value;
   };
-  const keepPreference = choose('coordinationCoordinatorKeep');
+  const keepPreference = choose('coordinationCoordinatorKeep', LEVELED_SETTINGS_V1.coordinationCoordinatorKeep.defaultValue);
   const ruleSuggestions: SessionCoordinatorEnableInputV1['ruleSuggestions'] = [];
   const suggest = (ruleId: string, projectScope: QualifiedProjectKeyV1 | null) => {
     ruleSuggestions.push(SessionCoordinatorRuleSuggestionV1Schema.parse({
@@ -95,11 +99,12 @@ export function prepareSessionCoordinatorSetupV1(input: Readonly<{
       }) },
     }));
   };
-  if (project && choose('coordinationCoordinatorSuggestProjectRule')) suggest(input.ruleIds.project, project);
-  if (choose('coordinationCoordinatorSuggestHomeRule')) suggest(input.ruleIds.home, null);
+  if (project && choose('coordinationCoordinatorSuggestProjectRule', LEVELED_SETTINGS_V1.coordinationCoordinatorSuggestProjectRule.defaultValue)) suggest(input.ruleIds.project, project);
+  if (choose('coordinationCoordinatorSuggestHomeRule', LEVELED_SETTINGS_V1.coordinationCoordinatorSuggestHomeRule.defaultValue)) suggest(input.ruleIds.home, null);
   return {
-    roleId: choose('coordinationCoordinatorRoleId'),
-    answersWorkerQuestions: choose('coordinationCoordinatorAnswersWorkerQuestions'),
+    roleId: choose('coordinationCoordinatorRoleId', LEVELED_SETTINGS_V1.coordinationCoordinatorRoleId.defaultValue),
+    answersWorkerQuestions: choose('coordinationCoordinatorAnswersWorkerQuestions', LEVELED_SETTINGS_V1.coordinationCoordinatorAnswersWorkerQuestions.defaultValue),
+    ...(settingsIssue ? { settingsIssue } : {}),
     keepPreference,
     keep: resolveCoordinatorKeepDefault(keepPreference),
     ruleSuggestions,

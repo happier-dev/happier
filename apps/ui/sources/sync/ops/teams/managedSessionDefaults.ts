@@ -66,7 +66,7 @@ export type ManagedSessionDefaultsRead = Readonly<{ context: ManagedSessionDefau
 
 export function markManagedSessionDefaultsUnavailable(
     context: ManagedSessionDefaultsContext,
-    source: 'project' | 'team' | 'home',
+    source: 'personal-project' | 'project' | 'team' | 'home',
     errorCode = 'defaults_unavailable',
 ): ManagedSessionDefaultsContext {
     const failure: ActionExecuteFailure = { ok: false, errorCode, error: errorCode, effectAttempted: false };

@@ -2171,6 +2171,10 @@ export type MachineSetupApplyPlacement = Readonly<{ machineId: string }>;
 type OpenApprovalDecisionAdmission = Readonly<{ kind: 'local' | 'origin' }> | ActionExecuteFailure | null;
 
 export type ActionExecutorDeps = Readonly<{
+  readReviewManagedDefaults?: (
+    selection: import('../../projects/projectSessionDefaultsSelectionV1.js').ProjectSessionDefaultsAdmissionV1,
+    context: ActionExecutorContext,
+  ) => Promise<import('../../teams/managedDefaults.js').ManagedSessionDefaultsContext>;
   /** Open the private input already sealed for this installation and admitted Review start. */
   readRestrictedReviewDocumentEdition?: (authorization: ExternalActionExecutionAuthorizationV1) =>
     import('../../reviews/reviewKindsV1.js').ReviewDocumentEditionV1 | undefined;

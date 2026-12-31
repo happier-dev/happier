@@ -82,12 +82,13 @@ export async function loadScopedRunManagedDefaultsV1(input: Readonly<{
 export async function loadWorkspaceManagedSessionDefaultsContextV1(input: Readonly<{
   serverId: string; machineId: string; checkoutRootPath: string; workspaceRefId?: string; projectKey?: string | null;
   primaryTeamId?: string | null;
+  sharedTeamIds?: readonly string[];
   policyDefaults?: ManagedSessionDefaultsContext['policyDefaults'];
 }>, deps: ManagedSessionDefaultsContextLoaderV1): Promise<ManagedSessionDefaultsContext> {
   const selection = await resolveWorkspaceManagedSessionDefaultsSelection(input, deps);
   const { context } = await loadManagedSessionDefaultsContextV1({
     ...selection,
-    primaryTeamId: input.primaryTeamId,
+    primaryTeamId: input.primaryTeamId, sharedTeamIds: input.sharedTeamIds,
     policyDefaults: input.policyDefaults,
   }, deps);
   return context;

@@ -6,7 +6,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { PROMPT_LIBRARY_ROWS_ROUTE_V1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { createSessionListSourceFixture } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
-import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { buildProjectAccountRowPhysicalKeyV1, PROJECT_ACCOUNT_ROWS_ROUTE_V1, type ProjectAccountRowKeyV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import type { CustomModalInjectedProps } from '@/modal/types';
 import { createMachineFixture, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -187,16 +187,19 @@ it('withdraws private Project rules in the role-revocation commit while preservi
     expect(projectRule()).not.toBeNull();
 });
 
-it('submits the choices saved in the coordinator Session’s Project', async () => {
+it('retries the Project choices captured for the coordinator and uses the edit on the next open', async () => {
     const scope = getStorage().getState().profileScope;
     if (!scope) throw new Error('Expected the restored Account scope');
-    const key = { kind: 'project-session-defaults', serverId: scope.serverId, projectKey: 'payments' };
+    const key: ProjectAccountRowKeyV1 = { kind: 'project-session-defaults', serverId: scope.serverId, projectKey: 'payments' };
     const settings = { coordinationCoordinatorRoleId: 'incident-lead', coordinationCoordinatorKeep: 'none',
         coordinationCoordinatorAnswersWorkerQuestions: false,
         coordinationCoordinatorSuggestProjectRule: false, coordinationCoordinatorSuggestHomeRule: false };
-    homes.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`, {
-        body: { status: 'present', row: { key, revision: 1, content: { t: 'plain', v: { key, value: { settings } } } } },
-    });
+    const saveProjectChoices = (revision: number, choices: typeof settings) => {
+        homes.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`, {
+            body: { status: 'present', row: { key, revision, content: { t: 'plain', v: { key, value: { settings: choices } } } } },
+        });
+    };
+    saveProjectChoices(1, settings);
     enableAction.mockResolvedValue({ ok: false });
     const close = vi.fn();
     function Host() {
@@ -207,11 +210,39 @@ it('submits the choices saved in the coordinator Session’s Project', async () 
         </>;
     }
     const screen = await renderScreen(<Host />);
-    await waitForHomeGovernance(() => expect(screen.findByTestId('make-coordinator-submit')).toBeTruthy());
-    await act(async () => screen.pressByTestId('make-coordinator-submit'));
-    expect(enableAction.mock.calls[0]?.[1]).toMatchObject({
-        roleId: 'incident-lead', keep: 'none', answersWorkerQuestions: false, ruleSuggestions: [],
+    const submit = async (target: typeof screen) => {
+        await waitForHomeGovernance(() => expect(target.findByTestId('make-coordinator-submit')?.props.disabled).toBe(false));
+        await act(async () => target.pressByTestId('make-coordinator-submit'));
+    };
+    await submit(screen);
+    const first = { roleId: 'incident-lead', keep: 'none', answersWorkerQuestions: false, ruleSuggestions: [] };
+    expect(enableAction.mock.calls[0]?.[1]).toMatchObject(first);
+    expect(screen.findByTestId('make-coordinator-rule-project')).toBeNull();
+    expect(screen.findByTestId('make-coordinator-rule-home')).toBeNull();
+
+    saveProjectChoices(2, { coordinationCoordinatorRoleId: 'release-lead', coordinationCoordinatorKeep: 'list_pin',
+        coordinationCoordinatorAnswersWorkerQuestions: true,
+        coordinationCoordinatorSuggestProjectRule: true, coordinationCoordinatorSuggestHomeRule: true });
+    const readPath = `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`;
+    const previousReads = homes.requests.filter(request => request.path === readPath).length;
+    await act(async () => publishHomeAccountChange(serverId, [buildProjectAccountRowPhysicalKeyV1(key)], {
+        feedPageConsumed: true, changeKinds: ['account'],
+    }));
+    await waitForHomeGovernance(() => expect(homes.requests.filter(request => request.path === readPath)).toHaveLength(previousReads + 1));
+    await submit(screen);
+    expect(enableAction.mock.calls[1]?.[1]).toMatchObject(first);
+    expect(screen.findByTestId('make-coordinator-rule-project')).toBeNull();
+    expect(screen.findByTestId('make-coordinator-rule-home')).toBeNull();
+
+    await screen.unmount();
+    const reopened = await renderScreen(<Host />);
+    await submit(reopened);
+    expect(enableAction.mock.calls[2]?.[1]).toMatchObject({
+        roleId: 'release-lead', keep: 'list_pin', answersWorkerQuestions: true,
+        ruleSuggestions: [expect.anything()],
     });
+    expect(reopened.findByTestId('make-coordinator-rule-project')).not.toBeNull();
+    expect(reopened.findByTestId('make-coordinator-rule-home')).not.toBeNull();
 });
 
 it.each([

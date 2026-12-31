@@ -1466,7 +1466,6 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         const result = kind === 'rename' ? await repository.rename(discussion.id, rename?.trim() ?? '') : kind === 'archive' ? await repository.archive(discussion.id) : await repository.restore(discussion.id);
         if (result.kind === 'succeeded') setRename(null); else setLifecycleFailure({ operation: kind, outcome: result });
     }, [discussion, rename, repository]);
-    const accountCheckIn = useSetting('coordinationAutonomousCheckIn');
     const { status: checkInStatus, override: checkInOverride, saving: checkInSaving, canManage: checkInCanManage, setOverride } = checkInSettings;
     const presentSettingsOutcome = React.useCallback((outcome: Awaited<ReturnType<typeof setOverride>>) => {
         if (!outcome || !accountLifetime.isCurrent()) return;
@@ -1507,8 +1506,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     const checkInAction = React.useMemo(() => buildDiscussionCheckInMenuAction({
         settings: { status: checkInStatus, override: checkInOverride, saving: checkInSaving, canManage: checkInCanManage },
         onSetOverride: saveCheckInOverride,
-        accountAfterTurns: accountCheckIn.afterTurns,
-    }), [accountCheckIn.afterTurns, checkInCanManage, checkInOverride, checkInSaving, checkInStatus, saveCheckInOverride]);
+    }), [checkInCanManage, checkInOverride, checkInSaving, checkInStatus, saveCheckInOverride]);
     const mentionInComposer = useEntityComposerMention();
     const inActiveAccount = areServerAccountScopesEqual(props.scope, useActiveServerAccountScope());
     // The item a Discussion row carries; the chooser serves only the active Account.

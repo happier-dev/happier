@@ -20,7 +20,7 @@ import { readHeldSessionApprovalConsents } from '@/settings/profiles/sessionAppr
 import { loadSessionApprovalConsentsV1 } from '@happier-dev/protocol/actions/sessionApprovalConsentsV1';
 import { readSessionActionConsentOnce, readSessionActionProfileOnce } from './approvals/sessionActionConsentRead';
 import { createCliPrivateLabelActionOpener } from '@/api/privateLabels';
-import { createActionExecuteFailureError, createActionRefusalDetailsV1, isActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, createActionRefusalDetailsV1, isActionExecuteFailure, parseActionExecuteFailure, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { apiTokenEncryptionAccessRequired } from '@/auth/apiTokenDeploymentCustody';
 import { EXECUTION_RUN_ENSURE_ACTION_ID_V1, PROJECT_SOURCE_MOVE_TO_TEAM_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { readControllerDeploymentWorkflowCaller } from './controllerDeploymentDispatch';
@@ -213,6 +213,10 @@ import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/
 
 import type { resolveAgentIdFromSessionMetadata, isBundledAgentId } from '@happier-dev/agents';
 import { configuration } from '@/configuration';
+import { getOrganizationPolicySessionDefaults } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
+import { loadManagedSessionDefaultsContextV1 } from '@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1';
+import { projectStoredAccountLeveledSettingsV1 } from '@happier-dev/protocol/teams/managedDefaults';
+import { canReadPrivateSessionDefaults, createCliManagedSessionDefaultsContextLoader } from '@/session/creation/cliManagedSessionDefaultsContext';
 import { normalizeServerHttpBaseUrl, resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
@@ -1777,6 +1781,33 @@ export function createCliActionDeps(params: CliActionDepsParams,
       effectiveAccessClass } };
   };
   const actionDeps: CliActionDeps = {
+    readReviewManagedDefaults: async (selection, context) => {
+      const policyDefaults = getOrganizationPolicySessionDefaults(configuration.organizationPolicy);
+      const requester = readRequesterAccountActionContext(context.externalActionExecutionAuthorization);
+      const credentials = requester?.credentials ?? params.savedSecretOperationContext?.credentials ?? params.credentials;
+      if (!credentials) return { policyDefaults };
+      const loader = createCliManagedSessionDefaultsContextLoader({
+        credentials, serverId: params.serverId ?? configuration.activeServerId, serverIdentityId: params.serverIdentityId,
+        serverHttpBaseUrl: requester?.serverHttpBaseUrl ?? params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(),
+        signal: context.signal, context,
+        externalActionMachineInstallationId: params.externalActionMachineInstallationId,
+        externalActionMachineRequestPrivateKey: params.externalActionMachineRequestPrivateKey,
+      });
+      const operation = requester?.savedSecretOperationContext ?? params.savedSecretOperationContext;
+      const readRaw = canReadPrivateSessionDefaults(credentials, context) && !operation?.settingsWithheld
+        ? (requester ? createRoleSettingsCustody(requester.savedSecretOperationContext).readRawRoleSettings : readRawRoleSettings) : undefined;
+      const [defaults, member] = await Promise.all([
+        loadManagedSessionDefaultsContextV1({ ...selection, policyDefaults }, loader),
+        readRaw?.({ requireCurrentNetwork: true, signal: context.signal }).then(
+          raw => ({ settings: projectStoredAccountLeveledSettingsV1(raw) }),
+          (error: unknown) => ({ failure: parseActionExecuteFailure(error) ?? ({ ok: false, error: 'account_settings_content_unavailable',
+            errorCode: 'account_settings_content_unavailable', effectAttempted: false } satisfies ActionExecuteFailure) })),
+      ]);
+      context.signal?.throwIfAborted();
+      return { ...defaults.context,
+        ...(member && 'settings' in member ? { memberDefaults: { ...defaults.context.memberDefaults, settings: member.settings } } : {}),
+        ...(member?.failure ? { readFailures: { ...defaults.context.readFailures, member: member.failure } } : {}) };
+    },
     actionAutomations: homeCredentials && workflowFamily.actionAutomationChecks
       ? createCliActionAutomationPortV1({ token: homeCredentials.token,
         serverHttpBaseUrl: params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(),

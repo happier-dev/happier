@@ -1,29 +1,25 @@
-import { HELPER_QUIET_REPORT_SETTING_ID, LEVELED_SETTINGS_V1, SESSION_MESSAGE_COLLECT_SETTING_ID, type LeveledSettingIdV1 } from '../teams/leveledSettingsV1.js';
+import { HELPER_QUIET_REPORT_SETTING_ID, LEVELED_SETTING_IDS_V1, LEVELED_SETTINGS_V1, SESSION_MESSAGE_COLLECT_SETTING_ID, type LeveledSettingIdV1 } from '../teams/leveledSettingsV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
-function leveledSettingDeclaration<Anchor extends string, Id extends LeveledSettingIdV1>(anchor: Anchor, id: Id) {
-  return { anchor, id, targetKinds: LEVELED_SETTINGS_V1[id].settingsTargets } as const;
+function leveledSettingDeclaration<Id extends LeveledSettingIdV1>(id: Id) {
+  const { settingsAnchor: anchor, settingsTargets: targetKinds } = LEVELED_SETTINGS_V1[id];
+  return { anchor, id, targetKinds };
 }
 
-export const HELPER_QUIET_REPORT_SETTING_DECLARATION_V1 =
-  leveledSettingDeclaration('coordination.helperQuietReport', HELPER_QUIET_REPORT_SETTING_ID);
-export const SESSION_MESSAGE_COLLECT_SETTING_DECLARATION_V1 =
-  leveledSettingDeclaration('coordination.sessionMessageCollect', SESSION_MESSAGE_COLLECT_SETTING_ID);
-export const BIG_WORK_SETTING_DECLARATION_V1 = leveledSettingDeclaration('coordination.bigWork', 'coordinationBigWork');
-export const SAVE_AS_TASKS_SETTING_DECLARATION_V1 = leveledSettingDeclaration('coordination.saveAsTasks', 'coordinationSaveAsTasks');
+export const HELPER_QUIET_REPORT_SETTING_DECLARATION_V1 = leveledSettingDeclaration(HELPER_QUIET_REPORT_SETTING_ID);
+export const SESSION_MESSAGE_COLLECT_SETTING_DECLARATION_V1 = leveledSettingDeclaration(SESSION_MESSAGE_COLLECT_SETTING_ID);
+export const BIG_WORK_SETTING_DECLARATION_V1 = leveledSettingDeclaration('coordinationBigWork');
+export const SAVE_AS_TASKS_SETTING_DECLARATION_V1 = leveledSettingDeclaration('coordinationSaveAsTasks');
 export const HELPER_QUIET_REPORT_SETTING_ANCHOR = HELPER_QUIET_REPORT_SETTING_DECLARATION_V1.anchor;
-
-const leveledSettingDeclarations = [
-  HELPER_QUIET_REPORT_SETTING_DECLARATION_V1,
-  SESSION_MESSAGE_COLLECT_SETTING_DECLARATION_V1,
-  BIG_WORK_SETTING_DECLARATION_V1,
-  SAVE_AS_TASKS_SETTING_DECLARATION_V1,
-] as const;
-export type LeveledSettingDeclarationV1 = typeof leveledSettingDeclarations[number];
+export type LeveledSettingDeclarationV1 = ReturnType<typeof leveledSettingDeclaration<LeveledSettingIdV1>>;
 
 export function readLeveledSettingDeclarationV1(anchor: string): LeveledSettingDeclarationV1 | undefined {
-  return leveledSettingDeclarations.find(setting => setting.anchor === anchor);
+  const id = LEVELED_SETTING_IDS_V1.find(id => {
+    const { settingsAnchor, settingsTargets } = LEVELED_SETTINGS_V1[id];
+    return settingsAnchor && settingsAnchor === anchor && settingsTargets.length;
+  });
+  return id === undefined ? undefined : leveledSettingDeclaration(id);
 }
 
 export const AnchorSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1)));

@@ -157,6 +157,7 @@ import {
 } from '@/sync/ops/sessionUsageLimitRecovery';
 import { buildApprovalDecisionResult } from '@happier-dev/protocol/actions/executor/approvalResults';
 import { observeSentApprovalDecision } from './observeSentApprovalDecision';
+import { REVIEW_IMPROVE_DEFAULTS_DIAGNOSTIC } from '@happier-dev/protocol/workflows/builtins/reviewAndConverge';
 import { requiresReviewWorkflowCompositionV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { buildActionExecuteResultFromRecordedApprovalExecution, completeActionResult, createActionExecutor, prepareVoiceNamedModelSpawn, readConfirmedRequesterDisclosureV1, readHostReviewedChildOperationV1, readHostReviewedParentV1, readNativeServiceStartApproval, readRestrictedSpawnBeforeActionSelectionV1, settleActionOutput } from '@happier-dev/protocol/actions/actionExecutor';
 import { actionAutomationAdmissionUnavailableV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
@@ -267,7 +268,7 @@ import { projectPluginFailureText } from '@happier-dev/protocol/plugins/failureP
 import { SESSION_MODEL_CHOICE_BY_OWNER_V1, SESSION_MODEL_NOT_SAVED_V1, SessionModelTransitionRequestV1Schema, SessionModelTransitionResultV1Schema, projectSessionModelTransitionRequestedSelectionV1, type SessionModelTransitionRequestV1, type SessionModelTransitionResultV1 } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import type { HandoffWorkspaceActionV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
-import { buildManagedSessionDefaultsContext } from '@happier-dev/protocol/teams/managedDefaults';
+import { buildManagedSessionDefaultsContext, projectStoredAccountLeveledSettingsV1 } from '@happier-dev/protocol/teams/managedDefaults';
 import { ActionApprovalRequestCreatedResultSchema, ActionExecuteFailureSchema, ActionExecuteResultSchema, isActionOutcomeUnknownErrorCodeV1, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { PendingResetStartWaitingReasonV1Schema } from '@happier-dev/protocol/sessions/pending/pendingResetStartReadinessV1';
 import { ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -346,6 +347,7 @@ import { createUiLanguageIntelligenceApplyAction, createUiWorkspaceFileReplaceAc
 import { readSpawnSessionRpcTimeoutMsFromEnv } from '@/sync/domains/session/spawn/spawnSessionRpcTimeout';
 import { ExternalActionRequesterInvocationV1Schema } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { t } from '@/text';
+import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { HappyError } from '@/utils/errors/errors';
 import { settleTypedAppFailure } from './typedAppFailure';
 import { SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
@@ -579,6 +581,9 @@ import { createUiProjectPagesList } from './projectPagesAction';
 import { PROJECT_SOURCE_MOVE_TO_TEAM_ACTION_ID_V1, PROJECT_SOURCE_SETUP_REQUIREMENTS_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1';
 import { createProjectSourceActionDeps, type ListedProjectSourceRequirements } from '@/sync/api/projects/projectSourceActions';
 import { createUiProjectSourceRecipientDelivery } from '@/sync/api/deployments/deploymentContentRecipients';
+import { loadManagedSessionDefaultsContextV1 } from '@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1';
+import { getOrganizationPolicySessionDefaults } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
+import { readOrganizationPolicy } from '@/sync/domains/organizationPolicy/organizationPolicy';
 import { createUiProjectSessionDefaultsActionDeps, createUiManagedSessionDefaultsContextLoader } from '@/sync/api/projects/projectSessionDefaultsActions';
 import { openPersonSessionStartV1, prepareSessionStartActionInvocationV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 import { createUiPrepareSessionSpawnNewInput } from './prepareSessionSpawnNewInput';
@@ -5583,6 +5588,28 @@ function deferActionPort<T>(create: () => T): () => T {
     }) : {}),
     ...(accountContext && homeDomainAction
       ? createUiProjectSessionDefaultsActionDeps(accountContext, homeDomainAction) : {}),
+    recordActionOutputDiagnostic: diagnostic => {
+      if (diagnostic.source === REVIEW_IMPROVE_DEFAULTS_DIAGNOSTIC) {
+        publishPresentationNotice({ key: diagnostic.source, severity: 'warning', message: t('common.unavailable'),
+          code: diagnostic.failureCause?.errorCode });
+      }
+    },
+    readReviewManagedDefaults: async (selection, context) => {
+      const policyDefaults = getOrganizationPolicySessionDefaults(readOrganizationPolicy());
+      if (!accountContext || !homeDomainAction) return { policyDefaults };
+      const [defaults, member] = await Promise.all([
+        loadManagedSessionDefaultsContextV1({ ...selection, policyDefaults },
+          createUiManagedSessionDefaultsContextLoader(accountContext, homeDomainAction, context)),
+        canUsePrivateProjectAccountAction(accountContext, context) ? accountContext.readRawSettingsSnapshot().then(
+          snapshot => ({ settings: projectStoredAccountLeveledSettingsV1(snapshot.raw) }),
+          (error: unknown) => ({ failure: parseActionExecuteFailure(error) ?? ({ ok: false, error: 'account_settings_content_unavailable',
+            errorCode: 'account_settings_content_unavailable', effectAttempted: false } satisfies ActionExecuteFailure) })) : undefined,
+      ]);
+      context.signal?.throwIfAborted();
+      return { ...defaults.context,
+        ...(member && 'settings' in member ? { memberDefaults: { ...defaults.context.memberDefaults, settings: member.settings } } : {}),
+        ...(member?.failure ? { readFailures: { ...defaults.context.readFailures, member: member.failure } } : {}) };
+    },
     get projectSourcesMoveToTeam() { return readProjectSourceTeamMove()?.projectSourcesMoveToTeam; },
     get deploymentAction() { return readDeploymentActionDeps?.()?.deploymentAction; },
     get deploymentReadArtifactHeaders() { return readDeploymentActionDeps?.()?.deploymentReadArtifactHeaders; },

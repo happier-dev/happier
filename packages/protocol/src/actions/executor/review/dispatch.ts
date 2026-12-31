@@ -43,6 +43,7 @@ import { REVIEW_HUMAN_ACTION_IDS_V1 } from '../../actionIdsReviewHumanV1.js';
 import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps } from '../types.js';
 import { isOwnWorkflowStepV1, isPresentUserHostInvocation, readInitiatingActionCallerV1 } from '../../invocationAuthority.js';
 import type { CoreInvocation, DispatchFacts, PreparedCoreAdmission } from '../coreInvocation.js';
+import { createLeveledSettingStartErrorV1, projectSessionDefaultsSharedTeamIdsV1 } from '../../../teams/managedDefaults.js';
 import { createActionExecuteFailureError, projectActionFailureCauseV1 } from '../../actionExecutionResult.js';
 import { dispatchReviewBeforeAfterV1 } from './beforeAfter.js';
 import type { ReviewTryItComparisonAddressV1 } from '../../../reviews/reviewTryItV1.js';
@@ -791,6 +792,27 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
         if (initialComparison) {
           selectedSource = initialComparison.source;
           reviewInput = { ...reviewInput, source: initialComparison.source, comparisonId: initialComparison.id };
+        }
+        if (improve) {
+          const source = sourceSessionStatus?.projectContextSource;
+          const sourceServerId = sourceSessionStatus?.acceptedProject?.serverId ?? ctx.serverIdentityId ?? serverId;
+          const defaults = await deps.readReviewManagedDefaults?.({
+            projectRef: sourceSessionStatus?.acceptedProject,
+            sourceRef: source?.kind === 'source' && sourceServerId ? { serverId: sourceServerId, sourceId: source.sourceId } : undefined,
+            primaryTeamId: sourceSessionStatus?.session.effectiveAccess?.primaryTeamId,
+            sharedTeamIds: projectSessionDefaultsSharedTeamIdsV1(sourceSessionStatus?.session.effectiveAccess),
+          }, ctx);
+          const { REVIEW_IMPROVE_DEFAULTS_DIAGNOSTIC, resolveReviewImproveFixRoundsV1 } = await import('../../../workflows/builtins/reviewAndConverge.js');
+          const rounds = resolveReviewImproveFixRoundsV1(defaults ?? {}, reviewInput.automaticFixRounds);
+          if (!rounds.ok) throw createLeveledSettingStartErrorV1(rounds.issue);
+          if (rounds.issue) {
+            const phase = REVIEW_IMPROVE_DEFAULTS_DIAGNOSTIC;
+            try {
+              deps.recordActionOutputDiagnostic?.({ source: phase, phase, issues: [],
+                failureCause: projectActionFailureCauseV1(createLeveledSettingStartErrorV1(rounds.issue), phase) });
+            } catch { /* Diagnostics cannot replace admission. */ }
+          }
+          reviewInput = { ...reviewInput, automaticFixRounds: rounds.rounds };
         }
         const subjectKind = documentSubject ? 'document' : reviewInput.scmPullRequestReviewScope ? 'pull_request'
           : reviewInput.comparisonId ? 'comparison' : 'repository';
