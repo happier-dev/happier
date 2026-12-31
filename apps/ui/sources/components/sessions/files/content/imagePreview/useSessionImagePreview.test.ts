@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Platform } from 'react-native';
 
-import { renderHook, standardCleanup } from '@/dev/testkit';
+import { createDeferred, renderHook, standardCleanup } from '@/dev/testkit';
 
 import { useSessionImagePreview } from './useSessionImagePreview';
 
@@ -9,6 +9,7 @@ const sessionReadFile = vi.hoisted(() => vi.fn());
 const downloadDaemonSessionFileToDestination = vi.hoisted(() => vi.fn());
 const createObjectURL = vi.hoisted(() => vi.fn(() => 'blob:happier-preview-1'));
 const revokeObjectURL = vi.hoisted(() => vi.fn());
+const socket = vi.hoisted(() => ({ lastConnectedAt: 1 }));
 const originalPlatformOS = Platform.OS;
 
 vi.mock('@/sync/ops', () => ({
@@ -26,6 +27,7 @@ vi.mock('@/sync/domains/state/storage', () => ({
         if (key === 'filesImagePreviewMaxBytes') return 3 * 1024 * 1024;
         return null;
     },
+    useSocketStatus: () => ({ lastConnectedAt: socket.lastConnectedAt }),
 }));
 
 vi.mock('@/text', async () => {
@@ -41,12 +43,30 @@ type DownloadMockParams = Readonly<{
     onInit?: ((init: Readonly<{ name: string; sizeBytes: number }>) => Promise<void | Readonly<{ success: false; error: string }>>) | null;
 }>;
 
+const CUT_OFF = { ok: false, error: 'socket has been disconnected' } as const;
+
+async function completeDownload(params: DownloadMockParams) {
+    await params.onInit?.({ name: 'photo.jpg', sizeBytes: 3 });
+    await params.destination.writeBytes(new Uint8Array([1, 2, 3]));
+    await params.destination.close();
+    return { ok: true, name: 'photo.jpg', sizeBytes: 3 };
+}
+
+async function renderPhotoPreview(filePath: string, sizeBytes = 3) {
+    Object.defineProperty(Platform, 'OS', { value: 'web', configurable: true });
+    vi.stubGlobal('URL', { createObjectURL, revokeObjectURL });
+    return await renderHook(() => useSessionImagePreview({
+        sessionId: 'session-1', filePath, enabled: true, cacheKey: 'photo-sha', mimeType: 'image/jpeg', sizeBytes,
+    }));
+}
+
 describe('useSessionImagePreview', () => {
     afterEach(() => {
         sessionReadFile.mockReset();
         downloadDaemonSessionFileToDestination.mockReset();
         createObjectURL.mockClear();
         revokeObjectURL.mockClear();
+        socket.lastConnectedAt = 1;
         Object.defineProperty(Platform, 'OS', { value: originalPlatformOS, configurable: true });
         standardCleanup();
     });
@@ -101,5 +121,73 @@ describe('useSessionImagePreview', () => {
         await hook.rerender();
         await vi.waitFor(() => expect(hook.getCurrent()).toMatchObject({ status: 'loaded', uri: 'blob:happier-preview-2' }));
         expect(downloadDaemonSessionFileToDestination).toHaveBeenCalledTimes(2);
+    });
+
+    it('loads a cut-off picture once the app has reconnected, still reporting the failure until it arrives', async () => {
+        downloadDaemonSessionFileToDestination.mockResolvedValueOnce(CUT_OFF);
+        const hook = await renderPhotoPreview('reconnected.jpg');
+        await vi.waitFor(() => expect(hook.getCurrent().status).toBe('error'));
+        await hook.rerender();
+        expect(downloadDaemonSessionFileToDestination).toHaveBeenCalledTimes(1);
+
+        const secondDownload = createDeferred<void>();
+        downloadDaemonSessionFileToDestination.mockImplementationOnce(async (params: DownloadMockParams) => {
+            await secondDownload.promise;
+            return await completeDownload(params);
+        });
+        socket.lastConnectedAt = 2;
+        await hook.rerender();
+        expect(downloadDaemonSessionFileToDestination).toHaveBeenCalledTimes(2);
+        expect(hook.getCurrent().status).toBe('error');
+
+        secondDownload.resolve();
+        await vi.waitFor(() => expect(hook.getCurrent().status).toBe('loaded'));
+
+        socket.lastConnectedAt = 3;
+        await hook.rerender();
+        expect(hook.getCurrent().status).toBe('loaded');
+        expect(downloadDaemonSessionFileToDestination).toHaveBeenCalledTimes(2);
+    });
+
+    it('retries when a download broken by a lost connection only reports it after the reconnect', async () => {
+        const firstDownload = createDeferred<typeof CUT_OFF>();
+        downloadDaemonSessionFileToDestination.mockImplementationOnce(async () => await firstDownload.promise);
+        downloadDaemonSessionFileToDestination.mockImplementationOnce(completeDownload);
+        const hook = await renderPhotoPreview('late-failure.jpg');
+
+        socket.lastConnectedAt = 2;
+        await hook.rerender();
+        expect(downloadDaemonSessionFileToDestination).toHaveBeenCalledTimes(1);
+
+        firstDownload.resolve(CUT_OFF);
+        await vi.waitFor(() => expect(hook.getCurrent().status).toBe('loaded'));
+        expect(downloadDaemonSessionFileToDestination).toHaveBeenCalledTimes(2);
+    });
+
+    it('remembers a failed download for remounts only while the same connection lasts', async () => {
+        downloadDaemonSessionFileToDestination.mockResolvedValueOnce(CUT_OFF);
+        const first = await renderPhotoPreview('remounted.jpg');
+        await vi.waitFor(() => expect(first.getCurrent().status).toBe('error'));
+        await first.unmount();
+
+        const sameConnection = await renderPhotoPreview('remounted.jpg');
+        expect(sameConnection.getCurrent().status).toBe('error');
+        expect(downloadDaemonSessionFileToDestination).toHaveBeenCalledTimes(1);
+        await sameConnection.unmount();
+
+        downloadDaemonSessionFileToDestination.mockImplementationOnce(completeDownload);
+        socket.lastConnectedAt = 2;
+        const nextConnection = await renderPhotoPreview('remounted.jpg');
+        await vi.waitFor(() => expect(nextConnection.getCurrent().status).toBe('loaded'));
+    });
+
+    it('does not download a picture over the size limit after a reconnect', async () => {
+        const hook = await renderPhotoPreview('huge.jpg', 4 * 1024 * 1024);
+        expect(hook.getCurrent()).toMatchObject({ status: 'error', error: 'files.imagePreviewTooLarge' });
+
+        socket.lastConnectedAt = 2;
+        await hook.rerender();
+        expect(hook.getCurrent()).toMatchObject({ status: 'error', error: 'files.imagePreviewTooLarge' });
+        expect(downloadDaemonSessionFileToDestination).not.toHaveBeenCalled();
     });
 });
