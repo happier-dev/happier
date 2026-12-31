@@ -12,8 +12,8 @@ import { readBillingConfig } from '@/app/billing/readBillingConfig';
 import { readPlansConfig } from '@/app/plans/plansConfig';
 import { reconcileBillingForRef } from '@/app/billing/reconcileBilling';
 import { resyncHomeBilling } from '@/app/home/governance/resyncHomeBilling';
-import { refundLastVerifiedPolarOrder } from '@/app/billing/refundLastPolarOrder';
-import { hasHomePolarSubscriptionEndEventInTx, recordHomeAdministrationEventInTx } from '@/app/home/audit/homeAdministrationEvents';
+import { refundLastVerifiedPolarOrder, type PolarLastOrderRefundResult } from '@/app/billing/refundLastPolarOrder';
+import { recordHomeAdministrationEventInTx } from '@/app/home/audit/homeAdministrationEvents';
 import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
 import type { Fastify } from '../../types';
@@ -204,16 +204,27 @@ export function registerHomeBillingRoutes(app: Fastify): void {
                 await reconcile();
                 return await reply.code(409).send({ error: 'home_billing_plan_changed' as const });
             };
+            const timing = request.body.timing ?? 'now';
+            const deferredRefund = { status: 'refused', reason: 'provider_unavailable' } as const;
+            const recordCancellation = (subscriptionId: string, refund: PolarLastOrderRefundResult | { status: 'not_requested' }) =>
+                inTx(tx => recordHomeAdministrationEventInTx(tx, {
+                    actor: { kind: 'account', accountId: request.userId },
+                    target: { kind: 'account', id: accountId },
+                    detail: { action: 'billing.plan.cancel', summary: {
+                        reason: request.body.reason, revoked: 0, subscriptionId, timing, refundStatus: refund.status,
+                        ...(refund.status === 'refused' ? { refundReason: refund.reason } : {}),
+                    } },
+                }));
             let subscription: { subscriptionId: string; customerId: string | null };
             let revocationObserved = false;
             try {
                 if (retrySubscriptionId) {
-                    const ended = await readEndedPolarAccountSubscription(polar, accountId, retrySubscriptionId);
+                    const ended = await readEndedPolarAccountSubscription(polar, accountId, retrySubscriptionId, config.config, env);
                     if (!ended) return await reply.code(409).send({ error: 'home_billing_provider_managed' as const });
                     subscription = { subscriptionId: ended.id, customerId: ended.customer_id ?? null };
                 } else {
                     const mutation = await cancelPolarAccountPlanSubscription(polar, accountId,
-                        config.config, request.body.timing ?? 'now', env, { subscriptionId: request.body.subscriptionId });
+                        config.config, timing, env, { subscriptionId: request.body.subscriptionId });
                     if (mutation.status === 'replaced') return await planChanged();
                     if (mutation.status === 'none' || mutation.status === 'ambiguous' || mutation.status === 'unrecognized') {
                         return await reply.code(409).send({ error: 'home_billing_provider_managed' as const });
@@ -222,6 +233,16 @@ export function registerHomeBillingRoutes(app: Fastify): void {
                     revocationObserved = mutation.status === 'revocation_observed';
                 }
             } catch (error) {
+                if (error instanceof PolarChangeUnconfirmedError) {
+                    const { subscriptionId, refundLastOrder } = request.body;
+                    if (timing === 'now' && refundLastOrder && subscriptionId) {
+                        await recordCancellation(subscriptionId, deferredRefund);
+                    }
+                    await reconcile(true).catch((readError: unknown) => {
+                        request.log.error({ errorType: readError instanceof Error ? readError.name : 'Error' }, 'Home billing read deferred');
+                    });
+                    return await reply.code(409).send({ error: 'plan_change_unconfirmed' as const });
+                }
                 if (error instanceof PolarRequestError) {
                     const refusal = polarMutationError(error);
                     return await reply.code(refusal.statusCode).send(refusal.body);
@@ -230,27 +251,13 @@ export function registerHomeBillingRoutes(app: Fastify): void {
             }
             // An observed end can open recovery for the requested refund. The operator explicitly retries the money movement.
             const refund = !request.body.refundLastOrder ? { status: 'not_requested' as const }
-                : revocationObserved ? { status: 'refused' as const, reason: 'provider_unavailable' as const }
+                : revocationObserved ? deferredRefund
                 : await refundLastVerifiedPolarOrder({ accountId, subscriptionId: subscription.subscriptionId,
                     subscriptionCustomerId: subscription.customerId, polar });
             const duplicateRetry = retrySubscriptionId !== undefined
                 && refund.status === 'refused' && refund.reason === 'attempt_already_started';
             // The retry that owns the refund writes its outcome. A duplicate cannot reopen the retry.
-            if (!duplicateRetry) {
-                const existingEnd = await inTx(async tx => {
-                    if (revocationObserved && await hasHomePolarSubscriptionEndEventInTx(tx, accountId, subscription.subscriptionId)) return true;
-                    return await recordHomeAdministrationEventInTx(tx, {
-                        actor: { kind: 'account', accountId: request.userId },
-                        target: { kind: 'account', id: accountId },
-                        detail: { action: 'billing.plan.cancel', summary: {
-                            reason: request.body.reason, revoked: 0, subscriptionId: subscription.subscriptionId,
-                            timing: request.body.timing ?? 'now', refundStatus: refund.status,
-                            ...(refund.status === 'refused' ? { refundReason: refund.reason } : {}),
-                        } },
-                    });
-                }, revocationObserved ? { isolationLevel: 'Serializable' } : undefined);
-                if (existingEnd) return await planChanged();
-            }
+            if (!duplicateRetry) await recordCancellation(subscription.subscriptionId, refund);
             const providerRecoveryNeeded = await reconcile(true);
             return await reply.send({ kind: 'polar' as const, subscriptionId: subscription.subscriptionId, providerRecoveryNeeded, refund });
         }

@@ -2311,7 +2311,9 @@ describe("Polar billing end to end on a real database", () => {
             expect(accepted.statusCode, accepted.body).toBe(200);
             expect(accepted.json()).toEqual({ status: "scheduled" });
             expect(paid.cancel_at_period_end).toBe(true);
-            expect(await readPlan()).toMatchObject({ id: PLUS.id, renews: true });
+            expect(await readPlan()).toMatchObject({ id: PLUS.id });
+            await expect(inTx(tx => readProviderPlanCandidatesInTx(tx, account.id, new Date())))
+                .resolves.toMatchObject({ hasSnapshot: true, verified: false });
 
             fake.state.failAfterCancel = false;
             fake.state.failing = false;

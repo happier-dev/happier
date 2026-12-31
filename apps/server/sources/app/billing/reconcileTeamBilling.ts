@@ -414,13 +414,21 @@ async function reconcileTeamSubscription(
     });
     if (!team || (input.membershipChanged && team.paidSeats === 0)) return;
     const previousCancellation = await readLatestCancellation(db, teamId);
-    if (previousCancellation && previousCancellation.completedAt === null) {
-        await processTeamBillingCancellation({ id: previousCancellation.id, teamId }, input.polar);
-        return;
+    const shouldReadOrders = !input.membershipChanged && isServerFeatureEnabledForRequest('plans', input.env);
+    const pendingCancellation = previousCancellation?.completedAt === null;
+    let subscriptionRead: Promise<PolarUnitSubscription[]> | undefined;
+    const readSubscriptions = () => subscriptionRead ??= input.polar.listSubscriptionsForTeam(teamId);
+    if (pendingCancellation) {
+        await processTeamBillingCancellation({ id: previousCancellation.id, teamId }, {
+            listSubscriptionsForTeam: readSubscriptions,
+            revokeSubscription: id => input.polar.revokeSubscription(id),
+            cancelSubscriptionAtPeriodEnd: id => input.polar.cancelSubscriptionAtPeriodEnd(id),
+        });
+        if (!shouldReadOrders || input.paidCheckout) return;
     }
 
     const offer = readHostedTeamOffer(input.env);
-    const ended = isTeamBillingEnded(team);
+    const ended = pendingCancellation || isTeamBillingEnded(team);
     if (!ended && !offer) return;
 
     const ref = teamCustomerId(teamId);
@@ -429,8 +437,8 @@ async function reconcileTeamSubscription(
         return issueBillingReconcileEpochInTx(tx, ref);
     }, { transactionClass: "billing.team-reconcile-issue", isolationLevel: "ReadCommitted" });
     const [subscriptions, orders] = await Promise.all([
-        input.polar.listSubscriptionsForTeam(teamId),
-        !input.membershipChanged && isServerFeatureEnabledForRequest('plans', input.env) ? listOrders() : [],
+        readSubscriptions(),
+        shouldReadOrders ? listOrders() : [],
     ]);
     const checkoutOrder = input.paidCheckout && findTeamPolarCheckoutOrder(input.paidCheckout, teamId, orders);
     if (input.paidCheckout && !checkoutOrder) return;
@@ -442,6 +450,7 @@ async function reconcileTeamSubscription(
     const referrers = await recordVerifiedPolarTeamOrders(teamId, orders, input.env, ended ? undefined : offer?.polarProductId, customer);
     await removeRevokedPolarReferralCredits(input.polar, orders.flatMap(order =>
         order.metadata?.team_id === teamId && isReversedPolarReferralOrder(order) ? [order.id] : []));
+    if (pendingCancellation) return;
     if (ended) {
         if (!subscriptions.some(subscription => isLivePolarTeamSubscription(subscription, teamId))) return refundedReceipt;
         // A checkout opened before the lifecycle ended can still settle at Polar.

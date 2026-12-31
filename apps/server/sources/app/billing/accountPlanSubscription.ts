@@ -263,11 +263,13 @@ export async function readEndedPolarAccountSubscription(
     polar: Pick<PolarClient, 'listSubscriptionsForRef'>,
     accountId: string,
     subscriptionId: string,
-    subscriptions?: readonly PolarSubscription[],
+    config: PlansConfigV1,
+    env: NodeJS.ProcessEnv,
 ) {
-    return (subscriptions ?? await polar.listSubscriptionsForRef(accountId)).find(item =>
+    const ended = (await polar.listSubscriptionsForRef(accountId)).find(item =>
         item.id === subscriptionId && item.status === 'canceled'
         && item.metadata?.reference_id === accountId && item.metadata.team_id == null);
+    if (ended && selectPolarAccountPlanSubscription([ended], config, env, 'canceled').status === 'single') return ended;
 }
 
 function readPolarRevocation(ended: PolarSubscription | undefined, previousCustomerId?: string | null) {
@@ -298,11 +300,7 @@ export async function cancelPolarAccountPlanSubscription(
     // A named subscription is that one, also while the person has a second one running.
     const found = selectPolarAccountPlanSubscription(shown?.subscriptionId === undefined ? subscriptions
         : subscriptions.filter(({ id }) => id === shown.subscriptionId), config, env);
-    if (found.status === 'none' && shown?.subscriptionId !== undefined) {
-        const ended = timing === 'now' ? await readEndedPolarAccountSubscription(polar, accountId, shown.subscriptionId, subscriptions) : undefined;
-        if (!ended || selectPolarAccountPlanSubscription([ended], config, env, 'canceled').status !== 'single') return { status: 'replaced' };
-        return readPolarRevocation(ended) ?? { status: 'replaced' };
-    }
+    if (found.status === 'none' && shown?.subscriptionId !== undefined) return { status: 'replaced' };
     if (found.status !== 'single') return found;
     const { id: subscriptionId, customer_id: customerId = null } = found.subscription;
     if (shown && shown.subscriptionId !== subscriptionId) return { status: 'replaced' };
@@ -317,7 +315,7 @@ export async function cancelPolarAccountPlanSubscription(
         await writePolarSubscriptionChange(() => polar.revokeSubscription(subscriptionId));
     } catch (error) {
         if (!(error instanceof PolarChangeUnconfirmedError)) throw error;
-        const ended = await readEndedPolarAccountSubscription(polar, accountId, subscriptionId).catch(readError => {
+        const ended = await readEndedPolarAccountSubscription(polar, accountId, subscriptionId, config, env).catch(readError => {
             if (readError instanceof PolarRequestError) throw error;
             throw readError;
         });

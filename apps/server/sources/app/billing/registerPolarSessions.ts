@@ -413,13 +413,13 @@ export function registerPolarSessions(
                 case "unrecognized": return reply.code(409).send({ error: "polar_subscription_active" });
                 case "revoked":
                 case "scheduled":
-                    // Polar holds the cancellation; a failed re-read is logged there and never undoes it.
-                    await reconcilePlanChange(request.userId, request);
+                    // Keep the paid floor and withhold verification if the provider read fails.
+                    await reconcilePlanChange(request.userId, request, true);
                     return reply.send({ status: "scheduled" });
             }
         } catch (error) {
             if (!(error instanceof PolarRequestError)) throw error;
-            if (error instanceof PolarChangeUnconfirmedError) await reconcilePlanChange(request.userId, request);
+            if (error instanceof PolarChangeUnconfirmedError) await reconcilePlanChange(request.userId, request, true);
             log({ module: "billing", level: "warn" }, "Polar plan cancellation failed");
             return reply.code(503).send({ error: "provider_unavailable" });
         }

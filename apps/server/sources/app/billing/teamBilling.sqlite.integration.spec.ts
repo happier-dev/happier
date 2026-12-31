@@ -201,6 +201,86 @@ describe("Team seats and checkout (database integration)", () => {
         });
     });
 
+    it.each(["paid order", "orders unavailable"])("reconciles an archived Team's signed payment: %s", async (scenario) => {
+        const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+        const team = await db.team.create({ data: { name: "Archived Team", paidSeats: 2, planSubscriptionId: "archived-team-sub" } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: "owner" } });
+        await expect(inTx(tx => archiveTeamInTx(tx, { teamId: team.id, actorAccountId: owner.id, env: {} })))
+            .resolves.toMatchObject({ ok: true });
+
+        const env = {
+            POLAR_ACCESS_TOKEN: "polar_oat_team_fixture",
+            POLAR_WEBHOOK_SECRET: `whsec_${signingKey.toString("base64")}`,
+            HAPPIER_FEATURE_PLANS__ENABLED: "true",
+            HAPPIER_PLANS__CONFIG: JSON.stringify({ ...HAPPIER_CLOUD_PLANS_CONFIG_V1, teams: {
+                freeSeats: 3, limitsFromPlanId: "plus", polarProductId: productId,
+                seatPrices: [{ interval: "month", amountMinor: 2400, currency: "usd" }],
+            } }),
+        };
+        const order = {
+            id: randomUUID(), status: "paid", paid: true, product_id: productId,
+            net_amount: 2400, currency: "usd", created_at: new Date().toISOString(),
+            subscription_id: "archived-team-sub", billing_reason: "subscription_cycle",
+            metadata: { team_id: team.id, billing_account_id: owner.id }, customer_id: "archived-team-customer",
+            customer: { external_id: "reused-customer" }, product: { metadata: { happier_kind: "team" } },
+        };
+        let ordersUnavailable = scenario === "orders unavailable";
+        const revocations: string[] = [];
+        const list = (items: unknown[]) => Response.json({
+            items, pagination: { max_page: 1, total_count: items.length },
+        });
+        const fetchImpl: typeof fetch = async (input, init) => {
+            const { pathname } = new URL(String(input));
+            if (pathname === "/v1/orders/") return ordersUnavailable ? new Response(null, { status: 503 }) : list([order]);
+            if (pathname === "/v1/subscriptions/") return list([{
+                id: order.subscription_id, status: revocations.length ? "canceled" : "active", product_id: productId,
+                customer_id: order.customer_id, metadata: { team_id: team.id }, product: { metadata: { happier_kind: "team" } },
+            }]);
+            if (pathname === `/v1/subscriptions/${order.subscription_id}` && init?.method === "DELETE") {
+                revocations.push(pathname);
+                return new Response(null, { status: 204 });
+            }
+            throw new Error(`Unexpected Polar request: ${init?.method} ${pathname}`);
+        };
+        const app = createAuthenticatedTestApp();
+        Object.entries(env).forEach(([key, value]) => vi.stubEnv(key, value));
+        billingRoutes(app, { env: process.env, fetchImpl });
+        registerAccountPlanRoute(app);
+        const body = JSON.stringify({ type: "order.paid", data: order });
+        const webhookId = randomUUID();
+        const timestamp = String(Math.floor(Date.now() / 1000));
+        const signature = createHmac("sha256", signingKey).update(`${webhookId}.${timestamp}.${body}`).digest("base64");
+        const deliver = () => app.inject({
+            method: "POST", url: "/v1/billing/polar", payload: body, headers: {
+                "content-type": "application/json", "webhook-id": webhookId,
+                "webhook-timestamp": timestamp, "webhook-signature": `v1,${signature}`,
+            },
+        });
+        const entries = () => db.billingRevenueEntry.findMany({ where: { id: `polar:order:${order.id}` } });
+        try {
+            const first = await deliver();
+            expect.soft(first.statusCode, first.body).toBe(ordersUnavailable ? 502 : 200);
+            if (ordersUnavailable) expect.soft(first.json()).toMatchObject({ error: "provider_unavailable" });
+            expect.soft(await entries()).toMatchObject(ordersUnavailable ? [] : [{ accountId: owner.id, grossCents: 2400 }]);
+            expect.soft(revocations).toEqual([`/v1/subscriptions/${order.subscription_id}`]);
+            expect.soft(await db.teamBillingCancellation.findMany({ where: { teamId: team.id } }))
+                .toMatchObject([{ completedAt: expect.any(Date), providerOutcome: "revoked" }]);
+            ordersUnavailable = false;
+            const replay = await deliver();
+            expect(replay.statusCode, replay.body).toBe(200);
+            expect(await entries()).toMatchObject([{ accountId: owner.id, grossCents: 2400 }]);
+            expect(revocations).toHaveLength(1);
+            const current = await db.team.findUniqueOrThrow({ where: { id: team.id } });
+            expect(current).toMatchObject({ archivedAt: expect.any(Date), paidSeats: 2, planSubscriptionId: null });
+            const plan = await app.inject({ method: "GET", url: "/v1/account/plan", headers: { "x-test-user-id": owner.id } });
+            expect(plan.statusCode, plan.body).toBe(200);
+            expect(plan.json().plan).toBeNull();
+        } finally {
+            await app.close();
+            vi.unstubAllEnvs();
+        }
+    });
+
     it.each(["lost response", "payer fails", "other subscription fails"] as const)("retries Team cancellation when %s", async (failure) => {
         const payer = "team-polar-sub";
         const sibling = "other-team-polar-sub";
