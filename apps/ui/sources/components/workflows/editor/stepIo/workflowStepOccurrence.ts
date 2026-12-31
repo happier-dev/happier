@@ -358,6 +358,13 @@ export function createWorkflowTestStepResultPlanner(draft: WorkflowEditorDraft, 
   const dynamic = [...references].some(({ producer: { scope } }) => scope.kind === 'item' && scope.index.kind !== 'literal');
   const locate = createWorkflowAuthoredOccurrenceLocatorV1(draftAsStructuralDefinition(draft), {});
   const target = locate(fromOccurrencePath);
+  const { parentBlockIdByBlockId, blocksById } = getWorkflowDraftBlockIndex(draft);
+  const evaluatorOwnerId = parentBlockIdByBlockId.get(fromOccurrencePath.blockId);
+  const evaluatorOwner = evaluatorOwnerId === undefined ? undefined : blocksById.get(evaluatorOwnerId);
+  const evaluatorHistory = evaluatorOwner?.kind === 'loop' && evaluatorOwner.repetition.kind === 'evaluate'
+    && evaluatorOwner.repetition.evaluator.id === fromOccurrencePath.blockId ? evaluatorOwner.repetition.history : undefined;
+  const evaluatorRound = evaluatorHistory === undefined || evaluatorHistory === 'none' ? -1
+    : fromOccurrencePath.scope.findIndex(part => part.kind === 'iteration' && part.blockId === evaluatorOwnerId);
 
   return {
     dynamic,
@@ -400,6 +407,18 @@ export function createWorkflowTestStepResultPlanner(draft: WorkflowEditorDraft, 
         const path = resolveWorkflowProducerOccurrencePath(draft, reference.producer, fromOccurrencePath, index);
         if (path !== null) readResult(path, reference);
         else if (scope.kind === 'item' && optional !== true) unresolvedSelectors.add(blockId);
+      }
+      const round = fromOccurrencePath.scope[evaluatorRound];
+      if (round?.kind === 'iteration') {
+        const latest = evaluatorHistory === 'latest';
+        for (let offset = 0; offset < round.index; offset++) {
+          const index = latest ? round.index - 1 - offset : offset;
+          const occurrencePath = { blockId: fromOccurrencePath.blockId,
+            scope: fromOccurrencePath.scope.map((part, depth) => depth === evaluatorRound ? { ...round, index } : part) };
+          const key = JSON.stringify(occurrencePath);
+          if (!paths.has(key)) paths.set(key, { occurrencePath, ...(latest ? { optional: true } : {}) });
+          if (latest && knownResult?.(occurrencePath) !== undefined) break;
+        }
       }
       return { reads: [...paths.values()], unresolvedSelectors: [...unresolvedSelectors] };
     },

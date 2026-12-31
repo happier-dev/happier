@@ -492,6 +492,57 @@ describe('occurrence-seeded workflow execution', () => {
     },
   );
 
+  it.each(['all', 'latest'] as const)('runs only a nested body Test in round three with %s evaluator history', async history => {
+    const loop = { kind: 'loop', id: 'rounds', body: [step('body')], repetition: {
+      kind: 'evaluate', maxIterations: 3, history,
+      evaluator: { ...step('judge'), result: { kind: 'decision', decisions: ['continue', 'stop'] } },
+    } } satisfies WorkflowDefinitionV1['blocks'][number];
+    const workflow = definition([{
+      kind: 'parallel', id: 'work', failurePolicy: 'collect_outcomes',
+      branches: [{ id: 'one', blocks: [loop] }, { id: 'two', blocks: [step('other')] }],
+    }]);
+    const fromOccurrencePath = { blockId: 'body', scope: [
+      { kind: 'branch', blockId: 'work', branchId: 'one' },
+      { kind: 'iteration', blockId: 'rounds', index: 2 },
+    ] } satisfies WorkflowInvocationPathV1;
+    const calls: string[] = [];
+    const target = coordinator(undefined, async ({ step, beforeInputAdmission }) => {
+      await beforeInputAdmission();
+      calls.push(step.id);
+      return { kind: 'completed', result: 'body' };
+    });
+    const result = await target.run({ runId: targetRunId, definition: workflow, inputs: {},
+      executionSeed: { kind: 'test_step', fromOccurrencePath, mockOutputs: [] },
+    });
+    expect({ result, calls }).toEqual({ result: { state: 'succeeded' }, calls: ['body'] });
+  });
+
+  it.each([
+    { history: 'all', mockAnswers: ['continue', 'stop'], expected: ['continue', 'stop'] },
+    { history: 'latest', mockAnswers: ['continue', 'stop'], expected: ['stop'] },
+    { history: 'latest', mockAnswers: ['continue'], expected: ['continue'] },
+  ] as const)('uses $history history for an evaluator Test with $mockAnswers', async ({ history, mockAnswers, expected }) => {
+    const loop = { kind: 'loop', id: 'rounds', body: [step('body')], repetition: {
+      kind: 'evaluate', maxIterations: 3, history,
+      evaluator: { ...step('judge'), result: { kind: 'decision', decisions: ['continue', 'stop'] } },
+    } } satisfies WorkflowDefinitionV1['blocks'][number];
+    const address = (index: number): WorkflowInvocationPathV1 => ({
+      blockId: 'judge', scope: [{ kind: 'iteration', blockId: 'rounds', index }],
+    });
+    const calls: unknown[] = [];
+    const target = coordinator(undefined, async ({ step, input, beforeInputAdmission }) => {
+      await beforeInputAdmission();
+      calls.push([step.id, input.values]);
+      return { kind: 'completed', resultEncoding: 'typed', result: 'stop' };
+    });
+    const result = await target.run({ runId: targetRunId, definition: definition([loop]), inputs: {},
+      executionSeed: { kind: 'test_step', fromOccurrencePath: address(2),
+        mockOutputs: mockAnswers.map((output, index) => ({ occurrencePath: address(index), output })) },
+    });
+    expect({ result, calls }).toEqual({ result: { state: 'succeeded' },
+      calls: [['judge', [{ kind: 'evaluation_history', evaluations: expected }]]] });
+  });
+
   it('distinguishes the same Test Step in separate child calls', async () => {
     const childRef = 'builtin:seed-child';
     const child = definition([step('first'), step('second', [{ ...previous }]), step('third')]);

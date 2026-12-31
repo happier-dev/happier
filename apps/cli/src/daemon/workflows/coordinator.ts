@@ -7275,32 +7275,6 @@ async function executeLoop(
       const iterationFrame = childFrame(frame, Number(memberOrdinal), { iteration });
       iterationFrame.loop = { blockId: block.id, kind: repetition.kind, ownerKey: activeLoopKey, index };
       iterationFrame.blocks = repetition.kind === 'evaluate' ? [...block.body, repetition.evaluator] : block.body;
-      if (repetition.kind === 'evaluate' && evaluatorOutcomes === undefined) {
-        evaluatorOutcomes = [];
-        const readOutcome = async (prior: number) => {
-          const historical = await readWorkflowLoopBodyFrame({ runId: context.runId, store: loopResults, frame: iterationFrame, index: prior });
-          const evaluator = historical ? await resolveWorkflowProducerInFrame({ runId: context.runId, store: loopResults,
-            frame: historical, blockId: repetition.evaluator.id }) : undefined;
-          return await readWorkflowEvaluatorAnswer(repetition.evaluator, evaluator, loopResults, iterationFrame, context.deps.sessionContext);
-        };
-        if (repetition.history === 'all') {
-          const reconstructed = await Promise.all(Array.from({ length: index }, (_, prior) => readOutcome(prior)));
-          evaluatorOutcomes.push(...reconstructed.filter(value => value !== undefined));
-        } else if (repetition.history === 'latest') {
-          for (let prior = index - 1; prior >= 0; prior -= 1) {
-            const answer = await readOutcome(prior);
-            if (answer !== undefined) {
-              evaluatorOutcomes.push(answer);
-              break;
-            }
-          }
-        }
-      }
-      const selectedEvaluatorHistory = repetition.kind !== 'evaluate' || repetition.history === 'none'
-        ? []
-        : repetition.history === 'latest'
-          ? evaluatorOutcomes?.slice(-1) ?? []
-          : [...(evaluatorOutcomes ?? [])];
       const admission = await executeBodyFrame({
         owner: block,
         admitUntilMs,
@@ -7312,7 +7286,41 @@ async function executeLoop(
         parentKey: loopKey,
         memberOrdinal: String(index),
         afterBlocks: repetition.kind === 'evaluate'
+          && (context.seed?.kind !== 'test_step' || context.seed.shouldExecute({
+            blockId: repetition.evaluator.id, scope: iterationScope,
+          }))
           ? async (iterationFrameKey) => {
+              if (evaluatorOutcomes === undefined) {
+                evaluatorOutcomes = [];
+                const readOutcome = async (prior: number) => {
+                  const mock = context.seed?.kind === 'test_step' ? context.seed.readMock({
+                    blockId: repetition.evaluator.id,
+                    scope: [...scope, { kind: 'iteration', blockId: block.id, index: prior }],
+                  }) : undefined;
+                  const historical = mock === undefined ? await readWorkflowLoopBodyFrame({ runId: context.runId, store: loopResults, frame: iterationFrame, index: prior }) : undefined;
+                  const evaluator = mock ?? (historical ? await resolveWorkflowProducerInFrame({ runId: context.runId, store: loopResults,
+                    frame: historical, blockId: repetition.evaluator.id }) : undefined);
+                  if (evaluator === undefined && context.seed?.kind === 'test_step' && repetition.history === 'latest') return undefined;
+                  return await readWorkflowEvaluatorAnswer(repetition.evaluator, evaluator, loopResults, iterationFrame, context.deps.sessionContext);
+                };
+                if (repetition.history === 'all') {
+                  const reconstructed = await Promise.all(Array.from({ length: index }, (_, prior) => readOutcome(prior)));
+                  evaluatorOutcomes.push(...reconstructed.filter(value => value !== undefined));
+                } else if (repetition.history === 'latest') {
+                  for (let prior = index - 1; prior >= 0; prior -= 1) {
+                    const answer = await readOutcome(prior);
+                    if (answer !== undefined) {
+                      evaluatorOutcomes.push(answer);
+                      break;
+                    }
+                  }
+                }
+              }
+              const selectedEvaluatorHistory = repetition.history === 'none'
+                ? []
+                : repetition.history === 'latest'
+                  ? evaluatorOutcomes.slice(-1)
+                  : [...evaluatorOutcomes];
               await executeSequenceBlock(iterationFrame.blocks, block.body.length, iterationScope, iterationFrame,
                 context, iterationFrameKey, selectedEvaluatorHistory.length === 0
                   ? [] : [{ kind: 'evaluation_history', evaluations: selectedEvaluatorHistory }]);

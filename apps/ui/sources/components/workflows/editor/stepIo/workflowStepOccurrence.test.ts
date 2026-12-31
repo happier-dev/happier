@@ -282,6 +282,23 @@ describe('what a Test step starts from', () => {
     ]);
   });
 
+  it.each(['all', 'latest'] as const)('plans %s history only when the evaluator is selected', history => {
+    const { draft } = makeDraft([{
+      kind: 'loop', id: 'rounds', body: [step('body')],
+      repetition: { kind: 'evaluate', history, maxIterations: 3,
+        evaluator: { ...step('judge') as Extract<WorkflowBlock, { kind: 'step' }>,
+          result: { kind: 'decision', decisions: ['continue', 'stop'] } },
+      },
+    }]);
+    const round = (index: number) => [{ kind: 'iteration' as const, blockId: 'rounds', index }];
+    expect(listWorkflowTestStepResultReads(draft, { blockId: 'body', scope: round(2) })).toEqual([]);
+    expect(listWorkflowTestStepResultReads(draft, { blockId: 'judge', scope: round(2) })).toEqual(
+      (history === 'all' ? [0, 1] : [1, 0]).map(index => ({
+        occurrencePath: { blockId: 'judge', scope: round(index) }, ...(history === 'latest' ? { optional: true } : {}),
+      })),
+    );
+  });
+
   it('leaves out unfinished steps the test never reaches, and keeps the problems of what it uses', () => {
     const { draft } = makeDraft([unfinished('unrelated'), step('check'), reads('notify', 'check'), unfinished('later'), reads('last', 'later')]);
     const fromOccurrencePath = resolveWorkflowStepOccurrencePath(draft, 'notify');
