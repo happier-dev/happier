@@ -663,7 +663,7 @@ test.skipIf(process.platform === 'win32').each(['fresh', 'outdated', 'refused', 
   },
 );
 
-test.skipIf(process.platform === 'win32')('update runs and verifies the existing vendor executable through the canonical update owner', async () => {
+test.skipIf(process.platform === 'win32').each([0, 137])('update runs and verifies the existing vendor executable through the canonical update owner (exit %i)', async exitCode => {
   const root = await mkdtemp(join(tmpdir(), 'agent-job-update-'));
   let owner: AgentInstallJobOwner | undefined;
   try {
@@ -671,7 +671,8 @@ test.skipIf(process.platform === 'win32')('update runs and verifies the existing
     await mkdir(bin, { recursive: true });
     const versionFile = join(root, 'version');
     await writeFile(versionFile, '1.0.0');
-    await writeFile(join(bin, 'fixture-update'), `#!/bin/sh\nif [ "$1" = update ]; then printf '2.0.0' > '${versionFile}'; else printf 'fixture-update '; /bin/cat '${versionFile}'; fi\n`, { mode: 0o755 });
+    const update = exitCode === 137 ? 'echo private-update-diagnostic >&2; exit 137' : `printf '2.0.0' > '${versionFile}'`;
+    await writeFile(join(bin, 'fixture-update'), `#!/bin/sh\nif [ "$1" = update ]; then ${update}; else printf 'fixture-update '; /bin/cat '${versionFile}'; fi\n`, { mode: 0o755 });
     const spec: AgentCliRuntimeDescriptor = {
       id: 'fixture-update', title: 'Fixture Update', binaryName: 'fixture-update',
       sourcePreferenceDefault: 'system-first', managedInstall: null, manualInstallKind: 'vendor_recipe',
@@ -688,9 +689,13 @@ test.skipIf(process.platform === 'win32')('update runs and verifies the existing
     const start = owner.start({ agentId: spec.id, intent: 'update', consent: { vendorRecipe: true } });
     expect(start.ok).toBe(true);
     if (!start.ok) return;
-    expect(await outcome(owner, start.jobId)).toEqual({ kind: 'succeeded', version: '2.0.0' });
-    expect(await readFile(versionFile, 'utf8')).toBe('2.0.0');
+    expect(await outcome(owner, start.jobId)).toMatchObject(exitCode === 137
+      ? { kind: 'failed', code: 'install_failed', message: expect.stringMatching(/memory.*swap/i),
+        failureCause: { phase: 'agent.install.vendor', nativeErrorReason: 'killed' } }
+      : { kind: 'succeeded', version: '2.0.0' });
+    expect(await readFile(versionFile, 'utf8')).toBe(exitCode === 137 ? '1.0.0' : '2.0.0');
     const terminal = DaemonAgentInstallReadResponseSchema.parse(owner.read({ jobId: start.jobId, cursor: 0 }));
+    expect(JSON.stringify(terminal)).not.toContain('private-update-diagnostic');
     expect(terminal).toMatchObject({ ok: true, events: expect.arrayContaining([expect.objectContaining({ t: 'log' })]) });
     expect(JSON.stringify(terminal)).not.toContain(bin);
   } finally {

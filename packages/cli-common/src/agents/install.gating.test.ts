@@ -1127,7 +1127,7 @@ describe('installAgentCli vendor_recipe execution gating', () => {
           pid: 0,
           output: [null, Buffer.alloc(0), Buffer.from('installer died')],
           status: 137,
-          signal: 'SIGKILL',
+          signal: null,
           stdout: Buffer.alloc(0),
           stderr: Buffer.from('installer died'),
         }))
@@ -1161,6 +1161,7 @@ describe('installAgentCli vendor_recipe execution gating', () => {
       expect(res.errorCode).toBe('command-failed');
       expect(res.errorMessage).toContain('ran out of memory');
       expect(res.errorMessage).toContain('increase available memory or swap');
+      expect(res.failureCause).toMatchObject({ phase: 'agent.install.vendor', nativeErrorReason: 'killed' });
       expect(res.logPath).not.toBeNull();
     } finally {
       await rm(homeDir, { recursive: true, force: true });

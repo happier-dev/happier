@@ -34,6 +34,18 @@ export const AgentInstallJobFailureCodeSchema = lazyZodSchema(() => z.enum([
   'archive_expanded_byte_limit', 'download_failed', 'rate_limited', 'verification_failed', 'timeout', 'cancelled',
   'install_failed', 'update_not_available', 'not_managed', 'in_use',
 ]));
+/** A vendor process was killed. Memory pressure is a possible cause, not a diagnosis. */
+export const VENDOR_INSTALL_KILLED_V1 = {
+  failureCause: { phase: 'agent.install.vendor', errorClass: 'Error', errorCode: null, httpStatus: null,
+    nativeErrorReason: 'killed' } as const satisfies ActionFailureCauseV1,
+  errorMessage: 'Vendor install was killed; this often means the machine ran out of memory. Please increase available memory or swap and retry.',
+} as const;
+
+export function isVendorInstallKilledV1(cause: ActionFailureCauseV1 | null | undefined): boolean {
+  return !!cause && !('kind' in cause) && cause.phase === VENDOR_INSTALL_KILLED_V1.failureCause.phase
+    && cause.nativeErrorReason === VENDOR_INSTALL_KILLED_V1.failureCause.nativeErrorReason;
+}
+
 /** The cause phase when the managed JavaScript runtime needs a library the computer's system does not have. */
 const MISSING_SYSTEM_LIBRARY_PHASE = 'agent.install.system_library';
 

@@ -2,7 +2,7 @@ import { resolveMachineAgentExecutionPlacementV1 } from '@happier-dev/protocol/m
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { ExecFileTerminationError } from '@happier-dev/cli-common/process';
-import { AgentInstallJobEventSchema, AgentInstallJobOutcomeSchema, formatMissingSystemLibraryMessageV1 } from '@happier-dev/protocol/daemon/agent-install-jobs';
+import { AgentInstallJobEventSchema, AgentInstallJobOutcomeSchema } from '@happier-dev/protocol/daemon/agent-install-jobs';
 import { AcpBackendDefinitionV1Schema } from '@happier-dev/protocol/acp/catalog/settingsV1';
 import { projectAcpCatalogForMachineInventory } from '@happier-dev/protocol/capabilities/machineAgentInventory';
 import type { ApiMachineClient } from '@/api/apiMachine';
@@ -15,6 +15,7 @@ import { runMemberAgentEffect } from '@/daemon/agentIsolation/runMemberNativeOpe
 import { prepareAgentIsolationMemberForIntent } from '@/daemon/agentIsolation/prepareNativeOperation';
 import { logger } from '@/ui/logger';
 import { buildMemberAgentInstallEnvironment } from './memberInstallEnvironment';
+import { publicInstallFailureMessage } from './publicInstallFailureMessage';
 import type { MemberAgentInstallExecutor } from './agentInstallJobOwner';
 
 export type MemberAgentInstallExecutionDeps = Readonly<{
@@ -94,7 +95,7 @@ export async function readMemberAgentInstallExecutor(context: RpcHandlerContext,
           // Vendor stderr can contain the member's native package credentials.
           // It stays in their private install log; transport only the closed failure.
           return record.outcome.kind === 'failed' ? { ...record.outcome,
-            message: formatMissingSystemLibraryMessageV1(record.outcome.failureCause) ?? `Agent installation failed (${record.outcome.code}).` } : record.outcome;
+            message: publicInstallFailureMessage(record.outcome.code, record.outcome) } : record.outcome;
         },
       });
     } catch (error) {

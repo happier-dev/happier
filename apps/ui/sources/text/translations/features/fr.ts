@@ -4311,6 +4311,7 @@ const fr: typeof en = {
     previousUnfinishedBody: 'Une installation précédente de cet agent ne s’est pas terminée correctement. Redémarrez Happier sur cette machine, puis réessayez.',
     failed: 'Échec de l’installation',
     failedBody: 'Réessayez ou suivez le guide d’installation de l’agent.',
+    vendorKilledBody: 'Le programme d’installation s’est arrêté. Cette machine a peut-être manqué de mémoire. Libérez de la mémoire ou ajoutez de l’espace d’échange, puis réessayez.',
     missingLibraryInstallBody: ({ library, command }: { library: string; command: string }) => `Il manque la bibliothèque système ${library} sur cette machine. Exécutez-y ${command}, puis réessayez.`,
     missingLibraryBody: ({ library }: { library: string }) => `Il manque la bibliothèque système ${library} sur cette machine. Installez-la, puis réessayez.`,
     retry: 'Réessayer',

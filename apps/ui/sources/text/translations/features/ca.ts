@@ -4276,6 +4276,7 @@ const ca: typeof en = {
     previousUnfinishedBody: 'Una instal·lació anterior d’aquest agent no va acabar correctament. Reinicia el Happier en aquesta màquina i torna-ho a provar.',
     failed: 'La instal·lació ha fallat',
     failedBody: 'Torna-ho a provar o segueix la guia d’instal·lació de l’agent.',
+    vendorKilledBody: 'L’instal·lador s’ha aturat. Pot ser que la màquina s’hagi quedat sense memòria. Allibera memòria o afegeix espai d’intercanvi i torna-ho a provar.',
     missingLibraryInstallBody: ({ library, command }: { library: string; command: string }) => `A aquesta màquina li falta la biblioteca del sistema ${library}. Executa-hi ${command} i torna-ho a provar.`,
     missingLibraryBody: ({ library }: { library: string }) => `A aquesta màquina li falta la biblioteca del sistema ${library}. Instal·la-la i torna-ho a provar.`,
     retry: 'Torna-ho a provar',

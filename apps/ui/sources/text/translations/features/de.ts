@@ -4288,6 +4288,7 @@ const de: typeof en = {
     previousUnfinishedBody: 'Eine frühere Installation dieses Agents wurde nicht sauber beendet. Starte Happier auf diesem Rechner neu und versuche es dann erneut.',
     failed: 'Installation fehlgeschlagen',
     failedBody: 'Versuche es erneut oder folge der Installationsanleitung des Agents.',
+    vendorKilledBody: 'Das Installationsprogramm wurde gestoppt. Möglicherweise hat der Rechner zu wenig Arbeitsspeicher. Gib Arbeitsspeicher frei oder füge Auslagerungsspeicher hinzu und versuche es erneut.',
     missingLibraryInstallBody: ({ library, command }: { library: string; command: string }) => `Auf diesem Rechner fehlt die Systembibliothek ${library}. Führe dort ${command} aus und versuche es dann erneut.`,
     missingLibraryBody: ({ library }: { library: string }) => `Auf diesem Rechner fehlt die Systembibliothek ${library}. Installiere sie dort und versuche es dann erneut.`,
     retry: 'Erneut versuchen',

@@ -4270,6 +4270,7 @@ const pt: typeof en = {
     previousUnfinishedBody: 'Uma instalação anterior deste agente não terminou corretamente. Reinicie o Happier nesta máquina e tente novamente.',
     failed: 'Falha na instalação',
     failedBody: 'Tente novamente ou siga o guia de instalação do agente.',
+    vendorKilledBody: 'O instalador parou. Esta máquina pode ter ficado sem memória. Libere memória ou adicione espaço de troca e tente novamente.',
     missingLibraryInstallBody: ({ library, command }: { library: string; command: string }) => `Falta a biblioteca de sistema ${library} nesta máquina. Execute ${command} nela e tente novamente.`,
     missingLibraryBody: ({ library }: { library: string }) => `Falta a biblioteca de sistema ${library} nesta máquina. Instale-a e tente novamente.`,
     retry: 'Tentar novamente',

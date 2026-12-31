@@ -1,5 +1,5 @@
 import { t } from '@/text';
-import { readMissingSystemLibraryV1 } from '@happier-dev/protocol/daemon/agent-install-jobs';
+import { isVendorInstallKilledV1, readMissingSystemLibraryV1 } from '@happier-dev/protocol/daemon/agent-install-jobs';
 import type { RegistryAgentInstallFailureV1 } from '@happier-dev/protocol/acp/catalog/registry/registryInstallActionV1';
 import type { MachineTargetV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import type { MachineAgentJob } from '../machineAgentTypes';
@@ -101,6 +101,9 @@ export function presentAgentInstallJobFailure(
             case 'timeout': return { title: t('agentInstallJob.timeout'), body: t('agentInstallJob.timeoutBody'), kind: 'retry' } as const;
             case 'cancelled': return { title: t('agentInstallJob.cancelled'), body: t('agentInstallJob.cancelledBody'), kind: 'retry' } as const;
             default: {
+                if (failure.code === 'install_failed' && isVendorInstallKilledV1(failure.failureCause)) {
+                    return { title: t('agentInstallJob.failed'), body: t('agentInstallJob.vendorKilledBody'), kind: 'retry' } as const;
+                }
                 const missing = 'failureCause' in failure ? readMissingSystemLibraryV1(failure.failureCause) : null;
                 const body = !missing ? t('agentInstallJob.failedBody')
                     : missing.installCommand ? t('agentInstallJob.missingLibraryInstallBody', { library: missing.library, command: missing.installCommand })

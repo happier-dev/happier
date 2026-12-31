@@ -4201,6 +4201,7 @@ const zhHant: typeof en = {
     previousUnfinishedBody: '該代理先前的安裝沒有正常結束。請重新啟動這台機器上的 Happier，然後重試。',
     failed: '安裝失敗',
     failedBody: '請重試，或依照代理的安裝指南操作。',
+    vendorKilledBody: '安裝程式已停止。這台機器可能記憶體不足。請釋放記憶體或增加交換空間，然後再試一次。',
     missingLibraryInstallBody: ({ library, command }: { library: string; command: string }) => `此機器缺少系統程式庫 ${library}。請在該機器上執行 ${command}，然後重試。`,
     missingLibraryBody: ({ library }: { library: string }) => `此機器缺少系統程式庫 ${library}。請先安裝，然後重試。`,
     retry: '重試',

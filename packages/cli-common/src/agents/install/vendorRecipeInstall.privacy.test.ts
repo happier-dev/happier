@@ -80,6 +80,26 @@ describe('runLoggedAgentCommand public failure messages', () => {
     expect(logs.commandLogs[0]?.stderr).toContain(privateDiagnostic);
   });
 
+  it('reports a SIGKILL without an exit status as a typed failure without forwarding stderr', async () => {
+    const logs = makeLogCapture();
+    const result = await runLoggedAgentCommand({
+      runtimeSpec,
+      command: { cmd: process.execPath, args: [] },
+      env: { PATH: '' },
+      logPath: '/private/install.log',
+      vendorScratchDir: null,
+      runCommand: async () => {
+        throw Object.assign(new Error('private vendor diagnostic'), { code: null, signal: 'SIGKILL', stderr: 'private vendor diagnostic' });
+      },
+      ...logs,
+    });
+
+    expect(result).toMatchObject({ ok: false, errorCode: 'command-failed',
+      failureCause: { phase: 'agent.install.vendor', nativeErrorReason: 'killed' } });
+    expect(JSON.stringify(result)).not.toContain('private vendor diagnostic');
+    expect(logs.commandLogs[0]?.stderr).toContain('private vendor diagnostic');
+  });
+
   it('does not expose a timed-out command path while retaining command output privately', async () => {
     const privateCommandPath = process.execPath;
     const privateDiagnostic = `private install output for ${privateCommandPath}`;
@@ -94,7 +114,7 @@ describe('runLoggedAgentCommand public failure messages', () => {
         throw Object.assign(new Error(`Command timed out: ${privateCommandPath}`), {
           code: 1,
           killed: true,
-          signal: 'SIGTERM' as const,
+          signal: 'SIGKILL' as const,
           stderr: privateDiagnostic,
         });
       },

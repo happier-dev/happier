@@ -10,7 +10,9 @@ import { DaemonAgentInstallReadResponseSchema, DaemonAgentInstallStartRequestSch
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createAgentInstallJobOwner } from './agentInstallJobOwner';
 
-it.skipIf(process.platform === 'win32').each(['muse', 'droid', 'fx'] as const)('approving %s installation admits its vendor recipe without a second consent', async agentId => {
+it.skipIf(process.platform === 'win32').each([
+  ['muse', 1], ['muse', 137], ['droid', 1], ['fx', 1],
+] as const)('approving %s installation admits its vendor recipe without a second consent (exit %i)', async (agentId, exitCode) => {
   const home = await mkdtemp(join(tmpdir(), 'happier-install-consent-'));
   const bin = join(home, 'bin');
   await mkdir(bin);
@@ -27,7 +29,7 @@ it.skipIf(process.platform === 'win32').each(['muse', 'droid', 'fx'] as const)('
     readTrackedSessions: () => [], readRegistry: () => ({ agents: [{ id: spec.id, runtimeSpec: spec, pluginId: `happier.agent.${agentId}` }] }),
     // The vendor process is the system boundary. Never execute an actual installer.
     installerDeps: { execFileWithDeadline: async () => {
-      throw Object.assign(new Error('vendor process fixture spawn error'), { code: 1, stdout: '', stderr: vendorDiagnostic });
+      throw Object.assign(new Error('vendor process fixture spawn error'), { code: exitCode, stdout: '', stderr: vendorDiagnostic });
     } },
   });
   const executor = createActionExecutor({
@@ -68,6 +70,12 @@ it.skipIf(process.platform === 'win32').each(['muse', 'droid', 'fx'] as const)('
     const [logFile] = await readdir(logDir);
     expect(await readFile(join(logDir, logFile), 'utf8')).toContain(vendorDiagnostic);
     const publicJson = JSON.stringify(terminal);
+    if (exitCode === 137) {
+      expect(terminal).toMatchObject({ outcome: { message: expect.stringMatching(/memory.*swap/i),
+        failureCause: { phase: 'agent.install.vendor', nativeErrorReason: 'killed' } } });
+    } else {
+      expect(publicJson).not.toContain('memory');
+    }
     expect(publicJson).not.toContain('vendor process fixture');
     expect(publicJson).not.toContain(privatePath);
     expect(ApprovalRequestV2Schema.parse(stored).actionArgs).toMatchObject({ consent: { vendorRecipe: true } });

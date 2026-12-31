@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs';
 import { delimiter, isAbsolute, join } from 'node:path';
+import { VENDOR_INSTALL_KILLED_V1 } from '@happier-dev/protocol/daemon/agent-install-jobs';
 
 import { commandExistsOnPath, execFileWithDeadline, ExecFileTerminationError, resolveWindowsCommandInvocation } from '../../process/index.js';
 import { resolveAgentCliCommandForRuntime, type AgentCliRuntimeDescriptor } from '../resolution.js';
@@ -22,25 +23,13 @@ type AppendCommandLogFn = (
 
 type AppendLogLineFn = (logPath: string, line: string) => void;
 
-function resolveVendorRecipeFailureMessage(params: Readonly<{
-  status: number | null;
-  signal: NodeJS.Signals | null;
-}>): string {
-  if (params.status === 137 || params.signal === 'SIGKILL') {
-    return [
-      'Vendor install was killed; this often means the machine ran out of memory.',
-      'Please increase available memory or swap and retry.',
-    ].join(' ');
-  }
-  return `Vendor installer failed (${params.status === null ? params.signal ?? 'unknown' : `exit code ${params.status}`}).`;
-}
-
 export type VendorRecipeInstallResult =
   | Readonly<{ ok: true }>
   | Readonly<{
       ok: false;
       errorCode: 'command-not-found' | 'command-exec-failed' | 'command-timed-out' | 'command-failed' | 'termination-failed';
       errorMessage: string;
+      failureCause?: typeof VENDOR_INSTALL_KILLED_V1.failureCause;
     }>;
 
 function buildVendorRecipePath(runtimeSpec: AgentCliRuntimeDescriptor, env: NodeJS.ProcessEnv): string {
@@ -77,12 +66,6 @@ export function resolveVendorInstallTimeoutMs(env: NodeJS.ProcessEnv): number {
   return Math.min(parsed, 900_000);
 }
 
-type AgentCommandFailure = Readonly<{
-  ok: false;
-  errorCode: 'command-not-found' | 'command-exec-failed' | 'command-timed-out' | 'command-failed' | 'termination-failed';
-  errorMessage: string;
-}>;
-
 /**
  * Runs one vendor-owned command (an install recipe step or a declared vendor updater) with the
  * vendor PATH and scratch env, the `HAPPIER_VENDOR_INSTALL_TIMEOUT_MS` budget and the install log,
@@ -106,7 +89,7 @@ export async function runLoggedAgentCommand(params: Readonly<{
   acceptResolvedAfterFailure?: boolean;
   signal?: AbortSignal;
   onProgress?: AgentInstallProgressCallback;
-}>): Promise<Readonly<{ ok: true }> | AgentCommandFailure> {
+}>): Promise<VendorRecipeInstallResult> {
   const { runtimeSpec, command: c, env, logPath, vendorScratchDir, appendCommandLog, appendLogLine } = params;
   params.signal?.throwIfAborted();
   // An absolute command is the executable detect resolved; `command -v`/`where` answer PATH names.
@@ -194,10 +177,13 @@ export async function runLoggedAgentCommand(params: Readonly<{
     );
     return { ok: true };
   }
+  if (status === 137 || signal === 'SIGKILL') {
+    return { ok: false, errorCode: 'command-failed', ...VENDOR_INSTALL_KILLED_V1 };
+  }
   return {
     ok: false,
     errorCode: 'command-failed',
-    errorMessage: resolveVendorRecipeFailureMessage({ status, signal }),
+    errorMessage: `Vendor installer failed (${status === null ? signal ?? 'unknown' : `exit code ${status}`}).`,
   };
 }
 

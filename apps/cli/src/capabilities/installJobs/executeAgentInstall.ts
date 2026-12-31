@@ -1,10 +1,10 @@
 import type { ProcessEnvInput } from '@/utils/processEnv/buildScopedProcessEnv';
 import { ExecFileTerminationError } from '@happier-dev/cli-common/process';
 import { hasAgentCliManagedInstallForRuntime, installAgentCliForRuntime, removeAgentCliManagedInstallForRuntime, resolvePlatformFromNodePlatform, type AgentInstallProgressCallback } from '@happier-dev/cli-common/agents';
-import { AGENT_INSTALL_JOB_VERIFY_STEP_ID, buildAgentInstallJobCliStepId, formatMissingSystemLibraryMessageV1 } from '@happier-dev/protocol/daemon/agent-install-jobs';
+import { AGENT_INSTALL_JOB_VERIFY_STEP_ID, buildAgentInstallJobCliStepId } from '@happier-dev/protocol/daemon/agent-install-jobs';
 import { PluginAgentCliInstallMetadataSchema } from '@happier-dev/protocol/plugins/contributions/agentCliMetadata';
 import type { AgentInstallJobEvent, AgentInstallJobFailureCode, AgentInstallJobOutcome, DaemonAgentInstallStartRequest } from '@happier-dev/protocol';
-import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { publicInstallFailureMessage, type InstallFailureDetails } from './publicInstallFailureMessage';
 import { withAgentCliUpdates } from '@/capabilities/cliUpdate/agentCliUpdates';
 import { isManagedDependencyDeclaration, resolveAgentRuntimeManagedDependencyId, resolveInstallableManagedDependencies } from '@/plugins/projection/registry/managedDependencyExecutables';
 import { executeInstallCommand } from './executeInstallCommand';
@@ -50,34 +50,10 @@ function failureCode(code: string): AgentInstallJobFailureCode {
   }
 }
 
-const publicFailureMessages = {
-  in_use: 'Stop the sessions using this Agent before changing its managed installation.',
-  not_managed: 'The Agent is not installed through Happier.',
-  consent_required: 'Approve the installer before running the vendor recipe.',
-  unsupported_platform: 'The Agent or its required dependency does not support this host platform.',
-  install_not_available: 'No managed installation is available for this Agent on this host.',
-  archive_expanded_byte_limit: 'The archive exceeds the expanded size limit.',
-  download_failed: 'The Agent download failed.',
-  rate_limited: 'The GitHub API rate limit has been reached. Try again when it resets.',
-  verification_failed: 'Happier could not verify the installed Agent.',
-  timeout: 'The Agent installer timed out.',
-  cancelled: 'Agent installation was cancelled.',
-  install_failed: 'Agent installation failed.',
-  update_not_available: 'No managed update is available for this Agent.',
-} as const satisfies Record<AgentInstallJobFailureCode, string>;
-
-type InstallFailureDetails = Readonly<{ rateLimitResetAtMs?: number | null; failureCause?: ActionFailureCauseV1 }>;
-
-/** Local installer diagnostics are private. Only the canonical GitHub reset instant affects public copy. */
 function buildPublicInstallFailure(code: AgentInstallJobFailureCode, stepId: string,
-  { rateLimitResetAtMs, failureCause }: InstallFailureDetails = {}, guideUrl?: string | null): AgentInstallJobOutcome {
-  const message = code === 'rate_limited' && rateLimitResetAtMs != null
-    ? `The GitHub API rate limit has been reached. Try again after ${new Date(rateLimitResetAtMs).toISOString()}.`
-    : publicFailureMessages[code];
-  const missingLibraryMessage = formatMissingSystemLibraryMessageV1(failureCause);
-  return { kind: 'failed', code, stepId, message,
-    ...(missingLibraryMessage ? { message: missingLibraryMessage } : {}),
-    ...(failureCause ? { failureCause } : {}),
+  details: InstallFailureDetails = {}, guideUrl?: string | null): AgentInstallJobOutcome {
+  return { kind: 'failed', code, stepId, message: publicInstallFailureMessage(code, details),
+    ...(details.failureCause ? { failureCause: details.failureCause } : {}),
     ...(code === 'install_not_available' && guideUrl ? { guideUrl } : {}) };
 }
 
