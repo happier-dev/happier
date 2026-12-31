@@ -359,7 +359,7 @@ export function registerSavedSecretResourceRoutes(app: Fastify): void {
             ? createHomeCloudConsentWithBrokerCredentialInTx(tx, create, transfer)
             : createSavedSecretResourceInTx(tx, create),
         { /* Secret recipient keys, effective grants and cross-owner reference censuses must stay coherent. */ isolationLevel: "Serializable" })
-            .catch(error => {
+            .catch((error: unknown): Awaited<ReturnType<typeof createSavedSecretResourceInTx>> => {
                 if (error instanceof SavedSecretResourceTransactionAbort) return { ok: false as const, error: error.error };
                 throw error;
             });

@@ -82,7 +82,7 @@ import { readMcpServerCatalogRowInTx, mutateMcpServerCatalogRowInTx } from '@/ap
 import { readConfiguredAgentCatalogRowInTx, mutateConfiguredAgentCatalogRowInTx, transferConfiguredAgentCatalogSourceInTx } from '@/app/account/agents/configuredAgentRows';
 import { readProviderConnectionsRowInTx, mutateProviderConnectionsRowInTx } from '@/app/account/providers/connectionRows';
 import { readConnectedAccountCatalogRowInTx, mutateConnectedAccountCatalogRowInTx } from '@/app/account/connectedAccounts/configurationRows';
-import { isQualifiedConnectedAccountKeyUnchangedSinceInTx, listQualifiedConnectedAccountCredentialSavedSecretResourceIdsInTx, listQualifiedConnectedAccountRefsHoldingSavedSecretInTx, mutateQualifiedConnectedServiceCredentialInTx, readQualifiedConnectedAccountCredentialCustodyInTx, readQualifiedConnectedAccountSourceIdentityInTx } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
+import { isQualifiedConnectedAccountKeyUnchangedSinceInTx, listQualifiedConnectedAccountCredentialSavedSecretResourceIdsInTx, listQualifiedConnectedAccountRefsHoldingSavedSecretInTx, mutateQualifiedConnectedServiceCredentialInTx, readQualifiedConnectedAccountCredentialCustodyInTx, readQualifiedConnectedAccountSourceIdentityInTx, type QualifiedCredentialUpdateMutationParams } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
 import { recordConnectedServiceAccountProfileChange } from '@/app/api/routes/connect/connectedServicesAccountProfileChange';
 import type { SharedSavedSecretPromoteInputV1 as SharedSavedSecretPromoteWireInputV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import type { AccountEncryptionMigrateSavedSecretResourcesDirectiveV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
@@ -2735,9 +2735,10 @@ export async function createHomeCloudConsentWithBrokerCredentialInTx(
         || input.accountGrants?.length || input.teamGrants?.length || input.groupGrants?.length) {
         return { ok: false, error: 'invalid_resource' };
     }
-    const written = await mutateQualifiedConnectedServiceCredentialInTx(tx, {
+    const transfer: QualifiedCredentialUpdateMutationParams = {
         ...credential, accountId: input.accountId, transferToBroker: true, directExportContract: null, savedSecretResourceIds: [],
-    });
+    };
+    const written = await mutateQualifiedConnectedServiceCredentialInTx(tx, transfer);
     if (written.status !== 'written') {
         return { ok: false, error: written.status === 'superseded' || written.status === 'revision_required'
             ? 'resource_changed' : written.status === 'storage_mode_mismatch' ? 'account_mode_mismatch' : 'broker_operation_unavailable' };

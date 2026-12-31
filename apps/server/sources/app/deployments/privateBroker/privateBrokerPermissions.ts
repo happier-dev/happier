@@ -561,7 +561,7 @@ export function registerPrivateBrokerPermissionRoutes(app: FastifyInstance, stor
         }
         if ('machinePermissions' in parsed.data || isBrokerMachinePermissionV1(parsed.data.permission)) {
             const isBatch = 'machinePermissions' in parsed.data;
-            const enrollments = isBatch ? parsed.data.machinePermissions : [parsed.data];
+            const enrollments = 'machinePermissions' in parsed.data ? parsed.data.machinePermissions : [parsed.data];
             const permission = enrollments[0]!.permission;
             if (!matchesHome(permission, request)) return reply.code(403).send(brokerUnavailable());
             const result = await enrollMachinePermissions(store, settings, permission, enrollments);
