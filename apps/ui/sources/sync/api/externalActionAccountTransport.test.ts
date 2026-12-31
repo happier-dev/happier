@@ -862,7 +862,7 @@ it('approves a hosted-plugin handoff through the encrypted App transport and del
     const created = await computer.execute('session.input.handoff', actionArgs, {
         surface: 'plugin', authority: 'account_automation', serverId: binding.serverIdentityId,
         serverIdentityId: binding.serverIdentityId, runtimeAccountId: binding.accountId,
-        expectedAccountId: binding.accountId, accountEncryptionMode: 'e2ee', defaultSessionId: 'origin-session',
+        expectedAccountId: binding.accountId, defaultSessionId: 'origin-session',
         actionRequestId: 'app-design-handoff-request', actionsSettings: settings,
         actionCaller: { kind: 'plugin', pluginId: 'happier.design', contributionLocalId: 'mix/handoff',
             occurrenceId: 'app-design-mix-handoff', sourceCustody: { kind: 'development', registeredRootId: 'design-root' } },

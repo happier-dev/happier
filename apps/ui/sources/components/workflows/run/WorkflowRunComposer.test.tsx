@@ -684,7 +684,8 @@ describe('workflow composer admission', () => {
         const onRun = vi.fn();
         const screen = await renderScreen(<WorkflowRunComposer sourceArtifactId={null} inputs={[]} values={{}}
             definition={createWorkflowDefinitionFixture({ inputs: [], defaults: STARTABLE_DEFAULTS })} startDisabled
-            startPlacement={{ target: null, machineName: null, machineHomeDir: null, machines: [], onChange: () => {} }}
+            startPlacement={{ target: null, machineName: null, machineHomeDir: null, machines: [], onChange: () => {},
+                testID: 'workflow-start-where-chip', testIDPrefix: 'workflow-start-where' }}
             onChangeValues={() => {}} onRun={onRun} onCancel={() => {}} />);
         await waitForHomeGovernance(() => expect(screen.findByTestId('workflow-run-inputs-reason-text')?.props.children)
             .toBe('workflows.start.addToStart:{"name":"newSession.wizardSection.machine"}'));
