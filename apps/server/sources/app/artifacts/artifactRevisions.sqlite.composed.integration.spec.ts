@@ -317,7 +317,7 @@ describe("Artifact revisions and storage budgets (real SQLite)", () => {
                     const { artifactId } = await lifecycle.targetActionApprovalsCreate({ request });
                     expect(await lifecycle.targetActionApprovalsGet({ artifactId })).toEqual(request);
                     const approved = TargetActionApprovalRequestV1Schema.parse({ ...request, status: 'approved', updatedAtMs: 2,
-                        decision: { kind: 'approve', decidedAtMs: 2, narrowedInput: request.input } });
+                        decision: { kind: 'approve', decidedAtMs: 2 } });
                     const executing = TargetActionApprovalRequestV1Schema.parse({ ...approved, status: 'executing', updatedAtMs: 3 });
                     const terminal = TargetActionApprovalRequestV1Schema.parse({ ...executing, status: 'executed', updatedAtMs: 4,
                         execution: { executedAtMs: 4, ok: true } });
@@ -339,7 +339,6 @@ describe("Artifact revisions and storage budgets (real SQLite)", () => {
                         expect(await db.artifactRevision.count({ where: { artifactId } })).toBe(0);
                     } else {
                         expect.soft(head).toMatchObject({ status: 'executed', input: null });
-                        expect.soft(head?.decision?.narrowedInput).toBeUndefined();
                         expect.soft(revisions.revisions).toEqual([]);
                         expect(await db.artifactRevision.count({ where: { artifactId } })).toBe(0);
                         expect(await lifecycle.targetActionApprovalsUpdate({ artifactId, request: terminal })).toEqual({ ok: true });

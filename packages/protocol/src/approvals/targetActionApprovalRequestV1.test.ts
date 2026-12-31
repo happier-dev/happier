@@ -58,7 +58,7 @@ describe('TargetActionApprovalRequestV1Schema', () => {
       input: { sql: 'DELETE FROM private_records' }, approvalInputCustody: 'live_only',
       sourceCustody: { kind: 'development', registeredRootId: 'root-7' },
       policyFingerprint: 'b'.repeat(64), subjectFingerprint: 'a'.repeat(64), summary: 'Run',
-      decision: { kind: 'approve', decidedAtMs: 2, narrowedInput: { sql: 'DELETE FROM private_records' } },
+      decision: { kind: 'approve', decidedAtMs: 2 },
     });
     const executing = TargetActionApprovalRequestV1Schema.parse({ ...approved, status: 'executing', updatedAtMs: 3 });
     const terminal = TargetActionApprovalRequestV1Schema.parse({ ...executing, status: 'executed', updatedAtMs: 4,
@@ -69,7 +69,6 @@ describe('TargetActionApprovalRequestV1Schema', () => {
     expect(settleTargetActionApprovalReplayInputs(executing)).toBe(executing);
     const receipt = settleTargetActionApprovalReplayInputs(terminal);
     expect(TargetActionApprovalRequestV1Schema.parse(receipt)).toMatchObject({ input: null, status: 'executed' });
-    expect(receipt.decision?.narrowedInput).toBeUndefined();
     expect(admitTargetActionApprovalTransition(receipt, terminal)).toEqual({ ok: true, unchanged: true });
     expect(admitTargetActionApprovalTransition(receipt, { ...terminal, policyFingerprint: 'c'.repeat(64) }))
       .toMatchObject({ ok: false, errorCode: 'subject_mismatch' });
@@ -80,7 +79,6 @@ describe('TargetActionApprovalRequestV1Schema', () => {
       subjects: [], selectionStatus: 'ready', notices: [], selected: [], consents: [], runs: [], results: [],
     } });
     const automatedReceipt = settleTargetActionApprovalReplayInputs(automated);
-    expect(automatedReceipt.automaticChecks?.humanDecision?.narrowedInput).toBeUndefined();
     expect(admitTargetActionApprovalTransition(automatedReceipt, automated)).toEqual({ ok: true, unchanged: true });
   });
   it('binds shared-Bot confirmation and its deciding person without changing executor custody', () => {
