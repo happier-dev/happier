@@ -225,6 +225,37 @@ describe('page collection initial geometry', () => {
     } finally { mount.unmount(); }
   });
 
+  it('keeps the first row in place while the older rows above it are measured, until the reader scrolls', async () => {
+    const listeners = new Set<() => void>();
+    let viewport = { top: 240, bottom: 840 };
+    const position = (top: number) => { viewport = { top, bottom: top + 600 }; for (const listener of listeners) listener(); };
+    const tracker: PluginUiScrollActivityTracker = {
+      onScroll() {}, onLayout() {}, onContentSizeChange() {},
+      subscribe(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
+      getWindow: () => viewport, getVisibleWindow: () => viewport, getLayoutRevision: () => 0,
+      measureSpan: async () => ({ top: 440 }), invalidateLayout() {}, scrollToOffset: position,
+    };
+    const widget = (first: number) => <PageCollectionVirtualizer tracker={tracker} tabStopKey={null}
+      geometry={{ width: 390, defaultRowHeight: 40, headerHeight: 0, rowHeight: () => 40 }}
+      request={{ kind: 'flat', items: Array.from({ length: 50 - first }, (_, index) => `row-${first + index}`), keyForItem: item => item,
+        role: 'group', onHandle() {}, renderItem: item => <Text testID={item}>{item}</Text>, preserveVisibleContentPositionOnPrepend: true }} />;
+    type Measured = HTMLElement & { __reactLayoutHandler: (event: { nativeEvent: { layout: { x: number; y: number; width: number; height: number } } }) => void };
+    const mount = mountThroughReactNativeWeb(widget(20));
+    const lay = (row: number, height: number) => act(async () => (mount.container.querySelector(`[data-testid="row-${row}"]`)!.parentElement as Measured)
+      .__reactLayoutHandler({ nativeEvent: { layout: { x: 0, y: 0, width: 390, height } } }));
+    try {
+      await act(async () => {});
+      await mount.render(widget(0));
+      expect(viewport.top).toBe(1040);
+      await lay(17, 90);
+      await lay(18, 90);
+      expect(viewport.top, 'two taller rows above the one being read').toBe(1140);
+      await act(async () => position(1100));
+      await lay(19, 90);
+      expect(viewport.top, 'a reader who scrolled keeps the row at the reading edge').toBe(1100);
+    } finally { mount.unmount(); }
+  });
+
   it('holds the sectioned List draw as retained keys change inside its viewport', async () => {
     let viewport = { top: 0, bottom: 160 };
     const listeners = new Set<() => void>();

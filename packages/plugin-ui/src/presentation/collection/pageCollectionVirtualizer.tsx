@@ -365,6 +365,8 @@ function PageCollectionWindow<Item>({ request, geometry, tracker, tabStopKey, re
     + (at < split ? 0 : sideBySide ? -leadHeight : stackedGap), [leadHeight, placement, sideBySide, split, stackedGap]);
   const totalHeight = sideBySide ? Math.max(leadHeight, placement.total - leadHeight) : placement.total + stackedGap;
   const lastLayout = useRef<PageCollectionLayout<Item> | null>(null);
+  // The row older rows were put before, and where the page went for it: it stays put while those rows are measured.
+  const heldOnPrepend = useRef<Readonly<{ anchor: PageRowAnchor; offset: number }> | null>(null);
   const wasPresented = useRef(false);
   const captureAnchor = useCallback<HappierRetainedScrollAnchorReaderInternal>(offset => {
     const previous = lastLayout.current;
@@ -396,9 +398,16 @@ function PageCollectionWindow<Item>({ request, geometry, tracker, tabStopKey, re
     if (!continuous || previous === null || (previous.offsetAt === orderedOffsetAt && previous.top === readingTop)) return;
     const offset = scroll?.readOffset() ?? tracker.getVisibleWindow?.()?.top;
     if (offset === undefined) return;
-    const anchor = readRowAnchor(previous, offset) ?? (request.preserveVisibleContentPositionOnPrepend === true
-      ? readPrependAnchor(previous, layout, offset, tracker.getVisibleWindow?.()) : undefined);
+    const held = heldOnPrepend.current;
+    // Any other offset means that the reader scrolled on.
+    const stays = held !== null && Math.abs(held.offset - offset) <= 1 ? held.anchor : undefined;
+    const reading = stays ?? readRowAnchor(previous, offset);
+    const prepended = reading === undefined && request.preserveVisibleContentPositionOnPrepend === true
+      ? readPrependAnchor(previous, layout, offset, tracker.getVisibleWindow?.()) : undefined;
+    const anchor = reading ?? prepended;
     const target = anchor === undefined ? undefined : resolveRowAnchor(layout, anchor);
+    const hold = stays ?? prepended;
+    heldOnPrepend.current = hold === undefined || target === undefined ? null : { anchor: hold, offset: target };
     if (target !== undefined && target !== offset) scrollToOffset?.(target);
   }, [cellIndex, cells, orderedOffsetAt, placement, presented, readingTop, request.preserveVisibleContentPositionOnPrepend, scroll, scrollToOffset,
     sideBySide, split, tracker]);
