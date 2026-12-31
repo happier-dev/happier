@@ -4,6 +4,7 @@ import { projectStackReloadVerification } from '../stack/reload_verdict.mjs';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { chmod, cp, mkdtemp, mkdir, writeFile, readFile, realpath, rename, symlink, rm, access, readdir, stat, utimes, open } from 'node:fs/promises';
+import { withSourcePluginUiInputCache } from './source_revision_install.mjs';
 import fs, { existsSync, readFileSync, watch } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { createHash } from 'node:crypto';
@@ -1413,6 +1414,48 @@ test('a fresh revision reuses the cached Plugin UI dependency graph until a cons
   await writeFile(value, 'export const value = "second";');
   assert.match(await prepare('changed-revision'), /second/);
   assert.ok(resolutions > 0);
+});
+
+test('a new Plugin UI graph ends those of the same plugin that nobody used for a day', async t => {
+  const { fixture, repoRoot, plugins, entry } = await createSourcePluginUiFixture(t, ['alpha']);
+  const other = await createSourcePluginUiFixture(t, ['alpha']);
+  const { prepareSourcePluginUiArtifacts } = await loadFixturePluginUiCompiler(fixture);
+  const treesRoot = fixture.path('trees');
+  const cache = join(treesRoot, 'plugin-ui-inputs/alpha');
+  let outputs = 0;
+  const prepare = async (root, source, text, meanwhile) => {
+    await writeFile(source, `export function renderSurface() { return "${text}"; }`);
+    return await withSourcePluginUiInputCache(treesRoot, async inputCacheDir => {
+      meanwhile?.();
+      const result = await prepareSourcePluginUiArtifacts({ repoRoot: root, plugins, inputCacheDir, outputDir: fixture.path(`output-${outputs++}`) });
+      assert.deepEqual(result.pluginFailures, []);
+      const graph = JSON.parse(await readFile(join(result.artifactRoots.alpha, 'ui-artifacts.json'), 'utf8'));
+      assert.match(await readFile(join(result.artifactRoots.alpha, graph.entries[0].entry), 'utf8'), new RegExp(text));
+      return result.artifactRoots.alpha;
+    });
+  };
+  await prepare(repoRoot, entry('alpha'), 'first');
+  const [first] = await readdir(cache);
+  await prepare(repoRoot, entry('alpha'), 'second');
+  const second = (await readdir(cache)).find(name => name !== first);
+  // This one can't be deleted, which must not fail the preparation.
+  await mkdir(join(cache, 'stuck/inner'), { recursive: true });
+  await writeFile(join(cache, 'stuck/inner/file'), '');
+  await chmod(join(cache, 'stuck/inner'), 0o500);
+  t.after(() => chmod(join(cache, 'stuck/inner'), 0o700).catch(() => {}));
+  for (const name of [first, second, 'stuck']) await utimes(join(cache, name), 0, 0);
+  // Another revision gets its new graph while this one still takes over the second.
+  let third;
+  const used = await prepare(repoRoot, entry('alpha'), 'second', () => {
+    third = prepare(other.repoRoot, other.entry('alpha'), 'third');
+  });
+  await third;
+  assert.equal(used, join(cache, second));
+  const kept = await readdir(cache);
+  assert.ok(kept.includes(second) && !kept.includes(first));
+  // Beside the second: the new one, and on systems with such rights the one that can't be deleted.
+  assert.equal(kept.filter(name => name !== 'stuck').length, 2);
+  if (process.platform !== 'win32' && process.getuid?.() !== 0) assert.ok(kept.includes('stuck'));
 });
 
 test('source UI repair watcher observes the preparation launcher and source loader inputs', async t => {

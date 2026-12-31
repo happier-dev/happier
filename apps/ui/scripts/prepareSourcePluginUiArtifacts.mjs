@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, readdir, rename, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, stat, utimes } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -71,6 +71,17 @@ async function retainSourcePluginUiInputGraph({ repoRoot, directory, manifest, r
     await rename(stage, cacheRoot);
   } finally {
     await rm(stage, { recursive: true, force: true });
+  }
+  // Only the exact sources find a graph again, so what no preparation used for a day goes when this plugin gets a new one.
+  // On 31 December 2026 one computer held 12,743 of them, 47 GB.
+  const cache = dirname(cacheRoot);
+  for (const name of await readdir(cache)) {
+    const kept = join(cache, name);
+    try {
+      if (Date.now() - (await stat(kept)).mtimeMs > 24 * 60 * 60_000) await rm(kept, { recursive: true, force: true });
+    } catch (error) {
+      console.error(`[source-ui] an unused Plugin UI graph stays: ${error.message}`);
+    }
   }
 }
 
@@ -206,6 +217,7 @@ export async function prepareSourcePluginUiArtifacts({ repoRoot, outputDir, plug
         const retained = await collectBundledPluginUiArtifactSources(repoRoot, [], { [directory]: root }, { [directory]: manifest });
         if (retained.pluginFailures.length > 0) continue;
         artifactRoots[directory] = root;
+        if (root === cacheRoot) await utimes(root, new Date(), new Date());
         retainedProtocolExternals = record.protocolExternals;
         break;
       }
