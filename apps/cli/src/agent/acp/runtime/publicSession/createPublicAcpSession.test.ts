@@ -303,6 +303,7 @@ function writePublicComposerAgent(dir: string): string {
       const kimiJournal = scenario === 'bundled-retained-kimi'
         ? join(process.env.KIMI_CODE_HOME, 'sessions', 'fixture-workspace', 'provider-created', 'agents', 'main')
         : null;
+      let kimiForkChild;
       const capturedStandardToolUpdates = ${JSON.stringify(SHARED_RAW_ACP_TOOL_TRANSITIONS.filter(fixture => fixture.expected.toolName === 'write_file').flatMap(fixture => fixture.updates))};
       if (process.env.PUBLIC_ACP_ENV_CAPTURE) {
         writeFileSync(process.env.PUBLIC_ACP_ENV_CAPTURE, JSON.stringify({
@@ -599,6 +600,7 @@ function writePublicComposerAgent(dir: string): string {
               ...(scenario.startsWith('agy-api-key-') ? {
                 agentInfo: { name: 'agy', version: scenario === 'agy-api-key-old-peer' ? '1.5.11' : '1.5.18' },
               } : {}),
+              ...(scenario === 'kimi-native-fork' ? { agentInfo: { name: 'Kimi Code CLI', version: '2.9.1' } } : {}),
               ...(scenario.startsWith('standard-fork-metadata-') ? {
                 agentInfo: { name: 'fixture-acp', version: scenario.endsWith('-legacy') ? '2.0.0' : '2.1.0' },
               } : {}),
@@ -633,6 +635,8 @@ function writePublicComposerAgent(dir: string): string {
                       }
                     : (scenario === 'retained-copilot-native-fork' || scenario.startsWith('retained-copilot-selected-fork'))
                       ? { loadSession: true, sessionCapabilities: { close: {}, list: {}, resume: {} } }
+                    : scenario === 'kimi-native-fork'
+                      ? { loadSession: true, sessionCapabilities: { list: {}, resume: {}, close: {}, delete: {}, fork: {} } }
                     : scenario === 'kimi-native-reopen' || scenario.startsWith('retained-qwen-native-fork') || scenario === 'retained-fx-native-fork' || scenario === 'retained-auggie-native-fork'
                       ? { loadSession: true, sessionCapabilities: { resume: {} } }
                     : scenario.startsWith('history-fork')
@@ -908,6 +912,32 @@ function writePublicComposerAgent(dir: string): string {
               selectedMode = request.params.modeId;
               ok(request.id, {});
             }
+          } else if (scenario === 'kimi-native-fork' && ['session/fork', 'session/load', 'session/resume'].includes(request.method)) {
+            // kimi-code@7216a4c packages/acp-server/src/server.ts: fork activates
+            // the new ID on this connection; resume reattaches without replay.
+            const { cwd, sessionId } = request.params;
+            const fork = request.method === 'session/fork';
+            const path = join(cwd, 'native-fork.json');
+            const saved = JSON.parse(readFileSync(fork ? join(cwd, 'native-session.json') : path, 'utf8'));
+            if (sessionId !== saved.id) {
+              send({ jsonrpc: '2.0', id: request.id, error: { code: -32602, message: 'Unknown native session' } });
+              continue;
+            }
+            kimiForkChild = fork ? { ...saved, id: 'kimi-forked' } : saved;
+            nativeOpenMethod = request.method;
+            if (fork) {
+              writeFileSync(path, JSON.stringify(kimiForkChild));
+              const home = process.env.KIMI_CODE_HOME;
+              const sessionDir = join(home, 'sessions', 'fixture-workspace', kimiForkChild.id);
+              const journalDir = join(sessionDir, 'agents', 'main');
+              mkdirSync(journalDir, { recursive: true });
+              writeFileSync(join(home, 'session_index.jsonl'), JSON.stringify({ sessionId: kimiForkChild.id, workDir: cwd, sessionDir }) + '\\n');
+              writeFileSync(join(journalDir, 'wire.jsonl'), JSON.stringify({ type: 'metadata', protocol_version: '1.5' }) + '\\n');
+            } else if (request.method === 'session/load') {
+              for (const prompt of kimiForkChild.prompts) userUpdate(kimiForkChild.id, prompt);
+            }
+            ok(request.id, { ...(fork ? { sessionId: kimiForkChild.id } : {}), configOptions: [],
+              modes: { currentModeId: 'default', availableModes: [{ id: 'default', name: 'Default' }] } });
           } else if (scenario === 'kimi-native-reopen' && ['session/load', 'session/resume'].includes(request.method)) {
             const retained = JSON.parse(readFileSync(join(request.params.cwd, 'native-session.json'), 'utf8'));
             if (request.params.sessionId !== retained.id) {
@@ -1436,6 +1466,24 @@ function writePublicComposerAgent(dir: string): string {
                 } else update(sessionId, quota);
                 ok(request.id, { stopReason: 'end_turn' });
               }
+            } else if (scenario === 'kimi-native-fork') {
+              if (kimiForkChild?.id !== sessionId) {
+                send({ jsonrpc: '2.0', id: request.id, error: { code: -32602, message: 'Unknown native session' } });
+                continue;
+              }
+              const text = JSON.stringify({ nativeOpenMethod, prompts: kimiForkChild.prompts });
+              const turnId = kimiForkChild.prompts.length;
+              kimiForkChild.prompts.push(request.params.prompt[0].text);
+              writeFileSync(join(process.cwd(), 'native-fork.json'), JSON.stringify(kimiForkChild));
+              const records = [
+                { type: 'turn.prompt', agentId: 'main', turnId, origin: { kind: 'user' } },
+                { type: 'context.append_loop_event', agentId: 'main', event: { type: 'content.part', turnId: String(turnId), part: { type: 'text', text } } },
+                { type: 'turn.ended', agentId: 'main', turnId, reason: 'completed' },
+              ];
+              appendFileSync(join(process.env.KIMI_CODE_HOME, 'sessions', 'fixture-workspace', sessionId, 'agents', 'main', 'wire.jsonl'),
+                records.map(record => JSON.stringify(record) + '\\n').join(''));
+              update(sessionId, text);
+              ok(request.id, { stopReason: 'end_turn' });
             } else if (scenario === 'kimi-native-reopen') {
               update(sessionId, JSON.stringify({ nativeOpenMethod, retainedPreviousInput, prompt: request.params.prompt }));
               ok(request.id, { stopReason: 'end_turn' });
@@ -4111,6 +4159,57 @@ describe('createPublicAcpSession', () => {
           }) }));
         } finally { subscription.dispose(); await session.dispose(); }
       } finally { await context.dispose(); }
+    });
+  });
+
+  it('continues a negotiated Kimi fork after a cold resume without replaying the parent', async () => {
+    await withTempDir('happier-public-kimi-fork-', async dir => {
+      const fixture = createFixture(dir, 'kimi-native-fork');
+      const { signal } = fixture.dependencies;
+      const { id: pluginId, version } = KIMI_PLUGIN_MANIFEST;
+      const agent = PluginAgentContributionV2Schema.parse(KIMI_PLUGIN_MANIFEST.contributes.agents?.find(agent => agent.id === 'kimi'));
+      const factory = await createKimiAgentRuntime({ plugin: { id: pluginId, version }, agent, signal });
+      const sessions = factory.sessions;
+      if (!sessions) throw new Error('Kimi Session factory missing');
+      const sessionId = 'happier-child';
+      const launchEnvironment = { values: { KIMI_CODE_HOME: dir }, unset: [] };
+      const source = { id: 'parent-native-id', prompts: ['Parent saved prompt'] };
+      await writeFile(path.join(dir, 'native-session.json'), JSON.stringify(source));
+
+      const exchange = async (request: AgentSessionOpenRequest, input: string, method: string, prompts: string[]) => {
+        const context = createAcpSessionRuntimeContextFixture({ agent, pluginId, sessionId, directory: dir, signal,
+          protocols: { acp: {
+            open: (request, options) => createPublicAcpSession(request, { ...options, transport: fixture.options.transport },
+              { ...fixture.dependencies, agentId: agent.id, pluginId }),
+            async openExecutionRunConversationV1() { throw new Error('Unexpected finite run'); },
+          } },
+        });
+        try {
+          const runtime = await sessions.open(request, context.context);
+          const events: AgentSessionRuntimeEvent[] = [];
+          const watch = runtime.watch(event => events.push(event));
+          try {
+            expect(runtime.runtimeCapabilities?.sessionCapabilities.sessionFork).toMatchObject({
+              conversation: 'supported', fromMessage: 'unsupported',
+            });
+            await runtime.send({ inputIds: [method], input: { text: input }, delivery: { kind: 'newTurn', turnId: method } });
+            await collectUntil(events, 'turn-complete');
+            expect(events.filter(event => event.kind === 'message-delta')).toEqual([
+              expect.objectContaining({ turnId: method, text: JSON.stringify({ nativeOpenMethod: method, prompts }) }),
+            ]);
+            return events.find(event => event.kind === 'provider-session-id')?.providerSessionId;
+          } finally { watch.dispose(); await runtime.dispose(); }
+        } finally { await context.dispose(); }
+      };
+
+      const childPrompt = 'Child saved prompt';
+      const providerSessionId = await exchange({ kind: 'fork', sessionId, cwd: dir, launchEnvironment,
+        source: { sessionId: 'happier-parent', providerSessionId: source.id, cwd: dir } }, childPrompt, 'session/fork', source.prompts);
+      expect(providerSessionId).toBe('kimi-forked');
+      if (!providerSessionId) throw new Error('Missing Kimi fork identity');
+      await expect(exchange({ kind: 'resume', sessionId, cwd: dir, launchEnvironment, providerSessionId },
+        'Continue the child', 'session/resume', [...source.prompts, childPrompt])).resolves.toBe(providerSessionId);
+      expect(JSON.parse(readFileSync(path.join(dir, 'native-session.json'), 'utf8'))).toEqual(source);
     });
   });
 
