@@ -191,6 +191,7 @@ export const esCrews = {
     leadRoleGone: 'El rol del líder ya no está disponible, así que este equipo no puede iniciarse',
     memberRoleGone: 'Este rol ya no está disponible, así que este miembro no se iniciará',
     leadNotShared: 'La configuración del líder no se ha compartido contigo, así que este equipo no puede iniciarse',
+    leadAgentNotShared: 'No se ha compartido contigo. Elige tu propio agente al iniciar.',
     memberNotShared: 'No se ha compartido contigo, así que este miembro no se iniciará',
     leadPresetGone: ({ name }: { name: string }) => `El preajuste «${name}» del responsable no está disponible, así que este equipo no puede iniciarse`,
     memberFolderHint: 'Hace falta cuando el responsable se ejecuta en otro equipo.',

@@ -1,3 +1,4 @@
+import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
 import { describe, expect, it, vi } from 'vitest';
 
 import { BackendTargetKeyV2Schema } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
@@ -97,15 +98,20 @@ describe('projectWorkflowInvocationStructure', () => {
             frame: { ownerBlockId: 'agents', source: { kind: 'item', index: '0', displayLabel: agentTargetKey } } };
         const invocations = [root, loop, frame, leaf];
         const projection = projectWorkflowFlow(definition);
-        const structure = projectWorkflowInvocationStructure({ definition, invocations,
-            progressByInvocationId: new Map([[frame.id, progress]]),
-            invocationEvidenceById: new Map([[frame.id, { progress, index: frame }]]),
-            resolveAgentLabel: (key: string) => key === agentTargetKey ? 'Muse' : null,
-        });
-        const state = projectWorkflowFlowRunStates({ invocations, structure, projection,
-            formatOccurrence: occurrence => formatWorkflowOccurrenceLabel(occurrence, projection) }).get('inspect')?.[0];
+        const read = (label: string | null) => {
+            const structure = projectWorkflowInvocationStructure({ definition, invocations,
+                progressByInvocationId: new Map([[frame.id, progress]]),
+                invocationEvidenceById: new Map([[frame.id, { progress, index: frame }]]),
+                resolveAgentLabel: (key: string) => key === agentTargetKey ? label : null,
+            });
+            return projectWorkflowFlowRunStates({ invocations, structure, projection,
+                formatOccurrence: occurrence => formatWorkflowOccurrenceLabel(occurrence, projection) }).get('inspect')?.[0];
+        };
+        const state = read('Muse');
         expect(state?.occurrenceLabel).toBe('Muse');
         expect(state?.repetitions?.[0]?.label).toBe('Muse');
+        // An Agent this person doesn't have keeps a readable name, never its key.
+        expect(read(null)?.occurrenceLabel).toBe(resolveAgentCatalogTitle(agentTargetKey));
     });
 
     it('names cold item participants from accepted inputs without opening invocation bodies', () => {

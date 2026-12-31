@@ -25,7 +25,6 @@ import type {
     AgentToolsSupportLevel,
     VendorResumeIdField,
 } from '@happier-dev/agents/types';
-export { formatAgentLikeIdForDisplay } from '@happier-dev/agents/presentation';
 
 import { BUNDLED_CANONICAL_AGENTS_CORE, BUNDLED_CANONICAL_AGENT_DECLARATIONS, type BundledAgentDeclaration } from './generatedBundledPluginEntries';
 

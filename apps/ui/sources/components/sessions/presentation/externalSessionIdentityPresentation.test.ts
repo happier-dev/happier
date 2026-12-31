@@ -211,9 +211,9 @@ describe('resolveExternalSessionIdentityPresentation', () => {
             },
         }, 'machine-b', (key) => key)).toMatchObject({
             agentId: 'customAcp',
-            agentLabel: 'Custom Acp',
-            identityLabel: 'Custom Acp · Remote host',
-            rowMetadataLabel: 'sessionsList.storageExternalFilter · Custom Acp · Remote host',
+            agentLabel: 'Custom agent',
+            identityLabel: 'Custom agent · Remote host',
+            rowMetadataLabel: 'sessionsList.storageExternalFilter · Custom agent · Remote host',
         });
     });
 });

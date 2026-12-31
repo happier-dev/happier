@@ -191,6 +191,7 @@ export const frCrews = {
     leadRoleGone: 'Le rôle du responsable n’est plus disponible : cette équipe ne peut pas démarrer',
     memberRoleGone: 'Ce rôle n’est plus disponible : ce membre ne démarrera pas',
     leadNotShared: 'La configuration du responsable n’est pas partagée avec toi : cette équipe ne peut pas démarrer',
+    leadAgentNotShared: 'Non partagé avec toi. Choisis ton propre agent au démarrage.',
     memberNotShared: 'Non partagé avec toi : ce membre ne démarrera pas',
     leadPresetGone: ({ name }: { name: string }) => `Le préréglage « ${name} » du responsable n’est pas disponible : cette équipe ne peut pas démarrer`,
     memberFolderHint: 'Nécessaire quand le responsable s’exécute sur une autre machine.',

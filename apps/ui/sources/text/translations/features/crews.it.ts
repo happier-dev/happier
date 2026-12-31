@@ -191,6 +191,7 @@ export const itCrews = {
     leadRoleGone: 'Il ruolo del responsabile non è più disponibile: questa squadra non può avviarsi',
     memberRoleGone: 'Questo ruolo non è più disponibile: questo membro non si avvierà',
     leadNotShared: 'La configurazione del responsabile non è condivisa con te: questa squadra non può avviarsi',
+    leadAgentNotShared: 'Non condiviso con te. Scegli il tuo agente all’avvio.',
     memberNotShared: 'Non condiviso con te: questo membro non si avvierà',
     leadPresetGone: ({ name }: { name: string }) => `La preimpostazione «${name}» del responsabile non è disponibile: questa squadra non può avviarsi`,
     memberFolderHint: 'Serve quando il responsabile è in esecuzione su un altro computer.',

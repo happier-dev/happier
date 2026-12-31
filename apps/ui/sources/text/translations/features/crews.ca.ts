@@ -191,6 +191,7 @@ export const caCrews = {
     leadRoleGone: 'El rol del líder ja no està disponible; aquest equip no es pot iniciar',
     memberRoleGone: 'Aquest rol ja no està disponible; aquest membre no s’iniciarà',
     leadNotShared: 'No s’ha compartit amb tu la configuració del líder; aquest equip no es pot iniciar',
+    leadAgentNotShared: 'No s’ha compartit amb tu. Tria el teu propi agent en iniciar.',
     memberNotShared: 'No s’ha compartit amb tu; aquest membre no s’iniciarà',
     leadPresetGone: ({ name }: { name: string }) => `El preajust «${name}» del responsable no està disponible; aquest equip no es pot iniciar`,
     memberFolderHint: 'Cal indicar-la quan el responsable s’executa en una altra màquina.',

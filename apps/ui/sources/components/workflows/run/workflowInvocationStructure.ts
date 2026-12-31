@@ -10,6 +10,7 @@ import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributio
 import { projectWorkflowLoopItemDisplayLabelV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { normalizeAuthoredExecutableParticipantSelectionV1 } from '@happier-dev/protocol/discussions/executableParticipants';
 import { isBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { formatAgentLikeIdForDisplay } from '@/agents/catalog/formatAgentLikeIdForDisplay';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import type {
     WorkflowInvocationPathV1,
@@ -830,8 +831,7 @@ export function createWorkflowInvocationStructureProjector(context: Omit<Workflo
                 const coordinate = occurrence[i]!;
                 if (coordinate.kind !== 'item' || coordinate.displayLabel === undefined) continue;
                 if (!isBackendTargetKeyV2(coordinate.displayLabel)) continue;
-                const displayLabel = resolveAgentLabel(coordinate.displayLabel);
-                if (displayLabel === null) continue;
+                const displayLabel = resolveAgentLabel(coordinate.displayLabel) ?? formatAgentLikeIdForDisplay(coordinate.displayLabel);
                 mutated ??= [...occurrence];
                 mutated[i] = { ...coordinate, displayLabel };
             }

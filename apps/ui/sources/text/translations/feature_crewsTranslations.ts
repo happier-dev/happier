@@ -194,6 +194,7 @@ export const enCrews = {
     leadRoleGone: 'The lead’s role is no longer available, so this crew can’t start',
     memberRoleGone: 'This role is no longer available, so this member won’t start',
     leadNotShared: 'What the lead starts with isn’t shared with you, so this crew can’t start',
+    leadAgentNotShared: 'Not shared with you. Choose your own agent when you start.',
     memberNotShared: 'Not shared with you, so this member won’t start',
     leadPresetGone: ({ name }: { name: string }) => `The lead’s preset “${name}” isn’t available, so this crew can’t start`,
     memberFolderHint: 'Needed when the lead runs on another machine.',

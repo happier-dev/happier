@@ -196,7 +196,8 @@ export function CrewRosterRow(props: Readonly<{
     const problem = props.roleProblem ? { testID: `${id}.roleProblem`, fix: t('crews.chooseRole'),
         text: notShared ? t(lead ? 'crews.leadNotShared' : 'crews.memberNotShared') : crewRoleProblemText(props.roleProblem, role, lead) }
         : props.setupProblem ? { testID: `${id}.setupProblem`, fix: t('crews.chooseSetup'),
-            text: notShared && props.setupProblem.kind === 'gone' ? t(lead ? 'crews.leadNotShared' : 'crews.memberNotShared')
+            text: notShared && props.setupProblem.kind === 'gone'
+                ? t(!lead ? 'crews.memberNotShared' : row.setup?.kind === 'custom' ? 'crews.leadAgentNotShared' : 'crews.leadNotShared')
                 : crewSetupProblemText(props.setupProblem, row, lead) } : null;
     const menuGlyph = (name: IconName, color: string = theme.colors.text.secondary) => <Icon name={name} size={ICON_SIZE.sm} color={color} />;
     const roleField = open ? <View style={styles.field}>

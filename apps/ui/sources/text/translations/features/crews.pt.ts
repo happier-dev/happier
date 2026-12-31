@@ -191,6 +191,7 @@ export const ptCrews = {
     leadRoleGone: 'A função do líder não está mais disponível, então esta equipe não pode iniciar',
     memberRoleGone: 'Esta função não está mais disponível, então este membro não vai iniciar',
     leadNotShared: 'A configuração do líder não foi compartilhada com você, então esta equipe não pode iniciar',
+    leadAgentNotShared: 'Não compartilhado com você. Escolha seu próprio agente ao iniciar.',
     memberNotShared: 'Não compartilhado com você, então este membro não vai iniciar',
     leadPresetGone: ({ name }: { name: string }) => `A predefinição “${name}” da liderança não está disponível, então esta equipe não pode iniciar`,
     memberFolderHint: 'Necessária quando a liderança está em outra máquina.',

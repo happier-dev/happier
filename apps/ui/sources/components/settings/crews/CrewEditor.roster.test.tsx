@@ -393,7 +393,7 @@ it('says that a member\u2019s own Agent isn\u2019t there for whoever opens the C
     function Opened({ access }: Readonly<{ access: 'owner' | 'view' }>) {
         const engines = useCrewRowEngines({ scope, roleEntries: [] });
         return <CrewEditor api={{ create: vi.fn(), update: vi.fn(), remove: vi.fn(), get: vi.fn() }} scope={scope} roleEntries={[]} rolesStatus="ready" depthLimit={4}
-            {...engines} onCreated={() => {}} onClose={() => {}} initial={{ crew: value, saved: { crewId: 'release', revision: { headerVersion: 1, bodyVersion: 1 }, access } }} />;
+            {...engines} onCreated={() => {}} onClose={() => {}} onStart={() => {}} initial={{ crew: value, saved: { crewId: 'release', revision: { headerVersion: 1, bodyVersion: 1 }, access } }} />;
     }
     const previous = storage.getState();
     const previousServer = getAppliedActiveServerSnapshot();
@@ -409,8 +409,11 @@ it('says that a member\u2019s own Agent isn\u2019t there for whoever opens the C
         expect(view.findByTestId('crew.row.builder.setupProblem')).not.toBeNull();
         expect(view.getTextContent()).toContain(t('crews.memberNotShared'));
         expect(view.findByTestId('crew.row.writer.setupProblem')).toBeNull();
-        // Start as keeps the lead's Agent and lets the person choose another one, so the lead alone stops nothing here.
-        expect(view.findByTestId('crew.row.lead.setupProblem')).toBeNull();
+        // The person chooses another Agent for the lead in the start box, so its row says so and Start stays open.
+        expect(view.findByTestId('crew.row.lead.setupProblem')).not.toBeNull();
+        expect(view.getTextContent()).toContain(t('crews.leadAgentNotShared'));
+        expect(view.getTextContent()).not.toContain(t('crews.leadNotShared'));
+        expect(view.findByTestId('crew.start')!.props.disabled).not.toBe(true);
         const own = await renderScreen(<Opened access="owner" />);
         expect(own.getTextContent()).toContain(t('newSession.agentUnavailable'));
     } finally {

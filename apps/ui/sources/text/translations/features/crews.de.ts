@@ -191,6 +191,7 @@ export const deCrews = {
     leadRoleGone: 'Die Rolle der Leitung ist nicht mehr verfügbar, daher kann diese Crew nicht starten',
     memberRoleGone: 'Diese Rolle ist nicht mehr verfügbar, daher startet dieses Mitglied nicht',
     leadNotShared: 'Das Setup der Leitung ist nicht mit dir geteilt, daher kann diese Crew nicht starten',
+    leadAgentNotShared: 'Nicht mit dir geteilt. Wähle beim Start deinen eigenen Agenten.',
     memberNotShared: 'Nicht mit dir geteilt, daher startet dieses Mitglied nicht',
     leadPresetGone: ({ name }: { name: string }) => `Die Voreinstellung „${name}“ der Leitung ist nicht verfügbar, daher kann diese Crew nicht starten`,
     memberFolderHint: 'Nötig, wenn die Leitung auf einem anderen Computer läuft.',

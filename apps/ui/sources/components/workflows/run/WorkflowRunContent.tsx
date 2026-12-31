@@ -1,5 +1,6 @@
 import type { WorkflowRunGetResultV1, WorkflowRunReplayV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import * as React from 'react';
+import { formatAgentLikeIdForDisplay } from '@/agents/catalog/formatAgentLikeIdForDisplay';
 import type { SkillFromWorkRefusal } from '@/components/settings/skills/add/openSkillFromFinishedWork';
 import type { PopoverAnchor } from '@/components/ui/popover';
 import { useRetainedPlacement } from '@/modal/components/RetainedModalFrame';
@@ -2285,7 +2286,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         // Every accepted leaf carries the resolved default Agent; only an Agent step runs it.
         const agentTarget = leaf?.kind === 'step' ? leaf.selection.agentTarget : null;
         const targetKey = agentTarget == null ? null : resolveBackendTargetKeyV2(agentTarget);
-        const identity = (leaf?.role ? roleDisplayName(leaf.role) : null) ?? (targetKey === null ? null : presentEngine({ agentTargetKey: targetKey }).label ?? targetKey);
+        const identity = (leaf?.role ? roleDisplayName(leaf.role) : null) ?? (targetKey === null ? null : presentEngine({ agentTargetKey: targetKey }).label ?? formatAgentLikeIdForDisplay(targetKey));
         const attempt = selectedInvocation?.attempt ?? props.selectedInvocationProgress?.attempt;
         // The state and its execution time are said once, here (DESIGN-16 D5): "Attempt 1 · Completed · 5 min".
         // The time is the opened progress's own execution timing, never the index's admission timestamps.

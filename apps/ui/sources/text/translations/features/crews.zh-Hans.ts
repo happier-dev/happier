@@ -191,6 +191,7 @@ export const zhHansCrews = {
     leadRoleGone: '负责人的角色已不可用，此小队无法启动',
     memberRoleGone: '此角色已不可用，此成员不会启动',
     leadNotShared: '负责人的设置未与你共享，此小队无法启动',
+    leadAgentNotShared: '未与你共享。启动时请选择你自己的代理。',
     memberNotShared: '未与你共享，此成员不会启动',
     leadPresetGone: ({ name }: { name: string }) => `领队的预设“${name}”不可用，此小队无法启动`,
     memberFolderHint: '领队在另一台电脑上运行时需要填写。',

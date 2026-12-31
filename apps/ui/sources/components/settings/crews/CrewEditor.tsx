@@ -159,11 +159,8 @@ export function CrewEditor(props: CrewEditorProps) {
     const crewReferences = useProjectCrewReferences(props.scope ?? null, crewIds);
     // Without a lead, whichever Session uses this list starts its rows.
     const startedBySession = crew.lead === undefined;
-    const setupProblem = (row: CrewRowV1) => {
-        const problem = props.setupProblemForRow?.(row, crewRowStarters(rows, row), startedBySession ? null : undefined, crewReferences);
-        // Start as asks for another Agent when the lead's own isn't there, so that doesn't stop the crew.
-        return problem?.kind === 'gone' && row.setup?.kind === 'custom' && row.rowId === crew.lead?.rowId ? null : problem;
-    };
+    const setupProblem = (row: CrewRowV1) =>
+        props.setupProblemForRow?.(row, crewRowStarters(rows, row), startedBySession ? null : undefined, crewReferences);
     const agentIds = React.useMemo(() => agentIdForRow ? rows.ordered.map(({ row }) => agentIdForRow(row, crewRowStarters(rows, row), startedBySession)) : [],
         [agentIdForRow, rows, startedBySession]);
 
@@ -341,7 +338,8 @@ export function CrewEditor(props: CrewEditorProps) {
     const start = !creating && crew.lead && props.onStart
         ? {
             // Only the lead's own missing Role or preset stops Start (owner Q8, 12 Dec); a member's is said on its row.
-            disabled: offline || setupProblem(crew.lead)?.kind === 'gone' || crewRoleProblem(crew.lead, crew.lead.roleId ? roles.get(crew.lead.roleId) : undefined, props.rolesStatus) !== null,
+            // For a missing Agent the start box takes another one.
+            disabled: offline || crew.lead.setup?.kind !== 'custom' && setupProblem(crew.lead)?.kind === 'gone' || crewRoleProblem(crew.lead, crew.lead.roleId ? roles.get(crew.lead.roleId) : undefined, props.rolesStatus) !== null,
             onPress: () => props.onStart?.(saved.crewId) }
         : undefined;
     const ownership = saved && readCrewOwnership(saved);

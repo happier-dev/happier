@@ -17,7 +17,6 @@ import {
     resolveAgentIdFromConnectedServiceId,
     resolveAgentIdFromFlavor,
     resolveAgentIdFromSessionMetadata,
-    formatAgentLikeIdForDisplay,
     getAllAgentProviderOwnedEnvironmentKeys,
     getAgentCore as getUiAgentCore,
     isBundledAgentId,
@@ -316,11 +315,5 @@ describe('agents/registryCore', () => {
         expect(isBundledAgentId('claude')).toBe(true);
         expect(isBundledAgentId('acme-external-agent')).toBe(false);
         expect(isBundledAgentId(null)).toBe(false);
-    });
-
-    it('formats unknown backend/provider ids into readable fallback display titles', () => {
-        expect(formatAgentLikeIdForDisplay('acme.review-backend.v2')).toBe('Acme Review Backend V2');
-        expect(formatAgentLikeIdForDisplay('  plugin_backend  ')).toBe('Plugin Backend');
-        expect(formatAgentLikeIdForDisplay('')).toBe('Unknown Backend');
     });
 });
