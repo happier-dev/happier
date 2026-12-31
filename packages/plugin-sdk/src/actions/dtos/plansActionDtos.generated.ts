@@ -329,6 +329,7 @@ export type PlansActionResultById = {
             renews: boolean;
             overdue: boolean;
             interval?: 'month' | 'year' | undefined;
+            nextInterval?: 'month' | 'year' | undefined;
             nextPlan?: ActionDtoShape_329b2a079860d362;
             subscriptionId?: string | undefined;
         }[];
