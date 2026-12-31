@@ -220,6 +220,8 @@ export function DiscussionComposer(props: Readonly<{
     const { scope, availability, accountLifetime, externalComment } = props;
     const disabled = externalComment === undefined && props.disabled;
     const controlsDisabled = disabled || (externalComment?.disabled ?? props.isSendDisabled === true);
+    // In an open thread the next message is written while the last one is on its way, so its Send to line stays.
+    const recipientsReadOnly = controlsDisabled && (disabled || externalComment !== undefined || !props.discussionId);
     const recordingVisibility = useSessionRecordingVisibility(availability === 'available' && !disabled);
     const currentContext = React.useRef({ accountLifetime, discussionId: props.discussionId, disabled, availability, roster: props.roster, invited: props.invited, recordingVisibility });
     currentContext.current = { accountLifetime, discussionId: props.discussionId, disabled, availability, roster: props.roster, invited: props.invited, recordingVisibility };
@@ -612,14 +614,14 @@ export function DiscussionComposer(props: Readonly<{
         disabled: externalComment !== undefined || controlsDisabled || availability !== 'available',
     }), [availability, controlsDisabled, externalComment, filePickerRef, pasteClipboardImage]);
     const mentionChips = React.useMemo(() => {
-        const recipientChip = recipients ? createRecipientMultiSelectActionChip({ isReadOnly: controlsDisabled, model: recipients, onIntent: props.onRefreshParticipants }) : undefined;
+        const recipientChip = recipients ? createRecipientMultiSelectActionChip({ isReadOnly: recipientsReadOnly, model: recipients, onIntent: props.onRefreshParticipants }) : undefined;
         // The Session order: Send to, then the paperclip, then the page's own controls.
         return [...(recipientChip ? [recipientChip] : []), attachChip, createMentionActionChip({
             label: t('session.collaboration.discussion.composer.mention'),
             disabled: controlsDisabled,
             onMention: insertMention,
         }), ...(pageChips ?? [])];
-    }, [attachChip, controlsDisabled, insertMention, pageChips, props.onRefreshParticipants, recipients]);
+    }, [attachChip, controlsDisabled, insertMention, pageChips, props.onRefreshParticipants, recipients, recipientsReadOnly]);
     const draftAttachments = props.value.attachments;
     const hasEntryDrafts = (draftAttachments?.length ?? 0) > 0;
     const attachmentEntries = useAppShellPluginUiProjection(view => areServerAccountScopesEqual(view.accountLifetime?.scope, scope)

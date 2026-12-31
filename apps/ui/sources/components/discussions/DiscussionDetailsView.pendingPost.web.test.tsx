@@ -208,6 +208,8 @@ it.each(['accepted', 'refused'] as const)('keeps focus and first and second mess
     const release = createDeferred<void>();
     try {
         const { editor, host, posts, thread } = await openDiscussion(result, release.promise);
+        const recipientChip = () => host.querySelector('[data-testid="agent-input-recipient-chip"]');
+        await vi.waitFor(() => expect(recipientChip()).not.toBeNull());
         await typeText(editor, firstText);
         await pressEnter(editor);
         await vi.waitFor(() => expect(posts).toHaveLength(1));
@@ -216,6 +218,8 @@ it.each(['accepted', 'refused'] as const)('keeps focus and first and second mess
         const firstStatus = () => pendingRow()?.querySelector(`[data-testid="session-discussion-message-status-${posts[0].localId}"]`);
         await vi.waitFor(() => expect(pendingRow()?.textContent).toContain(firstText));
         expect(thread.messages).toHaveLength(1);
+        // Without it the line above the input empties and the whole thread moves with every message.
+        expect(recipientChip()).not.toBeNull();
         expect(editor.getAttribute('contenteditable')).toBe('true');
         expect(document.activeElement).toBe(editor);
         expect(editor.textContent).toBe('');
