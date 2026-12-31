@@ -2021,7 +2021,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                                     // The Copy consumes the submitted draft. Only portable edits
                                     // still outstanding belong in its recovery record.
                                     if (definitionHasChanges(current.draft) || current.description !== acceptedDescription
-                                        || !pluginJsonValuesEqual(current.projectTarget, project)
+                                        || current.projectTarget !== null
                                         || current.executionTarget !== savedExecutionTargetRef.current) {
                                         recovery = { baseRevision: result.revision, snapshot: {
                                             ...current, triggers: { rows: [], project: null, inputs: {} },
@@ -2038,6 +2038,8 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                                 else persistDeviceDraft(recovery);
                             }
                             if (copying && kind === 'created') {
+                                savedProjectTargetRef.current = null;
+                                setSavedRouteId(result.definitionId);
                                 setTriggerRecoveryIssue(null);
                                 // Copy changes document identity at the existing source boundary.
                                 sourceGenerationRef.current += 1;
@@ -2052,7 +2054,9 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                                 setTestStep(null);
                                 setTestRun(null);
                                 pendingRunIdRef.current = null;
+                                const unchangedSinceSubmission = history.getRevision() === draftRevision;
                                 history.reset();
+                                if (unchangedSinceSubmission) draftRevision = history.getRevision();
                                 pendingDefinitionCreatesRef.current = null;
                             }
                         },
@@ -2069,7 +2073,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                         savedProjectTargetRef.current = project;
                         setSaveTime({ kind: 'workflow', atMs: Date.now() });
                     }
-                    setSavedRouteId(persisted.definitionId);
+                    if (history.getRevision() === draftRevision) await clearDeviceDraft();
                     // Copy saves the portable definition and personal placement;
                     // it does not duplicate or retarget the original trigger set.
                     return { status: 'applied' };
@@ -2846,13 +2850,16 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     // pending Save still owns the draft even when its definition looks clean.
     const departureDirty = React.useRef(false);
     departureDirty.current = routeDraftDirty || savePending;
-    const preparePlacementDeparture = useEventCallback(() => {
+    const canRecoverCurrentDraft = useEventCallback(() => {
         const basis = deviceDraftBasisRef.current;
         const snapshot = snapshotRef.current;
+        return saved !== null && basis !== null && basis.key === deviceDraft.key && snapshot !== null
+            && deviceDraft.canRestore({ ...basis.draft, snapshot });
+    });
+    const preparePlacementDeparture = useEventCallback(() => {
         // A partial save can close normally when this exact draft can be recovered
         // from the saved Workflow. Unstored or private edits still need the guard.
-        departureDirty.current = savePending || (routeDraftDirty && !(saved !== null && basis !== null && basis.key === deviceDraft.key
-            && snapshot !== null && deviceDraft.canRestore({ ...basis.draft, snapshot })));
+        departureDirty.current = savePending || (routeDraftDirty && !canRecoverCurrentDraft());
     });
     const draftNavigation = useUnsavedDraftNavigationGuard({
         navigation,
@@ -3141,14 +3148,15 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     }, [accountLifetime, canEditDefinition, captureSourceGeneration, onAgentSessionCreated,
         executeSideChatAction, locallyCreatedSession, openAgentAuthoring, pinnedAuthoringSession, readShareName, saved, sideChat]);
     React.useEffect(() => {
-        // The guard must receive the accepted draft and trigger snapshot before
-        // replacement. Edits made during Save stay here until they are saved.
         if (savedRouteId === null || sourceDefinitionId === savedRouteId || savePending) return;
         if (routeDraftDirty) {
-            // Later edits did not join this accepted Save. Only a subsequent
-            // clean Save may authorize its in-place route promotion.
-            setSavedRouteId(null);
-            return;
+            // A Copy can have an acknowledged address before personal Where
+            // saves. Follow it only when the outstanding draft can reopen there.
+            if (activeSaveFailure === undefined || !canRecoverCurrentDraft()) {
+                setSavedRouteId(null);
+                return;
+            }
+            if (!nativeEditorRoute) draftNavigation.allowSavedNavigation();
         }
         // Create and saved URLs share one dynamic native screen. Update its
         // parameters in place and retire any entry intent or seed for the previous document.
@@ -3157,7 +3165,8 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         } else {
             router.replace(createWorkflowDefinitionRoute(savedRouteId, props.accountLifetime?.scope.serverId) as never);
         }
-    }, [nativeEditorRoute, routeDraftDirty, router, savePending, savedRouteId, sourceDefinitionId, accountLifetime]);
+    }, [activeSaveFailure, canRecoverCurrentDraft, draftNavigation.allowSavedNavigation, nativeEditorRoute, routeDraftDirty,
+        router, savePending, savedRouteId, sourceDefinitionId, accountLifetime]);
     const handleCopyTo: PageHeaderMenuAction['onSelect'] = React.useCallback((intent) => {
         const lifetime = accountLifetime;
         if (saved === null || !accessResolved || savePending || !lifetime?.isCurrent()) return;

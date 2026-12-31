@@ -4813,6 +4813,54 @@ describe('WorkflowEditorHostScreen composition', () => {
         expect(boundary.updates).toHaveLength(0);
         expect(readBodyProps()!.mountedDraftActions!.getSnapshot()!.dirty).toBe(false);
     });
+    it('reopens the copy and recovers its Where when the personal memory write is refused', async () => {
+        const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
+        const boundary = await serveMountedDraftActionHome(createCompleteWorkflowDefinitionFixture(), true, undefined, undefined, 'plain',
+            [], [], undefined, undefined, undefined, undefined, artifacts);
+        artifacts.replaceStoredRow(boundary.artifact);
+        getStorage().setState({ settings: { ...settingsDefaults, experiments: true,
+            featureToggles: { ...settingsDefaults.featureToggles, automations: true } } });
+        const originalProject = { machineId: 'original-machine', directory: '/original-project' };
+        const copyProject = { machineId: 'copy-machine', directory: '/copy-project' };
+        getStorage().getState().applyAuthoringMemory({ workflowProjectTargetsByDefinitionId: { [SAVED_TRIGGER_WORKFLOW_ID]: originalProject } });
+        let href = `/workflows/${SAVED_TRIGGER_WORKFLOW_ID}`;
+        function EditorAtBrowserAddress() {
+            const [address, setAddress] = React.useState(href);
+            routerSpy.replace.mockImplementation(destination => {
+                void runGuardedNavigation(() => {
+                    href = destination;
+                    setAddress(destination);
+                });
+            });
+            const url = new URL(address, 'https://app.test');
+            nativeRouteBoundary.pathname = url.pathname;
+            nativeRouteBoundary.params = { ...Object.fromEntries(url.searchParams), id: url.pathname.split('/').at(-1) };
+            return <WorkflowEditorRoute />;
+        }
+
+        const screen = await renderRunEditor(<EditorAtBrowserAddress />);
+        await vi.waitFor(() => expect(readBodyProps()?.projectTarget).toEqual(originalProject));
+        await act(async () => readBodyProps()!.onChangeProjectTarget!(copyProject));
+        rejectProjectMemoryWrite = true;
+        await copyDirectlyFromUi();
+        await memoryWriteRejected.promise;
+        expect(artifacts.list()).toHaveLength(2);
+        const copyId = artifacts.list().find(row => row.id !== SAVED_TRIGGER_WORKFLOW_ID)!.id;
+        await vi.waitFor(() => expect(href).toBe(`/workflows/${copyId}`));
+
+        await screen.unmount();
+        const reopened = await renderRunEditor(<EditorAtBrowserAddress />);
+        await vi.waitFor(() => expect(readBodyProps()?.projectTarget).toEqual(copyProject));
+        rejectProjectMemoryWrite = false;
+        await act(async () => {
+            expect(await readBodyProps()!.mountedDraftActions!.execute('workflow.authoring.draft.save', {}))
+                .toMatchObject({ status: 'applied' });
+        });
+        expect(getStorage().getState().authoringMemory.workflowProjectTargetsByDefinitionId[copyId]).toEqual(copyProject);
+        expect(artifacts.list()).toHaveLength(2);
+        await reopened.unmount();
+    });
+
     it('saves personal Where through the real Account memory writer and retains it on reopen', async () => {
         initializePersonalWhereWriter();
         const project = { machineId: 'saved-machine', directory: '/saved-project', workspaceRefId: 'saved-workspace' };
