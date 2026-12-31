@@ -439,6 +439,8 @@ export function TriageEntryActionControls(
   const agentDisabledReason = readLaunchDisabledReason(agentPrimary, startDisabledReason);
   const agentHandle = React.useMemo<TriageAgentEntryV1>(() => ({
     disabledReason: agentDisabledReason,
+    // The header's button shows the start; the step doesn't offer a second one meanwhile.
+    starting: props.starting === true,
     start: () => { const { request, press: run } = latestAgent.current; if (request !== null) run(request); },
     handOver: () => {
       const { request, press: run } = latestAgent.current;
@@ -451,7 +453,7 @@ export function TriageEntryActionControls(
       },
       onSettled(execution) { latestAgent.current.sendControl?.onSettled(execution); },
     },
-  }), [agentDisabledReason]);
+  }), [agentDisabledReason, props.starting]);
   const takeCreatedTaskStart = props.takeCreatedTaskStart;
   React.useEffect(() => {
     const { request, press: start } = latestAgent.current;

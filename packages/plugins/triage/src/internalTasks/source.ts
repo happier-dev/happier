@@ -103,12 +103,12 @@ export type DetailTaskMerge = Readonly<{
 }>;
 
 /** What tells Tasks about one issue apart, since each takes the issue's title. */
-export type IssueTaskFacts = Readonly<{ state: Task['state']; updatedAt: Task['updatedAt']; sessionId?: string }>;
+export type IssueTaskFacts = Readonly<Pick<Task, 'state' | 'createdAt' | 'updatedAt'> & { sessionId?: string }>;
 
 export function readIssueTaskFacts(task: Task): IssueTaskFacts {
   const sessionId = task.attemptBinding?.sessionId ?? task.lastReturned?.by.sessionId
     ?? (task.assignee?.kind === 'session' ? task.assignee.sessionId : undefined);
-  return { state: task.state, updatedAt: task.updatedAt, ...(sessionId === undefined ? {} : { sessionId }) };
+  return { state: task.state, createdAt: task.createdAt, updatedAt: task.updatedAt, ...(sessionId === undefined ? {} : { sessionId }) };
 }
 
 export type IssueOwnTask = IssueLinkedTask & Readonly<{

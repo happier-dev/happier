@@ -7,7 +7,7 @@ import { defineUiSurface, List, useListMultiSelectionController } from '@happier
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { PluginUiPresentationHostProviderInternal, type PluginUiPresentationHost } from '../../../../../plugin-ui/src/presentationHost/context.js';
 import { TriageBulkActionBar } from './BulkActionBar.js';
-import { bindTodoClaimV1, createTodoItemV1, transitionTodoItemV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
+import { bindTodoClaimV1, createTodoItemV1, transitionTodoItemV1, type TodoItemV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import { projectTriageBulkEntryOutcomesV1 } from './bulkSessionOutcome.js';
 import { TRIAGE_TASK_DETAIL_DESTINATION_V1 } from '../../composer/openEntryDetails.js';
 import { internalTaskRef } from '../../internalTasks/source.js';
@@ -176,12 +176,7 @@ it('opens the chosen Task when one issue has several Tasks', async () => {
   expect(lens.filters.tasks).toBe('mine');
 });
 
-it('tells Tasks with the same title apart by their state, agent and age', async () => {
-  const now = Date.now();
-  const day = 86_400_000;
-  const task = (id: string) => createTodoItemV1({ id, title: 'Accept every postcode' }, now - 9 * day);
-  const working = bindTodoClaimV1(task('first'), { sessionId: 'worker' }, now - 2 * day);
-  const finished = transitionTodoItemV1(task('second'), 'completed', now - 5 * day);
+async function mountTaskChoice(todos: readonly TodoItemV1[]): Promise<void> {
   await mountBar({
     kind: 'settled', results: [choiceStart('Issue A', ['First', 'Second'])],
     selectionKeys: ['Issue A'], unavailableKeys: [], refusals: [],
@@ -189,16 +184,39 @@ it('tells Tasks with the same title apart by their state, agent and age', async 
     executeAction: ({ action }) => {
       expect(action).toBe('tasks.internal.list');
       return JSON.parse(JSON.stringify({ status: 'ok', scope: { accountId: 'me', serverId: 'home' },
-        todos: [working, finished].map(todo => ({ ...todo, version: 1 })), undoneOrder: [], completedOrder: [] }));
+        todos: todos.map(todo => ({ ...todo, version: 1 })), undoneOrder: [], completedOrder: [] }));
     },
     readSession: ({ sessionId }) => ({ sessionId, title: 'Fix', lifecycle: 'active', runtime: 'idle', operational: 'ready',
       agent: { agentId: 'claude', displayName: 'Claude' },
       workStatus: { state: 'ready', bucket: 'idle', tone: 'neutral', attentionType: null, word: 'Ready' }, pendingPermissions: [] }),
   } });
+}
+
+it('tells Tasks with the same title apart by their state, agent and age', async () => {
+  const now = Date.now();
+  const day = 86_400_000;
+  const task = (id: string) => createTodoItemV1({ id, title: 'Accept every postcode' }, now - 9 * day);
+  await mountTaskChoice([
+    bindTodoClaimV1(task('first'), { sessionId: 'worker' }, now - 2 * day),
+    transitionTodoItemV1(task('second'), 'completed', now - 5 * day),
+  ]);
   await vi.waitFor(() => {
     expect(document.body.textContent).toContain('In progress · Claude · 2 days ago');
     expect(document.body.textContent).toContain('Done · 5 days ago');
   });
+});
+
+it('shows when each Task was created if state, agent and age are the same', async () => {
+  const now = Date.now();
+  const hour = 3_600_000;
+  const working = (id: string, createdAt: number) => bindTodoClaimV1(
+    createTodoItemV1({ id, title: 'Accept every postcode' }, createdAt), { sessionId: 'worker' }, now - 3 * hour);
+  await mountTaskChoice([working('first', now - 5 * hour), working('second', now - 4 * hour)]);
+  await vi.waitFor(() => expect(document.body.textContent).toContain('In progress · Claude · '));
+  const rows = [...document.querySelectorAll('[aria-label*=", In progress · Claude · "]')]
+    .map(row => row.getAttribute('aria-label')!.split(', ').slice(1).join(', '));
+  expect(rows).toHaveLength(2);
+  expect(new Set(rows).size).toBe(2);
 });
 
 it('keeps the started and left counts beside the issues that require a choice or were taken first', async () => {

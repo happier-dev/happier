@@ -26,7 +26,7 @@ import {
   TriageEntryActionControls,
   type TriageEntryActionRequestV1,
 } from './entryActionControls.js';
-import type { TriageAgentEntryV1 } from '../detail/storyRail.js';
+import { TriageAgentStep, type TriageAgentEntryV1 } from '../detail/storyRail.js';
 import { TriageEvidenceDisclosureProvider, TriageSourceWrites, type TriageDetailPrimaryWriteV1 } from '@happier-dev/triage-sources/ui';
 import { TriageSourceWriteCluster } from './sourceWriteCluster.js';
 import { operationOffers } from '../../sessions/testkit/sessionPullRequestOperations.test-support.js';
@@ -190,6 +190,43 @@ describe('the mounted configured entry action controls', () => {
     expect(requests[0]?.action.target.kind).toBe('agent');
     expect(requests[0]).not.toHaveProperty('destinationChoice');
     expect(sends).toEqual(requests);
+  });
+
+  it('offers no second start in the agent step while the first one is starting', async () => {
+    const onAction = vi.fn();
+    let setStarting: (starting: boolean) => void = () => undefined;
+    const surface = defineUiSurface(() => {
+      const [starting, change] = React.useState(false);
+      const [entry, setEntry] = React.useState<TriageAgentEntryV1 | null>(null);
+      setStarting = change;
+      return <>
+        <TriageEntryActionControls
+          target={{ kind: 'entry', sectionId: 'open', entryRef: testkitEntryRef({ kindId: 'issue' }),
+            sourceInstanceId: '11111111-1111-4111-8111-111111111111' }}
+          actions={TRIAGE_DEFAULT_ACTIONS_V1} workflowSubject="issue" viewerIsAuthor={false} reviewPreparation="unsupported"
+          starting={starting} onAction={onAction} onAgentEntry={setEntry}
+          sendControl={{ prepare: async () => ({ input: { v: 1 } }), onSettled: () => undefined }} />
+        <TriageAgentStep sessions={[]} hasMore={false} live={{ status: 'ready', state: null }} entry={entry}
+          reviewEntry={{ kind: 'pullRequest', url: 'https://example.test/pull/1' }} />
+      </>;
+    });
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'step-while-starting', mountNonce: 'one' },
+      authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+      surface,
+      surfaceContext: createSurfaceContextFixture(),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
+      handlers: {},
+    });
+    mounted.push(fixture);
+    const isOff = async (name: string) => (await fixture.findByRole('button', { name })).state?.disabled === true;
+    await act(async () => { setStarting(true); });
+    expect(await isOff('Start a Session')).toBe(true);
+    expect(await isOff('Send to a Session…')).toBe(true);
+    await act(async () => { setStarting(false); });
+    expect(await isOff('Start a Session')).toBe(false);
+    await act(async () => { await fixture.press(await fixture.findByRole('button', { name: 'Start a Session' })); });
+    expect(onAction).toHaveBeenCalledOnce();
   });
 
   it('lends its Review action\'s own press to the frame, and withdraws it while the workspace cannot be prepared', async () => {
@@ -559,7 +596,7 @@ describe('the mounted configured entry action controls', () => {
   it('names the Tasks when several are about the issue, and opens the pressed one', async () => {
     const opened: string[] = [];
     const task = (id: string, title: string, state: 'started' | 'completed') => ({ id, title, open: () => { opened.push(id); },
-      facts: { state, updatedAt: Date.now() - 2 * 86_400_000 } });
+      facts: { state, createdAt: 1, updatedAt: Date.now() - 2 * 86_400_000 } });
     const fixture = await createPluginUiTestkit({
       identity: { instanceId: 'several-tasks', mountNonce: 'one' },
       authorPlugin: { id: 'happier.triage', version: '0.0.0' },

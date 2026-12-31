@@ -159,13 +159,20 @@ export function SessionCard(props: SessionCardProps): ReactElement {
             source: (
               <View pointerEvents="none">
                 <Row gap="xsmall" align="center">
-                  <Status
-                    tone={HAPPIER_WORK_STATUS_SEMANTIC_TONE[status.tone]}
-                    label={status.label}
-                    pulsing={status.live === true}
-                    {...(status.done === true ? { indicator: false, leading: <HappierStatusDot glyph="check" color={theme.colors.success} size={16} /> } : {})}
-                  />
-                  {where === undefined ? null : <Text variant="micro" tone="secondary" value={`· ${where}`} numberOfLines={1} />}
+                  {/* On a narrow card the place gives way first; the state keeps its words whole. */}
+                  <View style={{ flexShrink: 0, maxWidth: '100%' }}>
+                    <Status
+                      tone={HAPPIER_WORK_STATUS_SEMANTIC_TONE[status.tone]}
+                      label={status.label}
+                      pulsing={status.live === true}
+                      {...(status.done === true ? { indicator: false, leading: <HappierStatusDot glyph="check" color={theme.colors.success} size={16} /> } : {})}
+                    />
+                  </View>
+                  {where === undefined ? null : (
+                    <View style={{ flexShrink: 1, minWidth: 0 }}>
+                      <Text variant="micro" tone="secondary" value={`· ${where}`} numberOfLines={1} />
+                    </View>
+                  )}
                 </Row>
               </View>
             ),

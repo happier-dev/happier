@@ -15,16 +15,23 @@ export function TriageTaskChoicesNotice({ tasks }: Readonly<{ tasks: readonly Tr
     () => [...new Set(tasks.flatMap(({ facts }) => facts?.sessionId ?? []))], [tasks]);
   const { sessions } = useSessionStates(sessionIds, { includeActivity: false });
   const nowMs = Date.now();
+  const describe = (facts: IssueTaskFacts, when: string) => [
+    presentTriageStatusWordV1(internalTaskStateV1(facts.state).nativeLabel, text),
+    facts.sessionId === undefined ? undefined : sessions.get(facts.sessionId)?.state?.agent?.displayName,
+    when,
+  ].filter(Boolean).join(' · ');
+  const lines = tasks.map(({ facts }) => (
+    facts === undefined ? undefined : describe(facts, formatTriageTimestampV1(locale, facts.updatedAt, 'relative', nowMs))));
   return (
     <Stack gap="xsmall" align="stretch">
       <Status tone="warning" labelKey={TRIAGE_SEVERAL_TASKS_COPY_V1.key} label={TRIAGE_SEVERAL_TASKS_COPY_V1.fallback} />
       <ItemGroup accessibilityLabel={text('plugins.triage.surface.detail.linkedTasks.many', 'Tasks')}>
-        {tasks.map(({ id, title, facts, open }) => {
-          const detail = facts === undefined ? undefined : [
-            presentTriageStatusWordV1(internalTaskStateV1(facts.state).nativeLabel, text),
-            facts.sessionId === undefined ? undefined : sessions.get(facts.sessionId)?.state?.agent?.displayName,
-            formatTriageTimestampV1(locale, facts.updatedAt, 'relative', nowMs),
-          ].filter(Boolean).join(' · ');
+        {tasks.map(({ id, title, facts, open }, index) => {
+          const line = lines[index];
+          // Two that still read the same show exactly when each was created.
+          const detail = facts !== undefined && lines.indexOf(line) !== lines.lastIndexOf(line)
+            ? describe(facts, formatTriageTimestampV1(locale, facts.createdAt, 'absolute', nowMs))
+            : line;
           return (
             <Item key={id} title={title} {...(detail === undefined ? {} : { subtitle: detail })}
               accessibilityLabel={detail === undefined ? title : `${title}, ${detail}`} onPress={open} />
