@@ -375,15 +375,15 @@ export async function prepareSessionInputForProviderDispatch(input: Readonly<{
   const reusesTurnAdmission = input.mode?.providerPromptAlreadyResolved === true && !input.prompt.hostContextOnly;
   return {
     reusesTurnAdmission,
-    async assertAdmission(): Promise<boolean> {
+    async assertAdmission(selectedLocalIds?: readonly string[]): Promise<string | null> {
       // Context-only input has its own host admission boundary. Every durable
       // protected input must re-enter Pending after arbitrary-duration prompt
       // preparation: materialization into the local queue is custody, not a
       // grant to dispatch an input that has since been discarded.
       if (reusesTurnAdmission || input.prompt.hostContextOnly
-        || (!input.prompt.discussionAddressing && !input.prompt.causalPermissionAuthority)) return true;
+        || (!input.prompt.discussionAddressing && !input.prompt.causalPermissionAuthority)) return null;
       const reconcile = services?.reconcileSessionInputForProviderDispatch;
-      const localIds = normalizePermissionModeQueuedPromptLocalIds(input.prompt);
+      const localIds = selectedLocalIds ?? normalizePermissionModeQueuedPromptLocalIds(input.prompt);
       if (!reconcile || localIds.length === 0) throw new SessionInputDispatchAdmissionError('outcomeUnknown');
       for (const localId of localIds) {
         let status: Awaited<ReturnType<typeof reconcile>>;
@@ -399,10 +399,10 @@ export async function prepareSessionInputForProviderDispatch(input: Readonly<{
           if (error instanceof SessionInputDispatchAdmissionError || isAbortLikeError(error)) throw error;
           throw new SessionInputDispatchAdmissionError('outcomeUnknown', { cause: error });
         }
-        if (status === 'withdrawn') return false;
-        if (status !== 'admitted') throw new SessionInputDispatchAdmissionError(status);
+        if (status === 'withdrawn') return localId;
+        if (status !== 'admitted') throw new SessionInputDispatchAdmissionError(status, { localId });
       }
-      return true;
+      return null;
     },
     readComposition,
     retainComposition,

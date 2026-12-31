@@ -524,6 +524,56 @@ describe('createSessionClientInteractionApi diagnostics', () => {
     expect(legacyDelivery.mock.calls[0]?.[0]?.actionRequestAttributionV1).toBeUndefined();
   });
 
+  it('keeps two receipt-only claimed steers separate when the turn ends before delivery', async () => {
+    let receive: SessionProviderInputConsumer | undefined;
+    const session = createMutableApiSessionClientFixture({ sessionId: 's1', overrides: {
+      onUserMessage: handler => { receive = handler; },
+    } });
+    const { messageQueue } = createPermissionModeQueueState({
+      session, agentTargetKey: 'test.agent', initialPermissionMode: 'default',
+      inFlightSteer: {
+        isTurnInFlight: () => false,
+        supportsInFlightSteer: () => true,
+        steerText: async () => { throw new Error('there is no turn to steer'); },
+        registerProviderAcceptedEffect: () => undefined,
+      },
+    });
+    try {
+      let pendingVersion = 1;
+      const api = createApi({
+        getServerIdentityId: () => 'authenticated-home',
+        getSessionConnectionSupervisor: () => ({ getState: () => ({ phase: 'online' }) }) as never,
+        getPendingQueueState: () => ({ known: true, pendingCount: 1, pendingBlockedCount: 0, pendingVersion }),
+        getStoredContentCryptoContext: () => ({ mode: 'plain', ctx: null }),
+        deliverMaterializedUserMessageToAgentQueue: (message, pendingProviderAction, pendingRequestedAction) =>
+          receive?.({ ...message, pendingProviderAction, pendingRequestedAction }) === true,
+      });
+      const ids = ['first-steer', 'second-steer'];
+      for (const localId of ids) {
+        socketAckMock.mockResolvedValueOnce({ ok: true, didMaterialize: true, didWrite: true, localId,
+          pendingCount: 1, pendingVersion: ++pendingVersion, message: {
+            id: 'stored-' + localId, seq: pendingVersion, localId, messageRole: 'user',
+            inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount', actorAccountId: 'same-person',
+              sessionRelationship: 'owner' },
+            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: localId } } },
+            createdAt: 1_000, updatedAt: 1_000, providerAction: 'steer', requestedAction: { v: 1, kind: 'steer_now' },
+            deliveryState: { mode: 'provider', unresolved: true },
+          } });
+        await expect(api.materializeNextPendingMessageSafely()).resolves.toMatchObject({ type: 'materialized', localId });
+      }
+      for (const localId of ids) {
+        expect(messageQueue.size()).toBeGreaterThan(0);
+        const batch = await messageQueue.waitForMessagesAndGetAsString();
+        expect(batch?.message).toMatchObject({
+          localIds: [localId], actionRequestAttributionV1: { requestRef: localId },
+        });
+        expect(batch?.message?.causalPermissionAuthority).toBeUndefined();
+      }
+    } finally {
+      messageQueue.close();
+    }
+  });
+
   it.each(['indeterminate', 'auth_failed'] as const)('delivers zero provider input for %s compatibility', async (mode) => {
     const socket = createSocketStub();
     const contractResult = {

@@ -6,6 +6,8 @@ export type MessageQueueBatch<Mode, Message> = {
   isolate: boolean;
   hash: string;
   returnCollectedInputs?: (keep: (message: Message) => boolean) => void;
+  discardCollectedInput?: (match: (message: Message) => boolean) => Message | undefined;
+  opener?: Message;
 };
 
 type QueueItem<Mode, Message> = {
@@ -374,15 +376,14 @@ export class MessageQueue2<Mode, Message = string> {
       collected.push(...this.queue.splice(collectionStart, firstItemIndex - collectionStart));
       firstItemIndex = collectionStart;
     }
-    const sameModeMessages: Message[] = [];
+    const linkedCount = collected.length;
+    const sameModeMessages = [firstItem.message];
     const mode = firstItem.mode;
     const isolate = firstItem.isolate;
     const targetModeHash = firstItem.modeHash;
 
-    if (firstItem.isolate) {
-      const item = this.queue.splice(firstItemIndex, 1)[0];
-      sameModeMessages.push(item.message);
-    } else {
+    this.queue.splice(firstItemIndex, 1);
+    if (!isolate) {
       let index = firstItemIndex;
       while (index < this.queue.length) {
         const item = this.queue[index];
@@ -392,25 +393,35 @@ export class MessageQueue2<Mode, Message = string> {
         }
         if (item.collectionSuccessor || item.modeHash !== targetModeHash || item.isolate) break;
         this.queue.splice(index, 1);
+        collected.push(item);
         sameModeMessages.push(item.message);
       }
     }
 
     const combined = this.batcher(sameModeMessages);
-    const combinedMessage = context.length === 0 && collected.length === 0 ? combined
-      : this.withContext(combined, context, collected.map(item => item.message));
+    const combinedMessage = context.length === 0 && linkedCount === 0 ? combined
+      : this.withContext(combined, context, collected.slice(0, linkedCount).map(item => item.message));
+    // Both kinds of join retain originals. Only Home-linked predecessors are rendered as context.
+    if (collected.length) collected.splice(linkedCount, 0, firstItem);
     const batch: MessageQueueBatch<Mode, Message> = {
       message: combinedMessage,
       mode,
       hash: targetModeHash,
       isolate,
-      ...(collected.length ? { returnCollectedInputs: keep => {
-        const retained = collected.splice(0).filter(item => keep(item.message));
-        if (!retained.length || this.closed) return;
-        for (const item of retained) item.collectionSuccessor = undefined;
-        this.queue.unshift(...retained);
-        this.notifyChanged();
-      } } : {}),
+      ...(collected.length ? {
+        opener: firstItem.message,
+        returnCollectedInputs: keep => {
+          const retained = collected.splice(0).filter(item => keep(item.message));
+          if (!retained.length || this.closed) return;
+          for (const item of retained) item.collectionSuccessor = undefined;
+          this.queue.unshift(...retained);
+          this.notifyChanged();
+        },
+        discardCollectedInput: match => {
+          const index = collected.findIndex(item => match(item.message));
+          return index >= 0 ? collected.splice(index, 1)[0].message : undefined;
+        },
+      } : {}),
     };
     this.notifyChanged(batch);
     return batch;

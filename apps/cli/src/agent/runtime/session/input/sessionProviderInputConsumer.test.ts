@@ -391,6 +391,72 @@ describe('createSessionProviderInputConsumer', () => {
     } finally { abort.abort(); }
   });
 
+  it.each(['already queued', 'arrives at Home'] as const)(
+    'uses the Home countdown when person input %s during collection', async arrival => {
+      vi.useFakeTimers();
+      const controller = new AbortController();
+      const queue = new MessageQueue2<{ id: string }, string>(() => 'mode');
+      const deadline = Date.now() + 120_000;
+      const publishCollectionDeadline = vi.fn();
+      let personWaitingAtHome = false;
+      let wakeHome: (() => void) | undefined;
+      const consumer = createSessionProviderInputConsumer({
+        messageQueue: queue, resolveSessionMessageCollectMinutes: () => 2,
+        session: {
+          publishCollectionDeadline,
+          hasPendingProviderInput: () => true,
+          waitForMetadataUpdate: signal => new Promise(resolve => {
+            const onAbort = () => resolve(false);
+            signal?.addEventListener('abort', onAbort, { once: true });
+            wakeHome = () => {
+              signal?.removeEventListener('abort', onAbort);
+              resolve(true);
+            };
+          }),
+          materializeNextPendingMessageSafely: async () => {
+            if (personWaitingAtHome) {
+              personWaitingAtHome = false;
+              queue.pushImmediate('person', { id: 'mode' });
+              return { type: 'materialized', localId: 'person', seq: 1, content: null, collectionReleased: true };
+            }
+            if (Date.now() < deadline) return { type: 'deferred', reason: 'collecting_session_messages',
+              collectUntilMs: deadline, collectionWaitMs: deadline - Date.now() };
+            queue.pushImmediate('collected peer', { id: 'mode' });
+            return { type: 'materialized', localId: 'peer', seq: 2, content: null };
+          },
+        },
+      });
+      const wait = () => consumer.waitForNextInput({ abortSignal: controller.signal });
+      const person = wait();
+      try {
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(publishCollectionDeadline.mock.calls).toEqual([[deadline]]);
+        if (arrival === 'already queued') {
+          queue.pushImmediate('person', { id: 'mode' });
+        } else {
+          personWaitingAtHome = true;
+          wakeHome?.();
+        }
+        await expect(person).resolves.toMatchObject({ message: 'person' });
+        expect(publishCollectionDeadline.mock.calls).toEqual(arrival === 'already queued' ? [[deadline]] : [[deadline], [undefined]]);
+        consumer.releaseInputBatch();
+        await expect(consumer.finalizeContextOnlyInput({
+          batch: { message: 'context-only event', mode: { id: 'mode' }, isolate: true, hash: 'context' },
+          abortSignal: controller.signal, recheck: async () => true, commit: async () => true,
+        })).resolves.toBe(arrival === 'already queued' ? 'committed' : 'deferred');
+        if (arrival === 'already queued') {
+          const peer = wait();
+          await vi.advanceTimersByTimeAsync(60_000);
+          await expect(peer).resolves.toMatchObject({ message: 'collected peer' });
+          expect(publishCollectionDeadline.mock.calls).toEqual([[deadline], [undefined]]);
+        }
+      } finally {
+        controller.abort();
+        await person.catch(() => undefined);
+        vi.useRealTimers();
+      }
+    });
+
   it('lets user input win during the final context-only recheck, retaining the taken item for its own later turn', async () => {
     const barrier = createDeferred<boolean>();
     const batch = { message: 'required workflow step', mode: { id: 'mode' }, isolate: true, hash: 'step-1' };

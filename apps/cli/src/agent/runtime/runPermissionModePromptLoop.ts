@@ -3,6 +3,7 @@ import { makeHappierAuthoredPromptTextInertForSession } from '@/agent/runtime/pr
 import type { ManualCompactionQueue } from './queueSpecialCommands';
 import { randomUUID } from 'node:crypto';
 
+import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionErrorClassV1';
 import { readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { AgentSessionStartupInstructionsV1Schema, type AgentSessionStartupInstructionsV1 } from '@happier-dev/protocol/runtime/agentSessionStartupInstructionsV1';
@@ -19,6 +20,7 @@ import type { SessionModelRef } from '@happier-dev/protocol/providers/selection/
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 
 import type { ApiSessionClient } from '@/api/session/sessionClient';
+import { SessionInputDispatchAdmissionError } from '@/api/session/sessionInputDispatchAdmissionError';
 import { resolveOfflineReconnectionBackoffDelayMs } from '@/api/offline/serverConnectionErrors';
 import type { ACPProvider } from '@/api/session/sessionMessageTypes';
 import { claimedPendingInputOriginal, nativePendingVerifiedPresentWriter, type Metadata, type PermissionMode } from '@/api/types';
@@ -56,6 +58,7 @@ import { isRuntimeConfigUpdateOutcomeApplied } from '@happier-dev/agents/runtime
 
 import { countMaterializablePendingRows } from '@/api/session/pendingQueueState';
 import { configuration } from '@/configuration';
+import { DIRECT_SIGN_IN_REFUSED_RESTART } from '@/daemon/plannedRunnerRestart/sessionRunnerRestartAdmission';
 import {
   resolveProviderPromptWithReplaySeed,
   type ReplaySeedSettlementOutcome,
@@ -140,7 +143,7 @@ export type PromptLoopPermissionHandler = Readonly<
 >;
 
 type QueuedPermissionModeMessage = Pick<MessageBatch<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>,
-  'message' | 'mode' | 'hash' | 'returnCollectedInputs'> & {
+  'message' | 'mode' | 'hash' | 'returnCollectedInputs' | 'discardCollectedInput' | 'opener'> & {
   abortSignal: AbortSignal;
   userEchoPublished?: true;
   preparationFailureCount?: number;
@@ -1085,6 +1088,7 @@ export async function runPermissionModePromptLoop(opts: {
     };
 
     while (!opts.shouldExit()) {
+      let attempt: QueuedPermissionModeMessage | null = null;
       try {
       // A seed the provider already ACCEPTED must be retired before any further provider input
       // is admitted. The admission boundary retries the same idempotent settler once; while the
@@ -1135,13 +1139,16 @@ export async function runPermissionModePromptLoop(opts: {
       message = { ...next, abortSignal: opts.getAbortSignal() };
     }
     if (!message) continue;
+    attempt = message;
+    const discardUnavailablePeer = (localId: string): PermissionModeQueuedPrompt | undefined =>
+      message.discardCollectedInput?.(prompt => prompt !== message.opener && prompt.localId === localId);
     const inputAbortSignal = message.abortSignal;
     const settleStoppedInput = async (stopped: QueuedPermissionModeMessage): Promise<void> => {
       // Session shutdown leaves the input in durable custody for its next start.
       if (opts.shouldExit()) return;
       await observePreTurnFailureSettlement({
         session: opts.session,
-        message: stopped.message,
+        message: stopped.opener ?? stopped.message,
         error: { code: INPUT_STOPPED_BEFORE_READ, message: INPUT_STOPPED_PREVIEW, retryable: false,
           reason: PROVIDER_REJECTED_BEFORE_ACCEPTANCE },
       });
@@ -1199,6 +1206,7 @@ export async function runPermissionModePromptLoop(opts: {
     });
 
     if (isQueuedPromptAlreadyLocallyConsumed(opts.session, message.message, message.mode, opts.agentMessageType)) {
+      message.returnCollectedInputs?.(() => false);
       continue;
     }
 
@@ -1216,7 +1224,7 @@ export async function runPermissionModePromptLoop(opts: {
     // Reject before permission mutation/reset, then recheck under provider dispatch custody.
     const callerInputFailure = readCallerInputFailure();
     if (callerInputFailure) {
-      await observePreTurnFailureSettlement({ session: opts.session, message: message.message, error: callerInputFailure });
+      await observePreTurnFailureSettlement({ session: opts.session, message: message.opener ?? message.message, error: callerInputFailure });
       await publishPromptLoopAgentMessage(opts, { type: 'message', message: callerInputFailure.message });
       await opts.sendReady();
       continue;
@@ -1325,6 +1333,7 @@ export async function runPermissionModePromptLoop(opts: {
       ? null
       : describeProviderAccountSlashCommand(opts.agentMessageType, message.message.text, opts.providerName);
     if (accountCommandNotice) {
+      message.returnCollectedInputs?.(() => false);
       opts.session.markPendingProviderInputDispatched(normalizePermissionModeQueuedPromptLocalIds(message.message));
       await publishPromptLoopStatus(opts, accountCommandNotice).catch((error: unknown) => {
         logger.debug('[PermissionModePromptLoop] Could not publish the account command notice', error);
@@ -1956,9 +1965,19 @@ export async function runPermissionModePromptLoop(opts: {
         }
         const withdrawFollowInput = (localId: string) =>
           opts.session.withdrawSessionInputBeforeProviderDispatch({ localId, signal: inputAbortSignal });
+        const keepForNextTurn = new Set<string>();
         for (const follow of followDeliveries) {
-          if (follow.collectedSessionMessage || !withdrawnFollowLocalInputIds.has(follow.localInputId)
-            || follow.localInputId === localId) continue;
+          if (!withdrawnFollowLocalInputIds.has(follow.localInputId) || follow.localInputId === localId) continue;
+          if (follow.collectedSessionMessage) {
+            try {
+              if (await withdrawFollowInput(follow.localInputId)) discardUnavailablePeer(follow.localInputId);
+              else keepForNextTurn.add(follow.localInputId);
+            } catch (error) {
+              keepForNextTurn.add(follow.localInputId);
+              logger.debug('[Session Follow] Could not reconcile an omitted collected report', { error });
+            }
+            continue;
+          }
           if (!await withdrawFollowInput(follow.localInputId)) continue;
           opts.messageQueue.discardMatching(prompt => prompt.localId === follow.localInputId
             && Boolean(prompt.followDeliveries?.some(item => item.localInputId === follow.localInputId)));
@@ -2043,26 +2062,22 @@ export async function runPermissionModePromptLoop(opts: {
         const unrepresentedFollow = collectedMessages.filter(item => item.kind === 'follow'
           && !preparedHostContext?.representedFollowLocalInputIds?.includes(item.localId));
         const omittedFollowIds = new Set(unrepresentedFollow.map(item => item.localId));
-        const keepForNextTurn = new Set<string>();
         for (const item of unrepresentedFollow) {
+          if (withdrawnFollowLocalInputIds.has(item.localId)) continue;
           try {
-            if (withdrawnFollowLocalInputIds.has(item.localId)) {
-              if (await withdrawFollowInput(item.localId)) continue;
-              keepForNextTurn.add(item.localId);
+            const relinquished = typeof item.claimUpdatedAt === 'number'
+              ? await opts.session.returnInputForPreparation(item.localId, item.claimUpdatedAt, inputAbortSignal)
+              : await opts.session.reconcileSessionInputForProviderDispatch({ localId: item.localId,
+                signal: inputAbortSignal }) === 'withdrawn';
+            if (relinquished) {
+              message.discardCollectedInput?.(prompt => prompt.localId === item.localId);
               continue;
             }
-            if (typeof item.claimUpdatedAt === 'number') {
-              await opts.session.returnInputForPreparation(item.localId, item.claimUpdatedAt, inputAbortSignal);
-              continue;
-            }
-            if (await opts.session.reconcileSessionInputForProviderDispatch({ localId: item.localId,
-              signal: inputAbortSignal }) === 'withdrawn') continue;
           } catch (error) {
             logger.debug('[Session Follow] Could not reconcile an omitted collected report', { error });
           }
           keepForNextTurn.add(item.localId);
         }
-        message.returnCollectedInputs?.(prompt => prompt.localId !== null && keepForNextTurn.has(prompt.localId));
         // Settlement and replay custody for omitted reports belong to their next turn.
         if (omittedFollowIds.size) {
           const omittedSeqs = new Set(unrepresentedFollow.map(item => item.userMessageSeq));
@@ -2145,7 +2160,9 @@ export async function runPermissionModePromptLoop(opts: {
         if (resolveSessionPlan) opts.resolveFreshSessionSystemPrompt?.assertPreparedPlanCurrent?.();
         recordPreparationPhase('host_context');
         if (!hostContextOnly) await preparedHostContext?.commitWorkerUpdateEvents?.();
-        if (!await preparedDispatch.assertAdmission()) {
+        const withdrawnLocalId = await preparedDispatch.assertAdmission(message.message.localIds);
+        if (withdrawnLocalId !== null) {
+          if (discardUnavailablePeer(withdrawnLocalId)) message.returnCollectedInputs?.(() => true);
           inputWithdrawnBeforeTurn = true;
           return;
         }
@@ -2204,6 +2221,7 @@ export async function runPermissionModePromptLoop(opts: {
             ...localIds.filter(id => !omittedFollowIds.has(id)), ...representedPendingInputs.map(input => input.localId),
           ]);
           releaseUndispatchedReplaySeed = null;
+          message.returnCollectedInputs?.(prompt => prompt.localId !== null && keepForNextTurn.has(prompt.localId));
           for (const follow of representedFollowDeliveries) {
             opts.messageQueue.discardMatching(prompt => prompt.localId === follow.localInputId
               && Boolean(prompt.followDeliveries?.some(item => item.localInputId === follow.localInputId)));
@@ -2219,16 +2237,38 @@ export async function runPermissionModePromptLoop(opts: {
           }
           void preparedDispatch.retainComposition({ deliveryKind: 'newTurn', observedAtMs: Date.now(), turnId: null });
         };
+        const returnUnrepresentedCollectedInputs = (): void => {
+          const representedIds = new Set(representedPendingInputs.map(input => input.localId));
+          message.returnCollectedInputs?.(prompt => prompt !== message.opener
+            && (prompt.localId === null || !representedIds.has(prompt.localId)));
+        };
+        const sendWithNativeAdmission = async (canReopenTeamBinding: boolean): Promise<void> => {
+          try {
+            await opts.runtime.sendTurnPrompt(dispatchPrompt, {
+              ...promptDeliveryMeta,
+              onBeforeProviderSend: markProviderSend,
+              hostRetainsInputOnAdmissionFailure: error => {
+                if ((canReopenTeamBinding && isStaleTeamEndpointAdmissionRefusal(error))
+                    || isConnectedServicePoolAdmissionPending(error) || isDirectCredentialWithdrawalAdmissionRefusal(error)) {
+                  return true;
+                }
+                returnUnrepresentedCollectedInputs();
+                return false;
+              },
+            });
+          } catch (error) {
+            // Stop settles the represented originals before send. After send, markProviderSend has already drained this set.
+            if (isAbortLikeError(error) && readActionErrorCodeV1(error) !== DIRECT_SIGN_IN_REFUSED_RESTART) {
+              returnUnrepresentedCollectedInputs();
+            }
+            throw error;
+          }
+        };
         recordPreparationPhase('native_send_entered');
         const nativeAdmission = localId !== null && Boolean(opts.runtime.readActiveTurnAdmissionWitness);
         if (!nativeAdmission) markProviderSend();
         const providerSend = nativeAdmission
-          ? opts.runtime.sendTurnPrompt(dispatchPrompt, {
-            ...promptDeliveryMeta, onBeforeProviderSend: markProviderSend,
-            hostRetainsInputOnAdmissionFailure: error =>
-              isStaleTeamEndpointAdmissionRefusal(error) || isConnectedServicePoolAdmissionPending(error)
-                || isDirectCredentialWithdrawalAdmissionRefusal(error),
-          })
+          ? sendWithNativeAdmission(true)
           : Object.keys(promptDeliveryMeta).length === 0
             ? opts.runtime.sendTurnPrompt(dispatchPrompt)
             : opts.runtime.sendTurnPrompt(dispatchPrompt, promptDeliveryMeta);
@@ -2250,11 +2290,7 @@ export async function runPermissionModePromptLoop(opts: {
           await applyMessagePermissionMode();
           opts.runtime.beginTurnLifecycle();
           beganTurn = true;
-          const reopenedSend = opts.runtime.sendTurnPrompt(dispatchPrompt, {
-            ...promptDeliveryMeta, onBeforeProviderSend: markProviderSend,
-            hostRetainsInputOnAdmissionFailure: error =>
-              isConnectedServicePoolAdmissionPending(error) || isDirectCredentialWithdrawalAdmissionRefusal(error),
-          });
+          const reopenedSend = sendWithNativeAdmission(false);
           startActiveTurnPendingPump(togetherOpeningLocalId);
           await reopenedSend;
         }
@@ -2304,7 +2340,9 @@ export async function runPermissionModePromptLoop(opts: {
             details: { source: 'team_credential', failureCause: withdrawalCause } } }
         : failureBeforeEffect;
       const followPreparationFailed = error instanceof FollowPreparationFailure;
-      let followCanWait = followPreparationFailed;
+      // Ordinary messages collected behind an unreadable report go on without it.
+      let followCanWait = followPreparationFailed
+        && !message.message.collectedSessionMessages?.some(item => item.kind === 'message');
       if (followCanWait) {
         // Preserve the order of queued Follow reports and let other inputs through.
         // Home still counts the Follow originals already claimed by this host.
@@ -2359,6 +2397,10 @@ export async function runPermissionModePromptLoop(opts: {
       if (followPreparationFailed) shouldSendReady = false;
       let reportedStartupRejection = false;
       if (preTurnFailure) {
+        const refusedPeer = error instanceof SessionInputDispatchAdmissionError && error.localId
+          ? discardUnavailablePeer(error.localId) : undefined;
+        if (refusedPeer) message.returnCollectedInputs?.(() => true);
+        const failedInput = refusedPeer ?? message.opener ?? message.message;
         const issue = refusedPreparation?.localCommand || !preTurnFailure.reason
           ? classifyPrimarySessionRuntimeIssue({
             provider: opts.agentMessageType,
@@ -2388,7 +2430,7 @@ export async function runPermissionModePromptLoop(opts: {
               } } : {}) };
         if (opts.onPromptFailure && issue?.failureCause?.phase === 'client_start'
           && settlement.diagnostic && !message.message.hostContextOnly && !isRuntimeTurnFailureAlreadySurfaced(error)) {
-          const [firstInputId, ...otherInputIds] = readQueuedPromptDeliveryIdentity(message.message).localIds;
+          const [firstInputId, ...otherInputIds] = readQueuedPromptDeliveryIdentity(failedInput).localIds;
           if (firstInputId !== undefined) {
             // Publish the exact input's diagnostic before Home settles its Reply.
             reportedStartupRejection = true;
@@ -2414,7 +2456,7 @@ export async function runPermissionModePromptLoop(opts: {
         } else {
           await observePreTurnFailureSettlement({
             session: opts.session,
-            message: message.message,
+            message: failedInput,
             error: settlement,
           });
         }
@@ -2582,6 +2624,8 @@ export async function runPermissionModePromptLoop(opts: {
       } finally {
         stopObservingPermissionMode();
         turnInFlight = false;
+        // An internal retry keeps the same batch. Its opener owns any other pre-send failure.
+        if (attempt && attempt !== pending) attempt.returnCollectedInputs?.(prompt => prompt !== attempt?.opener);
         inputConsumer.releaseInputBatch();
       }
   }

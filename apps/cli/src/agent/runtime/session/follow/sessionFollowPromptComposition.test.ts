@@ -6,13 +6,18 @@ import { projectSessionFollowFrontierFromSourceV1 } from '@happier-dev/protocol/
 import { SessionFollowSourceProjectionResponseV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceProjectionV1';
 import { claimedPendingInputOriginal } from '@/api/types';
 import type { ApiSessionClient } from '@/api/session/sessionClient';
+import type { MaterializeNextPendingOptions } from '@/api/session/sessionClientPort';
+import { readSessionInputCausalPermissionAuthorityV1, settleSessionInputRequestV1, withSessionInputAuthorityV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { createSessionProviderInputConsumer } from '@/agent/runtime/session/input/sessionProviderInputConsumer';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { createProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/createHandler';
-import { createNativeAgentSessionOperations } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession';
+import { createNativeAgentSessionOperations,
+  type NativeAgentNewTurnAdmissionWitness } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession';
+import { createNativeAgentSessionEffectBoundaryError } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionBoundaryError';
 import { createRuntimeOverrideSynchronizers } from '@/agent/runtime/createRuntimeOverrideSynchronizers';
 import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
-import { appendNextTurnContextToQueuedPrompt, canRetainCollectedSessionMessage, combinePermissionModeQueuedPrompts, type PermissionModeQueuedPrompt,
+import { appendNextTurnContextToQueuedPrompt, canRetainCollectedSessionMessage, combinePermissionModeQueuedPrompts, normalizePermissionModeQueuedPromptLocalIds, type PermissionModeQueuedPrompt,
   type PermissionModeQueuedPromptMode } from '@/agent/runtime/permissions/queuedPrompt';
 import { runPermissionModePromptLoop } from '@/agent/runtime/runPermissionModePromptLoop';
 import { bindSessionProviderInputOutcome, createSessionProviderInputOutcomeBinding } from '@happier-dev/agent-session-host/providerInputOutcome';
@@ -20,6 +25,7 @@ import { MessageBuffer } from '@/ui/ink/messageBuffer';
 import type { AgentSessionRuntime, AgentSessionRuntimeContext, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import { renderRunFollowNotice } from './sessionFollowNotice';
 import { composeExecutionRunWorkerUpdateV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
+import { deriveExecutionRunWorkerUpdateLocalId } from '@/agent/runtime/bridges/executionRun/executionRunWorkerUpdate';
 import { createSessionFollowContextReconciler } from './sessionFollowContextReconciler';
 import { createSessionFollowSourceHydrator } from './sessionFollowSourceHydrator';
 import { createSessionFollowSourceMaterialResolver } from './sessionFollowSourceMaterialResolver';
@@ -33,6 +39,15 @@ async function runCollectedTurns(
   reconciler: ReturnType<typeof createSessionFollowContextReconciler>,
   pendingIds: readonly string[],
   turns: number,
+  recovery?: Readonly<{
+    inputConsumer: ReturnType<typeof createSessionProviderInputConsumer<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>>;
+    signal: () => AbortSignal;
+    endInputId: string;
+    authorizeNewTurn?: (
+      witness: NativeAgentNewTurnAdmissionWitness,
+      stop: () => Promise<unknown>,
+    ) => Promise<Readonly<{ status: 'admitted' }>>;
+  }>,
 ) {
   let emitNative: ((event: AgentSessionRuntimeEvent) => void) | undefined;
   let sequence = 0;
@@ -55,23 +70,27 @@ async function runCollectedTurns(
     dispose: async () => undefined,
   };
   const signal = new AbortController().signal;
-  const runtime = createNativeAgentSessionOperations(native, 'destination', undefined, undefined, undefined,
+  const authorizeNewTurn = recovery?.authorizeNewTurn;
+  const runtime: ReturnType<typeof createNativeAgentSessionOperations> = createNativeAgentSessionOperations(native, 'destination', undefined, undefined, undefined,
     undefined, undefined, {
       // The selected newTurn-only external fixture consumes only cancellation.
       context: { signal } as AgentSessionRuntimeContext, cwd: '/tmp', connectedAccounts: [],
       capabilities: { open: ['create'], delivery: ['newTurn'], cancel: false },
       cancellation: { declared: false }, configuration: { declared: false }, compaction: { capability: null },
-    });
+    }, undefined, [], undefined, undefined, authorizeNewTurn ? witness => authorizeNewTurn(witness, () => runtime.cancelTurn('user')) : undefined);
   const settled: string[] = [];
   const binding = createSessionProviderInputOutcomeBinding({
     getTarget: () => ({ sessionId: 'destination', hasPendingProviderInput: id => pendingIds.includes(id),
-      observeProviderInputSettlement: async outcome => { if (outcome.kind === 'accepted') settled.push(outcome.localId); } }),
+      observeProviderInputSettlement: async outcome => {
+        if (outcome.kind === 'accepted') settled.push(outcome.localId);
+        else return session.observeProviderInputSettlement(outcome);
+      } }),
   });
   const unbind = bindSessionProviderInputOutcome({ runtime, observe: binding.observeProviderInputOutcome, wakePendingMaterialization() {} });
   const permission = createProviderEnforcedPermissionHandler({ session, logPrefix: '[quiet Follow composition]' });
   const failures: unknown[] = [];
   const abort = new AbortController();
-  const timeout = setTimeout(() => abort.abort(), 1500);
+  const timeout = recovery ? undefined : setTimeout(() => abort.abort(), 1500);
   let done = false;
   try {
     await runPermissionModePromptLoop({ providerName: 'External Agent', agentMessageType: 'qwen',
@@ -84,11 +103,18 @@ async function runCollectedTurns(
           setSessionModelSelection: async selection => { await runtime.updateSessionRuntimeConfig({ modelId: selection.modelId }); },
         },
       }),
-      messageBuffer: new MessageBuffer(), shouldExit: () => done || abort.signal.aborted, getAbortSignal: () => abort.signal,
-      keepAlive() {}, setThinking() {}, sendReady() { done = sent.length >= turns; }, currentPermissionModeUpdatedAt: 0,
+      ...(recovery ? { inputConsumer: recovery.inputConsumer } : {}),
+      messageBuffer: new MessageBuffer(), shouldExit: () => done || abort.signal.aborted,
+      getAbortSignal: recovery?.signal ?? (() => abort.signal),
+      keepAlive() {}, setThinking() {},
+      sendReady() {
+        done = recovery ? sent.at(-1)?.inputIds.includes(recovery.endInputId) ?? false : sent.length >= turns;
+      },
+      currentPermissionModeUpdatedAt: 0,
       setCurrentPermissionMode() {}, setCurrentPermissionModeUpdatedAt() {}, formatPromptErrorMessage: String,
       onPromptFailure: async error => {
         failures.push(error);
+        if (recovery) return;
         done = true;
         // Release the fixture's real pending-turn wait after a pre-send
         // correlation refusal; do not mistake a cleanup timeout for RED.
@@ -436,5 +462,381 @@ describe('Session Follow prompt composition through the canonical owner', () => 
       expect(settled).toEqual(reportsOnly ? ['helper-c', 'helper-a', 'helper-b'] : usesTwoTurns ? ['helper-a', 'helper-b', human, 'helper-c'] : ['helper-a', 'helper-c']);
       expect(withdrawn).toEqual(missing ? [missing] : []);
     });
+
+  it.each([
+    'Follow withdrawal', 'Home withdrawal', 'missing Follow context', 'final Home refusal',
+    'Stop during preparation',
+  ] as const)('delivers both peers once and in order after %s', async exit => {
+    const ids = ['design', 'tests', 'opener'] as const;
+    const endInputId = 'after-exit';
+    const observed = exit !== 'Home withdrawal' && exit !== 'missing Follow context';
+    const follow = { localInputId: 'opener', userMessageSeq: 3, delivery: SessionFollowInputV1Schema.parse({
+      v: 1, delivery: 'wake', original: { source: { kind: 'workflow_run', runId: 'opener-run' }, revision: 1 },
+      event: { kind: 'finished' },
+    }) };
+    const mode = { permissionMode: 'default' } as const;
+    const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>(value => value.permissionMode,
+      { batcher: combinePermissionModeQueuedPrompts, withContext: appendNextTurnContextToQueuedPrompt,
+        canRetainCollectionContext: canRetainCollectedSessionMessage });
+    let signal = new AbortController();
+    let ending = false;
+    const endFailedAttempt = () => {
+      if (ending) return;
+      ending = true;
+      queue.pushIsolate({ localId: endInputId, text: 'Follow-up from the person' }, mode);
+    };
+    const claimed: string[] = [];
+    const rejected: string[] = [];
+    const withdrawn: string[] = [];
+    const reconciled: Array<{ localId: string; exact: boolean }> = [];
+    const predecessors: string[][] = [];
+    const home = createMutableApiSessionClientFixture({ sessionId: 'destination', overrides: {
+      observePendingSessionFollow: async request => {
+        if (exit === 'Stop during preparation' && !ending && request?.inputLocalIds?.includes('opener')) {
+          signal.abort();
+          signal = new AbortController();
+          endFailedAttempt();
+        }
+        return { ok: true, v: 1, sessionId: 'destination', publisherGeneration: '1', currentSourceSessionIds: [],
+          observations: observed ? [{ kind: 'admitted_run_input', destinationSessionId: 'destination', localInputId: 'opener',
+            delivery: follow.delivery, effectiveDelivery: 'wake',
+            ...(exit === 'Follow withdrawal' ? { disposition: 'withdrawn' as const } : {}) }] : [] };
+      },
+      withdrawSessionInputBeforeProviderDispatch: async ({ localId }) => {
+        withdrawn.push(localId);
+        endFailedAttempt();
+        return true;
+      },
+      reconcileSessionInputForProviderDispatch: async ({ localId, claimedOriginal }) => {
+        reconciled.push({ localId, exact: claimedOriginal !== undefined });
+        if (localId !== 'opener') return 'admitted';
+        if (exit !== 'missing Follow context') endFailedAttempt();
+        return exit === 'Home withdrawal' || (exit === 'final Home refusal' && claimedOriginal) ? 'withdrawn' : 'admitted';
+      },
+      observeProviderInputSettlement: async outcome => {
+        if (outcome.kind === 'rejected_before_effect') {
+          rejected.push(outcome.localId);
+          // Nothing else is queued before this: the collected peers themselves end the wait for the report.
+          if (exit === 'missing Follow context') endFailedAttempt();
+        }
+        return true;
+      },
+    } });
+    home.__setMetadata(createTestMetadata({ permissionMode: 'default', permissionModeUpdatedAt: 0 }));
+    const inputConsumer = createSessionProviderInputConsumer({
+      messageQueue: queue, readInputLocalIds: normalizePermissionModeQueuedPromptLocalIds,
+      resolveSessionMessageCollectMinutes: () => 2, refreshBeforeQueuedBatch: false,
+      session: { waitForMetadataUpdate: abort => home.waitForMetadataUpdate(abort),
+        materializeNextPendingMessageSafely: async (options?: MaterializeNextPendingOptions) => {
+          const index = claimed.length;
+          const id = ids[index];
+          if (!id) return { type: 'no_pending' };
+          predecessors.push([...options?.collectedSessionMessageLocalIds ?? []]);
+          claimed.push(id);
+          const inputAdmissionReceipt = { v: 1, issuer: 'authenticatedMachine' } as const;
+          const authority = settleSessionInputRequestV1({
+            request: { v: 1, producer: 'sessionAction', permission: {}, sourceSession: {
+              sourceSessionId: `${id}-sender`, sourceTurnId: `${id}-turn`, sourceInputId: `${id}-input`, via: 'action',
+            } },
+            currentSessionPermissionCeiling: 'default', inputAdmissionReceipt,
+          });
+          const prompt = {
+            localId: id, userMessageSeq: index + 1, pendingClaimUpdatedAt: index + 1,
+            text: index < 2 ? `[input:${id}]` : 'Read the Follow update',
+            actionRequestAttributionV1: deriveSessionInputActionRequestAttributionV1({
+              requestRef: id, persona: { serverId: 'home', sessionId: 'destination' }, messageRole: 'user',
+              origin: null, inputAdmissionReceipt, inputAuthority: authority,
+            }),
+            causalPermissionAuthority: readSessionInputCausalPermissionAuthorityV1(
+              withSessionInputAuthorityV1({}, authority), 'stored', inputAdmissionReceipt) ?? undefined,
+            [claimedPendingInputOriginal]: [{ localId: id, readOriginal: () => undefined }],
+            ...(id === 'opener' ? { followDeliveries: [follow] } : {}),
+          };
+          queue.pushIsolate(prompt, mode);
+          const next = ids[index + 1];
+          return { type: 'materialized', localId: id, seq: index + 1, updatedAt: index + 1, content: null,
+            ...(next ? { collectionReleased: true as const, collectionSuccessorLocalId: next } : {}) };
+        },
+      },
+    });
+    const reconciler = createSessionFollowContextReconciler({ session: home, hydrateObservation: async () => null,
+      maxFollowContextUtf8Bytes: 8192 });
+    const { sent, failures } = await runCollectedTurns(home, queue, reconciler, ids, 0,
+      { inputConsumer, signal: () => signal.signal, endInputId });
+    expect(claimed).toEqual(ids);
+    expect(predecessors).toEqual([[], ['design'], ['design', 'tests']]);
+    expect(withdrawn).toEqual(exit === 'Follow withdrawal' ? ['opener'] : []);
+    expect(reconciled.filter(input => input.localId === 'opener')).toEqual(exit === 'Follow withdrawal'
+      ? [] : [{ localId: 'opener', exact: exit === 'final Home refusal' }]);
+    expect(failures).toEqual([]);
+    expect(sent.flatMap(turn => turn.inputIds)).toEqual(['design', 'tests', endInputId]);
+    expect(sent.flatMap(turn => turn.text.match(/\[input:[^\]]+\]/g) ?? [])).toEqual(['[input:design]', '[input:tests]']);
+    expect(rejected).toEqual(exit === 'Stop during preparation' || exit === 'missing Follow context' ? ['opener'] : []);
+  });
+
+  it.each([
+    'control', 'peer withdrawn', 'peer refused', 'report withdrawn', 'report handed back', 'withdrawal unconfirmed',
+    'native admission refused', 'Stop during native admission',
+  ] as const)('keeps eligible collected inputs and settles refusals after %s', async exit => {
+    const ids = ['design', 'tests', 'opener'] as const;
+    const endInputId = 'after-exit';
+    const report = exit.startsWith('report') || exit === 'withdrawal unconfirmed';
+    const observed = exit === 'report withdrawn' || exit === 'withdrawal unconfirmed';
+    const nativeAdmissionRefused = exit === 'native admission refused';
+    const nativeAdmissionStopped = exit === 'Stop during native admission';
+    const daemonUnavailable = createNativeAgentSessionEffectBoundaryError('authority_unavailable_before_effect');
+    const gone = new Map<string, 'withdrawn' | 'rejected'>();
+    if (exit === 'peer withdrawn' || exit === 'peer refused') {
+      gone.set('design', exit === 'peer withdrawn' ? 'withdrawn' : 'rejected');
+    }
+    const follow = { localInputId: 'design', userMessageSeq: 1, delivery: SessionFollowInputV1Schema.parse({
+      v: 1, delivery: 'wake', original: { source: { kind: 'workflow_run', runId: 'opener-run' }, revision: 1 },
+      event: { kind: 'finished' },
+    }) };
+    const mode = { permissionMode: 'default' } as const;
+    const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>(value => value.permissionMode,
+      { batcher: combinePermissionModeQueuedPrompts, withContext: appendNextTurnContextToQueuedPrompt,
+        canRetainCollectionContext: canRetainCollectedSessionMessage });
+    const signal = new AbortController();
+    let ending = false;
+    const endFailedAttempt = () => {
+      if (ending) return;
+      ending = true;
+      queue.pushIsolate({ localId: endInputId, text: 'Follow-up from the person' }, mode);
+    };
+    const claimed: string[] = [];
+    const rejected: string[] = [];
+    const withdrawn: string[] = [];
+    const reconciled: string[] = [];
+    const stopped: string[] = [];
+    const returned: string[] = [];
+    const predecessors: string[][] = [];
+    const home = createMutableApiSessionClientFixture({ sessionId: 'destination', overrides: {
+      observePendingSessionFollow: async () => {
+        return { ok: true, v: 1, sessionId: 'destination', publisherGeneration: '1', currentSourceSessionIds: [],
+          observations: observed ? [{ kind: 'admitted_run_input', destinationSessionId: 'destination', localInputId: 'design',
+            delivery: follow.delivery, effectiveDelivery: 'wake',
+            disposition: 'withdrawn' as const }] : [] };
+      },
+      withdrawSessionInputBeforeProviderDispatch: async ({ localId }) => {
+        withdrawn.push(localId);
+        endFailedAttempt();
+        if (exit === 'withdrawal unconfirmed' && withdrawn.length === 1) return false;
+        gone.set(localId, 'withdrawn');
+        return true;
+      },
+      returnInputForPreparation: async localId => {
+        returned.push(localId);
+        gone.set(localId, 'rejected');
+        endFailedAttempt();
+        return true;
+      },
+      reconcileSessionInputForProviderDispatch: async ({ localId }) => {
+        reconciled.push(localId);
+        endFailedAttempt();
+        return gone.get(localId) ?? 'admitted';
+      },
+      observeProviderInputSettlement: async outcome => {
+        if (outcome.kind === 'rejected_before_effect') {
+          if (outcome.diagnostic?.code === 'input_stopped_before_read') stopped.push(outcome.localId);
+          if (nativeAdmissionRefused && gone.has(outcome.localId)) return false;
+          rejected.push(outcome.localId);
+          if (nativeAdmissionRefused || nativeAdmissionStopped) gone.set(outcome.localId, 'rejected');
+        }
+        return true;
+      },
+    } });
+    home.__setMetadata(createTestMetadata({ permissionMode: 'default', permissionModeUpdatedAt: 0 }));
+    const inputConsumer = createSessionProviderInputConsumer({
+      messageQueue: queue, readInputLocalIds: normalizePermissionModeQueuedPromptLocalIds,
+      resolveSessionMessageCollectMinutes: () => 2, refreshBeforeQueuedBatch: false,
+      session: { waitForMetadataUpdate: abort => home.waitForMetadataUpdate(abort),
+        materializeNextPendingMessageSafely: async (options?: MaterializeNextPendingOptions) => {
+          const index = claimed.length;
+          const id = ids[index];
+          if (!id) return { type: 'no_pending' };
+          predecessors.push([...options?.collectedSessionMessageLocalIds ?? []]);
+          claimed.push(id);
+          const inputAdmissionReceipt = { v: 1, issuer: 'authenticatedMachine' } as const;
+          const authority = settleSessionInputRequestV1({
+            request: { v: 1, producer: 'sessionAction', permission: {}, sourceSession: {
+              sourceSessionId: `${id}-sender`, sourceTurnId: `${id}-turn`, sourceInputId: `${id}-input`, via: 'action',
+            } },
+            currentSessionPermissionCeiling: 'default', inputAdmissionReceipt,
+          });
+          const prompt = {
+            localId: id, userMessageSeq: index + 1, pendingClaimUpdatedAt: index + 1,
+            text: `[input:${id}]`,
+            actionRequestAttributionV1: deriveSessionInputActionRequestAttributionV1({
+              requestRef: id, persona: { serverId: 'home', sessionId: 'destination' }, messageRole: 'user',
+              origin: null, inputAdmissionReceipt, inputAuthority: authority,
+            }),
+            causalPermissionAuthority: readSessionInputCausalPermissionAuthorityV1(
+              withSessionInputAuthorityV1({}, authority), 'stored', inputAdmissionReceipt) ?? undefined,
+            [claimedPendingInputOriginal]: [{ localId: id, readOriginal: () => undefined }],
+            ...(report && id === 'design' ? { followDeliveries: [follow] } : {}),
+          };
+          queue.pushIsolate(prompt, mode);
+          const next = ids[index + 1];
+          return { type: 'materialized', localId: id, seq: index + 1, updatedAt: index + 1, content: null,
+            ...(next ? { collectionReleased: true as const, collectionSuccessorLocalId: next } : {}) };
+        },
+      },
+    });
+    const reconciler = createSessionFollowContextReconciler({ session: home, hydrateObservation: async () => null,
+      maxFollowContextUtf8Bytes: 8192 });
+    const { sent, failures } = await runCollectedTurns(home, queue, reconciler, ids, 0,
+      { inputConsumer, signal: () => signal.signal, endInputId,
+        ...(nativeAdmissionRefused || nativeAdmissionStopped ? { authorizeNewTurn: async ({ inputId }, stop) => {
+          if (inputId === 'opener') {
+            if (nativeAdmissionRefused) throw daemonUnavailable;
+            await stop();
+          }
+          return { status: 'admitted' };
+        } } : {}) });
+    expect(claimed).toEqual(ids);
+    expect(predecessors).toEqual([[], ['design'], ['design', 'tests']]);
+    if (nativeAdmissionRefused || nativeAdmissionStopped) {
+      expect(failures).toEqual(nativeAdmissionStopped ? [] : [daemonUnavailable]);
+      if (nativeAdmissionStopped) expect(stopped).toEqual(rejected);
+      expect(rejected).toEqual(ids);
+      expect(sent.flatMap(turn => turn.inputIds)).toEqual([endInputId]);
+      return;
+    }
+    expect(withdrawn).toEqual(exit === 'withdrawal unconfirmed' ? ['design', 'design'] : observed ? ['design'] : []);
+    expect(returned).toEqual(exit === 'report handed back' ? ['design'] : []);
+    expect(sent.flatMap(turn => turn.text.match(/\[input:[^\]]+\]/g) ?? [])).toEqual([
+      ...(exit === 'control' ? ['[input:design]'] : []), '[input:tests]', '[input:opener]',
+    ]);
+    if (report) expect(reconciled).not.toContain('design');
+    expect(rejected).toEqual(exit === 'peer refused' ? ['design'] : []);
+    if (exit === 'peer refused') {
+      expect(failures).toEqual([expect.objectContaining({ code: 'session_input_rejected' })]);
+    } else {
+      expect(failures).toEqual([]);
+    }
+  });
+  it('renders one collected named Session report and one finished Run report beside one person message', async () => {
+    const sessionTurn = { id: 'session-turn', status: 'completed' as const };
+    const sessionDelivery = SessionFollowInputV1Schema.parse({ v: 1, delivery: 'wake',
+      original: { sourceSessionId: 'helper-session', sourceTurn: sessionTurn }, event: { kind: 'finished' } });
+    const runDelivery = SessionFollowInputV1Schema.parse({ v: 1, delivery: 'wake',
+      original: { source: { kind: 'execution_run' as const, runId: 'helper-run', sessionId: 'helper-run-session' }, terminalEventId: 'run-end' },
+      event: { kind: 'finished' } });
+    const sessionObservation = {
+      kind: 'admitted_input' as const, localInputId: 'helper-session', userMessageSeq: 1,
+      sourceSessionId: 'helper-session', destinationSessionId: 'destination', relation: 'manager' as const,
+      attachedAt: 1, policy: { preset: 'everything' as const }, delivered: { transcriptSeq: 0, readyEventSeq: 0,
+        agentStateVersion: 0, turn: null }, observed: { transcriptSeq: 0, readyEventSeq: 0,
+        agentStateVersion: 0, turn: sessionTurn }, delivery: sessionDelivery, effectiveDelivery: 'wake' as const,
+    };
+    const runUpdate = composeExecutionRunWorkerUpdateV1({ runId: 'helper-run', sessionId: 'helper-run-session',
+      status: 'succeeded', canInspect: true, result: 'RUN_REPORT' });
+    const sessionEnvelope = {
+      v: 1 as const, kind: 'session_follow_update' as const,
+      edge: { sourceSessionId: 'helper-session', destinationSessionId: 'destination' },
+      reason: 'source_changed' as const, deliveryIntent: 'context_only' as const,
+      observed: sessionObservation.observed,
+      awareness: { v: 1 as const, sessionId: 'helper-session', title: 'Named Helper', lifecycle: 'ready' as const,
+        runtime: 'idle' as const, freshness: 'live' as const,
+        operational: { primary: 'ready' as const, reasons: ['ready' as const] }, encryption: 'plain' as const,
+        availability: 'complete' as const }, recentMessages: [], truncated: false,
+    };
+    const acknowledged = new Set<string>();
+    const session = createMutableApiSessionClientFixture({ sessionId: 'destination', overrides: {
+      observePendingSessionFollow: async () => ({ ok: true, v: 1, sessionId: 'destination', publisherGeneration: '1',
+        currentSourceSessionIds: ['helper-session'], observations: [
+          ...(acknowledged.has('helper-session') ? [] : [sessionObservation]),
+          ...(acknowledged.has('helper-run') ? [] : [{ kind: 'admitted_run_input' as const, destinationSessionId: 'destination',
+            localInputId: 'helper-run', delivery: runDelivery, effectiveDelivery: 'wake' as const, workerUpdate: runUpdate }]),
+        ] }),
+      acknowledgeSessionFollow: async request => {
+        if ('localInputId' in request) acknowledged.add(request.localInputId);
+        return { ok: true, v: 1, destinationSessionId: 'destination', localInputId: 'localInputId' in request ? request.localInputId : '',
+          original: sessionDelivery.original };
+      },
+    } });
+    session.__setMetadata(createTestMetadata({ permissionMode: 'default', permissionModeUpdatedAt: 0 }));
+    const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>(mode => mode.permissionMode,
+      { batcher: combinePermissionModeQueuedPrompts, withContext: appendNextTurnContextToQueuedPrompt,
+        canRetainCollectionContext: canRetainCollectedSessionMessage });
+    const claimed = (localId: string) => ({ [claimedPendingInputOriginal]: [{ localId, readOriginal: () => undefined }] });
+    queue.pushIsolate({ ...claimed('helper-session'), localId: 'helper-session', userMessageSeq: 1, text: 'Session delivery',
+      followDeliveries: [{ localInputId: 'helper-session', userMessageSeq: 1, delivery: sessionDelivery }] }, { permissionMode: 'default' });
+    queue.pushIsolate({ ...claimed('helper-run'), localId: 'helper-run', userMessageSeq: 2, text: 'Run delivery',
+      followDeliveries: [{ localInputId: 'helper-run', userMessageSeq: 2, delivery: runDelivery }] }, { permissionMode: 'default' });
+    const human = 'PERSON_MESSAGE';
+    queue.pushIsolate({ ...claimed('person'), localId: 'person', userMessageSeq: 3, text: human,
+      actionRequestAttributionV1: deriveSessionInputActionRequestAttributionV1({ requestRef: 'person',
+        persona: { serverId: 'home', sessionId: 'destination' }, messageRole: 'user', origin: null,
+        inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount', actorAccountId: 'owner', sessionRelationship: 'owner' } }) },
+      { permissionMode: 'default' });
+    expect(queue.retainCollectionContext(item => item.localId === 'helper-session', item => item.localId === 'helper-run')).toBe(true);
+    expect(queue.retainCollectionContext(item => item.localId === 'helper-run', item => item.localId === 'person')).toBe(true);
+    const reconciler = createSessionFollowContextReconciler({ session,
+      hydrateObservation: async () => ({ ...sessionEnvelope,
+        workerUpdate: { v: 1 as const, workerKind: 'session' as const, workerId: 'helper-session', ownerState: 'settled' as const,
+          wake: 'finished' as const, headline: 'SESSION_REPORT', canInspect: true }, finishedAtMs: 10 }),
+      maxFollowContextUtf8Bytes: 8192 });
+    const runReportId = deriveExecutionRunWorkerUpdateLocalId('run-end');
+    const preparedExecutionRunReports = new Map([[runReportId, { update: runUpdate, finishedAtMs: 20 }]]);
+    const result = await runCollectedTurns(session, queue, input => reconciler({ ...input, preparedExecutionRunReports }),
+      ['helper-session', 'helper-run', 'person'], 1);
+    expect(result.failures).toEqual([]);
+    expect(result.sent).toHaveLength(1);
+    expect(result.sent[0]?.inputIds).toEqual(['person']);
+    expect.soft(result.sent[0]?.text.match(/SESSION_REPORT/g)).toHaveLength(1);
+    expect.soft(result.sent[0]?.text.match(/RUN_REPORT/g)).toHaveLength(1);
+    expect(result.sent[0]?.text.match(/PERSON_MESSAGE/g)).toHaveLength(1);
+    expect(result.sent[0]?.text).toContain('worker_name="Named Helper"');
+    expect(result.settled).toEqual(['helper-session', 'helper-run', 'person']);
+  });
+
+  it('keeps uncollected reports after Stop in finish order', async () => {
+    const reports = [
+      { id: 'a-finished-second', text: 'SECOND_REPORT', finishedAtMs: 20 },
+      { id: 'z-finished-first', text: 'FIRST_REPORT', finishedAtMs: 10 },
+    ];
+    const zeroFrontier = { transcriptSeq: 0, readyEventSeq: 0, agentStateVersion: 0, turn: null };
+    const observations = reports.map(({ id }, index) => {
+      const turn = { id: `turn-${id}`, status: 'completed' as const };
+      const delivery = SessionFollowInputV1Schema.parse({ v: 1, delivery: 'wake',
+        original: { sourceSessionId: id, sourceTurn: turn }, event: { kind: 'finished' } });
+      return { kind: 'admitted_input' as const, localInputId: `input-${id}`, userMessageSeq: index + 1,
+        sourceSessionId: id, destinationSessionId: 'destination', relation: 'manager' as const, attachedAt: 1,
+        delivered: zeroFrontier, observed: { ...zeroFrontier, turn }, delivery, effectiveDelivery: 'wake' as const };
+    });
+    const session = createMutableApiSessionClientFixture({ sessionId: 'destination', overrides: {
+      observePendingSessionFollow: async () => ({ ok: true, v: 1, sessionId: 'destination', publisherGeneration: '1',
+        currentSourceSessionIds: reports.map(report => report.id), observations }),
+    } });
+    const reconciler = createSessionFollowContextReconciler({ session, maxFollowContextUtf8Bytes: 8192,
+      hydrateObservation: async ({ observation }) => {
+        const report = reports.find(candidate => candidate.id === observation.sourceSessionId);
+        if (!report) return null;
+        return {
+          v: 1, kind: 'session_follow_update' as const,
+          edge: { sourceSessionId: observation.sourceSessionId, destinationSessionId: 'destination' },
+          reason: 'source_changed' as const, deliveryIntent: 'context_only' as const, observed: observation.observed,
+          awareness: { v: 1 as const, sessionId: observation.sourceSessionId, title: observation.sourceSessionId,
+            lifecycle: 'ready' as const, runtime: 'idle' as const, freshness: 'live' as const,
+            operational: { primary: 'ready' as const, reasons: ['ready' as const] }, encryption: 'plain' as const,
+            availability: 'complete' as const }, recentMessages: [], truncated: false,
+          workerUpdate: { v: 1 as const, workerKind: 'session' as const, workerId: observation.sourceSessionId,
+            ownerState: 'settled' as const, wake: 'finished' as const,
+            headline: report.text, canInspect: true },
+          finishedAtMs: report.finishedAtMs,
+        };
+      },
+    });
+    const followDeliveries = observations.map(({ localInputId, delivery }, index) => ({
+      localInputId, delivery, userMessageSeq: 17 + index, quietFollowReport: true,
+    }));
+    const prepared = await reconciler({ signal: new AbortController().signal, followDeliveries });
+    const prompt = renderSessionInputContextPromptV1({ transformedUserText: 'PERSON_AFTER_STOP',
+      workerUpdates: prepared?.workerUpdates, userTextPlacement: 'beforeContext', orderHeldReportsByFinish: true });
+    expect(prompt.match(/PERSON_AFTER_STOP|FIRST_REPORT|SECOND_REPORT/g))
+      .toEqual(['PERSON_AFTER_STOP', 'FIRST_REPORT', 'SECOND_REPORT']);
+  });
 
 });

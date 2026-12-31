@@ -2136,7 +2136,10 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
             const refusal = response.ok && response.result.kind === 'turn.admission' && response.result.status === 'denied'
                 ? response.result.reason : null;
             if (refusal === DIRECT_SIGN_IN_REFUSED_RESTART) {
-                throw new DOMException('Session runner is handing off this input', 'AbortError');
+                throw Object.assign(new Error('Session runner is handing off this input'), {
+                    name: 'AbortError',
+                    code: DIRECT_SIGN_IN_REFUSED_RESTART,
+                });
             }
             if (refusal === 'access_removed' && response.ok && response.result.kind === 'turn.admission'
                 && response.result.status === 'denied' && response.result.credentialScope) {

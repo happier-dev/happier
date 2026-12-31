@@ -912,7 +912,7 @@ export function registerPermissionModeMessageQueueBinding(opts: {
             });
             await preparedSessionFollowContext?.commitWorkerUpdateEvents?.();
             if (stopForUnavailableSteer()) return;
-            if (!await preparedDispatch.assertAdmission()) return;
+            if (await preparedDispatch.assertAdmission() !== null) return;
             if (stopForUnavailableSteer()) return;
             // Apply and Steer can change the live mode only after the input is prepared and admitted.
             if (applyConfigDelta) {

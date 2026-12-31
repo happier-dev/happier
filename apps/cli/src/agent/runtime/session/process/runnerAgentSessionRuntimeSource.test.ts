@@ -9,6 +9,21 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createExternalContributionFixtures, createLease, createNativeAgentRuntimeSessionPlanFixture, createNativeSessionClientTestPort,
     createSessionHostServiceOwners } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession.composed.testkit';
+import { deriveSessionInputActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import type { AgentSessionRuntime, AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
+import { createProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/createHandler';
+import { createPermissionModeQueueState } from '@/agent/runtime/createPermissionModeQueueState';
+import { createRuntimeOverrideSynchronizers } from '@/agent/runtime/createRuntimeOverrideSynchronizers';
+import { normalizePermissionModeQueuedPromptLocalIds } from '@/agent/runtime/permissions/queuedPrompt';
+import { createNativeAgentSessionOperations } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession';
+import { runPermissionModePromptLoop } from '@/agent/runtime/runPermissionModePromptLoop';
+import { createSessionProviderInputConsumer } from '@/agent/runtime/session/input/sessionProviderInputConsumer';
+import type { SessionProviderInputConsumer } from '@/api/session/sessionClientPort';
+import { claimedPendingInputOriginal, nativePendingVerifiedPresentWriter } from '@/api/types';
+import { DIRECT_SIGN_IN_REFUSED_RESTART } from '@/daemon/plannedRunnerRestart/sessionRunnerRestartAdmission';
+import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
+import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
+import { MessageBuffer } from '@/ui/ink/messageBuffer';
 import { createTurnRequester } from '@/agent/runtime/session/turn/turnRequester';
 import { authorizeRunnerAgentTurnAdmission } from '@/daemon/agentRuntime/runnerAgentTurnAdmission';
 import { buildPluginSessionBindingInput } from '@/plugins/runtime/runtimeCore/plugin/sessionLaunch';
@@ -723,6 +738,121 @@ describe('runner Agent session runtime source', () => {
                 });
         } finally {
             await source!.retire?.();
+        }
+    });
+
+    it('sends collected messages once on the same runner after a refused hand-off', async () => {
+        const sessionId = 'session-1';
+        const ids = ['collected-design', 'collected-tests', 'opener'];
+        const followingId = 'next-person-input';
+        const source = (await createRunnerAgentSessionRuntimeSource({
+            happyHomeDir: '/tmp/happier-runner-source',
+            publicReleaseRing: 'stable',
+            authorityFilePath: '/tmp/happier-runner-source/authority.json',
+        }))!;
+        let receive: SessionProviderInputConsumer | undefined;
+        const home = createMutableApiSessionClientFixture({ sessionId, overrides: {
+            onUserMessage(handler) { receive = handler; },
+            reconcileSessionInputForProviderDispatch: async () => 'admitted',
+        } });
+        home.__setMetadata(createTestMetadata({ permissionMode: 'default', permissionModeUpdatedAt: 0 }));
+        const agentTargetKey = 'agent:happier.agent.codex/codex';
+        const { messageQueue } = createPermissionModeQueueState({ session: home, agentTargetKey, initialPermissionMode: 'default' });
+        const mode = { permissionMode: 'default' } as const;
+        const admissions: string[] = [];
+        mocks.dispatch.mockImplementation(async ({ createRequest }) => {
+            const { operation } = AgentRuntimeDaemonServiceRequestV1Schema.parse(createRequest('B'.repeat(43)));
+            if (operation.kind !== 'turn.admission.authorize') throw new Error('Expected turn authorization');
+            admissions.push(operation.witness.inputId);
+            if (operation.witness.inputId === 'opener') {
+                // The daemon returns the refusal before its restart attempt settles.
+                // This boundary leaves the runner alive and another person input arrives.
+                messageQueue.pushIsolate({ localId: followingId, text: 'Next person input' }, mode);
+                return { ok: true, result: { kind: 'turn.admission', status: 'denied', reason: DIRECT_SIGN_IN_REFUSED_RESTART } };
+            }
+            return { ok: true, result: { kind: 'turn.admission', status: 'admitted', witness: operation.witness } };
+        });
+        let claimed = 0;
+        const predecessors: string[][] = [];
+        const inputConsumer = createSessionProviderInputConsumer({
+            messageQueue, readInputLocalIds: normalizePermissionModeQueuedPromptLocalIds,
+            resolveSessionMessageCollectMinutes: () => 2, refreshBeforeQueuedBatch: false,
+            session: { waitForMetadataUpdate: signal => home.waitForMetadataUpdate(signal),
+                materializeNextPendingMessageSafely: async options => {
+                    const localId = ids[claimed];
+                    if (!localId) return { type: 'no_pending' };
+                    predecessors.push([...options?.collectedSessionMessageLocalIds ?? []]);
+                    const seq = ++claimed;
+                    const inputAdmissionReceipt = { v: 1, issuer: 'authenticatedAccount', actorAccountId: 'owner',
+                        sessionRelationship: 'owner' } as const;
+                    if (!receive?.({ role: 'user', localId, seq, content: { type: 'text', text: `[input:${localId}]` },
+                        pendingProviderAction: 'send', pendingSessionMessageCollection: true, inputAdmissionReceipt,
+                        [nativePendingVerifiedPresentWriter]: 'owner',
+                        actionRequestAttributionV1: deriveSessionInputActionRequestAttributionV1({
+                            requestRef: localId, persona: { serverId: 'home', sessionId }, messageRole: 'user',
+                            origin: null, inputAdmissionReceipt,
+                        }),
+                        [claimedPendingInputOriginal]: { localId, readOriginal: () => undefined },
+                    })) throw new Error('Pending input was not queued');
+                    const successor = ids[claimed];
+                    return { type: 'materialized', localId, seq, content: null, updatedAt: seq,
+                        ...(successor ? { collectionReleased: true, collectionSuccessorLocalId: successor } : {}) };
+                },
+            },
+        });
+        let emit: ((event: AgentSessionRuntimeEvent) => void) | undefined;
+        let sequence = 0;
+        const sent: { id: string; text: string }[] = [];
+        const native: AgentSessionRuntime = {
+            async send(request) {
+                sent.push({ id: request.inputIds[0]!, text: request.input.text });
+                const delivery = request.delivery;
+                if (delivery.kind !== 'newTurn') throw new Error('Expected a new turn');
+                const { turnId } = delivery;
+                emit?.({ kind: 'input-accepted', sessionId, inputIds: request.inputIds, delivery, sequence: ++sequence, emittedAtMs: 1 });
+                emit?.({ kind: 'turn-start', sessionId, turnId, startedBy: 'host', sequence: ++sequence, emittedAtMs: 1 });
+                queueMicrotask(() => emit?.({ kind: 'turn-complete', sessionId, turnId, sequence: ++sequence, emittedAtMs: 2 }));
+                return { status: 'admitted' };
+            },
+            watch(handler) { emit = handler; return { dispose() { emit = undefined; } }; },
+            async dispose() {},
+        };
+        const signal = new AbortController().signal;
+        const runtime = createNativeAgentSessionOperations(native, sessionId, undefined, undefined, undefined, undefined, undefined, {
+            context: { signal } as AgentSessionRuntimeContext, cwd: '/tmp', connectedAccounts: [],
+            capabilities: { open: ['create'], delivery: ['newTurn'], cancel: false },
+            cancellation: { declared: false }, configuration: { declared: false }, compaction: { capability: null },
+        }, undefined, [], undefined, undefined, source.authorizeNewTurn);
+        const permissionHandler = createProviderEnforcedPermissionHandler({ session: home, logPrefix: '[runner hand-off test]' });
+        const onPromptFailure = vi.fn();
+        try {
+            await runPermissionModePromptLoop({
+                session: home, providerName: 'External Agent', agentMessageType: 'qwen', explicitPermissionMode: undefined,
+                messageQueue, inputConsumer, runtime, permissionHandler, messageBuffer: new MessageBuffer(),
+                createOverrideSynchronizer: isStarted => createRuntimeOverrideSynchronizers({
+                    agentTargetKey, session: home, isStarted,
+                    runtime: {
+                        setSessionMode: modeId => runtime.updateSessionRuntimeConfig({ modeId }),
+                        setSessionConfigOption: (id, value) => runtime.updateSessionRuntimeConfig({ configOption: { id, value } }),
+                        setSessionModelSelection: async selection => { await runtime.updateSessionRuntimeConfig({ modelId: selection.modelId }); },
+                    },
+                }),
+                getAbortSignal: () => signal, shouldExit: () => sent.some(turn => turn.id === followingId),
+                keepAlive() {}, setThinking() {}, sendReady() {},
+                currentPermissionModeUpdatedAt: 0, setCurrentPermissionMode() {}, setCurrentPermissionModeUpdatedAt() {},
+                formatPromptErrorMessage: String, onPromptFailure, registerProviderAcceptedEffect() {},
+            });
+            expect(predecessors).toEqual([[], [ids[0]], ids.slice(0, 2)]);
+            expect(onPromptFailure).not.toHaveBeenCalled();
+            expect(sent.flatMap(turn => turn.text.match(/\[input:[^\]]+\]/g) ?? [])).toEqual([
+                '[input:collected-design]', '[input:collected-tests]',
+            ]);
+            expect(admissions).toEqual([...ids.slice(2), ...ids.slice(0, 2), followingId]);
+        } finally {
+            messageQueue.close();
+            await runtime.resetOrDisposeRuntime();
+            await permissionHandler.reset();
+            await source.retire?.();
         }
     });
 
