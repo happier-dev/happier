@@ -153,6 +153,9 @@ import { SESSION_MCP_BEARER_ENV, SESSION_MCP_CONTEXT_FILE_ENV, SessionMcpLocalCo
 import { runGit } from '@/scm/rpc/__tests__/testRpcHarness';
 import { createTestGitScmBackendRegistry } from '@/testkit/scm/gitScmBackendRegistry';
 import { runWithScmAccountScope } from '@/scm/accountScope';
+import { GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1 } from '../../../../../packages/plugins/scm-github/src/triage/contribution.js';
+import { GITHUB_PLUGIN_ID } from '../../../../../packages/plugins/scm-github/src/observations/githubProviderContracts.js';
+import type { ReadPullRequestComparisonPage } from '@/scm/comparisons/readPullRequestComparisonPage';
 import { captureScmComparison } from '@/scm/comparisons/captureScmComparison';
 import { executeScmActionOperation } from '@/scm/actions/executeScmActionOperation';
 import type { ReviewVerificationScopeV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
@@ -329,6 +332,7 @@ type Fixtures = {
   workSessionId?: string;
   readRunControl?: () => Promise<'running' | 'cancel_requested'>;
   emptyReviewComparison?: boolean;
+  readPullRequestComparisonPage?: ReadPullRequestComparisonPage;
   realReviewComparison?: boolean;
   sourceMetadata?: import('@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1').SessionOwnerMetadataV1['work'];
   readReviewManagedDefaults?: () => Promise<import('@happier-dev/protocol/teams/managedDefaults').ManagedSessionDefaultsContext>;
@@ -912,6 +916,7 @@ function harness(fixtures: Fixtures = {}) {
         if (actionId === 'scm.diffSummary.capture') fixtures.observeReviewComparison?.(ScmComparisonCaptureInputSchema.parse(input), request.context);
         return executeScmActionOperation({
           actionId, input, workingDirectory: workspace.directory,
+          readPullRequestComparisonPage: fixtures.readPullRequestComparisonPage,
           registry: createScmBackendRegistry([createGitBackend()]), authorizeSession: async id => id === 'origin' || id === undefined,
         });
       }
@@ -3849,6 +3854,102 @@ describe('built-ins through accepted materialization and native leaf adapters', 
         expect(h.readReviewTransportCounts().creates).toBe(0);
       }
     })));
+  it.each(['at the captured head', 'at another commit', 'with uncommitted changes', 'with only the comparison ID'] as const)(
+    'admits Improve with a saved pull request only at its clean head (%s)', async (checkout) =>
+      runWithScmAccountScope('improve-pull-request', () => runWithRealGitScmRuntime(async () => {
+        const cwd = await mkdtemp(join(tmpdir(), 'improve-pull-request-'));
+        onTestFinished(() => rm(cwd, { force: true, recursive: true }));
+        runGit(cwd, ['init', '-b', 'main']);
+        const git = (...args: string[]) => runGit(cwd, args).trim();
+        const commit = async (path: string, text: string) => {
+          await writeFile(join(cwd, path), text);
+          git('add', path);
+          git('-c', 'user.name=Review fixture', '-c', 'user.email=review@example.test', 'commit', '-m', path);
+          return git('rev-parse', 'HEAD');
+        };
+        const before = await commit('input.ts', 'export const original = 0;\n');
+        const head = await commit('input.ts', 'export const original = 1;\n');
+        const locator = { providerId: 'github', repository: 'owner/repo', number: 17 };
+        const source = { kind: 'pullRequest', locator: { ...locator, sourceAction: {
+          action: { pluginId: GITHUB_PLUGIN_ID, localId: GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.listChangedFiles }, input: {},
+        } } } as const;
+        const captures: z.infer<typeof ScmComparisonCaptureInputSchema>[] = [];
+        let reviewId = '';
+        let fixSent = false;
+        const h = harness({
+          projectDirectory: cwd, realReviewComparison: true,
+          prepareWorkspace: input => prepareWorkflowAcceptedWorkspaceTarget({ ...input,
+            inspectLocation: async ({ candidatePath }) => ({
+              inspection: { rootPath: runGit(candidatePath, ['rev-parse', '--show-toplevel']).trim() },
+            }),
+          }),
+          observeReviewComparison: input => captures.push(input),
+          readPullRequestComparisonPage: async ({ projection }) => projection === 'head'
+            ? { kind: 'pullRequestHead', locator, headOid: head }
+            : { kind: 'changedFiles', rows: [{ path: 'input.ts', status: 'modified', diffAvailable: true,
+              evidence: { state: 'available', patch: '@@ -1 +1 @@\n-export const original = 0;\n+export const original = 1;\n' } }],
+              omittedRowCount: 0, projectionTruncated: false,
+              comparison: { locator, beforeOid: before, baseOid: before, headOid: head, totalFileCount: 1, enumeratedFileCount: 1,
+                freshness: 'current', inventory: 'complete', content: 'complete', reasons: [] } },
+          reviewCounts: { total: 1, needsDecision: 0 },
+          comments: () => [ReviewCommentV1Schema.parse({
+            v: 1, id: 'input.ts', accountId: 'account', reviewId, findingId: 'input.ts', findingIdentity: 'a'.repeat(64),
+            finding: { id: 'input.ts', title: 'Unchecked input', filePath: 'input.ts', severity: 'high', category: 'correctness',
+              summary: 'Validate before reading.' }, workspace: { machineId: workspace.machineId, path: cwd },
+            anchor: { kind: 'file', filePath: 'input.ts' }, snapshot: { kind: 'none', capturedAt: 1 }, body: 'Check the input.',
+            bodyVersion: 1, edits: [], flags: {}, dispositions: {}, threadId: 'input.ts', transitions: [],
+            author: { kind: 'user', userId: 'account' }, state: fixSent ? 'resolved' : 'open', reviewTriageStatus: 'accept',
+            serverRevision: 1, createdAt: 1, updatedAt: 1,
+          })],
+          session: async () => {
+            await commit('fix.ts', 'export const fixed = true;\n');
+            fixSent = true;
+            return 'Finished the fix attempt.';
+          },
+        });
+        const ui = { surface: 'ui', serverId: 'home', authority: 'present_user', callerPermissionMode: 'default',
+          defaultSessionId: 'origin', defaultSessionMachineId: workspace.machineId,
+          externalActionTarget: { kind: 'session', sessionId: 'origin' } } as const;
+        const saved = await h.executeAction('scm.diffSummary.capture', { sessionId: 'origin', cwd, source }, ui);
+        expect(saved, JSON.stringify(saved)).toMatchObject({ ok: true, result: { success: true, comparison: { endpoints: { before, after: head } } } });
+        if (!saved.ok) throw new Error('Comparison capture failed');
+        const comparison = ScmComparisonCaptureOutputSchema.parse(saved.result);
+        if (!comparison.success) throw new Error('Comparison capture unavailable');
+
+        if (checkout === 'at another commit') await commit('other.ts', 'export const other = true;\n');
+        if (checkout === 'with uncommitted changes') await writeFile(join(cwd, 'local.ts'), 'export const local = true;\n');
+        const start = await h.executeAction('review.start', {
+          sessionId: 'origin', cwd, scope: 'changes', instructions: 'Review the pull request.', then: 'improve',
+          comparisonId: comparison.comparison.id, ...(checkout === 'with only the comparison ID' ? {} : { source }),
+          automaticFixRounds: 2, reviewers: [{ kind: 'engine', engineId: engine }],
+        }, ui);
+        if (checkout === 'at another commit' || checkout === 'with uncommitted changes') {
+          expect(start).toMatchObject({ ok: false, errorCode: 'workspace_unavailable', effectAttempted: false });
+          expect(h.readReviewTransportCounts().creates).toBe(0);
+          return;
+        }
+
+        expect(start, JSON.stringify(start)).toMatchObject({ ok: true, result: { admission: 'created' } });
+        if (!start.ok) throw new Error('Review admission failed');
+        const { run, reviewRound } = start.result as { run: { id: string }; reviewRound: { reviewId: string } };
+        reviewId = reviewRound.reviewId;
+        const outcome = await h.runRetained(run.id);
+        expect(outcome, JSON.stringify(h.store.list().filter(row => row.lifecycle !== 'completed'))).toMatchObject({ state: 'succeeded' });
+        expect(fixSent).toBe(true);
+        expect(captures).toContainEqual(expect.objectContaining({ source: { kind: 'workingTree', area: 'both', baseOid: before } }));
+        const rounds = (await h.readReview(reviewId))?.rounds;
+        expect(rounds).toEqual([
+          expect.objectContaining({ ordinal: 1, state: 'completed', comparisonId: comparison.comparison.id }),
+          expect.objectContaining({ ordinal: 2, state: 'completed', comparisonId: expect.any(String) }),
+        ]);
+        const corrected = await h.executeAction('scm.diffSummary.capture', {
+          sessionId: 'origin', cwd, comparisonId: rounds?.[1]?.comparisonId,
+        }, ui);
+        expect(corrected).toMatchObject({ ok: true, result: { success: true, comparison: {
+          source: { kind: 'workingTree', baseOid: before }, endpoints: { before },
+          inventory: { files: expect.arrayContaining([expect.objectContaining({ path: 'input.ts' }), expect.objectContaining({ path: 'fix.ts' })]) },
+        } } });
+      })));
   it.each(['yolo', 'safe-yolo'] as const)('starts the shipped Review the changes Workflow as a person with %s rights', async (callerPermissionMode) => {
     const h = harness({ reviewCounts: { total: 0, needsDecision: 0 } });
     const runId = '16800000-0000-4000-8000-000000000001';

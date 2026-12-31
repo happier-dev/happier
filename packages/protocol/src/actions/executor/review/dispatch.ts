@@ -50,7 +50,7 @@ import type { ReviewTryItComparisonAddressV1 } from '../../../reviews/reviewTryI
 import { captureReviewComparisonV1, dispatchReviewRoundAction, readAdmittedImprovePlacementV1, readImproveCorrectionRoundV1, readReviewDocumentEditionV1, readReviewSessionStatusV1, resolveReviewComparisonTargetV1, resolveReviewProjectSourceV1 } from './rounds.js';
 import type { ScmComparison } from '../../../scm/comparison.js';
 import { isWorkspacePathWithinRootV1, normalizeWorkspaceRootPathV1 } from '../../../workspaces/workspaceRefResolutionV1.js';
-import { SCM_OPERATION_ERROR_CODES, ScmStatusSnapshotResponseSchema } from '../../../scm/index.js';
+import { SCM_OPERATION_ERROR_CODES, ScmStatusSnapshotResponseSchema, hasAnyPendingScmChanges } from '../../../scm/index.js';
 import type { ReviewRoundStartV1 } from '../../../reviews/reviewArtifactV1.js';
 import { isEmptyReviewComparisonV1, prepareReviewRoundV1, preparedReviewTitleV1, resolveReviewComparisonSourceV1 } from '../../../reviews/prepareReviewRoundV1.js';
 import { dispatchReviewPublicationPreviewV1 } from './publicationPreview.js';
@@ -677,11 +677,22 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
         if (improve && !comparisonCwd && sourceStatusRead) {
           comparisonCwd = (await sourceStatusRead).session.path ?? undefined;
         }
-        let comparisonSnapshotRead: ReturnType<typeof executeHostChild> | undefined;
-        const readComparisonSnapshot = async (requireRepository = true) => {
-          const response = await (comparisonSnapshotRead ??= executeHostChild('scm.status.snapshot',
-            { ...(placeSessionId ? { sessionId: placeSessionId } : {}),
-              ...(comparisonCwd ? { cwd: comparisonCwd } : {}), detail: 'facts' }, ctx));
+        let comparisonSnapshotRead: {
+          detail: 'facts' | 'summary';
+          response: ReturnType<typeof executeHostChild>;
+        } | undefined;
+        const readComparisonSnapshot = async (requireRepository = true, detail: 'facts' | 'summary' = 'facts') => {
+          if (!comparisonSnapshotRead || (detail === 'summary' && comparisonSnapshotRead.detail === 'facts')) {
+            comparisonSnapshotRead = {
+              detail,
+              response: executeHostChild('scm.status.snapshot', {
+                ...(placeSessionId ? { sessionId: placeSessionId } : {}),
+                ...(comparisonCwd ? { cwd: comparisonCwd } : {}),
+                detail,
+              }, ctx),
+            };
+          }
+          const response = await comparisonSnapshotRead.response;
           if (!response.ok) throw createActionExecuteFailureError(response);
           const status = ScmStatusSnapshotResponseSchema.safeParse(response.result);
           if (!status.success) throw createActionExecuteFailureError({ ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' });
@@ -775,15 +786,20 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
           const session = sourceSessionStatus?.session;
           const sessionDirectory = normalizeWorkspaceRootPathV1(session?.path);
           if (!captured?.endpoints.before || !captured.endpoints.after || captured.inventory.state === 'unavailable'
-            || !(captured.source.kind === 'session' || (captured.source.kind === 'workingTree' && captured.source.area !== 'included'))
+            || !(captured.source.kind === 'session' || captured.source.kind === 'pullRequest'
+              || (captured.source.kind === 'workingTree' && captured.source.area !== 'included'))
             || !comparisonTarget || session?.machineId !== comparisonTarget.machineId
             || !comparisonCwd || !sessionDirectory || sessionDirectory !== normalizeWorkspaceRootPathV1(comparisonCwd)) {
             return { ok: false, errorCode: 'workspace_unavailable', error: 'workspace_unavailable', effectAttempted: false };
           }
-          if (reviewInput.comparisonId) {
+          const pullRequest = captured.source.kind === 'pullRequest';
+          if (reviewInput.comparisonId || pullRequest) {
             // Linked worktrees share stored comparisons, so check the Session's actual checkout.
-            const checkout = normalizeWorkspaceRootPathV1((await readComparisonSnapshot(false))?.repo.rootPath);
-            if (!checkout || checkout !== normalizeWorkspaceRootPathV1(captured.repository.rootPath)) {
+            const snapshot = await readComparisonSnapshot(false, pullRequest ? 'summary' : 'facts');
+            const checkout = normalizeWorkspaceRootPathV1(snapshot?.repo.rootPath);
+            if (!checkout || checkout !== normalizeWorkspaceRootPathV1(captured.repository.rootPath)
+              || (pullRequest && (!snapshot || snapshot.detail === 'facts'
+                || snapshot.branch.headOid !== captured.endpoints.after || hasAnyPendingScmChanges(snapshot)))) {
               return { ok: false, errorCode: 'workspace_unavailable', error: 'workspace_unavailable', effectAttempted: false };
             }
           }
