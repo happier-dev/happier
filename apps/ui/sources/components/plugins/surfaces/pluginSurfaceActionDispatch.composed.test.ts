@@ -18449,6 +18449,7 @@ describe('mounted Design browser Account placement', () => {
         } finally {
             accountBrowserRelay.enabled = false;
             nestedActionConfirmation.onShow = null;
+            await publishMachineInventoryForTest(lifetime.scope, []);
             host.dispose?.(); await activation.composition.unload(); account.dispose(); lifetime.retire(); await homes.reset();
         }
     });
