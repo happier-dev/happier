@@ -45,7 +45,7 @@ import { ExecutionRunAuthoredLaunchOriginSchema, ExecutionRunStartAdmissionReque
 import { canSaveOwnTokenReview, canUseLocalRuntimeReviewAccount, carriesNonLocalRequesterAuthority, projectRpcRequesterWorkAttribution, readAdmittedActionRequesterAccountId, withoutSessionOwnerReceipt } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { resolveHostRequesterAgentExecutionIdentity, selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { readClaimedWorkflowWorkProof, readDetachedWorkProof, readRetainedVerifiedExternalActionRequester, readScopedWorkIngress } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
-import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext, readRequesterReviewKey, readRunRequesterAuthorization, readScopedRunSignIns } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext, readRequesterReviewKey, readRequesterReviewRoles, readRunRequesterAuthorization, readScopedRunSignIns } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { createPullRequestComparisonPageReader } from '@/scm/comparisons/readPullRequestComparisonPage';
 import { executeScmSourceReadForRequester } from '@/scm/hostingProviders/resolveRefForHost';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
@@ -338,6 +338,7 @@ type RunInvocation = Pick<ExecutionRunRpcActionContext, 'projectLaunchContext' |
   heldStartEnvironment?: RunStartEnvironmentV1;
   admittedGuestStart?: boolean;
   brokeredSessionRequesterAccountId?: string;
+  admittedScopedReviewAccountId?: string;
   admittedRestrictedStart?: ActionExecutorContext['admittedRestrictedSessionRunStart'];
   appliedSessionSelection?: ExecutionRunStartCaller['appliedSessionSelection'];
 }>;
@@ -809,7 +810,8 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       const callingRunRequester = sessionId !== null || callingRun?.guestWorkKey
         ? readCallingRunRequester(callingRun, caller, params.context.runtimeAccountId) : undefined;
       const brokeredSessionRequester = invocation?.brokeredSessionRequesterAccountId;
-      const sessionRunRequesterAccountId = restrictedStart?.accountId ?? brokeredSessionRequester;
+      const sessionRunRequesterAccountId = restrictedStart?.accountId ?? brokeredSessionRequester
+        ?? invocation?.admittedScopedReviewAccountId;
       const usesAttachedAgentDefault = !brokeredSessionRequester && !restrictedStart?.inheritsSessionAgent && sessionId !== null && !parsed.data.resumeHandle
         && (parsed.data.childSelection === 'agentDefault' || (invocation?.protectedSettings?.settingsWithheld === true
           && startsRunOnAgentDefaultAccountV1(EXECUTION_RUN_START_ACTION_ID_V1, parsed.data)));
@@ -2272,6 +2274,11 @@ export function createExecutionRunRpcActionExecutor(
       // The exact Review's admission carries its role and sign-in choices. Like an
       // admitted helper, it uses defaults for policy outside those choices.
       const admittedScopedReview = scopedReviewStart && admittedGuestStart;
+      if (admittedScopedReview && callerContext?.externalActionExecutionAuthorization) {
+        callerContext = { ...callerContext, requesterWorkAttributionV1: projectRpcRequesterWorkAttribution({
+          callerInputAuthorization: callerContext.externalActionExecutionAuthorization,
+        }) };
+      }
       let protectedSettings: RunInvocation['protectedSettings'] = admittedScopedReview
         ? projectProtectedSessionRunSettings({ settings: accountSettingsParse({}), settingsWithheld: true })
         : undefined;
@@ -2369,6 +2376,7 @@ export function createExecutionRunRpcActionExecutor(
         : withHostActionsSettings(actionsSettingsProvider, callerContext ?? {}, {
           protectedSettings, requesterQualification, heldReviewRunKey, heldStartEnvironment, appliedSessionSelection, admittedGuestStart, brokeredSessionRequesterAccountId,
           admittedRestrictedStart: admittedRestrictedStart ? restrictedStart : undefined,
+          admittedScopedReviewAccountId: admittedScopedReview ? starter.accountId : undefined,
         });
       const executor = context.actionAutomationPort
         ? createActionExecutor({ ...deps, actionAutomations: context.actionAutomationPort }) : defaultExecutor;
@@ -2428,7 +2436,9 @@ export function createExecutionRunRpcActionExecutor(
             || context.surface === 'rpc' && !context.actionCaller);
       const runStartInput = !startsRun ? undefined
         : actionId === EXECUTION_RUN_START_ACTION_ID_V1 ? readRecord(input) : readRecord(readRecord(input).start);
-      if (hostRoleStart && context && !context.startedCrewRunRow && (runStartInput || isAgentStartActionV1(actionId) && isRecord(input))) {
+      const bringsScopedReviewer = admittedScopedReview && runStartInput?.roleId === resolveExecutionRunImplicitRoleIdV1('review')
+        && readRequesterReviewRoles(context.externalActionExecutionAuthorization) !== undefined;
+      if (hostRoleStart && !bringsScopedReviewer && !context.startedCrewRunRow && (runStartInput || isAgentStartActionV1(actionId) && isRecord(input))) {
         const prepared = await prepareRoleStartContext(context, runStartInput ?? readRecord(input), params.context.resolveAgentStartContext);
         if (!prepared.ok) return prepared;
         context = prepared.context;

@@ -9,6 +9,8 @@ import { mintSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import * as processIdentityReader from '@/daemon/processIdentity';
 import { readProcessIdentityByPid } from '@/daemon/processIdentity';
 import { configuration } from '@/configuration';
+import { admitAgentIsolationLaunchForHost } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
+import { createRunnerIsolationIdentity } from '@/daemon/agentRuntime/runnerIsolationIdentity';
 import { hashProcessCommand } from '@/daemon/sessionRegistry';
 import { createAgentRuntimeDaemonServiceAuthorityPath, publishAgentRuntimeDaemonServiceAuthority,
   HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY } from '@/daemon/agentRuntime/sessionBridgeAuthorization';
@@ -195,6 +197,7 @@ type ReviewRequest = Readonly<{
   stopAfterCancel?: true;
   replayAfterLostReply?: boolean;
   attachedEngine?: boolean;
+  isolatedReviewer?: 'role' | 'engine';
   /** As the command line asks: the Session's uncommitted changes, without naming its folder. */
   sessionChanges?: boolean;
   stopAttached?: boolean;
@@ -334,6 +337,7 @@ async function startReview(request: ReviewRequest = {}) {
         : request.attachedEngine
         ? { sessionId: reviewedSessionId, ...(request.sessionChanges ? {} : { cwd, scope: 'repository' as const }), instructions: review.instructions,
           reviewers: [{ kind: 'engine' as const, engineId: 'codex',
+            ...(request.isolatedReviewer === 'role' ? { roleId: requesterReviewer.roleId } : {}),
             connectedServices: restrictedAttachedReview ? reviewSignInSelection : null },
             ...(request.twoReviewers ? [{ kind: 'engine' as const, engineId: 'codex',
               connectedServices: secondReviewSignInSelection }] : [])] }
@@ -720,6 +724,7 @@ async function startReview(request: ReviewRequest = {}) {
     const sessionRpc = parent && executionRuns
       ? new RpcHandlerManager({ scopePrefix: sessionId, scopeKind: 'session', localMachineId: machineId, encryptionMode: 'plain' })
       : undefined;
+    let admitReviewerNativeLaunch: (() => Promise<void>) | undefined;
     if (sessionRpc && executionRuns) {
       if (useSessionRegistrar && parent) {
         const retainedAgent = runtimeFixture.registry.agentRuntimesByAgentId.get('codex')?.sessionRunnerFactoryBinding;
@@ -732,7 +737,12 @@ async function startReview(request: ReviewRequest = {}) {
         vi.spyOn(processIdentityReader, 'readProcessIdentityByPid').mockResolvedValue({ ...processFact, command });
         const snapshots = createRunnerExecutionRunSnapshots({ controller: runtimeFixture.controller });
         const trackedSession = { trackingKey: mintSessionTrackingKey(), happySessionId: sessionId,
-          pid: process.pid, startedBy: 'daemon' as const };
+          pid: process.pid, startedBy: 'daemon' as const,
+          ...(request.isolatedReviewer ? { scopedSessionRequester: {
+            homeServerIdentityId: homeId,
+            start: { ...authorization, binding: { ...authorization.binding, restrictedTarget: true as const } },
+            attribution: { serverId: homeId, accountId: requesterId, machineId, installationId: installation.installationId },
+          } } : {}) };
         const controlToken = randomBytes(32).toString('base64url');
         const control = createDaemonControlApp({
           getChildren: () => [trackedSession], stopSession: async () => ({ status: 'not_found' as const }),
@@ -751,10 +761,39 @@ async function startReview(request: ReviewRequest = {}) {
           for await (const chunk of incoming) chunks.push(Buffer.from(chunk));
           try {
             const operation = AgentRuntimeDaemonServiceRequestV1Schema.parse(JSON.parse(Buffer.concat(chunks).toString()));
-            const result = await snapshots.dispatch(operation, {
-              sessionId, runner, retainedAgent, trackedSession,
-              invocationContext: { cwd, environment: {}, providerBindingActive: false }, isCurrent: async () => true,
-            });
+            const context = { sessionId, runner, retainedAgent, trackedSession,
+              invocationContext: { cwd, environment: {}, providerBindingActive: false }, isCurrent: async () => true };
+            const result = await snapshots.dispatch(operation, context);
+            if (request.isolatedReviewer && result.ok && result.result.kind === 'execution_run.snapshot'
+              && operation.operation.kind === 'execution_run.snapshot.acquire_v1' && operation.operation.backendTarget) {
+              const { snapshotId } = result.result;
+              admitReviewerNativeLaunch = async () => {
+                const held = snapshots.read(snapshotId, context);
+                if (!held) throw new Error('Review launch did not retain an executable snapshot');
+                const origin = { serverIdentityId: homeId, machineId };
+                const identity = createRunnerIsolationIdentity({
+                  signal: held.runnerEnded.signal, serverId: homeId, serverBaseUrl: homeUrl, machineId, sessionId,
+                  credentials: installed, custodianAccountId, tracked: trackedSession, origin,
+                  nativeRequester: held.nativeRequester, readOrigin: async () => origin,
+                  isCurrent: () => snapshots.read(snapshotId, context) === held, releaseRuntime: async () => {},
+                });
+                const admission = await admitAgentIsolationLaunchForHost({ cwd,
+                  agentNativeLaunch: true, agentLaunchKind: 'managedService', context: {
+                    resolveRequesterIdentity: identity.resolve,
+                    read: () => ({
+                      enabled: true, status: { kind: 'effective', platform: 'linux', agentUser: 'happier-agent' },
+                      workspaceRoots: [cwd], localTransport: { agentUid: 1001 },
+                      launch: { managedHappierBinaryPath: '/opt/happier/current/happier',
+                        runtimeHome: '/var/lib/happier-agent/runtime', selectedEnvironmentKeys: [], selectedMaterials: [] },
+                    }),
+                  },
+                });
+                expect(admission?.snapshot.enabled).toBe(true);
+                expect(await identity.resolve()).toMatchObject({
+                  kind: 'isolated', separationRequired: true, requester: { accountId: requesterId, machineId },
+                });
+              };
+            }
             response.end(JSON.stringify(result));
           } catch (error) {
             response.end(JSON.stringify({ ok: false, error: projectRunnerDaemonPluginServicesFailure(error, 'dispatch') }));
@@ -1084,6 +1123,10 @@ async function startReview(request: ReviewRequest = {}) {
           const account = signIns.accounts.get('happier.agent.codex/openai-codex');
           const accessToken = account?.content.payload.values.accessToken;
           if (typeof accessToken !== 'string') throw new Error('The selected sign-in had no access token');
+          if (request.isolatedReviewer) {
+            if (!admitReviewerNativeLaunch) throw new Error('Review launch did not reach native admission');
+            await admitReviewerNativeLaunch();
+          }
           const vendor = createServer((incoming, response) => {
             response.statusCode = incoming.method === 'POST' && incoming.url === '/v1/responses'
               && incoming.headers.authorization === 'Bearer guest-fixture-sign-in' ? 200 : 403;
@@ -1187,7 +1230,8 @@ async function startReview(request: ReviewRequest = {}) {
     const runs = publicRuns.map(run => ({
       runId: run.runId, requester: executionRuns?.get(run.runId)?.requesterWorkAttributionV1,
     }));
-    const reviewInstructions = runs.map(({ runId }) => executionRuns?.get(runId)?.instructions);
+    const reviewRunManager = useSessionRegistrar ? registeredRuns : executionRuns;
+    const reviewInstructions = reviewRunManager?.listPublic().map(({ runId }) => reviewRunManager.get(runId)?.instructions) ?? [];
     if (inspectRunner && turn && executionRuns && runs[0]) {
       const [{ runId }] = runs;
       const captureIdentity = createExecutionRunConnectedServicesRunnerIdentityCapture({
@@ -1570,6 +1614,17 @@ describe('a Review with a model reviewer sent to the Machine that holds its Sess
     expect(review.reviewInstructions[0]).not.toContain(ownerReviewer.instructionsOverride[0]!.text);
     expect(reviewRuntimeOptions).toEqual(expect.arrayContaining([expect.objectContaining({ workspaceWrites: 'deny' })]));
   });
+
+  it.skipIf(process.platform !== 'linux').each(['role', 'engine'] as const)(
+    'admits an awake Restricted guest’s Review through isolated native launch using the %s',
+    async isolatedReviewer => {
+      const review = await startReview({ attachedEngine: true, encrypted: true, restrictedInstallation: true,
+        restrictedDaemonBearer: true, installedAccountId: 'machine-custodian', sessionChanges: true, isolatedReviewer });
+      expect(review.execution).toMatchObject({ ok: true, result: { results: [{ ok: true }] } });
+      expect(review.reviewInstructions[0]).toContain('role_id="reviewer"');
+      expect(review.reviewInstructions[0]).not.toContain(ownerReviewer.instructionsOverride[0]!.text);
+    },
+  );
 
   it('starts the guest’s detached Review on a Restricted installation with their named sign-in', async () => {
     const review = await startReview({ detachedEngine: true, encrypted: true, restrictedInstallation: true,
