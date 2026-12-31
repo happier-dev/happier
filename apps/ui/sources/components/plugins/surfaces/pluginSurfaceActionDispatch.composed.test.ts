@@ -4055,16 +4055,24 @@ describe('Board task controls through the contributed Action front door', () => 
     it('renders an external live item and dispatches its declared transition as the viewer under normal policy', async () => {
         const { renderScreen, standardCleanup } = await import('@/dev/testkit');
         const { AppShellPluginUiProjectionValueProvider } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
+        const { createSessionListRenderableSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
         const { BoardCardView } = await import('@/components/boards/cards/BoardCardView');
         const { useBoardTaskItems, BoardTaskRefreshContext } = await import('@/components/boards/model/useBoardTaskItems');
         const { buildBoardCards } = await import('@/components/boards/model/boardCards');
         const [{ PluginContributesV2Schema}, { buildWorkBoardItemKeyV1}] = await Promise.all([import('@happier-dev/protocol/plugins/contributions/v2'), import('@happier-dev/protocol/boards/workBoardV1')]);
-        const fixture = createExternalWorkItemsPluginFixture({ issue: { title: 'Fix checkout', category: 'unstarted', linkedSessions: [],
-            transitions: [{ id: 'start', label: 'Start work', category: 'started' }] } });
-        const producer = await createPluginTestkit({ manifest: fixture.plugin.manifest, module: fixture.plugin });
-        const pluginId = fixture.plugin.manifest.id;
         const home = rpcHomes.get('server-client-action')!;
         const serverId = home.id;
+        const sessionRef = (id: string) => ({ kind: 'session' as const, qualifiedId: { serverId, id } });
+        const lead = sessionRef('lead');
+        const helper = sessionRef('helper');
+        const fixture = createExternalWorkItemsPluginFixture({
+            issue: { title: 'Fix checkout', category: 'unstarted', linkedSessions: [],
+                transitions: [{ id: 'start', label: 'Start work', category: 'started' }] },
+            leadTask: { title: 'Check the logs', category: 'started', linkedSessions: [{ serverId, sessionId: 'lead' }] },
+            helperTask: { title: 'Compare traces', category: 'started', linkedSessions: [{ serverId, sessionId: 'helper' }] },
+        });
+        const producer = await createPluginTestkit({ manifest: fixture.plugin.manifest, module: fixture.plugin });
+        const pluginId = fixture.plugin.manifest.id;
         const lifetime = clientAccountLifetime(serverId);
         const executionOrigin = clientActionExecutionOrigin(pluginId);
         const contributes = PluginContributesV2Schema.parse(fixture.plugin.manifest.contributes);
@@ -4103,30 +4111,40 @@ describe('Board task controls through the contributed Action front door', () => 
         expect(resolved).toHaveLength(1);
         for (const entry of resolved) cache.putInstalledArtifact({ identity: entry.cacheIdentity,
             bytes: new Uint8Array([47, 47, 32, 102, 105, 120, 116, 117, 114, 101]), format: 'plainJs' });
+        let finishDiscovery: (() => void) | undefined;
+        let holdDiscovery = false;
         const activations = await composition.reconcile(resolved.map(entry => ({ ...entry, cache, identity: entry.cacheIdentity,
             accountLifetime: lifetime, isCurrent: lifetime.isCurrent, backend: { backendId: 'commonJs' as const, available: true,
                 // Installed bytes are the external loader boundary; real source registration stays below it.
                 loadInstalledBundle: async () => (api: PluginClientApi) => api.workItems.register('work-items', {
-                    resolve: fixture.runtime.resolve, findLinked: fixture.runtime.findLinked,
+                    resolve: fixture.runtime.resolve,
+                    findLinked: async request => {
+                        if (holdDiscovery) await new Promise<void>(resolve => { finishDiscovery = resolve; });
+                        return fixture.runtime.findLinked(request);
+                    },
                 }),
             } })));
         expect(activations.map(attempt => attempt.result)).toEqual([{ ok: true }]);
         const ref = { kind: 'task' as const, pluginId, qualifiedId: { serverId, id: 'issue' } };
         const refs = [ref];
         const key = buildWorkBoardItemKeyV1(ref);
-        function LiveTask() {
-            const result = useBoardTaskItems(serverId, refs, undefined);
-            const card = buildBoardCards([{ key, ref, available: true, picked: true, sourced: false }], {
-                nowMs: Date.now(), task: () => result.items.get(key) ?? null, session: () => null,
-                workflow: () => null, workflowRun: () => null, machine: () => null,
-                accountScopedHome: () => true, machineSessionCounts: new Map() })[0];
-            if (!card) return null;
-            return React.createElement(BoardTaskRefreshContext.Provider, { value: result.refresh }, React.createElement(BoardCardView, { card }));
+        const sessionRows = new Map([lead, helper].map(({ qualifiedId: { id } }) => [id,
+            createSessionListRenderableSessionFixture({ id, serverId, active: true, activeAt: Date.now() })]));
+        function LiveTask({ filtered }: { filtered: readonly ReturnType<typeof sessionRef>[] }) {
+            const result = useBoardTaskItems(serverId, refs, filtered);
+            const cards = buildBoardCards(result.refs.map(ref => ({ key: buildWorkBoardItemKeyV1(ref), ref,
+                available: true, picked: ref.qualifiedId.id === 'issue', sourced: ref.qualifiedId.id !== 'issue' })), {
+                nowMs: Date.now(), task: ref => result.items.get(buildWorkBoardItemKeyV1(ref)) ?? null,
+                session: ref => sessionRows.get(ref.qualifiedId.id) ?? null, workflow: () => null, workflowRun: () => null, machine: () => null,
+                accountScopedHome: () => true, machineSessionCounts: new Map() });
+            return React.createElement(BoardTaskRefreshContext.Provider, { value: result.refresh },
+                cards.map(card => React.createElement(BoardCardView, { key: card.key, card })));
         }
         const owner: AppShellPluginUiProjectionValue = { pluginUiProjection: projection, pluginBrowserProjection: null,
             phase: 'current', interactionEnabled: true, machineId: null, serverId, platform: 'web', accountLifetime: lifetime,
             clientExecutableActivation: { status: 'ready' }, reloadConnectedAccountProjection: () => {}, reloadClientExecutables: () => {} };
-        const render = (value = owner) => React.createElement(AppShellPluginUiProjectionValueProvider, { value }, React.createElement(LiveTask));
+        const render = (value = owner, filtered = [lead]) => React.createElement(AppShellPluginUiProjectionValueProvider, { value },
+            React.createElement(LiveTask, { filtered }));
         const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
         const { ActionInvokeInputSchema } = await import('@happier-dev/protocol/actions/actionInvokeInput');
         const machineId = getPluginMachineExecutionOriginRef(executionOrigin).machineId;
@@ -4154,6 +4172,27 @@ describe('Board task controls through the contributed Action front door', () => 
         try {
             const screen = await renderScreen(render());
             const transitionId = `board-card:${key}:transition:start`;
+            await vi.waitFor(() => expect(screen.findHostByTestId(transitionId)).not.toBeNull());
+            expect(screen.getTextContent()).toContain('Check the logs');
+            holdDiscovery = true;
+            await screen.update(render(owner, [lead, helper]));
+            await vi.waitFor(() => expect(finishDiscovery).toBeDefined());
+            expect.soft(screen.getTextContent()).toContain('Fix checkout');
+            expect.soft(screen.getTextContent()).toContain('Check the logs');
+            expect(screen.getTextContent()).not.toContain('Compare traces');
+            holdDiscovery = false;
+            await act(async () => finishDiscovery?.());
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('Compare traces'));
+
+            finishDiscovery = undefined;
+            holdDiscovery = true;
+            await screen.update(render());
+            await vi.waitFor(() => expect(finishDiscovery).toBeDefined());
+            expect.soft(screen.getTextContent()).toContain('Fix checkout');
+            expect.soft(screen.getTextContent()).toContain('Check the logs');
+            expect(screen.getTextContent()).not.toContain('Compare traces');
+            holdDiscovery = false;
+            await act(async () => finishDiscovery?.());
             await vi.waitFor(() => expect(screen.findHostByTestId(transitionId)).not.toBeNull());
             await act(async () => screen.findHostByTestId(transitionId)!.props.onPress());
             await vi.waitFor(() => expect(requests).toHaveLength(1));
@@ -4228,6 +4267,11 @@ describe('Board task controls through the contributed Action front door', () => 
             lifetime.retire();
             await act(async () => screen.findHostByTestId(transitionId)?.props.onPress());
             expect(requests).toHaveLength(3);
+            const nextLifetime = clientAccountLifetime(serverId, 'different-account');
+            onTestFinished(nextLifetime.retire);
+            await screen.update(render({ ...owner, accountLifetime: nextLifetime }, [lead, helper]));
+            expect(screen.getTextContent()).not.toContain('Fix checkout');
+            expect(screen.getTextContent()).not.toContain('Check the logs');
         } finally {
             said.mockRestore();
             await standardCleanup(); await composition.unload(); await producer.dispose();

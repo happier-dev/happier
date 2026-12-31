@@ -48,26 +48,50 @@ export function useBoardTaskItems(serverId: string | null, refs: readonly BoardI
     const selectionKey = JSON.stringify([refs.filter(ref => ref.kind === 'task').map(buildWorkBoardItemKeyV1),
         (filtered ?? []).filter(ref => ref.kind === 'session').map(buildWorkBoardItemKeyV1)]);
     const accountLifetime = projection.accountLifetime;
+    const unavailable = !projection.interactionEnabled || !accountLifetime?.isCurrent();
+    const scope = React.useMemo(() => ({}), [accountLifetime, demanded, includeNativeTaskFacts,
+        platform, registrations, serverId, sources, unavailable]);
+    const sessions = React.useMemo(() => (filtered ?? []).flatMap(ref => ref.kind === 'session' && serverId !== null
+        && areServerProfileIdentifiersEquivalent(ref.qualifiedId.serverId, serverId)
+        ? [{ serverId: ref.qualifiedId.serverId, sessionId: ref.qualifiedId.id }] : []), [selectionKey, serverId]);
     const unanswered = React.useMemo((): BoardTaskItems => {
         const picked = refs.filter(ref => ref.kind === 'task');
-        const unavailable = !projection.interactionEnabled || !accountLifetime?.isCurrent();
         return { refs: picked, linkedRefs: [], items: unavailable ? new Map(picked.map(ref => [buildWorkBoardItemKeyV1(ref), null])) : EMPTY.items,
             complete: false, settled: unavailable,
             ...(includeNativeTaskFacts ? { nativeTasksRead: unavailable ? 'failed' : 'loading' } : {}) };
-    }, [selectionKey, projection.interactionEnabled, accountLifetime, includeNativeTaskFacts]);
-    const [state, setState] = React.useState<Readonly<{ selectionKey: string; serverId: string | null;
-        lifetime: typeof accountLifetime; sources: typeof sources; registrations: readonly unknown[]; value: BoardTaskItems }> | null>(null);
+    }, [selectionKey, unavailable, includeNativeTaskFacts]);
+    const [state, setState] = React.useState({ scope, selectionKey, sessions, value: unanswered, replacing: false });
+    const selectionChanged = state.selectionKey !== selectionKey;
+    if (state.scope !== scope || selectionChanged) {
+        const replacing = demanded && !unavailable && state.scope === scope && (state.value.settled || state.replacing);
+        let value = unanswered;
+        if (replacing) {
+            const previous = state.value;
+            const requested = new Set(sessions.map(session => session.sessionId));
+            const keepsAllSessions = state.sessions.every(session => requested.has(session.sessionId));
+            const linkedRefs = previous.linkedRefs.filter(ref => {
+                if (keepsAllSessions) return true;
+                const item = previous.items.get(buildWorkBoardItemKeyV1(ref));
+                return item?.linkedSessions.some(link => requested.has(link.sessionId)
+                    && serverId !== null && areServerProfileIdentifiersEquivalent(link.serverId, serverId))
+                    || requested.has(item?.task?.assigneeSessionId ?? '') || requested.has(item?.task?.savedJobLeadSessionId ?? '');
+            });
+            const refsByKey = new Map([...unanswered.refs, ...linkedRefs].map(ref => [buildWorkBoardItemKeyV1(ref), ref]));
+            const items = new Map([...previous.items].filter(([key]) => refsByKey.has(key)));
+            value = { ...unanswered, refs: [...refsByKey.values()], linkedRefs, items };
+        }
+        // Apply the intersection before rendering children, including on consecutive selection changes.
+        setState({ scope, selectionKey, sessions, value, replacing });
+    }
     React.useEffect(() => {
         if (!demanded || !serverId || !accountLifetime?.isCurrent() || !projection.interactionEnabled) return;
         const controller = new AbortController();
-        const sessions = (filtered ?? []).flatMap(ref => ref.kind === 'session'
-            && areServerProfileIdentifiersEquivalent(ref.qualifiedId.serverId, serverId)
-            ? [{ serverId: ref.qualifiedId.serverId, sessionId: ref.qualifiedId.id }] : []);
         const retirement = accountLifetime.onRetire(() => controller.abort());
         const subscription = subscribeBoardTaskItems({ serverId, refs, sessions, sources: Object.values(sources),
             platform, signal: controller.signal, accountLifetime, includeNativeTaskFacts }, value => {
-            if (!controller.signal.aborted && accountLifetime.isCurrent()) setState({ selectionKey, serverId,
-                lifetime: accountLifetime, sources, registrations, value });
+            if (controller.signal.aborted || !accountLifetime.isCurrent()) return;
+            setState(current => current.scope !== scope || current.selectionKey !== selectionKey
+                || (current.replacing && !value.settled) ? current : { ...current, value, replacing: false });
         });
         refreshCurrent.current = subscription.refresh;
         return () => {
@@ -76,9 +100,7 @@ export function useBoardTaskItems(serverId: string | null, refs: readonly BoardI
             retirement.dispose();
             subscription.stop();
         };
-    }, [accountLifetime, demanded, includeNativeTaskFacts, projection.interactionEnabled, platform, registrations, selectionKey, serverId, sources]);
-    const value = !demanded ? EMPTY : state?.selectionKey === selectionKey && state.serverId === serverId && state.lifetime === accountLifetime
-        && accountLifetime?.isCurrent() && state.sources === sources && state.registrations === registrations && projection.interactionEnabled
-        ? state.value : unanswered;
+    }, [accountLifetime, demanded, includeNativeTaskFacts, projection.interactionEnabled, platform, scope, selectionKey, serverId, sessions, sources]);
+    const value = !demanded ? EMPTY : state.scope === scope && !selectionChanged && !unavailable ? state.value : unanswered;
     return React.useMemo(() => demanded ? { ...value, refresh: refreshItems } : value, [demanded, refreshItems, value]);
 }
