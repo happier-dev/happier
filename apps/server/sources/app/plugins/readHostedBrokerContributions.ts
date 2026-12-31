@@ -1,4 +1,5 @@
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
+import type { CustomFetch } from 'openid-client';
 import type { HttpService } from '@happier-dev/cli-common/plugins/http';
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contributionIdentity';
 import type { BrokerEntryHeaderV1, BrokerPressV1 } from '@happier-dev/protocol/broker/brokerJobV1';
@@ -43,7 +44,7 @@ export type HostedBrokerOperatorOptions = Readonly<{
 }>;
 
 /** Adapt the native exchanges to the Broker's shared HTTP transport. */
-export function createHostedBrokerProviderFetch(http: Pick<HttpService, 'request'>, signal: AbortSignal): typeof fetch {
+export function createHostedBrokerProviderFetch(http: Pick<HttpService, 'request'>, signal: AbortSignal): CustomFetch {
     return async (url, init) => {
         const headers = new Headers(init?.headers);
         const { method, body } = init ?? {};

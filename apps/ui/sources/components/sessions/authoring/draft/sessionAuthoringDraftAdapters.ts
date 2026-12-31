@@ -615,7 +615,7 @@ function buildNewSessionAuthoringDraftFromSource(source: NewSessionAuthoringDraf
         ),
         temporaryComputerActivationRef: source.source.temporaryComputerActivationRef,
         directory,
-        ...(source.source.directoryKind && source.source.directoryKind !== 'path' ? { directoryKind: source.source.directoryKind } : {}),
+        ...(source.source.directoryKind ? { directoryKind: source.source.directoryKind } : {}),
         checkoutCreationDraft: source.source.checkoutCreationDraft,
         organizationPlacement: source.source.organizationPlacement ?? { folderId: null, tagIds: [] },
         ...(source.source.access !== undefined ? { access: source.source.access } : {}),

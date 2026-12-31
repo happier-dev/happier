@@ -16,6 +16,7 @@ import { SessionForkPointSchema } from '../../sessions/forkPoint.js';
 import { SessionOpenDestinationSchema } from '../../actions/sessionOpenDestination.js';
 import { ConnectedServiceBindingsV2IngressSchema } from '../../connect/connectedServiceBindings.js';
 import { ActionExecuteFailureSchema } from '../../actions/actionExecutionResult.js';
+import { ActionInvokeInputSchema, type ActionInvokeInput } from '../../actions/actionInvokeInput.js';
 import { PluginActionHandlerInvocationV1Schema } from '../actions/failureResponse.js';
 import { ExternalActionTargetV1Schema } from '../../actions/externalActionApi.js';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '../../actions/actionIds.js';
@@ -959,9 +960,9 @@ export function bindPluginUiNewSessionPostCreateActionV1(
   intent: z.infer<typeof PluginUiNewSessionPostCreateActionV1Schema>,
   sessionId: string,
   sentPrompt: string,
-) {
+): ActionInvokeInput {
   const input = intent.promptPath === undefined ? intent.input : writeInputPath(intent.input, intent.promptPath, sentPrompt);
-  return { action: intent.action, input: writeInputPath(input, intent.sessionIdPath, sessionId) };
+  return ActionInvokeInputSchema.parse({ action: intent.action, input: writeInputPath(input, intent.sessionIdPath, sessionId) });
 }
 
 const SessionAuthoringOpenSeedV1Schema = lazyZodSchema(() => z.strictObject({

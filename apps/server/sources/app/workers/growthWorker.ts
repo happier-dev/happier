@@ -395,7 +395,7 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                         if (notice.kind === 'inbox_retry' || notice.kind === 'inbox_refused') {
                             inboxOwed.push(effect);
                             inboxRefused = true;
-                        } else {
+                        } else if (notice.kind === 'delivered' || notice.kind === 'phone_failed') {
                             delivered = true;
                             numericDelivered ||= effect.kind !== 'missingUpdates';
                             phoneFailed ||= notice.kind === 'phone_failed';

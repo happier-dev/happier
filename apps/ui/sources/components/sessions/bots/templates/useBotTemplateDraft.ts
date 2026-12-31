@@ -22,6 +22,7 @@ import { readNewSessionDraftFromRepository, writeNewSessionBotTemplateToReposito
 import { subscribeSessionDraft } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { t } from '@/text';
 import type { SessionSpawnNewInitialInputV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import type { SessionDirectoryIntentV1 } from '@happier-dev/protocol/sessions/creation/sessionDirectoryIntentV1';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { canPrepareBotStartWhileOffline, readUiPreparedBirthTarget } from '@/sync/ops/actions/preparedSessionBirth';
 import { useBotTemplateRecipient } from './useBotTemplateRecipient';
@@ -42,7 +43,7 @@ export function useBotTemplateDraft({ address: openedAddress, draftId, scope, se
     scope?: ServerAccountScope | null;
     serverId?: string | null;
     machineId: string | null;
-    directoryKind?: 'managed' | 'path';
+    directoryKind?: SessionDirectoryIntentV1['kind'];
     computer: BotTemplateDraftModel['computer'];
 }>) {
     const draftServerId = scope?.serverId;

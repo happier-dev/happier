@@ -22,7 +22,7 @@ installAgentInputCommonModuleMocks({
 
 // The SDK installs its browser modality listener at import time, after this boundary is configured.
 const { renderScreen } = await import('@/dev/testkit/render/renderScreen');
-const { AgentInputFolderChip } = await import('./AgentInputFolderChip');
+const { AgentInputFolderChip, formatProjectFolderChipLabel } = await import('./AgentInputFolderChip');
 
 type ChipProps = React.ComponentProps<(typeof import('./AgentInputFolderChip'))['AgentInputFolderChip']>;
 
@@ -63,6 +63,11 @@ function textsOf(node: { findAll: (predicate: (node: { type?: unknown }) => bool
 }
 
 describe('AgentInputFolderChip', () => {
+    it('labels a Project folder with the canonical path chip text', () => {
+        expect(formatProjectFolderChipLabel({ kind: 'project_folder', path: '/work/.devcontainer' }))
+            .toBe('newSession.folder.containerProjectFolder · /work/.devcontainer');
+    });
+
     it('shows a cloud repository as Code and keeps the picker accessible', async () => {
         const { screen, onPress } = await renderChip({ state: { kind: 'code', repository: 'acme/web' } });
         expect(screen.getTextContent()).toContain('acme/web');

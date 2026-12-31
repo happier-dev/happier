@@ -111,7 +111,7 @@ const REMOVE_KEYS = new Set(['Delete', 'Backspace']);
 /** The chip's pressable host, handed out by the shared pressable for focus and popover anchoring. */
 type ChipControl = Parameters<NonNullable<HappierPressableProps['controlRef']>>[0];
 
-function projectFolderLabel(state: ProjectFolderChipLabel): string {
+export function formatProjectFolderChipLabel(state: ProjectFolderChipLabel): string {
     const label = t('newSession.folder.containerProjectFolder');
     return state.path ? `${label} · ${state.path}` : label;
 }
@@ -137,7 +137,7 @@ function resolveChipAccessibilityLabel(state: AgentInputFolderChipState): string
         case 'machine_required':
             return t('newSession.folder.chooseMachineFirst');
         case 'project_folder':
-            return t('newSession.folder.a11y.folder', { path: projectFolderLabel(state) });
+            return t('newSession.folder.a11y.folder', { path: formatProjectFolderChipLabel(state) });
         case 'machine_unavailable':
             if (state.label.kind === 'project_folder') return resolveChipAccessibilityLabel(state.label);
             return state.label.kind === 'folder'
@@ -242,7 +242,7 @@ export const AgentInputFolderChip = React.memo(function AgentInputFolderChip(pro
     const webStartEllipsis = Platform.OS === 'web' && isPathLabel;
     const foreground = disabled ? theme.colors.text.tertiary : props.tint;
     const glyph = labelState.kind === 'environment' ? 'cloud' : labelState.kind === 'code' ? 'git-branch' : labelState.kind === 'none' || labelState.kind === 'failed' ? 'folder-plus' : 'folder';
-    const labelText = labelState.kind === 'environment' ? resolveChipAccessibilityLabel(labelState) : labelState.kind === 'project_folder' ? projectFolderLabel(labelState) : labelState.kind === 'code' ? labelState.repository : labelState.kind === 'folder'
+    const labelText = labelState.kind === 'environment' ? resolveChipAccessibilityLabel(labelState) : labelState.kind === 'project_folder' ? formatProjectFolderChipLabel(labelState) : labelState.kind === 'code' ? labelState.repository : labelState.kind === 'folder'
         ? formatPathRelativeToHome(labelState.path, undefined, { homeLabel: t('workspacePresentation.homeFolder') })
         : labelState.kind === 'none' || labelState.kind === 'failed'
             ? t('newSession.folder.addFolder')

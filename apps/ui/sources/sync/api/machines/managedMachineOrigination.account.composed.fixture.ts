@@ -605,7 +605,7 @@ it.each(selectedCases)('%s host carries the designed Create/Send review through 
                 }
                 if (oneOffAuthoredSetup) {
                     const admitted = ManagedAcquireInputV1Schema.parse(body.input);
-                    if (admitted.selection.kind !== 'one-off') throw new Error('Expected one-off admission');
+                    if (admitted.selection.kind !== 'one-off' || !('reviewedFacts' in admitted)) throw new Error('Expected one-off admission');
                     if (e2eeAccount) {
                         expect(admitted).toHaveProperty('oneOffSetupContent.t', 'encrypted');
                         expect(admitted.reviewedFacts?.setup).toBeUndefined();

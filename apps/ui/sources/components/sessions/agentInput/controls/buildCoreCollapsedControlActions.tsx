@@ -1,5 +1,5 @@
 import { formatAgentLikeIdForDisplay } from '@/agents/catalog/formatAgentLikeIdForDisplay';
-import type { AgentInputFolderChipState } from '../definitions/AgentInputFolderChip';
+import { formatProjectFolderChipLabel, type AgentInputFolderChipState } from '../definitions/AgentInputFolderChip';
 import * as React from 'react';
 
 import { getAgentCore } from '@/agents/catalog/catalog';
@@ -176,8 +176,10 @@ export function buildCoreCollapsedControlActions(opts: Readonly<{
                 : labelState.kind === 'launch_preparable'
                     ? t('newSession.folder.workspaceOnStart')
                     : labelState.kind === 'machine_required'
-                        ? t('newSession.folder.chooseMachineFirst')
-                        : labelState.lastKnownPath ?? t('newSession.folder.a11y.loading');
+                            ? t('newSession.folder.chooseMachineFirst')
+                            : labelState.kind === 'project_folder'
+                                ? formatProjectFolderChipLabel(labelState)
+                                : labelState.lastKnownPath ?? t('newSession.folder.a11y.loading');
         const pathActions: ActionListItem[] = [{
             id: 'path',
             label: pathLabel,

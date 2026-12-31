@@ -203,12 +203,14 @@ describe('admitted Machine setup snapshot lifetime', () => {
     const content = { t: 'plain' as const, v: { v: 1, name: 'Cloud', launch, setup, nativeResult } };
     const { signedXWingRecipient } = await createAccountSealCurrentnessFixture(fixture.credentials, target.homeId);
     if (!signedXWingRecipient) throw new Error('Expected the Account recipient');
+    const encryption = fixture.credentials.encryption;
+    if (!encryption) throw new Error('Expected E2EE fixture credentials');
     const project = async (authored: boolean) => {
       const sealed = await transitionManagedMachinePresetContentEncryptionModeV1({ presetId, fromMode: 'plain', toMode: 'e2ee',
       source: { content, recipientEnvelope: null }, accountId: 'alice', targetContentPublicKey: null,
       targetAccountRecipient: projectVerifiedOtherResourceRecipientV1(signedXWingRecipient.binding),
       ...(authored ? { sealOwnDataKey: async dataKey =>
-        sealOwnResourceDataKey(fixture.credentials.encryption, 'machine-preset', dataKey) } : {}), randomBytes });
+        sealOwnResourceDataKey(encryption, 'machine-preset', dataKey) } : {}), randomBytes });
       if (!sealed) throw new Error('Expected a sealed Preset');
       return projectManagedMachinePresetForRecipientV1({ ...sealed, recipientAccountId: 'alice' });
     };
@@ -270,8 +272,13 @@ describe('admitted Machine setup snapshot lifetime', () => {
     const direct = { kind: 'direct' as const, setup: {} };
     const setup = { scripts: [{ body: 'echo private-one-off-setup', affects: 'none' as const }] };
     const managedContinuation = { managedId: 'managed-one-off', creationRequestId: 'original-creation', expectedIntentRevision: 0 };
-    const contextFor = (actionId: 'machines.setup.plan' | 'machines.setup.apply') => {
-      const context = fixture.context(actionId);
+    const contextForPlan = () => {
+      const context = fixture.context('machines.setup.plan');
+      return { ...context, externalActionExecutionAuthorization: { ...context.externalActionExecutionAuthorization!,
+        binding: { ...context.externalActionExecutionAuthorization!.binding, managedContinuation } } };
+    };
+    const contextForApply = () => {
+      const context = fixture.context('machines.setup.apply');
       return { ...context, externalActionExecutionAuthorization: { ...context.externalActionExecutionAuthorization!,
         binding: { ...context.externalActionExecutionAuthorization!.binding, managedContinuation } } };
     };
@@ -292,7 +299,7 @@ describe('admitted Machine setup snapshot lifetime', () => {
     }));
     onTestFinished(() => post.mockRestore());
     const result = await fixture.machineSetupPlan({ input: { ...target, sources: [direct], mode: 'effects' },
-      context: contextFor('machines.setup.plan') });
+      context: contextForPlan() });
     if (mode === 'wrong-creation') {
       expect(result).toMatchObject({ ok: false, errorCode: 'machine_setup_content_unavailable' });
       expect(nativeTerminal.launches).toEqual([]);
@@ -303,7 +310,7 @@ describe('admitted Machine setup snapshot lifetime', () => {
     expect(JSON.stringify(result)).not.toContain('private-one-off-setup');
     const plan = MachineSetupPlanResultV1Schema.parse(result);
     const applied = await fixture.apply({ input: { ...target, desiredRevision: plan.desiredRevision,
-      sources: plan.sources, recipePlans: plan.recipePlans ?? [] }, context: contextFor('machines.setup.apply') });
+      sources: plan.sources, recipePlans: plan.recipePlans ?? [] }, context: contextForApply() });
     expect(applied).toMatchObject({ operationId: expect.any(String) });
     expect(fixture.machine.metadata?.setup?.sources).toEqual([{ kind: 'direct', setup }]);
     expect(post.mock.calls.filter(([url]) => String(url).endsWith('/v1/machines/setup/report')).map(([, body]) => body))
