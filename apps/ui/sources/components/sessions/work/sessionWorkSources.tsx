@@ -281,6 +281,7 @@ export function toWorkReportSessionSource(
         // The one display-title owner: a row whose content is still undecided names itself like the sidebar does
         // ("Session"), not "Untitled session", until hydration settles it.
         title,
+        ...(readSessionOwnTitle(display) ? {} : { unnamed: true }),
         agentId,
         facts: location && location !== context.leadLocation ? [location] : [],
         machineId,
@@ -315,7 +316,8 @@ function toGuestWorkReportSessionSource(
         sessionId: row.id,
         // Each admitted report stands on its own. Its position doesn't expose a hidden manager.
         managerSessionId: leadSessionId,
-        title: readSessionOwnTitle(display) ? sessionDisplayTitle(display, serverId, { fallbackToWorkspace: false }) : readUnreadSessionName(),
+        ...(readSessionOwnTitle(display) ? { title: sessionDisplayTitle(display, serverId, { fallbackToWorkspace: false }) }
+            : { title: readUnreadSessionName(), unnamed: true }),
         agentId: null,
         facts: [],
         createdAt: row.createdAt,

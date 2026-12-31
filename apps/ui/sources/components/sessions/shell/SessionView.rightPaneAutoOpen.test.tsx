@@ -211,6 +211,17 @@ describe('SessionView (right pane auto-open)', () => {
         expect(screen.findHostByTestId('session-work-needs-you-prompts:session:worker')).not.toBeNull();
     });
 
+    it('opens a helper beside the chat from its name in the line above the message field', async () => {
+        const now = Date.now();
+        storage.getState().applySessions([createSessionFixture({ id: 'worker', serverId: account.home.id, manager: { sessionId: 's1' }, active: true, activeAt: now,
+            presence: 'online', latestTurnStatus: 'in_progress', latestTurnStatusObservedAt: now, metadata: { path: '/work', host: 'laptop', name: 'Sale page' } })]);
+        const screen = await renderSessionView();
+        await screen.pressByTestIdAsync('session-work-line-name:session:worker');
+        expect(pane.scopeState?.details.isOpen).toBe(true);
+        expect(pane.scopeState?.details.tabs).toMatchObject([{ title: 'Sale page' }]);
+        expect(pane.scopeState?.right?.isOpen ?? false).toBe(false);
+    });
+
     it('says after a Stop of the lead that a helper goes on, how many results wait, and offers to stop both', async () => {
         const { t } = await import('@/text');
         const now = Date.now();

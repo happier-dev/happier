@@ -316,6 +316,7 @@ import { PendingResetStartSetResultV1Schema } from "@happier-dev/protocol/sessio
 import { usageResetStartFailureMessage } from "@/components/settings/usage/widgets/plans/usageResetStartFailure";
 import { executeSessionComposerResolution } from "@/sync/domains/input/slashCommands/executeSessionComposerResolution";
 import { SessionWorkAgentsLine } from "@/components/sessions/work/SessionWorkAgentsLine";
+import { useSessionWorkOpeners } from "@/components/sessions/work/useSessionWorkOpeners";
 import { SessionCrewStopAll } from "@/components/sessions/work/SessionCrewStopAll";
 import { describeWorkAgents } from "@/components/sessions/work/workAgentsLine";
 import { WorkStandstillNote } from "@/components/sessions/work/WorkStandstillNote";
@@ -328,6 +329,7 @@ import { EMPTY_SESSION_WORKFLOW_ACTIVITY, IDLE_SESSION_MANAGED_WORKFLOW_RUNS, us
 import { groupWorkByState, type WorkItem } from "@/components/sessions/work/workProjection";
 import type { SessionCrewTreeRow } from "@/components/sessions/work/projectSessionCrewTree";
 
+const NO_SUBAGENTS: Parameters<typeof useSessionWorkOpeners>[0]['subagents'] = Object.freeze([]);
 const NO_CREW_ROWS: readonly SessionCrewTreeRow[] = Object.freeze([]);
 const NO_WORK_WORKERS: Readonly<{ needsYou: readonly WorkItem[]; running: readonly WorkItem[] }> = Object.freeze({
     needsYou: Object.freeze([]) as readonly WorkItem[],
@@ -2189,6 +2191,9 @@ export function useSessionComposerController({
         silentKeys: new Set(standstill?.silent.map(agent => agent.key)), stopped: standstill !== null,
         turnStopped, heldResults,
     }) : null, [embedded, heldResults, sessionWorkSources?.leadStatus, standstill, turnStopped, workProjection]);
+    const { openItem, canOpenItem } = useSessionWorkOpeners({ sessionId, serverId: sessionRouteServerId, scopeId: pane?.scopeId ?? '',
+        subagents: sessionWorkSources?.agentActivity.subagents ?? NO_SUBAGENTS, agentActivity: sessionWorkSources?.agentActivity });
+    const openHelper = useEventCallback((item: WorkItem) => canOpenItem(item) ? openItem(item) : openSessionWork());
     const standstillNote = React.useMemo(() => everyoneStopped ? <WorkStandstillNote /> : undefined, [everyoneStopped]);
     const workSummary = workProjection?.summary;
     // Helpers are Sessions of their own, so another Agent taking this chat leaves them where they are.
@@ -8414,7 +8419,7 @@ export function useSessionComposerController({
                 <SessionWorkerQuestion scopeId={pane?.scopeId ?? null} sources={sessionWorkSources} needsYou={workWorkers.needsYou}
                     leadAsks={unansweredQuestionRequests.length + unansweredPermissionRequests.length > 0} />
             ) : null}
-            {workAgentsLine && !isVoiceComposer && !handingOver ? <SessionWorkAgentsLine line={workAgentsLine} onOpen={openSessionWork}
+            {workAgentsLine && !isVoiceComposer && !handingOver ? <SessionWorkAgentsLine line={workAgentsLine} onOpen={openSessionWork} onOpenItem={openHelper}
                 stopAll={helpersStopAll} /> : null}
             </SessionComposerCardStack>
             {readAlong ? <SessionReadAlongFooter name={readAlong.ownerName} onWrite={readAlong.write} /> : <SessionComposerAgentInput

@@ -195,6 +195,8 @@ export type WorkItem = Readonly<{
     key: string;
     kind: WorkItemKind;
     title: string;
+    /** Nobody gave it a name: its title is its folder or a general word. */
+    unnamed?: true;
     /** The Agent whose mark the row carries, when known. */
     agentId: string | null;
     /** Quiet secondary facts in reading order (what it is doing, "reports to …", "7 of 12"; a machine only when it differs from the lead's). */
@@ -325,6 +327,8 @@ export type WorkReportSessionSource = Readonly<{
     /** The Session it reports to (`manager.sessionId`), or null for a root. */
     managerSessionId: string | null;
     title: string;
+    /** The title is its folder or a general word, not a name somebody gave it. */
+    unnamed?: true;
     agentId: string | null;
     /** Where it runs, only when that differs from the lead's machine. */
     facts: readonly string[];
@@ -540,6 +544,7 @@ function projectReportSessions(
                 key,
                 kind: 'session',
                 title: source.title,
+                ...(source.unnamed ? { unnamed: true } : {}),
                 agentId: source.agentId,
                 facts: readFacts(source, parentKey ? parentKey.slice('session:'.length) : null),
                 ...(source.activity && (status.attentionType === 'decision' || status.attentionType === 'approval') ? { asks: source.activity } : {}),
@@ -735,6 +740,7 @@ export function projectWork(input: WorkProjectionInput, previous?: WorkProjectio
             ...(cause ? { cause } : {}),
             kind: entry.kind === 'execution_run' ? 'background_run' : 'agent',
             title: entry.title,
+            ...(entry.title === t('runPage.untitledRun') ? { unnamed: true } : {}),
             ...timeline,
             agentId: entry.backendId ?? null,
             facts: entry.metaDetail ? [entry.metaDetail] : [],
@@ -876,7 +882,7 @@ function retainWorkItems(next: readonly WorkItem[], previous: readonly WorkItem[
         if (!old) return item;
         const projectCommands = item.projectCommands && old.projectCommands
             ? retainWorkItems(item.projectCommands, old.projectCommands) : item.projectCommands;
-        if (item.kind === old.kind && item.title === old.title && item.agentId === old.agentId
+        if (item.kind === old.kind && item.title === old.title && item.unnamed === old.unnamed && item.agentId === old.agentId
             && item.machineId === old.machineId
             && item.parentKey === old.parentKey && item.level === old.level && item.operation === old.operation
             && item.managerSessionId === old.managerSessionId

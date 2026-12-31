@@ -37,7 +37,7 @@ import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import type { Session } from '@/sync/domains/state/storageTypes';
 
 import { useSeededClientSessions } from './useSeededClientSessions';
-import { WorkAfterStopScene } from './WorkAfterStopScene';
+import { WorkAfterStopScene, WorkNamesScene } from './WorkAfterStopScene';
 import { WorkCrewScene } from './WorkCrewScene';
 
 /**
@@ -49,6 +49,7 @@ import { WorkCrewScene } from './WorkCrewScene';
  * failed after a short wait, so Send shows its sending and results states.
  * `?scene=crew` (`&guest=1`, `&pieces=1`) draws a Crew at work with "Stop all agents". `?phone=1` draws the phone width.
  * `?scene=stopped` draws the line above the message field after a Stop of the lead, at the composer's width.
+ * `?scene=line` draws that line while a job goes on, with its helpers by name.
  * No RPC: the group scene's Send goes through the real approval path and fails without a Machine.
  */
 
@@ -394,11 +395,12 @@ export default function WorkNeedsYouSpecimen() {
   return (
     <ScrollView contentContainerStyle={styles.page}>
       <View
-        style={phone ? styles.phoneColumn : params.scene === 'stopped' ? styles.composer : styles.workPane}
+        style={phone ? styles.phoneColumn : params.scene === 'stopped' || params.scene === 'line' ? styles.composer : styles.workPane}
         testID="work-needs-you"
       >
         {params.scene === 'results' ? <ResultsScene />
           : params.scene === 'stopped' ? <WorkAfterStopScene serverId={serverId} />
+          : params.scene === 'line' ? <WorkNamesScene />
           : params.scene === 'crew' ? <WorkCrewScene serverId={serverId} guest={params.guest === '1'} pieces={params.pieces === '1'} />
             : <GroupScene />}
       </View>
