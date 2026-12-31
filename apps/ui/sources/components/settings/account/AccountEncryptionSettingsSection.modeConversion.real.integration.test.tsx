@@ -1,4 +1,7 @@
 import 'fake-indexeddb/auto';
+// Register the web transport and route presentation mocks before App imports.
+import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
+import { getAccountSettingsRouteRouterMockRef, installAccountSettingsRouteModuleMocks } from '@/__tests__/routes/(app)/settings/accountSettingsRouteTestHelpers';
 import { AccountEncryptionMigrateBlockersResponseSchema } from '@happier-dev/protocol/account/encryptionMigrate';
 import { CHANNEL_DELIVERIES_COLLECTION_ID, CONVERSATION_CORE_PLUGIN_ID_V1 } from '@happier-dev/protocol/actions/channelManagementActionIdsV1';
 import { readAccountEncryptionOffAtMsV1 } from '@happier-dev/protocol/account/encryptionOffStatementV1';
@@ -58,11 +61,9 @@ import { parseTokenPayload } from '@/utils/auth/parseToken';
 import type { Encryption } from '@/sync/encryption/encryption';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
-import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { installPasswordKdfWorkerBoundary } from '@/dev/testkit/mocks/passwordKdfWorker';
 import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
-import { getAccountSettingsRouteRouterMockRef, installAccountSettingsRouteModuleMocks } from '@/__tests__/routes/(app)/settings/accountSettingsRouteTestHelpers';
 import { normalizePluginAccountCollectionContractV1,
     type PluginAccountCollectionContributionV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import { createAccountPluginDataStorageHost } from '../../../../../cli/src/plugins/runtime/context/accountPluginDataStorage';
@@ -1533,10 +1534,11 @@ it('gives the Home a statement of the person\'s choice that only the Account\'s 
                 expect(await saved()).toMatchObject({ custody: 'historical', encryptionOffAtMs: first });
                 await toggle(true);
                 expect(await readStatement()).toBeNull();
-                expect(await saved()).toMatchObject({ encryptionOffAtMs: first });
+                // Reactivating retained keys advances the saved time even while the clock stands still.
+                const reenabledAt = Number(first) + 1;
+                expect(await saved()).toMatchObject({ encryptionOffAtMs: reenabledAt });
                 await toggle(false);
-                // The clock stood still, and the second choice still counts as the newer one.
-                expect(await readStatement()).toBe(Number(first) + 1);
+                expect(await readStatement()).toBe(reenabledAt + 1);
             });
         } finally { clock.mockRestore(); }
     }, 'recovery', undefined, secret);
