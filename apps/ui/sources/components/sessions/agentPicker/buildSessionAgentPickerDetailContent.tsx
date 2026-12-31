@@ -72,6 +72,7 @@ type SessionAgentPickerDetailContentParams = Readonly<{
     nativeSourceLabel?: NewSessionEngineOptionDetailProps['nativeSourceLabel'];
     includeConfiguredDefaultModel?: boolean;
     canonicalReasoningEffort?: boolean;
+    agentAndModelOnly?: boolean;
     onSelectionChange: (selection: SessionAgentPickerSelection) => void;
 }>;
 
@@ -138,6 +139,7 @@ function SessionAgentPickerDetailContent(params: SessionAgentPickerDetailContent
             selectedSessionModeId={params.selection.sessionModeId}
             selectedConfigOverrides={params.selection.configOverrides}
             canonicalReasoningEffort={params.canonicalReasoningEffort}
+            agentAndModelOnly={params.agentAndModelOnly}
             reconcileSelection={params.reconcileSelection}
             favoriteModelSelections={params.favoriteModelSelections ?? []}
             onToggleFavoriteModel={params.onToggleFavoriteModel}

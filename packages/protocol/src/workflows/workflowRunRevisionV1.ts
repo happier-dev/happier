@@ -1,16 +1,18 @@
+import { backendTargetKeysMatch } from '../backends/targets/backendTargetRefV2.js';
+import { projectSessionModelRefToExecutionModelSelection, readSessionModelRefProviderConnectionId } from '../providers/selection/v2.js';
+import { readAuthoredSessionModelSelection } from '../teams/credentials/sessionBindingIntentV1.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
 import { sameStrictJsonValue, type JsonValue } from '../json/strictJsonValue.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { readSessionModelRefProviderConnectionId } from '../providers/selection/v2.js';
-import { readAuthoredSessionModelSelection } from '../teams/credentials/sessionBindingIntentV1.js';
 import { ResolvedRoleV1Schema } from '../prompts/roles/rolesV1.js';
 import { z } from '../zodRuntimePolicy.js';
 import { WorkflowMaterializedLeafV1Schema, type WorkflowAcceptedSnapshotV1, type WorkflowMaterializedLeafV1 } from './workflowDefinitionV1.js';
 import { rewriteWorkflowBlocks } from './workflowDefinitionEditV1.js';
 import type { WorkflowRunRevisionRangeV1 } from './workflowRunStorageV1.js';
+import { listWorkflowAcceptedLeafSelectionsV1, readWorkflowEngineChoiceV1, resolveWorkflowStepSelectionV1 } from './workflowStepSelectionV1.js';
 import { WorkflowBlockIdSchema } from './workflowReferenceV1.js';
-import { WorkflowRunRevisionAttributionV1Schema, WorkflowRunRevisionHistoryEntryV1Schema, WorkflowRunStepSettingsV1Schema, type WorkflowRunStepSettingsV1 } from './workflowRunStepSettingsV1.js';
+import { WorkflowRunRevisionAttributionV1Schema, WorkflowRunRevisionHistoryEntryV1Schema, WorkflowRunStepSettingsV1Schema, type WorkflowRunEditedEngineV1, type WorkflowRunStepSettingsV1 } from './workflowRunStepSettingsV1.js';
 export { WorkflowRunStepSettingsV1Schema, type WorkflowRunStepSettingsV1 } from './workflowRunStepSettingsV1.js';
 import {
   type WorkflowActionLeafV1,
@@ -39,6 +41,11 @@ export const WorkflowRunEditedLeafV1Schema = lazyZodSchema(() => z.strictObject(
   admittedPresetSecretBindingsV1: WorkflowMaterializedLeafV1Schema.shape.admittedPresetSecretBindingsV1,
 }));
 export type WorkflowRunEditedLeafV1 = z.infer<typeof WorkflowRunEditedLeafV1Schema>;
+
+export function canReplaceWorkflowRunLeafEngineV1(leaf: WorkflowMaterializedLeafV1 | undefined): leaf is WorkflowMaterializedLeafV1 & { kind: 'step' } {
+  return leaf?.kind === 'step' && !leaf.engineBindings && !leaf.participantBindings && !leaf.sessionBindings
+    && !leaf.initialTriggers?.length && !leaf.role?.automations?.length;
+}
 
 export function readWorkflowRunEditedLeafV1(leaf: WorkflowMaterializedLeafV1): WorkflowRunEditedLeafV1 {
   const selection = Object.fromEntries(Object.keys(WorkflowRunEditedLaunchV1Schema.shape)
@@ -267,4 +274,110 @@ export function compareWorkflowRunDefinitionRevisionV1(
   }
   const projected = projectWorkflowRunDefinitionRevisionV1(accepted, steps);
   return sameStrictJsonValue(projected, edited, sameOptions) ? { kind: 'settings', steps } : { kind: 'unsupported_change' };
+}
+
+function comparableModel(launch: Parameters<typeof readAuthoredSessionModelSelection>[0]) {
+  const model = readAuthoredSessionModelSelection(launch);
+  return model ? projectSessionModelRefToExecutionModelSelection(model.ref) : null;
+}
+
+type StepExecution = WorkflowStep['execution'];
+type StepSettings = Extract<WorkflowRunStepSettingsV1, { kind: 'step' }>;
+type Engine = Omit<WorkflowRunEditedLeafV1, 'sourceKey' | 'blockId'>;
+
+function readRequest(defaults: WorkflowDefinitionV1['defaults'], execution: StepExecution,
+  fallback?: WorkflowMaterializedLeafV1['selection']['agentTarget']) {
+  const engine = readWorkflowEngineChoiceV1(defaults, execution);
+  if (engine && !('roleId' in engine)) return undefined;
+  const { selection } = resolveWorkflowStepSelectionV1({ purpose: 'authoring', defaults, step: execution });
+  return { roleId: engine?.roleId, agent: selection.agentTarget ?? fallback, model: comparableModel(selection) };
+}
+
+function matchesRequest(choice: Engine, { roleId, agent, model }: NonNullable<ReturnType<typeof readRequest>>) {
+  return choice.role?.roleId === roleId && (roleId !== undefined || (
+    (agent === undefined || (agent !== null && choice.selection.agentTarget != null
+      && backendTargetKeysMatch(choice.selection.agentTarget, agent)))
+    && sameStrictJsonValue(model, comparableModel(choice.selection))
+  ));
+}
+
+export function createWorkflowRunHeldEngineChoicesV1(
+  launchLeaves: readonly WorkflowMaterializedLeafV1[],
+  editedLeaves: Iterable<WorkflowRunEditedLeafV1>,
+  defaults: WorkflowDefinitionV1['defaults'],
+) {
+  const birthBySource = new Map<string, Map<string, WorkflowMaterializedLeafV1>>();
+  const placements: {
+    target: WorkflowMaterializedLeafV1['executionTarget'];
+    immutableSelection: ReturnType<typeof readWorkflowRunUneditedSelectionV1>;
+    choices: Engine[];
+  }[] = [];
+  const findPlacement = (leaf: WorkflowMaterializedLeafV1) => {
+    const immutableSelection = readWorkflowRunUneditedSelectionV1(leaf.selection);
+    return placements.find(placement => sameStrictJsonValue(placement.target, leaf.executionTarget)
+      && sameStrictJsonValue(placement.immutableSelection, immutableSelection, sameOptions));
+  };
+  const remember = (leaf: WorkflowMaterializedLeafV1, { sourceKey: _source, blockId: _block, ...engine }: WorkflowRunEditedLeafV1) => {
+    let placement = findPlacement(leaf);
+    if (!placement) {
+      placement = { target: leaf.executionTarget, immutableSelection: readWorkflowRunUneditedSelectionV1(leaf.selection), choices: [] };
+      placements.push(placement);
+    }
+    if (!placement.choices.some(held => sameStrictJsonValue(held, engine, sameOptions))) placement.choices.push(engine);
+  };
+  for (const birth of launchLeaves) {
+    const source = birthBySource.get(birth.sourceKey) ?? new Map<string, WorkflowMaterializedLeafV1>();
+    source.set(birth.blockId, birth);
+    birthBySource.set(birth.sourceKey, source);
+    for (const donor of listWorkflowAcceptedLeafSelectionsV1(birth)) {
+      if (donor.kind === 'step' && !donor.initialTriggers?.length && !donor.role?.automations?.length) {
+        remember(donor, readWorkflowRunEditedLeafV1(donor));
+      }
+    }
+  }
+  for (const donor of editedLeaves) {
+    const birth = birthBySource.get(donor.sourceKey)?.get(donor.blockId);
+    if (birth) remember(birth, donor);
+  }
+
+  return (original: WorkflowMaterializedLeafV1 & { kind: 'step' }, previous: WorkflowRunEditedLeafV1 | undefined) => {
+    const candidates = findPlacement(original)?.choices.filter(choice =>
+      workflowRunStepSignInMatchesV1(previous ?? original, choice)) ?? [];
+    const select = (execution: StepExecution, offered?: WorkflowRunEditedLeafV1) => {
+      const request = readRequest(defaults, execution, previous?.selection.agentTarget ?? original.selection.agentTarget);
+      if (!request) return undefined;
+      let held: Engine | undefined;
+      for (const choice of candidates) {
+        if (!matchesRequest(choice, request)) continue;
+        if (offered && !sameStrictJsonValue(offered, { ...choice, sourceKey: '$root', blockId: original.blockId }, sameOptions)) continue;
+        if (held) return undefined;
+        held = choice;
+      }
+      return held;
+    };
+
+    const resolve = (execution: StepExecution, offered?: WorkflowRunEditedLeafV1): WorkflowRunEditedLeafV1 | undefined => {
+      const held = select(execution, offered);
+      return held && { ...held, sourceKey: '$root', blockId: original.blockId };
+    };
+
+    return {
+      resolve,
+      project(block: WorkflowStep, current: StepSettings) {
+        const { sourceKey: _source, blockId: _block, ...currentChoice } = previous ?? readWorkflowRunEditedLeafV1(original);
+        const operands: WorkflowRunEditedEngineV1[] = [];
+        for (const choice of candidates) {
+          if (sameStrictJsonValue(choice, currentChoice, sameOptions)) continue;
+          const operand: WorkflowRunEditedEngineV1 = choice.role ? { roleId: choice.role.roleId } : {
+            agentTarget: choice.selection.agentTarget ?? undefined,
+            modelSelection: readAuthoredSessionModelSelection(choice.selection) ?? null,
+          };
+          const edited = projectWorkflowRunStepSettingsV1(block, { ...current, engine: operand });
+          if (edited.kind !== 'step' || select(edited.execution) !== choice) continue;
+          operands.push(operand);
+        }
+        return operands;
+      },
+    };
+  };
 }

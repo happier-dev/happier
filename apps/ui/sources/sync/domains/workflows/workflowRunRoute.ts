@@ -42,6 +42,16 @@ export function createWorkflowRunAgainRoute(runId: string, serverId: string): Re
     return `${createWorkflowRunRoute(runId, serverId)}&runAgain=1`;
 }
 
+/** The Workflow editor on a Run that is going on; a Run's own reader never opens there. */
+export function createWorkflowRunStepsRoute(runId: string, serverId?: string | null): ReturnType<typeof createWorkflowRunRoute> {
+    const route = createWorkflowRunRoute(runId, serverId);
+    return `${route}${route.includes('?') ? '&' : '?'}changeSteps=1`;
+}
+
+export function readWorkflowRunStepsIntent(params: Readonly<Record<string, unknown>>): boolean {
+    return routeParam(params.changeSteps) === '1';
+}
+
 export function readWorkflowRunAgainIntent(params: Readonly<Record<string, unknown>>): boolean {
     return routeParam(params.runAgain) === '1';
 }
@@ -84,7 +94,7 @@ export function readWorkflowRunRouteTarget(href: unknown): Readonly<{ runId: str
     const target = readWorkflowRunTarget({ runId, ...(search.has('target') ? { target: search.get('target') } : {}),
         ...(search.has('automationId') ? { automationId: search.get('automationId') } : {}) });
     // An invocation link in the managed Run peek must not replace its body with a different reader.
-    if (target?.kind !== 'managed') return null;
+    if (target?.kind !== 'managed' || search.has('changeSteps')) return null;
     const invocationId = search.get('invocationId');
     return { runId, invocationId: invocationId && invocationId.length > 0 ? invocationId : null };
 }

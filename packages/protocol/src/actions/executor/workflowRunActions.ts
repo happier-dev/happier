@@ -1,9 +1,9 @@
 import { readAdmittedAgentStarterV1 } from './admittedAgentStarter.js';
 import { WORKFLOW_RUN_UPDATE_ACTION_ID_V1 } from '../actionIds.js';
 import { WorkflowRunUpdateResultV1Schema, type WorkflowRunUpdateResultV1 } from '../../workflows/actionsV1.js';
-import { compareWorkflowRunDefinitionRevisionV1, createWorkflowRunRevisionHistoryV1, projectWorkflowRunEditedLeafV1, readWorkflowRunEditedLeafV1, readWorkflowRunStarterAccountIdV1,
+import { canReplaceWorkflowRunLeafEngineV1, compareWorkflowRunDefinitionRevisionV1, createWorkflowRunHeldEngineChoicesV1, createWorkflowRunRevisionHistoryV1, projectWorkflowRunEditedLeafV1, readWorkflowRunEditedLeafV1, readWorkflowRunStarterAccountIdV1,
   readWorkflowRunStepSettingsV1, workflowRunUpdateRequestDigestV1,
-  readWorkflowRunUneditedSelectionV1, readWorkflowRunActionLiteralInputsV1, type WorkflowRunEditedLeafV1 } from '../../workflows/workflowRunRevisionV1.js';
+  readWorkflowRunUneditedSelectionV1, type WorkflowRunEditedLeafV1 } from '../../workflows/workflowRunRevisionV1.js';
 import { workflowRunRevisionRecordIdV1, type WorkflowRunRevisionRecordV1 } from '../../workflows/workflowRunStorageV1.js';
 import type { WorkflowArtifactRevisionV1 } from '../../workflows/workflowIdsV1.js';
 import { BrowserCommandDispatchResultV1Schema, BrowserOpenViewCommandV1Schema, BrowserSetViewportCommandV1Schema } from '../../browser/control/v1.js';
@@ -842,7 +842,10 @@ async function assertRunControllerAuthority(
     }
   }
 
-  assertRunResourceRestriction(args.context, { machineId: accepted.machineId, project: accepted.workspaceTarget.project }, host.normalizeAbsolutePath);
+  // The Get action already checks the target before reading any Run content it returns.
+  if (args.actionId !== 'workflow.run.get') {
+    assertRunResourceRestriction(args.context, { machineId: accepted.machineId, project: accepted.workspaceTarget.project }, host.normalizeAbsolutePath);
+  }
 
   if (args.context.surface === 'agent') {
     const leaves = await readWorkflowAcceptedAgentStartLeavesV1(accepted);
@@ -4523,31 +4526,56 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
   const readRunEditor = async (
     opened: OpenedWorkflowRunContent,
     callerAccess: ReturnType<typeof projectRunCallerAccess>,
-    context: ActionExecutorContext,
+    args: WorkflowActionExecuteArgs<'workflow.run.get'>,
     revision: number,
     history: Awaited<ReturnType<typeof readDefinitionHistory>>,
     entries: ReturnType<Awaited<ReturnType<typeof readDefinitionHistory>>['projectHistory']>,
   ): Promise<WorkflowRunEditorV1> => {
     const { accepted, accountId, snapshot } = opened;
-    const origin = 'origin' in accepted ? accepted.origin : undefined;
-    if (!callerAccess.canEdit || await readRunEditorAccountId(context) !== readWorkflowRunStarterAccountIdV1(origin, accountId)) {
+    if (!callerAccess.canEdit) {
       return { kind: 'unavailable', reason: 'run_access_denied' };
     }
-    if (snapshot.run.state !== 'running' && snapshot.run.state !== 'claimed') {
+    if (accepted.machineId === null || (snapshot.run.state !== 'running' && snapshot.run.state !== 'claimed')) {
       return { kind: 'unavailable', reason: 'ineligible_state' };
     }
+    try {
+      await assertRunControllerAuthority(args, accepted, deps);
+    } catch (error) {
+      if (!parseActionExecuteFailure(error)) throw error;
+      return { kind: 'unavailable', reason: 'run_access_denied' };
+    }
+    const actor = await readRunEditorAccountId(args.context);
+    const starter = readWorkflowRunStarterAccountIdV1(accepted.origin, accountId);
     const definition = history.projectDefinition(revision, accepted.authoredDefinition);
+    const launchLeaves = accepted.materializedLeaves;
+    const rootLeaves = new Map(launchLeaves.filter(leaf => leaf.sourceKey === '$root').map(leaf => [leaf.blockId, leaf]));
     const lastEdits = new Map(entries.flatMap(entry => entry.blockIds.map(blockId => [blockId, entry.attribution] as const)));
     const steps: Extract<WorkflowRunEditorV1, { kind: 'available' }>['steps'] = [];
-    for (const block of walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition))) {
-      if (block.kind !== 'action') continue;
-      const editableFields = readWorkflowRunEditableLiteralInputNamesV1(block.actionId);
-      if (editableFields.length === 0) continue;
-      const authoredLiterals = readWorkflowRunActionLiteralInputsV1(block);
-      const literalInputNames = editableFields.filter(field => Object.hasOwn(authoredLiterals, field));
-      if (literalInputNames.length === 0) continue;
+    const blocks = walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition));
+    const mayBringLaunchChoices = actor === accountId && actor === starter;
+    const heldEngineChoices = mayBringLaunchChoices ? undefined : createWorkflowRunHeldEngineChoicesV1(
+      launchLeaves, history.readMaterializedChoices(), accepted.authoredDefinition.defaults);
+    for (const block of blocks) {
+      const settings = readWorkflowRunStepSettingsV1(block);
+      if (!settings) continue;
+      const fields: typeof steps[number]['fields'] = [];
+      let heldEngines: typeof steps[number]['heldEngines'];
+      if (block.kind === 'step' && settings.kind === 'step') {
+        fields.push('instructions');
+        const original = rootLeaves.get(block.id);
+        if (canReplaceWorkflowRunLeafEngineV1(original)) {
+          const held = heldEngineChoices?.(original, history.readChanges(revision, '$root', block.id).leaf).project(block, settings);
+          if (mayBringLaunchChoices || held?.length) fields.push('engine');
+          if (held?.length) heldEngines = held;
+        }
+      }
+      fields.push('timeLimit', 'retryLimit');
+      const literalInputNames = block.kind === 'action' ? readWorkflowRunEditableLiteralInputNamesV1(block, actor === starter) : [];
+      if (literalInputNames.length > 0) fields.push('literalInputs');
       const lastEdit = lastEdits.get(block.id);
-      steps.push({ blockId: block.id, fields: ['literalInputs'], literalInputNames, remainingPieces: null,
+      steps.push({ blockId: block.id, fields, remainingPieces: null,
+        ...(literalInputNames.length === 0 ? {} : { literalInputNames: [...literalInputNames] }),
+        ...(heldEngines === undefined ? {} : { heldEngines }),
         ...(lastEdit === undefined ? {} : { lastEdit }) });
     }
     return { kind: 'available', revision, definition, steps };
@@ -6414,13 +6442,22 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       const repeatSettings = readWorkflowRunRepeatSettings(checkpoint);
       const callerAccess = projectRunCallerAccess(snapshot.keyCensus, historyOnly);
       let editRead: { editor: WorkflowRunEditorV1;
-        definitionRevisionHistory: ReturnType<Awaited<ReturnType<typeof readDefinitionHistory>>['projectHistory']> } | undefined;
+        definitionRevisionHistory?: ReturnType<Awaited<ReturnType<typeof readDefinitionHistory>>['projectHistory']> } | undefined;
       if (args.input.includeEditableSteps === true) {
-        const revision = Number(checkpoint?.definitionRevision ?? 0);
-        const history = await readDefinitionHistory(opened, revision, args.context.signal);
-        const definitionRevisionHistory = history.projectHistory(revision);
-        const editor = await readRunEditor(opened, callerAccess, args.context, revision, history, definitionRevisionHistory);
-        editRead = { editor, definitionRevisionHistory };
+        if (historyOnly) {
+          editRead = { editor: { kind: 'unavailable', reason: 'run_access_denied' } };
+        } else {
+          const revision = Number(checkpoint?.definitionRevision ?? 0);
+          const history = await readDefinitionHistory(opened, revision, args.context.signal).catch(() => {
+            args.context.signal?.throwIfAborted();
+            return undefined;
+          });
+          if (history) {
+            const definitionRevisionHistory = history.projectHistory(revision);
+            const editor = await readRunEditor(opened, callerAccess, args, revision, history, definitionRevisionHistory);
+            editRead = { editor, definitionRevisionHistory };
+          }
+        }
       }
       let result: unknown;
       let finalProducer: ReturnType<typeof projectWorkflowFinalResultProducerV1> | undefined;
@@ -6713,10 +6750,12 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
             projectionOnly: true, includeUsage: false, display,
             ...(args.context.accountMadeRunContentOnly ? { accountMadeOnly: true } : {}),
           });
-          const checkpoint = openSnapshotCheckpoint({ runId: input.runId, accountId: opened.accountId, enc: opened.enc,
-            checkpointEnvelope: opened.snapshot.checkpointEnvelope });
-          const revision = Number(checkpoint?.definitionRevision ?? 0);
-          definitionRevisionHistory = (await readDefinitionHistory(opened, revision, args.context.signal)).projectHistory(revision);
+          if (!opened.historyOnly) {
+            const checkpoint = openSnapshotCheckpoint({ runId: input.runId, accountId: opened.accountId, enc: opened.enc,
+              checkpointEnvelope: opened.snapshot.checkpointEnvelope });
+            const revision = Number(checkpoint?.definitionRevision ?? 0);
+            definitionRevisionHistory = (await readDefinitionHistory(opened, revision, args.context.signal)).projectHistory(revision);
+          }
         }
         const result = WorkflowActionOutputSchemasV1[args.actionId].parse({
           invocations: page.invocations,

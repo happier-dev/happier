@@ -4183,6 +4183,330 @@ describe("workflowRunService (integration)", () => {
         }
     });
 
+    it.each([
+        "returns held choices",
+        "checks agent controller authority",
+        "reads retained history",
+        "keeps the Run readable when history storage fails",
+        "honors cancellation when history storage fails",
+    ] as const)(
+        "opens a running Workflow editor and %s", async scenario => {
+        const [{ createWorkflowCoordinator }, { DurableWorkflowCoordinatorStore }, { createWorkflowAcceptedAuthorizationCurrentness }, { WorkflowRunGetResultV1Schema }] = await Promise.all([
+            import("../../../../cli/src/daemon/workflows/coordinator"),
+            import("../../../../cli/src/daemon/workflows/production"),
+            import("../../../../cli/src/daemon/workflows/daemonRuntime"),
+            import("@happier-dev/protocol/workflows/actionsV1"),
+        ]);
+        const { roleInstructionsFromTextV1 } = await import("@happier-dev/protocol/prompts/roles/roleInstructionsV1");
+        const { buildBackendTargetKeyV2 } = await import("@happier-dev/protocol/backends/targets/backendTargetRefV2");
+        const { createActionExecutor } = await import("@happier-dev/protocol/actions/actionExecutor");
+        const { getActionSpec } = await import("@happier-dev/protocol/actions/actionSpecs");
+        const { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } = await import("@happier-dev/protocol/actions/actionCatalog");
+        const { createUnavailableActionTransportDeps } = await import("../../../../cli/src/testkit/actionTransportDeps");
+        const { MACHINE_LIST_ACTION_ID_V1 } = await import("@happier-dev/protocol/actions/actionIds");
+        const seeded = { ...await seed(), machineId: randomUUID() };
+        const editor = await seed();
+        const viewer = await seed();
+        const team = await db.team.create({ data: { name: "Run editors" } });
+        try {
+            await db.teamMembership.createMany({ data: [
+                { teamId: team.id, accountId: seeded.accountId, role: "admin" },
+                ...[editor, viewer].map(({ accountId }) => ({ teamId: team.id, accountId, role: "member" as const })),
+            ] });
+            const artifact = await db.artifact.create({ data: { id: randomUUID(), accountId: seeded.accountId,
+                header: new Uint8Array(), body: new Uint8Array(), dataEncryptionKey: new Uint8Array() } });
+            await db.artifactGrant.createMany({ data: [
+                { principalKind: "team", artifactId: artifact.id, teamId: team.id,
+                    accessLevel: "view", createdByAccountId: seeded.accountId },
+                { principalKind: "account", artifactId: artifact.id, accountId: editor.accountId,
+                    accessLevel: "edit", createdByAccountId: seeded.accountId },
+            ] });
+            const keyPair = tweetnacl.sign.keyPair();
+            const installationId = randomUUID();
+            await createTrustedMachineInstallation({ ...seeded, installationId, keyPair });
+            const runId = randomUUID();
+            const rootId = randomUUID();
+            const workspace = { machineId: seeded.machineId, directory: "/repo", checkoutRootPath: "/repo" };
+            const [step] = definition.blocks;
+            const held = { ...step!, execution: { conversation: {
+                kind: "existing_session" as const, sessionId: seeded.sessionId, machineId: seeded.machineId,
+            } } };
+            const roleId = "reviewer";
+            const following = { ...held, id: "following", retry: { maxAttempts: 1, allowSideEffects: true as const } };
+            const donor = { ...held, id: "donor", execution: { roleId, ...held.execution } };
+            const action = { kind: "action" as const, id: "inventory", actionId: MACHINE_LIST_ACTION_ID_V1, input: {} };
+            const authored: WorkflowDefinitionV1 = { ...definition, blocks: [held, following, donor, action], roles: [{
+                roleId, name: "Run reviewer", runsAs: { kind: "session" },
+                engine: { agentTargetKey: buildBackendTargetKeyV2(definition.defaults.agentTarget) },
+                instructions: roleInstructionsFromTextV1("Check the held review criteria."),
+            }] };
+            const materializationEffects = {
+                resolveTargetAvailability: async () => true,
+                readActionContract: async () => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(action.actionId))),
+            };
+            const base = await acceptedSnapshotFixture({ ...seeded, definition: authored, effects: materializationEffects });
+            const snapshot = { ...base, source: { kind: "inline" as const, sourceArtifactId: artifact.id }, visibleTeamId: team.id };
+            const sealed = sealWorkflowRunAcceptedEnvelopesV1({ mode: "plain", accountId: seeded.accountId, runId,
+                acceptedSnapshot: snapshot });
+            await admitWorkflowRun({ ...seeded, runId, sourceArtifactId: artifact.id, visibleTeamId: team.id,
+                origin: { kind: "direct" }, ...sealed });
+            const claim = await claimAutomationRun({ ...seeded, scope: "workflow", leaseDurationMs: 60_000,
+                claimRequest: { machineInstallationId: installationId, nonce: randomUUID(), expiresAt: new Date(Date.now() + 60_000) } });
+            if (claim.run?.id !== runId) throw new Error("Missing Workflow claim");
+            const initialized = await initializeWorkflowRunExecution({ ...seeded, runId, parentAttempt: claim.run.attempt,
+                expectedRevision: claim.run.revision, rootLifecycle: "running",
+                checkpointEnvelope: checkpointEnvelope(seeded.accountId, runId, rootId, 1n, 0),
+                rootInvocation: { id: rootId, contentEnvelope: progressEnvelope({ ...seeded, runId, id: rootId,
+                    sequence: 0n, parentRecordId: null, memberOrdinal: 0n }) } });
+            const [ownerHttp, editorHttp, viewerHttp] = await Promise.all([seeded, editor, viewer]
+                .map(({ accountId }) => createReviewStorageApp(accountId)));
+            const path = "/v3/automations/runs/workflow-storage";
+            type Operation = import("../../../../cli/src/daemon/workflows/workflowRunStorageClient").WorkflowRunStorageOperation;
+            const storageFor = (reader: typeof ownerHttp, machine = false) => ({ execute: async (operation: Operation) => {
+                const body = machine ? { ...operation, publisherMachineId: seeded.machineId } : operation;
+                const response = await reader.app.inject({ method: "POST", url: path, payload: body, headers: { ...reader.headers,
+                    ...(machine ? { [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: createSignedPluginInstallationPublisherHeader({
+                        keyPair, machineId: seeded.machineId, installationId, path, body }) } : {}) } });
+                if (response.statusCode !== 200) throw Object.assign(new Error(response.body), {
+                    response: { status: response.statusCode, data: response.json() },
+                });
+                return response.json();
+            } });
+            const witness = await accountCurrentness(seeded.accountId);
+            if (witness.mode !== "plain") throw new Error("Fixture must be plain");
+            const encryption = { witness, runCrypto: { mode: "plain" as const } };
+            const checkpoint = { kind: "happier.workflow-checkpoint.v1" as const, rootRecordId: rootId, nextSequence: "1",
+                frontier: { nextBlockOrdinal: 0, paused: false } };
+            const actionOwner = (accountId: string, storage: ReturnType<typeof storageFor>) => createWorkflowAccountRunActionOwner({
+                resolveAccountId: async () => accountId, storage,
+                definitions: { get: async () => { throw new Error("unexpected_workflow_definition_read"); } },
+                resolveEncryption: async () => ({ kind: "available", witness }),
+                normalizeAbsolutePath: directory => directory, randomBytes: tweetnacl.randomBytes,
+                resolveMaterializationContext: async () => ({ effects: materializationEffects }),
+            });
+            const context = { surface: "ui", authority: "present_user", callerPermissionMode: "safe-yolo" } as const;
+            const read = async (accountId: string, reader: typeof ownerHttp) => WorkflowRunGetResultV1Schema.parse(
+                await actionOwner(accountId, storageFor(reader)).execute({ actionId: "workflow.run.get",
+                    input: { runId, includeEditableSteps: true, includeUsage: false }, context }));
+            const entered = Promise.withResolvers<void>();
+            const release = Promise.withResolvers<void>();
+            const dispatched: Array<{ instructions: string; roleId?: string; timeoutMs?: number; attempts?: number }> = [];
+            let inventoryReads = 0;
+            try {
+                const store = await DurableWorkflowCoordinatorStore.load({ ...seeded, runId, parentAttempt: claim.run.attempt,
+                    rootRecordId: rootId, revision: initialized.run.revision, storage: storageFor(ownerHttp, true), encryption,
+                    checkpoint, authoredDefinition: snapshot.authoredDefinition, definition: snapshot.definition, frozenChildren: snapshot.frozenChildren });
+                const unexpectedAuthorityLookup = async (): Promise<never> => { throw new Error("unexpected external authority lookup"); };
+                const isAcceptedAuthorizationCurrent = createWorkflowAcceptedAuthorizationCurrentness({
+                    accountId: seeded.accountId, listAccountApiTokens: unexpectedAuthorityLookup,
+                    resolveCurrentPluginOccurrenceId: unexpectedAuthorityLookup, isMediatedSourceCurrent: unexpectedAuthorityLookup,
+                });
+                editorHttp.app.forwardWorkflowRunRevisionToMachine = async (accountId, submission) => {
+                    expect(accountId).toBe(seeded.accountId);
+                    expect(submission.target).toEqual({ machineId: seeded.machineId, installationId });
+                    return store.acceptDefinitionRevision(submission, snapshot, isAcceptedAuthorizationCurrent);
+                };
+                ownerHttp.app.forwardWorkflowRunRevisionToMachine = editorHttp.app.forwardWorkflowRunRevisionToMachine;
+                const actionExecutor = createActionExecutor({ ...createUnavailableActionTransportDeps(), machinesList: async () => {
+                    inventoryReads++;
+                    return { items: [] };
+                } });
+                const running = createWorkflowCoordinator({
+                    action: { executor: actionExecutor, buildContext: async () => ({ surface: "cli", authority: "account_automation" }),
+                        observeRun: async () => { throw new Error("Machine list does not launch a Run"); } },
+                    store, rootInvocationRecordId: rootId, resolveWorkspace: async () => ({ ok: true, workspace }),
+                    executeStep: async ({ step, role, beforeInputAdmission, onInputAccepted }) => {
+                        await beforeInputAdmission();
+                        await onInputAccepted({ kind: "session", sessionId: seeded.sessionId, localInputId: randomUUID() });
+                        dispatched.push({ instructions: step.document.text, roleId: role?.roleId,
+                            timeoutMs: step.timeoutMs, attempts: step.retry?.maxAttempts });
+                        if (step.id === "step") {
+                            entered.resolve();
+                            await release.promise;
+                        }
+                        return { kind: "completed", result: "done" };
+                    },
+                }).run({ ...snapshot, runId });
+                void running.then(() => entered.reject(new Error("Run ended before the editor opened")), entered.reject);
+                try {
+                    await entered.promise;
+                    if (scenario === "checks agent controller authority") {
+                        expect((await read(seeded.accountId, ownerHttp)).editor).toMatchObject({ kind: "available", revision: 0 });
+                        const agent = {
+                            surface: "agent", authority: "account_automation", callerPermissionMode: "safe-yolo",
+                            actionCaller: { kind: "session", sessionId: seeded.sessionId, starterDepth: 0, turnDepth: 0 },
+                            defaultSessionId: seeded.sessionId,
+                        } as const;
+                        const unattended = actionOwner(seeded.accountId, storageFor(ownerHttp));
+                        await expect(unattended.execute({ actionId: "workflow.run.update", context: agent,
+                            input: { runId, requestId: randomUUID(), expectedRevision: 0, definition: authored },
+                        })).rejects.toMatchObject({ code: "run_access_denied" });
+                        await expect(unattended.execute({ actionId: "workflow.run.get", context: agent,
+                            input: { runId, includeEditableSteps: true, includeUsage: false },
+                        })).resolves.toMatchObject({ editor: { kind: "unavailable", reason: "run_access_denied" } });
+                        return;
+                    }
+                    const current = await read(editor.accountId, editorHttp);
+                    expect.soft(current.editor).toMatchObject({ kind: "available", revision: 0, definition: authored,
+                        steps: expect.arrayContaining([expect.objectContaining({ blockId: "following",
+                            fields: expect.arrayContaining(["engine"]) })]) });
+                    if (scenario === "returns held choices" && current.editor?.kind === "available") {
+                        expect.soft(current.editor.steps.find(step => step.blockId === "following")?.heldEngines).toEqual([{ roleId }]);
+                    }
+                    expect.soft((await read(viewer.accountId, viewerHttp)).editor)
+                        .toEqual({ kind: "unavailable", reason: "run_access_denied" });
+                    const removedRole = { ...authored, blocks: [held, following, { ...held, id: donor.id }, action] };
+                    await expect(actionOwner(editor.accountId, storageFor(editorHttp)).execute({ actionId: "workflow.run.update", context,
+                        input: { runId, requestId: randomUUID(), expectedRevision: 0, definition: removedRole },
+                    })).resolves.toEqual({ kind: "accepted", revision: 1 });
+                    if (scenario === "keeps the Run readable when history storage fails" ||
+                        scenario === "honors cancellation when history storage fails") {
+                        const controller = scenario === "honors cancellation when history storage fails" ? new AbortController() : undefined;
+                        const storage = storageFor(editorHttp);
+                        const historyFailure = new Error("revision storage unavailable");
+                        let failHistory = true;
+                        const owner = actionOwner(editor.accountId, { execute: async operation => {
+                            if (operation.operation === "run-revisions.read" && failHistory) {
+                                failHistory = false;
+                                controller?.abort(historyFailure);
+                                throw historyFailure;
+                            }
+                            return await storage.execute(operation);
+                        } });
+                        const ordinary = await owner.execute({ actionId: "workflow.run.get", context,
+                            input: { runId, includeUsage: false } });
+                        const editableInput = { runId, includeUsage: false, includeEditableSteps: true };
+                        const editable = owner.execute({ actionId: "workflow.run.get",
+                            input: editableInput, context: { ...context, signal: controller?.signal } });
+                        if (controller) {
+                            await expect(editable).rejects.toBe(historyFailure);
+                            expect(controller.signal.aborted).toBe(true);
+                        } else {
+                            const detail = await editable;
+                            expect(detail).toStrictEqual(ordinary);
+                            expect(detail).not.toHaveProperty("definitionRevisionHistory");
+                            expect(detail).not.toHaveProperty("editor");
+                        }
+                        expect(failHistory).toBe(false);
+                        await expect(owner.execute({ actionId: "workflow.run.get", input: editableInput, context }))
+                            .resolves.toMatchObject({
+                                run: { id: runId, state: "running" },
+                                definitionRevisionHistory: [{ revision: 1, blockIds: [donor.id] }],
+                                editor: { kind: "available", revision: 1, definition: removedRole },
+                            });
+                        return;
+                    }
+                    const choices = await read(editor.accountId, editorHttp);
+                    expect.soft(choices.editor).toMatchObject({ kind: "available", revision: 1, definition: removedRole,
+                        steps: expect.arrayContaining([expect.objectContaining({ blockId: "following",
+                            heldEngines: [{ roleId }] })]) });
+                    const submittedAt = Date.now();
+                    const save = async (actor: { accountId: string }, http: typeof ownerHttp, revision: number,
+                        definition: WorkflowDefinitionV1) => await expect(actionOwner(actor.accountId, storageFor(http)).execute({
+                        actionId: "workflow.run.update", context,
+                        input: { runId, requestId: randomUUID(), expectedRevision: revision, definition },
+                    })).resolves.toEqual({ kind: "accepted", revision: revision + 1 });
+
+                    let nextStep: Extract<WorkflowDefinitionV1["blocks"][number], { kind: "step" }> = following;
+                    let nextAction: Extract<WorkflowDefinitionV1["blocks"][number], { kind: "action" }> = action;
+                    const authoredBlocks = () => ({ ...removedRole, blocks: [held, nextStep, removedRole.blocks[2]!, nextAction] });
+                    let revision = 1;
+                    for (const [actor, http, attempts, timeoutMs, instructions, engine] of [
+                        [seeded, ownerHttp, 2, 20_000, "Starter instructions", { agentTarget: definition.defaults.agentTarget }],
+                        [editor, editorHttp, 3, 15_000, "Editor instructions", { roleId }],
+                    ] as const) {
+                        const opened = await read(actor.accountId, http);
+                        expect(opened.editor).toMatchObject({ kind: "available", revision, steps: expect.arrayContaining([
+                            expect.objectContaining({ blockId: nextStep.id, fields: ["instructions", "engine", "timeLimit", "retryLimit"] }),
+                            expect.objectContaining({ blockId: nextAction.id, fields: ["timeLimit", "retryLimit"] }),
+                        ]) });
+                        nextStep = { ...nextStep, execution: { ...held.execution, ...engine } };
+                        await save(actor, http, revision++, authoredBlocks());
+                        nextStep = { ...nextStep, document: { ...nextStep.document, text: instructions } };
+                        await save(actor, http, revision++, authoredBlocks());
+                        nextStep = { ...nextStep, timeoutMs };
+                        await save(actor, http, revision++, authoredBlocks());
+                        nextStep = { ...nextStep, retry: { ...following.retry, maxAttempts: attempts } };
+                        await save(actor, http, revision++, authoredBlocks());
+                        nextAction = { ...nextAction, timeoutMs };
+                        await save(actor, http, revision++, authoredBlocks());
+                        nextAction = { ...nextAction, retry: { maxAttempts: attempts } };
+                        await save(actor, http, revision++, authoredBlocks());
+                    }
+                    const updated = await read(seeded.accountId, ownerHttp);
+                    const edit = updated.definitionRevisionHistory?.findLast(entry => entry.blockIds.includes(nextStep.id));
+                    expect(edit).toMatchObject({ revision: revision - 2, blockIds: ["following"],
+                        attribution: { editorAccountId: editor.accountId } });
+                    expect(edit?.attribution?.editedAtMs).toBeGreaterThanOrEqual(submittedAt);
+                    expect(edit?.attribution?.editedAtMs).toBeLessThanOrEqual(Date.now());
+                    expect(updated.editor).toMatchObject({ kind: "available", revision, definition: authoredBlocks(),
+                        steps: expect.arrayContaining([expect.objectContaining({ blockId: "following", lastEdit: edit?.attribution })]) });
+                } finally {
+                    release.resolve();
+                    await expect(running).resolves.toMatchObject({ state: "succeeded" });
+                }
+                expect(dispatched).toEqual([
+                    { instructions: "Work" },
+                    { instructions: "Editor instructions", roleId, timeoutMs: 15_000, attempts: 3 },
+                    { instructions: "Work" },
+                ]);
+                expect(inventoryReads).toBe(1);
+                if (scenario === "reads retained history") {
+                    const machineStorage = storageFor(ownerHttp, true);
+                    const finished = await machineStorage.execute({ operation: "get", runId });
+                    const root = await store.refreshRootIndex();
+                    expect(await machineStorage.execute({
+                        operation: "transition", runId, parentAttempt: claim.run.attempt,
+                        accountCurrentness: witness, expectedRevision: finished.run.revision, state: "succeeded",
+                        checkpointEnvelope: finished.checkpointEnvelope, settleCustodyWhenClear: true,
+                        invocationTransitions: [{ id: root.id, expectedLifecycle: root.lifecycle,
+                            expectedContentRevision: root.contentRevision, lifecycle: "completed" }],
+                    })).toMatchObject({ state: "succeeded", workflowCustodyState: "settled" });
+                    const { createSignedAccountContentBinding } = await import("@/testkit/accountEncryption");
+                    await db.account.update({ where: { id: seeded.accountId },
+                        data: { encryptionMode: "e2ee", ...createSignedAccountContentBinding() } });
+                    const current = await accountCurrentness(seeded.accountId);
+                    const revisionReads: Operation[] = [];
+                    const storage = storageFor(ownerHttp);
+                    const retained = createWorkflowAccountRunActionOwner({
+                        resolveAccountId: async () => seeded.accountId,
+                        storage: { execute: async operation => {
+                            if (operation.operation === "run-revisions.read") revisionReads.push(operation);
+                            return await storage.execute(operation);
+                        } },
+                        definitions: { get: async () => { throw new Error("unexpected_workflow_definition_read"); } },
+                        resolveEncryption: async () => ({ kind: "available", witness: current }),
+                        resolveRetainedRunDataKeyOpener: async () => { throw new Error("Plain history needs no opener"); },
+                        normalizeAbsolutePath: directory => directory, randomBytes: tweetnacl.randomBytes,
+                    });
+                    await expect(retained.execute({ actionId: "workflow.run.get", context,
+                        input: { runId, includeUsage: false } })).resolves.toMatchObject({ callerAccess: { historyOnly: true } });
+                    const [detail, invocations] = await Promise.allSettled([
+                        retained.execute({ actionId: "workflow.run.get", context,
+                            input: { runId, includeEditableSteps: true, includeUsage: false } }),
+                        retained.execute({ actionId: "workflow.run.invocations.list", context,
+                            input: { runId, includeDefinitionRevisions: true, limit: 10 } }),
+                    ]);
+                    expect.soft(detail, detail.status === "rejected" ? String(detail.reason) : undefined)
+                        .toMatchObject({ status: "fulfilled", value: {
+                        run: { id: runId, state: "succeeded" }, callerAccess: { historyOnly: true },
+                        editor: { kind: "unavailable", reason: "run_access_denied" } } });
+                    expect.soft(invocations, invocations.status === "rejected" ? String(invocations.reason) : undefined)
+                        .toMatchObject({ status: "fulfilled", value: {
+                        invocations: expect.arrayContaining([expect.objectContaining({ runId })]) } });
+                    expect(revisionReads).toEqual([]);
+                }
+            } finally {
+                await Promise.all([ownerHttp.app.close(), editorHttp.app.close(), viewerHttp.app.close()]);
+            }
+        } finally {
+            await db.artifactGrant.deleteMany({ where: { createdByAccountId: seeded.accountId } });
+            await db.artifact.deleteMany({ where: { accountId: seeded.accountId } });
+            await db.teamMembership.deleteMany({ where: { teamId: team.id } });
+            await db.team.delete({ where: { id: team.id } });
+        }
+    });
+
     it("offers explicit frontier Continue after native completion without requeueing its observation", async () => {
         const seeded = await seed();
         const runId = randomUUID();

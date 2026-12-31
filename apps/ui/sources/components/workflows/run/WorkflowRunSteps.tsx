@@ -155,6 +155,8 @@ export function WorkflowRunSteps(props: Readonly<{
     flowRunStates?: ReadonlyMap<string, readonly WorkflowFlowNodeRunState[]>;
     frozenChildren?: Readonly<Record<string, WorkflowDefinitionV1>>;
     materializedLeaves?: readonly WorkflowMaterializedLeafV1[];
+    /** Who changed which of this Run's own steps while it went on, in words. */
+    stepEdits?: ReadonlyMap<string, string>;
     inputs?: Readonly<Record<string, JsonValue>>;
     sessionDisplayLabelsById?: ReadonlyMap<string, string>;
     /** Accepted definition identity, distinct from this call site's occurrence path. */
@@ -223,7 +225,7 @@ export function WorkflowRunSteps(props: Readonly<{
         ? selectedEntry.blockId : null;
     const presentationContext = React.useMemo(() => ({}), [draft, acceptedByBlockId, props.frozenChildren,
         props.sessionDisplayLabelsById, presentEngine, props.invocationStatusContext,
-        props.runId, props.machineId, props.serverId, props.testIDPrefix, props.notStartedLabel, props.recordedStatuses, sourceKey, preferredLanguage]);
+        props.runId, props.machineId, props.serverId, props.testIDPrefix, props.notStartedLabel, props.recordedStatuses, props.stepEdits, sourceKey, preferredLanguage]);
     const [previousPresentations] = React.useState(() => ({ current: new Map<string, StepPresentation>() }));
     const { byBlock, factsByBlock } = React.useMemo(() => {
         const byBlock = new Map<string, WorkflowRunInvocationIndexV1[]>();
@@ -352,6 +354,9 @@ export function WorkflowRunSteps(props: Readonly<{
                 engineLabel: [...new Set(identities.map(identity => identity.label))].join(', ') || chosenSpeaker || t('workflows.input.unavailable'),
                 modelMode: identities.length === 1 ? identities[0]!.modelId : undefined,
             };
+            const editLabel = props.stepEdits?.get(blockId);
+            const edited = editLabel === undefined ? undefined
+                : <Text testID={`${props.testIDPrefix}-${blockId}-edited`} style={styles.provenance}>{editLabel}</Text>;
             const elapsed = formatWorkflowInvocationElapsedLabel(progress?.timing);
             // The single occurrence opens from the step's footer, worded for what it opens (lab
             // run-A_steps "Open conversation", "Review"), instead of a bare "Attempt 1" line.
@@ -395,11 +400,13 @@ export function WorkflowRunSteps(props: Readonly<{
                     progressById={props.progressById}
                     invocationStatusContext={props.invocationStatusContext}
                 /> : null,
-                footer: child === undefined ? openWork : <>
+                footer: child === undefined ? edited === undefined ? openWork : <>{edited}{openWork}</> : <>
+                    {edited}
                     {openWork}
                     <WorkflowRunSteps
                         {...props} definition={child} sourceKey={block?.kind === 'workflow' ? block.workflowRef : sourceKey} workflowPath={[...workflowPath, blockId]}
                         callInvocationId={selected?.id ?? props.callInvocationId}
+                        stepEdits={undefined}
                         inputs={progress?.container?.kind === 'body' ? progress.container.frameInputs : undefined}
                         testIDPrefix={`${props.testIDPrefix}-${blockId}`} />
                 </>,
@@ -416,8 +423,8 @@ export function WorkflowRunSteps(props: Readonly<{
         ...(props.serverId ? { serverId: props.serverId } : {}),
     }), [props.machineId, props.serverId]);
     const presentationNote = React.useMemo(
-        () => (workflowPath.length === 0 ? <Text style={styles.sectionLabel}>{t('workflows.run.frozenVersion')}</Text> : null),
-        [preferredLanguage, workflowPath.length],
+        () => (workflowPath.length === 0 ? <Text style={styles.sectionLabel}>{t(props.stepEdits?.size ? 'workflows.run.stepsEdit.changedNote' : 'workflows.run.frozenVersion')}</Text> : null),
+        [preferredLanguage, props.stepEdits, workflowPath.length],
     );
     const presentation = React.useMemo<WorkflowDocumentPresentation>(() => ({
         editable: false,

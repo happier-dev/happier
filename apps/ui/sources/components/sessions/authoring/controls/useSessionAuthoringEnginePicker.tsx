@@ -34,6 +34,8 @@ export function useSessionAuthoringEnginePicker(params: Readonly<{
     catalogRetries?: readonly (() => void)[];
     disabled?: boolean;
     canonicalReasoningEffort?: boolean;
+    /** A running Run takes only the Agent, its model and a Role: no effort, mode, Team model or setting that would be dropped. */
+    agentAndModelOnly?: boolean;
     onChangeFields?: (fields: Partial<WorkflowStepExecutionSelection>) => void;
     roleSelection?: RolesRailPickerOptionParams;
     /** A host-owned choice ahead of the Agents (a background task's Auto). */
@@ -167,6 +169,10 @@ export function useSessionAuthoringEnginePicker(params: Readonly<{
                         agentTarget: option.target, selection, updatedAt: Date.now(),
                         retainedOverrides: matches ? values.sessionConfigOptionOverrides : null,
                     });
+                    if (latest.current.agentAndModelOnly) {
+                        latest.current.onChangeFields({ agentTarget: option.target, modelSelection: fields?.modelSelection });
+                        return;
+                    }
                     // An empty detail snapshot represents absent settings in an existing-Session change set.
                     const authoredFields = fieldOption ? {
                         modelSelection: fields?.modelSelection,
@@ -212,6 +218,8 @@ export function useSessionAuthoringEnginePicker(params: Readonly<{
                         selectedProfileId: latest.current.values.profileId,
                         runtimeDescriptorV1: latest.current.values.runtimeDescriptorV1,
                         canonicalReasoningEffort: latest.current.canonicalReasoningEffort,
+                        // Opening the picker must not count as a change of a step that is going out.
+                        ...(latest.current.agentAndModelOnly ? { agentAndModelOnly: true, reconcileSelection: false } : {}),
                         settings, selection: readSelection(),
                     }} />,
                 };

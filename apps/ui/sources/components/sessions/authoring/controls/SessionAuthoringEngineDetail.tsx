@@ -32,7 +32,7 @@ export function SessionAuthoringEngineDetail(props: Readonly<{
     const agentTargetKey = buildBackendTargetKeyV2(detail.backendTarget);
     const enabled = useFeatureEnabled('teams.credentialResources', { scopeKind: 'spawn', serverId });
     const catalog = useHomeTeamCredentialModelCatalog({ serverId, machineId, agentTargetKey,
-        enabled: enabled && (Boolean(machineId) || presetAsleep) });
+        enabled: enabled && detail.agentAndModelOnly !== true && (Boolean(machineId) || presetAsleep) });
     const current = React.useRef({ catalog, machineId, agentTargetKey, values });
     current.current = { catalog, machineId, agentTargetKey, values };
     const restored = readTeamCredentialProviderModelSelection(values);

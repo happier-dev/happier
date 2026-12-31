@@ -46,6 +46,8 @@ export type WorkflowSaveConflict = Readonly<{
     currentDraft: WorkflowEditorDraft | null;
     currentDescription?: string | undefined;
     currentRevision: WorkflowArtifactRevisionV1 | null;
+    /** Puts the person's own changes on the newer version, where a copy has no place (a running Run). */
+    onKeepMine?: () => void;
 } & Pick<WorkflowDefinitionGetResultV1, 'savedBy' | 'savedAt'>>;
 
 /**
@@ -626,11 +628,15 @@ export function WorkflowSaveStatus(props: Readonly<{
                     <Text style={styles.status}>{t('workflows.save.conflictTitle')}</Text>
                     <Text style={styles.status}>{t('workflows.save.conflictBody')}</Text>
                     {compareAction}
-                    <StatusAction
+                    {state.conflict.onKeepMine !== undefined ? <StatusAction
+                        testID={`${testIDPrefix}-keep-mine`}
+                        label={t('workflows.run.stepsEdit.keepMine')}
+                        onPress={state.conflict.onKeepMine}
+                    /> : <StatusAction
                         testID={`${testIDPrefix}-save-as-copy`}
                         label={t('workflows.save.saveAsCopy')}
                         onPress={props.onSaveAsCopy}
-                    />
+                    />}
                 </StatusLine>
             </View>
         );

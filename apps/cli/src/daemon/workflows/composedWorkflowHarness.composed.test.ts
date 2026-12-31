@@ -13298,8 +13298,15 @@ it.each(['plain', 'e2ee'] as const)('opens a saved Action literal after coordina
   let submitRevision: ((input: WorkflowRunRevisionAdmittedSubmissionV1) => Promise<WorkflowRunUpdateResultV1>) | undefined;
   let editorAccountId = accountId;
   const homeEditedAtMs = 42;
+  let readerAccess: 'owner' | 'edit' | 'view' = 'owner';
   const editorStorage = { ...storage, execute: async (operation: Parameters<typeof storage.execute>[0]) => {
-    if (operation.operation !== 'run-revisions.submit') return await storage.execute(operation);
+    if (operation.operation !== 'run-revisions.submit') {
+      const result = await storage.execute(operation);
+      if (operation.operation === 'get') {
+        return { ...(result as object), keyCensus: { ...keyCensus, access: readerAccess } };
+      }
+      return result;
+    }
     if (!submitRevision) throw new Error('Coordinator has not registered for Run edits');
     const submission = WorkflowRunRevisionSubmissionV1Schema.parse({ runId: operation.runId,
       requestId: operation.requestId, revisionRecord: operation.revisionRecord });
@@ -13381,7 +13388,10 @@ it.each(['plain', 'e2ee'] as const)('opens a saved Action literal after coordina
   try {
     await entered.promise;
     expect.soft(await read()).toMatchObject({
-      editor: { kind: 'available', steps: [{ blockId: 'what-counts-now', literalInputNames: ['note'] }] },
+      editor: { kind: 'available', steps: expect.arrayContaining([
+        expect.objectContaining({ blockId: 'what-counts-now', fields: ['timeLimit', 'retryLimit', 'literalInputs'], literalInputNames: ['note'] }),
+        expect.objectContaining({ blockId: 'gate', fields: ['instructions', 'engine', 'timeLimit', 'retryLimit'] }),
+      ]) },
     });
     let currentRevision = 0;
     for (const destination of ['skill-location', 'connected-account'] as const) {
@@ -13401,7 +13411,14 @@ it.each(['plain', 'e2ee'] as const)('opens a saved Action literal after coordina
     editorAccountId = 'another-member';
     await expect(edit('other-editor', 1, definitionAt('other edit'), member))
       .resolves.toEqual({ kind: 'needs_new_start' });
-    expect(JSON.stringify(await read(member))).not.toContain('first edit');
+    readerAccess = 'edit';
+    expect.soft(await read(member)).toMatchObject({
+      editor: { kind: 'available', revision: 1, definition: definitionAt('first edit'),
+        steps: expect.arrayContaining([
+          expect.objectContaining({ blockId: 'what-counts-now', fields: ['timeLimit', 'retryLimit'] }),
+          expect.objectContaining({ blockId: 'gate', fields: ['instructions', 'timeLimit', 'retryLimit'] }),
+        ]) },
+    });
     const url = 'https://example.test/original';
     await expect(edit('member-limit', 1, definitionAt('first edit', url, 60_000), member))
       .resolves.toEqual({ kind: 'accepted', revision: 2 });
@@ -13411,6 +13428,7 @@ it.each(['plain', 'e2ee'] as const)('opens a saved Action literal after coordina
       selector: { recordId: memberRecordId }, revisionRecord: (record as { revisionRecord?: unknown }).revisionRecord });
     if (stored.kind !== 'available') throw new Error('Missing accepted member edit');
     expect(stored.content.attribution).toEqual({ editorAccountId: 'another-member', editedAtMs: homeEditedAtMs });
+    readerAccess = 'owner';
     editorAccountId = accountId;
     await expect(edit('agent-edit', 2, definitionAt(latest, url, 60_000), agent))
       .resolves.toEqual({ kind: 'accepted', revision: 3 });
@@ -13436,11 +13454,15 @@ it.each(['plain', 'e2ee'] as const)('opens a saved Action literal after coordina
       authoredDefinition: definition,
       definitionRevisionHistory: history,
       editor: { kind: 'available', revision: 3, definition: definitionAt(latest, undefined, 60_000),
-        steps: [{ blockId: 'what-counts-now', fields: ['literalInputs'], literalInputNames: expect.arrayContaining(['note']),
-          lastEdit: { editorAccountId: accountId, editedAtMs: expect.any(Number) } }] },
+        steps: expect.arrayContaining([
+          expect.objectContaining({ blockId: 'what-counts-now', fields: ['timeLimit', 'retryLimit', 'literalInputs'], literalInputNames: ['note'],
+            lastEdit: { editorAccountId: accountId, editedAtMs: homeEditedAtMs } }),
+          expect.objectContaining({ blockId: 'gate', lastEdit: { editorAccountId: 'another-member', editedAtMs: homeEditedAtMs } }),
+        ]) },
     });
+    readerAccess = 'view';
     const viewer = await read(reader);
-    expect(viewer).toMatchObject({ editor: { kind: 'unavailable' }, definitionRevisionHistory: history });
+    expect(viewer).toMatchObject({ editor: { kind: 'unavailable', reason: 'run_access_denied' }, definitionRevisionHistory: history });
     expect(JSON.stringify(viewer)).not.toContain(latest);
     const historical = await owner.execute({
       actionId: 'workflow.run.invocations.list', input: { runId, includeDefinitionRevisions: true }, context: reader,
@@ -13449,6 +13471,9 @@ it.each(['plain', 'e2ee'] as const)('opens a saved Action literal after coordina
     expect(JSON.stringify(historical)).not.toContain(latest);
     released.resolve();
     await expect(restarted).resolves.toMatchObject({ state: 'succeeded' });
+    readerAccess = 'owner';
+    await expect(read()).resolves.toMatchObject({ editor: { kind: 'unavailable', reason: 'ineligible_state' } });
+    readerAccess = 'view';
     const rules = storage.rows().map(({ index }) => openRowProgress(storage, index, runCrypto))
       .filter(progress => progress.invocationPath.blockId === 'what-counts-now');
     expect(rules).toHaveLength(2);

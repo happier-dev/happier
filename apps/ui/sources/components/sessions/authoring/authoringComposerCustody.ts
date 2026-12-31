@@ -67,7 +67,7 @@ export type AuthoringComposerHostBinding = Readonly<{
     readDocument: (blockId: string) => ScopedAuthoringDocument | null;
     onDocumentChange: (blockId: string, document: ScopedAuthoringDocument) => void;
     focusDocument: (blockId: string) => void;
-    editable: () => boolean;
+    editable: (blockId: string) => boolean;
     presented: () => boolean;
     readAttachmentComposition: (accountLifetime: ServerAccountScopeLifetime | null) => ComposerPresentationAttachmentComposition | null;
 }>;
@@ -254,7 +254,7 @@ export function createWorkflowAuthoringComposerCustody(
                         capabilities: input.capabilities,
                         initialDocument: record.seed ?? input.createInitialDocument(),
                         isCurrent: () => records.get(blockId) === record && (host !== null
-                            ? host.editable() && accountCurrentness?.isCurrent() === true
+                            ? host.editable(blockId) && accountCurrentness?.isCurrent() === true
                             : record.binding?.isCurrent() === true),
                         onDocumentChange: (document) => {
                             if (host !== null) {
@@ -322,7 +322,7 @@ export function createWorkflowAuthoringComposerCustody(
                     readAttachmentComposition: () => host?.readAttachmentComposition(
                         accountCurrentness && 'scope' in accountCurrentness ? accountCurrentness : null,
                     ) ?? null,
-                    editable: () => host?.editable() === true,
+                    editable: () => host?.editable(blockId) === true,
                     presented: () => host?.presented() === true,
                     focus: () => host?.focusDocument(blockId),
                 });

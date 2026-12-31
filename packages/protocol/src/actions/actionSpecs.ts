@@ -2279,9 +2279,14 @@ export function listDefaultDirectMcpToolActionIds(surface: 'agent' | 'mcp'): rea
 
 export { listActionSpecRpcRegistrations, type ActionSpecRpcRegistration } from './actionRpcRegistrations.generated.js';
 
-/** Literal fields the Action allows an existing Workflow Run to edit. */
-export function readWorkflowRunEditableLiteralInputNamesV1(actionId: string): readonly string[] {
-  return findActionSpec(actionId)?.workflowRunEditableLiteralInputs ?? [];
+/** Existing literal fields the Action allows its Run's starter to edit. */
+export function readWorkflowRunEditableLiteralInputNamesV1(
+  block: Pick<import('../workflows/workflowV1.js').WorkflowActionLeafV1, 'actionId' | 'input'>,
+  isStarter: boolean,
+): readonly string[] {
+  if (!isStarter) return [];
+  return (findActionSpec(block.actionId)?.workflowRunEditableLiteralInputs ?? [])
+    .filter(field => Object.hasOwn(block.input, field) && block.input[field]?.kind === 'literal');
 }
 
 /** One Action by id, normalized on first read; undefined for an unknown id. */

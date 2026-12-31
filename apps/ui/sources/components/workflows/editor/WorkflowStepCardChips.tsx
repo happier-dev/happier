@@ -18,9 +18,11 @@ import { SelectionListFilterChip } from '@/components/ui/selectionList';
 import { isWorkflowAgentChoiceInput, type WorkflowAuthoringEngineChoice } from '@/sync/domains/workflows/workflowAuthoringEngineSelection';
 import { listWorkflowStepOverriddenFields, type WorkflowStepRunsIn } from '@/sync/domains/workflows/workflowAuthoring';
 import { isWorkflowProjectTarget } from '@/sync/domains/workflows/workflowProjectTarget';
+import type { WorkflowRunStepEngine } from '@/sync/domains/workflows/workflowRunStepEdits';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { t } from '@/text';
 
+import { WorkflowRunHeldEngineSelect } from './WorkflowRunHeldEngineSelect';
 import type { WorkflowStepOptionChange } from './useWorkflowStepOptionsSummary';
 import { WorkflowStepPlaceContext, WorkflowStepWorkspacePicker } from './WorkflowProjectTargetControl';
 import { useStepWorkSettings, useWorkflowStepTarget } from './useWorkflowWorkSettings';
@@ -80,6 +82,10 @@ export function WorkflowStepEngineChip(
     ) => void;
     onChangeEngine?: (engine: WorkflowAuthoringEngineChoice) => void;
     onResetEngine?: () => void;
+    /** The only engines to pick from (a running Run somebody else started). */
+    engines?: readonly WorkflowRunStepEngine[];
+    /** A running Run takes an Agent, a model or a Role for this step, and no input, effort or mode. */
+    agentAndModelOnly?: boolean;
     presentation?: 'chips' | 'selects';
     authoringFacts?: SessionAuthoringControlFacts;
     testIDPrefix: string;
@@ -99,7 +105,7 @@ export function WorkflowStepEngineChip(
   const inputs = props.draft?.inputs;
   const participant = props.step.execution?.participant;
   const leadingOptions = React.useMemo(() => {
-    if (!props.editable || !props.onChangeEngine || !inputs) return undefined;
+    if (!props.editable || props.agentAndModelOnly || !props.onChangeEngine || !inputs) return undefined;
     return inputs.flatMap((input): SessionAuthoringLeadingEngineOption[] => {
       const isParticipant = input.inputType !== undefined && 'hostType' in input.inputType
         && input.inputType.hostType === 'agentParticipant' && !input.multiple;
@@ -120,13 +126,20 @@ export function WorkflowStepEngineChip(
         valueLabel: label,
       }];
     });
-  }, [inputs, onChangeEngine, participant, props.editable, props.engine, props.onChangeEngine]);
+  }, [inputs, onChangeEngine, participant, props.agentAndModelOnly, props.editable, props.engine, props.onChangeEngine]);
   const engine = participant ?? props.engine;
   // A changed engine's picker leads with the way back to the workflow's.
   const resetOverride = React.useMemo(() => ({
     label: t('workflows.page.useWorkflowsValue'),
     onResetField: () => latest.current.onResetEngine?.(),
   }), []);
+  if (props.engines !== undefined && props.editable) return <WorkflowRunHeldEngineSelect engines={props.engines} step={props.step}
+    workflowRoles={props.workflowRoles ?? props.draft?.roles} testID={`${props.testIDPrefix}-held`}
+    onSelect={chosen => {
+      if (chosen.roleId !== undefined) onChangeEngine({ roleId: chosen.roleId });
+      else if (chosen.agentTarget == null) props.onResetEngine?.();
+      else onChangeFields({ agentTarget: chosen.agentTarget, modelSelection: chosen.modelSelection });
+    }} />;
   return (
     <SessionAuthoringControls
       presentation={props.presentation ?? 'chips'}
@@ -136,6 +149,7 @@ export function WorkflowStepEngineChip(
       {...(leadingOptions === undefined ? {} : { engineLeadingOptions: leadingOptions })}
       workflowRoles={props.workflowRoles ?? props.draft?.roles}
       workflowInputs={inputs}
+      agentAndModelOnly={props.agentAndModelOnly}
       onChangeFields={onChangeFields}
       onChangeEngine={onChangeEngine}
       onChangeField={NO_FIELD_CHANGE}

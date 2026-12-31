@@ -10,6 +10,7 @@ import type { WorkflowContinuityControls } from './WorkflowContinuityControls';
 import { WorkflowBlockOptions } from './WorkflowBlockOptions';
 import type { WorkflowSessionDrop } from './useWorkflowSessionBinding';
 import { WorkflowStepPlaceContext, type WorkflowStepPlace } from './WorkflowProjectTargetControl';
+import type { WorkflowDocumentStepSlots } from './workflowDocumentPresentation';
 
 /**
  * Step options (04 §5.2): a block's settings, anchored beside the step's control, or the shared sheet
@@ -37,6 +38,8 @@ export type WorkflowInspectorProps = Readonly<{
     onChange: (next: WorkflowEditorDraft) => void;
     /** Definition access is independent of the active Account's personal triggers. */
     documentEditable?: boolean;
+    /** What a running Run still takes for this step while the rest only reads. */
+    openFields?: WorkflowDocumentStepSlots['openFields'];
     /** The page's validation: an issue inside a group keeps that group open. */
     validation?: WorkflowDraftValidation;
     /** The person's own open/closed choices, from the editor view state. */

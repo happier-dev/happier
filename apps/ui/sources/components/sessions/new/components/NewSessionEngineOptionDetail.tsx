@@ -62,6 +62,8 @@ export type NewSessionEngineOptionDetailProps = Readonly<{
     includeConfiguredDefaultModel?: boolean;
     /** Store the Agent’s declared effort under the portable id when authoring a Setup or Role. */
     canonicalReasoningEffort?: boolean;
+    /** The host takes an Agent and its model alone, so nothing else is offered here. */
+    agentAndModelOnly?: boolean;
     capabilityProbeContext?: NewSessionCapabilityProbeContext | null;
     /**
      * Optional additional probe surface to merge into the model section's refresh affordance.
@@ -205,7 +207,7 @@ export function NewSessionEngineOptionDetail(props: NewSessionEngineOptionDetail
         capabilityServerId: props.capabilityServerId,
         cwd: props.cwd ?? null,
         probeContext: capabilityProbeContext,
-        enabled: usesNativeCatalog,
+        enabled: usesNativeCatalog && props.agentAndModelOnly !== true,
     });
 
     const nativeEffortId = React.useMemo(() => {
@@ -602,7 +604,7 @@ export function NewSessionEngineOptionDetail(props: NewSessionEngineOptionDetail
             headerAccessory={modelHeaderAccessory}
             favoriteEntries={favoriteEntries}
             onUpdateFavoriteModelReasoningEffort={props.onUpdateFavoriteModelReasoningEffort}
-            selectedOptionControls={selectedModelOptionControls ?? undefined}
+            selectedOptionControls={props.agentAndModelOnly ? undefined : selectedModelOptionControls ?? undefined}
             modelOptionOverrides={selectedConfigOverrides}
             onSelectOptionControlValue={(configId, valueId) => {
                 publishSelection({
@@ -649,7 +651,7 @@ export function NewSessionEngineOptionDetail(props: NewSessionEngineOptionDetail
             fillAvailableSpace
             modelContentOverride={providerPicker}
             modelRoutingHint={props.modelRoutingHint}
-            configControls={configControls}
+            configControls={props.agentAndModelOnly ? [] : configControls}
             configNotes={configNotes}
             onSelectConfigValue={(configId, valueId) => {
                 publishSelection({

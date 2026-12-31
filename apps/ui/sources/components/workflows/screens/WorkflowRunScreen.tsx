@@ -192,7 +192,8 @@ import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerS
 import type { ExecutionRunPromptResponse } from '@/components/tools/shell/permissions/executionRunPromptResponseTarget';
 import { RunWorkNotifications } from '@/components/sessions/work/RunWorkNotifications';
 import { useDetailsPaneAvailable } from '@/components/appShell/panes/details/detailsPaneAvailability';
-import { createWorkflowDefinitionRoute, createWorkflowInvocationRoute, createWorkflowRunRoute, readWorkflowFailedStepEditIntent, readWorkflowReviewOverviewIntent, readWorkflowRunAgainIntent, readWorkflowRunTarget, resolveWorkflowRunOccurrenceTarget, type WorkflowRunRouteTarget } from '@/sync/domains/workflows/workflowRunRoute';
+import { readWorkflowStepEdits, useWorkflowStepEditLabels } from '../run/workflowStepEdits';
+import { createWorkflowDefinitionRoute, createWorkflowInvocationRoute, createWorkflowRunRoute, createWorkflowRunStepsRoute, readWorkflowFailedStepEditIntent, readWorkflowReviewOverviewIntent, readWorkflowRunAgainIntent, readWorkflowRunTarget, resolveWorkflowRunOccurrenceTarget, type WorkflowRunRouteTarget } from '@/sync/domains/workflows/workflowRunRoute';
 import { WorkflowInvocationReview, type WorkflowInvocationReviewBuffers } from '../run/WorkflowInvocationReview';
 import { runNamesItsPreset, WorkflowOccurrenceRunContent, WorkflowOccurrenceRunDetails } from '../run/WorkflowOccurrenceRunContent';
 import { readSessionRouteServerId } from '@/hooks/session/sessionRouteServerScope';
@@ -937,7 +938,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                 // Its row already says everything about a Run that ended before anything was sealed for it.
                 let nothingToOpen = false;
                 const exactRead = needsExactDetail && !admissionHeld
-                    ? workflowRunDetailActions.getRun(runId, controller.signal, undefined, { workflowRunUsageMode: 'summary_only' })
+                    ? workflowRunDetailActions.getRun(runId, controller.signal, { includeEditableSteps: true }, { workflowRunUsageMode: 'summary_only' })
                     : null;
                 const coldHistory = isBackgroundRefresh ? undefined : readHistory();
                 // Observe an early history rejection while the exact read still owns error presentation.
@@ -1296,6 +1297,8 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     const failedStartComputer = useWorkflowRunFailedStartComputer(activeAccountScope?.serverId, summary, activelyViewed && !historyOnly);
     const visibleDefinition = contentBelongsToActiveScope ? definition : null;
     const visibleAcceptedContext = contentBelongsToActiveScope ? acceptedContext : null;
+    const visibleStepRevisions = contentBelongsToActiveScope ? detail?.definitionRevisionHistory : undefined;
+    const stepEdits = useWorkflowStepEditLabels(React.useMemo(() => readWorkflowStepEdits(visibleStepRevisions), [visibleStepRevisions]), accountLifetime);
     const shownDefinition = useWorkflowRunShownDefinition(visibleDefinition,
         visibleAcceptedContext?.source.kind === 'catalog' ? visibleAcceptedContext.source.ref : null);
     const reviewImproveWithoutRoundLimit = contentBelongsToActiveScope && detail?.reviewImproveWithoutRoundLimit === true;
@@ -3203,6 +3206,10 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                 testBasis={testBasis}
                 materializedLeaves={visibleAcceptedContext?.materializedLeaves}
                 rolesChangedForRun={(visibleAcceptedContext?.roleOverrides?.length ?? 0) > 0}
+                stepEdits={stepEdits}
+                onChangeSteps={canEdit && !historyOnly && visibleStepRevisions !== undefined && (typeof routeTarget === 'string' || routeTarget?.kind === 'managed')
+                    && visibleTestStep === undefined && !isTerminalWorkflowRunState(summary.state)
+                    ? () => router.push(createWorkflowRunStepsRoute(summary.id, activeAccountScope?.serverId) as never) : undefined}
                 taskLink={taskLink}
                 inputs={visibleAcceptedContext?.inputs}
                 sessionDisplayLabelsById={sessionDisplayLabelsById}

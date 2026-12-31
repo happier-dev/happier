@@ -291,6 +291,8 @@ export const WorkflowStepEditor = React.memo(function WorkflowStepEditor(props: 
     } = props;
 
     const editable = props.editable !== false;
+    const promptEditable = editable || props.slots?.openFields?.has('instructions') === true;
+    const engineEditable = editable || props.slots?.openFields?.has('engine') === true;
     const inputRef = React.useRef<ScopedAuthoringComposerHandle>(null);
     const custody = props.composerCustody.entryFor(step.id);
 
@@ -382,7 +384,7 @@ export const WorkflowStepEditor = React.memo(function WorkflowStepEditor(props: 
                 <WorkflowKindCard
                     testID={`${testIDPrefix}-step-${step.id}-card`}
                     title={readerEngine ?? engineSummary}
-                    {...(readerEngine !== undefined || (participant !== undefined && !editable) ? {} : {
+                    {...(readerEngine !== undefined || (participant !== undefined && !engineEditable) ? {} : {
                         titleControl: (
                             <WorkflowStepEngineChip
                                 draft={props.draft}
@@ -390,7 +392,9 @@ export const WorkflowStepEditor = React.memo(function WorkflowStepEditor(props: 
                                 step={step}
                                 effective={effective}
                                 engine={engineChoice}
-                                editable={editable}
+                                engines={props.slots?.openEngines}
+                                agentAndModelOnly={!editable}
+                                editable={engineEditable}
                                 onChangeExecutionFields={props.onChangeExecutionFields}
                                 onChangeEngine={props.onChangeEngine}
                                 onResetEngine={props.onResetEngine}
@@ -438,7 +442,7 @@ export const WorkflowStepEditor = React.memo(function WorkflowStepEditor(props: 
                         testID={`${testIDPrefix}-step-${step.id}-prompt`}
                         referenceStates={referenceStates}
                         accessibilityLabel={accessibilityLabel}
-                        editable={editable}
+                        editable={promptEditable}
                         onChangeDocument={onChangeDocument}
                         onChangeInput={props.onChangeInput}
                         onCommitDocument={props.onCommitDocument}
@@ -477,7 +481,7 @@ export const WorkflowStepEditor = React.memo(function WorkflowStepEditor(props: 
                 testIDPrefix={testIDPrefix}
             />
 
-            {!editable || props.revealIssues === false || renderedIssues.length === 0 ? null : (
+            {!(promptEditable || engineEditable) || props.revealIssues === false || renderedIssues.length === 0 ? null : (
                 <View style={workflowEditorStyles.stepIssues}>
                     {renderedIssues.map((issue) => (
                         <Text

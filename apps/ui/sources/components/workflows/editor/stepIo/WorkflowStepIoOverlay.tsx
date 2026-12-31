@@ -184,6 +184,8 @@ export function WorkflowStepIoOverlay(
     onCommitChange?: () => void;
     onInsertPromptValue: (blockId: string, value: WorkflowValueReference, label: string) => void;
     editable: boolean;
+    /** One line under the step's kind: what a running Run still takes for it. */
+    stepNote?: React.ReactNode;
     compact: boolean;
     /** The control that opened it: focus returns here. */
     anchorRef: React.RefObject<View | null>;
@@ -525,6 +527,7 @@ export function WorkflowStepIoOverlay(
         ) : kindLine === null ? null : (
           <Text testID={`${id}-kind`} style={styles.kindLine} numberOfLines={1}>{kindLine}</Text>
         )}
+        {props.stepNote ?? null}
         {sourceEdited ? <Text style={styles.kindLine}>{t('workflows.run.stepIo.editedSinceRun')}</Text> : null}
         {lastResults.unavailable ? (
           <SurfaceStateCard

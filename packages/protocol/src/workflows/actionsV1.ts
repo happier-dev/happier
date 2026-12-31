@@ -25,7 +25,7 @@ import { TriageEntryRefV1Schema, TriageIdentifierV1ProtocolSchema, TriageSourceI
 import * as zMini from '../zodRuntimePolicy.js';
 import { BrokerRentalWorkflowRunV1Schema, type BrokerRentalWorkflowRunV1 } from '../broker/brokerRentalStartV1.js';
 import { ScmCommitOidSchema } from '../scm/commitPublication.js';
-import { WorkflowRunRevisionAttributionV1Schema, WorkflowRunRevisionHistoryEntryV1Schema } from './workflowRunStepSettingsV1.js';
+import { WorkflowRunEditedEngineV1Schema, WorkflowRunRevisionAttributionV1Schema, WorkflowRunRevisionHistoryEntryV1Schema } from './workflowRunStepSettingsV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { lazyActionSpecRecord } from '../actions/lazyActionSpecValue.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -1021,6 +1021,7 @@ const WorkflowRunEditorV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind
       blockId: WorkflowBlockIdSchema,
       fields: z.array(WorkflowRunEditableStepFieldsV1Schema),
       literalInputNames: z.optional(z.array(z.string())),
+      heldEngines: z.optional(z.array(WorkflowRunEditedEngineV1Schema)),
       lastEdit: z.optional(WorkflowRunRevisionAttributionV1Schema),
       remainingPieces: z.nullable(z.number().check(z.int(), z.nonnegative())),
     })),

@@ -5442,6 +5442,25 @@ describe('WorkflowRunContent', () => {
     expect(quietLayer.opacity).toBe(0);
   });
 
+  it('offers Change steps in this Run among the other actions, and says that steps changed while it ran', async () => {
+    await withPopoverWebGlobals(async () => {
+      const changeSteps = vi.fn();
+      const screen = await renderContent({
+        run: createWorkflowRunSummaryFixture({ state: 'running', availability: { cancel: true } }),
+        onChangeSteps: changeSteps,
+        stepEdits: new Map([['step-1', 'Changed by Mia, 14:20']]),
+        view: 'steps',
+      });
+      expect(screen.getTextContent()).toContain('workflows.run.stepsEdit.changedMeta');
+      expect(screen.findByTestId('workflow-run-change-steps')).toBeNull();
+      await screen.pressByTestIdAsync('workflow-run-overflow');
+      await layoutPopoverContent(screen);
+      await screen.pressByTestIdAsync('workflow-run-change-steps');
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+      expect(changeSteps).toHaveBeenCalledOnce();
+    });
+  });
+
   it('offers active replay only in the overflow beside the existing Stop action', async () => {
     await withPopoverWebGlobals(async () => {
       const replay = vi.fn();

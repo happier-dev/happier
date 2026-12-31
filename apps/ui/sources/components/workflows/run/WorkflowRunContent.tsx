@@ -301,6 +301,9 @@ export type WorkflowRunContentProps = Readonly<{
     materializedLeaves?: readonly WorkflowMaterializedLeafV1[];
     /** Frozen accepted-context fact, prepared by the Run read owner. */
     rolesChangedForRun?: boolean;
+    /** Who changed which step while this Run went on, in words. */
+    stepEdits?: ReadonlyMap<string, string>;
+    onChangeSteps?: () => void;
     taskLink?: Readonly<{ title: string; onPress: () => void }>;
     inputs?: Readonly<Record<string, JsonValue>>;
     /** Names from the Session display owner for the accepted Run's observed executions. */
@@ -971,6 +974,12 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             disabled: props.saveAsWorkflowPending === true,
             onPress: props.onSaveAsWorkflow,
         });
+        if (props.onChangeSteps !== undefined) actions.push({
+            id: `${testIDPrefix}-change-steps`,
+            title: t('workflows.run.stepsEdit.action'),
+            icon: 'pencil-simple',
+            onPress: props.onChangeSteps,
+        });
         const saveAsSkill = props.saveAsSkill;
         if (saveAsSkill !== undefined) actions.push({
             id: `${testIDPrefix}-save-as-skill`,
@@ -1013,6 +1022,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     }, [
         operationPending,
         props.hasSource,
+        props.onChangeSteps,
         props.notificationOperation,
         props.onDelete,
         props.onSaveAsWorkflow,
@@ -1500,12 +1510,13 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             ? [{ key: 'time', text: t('workflows.run.timeRange', { start: formatAsOfTime(startedAtMs), end: formatAsOfTime(finishedAtMs, startedAtMs) }) }]
             : [{ key: 'time', text: t('workflows.run.startedAt', { time: formatAsOfTime(startedAtMs) }) }]),
         ...(props.rolesChangedForRun ? [{ key: 'roles', text: t('workflows.run.rolesChangedForRun') }] : []),
+        ...(props.stepEdits?.size ? [{ key: 'steps', text: t('workflows.run.stepsEdit.changedMeta') }] : []),
         ...(props.teamLabel ? [{ key: 'team', text: props.teamLabel, icon: 'users' as const,
             testID: `${testIDPrefix}-team` }] : []),
         ...(props.starterLabel ? [{ key: 'starter', text: `${t('workflows.destination.display.startedBy')} ${props.starterLabel}`,
             icon: 'user-circle' as const, testID: `${testIDPrefix}-starter` }] : []),
     ], [finishedAtMs, isReplay, openReplaySource, openOrigin, originLabel, props.machineName, props.machineNamePending,
-        props.rolesChangedForRun, props.starterLabel, props.taskLink, props.teamLabel, startedAtMs, testIDPrefix]);
+        props.rolesChangedForRun, props.stepEdits?.size, props.starterLabel, props.taskLink, props.teamLabel, startedAtMs, testIDPrefix]);
     const embeddedHeaderMeta = React.useMemo(
         () => headerMeta.filter(fact => !fact.pending).map((fact) => ({
             key: fact.key, text: fact.text, ...(fact.testID === undefined ? {} : { testID: fact.testID }),
@@ -2666,6 +2677,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                 flowProjection={flowProjection ?? undefined} flowRunStates={flowRunStates}
                 progressById={structureProgressById}
                 materializedLeaves={props.materializedLeaves}
+                stepEdits={props.stepEdits}
                 inputs={props.inputs}
                 sessionDisplayLabelsById={props.sessionDisplayLabelsById}
                 frozenChildren={props.frozenChildren}

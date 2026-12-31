@@ -437,7 +437,7 @@ export function WorkflowActionBlockEditor(props: Readonly<{
                 note={spec === null
                     ? catalogReadLabel ?? t('workflows.page.blocks.actionUnavailable', { action: displayName })
                     : props.heading === false ? undefined : t('workflows.page.blocks.actionSub')}
-                footAccessory={props.onOpenOptions === undefined || !editable ? undefined : (
+                footAccessory={props.onOpenOptions === undefined ? undefined : (
                     <WorkflowStepOptionsMore onOpen={props.onOpenOptions} blockLabel={displayName} testID={`${rowPrefix}-options`} />
                 )}
             >

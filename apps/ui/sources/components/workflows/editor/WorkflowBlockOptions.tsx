@@ -611,7 +611,7 @@ function MainPage(props: WorkflowInspectorProps & Readonly<{
         <SectionContentRow><WorkflowConditionEditor editable={false}
             label={block.kind === 'if' ? t('workflows.condition.ifWhen') : t('workflows.condition.onlyWhen')}
             condition={blockCondition(block)} draft={draft} consumerBlockId={block.id} onChange={() => {}} testIDPrefix={`${testIDPrefix}-condition`} /></SectionContentRow>
-    </ItemGroup></>;
+    </ItemGroup>{block.kind === 'action' ? <RunStepLimits {...props} block={block} /> : null}</>;
     const onlyRunWhen = (
         <WhenItRunsGroup draft={draft} block={block} onChange={onChange} pane={props.presentation === 'pane'}
             onOpenCondition={() => props.onOpenPage('condition')} {...(props.onOpenBlock === undefined ? {} : { onOpenBlock: props.onOpenBlock })} testIDPrefix={testIDPrefix} />
@@ -785,6 +785,20 @@ function AdvancedGroup(props: WorkflowInspectorProps & Readonly<{ block: Workflo
     );
 }
 
+/** The two limits a running Run still takes: how often a step tries, and how long it may take. */
+function RunStepLimits(props: WorkflowInspectorProps & Readonly<{ block: WorkflowStep | WorkflowActionLeafV1 }>): React.ReactElement | null {
+    const { block, draft, onChange, openFields, testIDPrefix } = props;
+    if (!openFields?.has('retryLimit') && !openFields?.has('timeLimit')) return null;
+    return <ItemGroup header="none"><BareSectionContent>
+        <View style={[styles.fieldStack, props.presentation === 'pane' ? styles.fieldStackPane : null]}>
+            {openFields.has('retryLimit') ? <WorkflowStepFailureOptions draft={draft} block={block} onChange={onChange}
+                retryOnly consentFixed testIDPrefix={testIDPrefix} /> : null}
+            {openFields.has('timeLimit') ? <WorkflowStepTimeoutField timeoutMs={block.timeoutMs}
+                onChange={(timeoutMs) => onChange(setWorkflowStepTimeout(draft, block.id, timeoutMs))} testIDPrefix={testIDPrefix} /> : null}
+        </View>
+    </BareSectionContent></ItemGroup>;
+}
+
 function runsInLabel(kind: WorkflowRunAsTargetKind | WorkflowLeafExecutionTargetV1['kind']): string {
     return kind === 'detached_run' ? t('workflows.page.sections.aBackgroundRun') : t('workflows.page.sections.aSession');
 }
@@ -817,9 +831,10 @@ function StepMainPage(props: WorkflowInspectorProps & Readonly<{
             <Item title={t('workflows.page.inspector.resultTitle')} subtitle={formatWorkflowResultSummary(step.result)} mode="info" />
             <SectionContentRow><WorkflowConditionEditor editable={false} label={t('workflows.condition.onlyWhen')}
                 condition={step.onlyWhen} draft={draft} consumerBlockId={step.id} onChange={() => {}} testIDPrefix={`${testIDPrefix}-condition`} /></SectionContentRow>
-            <Item title={t('workflows.editor.timeoutTitle')} subtitle={step.timeoutMs === undefined ? t('workflows.editor.noDeadline')
-                : t('workflows.page.inspector.deadline', { duration: formatWorkflowTimeLimit(step.timeoutMs) })} mode="info" />
+            {props.openFields?.has('timeLimit') ? null : <Item title={t('workflows.editor.timeoutTitle')} subtitle={step.timeoutMs === undefined ? t('workflows.editor.noDeadline')
+                : t('workflows.page.inspector.deadline', { duration: formatWorkflowTimeLimit(step.timeoutMs) })} mode="info" />}
         </ItemGroup>
+        <RunStepLimits {...props} block={step} />
         <ItemGroup title={t('workflows.page.sections.agentTitle')}>
             <SessionAuthoringControls presentation="fields" disabled fields={WORKFLOW_SESSION_AUTHORING_SELECTION_FIELD_IDS}
                 engineFieldTitle={null}

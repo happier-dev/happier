@@ -1120,6 +1120,11 @@ describe("external Action execution authorization", () => {
             expect(revision.statusCode, revision.body).toBe(404);
             const list = await post('workflow.run.invocations.list', { operation: 'invocations.list', publisherMachineId, runId, pageByteLimit: 4096 });
             expect(list.statusCode, list.body).not.toBe(401);
+            const listRevisions = await post('workflow.run.invocations.list', {
+                operation: 'run-revisions.read', publisherMachineId, runId,
+                selector: { afterRevision: 0, throughRevision: 1 },
+            });
+            expect(listRevisions.statusCode, listRevisions.body).toBe(404);
             // Other Run effects and operations stay outside the root's declaration.
             expect((await post('workflow.run.cancel', { operation: 'cancel', publisherMachineId, runId, expectedRevision: 0 })).statusCode).toBe(401);
             expect((await post('workflow.run.get', { operation: 'cancel', publisherMachineId, runId, expectedRevision: 0 })).statusCode).toBe(401);

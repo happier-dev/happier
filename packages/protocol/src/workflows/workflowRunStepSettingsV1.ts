@@ -5,11 +5,13 @@ import { WorkflowBlockIdSchema } from './workflowReferenceV1.js';
 import { WorkflowRetryV1Schema } from './workflowRetryV1.js';
 import { WorkflowStepSchema, WorkflowStepSelectionV1Schema } from './workflowV1.js';
 
-const WorkflowRunEditedEngineV1Schema = lazyZodSchema(() => z.strictObject({
+export const WorkflowRunEditedEngineV1Schema = lazyZodSchema(() => z.strictObject({
   agentTarget: WorkflowStepSelectionV1Schema.shape.agentTarget,
   modelSelection: WorkflowStepSelectionV1Schema.shape.modelSelection,
   roleId: WorkflowStepSelectionV1Schema.shape.roleId,
 }));
+
+export type WorkflowRunEditedEngineV1 = z.infer<typeof WorkflowRunEditedEngineV1Schema>;
 
 export const WorkflowRunRevisionAttributionV1Schema = lazyZodSchema(() => z.strictObject({
   editorAccountId: z.string().check(z.minLength(1)),

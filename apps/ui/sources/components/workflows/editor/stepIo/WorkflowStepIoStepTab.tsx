@@ -55,6 +55,7 @@ import {
   type WorkflowEditorDraftStore,
   useWorkflowEditorSelector,
 } from '../workflowEditorDraftStore';
+import type { WorkflowDocumentStepSlots } from '../workflowDocumentPresentation';
 import { resolveWorkflowPromptReferenceStates } from '../workflowPromptSuggestions';
 import { WorkflowStepIoPromptBox } from './WorkflowStepIoPromptBox';
 
@@ -83,6 +84,9 @@ export function WorkflowStepIoStepTab(
     /** The Settings tab's own inspector props: the chip set reads the same facts and writes the same draft. */
     inspector: Omit<WorkflowInspectorProps, 'draft' | 'subject'>;
     editable: boolean;
+    /** What a running Run still takes for this step while the rest only reads. */
+    openFields?: WorkflowDocumentStepSlots['openFields'];
+    openEngines?: WorkflowDocumentStepSlots['openEngines'];
     testIDPrefix: string;
   }>,
 ): React.ReactElement | null {
@@ -122,6 +126,8 @@ function StepTabBody(
     },
     [draftStore, onChange, step.id],
   );
+  const promptEditable = props.editable || props.openFields?.has('instructions') === true;
+  const engineEditable = props.editable || props.openFields?.has('engine') === true;
   const effective = resolveEffectiveWorkflowStepExecution(draft, step);
   const engine = readWorkflowEngineChoiceV1(draft.defaults, step.execution);
   const issues = props.revealIssues
@@ -155,7 +161,7 @@ function StepTabBody(
             testID={`${testIDPrefix}-step-prompt`}
             {...(referenceStates === undefined ? {} : { referenceStates })}
             accessibilityLabel={`${t('workflows.run.stepIo.prompt')} · ${workflowBlockReferenceLabel(step)}`}
-            editable={props.editable}
+            editable={promptEditable}
             editing
             onChangeDocument={(document) =>
               writeStep(
@@ -190,7 +196,7 @@ function StepTabBody(
           <WorkflowQuietAction testID={`${testIDPrefix}-step-add-input`} leadingPlus label={t('workflows.inputs.addInput')}
             onPress={() => writeStep(current => ({ ...current, input: [...current.input, { kind: 'literal', value: '' }] }))} />
         )}
-        {!props.editable || promptIssues.length === 0 ? null : (
+        {!promptEditable || promptIssues.length === 0 ? null : (
           <View style={workflowEditorStyles.stepIssues}>
             {promptIssues.map((issue) => (
               <Text
@@ -210,7 +216,7 @@ function StepTabBody(
             label={t('workflows.run.stepIo.agent')}
             trackKey="agent"
             labelAlign="control"
-            note={!props.editable || agentIssues.length === 0 ? null : agentIssues.map((issue) => (
+            note={!engineEditable || agentIssues.length === 0 ? null : agentIssues.map((issue) => (
               <Text
                 key={`${issue.code}:${issue.path}`}
                 testID={`${testIDPrefix}-step-${step.id}-agent-issue`}
@@ -227,7 +233,9 @@ function StepTabBody(
               step={step}
               effective={effective}
               engine={engine}
-              editable={props.editable}
+              engines={props.openEngines}
+              agentAndModelOnly={!props.editable}
+              editable={engineEditable}
               onChangeExecutionFields={(fields) =>
                 writeStep((current) => ({
                   ...current,
@@ -261,7 +269,8 @@ function StepTabBody(
         </View>
       </View>
       {/* Its chips say what the step really gets, which the workflow's place decides. */}
-      <WorkflowStepPlaceContext.Provider value={props.inspector.place ?? null}>
+      {/* In a running Run they read on the Settings tab. */}
+      {!props.editable && props.openFields !== undefined ? null : <WorkflowStepPlaceContext.Provider value={props.inspector.place ?? null}>
         <StepSessionFields
           inspector={props.inspector}
           draft={draft}
@@ -270,7 +279,7 @@ function StepTabBody(
           onChange={onChange}
           testIDPrefix={testIDPrefix}
         />
-      </WorkflowStepPlaceContext.Provider>
+      </WorkflowStepPlaceContext.Provider>}
     </ScrollView>
   );
 }

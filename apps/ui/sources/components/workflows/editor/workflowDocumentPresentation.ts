@@ -1,5 +1,7 @@
 import type * as React from 'react';
+import type { WorkflowRunEditableStepFieldV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import type { WorkflowRunStepEngine } from '@/sync/domains/workflows/workflowRunStepEdits';
 import type { ScopedAuthoringComposerProps } from '@/components/sessions/authoring/ScopedAuthoringComposer';
 
 /**
@@ -11,6 +13,10 @@ import type { ScopedAuthoringComposerProps } from '@/components/sessions/authori
  * state.
  */
 export type WorkflowDocumentStepSlots = Readonly<{
+    /** What a running Run still takes for this step while the document around it only reads. */
+    openFields?: ReadonlySet<WorkflowRunEditableStepFieldV1>;
+    /** The only engines a second person may pick for it; absent opens the ordinary picker. */
+    openEngines?: readonly WorkflowRunStepEngine[];
     /** Accepted nested content for a Run; null means it is unavailable, never a live catalog read. */
     nestedDefinition?: WorkflowDefinitionV1 | null;
     /** The state word with its tone, in the block heading line. */

@@ -1269,6 +1269,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     const composerCustody = useWorkflowEditorComposerCustody({
         readDraft, draftId, blockIds, scope: props.composerScope,
         editable: documentEditable, onChange: props.onChange, onSelect: props.onSelectBlock,
+        openFields: blockId => props.documentPresentation?.step?.(blockId)?.openFields,
         focusPrompt: requestPromptFocus,
         ...(props.composerSeeds === undefined ? {} : { seeds: props.composerSeeds }),
     });
@@ -1615,8 +1616,9 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         subject: { kind: 'block', blockId },
         // The Step I/O overlay's Settings tab: label-left rows in a pane, the overlay's header naming the step.
         presentation: 'pane',
+        openFields: props.documentPresentation?.step?.(blockId)?.openFields,
         testIDPrefix: `${testIDPrefix}-inspector`,
-    }), [inspectorBaseProps, testIDPrefix]);
+    }), [inspectorBaseProps, props.documentPresentation, testIDPrefix]);
 
     const closeSettingsPopover = React.useCallback(() => setSettingsPopover(null), []);
     // The one step opener (Plan D `UD4`): every block control and the canvas open the Step I/O overlay here. Step
@@ -1784,6 +1786,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         definition: runDefinition, editable: documentEditable,
         history: inspectedRun.history, lifetime: inspectedRun.lifetime });
     const documentPresentation = testRunSelected ? testRunPresentation : props.documentPresentation;
+    const stepIoRunSlots = settingsPopover === null ? null : props.documentPresentation?.step?.(settingsPopover.blockId) ?? null;
     const pinWorkflowId = props.pinWorkflowId ?? props.currentWorkflowRef;
     const stepIoPinScope = React.useMemo(() => pinWorkflowId && navigationScope
         ? { scope: navigationScope, workflowId: pinWorkflowId } : null, [navigationScope, pinWorkflowId]);
@@ -1824,6 +1827,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
             {...(props.onCommitChange === undefined ? {} : { onCommitChange: props.onCommitChange })}
             onInsertPromptValue={composerCustody.insertPromptValue}
             editable={documentEditable}
+            {...(stepIoRunSlots?.openFields === undefined ? {} : { stepNote: stepIoRunSlots.state })}
             compact={!detailsPaneAvailable}
             anchorRef={settingsPopover.anchorRef}
             renderStepTab={workflowStepIoEditorTab(settingsBlockKind, {
@@ -1840,6 +1844,8 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
                 machineLabel: props.machineName,
                 ...(props.resolveActionFieldOptions === undefined ? {} : { resolveActionFieldOptions: props.resolveActionFieldOptions }),
                 editable: documentEditable,
+                openFields: stepIoRunSlots?.openFields,
+                openEngines: stepIoRunSlots?.openEngines,
                 testIDPrefix: `${testIDPrefix}-step-io`,
             })}
             settings={({ onShowResult }) => (

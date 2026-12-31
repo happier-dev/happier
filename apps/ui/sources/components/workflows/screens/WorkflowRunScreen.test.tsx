@@ -2260,6 +2260,38 @@ describe('WorkflowRunScreen', () => {
         } finally { await screen.unmount(); }
     });
 
+    it('says which steps changed while the Run went on, also after another reader opened it again', async () => {
+        const run = createWorkflowRunSummaryFixture({ state: 'running', origin: { kind: 'direct' } });
+        await renderRunScreen({ run });
+        await vi.waitFor(() => expect(getStorage().getState().workflowRunDetailsById[workflowRunStoreKey(run.id)]).toBeDefined());
+        const { definitionRevisionHistory: _none, ...opened } = getStorage().getState().workflowRunDetailsById[workflowRunStoreKey(run.id)]!;
+        const publish = (detail: WorkflowRunGetResultV1) => act(async () => {
+            getStorage().getState().upsertWorkflowRuns([{ ...workflowRunRowFromSummary(run), detail }]);
+        });
+        expect(readContentProps()?.stepEdits?.size ?? 0).toBe(0);
+        await publish({ ...opened, definitionRevisionHistory: [{ revision: 1, blockIds: ['analyze'],
+            attribution: { editorAccountId: 'account-a', editedAtMs: 1_790_000_000_000 } }] });
+        expect([...readContentProps()!.stepEdits!.keys()]).toEqual(['analyze']);
+        await publish(opened);
+        expect([...readContentProps()!.stepEdits!.keys()]).toEqual(['analyze']);
+    });
+
+    it('offers no change of steps, and says nothing of one, when the change history of a Run could not be read', async () => {
+        const run = createWorkflowRunSummaryFixture({ state: 'running', origin: { kind: 'direct' } });
+        await renderRunScreen({ run });
+        const key = workflowRunStoreKey(run.id);
+        await vi.waitFor(() => expect(readContentProps()?.onChangeSteps).toBeDefined());
+        // The Run itself was answered, without its history and without what may change.
+        const { definitionRevisionHistory: _history, editor: _editor, ...detail } = getStorage().getState().workflowRunDetailsById[key]!;
+        await act(async () => { getStorage().setState(state => ({
+            workflowRunsById: { ...state.workflowRunsById, [key]: { ...state.workflowRunsById[key]!, detail } },
+            workflowRunDetailsById: { ...state.workflowRunDetailsById, [key]: detail },
+        })); });
+        expect(readContentProps()?.definition).toBeTruthy();
+        expect(readContentProps()?.stepEdits?.size ?? 0).toBe(0);
+        expect(readContentProps()?.onChangeSteps).toBeUndefined();
+    });
+
     it('opens a complete terminal history with one snapshot and one progress page', async () => {
         Object.assign(platformViewport, { width: 1440, height: 900 });
         const run = createWorkflowRunSummaryFixture({ state: 'succeeded', workflowCustodyState: 'settled', origin: { kind: 'direct' } });

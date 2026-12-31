@@ -18,9 +18,9 @@ import { ReportsBoardDigestDeliveryInputV1Schema } from '@happier-dev/protocol/r
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions';
 import type { WorkflowInvocationDetailV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowRunUpdateResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
-import { projectSessionModelRefToExecutionModelSelection, readSessionModelRefProviderConnectionId } from '@happier-dev/protocol/providers/selection/v2';
+import { readSessionModelRefProviderConnectionId } from '@happier-dev/protocol/providers/selection/v2';
 import { readAuthoredSessionModelSelection } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
-import { createWorkflowRunRevisionHistoryV1, projectWorkflowRunStepLimitsV1, projectWorkflowRunStepSettingsV1, readWorkflowRunEditedLeafV1, readWorkflowRunStarterAccountIdV1, readWorkflowRunStepSettingsV1, readWorkflowRunUneditedSelectionV1, workflowRunStepSignInMatchesV1, type WorkflowRunEditedLeafV1 } from '@happier-dev/protocol/workflows/workflowRunRevisionV1';
+import { canReplaceWorkflowRunLeafEngineV1, createWorkflowRunHeldEngineChoicesV1, createWorkflowRunRevisionHistoryV1, projectWorkflowRunStepLimitsV1, projectWorkflowRunStepSettingsV1, readWorkflowRunEditedLeafV1, readWorkflowRunStarterAccountIdV1, readWorkflowRunStepSettingsV1, type WorkflowRunEditedLeafV1 } from '@happier-dev/protocol/workflows/workflowRunRevisionV1';
 import { WorkflowPaidWorkMonthV1Schema, type WorkflowRunRevisionAdmittedSubmissionV1, type WorkflowRunRevisionRecordV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { AnalyticsViewReadInputV1Schema, AnalyticsViewSeriesInputV1Schema, AnalyticsViewSourceEstimateV1Schema, DatabaseStatementReadSavedQueryInputV1Schema,
   type DatabaseStatementReadSavedQueryInputV1 } from '@happier-dev/database-protocol/v1';
@@ -123,8 +123,7 @@ import { confirmWorkflowRunTeamV1, prepareWorkflowRunDataKeyV1, resolveWorkflowR
 import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { ReviewStartTerminalValueV1Schema } from '@happier-dev/protocol/actions/specs/executionRunCompletion';
 import { isWorkflowLocatorRepairSourceEligible, readMorningDigestAdmissionSpanV1, WorkflowRunListResultV1Schema, WorkflowInvocationListResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
-import { backendTargetKeysMatch } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
-import { listWorkflowAcceptedLeafSelectionsV1, readWorkflowEngineChoiceV1, resolveWorkflowStepSelectionV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
+import { listWorkflowAcceptedLeafSelectionsV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
 import { readWorkflowPullRequestPolicyV1, workflowChildLists, workflowDefinitionInvocationBlocksV1, walkWorkflowBlocks, type WorkflowBlock } from '@happier-dev/protocol/workflows/workflowV1';
 import { isWorkflowSeriesCondition } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '@happier-dev/protocol/actions/notificationConfigurationActionIds';
@@ -2523,6 +2522,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
       if (proposed.size !== content.materializedLeaves.length
         || content.materializedLeaves.some(leaf => leaf.sourceKey !== '$root')) return { kind: 'unsupported_change' };
       const materializedLeaves: WorkflowRunEditedLeafV1[] = [];
+      let heldEngineChoices: ReturnType<typeof createWorkflowRunHeldEngineChoicesV1> | undefined;
       const blocks = new Map(walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(accepted.authoredDefinition))
         .map(block => [block.id, block]));
       const seen = new Set<string>();
@@ -2544,8 +2544,8 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
             return { kind: 'unsupported_change' };
           }
           if (fields.length > 0) {
-            const editableFields = readWorkflowRunEditableLiteralInputNamesV1(block.actionId);
-            if (input.editorAccountId !== starter || fields.some(field => !editableFields.includes(field))) {
+            const editableFields = readWorkflowRunEditableLiteralInputNamesV1(block, input.editorAccountId === starter);
+            if (fields.some(field => !editableFields.includes(field))) {
               return { kind: 'needs_new_start' };
             }
             const prior = this.definitionRevisions.readChanges(current, '$root', settings.blockId).settings;
@@ -2565,8 +2565,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
           continue;
         }
         const original = accepted.materializedLeaves.find(leaf => leaf.sourceKey === '$root' && leaf.blockId === settings.blockId);
-        if (!original || original.kind !== 'step' || original.engineBindings || original.participantBindings
-          || original.sessionBindings || original.initialTriggers?.length || original.role?.automations?.length) {
+        if (!canReplaceWorkflowRunLeafEngineV1(original)) {
           return { kind: 'needs_new_start' };
         }
         const offered = proposed.get(settings.blockId);
@@ -2604,42 +2603,13 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
           continue;
         }
 
-        // Match authored engine fields, then adopt the entire choice admitted for the starter.
+        // Adopt the whole held choice the editor's authored operand selects.
         const edited = projectWorkflowRunStepSettingsV1(block, settings);
         if (edited.kind !== 'step') return { kind: 'unsupported_change' };
-        const defaults = accepted.authoredDefinition.defaults;
-        const engine = readWorkflowEngineChoiceV1(defaults, edited.execution);
-        if (engine && !('roleId' in engine)) return { kind: 'needs_new_start' };
-        const roleId = engine?.roleId;
-        const { selection } = resolveWorkflowStepSelectionV1({ purpose: 'authoring', defaults, step: edited.execution });
         const prior = this.definitionRevisions.readChanges(current, '$root', settings.blockId).leaf;
-        const requestedAgent = selection.agentTarget ?? prior?.selection.agentTarget ?? original.selection.agentTarget;
-        const immutable = readWorkflowRunUneditedSelectionV1(original.selection);
-        const samePlacement = (donor: WorkflowAcceptedSnapshotV1['materializedLeaves'][number]) => sameStrictJsonValue(donor.executionTarget, original.executionTarget)
-          && sameStrictJsonValue(readWorkflowRunUneditedSelectionV1(donor.selection), immutable, { omitUndefinedObjectMembers: true });
-        const choices = accepted.materializedLeaves.flatMap(listWorkflowAcceptedLeafSelectionsV1).flatMap(donor =>
-          donor.kind === 'step' && !donor.initialTriggers?.length && !donor.role?.automations?.length && samePlacement(donor)
-            ? [readWorkflowRunEditedLeafV1(donor)] : []);
-        for (const donor of this.definitionRevisions.readMaterializedChoices()) {
-          const birth = accepted.materializedLeaves.find(leaf => leaf.sourceKey === donor.sourceKey && leaf.blockId === donor.blockId);
-          if (birth && samePlacement(birth)) choices.push(donor);
-        }
-        const comparableModel = (launch: Parameters<typeof readAuthoredSessionModelSelection>[0]) => {
-          const model = readAuthoredSessionModelSelection(launch);
-          return model && projectSessionModelRefToExecutionModelSelection(model.ref);
-        };
-        const requestedModel = comparableModel(selection);
-        let held: WorkflowRunEditedLeafV1 | undefined;
-        for (const donor of choices) {
-          if (donor.role?.roleId !== roleId || !workflowRunStepSignInMatchesV1(prior ?? original, donor)) continue;
-          if (!roleId && ((requestedAgent !== undefined
-            && (requestedAgent === null || donor.selection.agentTarget == null || !backendTargetKeysMatch(donor.selection.agentTarget, requestedAgent)))
-            || !sameStrictJsonValue(requestedModel ?? null, comparableModel(donor.selection) ?? null))) continue;
-          const choice = { ...donor, sourceKey: '$root', blockId: settings.blockId };
-          if (offered && !sameStrictJsonValue(offered, choice, { omitUndefinedObjectMembers: true })) continue;
-          if (held && !sameStrictJsonValue(held, choice, { omitUndefinedObjectMembers: true })) return { kind: 'needs_new_start' };
-          held = choice;
-        }
+        heldEngineChoices ??= createWorkflowRunHeldEngineChoicesV1(accepted.materializedLeaves,
+          this.definitionRevisions.readMaterializedChoices(), accepted.authoredDefinition.defaults);
+        const held = heldEngineChoices(original, prior).resolve(edited.execution, offered);
         if (!held) return { kind: 'needs_new_start' };
         materializedLeaves.push(held);
       }

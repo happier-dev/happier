@@ -98,10 +98,11 @@ function writeRetry(
   draft: WorkflowEditorDraft,
   blockId: string,
   maxAttempts: number,
+  keepConsent = false,
 ): WorkflowEditorDraft {
   return updateWorkflowBlock(draft, blockId, (current) => {
     if (!supportsRetry(current)) return current;
-    if (maxAttempts <= 1) {
+    if (maxAttempts <= 1 && !(keepConsent && current.retry?.allowSideEffects === true)) {
       const { retry: _dropped, ...rest } = current;
       return rest as WorkflowBlock;
     }
@@ -147,6 +148,8 @@ export function WorkflowStepFailureOptions(
     onOpenBlock?: (blockId: string) => void;
     /** Only how often it tries again, for a step whose failure leads nowhere else. */
     retryOnly?: boolean;
+    /** A running Run keeps the answer to "repeat what it did" that it began with; only the number changes. */
+    consentFixed?: boolean;
     testIDPrefix: string;
   }>,
 ): React.ReactElement | null {
@@ -193,7 +196,7 @@ export function WorkflowStepFailureOptions(
             ? t('workflows.stepFailure.retriesNeedConsent')
             : t('workflows.stepFailure.retriesOff')}
       </Text>
-      {consentLink(!consented)}
+      {props.consentFixed === true ? null : consentLink(!consented)}
     </View>
   );
   return (
@@ -258,7 +261,7 @@ export function WorkflowStepFailureOptions(
                   increaseLabel={`${t('common.increase')} ${t('workflows.stepFailure.attempts')}`}
                   canDecrement={attempts > 1}
                   canIncrement={attempts < Number.MAX_SAFE_INTEGER}
-                  onStep={(step) => onChange(writeRetry(draft, block.id, attempts + step))}
+                  onStep={(step) => onChange(writeRetry(draft, block.id, attempts + step, props.consentFixed))}
                   renderSymbol={(symbol) => <Text style={workflowEditorStyles.actionFieldLabel}>{symbol}</Text>}
                   testID={`${testIDPrefix}-retry`}
                 >

@@ -905,9 +905,14 @@ function mergeOpenedRunDetails(
         const key = workflowRunStoreKey(id, scope);
         const stored = (next ?? previous)[key];
         if (stored && detail.run.revision < stored.run.revision) continue;
-        const opened = stored?.run.revision === detail.run.revision && stored.usage !== undefined && detail.usage === undefined
-            ? { ...detail, usage: stored.usage }
-            : detail;
+        const usage = stored?.run.revision === detail.run.revision && detail.usage === undefined ? stored.usage : undefined;
+        // Only a reader that asks for the Run's step changes gets them; the others don't take them away.
+        const definitionRevisionHistory = detail.definitionRevisionHistory === undefined ? stored?.definitionRevisionHistory : undefined;
+        const opened = usage === undefined && definitionRevisionHistory === undefined ? detail : {
+            ...detail,
+            ...(usage === undefined ? {} : { usage }),
+            ...(definitionRevisionHistory === undefined ? {} : { definitionRevisionHistory }),
+        };
         if (stored && sameStrictJsonValue(stored, opened)) continue;
         next ??= { ...previous };
         next[key] = opened;

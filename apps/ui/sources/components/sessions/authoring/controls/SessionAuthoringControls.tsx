@@ -530,6 +530,8 @@ export type SessionAuthoringControlsProps = Readonly<{
     fields: readonly SessionAuthoringFieldId[];
     values: WorkflowStepExecutionSelection;
     canonicalReasoningEffort?: boolean;
+    /** A running Run takes only the Agent, its model and a Role: no effort, mode, Team model or setting that would be dropped. */
+    agentAndModelOnly?: boolean;
     /** Atomic engine selection (Agent, model, mode and effort/config). */
     onChangeFields?: (fields: Partial<WorkflowStepExecutionSelection>) => void;
     engine?: SessionAuthoringEngine;
@@ -794,7 +796,7 @@ export function SessionAuthoringControls(props: SessionAuthoringControlsProps): 
     }, [props.disabled, selectedRoleId, props.onChangeEngine, props.workflowRoles]);
     const leadingOptions = React.useMemo(() => props.engineLeadingOptions?.map(entry => entry.option), [props.engineLeadingOptions]);
     const enginePicker = useSessionAuthoringEnginePicker({ values: props.values, facts,
-        disabled: props.disabled, canonicalReasoningEffort: props.canonicalReasoningEffort,
+        disabled: props.disabled, canonicalReasoningEffort: props.canonicalReasoningEffort, agentAndModelOnly: props.agentAndModelOnly,
         onChangeFields: props.onChangeFields, roleSelection, leadingOptions });
     const leadingSelection = props.engineLeadingOptions?.find(entry => entry.selected) ?? null;
     const engineField = props.onChangeFields === undefined ? undefined

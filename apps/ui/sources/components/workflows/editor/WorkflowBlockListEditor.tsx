@@ -1525,7 +1525,7 @@ const WorkflowBlockListItem = React.memo(function WorkflowBlockListItem(
                 ? {}
                 : { focusRegistration })}
               {...(fieldIssues === undefined ? {} : { fieldIssues })}
-              {...(editable
+              {...(editable || (slots?.openFields?.size ?? 0) > 0
                 ? {
                     onOpenOptions: (anchorRef: React.RefObject<View | null>) =>
                       customizeBlock(block, anchorRef),
