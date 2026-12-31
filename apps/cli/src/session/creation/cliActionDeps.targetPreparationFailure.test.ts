@@ -1,3 +1,4 @@
+import { SessionCreationKeyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import { dirname, join } from 'node:path';
@@ -235,7 +236,7 @@ describe('session creation target preparation transport failures', () => {
           spawnedSession: { spawn, resolveSpawnSessionByNonce: async () => ({ status: 'not_found' }) },
         },
       });
-      const creationKey = 'crew-folder-removed';
+      const creationKey = SessionCreationKeyV1Schema.parse('crew-folder-removed');
       const input = SessionSpawnNewInputV2Schema.parse({ creationKey, executionTarget: { serverId, machineId }, directory,
         agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
         crewRowId: 'worker', manager: { sessionId: 'crew-lead' }, connectedServices: { v: 2, bindingsByServiceId: {} },

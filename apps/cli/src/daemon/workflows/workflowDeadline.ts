@@ -3,8 +3,16 @@ import type { WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol/workflows
 
 type ObservationDeadline = NonNullable<WorkflowProgressEnvelopeV1['observationDeadline']>;
 
+type PausableWorkflowDeadline = Readonly<{
+  signal: AbortSignal;
+  expired(): boolean;
+  resume(initialMs?: number): number | undefined;
+  pause(): number | undefined;
+  stop(): void;
+}>;
+
 /** Count only the time between resume and pause, using a monotonic clock. */
-export function createPausableWorkflowDeadline(reason: string) {
+export function createPausableWorkflowDeadline(reason: string): PausableWorkflowDeadline {
   const controller = new AbortController();
   let remainingMs: number | undefined;
   let end = 0;
