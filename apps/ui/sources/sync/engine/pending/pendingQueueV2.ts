@@ -76,6 +76,7 @@ import { answerReader, createStoredReadSchema } from '@happier-dev/protocol/json
 import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1, SessionPendingMessageComposerAdmissionAcceptedRequestV1Schema, type SessionPendingMessageComposerAdmissionAcceptedRequestV1, type SessionPendingMessageComposerAdmissionPrepareResponseV1 } from '@happier-dev/protocol/sessions/userMessageRpc';
 import { HAPPIER_SKILL_MENTIONS_METADATA_KEY, HAPPIER_VENDOR_PLUGIN_MENTIONS_METADATA_KEY, HappierStructuredInputV1Schema, HappierStructuredInputV1StoredSchema, RawIngressStructuredInputV1Schema, RawIngressStructuredInputV1StoredSchema, readIngressComposerAttachmentSelectionV1, type RawIngressStructuredInputV1, type HappierStructuredInputV1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { PendingMessageMutationFingerprintV1Schema } from '@happier-dev/protocol/sessions/pending/pendingMessageMutationFingerprintV1';
+import { bindPeerSessionReturn, PEER_SESSION_RETURN_BINDING_META_KEY, replyDestination } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { readSessionInputContextDisplayTextV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import {
     buildPendingSessionWakeBindingV1,
@@ -135,7 +136,7 @@ import { hasSessionInputAtHome, readConflictingSessionMessageArrival } from '@/s
 import { assertValidPendingMessageId } from '@/sync/domains/pending/pendingMessageId';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { readSessionStopHoldCauseV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
-import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import { readAccountE2eeCustody, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { resolveServerScopedMachineInventory } from '@/sync/domains/machines/resolveServerScopedMachines';
 import { findMachineInCollection } from '@/sync/domains/machines/identity/machineCollection';
 import { resolveSessionMachinesForServerId } from '@/sync/domains/session/resolveMachineTargetForSessionFromState';
@@ -2988,7 +2989,23 @@ async function enqueuePendingMessageV2Owned(params: {
                 inheritSessionExecutionOptions: params.inheritSessionExecutionOptions,
             }));
             const parsed = OutgoingUserTextRecordSchema.safeParse(candidateRawRecord);
-            const authored = parsed.success && parsed.data.role === 'user' ? parsed.data : null;
+            let authored = parsed.success && parsed.data.role === 'user' ? parsed.data : null;
+            if (authored && !existingOutboxRow && !recipient) {
+                const reply = typeof params.hostAdmissionOrigin === 'object'
+                    ? params.hostAdmissionOrigin.admission.request.replyIntent : undefined;
+                const destination = reply?.mode === 'return' ? replyDestination(undefined, reply.humanOrigin, undefined) : null;
+                if (destination || authored.meta?.[PEER_SESSION_RETURN_BINDING_META_KEY] !== undefined) {
+                    const { [PEER_SESSION_RETURN_BINDING_META_KEY]: _binding, ...meta } = authored.meta ?? {};
+                    const credentials = params.wakeProofCredentials;
+                    const custody = credentials ? readAccountE2eeCustody(credentials) : 'absent';
+                    if (destination && credentials && custody !== 'absent') {
+                        const { resolveAccountProofKeys } = await import('@/sync/ops/actions/requesterSessionSpawnPreparation');
+                        const binding = bindPeerSessionReturn(resolveAccountProofKeys(credentials, custody), sessionId, localId, destination);
+                        if (binding) meta[PEER_SESSION_RETURN_BINDING_META_KEY] = binding;
+                    }
+                    authored = { ...authored, meta };
+                }
+            }
             const rawRecord = authored && !existingOutboxRow
                 ? withSealedGitIdentity(authored, { session, accountId: outboxScope.accountId, localId, settings }) : authored;
             if (!rawRecord && !existingOutboxRow) {

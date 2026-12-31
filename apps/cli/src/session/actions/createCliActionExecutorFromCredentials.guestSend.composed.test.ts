@@ -48,8 +48,8 @@ import { encryptSessionPayload } from '@/session/transport/encryption/sessionEnc
 import { openSessionStoredContent } from '@/session/transport/encryption/sessionStoredContentCodec';
 import { buildCausalSessionInputAdmissionV1 } from '@/session/services/sessionInputAdmissionIdentity';
 import { recoverSessionMessageRepliesForMachine } from '@/session/services/sessionMessageReply';
-import { PEER_SESSION_RETURN_BINDING_META_KEY, sendSessionMessage } from '@/session/services/sendSessionMessage';
-import { SessionMessageReplyAdmissionV1Schema, type SessionMessageReplyProgressV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
+import { sendSessionMessage } from '@/session/services/sendSessionMessage';
+import { PEER_SESSION_RETURN_BINDING_META_KEY, SessionMessageReplyAdmissionV1Schema, type SessionMessageReplyProgressV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { SESSION_OPEN_REQUEST_V1 } from '@happier-dev/protocol/sessions/pending/sessionOpenRequestV1';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { answerOtherComputerSignIn, createOtherComputerSignInToken } from '@/testkit/http/otherComputerSignIn';

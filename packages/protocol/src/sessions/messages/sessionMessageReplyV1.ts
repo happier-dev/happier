@@ -8,7 +8,10 @@ import { WorkflowRunIdV1Schema, WorkflowInvocationRecordIdSchema } from '../../w
 import { WorkflowDecimalV1Schema } from '../../workflows/workflowDecimalV1.js';
 import { CoordinationMessageRefV1Schema } from '../../discussions/references.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
+import { hmac } from '@noble/hashes/hmac.js';
 import { sha256 } from '@noble/hashes/sha2.js';
+import type { AccountProofKeysV1 } from '../../crypto/accountKeyProofCreationV1.js';
+import type { SessionInputHumanReplyOriginV1, SessionInputSourceSessionV1 } from './sessionInputAdmission.js';
 import { encodeBase64 } from '../../crypto/base64.js';
 import { ParticipantExecutionRunRecipientRoutingIdentityV1Schema } from '../../messages/structured/participantMessageV1.js';
 import { SessionMessageRefV1Schema } from './sessionMessageRefV1.js';
@@ -16,13 +19,60 @@ import { SessionRuntimeIssueV1Schema } from '../control/runtimeIssueV1.js';
 import { ActionRequestAttributionV1Schema } from '../../actions/actionRequestAttributionV1.js';
 import { SESSION_PENDING_SEND_NOW_ACTION_ID_V1 } from '../../actions/actionIds.js';
 import { ActionApprovalRequestCreatedResultSchema } from '../../actions/actionExecutionResult.js';
-import { DiscussionAddressingV1Schema, DiscussionAddressV1Schema } from '../../discussions/references.js';
+import { DiscussionAddressingV1Schema, DiscussionAddressV1Schema, type DiscussionAddressingV1 } from '../../discussions/references.js';
 import { SessionMessageReplyPublicationV1Schema } from './sessionMessageReplyPublicationV1.js';
 import { SessionAgentStateActivitySummaryV1Schema } from '../metadata/sessionAgentStateActivitySummaryV1.js';
 import { SessionAutoResumeRefusalV1Schema } from '../metadata/sessionExplicitStopV1.js';
 export { SessionMessageReplyPublicationV1Schema, SessionMessageReplyPublicationFailureV1Schema,
   classifySessionMessageReplyPublicationFailureV1 } from './sessionMessageReplyPublicationV1.js';
 export type { SessionMessageReplyPublicationV1, SessionMessageReplyPublicationFailureV1 } from './sessionMessageReplyPublicationV1.js';
+
+export const PEER_SESSION_RETURN_BINDING_META_KEY = 'happierPeerSessionReturnBindingV1';
+
+export function replyDestination(
+  discussion: DiscussionAddressingV1 | undefined,
+  humanOrigin: SessionInputHumanReplyOriginV1 | undefined,
+  sourceSession: SessionInputSourceSessionV1 | undefined,
+) {
+  if (discussion) return { kind: 'discussion', address: discussion } as const;
+  if (humanOrigin) return { kind: 'human', address: humanOrigin } as const;
+  if (sourceSession) return { kind: 'session', address: sourceSession } as const;
+  return null;
+}
+
+function returnDiscussionAddress(address: DiscussionAddressingV1) {
+  return [address.discussionId, address.messageId, address.throughSeq, address.participantSessionId];
+}
+
+/** Bind the original input to its return destination without disclosing that destination. */
+export function bindPeerSessionReturn(
+  keys: AccountProofKeysV1, sessionId: string, localId: string, destination: NonNullable<ReturnType<typeof replyDestination>>,
+): string | undefined {
+  const accountKey = keys.contentRoot ?? keys.contentKey;
+  if (!accountKey) return undefined;
+  let fields: readonly unknown[];
+  switch (destination.kind) {
+    case 'discussion': fields = ['discussion', returnDiscussionAddress(destination.address)]; break;
+    case 'human': fields = ['human', destination.address.sessionId]; break;
+    case 'session': {
+      const source = destination.address;
+      // Preserve the existing peer tuple for the ordinary Session address.
+      fields = [source.sourceSessionId, source.sourceTurnId, source.sourceInputId ?? null, source.via,
+        ...(source.requestLocalId !== undefined || source.discussionAddressing !== undefined
+          ? [source.requestLocalId ?? null, source.discussionAddressing ? returnDiscussionAddress(source.discussionAddressing) : null]
+          : [])];
+      break;
+    }
+  }
+  const key = new Uint8Array(accountKey);
+  try {
+    return encodeBase64(hmac(sha256, key, new TextEncoder().encode(JSON.stringify([
+      PEER_SESSION_RETURN_BINDING_META_KEY, sessionId, localId, ...fields,
+    ]))), 'base64url');
+  } finally {
+    key.fill(0);
+  }
+}
 
 export const SessionMessageReplyCapabilityV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1), protocolVersions: z.tuple([z.literal(1)]),

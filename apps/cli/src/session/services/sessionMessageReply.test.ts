@@ -4,14 +4,20 @@ import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import type { SessionPendingEnqueueByMachineRequestV1, SessionPendingExecutionRunEnqueueByMachineRequestV2 } from '@happier-dev/protocol';
 import { buildCausalSessionInputAdmissionV1 } from './sessionInputAdmissionIdentity';
 import { buildProtectedSessionInputTextRecordV1, buildTrustedHostSessionInputAdmissionV1, readSessionInputRequest, settleSessionInputRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveSessionInputActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { encodeBase64, encrypt } from '@/api/encryption';
+import { deriveCliX25519PublicKey } from '@/api/encryption/native25519';
+import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
+import { bindRequesterSessionCredentialScope } from '@/persistence';
 import { sealSessionStoredContent } from '@/session/transport/encryption/sessionStoredContentCodec';
 import { UserMessageSchema } from '@/api/types';
-import { deriveSessionMessageReplyReturnLocalIdV1, type SessionMessageReplyProgressV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
-import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { bindPeerSessionReturn } from './sendSessionMessage';
+import { bindPeerSessionReturn, deriveSessionMessageReplyReturnLocalIdV1, PEER_SESSION_RETURN_BINDING_META_KEY,
+  type SessionMessageReplyProgressV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { projectSessionMessageReplyOutcome, readSessionMessageReplyCapability, recoverSessionMessageRepliesForMachine,
   type DiscussionReplyReturnPublisher } from './sessionMessageReply';
+
+import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -25,11 +31,11 @@ it.each(['with an older and a data-key sign-in', 'after the Account replaced its
     : [{ type: 'legacy' as const, secret }, { type: 'dataKey' as const, machineKey, publicKey: new Uint8Array(32) }] as const;
   const kept = structuredClone([asking, checking]);
   const source = { sourceSessionId: 'asking', sourceTurnId: 'turn', via: 'action' as const };
-  const mark = bindPeerSessionReturn({ token: 'token', encryption: asking }, 'colleague', 'question', source);
+  const mark = bindPeerSessionReturn(resolveAccountProofKeys({ token: 'token', encryption: asking }), 'colleague', 'question', { kind: 'session', address: source });
   expect(mark).toEqual(expect.any(String));
   const check = { token: 'other computer', encryption: checking };
-  expect(bindPeerSessionReturn(check, 'colleague', 'question', source)).toBe(mark);
-  expect(bindPeerSessionReturn(check, 'colleague', 'question', { ...source, sourceSessionId: 'other' })).not.toBe(mark);
+  expect(bindPeerSessionReturn(resolveAccountProofKeys(check), 'colleague', 'question', { kind: 'session', address: source })).toBe(mark);
+  expect(bindPeerSessionReturn(resolveAccountProofKeys(check), 'colleague', 'question', { kind: 'session', address: { ...source, sourceSessionId: 'other' } })).not.toBe(mark);
   expect([asking, checking]).toEqual(kept);
 });
 
@@ -518,23 +524,43 @@ it.each([
   { name: 'missing destination', address: 'missing', retained: false, outcome: { kind: 'pass' } },
   { name: 'different destination', address: 'different', retained: false, outcome: { kind: 'pass' } },
   { name: 'matching destination', address: 'matching', retained: false, outcome: { kind: 'pass' } },
+  { name: 'requester scope with a binding', address: 'bound', retained: false, outcome: { kind: 'pass' } },
+  { name: 'matching sealed destination with a different proof', address: 'different-proof', retained: false, outcome: { kind: 'pass' } },
   { name: 'withdrawn Pending original', address: 'matching', retained: true, outcome: { kind: 'cancelled' } },
   { name: 'refused execution Run original', address: 'matching', retained: true, outcome: { kind: 'failed' } },
   { name: 'externally linked provider-accepted original', address: 'matching', retained: true, outcome: { kind: 'pass' } },
 ] as const)('recovers a sealed Discussion return only to the original destination ($name)', async ({ address, retained, outcome }) => {
   const requestSessionId = 'c' + '9'.repeat(24);
   const localId = 'original';
-  const key = new Uint8Array(32).fill(7);
+  const machineKey = new Uint8Array(32).fill(7);
+  const accountCredentials = { token: 'token', encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(8) } };
+  const requesterScoped = address !== 'different-proof';
+  const credentials = requesterScoped
+    ? bindRequesterSessionCredentialScope({ token: 'token', encryption: {
+      type: 'dataKey', machineKey, publicKey: deriveCliX25519PublicKey(machineKey),
+    } }, { serverId: 'home', serverHttpBaseUrl: 'https://home.test', requesterSession: {
+      sessionId: requestSessionId, attribution: { serverId: 'home', accountId: 'person', machineId: 'machine', installationId: 'install' },
+    } })
+    : accountCredentials;
+  const key = await createResourceDataKey({ credentials, mode: 'e2ee', suite: 'legacy', purpose: 'session' });
+  if (key.mode !== 'e2ee') throw new Error('Expected an encrypted Session');
   const discussion = { discussionId: 'discussion', messageId: 'question', throughSeq: 2, participantSessionId: requestSessionId };
+  const binding = address === 'bound'
+    ? bindPeerSessionReturn(resolveAccountProofKeys(accountCredentials), requestSessionId, localId, { kind: 'discussion', address: discussion })
+    : address === 'different-proof' ? 'different-proof' : undefined;
   const host = buildTrustedHostSessionInputAdmissionV1('ui');
   const content = sealSessionStoredContent({
-    mode: 'e2ee', ctx: { encryptionKey: key, encryptionVariant: 'legacy' },
-    payload: buildProtectedSessionInputTextRecordV1({ text: 'Original request', admission: {
-      ...host, request: address !== 'missing'
-        ? { ...host.request, producer: 'sessionAction', replyIntent: { mode: 'return' },
-          discussionAddressing: address === 'matching' ? discussion : { ...discussion, messageId: 'original-question' } }
-        : host.request,
-    } }),
+    mode: 'e2ee', ctx: { encryptionKey: key.dataKey, encryptionVariant: 'dataKey' },
+    payload: buildProtectedSessionInputTextRecordV1({
+      text: 'Original request',
+      ...(binding ? { meta: { [PEER_SESSION_RETURN_BINDING_META_KEY]: binding } } : {}),
+      admission: {
+        ...host, request: address !== 'missing'
+          ? { ...host.request, producer: 'sessionAction', replyIntent: { mode: 'return' },
+            discussionAddressing: address === 'different' ? { ...discussion, messageId: 'original-question' } : discussion }
+          : host.request,
+      },
+    }),
   });
   const get = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
     if (url.endsWith('/session-message-replies/pending')) return { status: 200, data: { v: 1, nextAfter: null, entries: [{
@@ -545,7 +571,7 @@ it.each([
       mode: 'e2ee', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
     } };
     if (url.endsWith(`/v2/sessions/${requestSessionId}`)) return { status: 200, data: { session: createSessionRecordFixture({
-      id: requestSessionId, encryptionMode: 'e2ee', active: false, dataEncryptionKey: null,
+      id: requestSessionId, encryptionMode: 'e2ee', active: false, dataEncryptionKey: key.dataEncryptionKey,
     }) } };
     if (url.endsWith(`/messages/by-local-id/${localId}`)) {
       const params = config?.params;
@@ -573,12 +599,83 @@ it.each([
     } } };
   });
   await recoverSessionMessageRepliesForMachine({
-    credentials: { token: 'token', encryption: { type: 'legacy', secret: key } }, machineId: 'machine', serverId: 'home',
+    credentials, machineId: 'machine', serverId: 'home',
+    ...(requesterScoped ? { requesterSessionId: requestSessionId } : {}),
     signal: new AbortController().signal, isCurrent: async () => true, publishDiscussionReply,
     machineAdmissionTransport: async () => { throw new Error('unexpected Session return'); },
     markReturned: async () => { throw new Error('unexpected Session ACK'); },
   });
-  if (address === 'matching') expect(publishDiscussionReply).toHaveBeenCalledWith(expect.objectContaining({ discussion, outcome }), expect.anything());
+  if (address === 'matching' || address === 'bound') expect(publishDiscussionReply).toHaveBeenCalledWith(expect.objectContaining({ discussion, outcome }), expect.anything());
   else expect(publishDiscussionReply).not.toHaveBeenCalled();
   if (retained) expect(get.mock.calls.map(([url]) => url)).not.toContainEqual(expect.stringMatching(/\/v2\/sessions\/[^/]+\/pending$/));
+});
+
+it.each([
+  { name: 'active keys, matching binding', custody: 'active', answering: 'plain', proof: 'matching', delivered: true },
+  { name: 'active keys, different binding', custody: 'active', answering: 'plain', proof: 'different', delivered: false },
+  { name: 'active keys, missing binding', custody: 'active', answering: 'plain', proof: 'missing', delivered: false },
+  { name: 'active keys, encrypted shared Session with no binding', custody: 'active', answering: 'e2ee', proof: 'missing', delivered: false },
+  { name: 'historical keys, plain Account and Session with no binding', custody: 'historical', answering: 'plain', proof: 'missing', delivered: true },
+  { name: 'historical keys, plain Account and Session with a different binding', custody: 'historical', answering: 'plain', proof: 'different', delivered: true },
+] as const)('recovers a Session return ($name)', async ({ custody, answering, proof, delivered }) => {
+  const requestSessionId = 'c' + '9'.repeat(24);
+  const localId = 'original';
+  const destinationId = 'c' + '7'.repeat(24);
+  const sourceSession = { sourceSessionId: destinationId, sourceTurnId: 'original-turn', via: 'action' } as const;
+  const credentials = { token: 'token', encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) },
+    ...(custody === 'historical' ? { accountE2eeCustody: custody } : {}) };
+  const accountMode = custody === 'historical' ? 'plain' : 'e2ee';
+  const expectedSource = proof === 'different' ? { ...sourceSession, sourceSessionId: 'c' + '8'.repeat(24) } : sourceSession;
+  const binding = proof === 'missing' ? undefined : bindPeerSessionReturn(resolveAccountProofKeys(credentials, custody), requestSessionId, localId, { kind: 'session', address: expectedSource });
+  const key = await createResourceDataKey({ credentials, mode: answering, suite: 'legacy', purpose: 'session' });
+  const host = answering === 'e2ee' ? buildCausalSessionInputAdmissionV1({ ...sourceSession,
+    causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
+  }) : buildTrustedHostSessionInputAdmissionV1('agent');
+  const payload = buildProtectedSessionInputTextRecordV1({
+    text: 'Original request',
+    meta: binding ? { [PEER_SESSION_RETURN_BINDING_META_KEY]: binding } : {},
+    admission: { ...host, request: { ...host.request, replyIntent: { mode: 'return' } } },
+  });
+  const content = key.mode === 'e2ee'
+    ? sealSessionStoredContent({ mode: 'e2ee', ctx: { encryptionKey: key.dataKey, encryptionVariant: 'dataKey' }, payload })
+    : sealSessionStoredContent({ mode: 'plain', ctx: null, payload });
+  const progress = { v: 1, mode: 'return', disposition: 'return_pending', sourceSession, outcome: { kind: 'pass' } } as const;
+  vi.spyOn(axios, 'get').mockImplementation(async url => {
+    if (url.endsWith('/session-message-replies/pending')) return { status: 200, data: { v: 1, nextAfter: null, entries: [{
+      requestSessionId, requestLocalId: localId, progress,
+    }] } };
+    if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {
+      mode: accountMode, version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+    } };
+    if (url.endsWith(`/v2/sessions/${requestSessionId}`)) return { status: 200, data: { session: createSessionRecordFixture({
+      id: requestSessionId, encryptionMode: answering, active: false, dataEncryptionKey: key.dataEncryptionKey,
+      ...(answering === 'e2ee' ? { share: { accessLevel: 'edit', canApprovePermissions: false } } : {}),
+    }) } };
+    if (url.endsWith(`/messages/by-local-id/${localId}`)) return { status: 200, data: {
+      message: { id: 'original-message', localId, seq: 1, content, createdAt: 1, updatedAt: 1 },
+    } };
+    if (url.endsWith(`/v2/sessions/${destinationId}`)) return { status: 200, data: { session: createSessionRecordFixture({
+      id: destinationId, encryptionMode: accountMode, dataEncryptionKey: null, active: true,
+      metadata: accountMode === 'e2ee'
+        ? encodeBase64(encrypt(credentials.encryption.secret, 'legacy', { machineId: 'machine-source', path: '/repo' }))
+        : JSON.stringify({ machineId: 'machine-source', path: '/repo' }),
+    }) } };
+    if (url.endsWith('/delivery-mutes')) return { status: 200, data: { scopes: [] } };
+    throw new Error(`Unexpected Home read ${url}`);
+  });
+  const admitted: string[] = [];
+  const acknowledged: string[] = [];
+  await recoverSessionMessageRepliesForMachine({ credentials, machineId: 'machine', serverId: 'home',
+    signal: new AbortController().signal, isCurrent: async () => true,
+    machineAdmissionTransport: async request => {
+      admitted.push(request.sessionId);
+      return { status: 'accepted', localId: request.localId };
+    },
+    markReturned: async request => {
+      acknowledged.push(request.returnedInputLocalId);
+      return { v: 1, ok: true, progress: { ...progress, disposition: 'returned' } };
+    },
+  });
+  expect(admitted).toEqual(delivered ? [destinationId] : []);
+  expect(acknowledged).toHaveLength(delivered ? 1 : 0);
 });

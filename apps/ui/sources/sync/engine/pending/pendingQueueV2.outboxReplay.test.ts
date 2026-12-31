@@ -11,7 +11,8 @@ import { PENDING_NATIVE_ANSWER_REQUESTED_ACTION, PendingRequestedActionV1Schema 
 import { buildSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { admitAccountWritePolicy, resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { verifyRequesterAccountKeyProofV1 } from '@happier-dev/protocol/crypto/accountKeyProofV1';
-import { buildPendingSessionWakeBindingV1, readPendingSessionWakeProofV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { buildPendingSessionWakeBindingV1, buildTrustedHostSessionInputAdmissionV1, readPendingSessionWakeProofV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { bindPeerSessionReturn, PEER_SESSION_RETURN_BINDING_META_KEY } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
@@ -74,6 +75,46 @@ describe('pendingQueueV2 requested-action replay', () => {
     })).rejects.toMatchObject({ code: 'held_by_person' });
     expect(await loadPendingOutboxForSession(sessionId, outboxScope)).toEqual([]);
     expect(request).not.toHaveBeenCalled();
+  });
+
+  it('keeps the original return destination when it retries a question to a plain Session', async () => {
+    const sessionId = 'answering-session';
+    const localId = 'original-question';
+    const session = buildSession({ sessionId, overrides: {
+      active: true, serverId: outboxScope.serverId, ownerAccountId: outboxScope.accountId, encryptionMode: 'plain',
+    } });
+    const secret = new Uint8Array(32).fill(7);
+    const credentials = { token: 'signed-in-account-fixture', secret: Buffer.from(secret).toString('base64url') };
+    const host = buildTrustedHostSessionInputAdmissionV1('ui');
+    const humanOrigin = { sessionId: 'asking-session' } as const;
+    const replyIntent = { mode: 'return', humanOrigin } as const;
+    let originalBody = '';
+    await expect(enqueuePendingMessageV2({
+      sessionId, session, localId, text: 'Original question', encryption: null, outboxScope,
+      wakeProofCredentials: credentials, serverWireMode: 'pending_input_v5',
+      hostAdmissionOrigin: { kind: 'action', admission: { ...host, request: { ...host.request, replyIntent } } },
+      request: async (_path, init) => {
+        originalBody = String(init?.body ?? '');
+        throw new TypeError('Failed to fetch');
+      },
+    })).resolves.toMatchObject({ accepted: false });
+
+    let replayedBody = '';
+    await expect(retryPendingOutboxOperationV2({
+      sessionId, localId, outboxScope, serverWireMode: 'pending_input_v5',
+      request: async (_path, init) => {
+        replayedBody = String(init?.body ?? '');
+        return currentPendingAck('enqueue', { localId });
+      },
+    })).resolves.toMatchObject({ accepted: true });
+
+    const binding = bindPeerSessionReturn({ contentKey: resolveAccountContentSecretKey({ type: 'legacy', secret }) },
+      sessionId, localId, { kind: 'human', address: humanOrigin });
+    expect(binding).toEqual(expect.any(String));
+    expect(replayedBody).toBe(originalBody);
+    expect(JSON.parse(replayedBody)).toMatchObject({
+      localId, reply: replyIntent, content: { t: 'plain', v: { meta: { [PEER_SESSION_RETURN_BINDING_META_KEY]: binding } } },
+    });
   });
 
   it('only presents a pending send as queued once Home acknowledges it', async () => {

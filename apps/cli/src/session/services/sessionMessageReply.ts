@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import axios from '@/api/client/credentialAxios';
 import { buildTrustedHostSessionInputAdmissionV1, SessionInputRequestV1Schema, readSessionInputAuthority, readSessionInputRequest,
-  type SessionMessageProvenance, type SessionInputReplyIntentV1, type SessionInputSourceSessionV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+  type SessionMessageProvenance } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { deriveSessionMessageReplyReturnLocalIdV1, SessionMessageReplyReadResultV1Schema,
   SessionMessageReplyWaitResultV1Schema, SESSION_MESSAGE_REPLY_WAIT_SETTLED_QUERY_V1, SESSION_MESSAGE_REPLY_PUBLICATION_QUERY_V1, isSessionMessageReplyReadSettledV1,
   SESSION_MESSAGE_REPLY_OBSERVE_PUBLISHER_LOSS_QUERY_V1,
@@ -13,7 +13,7 @@ import { deriveSessionMessageReplyReturnLocalIdV1, SessionMessageReplyReadResult
   SessionMessageReplyMachinePendingPageV1Schema,
   classifySessionMessageReplyPublicationFailureV1,
   type SessionMessageReplyPublicationV1,
-  type SessionMessageReplyAccountMutationV1,
+  bindPeerSessionReturn, PEER_SESSION_RETURN_BINDING_META_KEY, replyDestination, type SessionMessageReplyAccountMutationV1,
   type SessionMessageReplyMutationResultV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import type { SessionMessageRefV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageRefV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/sameStrictJsonValue';
@@ -26,13 +26,15 @@ import type { ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/a
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { ApiSessionClient } from '@/api/session/sessionClient';
-import type { StoredCredentials } from '@/persistence';
+import { readAccountE2eeCustody, type StoredCredentials } from '@/persistence';
+import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
+import { readProtectedSessionDataKeyScope } from '@/api/client/openSessionDataEncryptionKey';
 import { resolveSessionMessageAdmissionTimeoutMs } from '@/session/transport/shared/sessionTimeouts';
 import { callMachineRpc } from '@/session/transport/rpc/machineRpc';
 import { readNormalizedConnectionErrorCode } from '@/api/client/classifyServerEndpointError';
 import { logger } from '@/ui/logger';
 import { resolveSessionTransportContext, type ResolvedSessionTransportTarget } from './resolveSessionTransportContext';
-import { bindPeerSessionReturn, PEER_SESSION_RETURN_BINDING_META_KEY, sendSessionMessage, waitForSessionInputResult } from './sendSessionMessage';
+import { sendSessionMessage, waitForSessionInputResult } from './sendSessionMessage';
 
 type ReplyPublisher = Pick<ApiSessionClient, 'mutateSessionMessageReply'>;
 /** Original custody supplies every routing/correlation fact; Account composition supplies the resource codec. */
@@ -283,17 +285,6 @@ export async function deliverSessionMessageReply(input: Readonly<{
   });
 }
 
-function replyDestination(
-  discussion: DiscussionAddressingV1 | undefined,
-  humanOrigin: NonNullable<SessionInputReplyIntentV1['humanOrigin']> | undefined,
-  sourceSession: SessionInputSourceSessionV1 | undefined,
-) {
-  if (discussion) return { kind: 'discussion', address: discussion };
-  if (humanOrigin) return { kind: 'human', address: humanOrigin };
-  if (sourceSession) return { kind: 'session', address: sourceSession };
-  return null;
-}
-
 /**
  * The installed Machine owns Account keys after a target Session exits. Original
  * input custody is the only recovery inventory; hints merely request another
@@ -319,6 +310,7 @@ export async function recoverSessionMessageRepliesForMachine(input: Readonly<{
     returnedInputLocalId: string }>) => Promise<SessionMessageReplyMutationResultV1>;
 }>): Promise<void> {
   const current = async () => !input.signal.aborted && await input.isCurrent() && !input.signal.aborted;
+  const custody = readProtectedSessionDataKeyScope(input.credentials) ? 'absent' : readAccountE2eeCustody(input.credentials);
   let after: { sessionId: string; localId: string } | null = null;
   do {
     if (!await current()) return;
@@ -335,9 +327,9 @@ export async function recoverSessionMessageRepliesForMachine(input: Readonly<{
       const progress = entry.progress;
       // The hosted requester branch consumes C3's resource publisher only;
       // ordinary Session-return ACKs remain on their incumbent Machine authority.
-      if (input.requesterSessionId !== undefined && !progress.discussion) continue;
-      if (progress.mode !== 'return' || progress.disposition !== 'return_pending'
-        || !progress.sourceSession && !progress.discussion && !progress.humanOrigin || !progress.outcome) continue;
+      const destination = replyDestination(progress.discussion, progress.humanOrigin, progress.sourceSession);
+      if (input.requesterSessionId !== undefined && destination?.kind !== 'discussion') continue;
+      if (progress.mode !== 'return' || progress.disposition !== 'return_pending' || !destination || !progress.outcome) continue;
       if (progress.returnPublication?.kind === 'approval_pending'
         || progress.returnPublication?.kind === 'failed'
           && (!progress.returnPublication.failure.retryable || !input.retryFailedPublications)) continue;
@@ -352,22 +344,26 @@ export async function recoverSessionMessageRepliesForMachine(input: Readonly<{
         });
         continue;
       }
-      const peerReturnSource = !progress.humanOrigin && !progress.discussion
-        && readSessionAccessProjectionRoleV1(target.rawSession) === 'recipient' ? progress.sourceSession : undefined;
-      if (target.mode === 'e2ee' || peerReturnSource
-        && (input.credentials.encryption || target.accountEncryptionCurrentness?.mode !== 'plain')) {
+      if (target.mode === 'e2ee' || target.accountEncryptionCurrentness?.mode !== 'plain' || custody === 'active') {
+        if (custody === 'absent' && target.mode === 'plain') continue;
         const original = await findPersistedSessionUserMessageAdmission({
           token: input.credentials.token, sessionId: entry.requestSessionId, localId: entry.requestLocalId,
           queryContext: target.mode === 'plain' ? { encryptionMode: 'plain' } : { encryptionMode: 'e2ee', ...target.ctx },
           signal: input.signal, includeRetainedInput: true,
         }).catch(() => null);
-        const request = original && (readSessionInputRequest(original.meta, 'stored') ?? readSessionInputAuthority(original.meta, 'stored'));
-        const destination = request && replyDestination(request.discussionAddressing, request.replyIntent?.humanOrigin, request.sourceSession);
-        const peerBinding = peerReturnSource
-          ? bindPeerSessionReturn(input.credentials, entry.requestSessionId, entry.requestLocalId, peerReturnSource) : undefined;
-        const matches = peerReturnSource
-          ? peerBinding !== undefined && original?.meta[PEER_SESSION_RETURN_BINDING_META_KEY] === peerBinding
-          : destination && sameStrictJsonValue(destination, replyDestination(progress.discussion, progress.humanOrigin, progress.sourceSession));
+        let matches = false;
+        if (custody !== 'absent') {
+          const binding = original?.meta[PEER_SESSION_RETURN_BINDING_META_KEY];
+          if (typeof binding === 'string') {
+            const keys = resolveAccountProofKeys(input.credentials, custody);
+            matches = binding === bindPeerSessionReturn(keys, entry.requestSessionId, entry.requestLocalId, destination);
+          }
+        } else if (original) {
+          // A Session-scoped computer can still compare the destination sealed in the question.
+          const request = readSessionInputRequest(original.meta, 'stored') ?? readSessionInputAuthority(original.meta, 'stored');
+          matches = Boolean(request && sameStrictJsonValue(destination,
+            replyDestination(request.discussionAddressing, request.replyIntent?.humanOrigin, request.sourceSession)));
+        }
         if (!matches) {
           logger.debug('[SessionReply] Original return destination unavailable or inconsistent', {
             requestSessionId: entry.requestSessionId, requestLocalId: entry.requestLocalId,
@@ -381,14 +377,14 @@ export async function recoverSessionMessageRepliesForMachine(input: Readonly<{
       if (!projection) continue;
       const { message, sourceMessageRef } = projection;
       if (!await current()) return;
-      if (progress.discussion) {
+      if (destination.kind === 'discussion') {
         // A Discussion destination never falls back to its descriptive causal
         // source Session. Missing publisher custody leaves this original pending.
         if (!input.publishDiscussionReply) continue;
         const published = await input.publishDiscussionReply({ serverId: input.serverId,
           requestSessionId: entry.requestSessionId, requestLocalId: entry.requestLocalId,
           ...(progress.acceptedTurnId ? { acceptedTurnId: progress.acceptedTurnId } : {}),
-          discussion: progress.discussion, outcome, message,
+          discussion: destination.address, outcome, message,
           ...(progress.actionRequestAttributionV1 ? { actionRequestAttributionV1: progress.actionRequestAttributionV1 } : {}),
           ...(sourceMessageRef ? { sourceMessageRef } : {}),
         }, { signal: input.signal });
@@ -402,7 +398,7 @@ export async function recoverSessionMessageRepliesForMachine(input: Readonly<{
           }
           if (publication) {
             const settled = await settleDiscussionReplyReturnPublication({ credentials: input.credentials,
-              requestSessionId: entry.requestSessionId, requestLocalId: entry.requestLocalId, discussion: progress.discussion,
+              requestSessionId: entry.requestSessionId, requestLocalId: entry.requestLocalId, discussion: destination.address,
               ...(progress.acceptedTurnId ? { acceptedTurnId: progress.acceptedTurnId } : {}), publication, signal: input.signal });
             if (!settled.ok) {
               logger.warnLocalFile('[SessionReply] Original publication settlement refused', { errorCode: settled.error,
@@ -412,8 +408,7 @@ export async function recoverSessionMessageRepliesForMachine(input: Readonly<{
         }
         continue;
       }
-      const destinationSessionId = progress.humanOrigin?.sessionId ?? progress.sourceSession?.sourceSessionId;
-      if (!destinationSessionId) continue;
+      const destinationSessionId = destination.kind === 'human' ? destination.address.sessionId : destination.address.sourceSessionId;
       let returnMachineId: string | undefined;
       const result = await deliverSessionMessageReply({ credentials: input.credentials,
         sessionId: destinationSessionId,
@@ -421,7 +416,7 @@ export async function recoverSessionMessageRepliesForMachine(input: Readonly<{
         requestKind: 'session_input', acceptedTurnId: progress.acceptedTurnId,
         ...(entry.returnRecipient ? { recipient: entry.returnRecipient } : {}),
         message, outcome: outcome.kind, mode: 'wait', signal: input.signal,
-        deferToNextTurn: peerReturnSource !== undefined,
+        deferToNextTurn: destination.kind === 'session' && readSessionAccessProjectionRoleV1(target.rawSession) === 'recipient',
         answeredBy: { v: 1, kind: 'happierSession', sourceSessionId: entry.requestSessionId, via: 'action' },
         ...(progress.actionRequestAttributionV1 ? { actionRequestAttributionV1: progress.actionRequestAttributionV1 } : {}),
         ...(sourceMessageRef ? { sourceMessageRef } : {}),

@@ -151,9 +151,15 @@ binds the answer to the verified asking Session at admission. Later reads use th
 person's current access to the colleague's Session. The answer reaches the asking
 Session as information for its next turn. An encrypted requester Account verifies
 that the original question binds the answer to its asking Session, including when
-the colleague's Session is plaintext. The answer uses the asking Session's storage
-mode. A Session stopped by a person holds the answer until it resumes. A Session
-put to sleep while idle can wake to receive it.
+the colleague's Session is plaintext. The same check applies to a person's own
+Sessions, a question sent from the app, and a Discussion return. A computer with
+active Account keys requires the binding for every answer. A computer with only
+the answering Session's key checks the destination in the sealed original. A
+plain Session on a plain Account can return an answer without a binding,
+including after the person turns encryption off and keeps historical keys.
+The answer uses the asking Session's storage mode. A Session stopped by a person
+holds the answer until it resumes. A Session put to sleep while idle can wake to
+receive it.
 If the person may only read, the refusal is `session_access_forbidden` with the
 reason `session_shared_view_only`.
 
