@@ -763,12 +763,12 @@ it('offers the owner’s brokered Team connection beside the personal deployment
       ({ title: item.title, disabled: item.disabled === true }));
     await waitForHomeGovernance(() => {
       expect(screen.findByTestId('project-deployments.platform.account')).not.toBeNull();
-      expect(screen.root.findByType(ConnectedAccountPurposeTargetChooser).props.teamCredentialCatalog?.current).toBe(true);
+      expect(screen.root.findByType(ConnectedAccountPurposeTargetChooser).props.teamCredentialCatalog?.resources).toHaveLength(1);
     });
     await screen.pressByTestIdAsync('project-deployments.platform.account');
     await waitForHomeGovernance(() => {
-      expect(choices().map(({ title }) => title)).toContain('Personal cloud connection');
-      expect(choices().map(({ title }) => title)).toContain('Shared cloud connection');
+      expect(choices()?.map(({ title }) => title)).toContain('Personal cloud connection');
+      expect(choices()?.map(({ title }) => title)).toContain('Shared cloud connection');
     });
   } finally {
     storage.setState({ profile: previous.profile, profileScope: previous.profileScope });

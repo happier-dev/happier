@@ -69,7 +69,8 @@ describe('Account-scoped Team credential catalog demand', () => {
         });
         answerDiscovery(serverId, []);
         home.answer(serverId, DISCOVER, { select: input => ({
-            body: { resources: typeof input === 'object' && input !== null && input.includeOwnBrokeredTeamShares === true ? [resource] : [],
+            body: { resources: typeof input === 'object' && input !== null && 'includeOwnBrokeredTeamShares' in input
+                && input.includeOwnBrokeredTeamShares === true ? [resource] : [],
                 nextCursor: null, failures: [] },
         }) });
         const catalog = await renderHook(() => ({
@@ -83,8 +84,10 @@ describe('Account-scoped Team credential catalog demand', () => {
             });
             expect(catalog.getCurrent().session.resources).toEqual([]);
             expect(catalog.getCurrent().deployment.resources).toEqual([resource]);
-            expect(catalogRequests().some(request => request.input.includeOwnBrokeredTeamShares === true)).toBe(true);
-            expect(catalogRequests().some(request => request.input.includeOwnBrokeredTeamShares !== true)).toBe(true);
+            const ownShares = catalogRequests().map(({ input }) => typeof input === 'object' && input !== null
+                && 'includeOwnBrokeredTeamShares' in input && input.includeOwnBrokeredTeamShares === true);
+            expect(ownShares).toContain(true);
+            expect(ownShares).toContain(false);
         } finally {
             await catalog.unmount();
         }

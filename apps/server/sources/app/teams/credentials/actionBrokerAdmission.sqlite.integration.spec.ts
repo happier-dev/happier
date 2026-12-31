@@ -161,7 +161,7 @@ describe('finite Team Action single-use Home admission', () => {
         if (!creator) throw new Error('Missing declared Railway project creator');
         const manifest = railway ? PluginManifestV2Schema.parse({ ...railwayManifest, contributes: {
             ...railwayManifest.contributes, actions: [...railwayManifest.contributes.actions!, { ...creator, id: detachedCreator }],
-        } }) : vercelManifest;
+        } }) : PluginManifestV2Schema.parse(vercelManifest);
         const fixture = { manifest, deliveryMode: 'brokered', actionId: 'target-options-read',
             servicePluginId: railway ? 'happier.machine.railway' : 'happier.machine.vercel',
             serviceId: railway ? 'railway-account' : 'vercel-account', purposeId: railway ? 'cloud-api' : 'deploy.manage' } as const;

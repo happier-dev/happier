@@ -370,7 +370,7 @@ it.each(['personal', 'team-member', 'team-owner', 'restricted-member'] as const)
           ...sharedMachine,
           requesterInvocation: restricted ? 'optional' : 'required',
           failure: (result) => readActionFailureEnvelope(result),
-          execute: async (raw) => {
+          execute: async (raw: unknown) => {
             const input = getActionSpec('action.options.resolve').inputSchema.parse(raw);
             if (input.fieldPath === 'workspaceId') {
               workspaceDrafts.push(input.draftInput);
@@ -628,18 +628,18 @@ it.each(['personal', 'team-member', 'team-owner', 'restricted-member'] as const)
               ),
             )!;
         await waitForHomeGovernance(() => expect(form()).toBeDefined());
-        const workspace = form().props.fields.find((field: { path: string }) => field.path === 'workspaceId');
+        const workspace = form().props.fields.find((field: { path: string }) => field.path === 'workspaceId')!;
         expect(workspace).toBeDefined();
         await waitForHomeGovernance(() => expect(workspaceDrafts).toContainEqual(expect.objectContaining({
           machineId, serverId: context.accountLifetime.scope.serverId,
         })));
         await waitForHomeGovernance(() => {
-          const state = form().props.resolveFieldOptions.state(workspace);
+          const state = form().props.resolveFieldOptions.state?.(workspace);
           expect(state, JSON.stringify(state)).toMatchObject({
             status: 'ready', options: [expect.objectContaining({ value: 'workshop', label: 'Workshop' })],
           });
         });
-        await act(async () => form().props.onPatch({ workspaceId: form().props.resolveFieldOptions(workspace)[0].value }));
+        await act(async () => form().props.onPatch({ workspaceId: form().props.resolveFieldOptions(workspace)[0]!.value }));
         await act(async () => form().props.onPatch({ name: 'Orders API' }));
         await screen.pressByTestIdAsync(
           'plugin-contributed-action-form-submit',
