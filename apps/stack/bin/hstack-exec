@@ -12,8 +12,7 @@
 # --large gives it 16 here and 20 on a worker.
 # --arch=x64 or --arch=arm64 leaves out the workers of another type, for what is compiled there and used elsewhere.
 # --required-tools=docker leaves out the workers without Docker. It knows no other tool.
-# Runs wait in the order they came. --queue-first counts as an hour earlier, --queue-last as an hour later. Up to three
-# named test files and the types of one package take a minute and are what a person waits for: they count as --queue-first.
+# Runs wait in the order they came. --queue-first counts as an hour earlier, --queue-last as an hour later.
 # --repo=CHECKOUT runs it in another checkout. 0.2, installed with yarn, runs only here.
 # A worker gets the files as they are now, open edits included, in a folder of its own that is deleted afterwards.
 # Settings (git config): happier.directTests=true makes runs here wait for free memory, each with a memory limit,
@@ -792,17 +791,22 @@ run_there() {
     *apps/cli*vitest.integration.config*) size=large ;;
     # Starts a Server, a daemon and an Agent.
     *.slow.e2e.test.*) size=large ;;
-    *.test.[cmjt]*|*.spec.[cmjt]*) size=small; [ "$(grep -oE '\.(test|spec)\.[cmjt]' <<<"$*" | wc -l)" -gt 3 ] || brief=yes ;;
+    *.test.[cmjt]*|*.spec.[cmjt]*)
+      size=small
+      named=$(grep -oE '\.(test|spec)\.[cmjt]' <<<"$*" | wc -l)
+      [ "$named" -gt 3 ] || brief=yes
+      # On 31 December 2026 a single file waited over six minutes in arrival order. Give it that lead,
+      # not an hour that also lets batches of three pass older runs. Measure again when capacity changes.
+      if [ "$named" -eq 1 ] && [ -z "$large" ] && [ "$shift_by" -eq 0 ]; then shift_by=-360; fi ;;
     # The check after each landing reads the types of all small packages in one run.
     *landed/check.mjs\ --types*) size=small ;;
     *apps/docs*types:check*|*apps/docs*typecheck*|*apps/docs*check:content*) size=small ;;
     # The types of one package take 2 GB of memory; those of an app and of the test package, which reads the apps, more.
     *apps/*typecheck*|*apps/*runTypeScriptCli*|*packages/tests*typecheck*|*runTypeScriptCli*packages/tests*|*tsc\ -p\ packages/tests*) size=large ;;
-    *packages/*typecheck*|*packages/*runTypeScriptCli*|*runTypeScriptCli*\ packages/*|*tsc\ -p\ packages/*) size=small brief=yes ;;
+    *packages/*typecheck*|*packages/*runTypeScriptCli*|*runTypeScriptCli*\ packages/*|*tsc\ -p\ packages/*) size=small ;;
     *typecheck*|*runTypeScriptCli*) size=large ;;
   esac
   [ -z "$large" ] || size=large brief=''
-  [ -z "$brief" ] || [ "$shift_by" -gt 0 ] || shift_by=-3600
   # Playwright starts its browsers with their sandbox, which some computers do not allow.
   browser=''; [[ ! "$*" =~ playwright(\.ui|\.voice|-with|\ test)|ui[-:]e2e|e2e:ui ]] || browser=browser
   needs=${docker:--}$browser${arch:+,$arch}
