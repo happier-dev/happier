@@ -101,6 +101,7 @@ export function AssignmentStartReady({ data, setChrome, onClose, scope, onAgentT
         setChoices(value => ({ ...value, ...change }));
     };
     const isOn = (source: Ready['sources'][number]) => chosenSources[source.id] ?? (first ? source.unavailable === null : source.on);
+    const willStart = (source: Ready['sources'][number]) => isOn(source) && (source.unavailable === null || source.on);
     const goTo = (href: Parameters<typeof router.push>[0]) => { onClose(); router.push(href); };
     const repairOf = (unavailable: Unavailable) => {
         if (unavailable.failure.kind === 'placeUnclear') return { label: t('assignmentStart.openProjects'), onPress: () => goTo('/projects') };
@@ -132,7 +133,7 @@ export function AssignmentStartReady({ data, setChrome, onClose, scope, onAgentT
     const outgoing = asksFirst ? data.outgoingWhenAsked : data.outgoing;
     const usedNames = [...new Set(used.map(source => source.name))];
     // Nobody is there to choose later, so without an Agent there is nothing to turn on.
-    const canStart = (responderId ?? data.defaultResponderId) !== null && sources.some(source => source.on && !source.unavailable);
+    const canStart = (responderId ?? data.defaultResponderId) !== null && data.sources.some(willStart);
 
     const apply = async (on: boolean) => {
         setSaving(true);
@@ -140,16 +141,21 @@ export function AssignmentStartReady({ data, setChrome, onClose, scope, onAgentT
         const result = await data.apply({
             on, atOnce, responderId,
             ...(asked.sourceIds.length > 0 ? { approvals } : {}),
-            sources: Object.fromEntries(data.sources.map(source => [source.id, isOn(source) && (source.unavailable === null || source.on)])),
+            sources: Object.fromEntries(data.sources.map(source => [source.id, willStart(source)])),
         });
         setSaving(false);
         if (result.kind === 'refused') { setRefusal(result.sentence); return; }
         if (result.kind === 'strangerChoiceRequired') {
+            setFailures(current => Object.fromEntries(Object.entries(current).filter(([id]) => !result.sourceIds.includes(id))));
             setAsked(current => ({ sourceIds: [...new Set([...current.sourceIds, ...result.sourceIds])], press: current.press + 1 }));
             return;
         }
-        setChoices({});
-        setChosenSources({});
+        if (result.kind === 'saved' || result.set?.enabled) {
+            setChoices({});
+            setChosenSources({});
+        } else if ('failure' in result && result.failure && result.failure.failedTriggerId === undefined) {
+            setRefusal(t('errors.operationFailed'));
+        }
         setFailures(result.kind === 'partly' ? Object.fromEntries(result.failures.map(failure => [failure.id, failure])) : {});
         if (!on) onClose();
     };
@@ -172,7 +178,8 @@ export function AssignmentStartReady({ data, setChrome, onClose, scope, onAgentT
     }, [canStart, data.on, onClose, refusal, saving, setChrome, subtitle]);
 
     return <View style={{ paddingHorizontal: gutter }}>
-        <AssignmentStartForm key={data.on ? 'on' : 'off'} on={data.on} sources={sources} examples={data.examples} disabled={saving}
+        <AssignmentStartForm key={data.on ? 'on' : 'off'} on={data.on} sources={sources} failedSourceIds={Object.keys(failures)}
+            examples={data.examples} disabled={saving}
             problem={problem ? { sentence: problem.sentence, repair: 'remediation' in problem ? connectAccount(problem) : openWorkflow } : null}
             value={{ atOnce, responderId: responderId ?? data.defaultResponderId }} computer={data.computer?.name ?? null}
             checkout={place === 'ask' ? undefined : place} staysOn={data.computerStaysAwake}

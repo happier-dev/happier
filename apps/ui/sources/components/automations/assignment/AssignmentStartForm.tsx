@@ -62,6 +62,7 @@ export function OnlyYours() {
 export function AssignmentStartForm(props: Readonly<{
     sources: readonly AssignmentStartSource[];
     examples: readonly AssignmentStartExample[];
+    failedSourceIds?: readonly string[];
     responders: readonly AssignmentStartResponder[];
     value: AssignmentStartValue;
     /** The computer the work happens on, once it is known. */
@@ -94,6 +95,8 @@ export function AssignmentStartForm(props: Readonly<{
     const usedNames = [...new Set(used.map(source => source.name))];
     const names = joinList(usedNames);
     const [optionsOpen, setOptionsOpen] = React.useState(props.initialOptionsOpen === true || used.length === 0);
+    const showOptions = !props.on && optionsOpen;
+    const sourceRows = showOptions ? sources : sources.filter(source => props.failedSourceIds?.includes(source.id));
     const question = React.useRef<View>(null);
     const { asked } = props;
     const [openedFor, setOpenedFor] = React.useState(asked);
@@ -157,13 +160,13 @@ export function AssignmentStartForm(props: Readonly<{
                     onChange={next => { if (typeof next === 'string') onChange({ responderId: next }); }} />
             </HappierField>}
         </HappierFieldRow>}
-        {props.on || sources.length === 0 ? null : <View>
-            <HappierDisclosureToggle testID="assignment-start.options" size="body" label={t('assignmentStart.options')} open={optionsOpen}
+        {sources.length === 0 || (props.on && sourceRows.length === 0) ? null : <View>
+            {props.on ? null : <HappierDisclosureToggle testID="assignment-start.options" size="body" label={t('assignmentStart.options')} open={optionsOpen}
                 onPress={() => setOptionsOpen(open => !open)} summary={optionsOpen ? undefined : [names, props.computer].filter(Boolean).join(', ')}
                 caret={disclosure.renderCaret(optionsOpen)} focusColor={disclosure.focusColor}
-                renderLabel={label => <Text variant="body" style={styles.optionsLabel}>{label}</Text>} />
-            {optionsOpen ? <View style={styles.options}>
-                {props.computer ? <View style={[styles.source, styles.fact]}>
+                renderLabel={label => <Text variant="body" style={styles.optionsLabel}>{label}</Text>} />}
+            {showOptions || sourceRows.length > 0 ? <View style={styles.options}>
+                {showOptions && props.computer ? <View style={[styles.source, styles.fact]}>
                     <View style={styles.mark}><Icon name="desktop" size={ICON_SIZE.md} color={theme.colors.text.secondary} /></View>
                     <View style={styles.grow}>
                         <Text variant="reading">{t('assignmentStart.worksOn', { computer: props.computer })}</Text>
@@ -173,14 +176,14 @@ export function AssignmentStartForm(props: Readonly<{
                         {props.staysOn ? <Text testID="assignment-start.stays-on" variant="meta" style={styles.quiet}>{t('assignmentStart.staysOn')}</Text> : null}
                     </View>
                 </View> : null}
-                {props.outgoing ? <View testID="assignment-start.outgoing" style={[styles.source, styles.fact]}>
+                {showOptions && props.outgoing ? <View testID="assignment-start.outgoing" style={[styles.source, styles.fact]}>
                     <View style={styles.mark}><Icon name={props.outgoing.icon} size={ICON_SIZE.md} color={theme.colors.text.secondary} /></View>
                     <View style={styles.grow}>
                         <Text variant="reading">{props.outgoing.title}</Text>
                         {props.outgoing.note ? <Text variant="meta" style={styles.quiet}>{props.outgoing.note}</Text> : null}
                     </View>
                 </View> : null}
-                {sources.map(source => <React.Fragment key={source.id}><View testID={`assignment-start.source.${source.id}`} style={styles.source}>
+                {sourceRows.map(source => <React.Fragment key={source.id}><View testID={`assignment-start.source.${source.id}`} style={styles.source}>
                     <View style={[styles.mark, !source.on || source.unavailable ? styles.dimmed : null]}>{source.mark('column')}</View>
                     <View style={styles.grow}>
                         <Text variant="reading" style={source.unavailable ? styles.quiet : null}>{t('assignmentStart.issuesIn', { place: source.place })}</Text>
@@ -195,7 +198,7 @@ export function AssignmentStartForm(props: Readonly<{
                 </View>
                 {source.question ? <View ref={source.id === firstQuestion ? question : undefined} tabIndex={-1} style={styles.question}>{source.question}</View> : null}
                 </React.Fragment>)}
-                {props.onOpenWorkflow ? <View style={styles.link}><TextLinkButton testID="assignment-start.workflow" size="meta" label={t('boards.digest.openWorkflow')}
+                {showOptions && props.onOpenWorkflow ? <View style={styles.link}><TextLinkButton testID="assignment-start.workflow" size="meta" label={t('boards.digest.openWorkflow')}
                     disabled={props.disabled} onPress={props.onOpenWorkflow} /></View> : null}
             </View> : null}
         </View>}

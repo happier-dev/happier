@@ -793,7 +793,9 @@ trigger for such an event, you choose once under **How it runs**:
 Nothing is preselected, because visitors' text can reach the Agent either way. An
 event of a private repository isn't asked about, and neither is a Slack message: Slack
 counts as your own workspace, also in a channel you share with another organization, so
-choose an approval profile for the Workflow there if you want it to ask. A trigger saved
+choose an approval profile for the Workflow there if you want it to ask. A trigger you turned on
+while a repository was private and left on isn't asked about again when that repository becomes
+public; turning it off and on asks. A trigger saved
 without this choice asks first, unless its Workflow or step has its own profile. When an Agent sets up such a trigger to run by itself,
 Happier asks you once to approve exactly that.
 Code from a fork still waits for you before a workspace is made for it.

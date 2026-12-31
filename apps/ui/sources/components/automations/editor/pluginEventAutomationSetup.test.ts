@@ -1270,7 +1270,10 @@ describe('Plugin Event Automation setup orchestration', () => {
         });
     });
 
-    it.each(['window', 'Home'] as const)('asks once where the %s knows strangers can write, then saves GitHub although Linear cannot be set up, and retries only Linear', async knows => {
+    it.each([
+        'window', 'Home', 'rearm', 'unreadable', 'unticked', 'edited',
+        'answered alone', 'answered beside another source', 'moved project',
+    ] as const)('saves assignment sources through the %s path', async knows => {
         const { renderHook, standardCleanup } = await import('@/dev/testkit');
         const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
         const { createWorkflowAutomationHttpBoundary } = await import('@/dev/testkit/harness/workflowAutomationHttpBoundary');
@@ -1312,7 +1315,10 @@ describe('Plugin Event Automation setup orchestration', () => {
             canManage: true, grants: [], ownDirectGrant: false, ownAccessSources: [],
         }) });
         await publishMachineInventoryForTest(accountLifetime.scope, [machine]);
+        let rejectWrite = false;
         const automation = createWorkflowAutomationHttpBoundary();
+        automation.respondWith(method => method === 'PUT' && rejectWrite
+            ? Response.json({ error: 'automation_template_version_conflict' }, { status: 409 }) : undefined);
         const answerAutomation = (route: string) => home.answer(serverId, route, { select: async (_input, request) => {
             const response = await automation.handle(new URL(request.url), request.init);
             if (!response) throw new Error('Expected an Automation HTTP request');
@@ -1331,10 +1337,20 @@ describe('Plugin Event Automation setup orchestration', () => {
         } });
         for (const route of ['POST /v3/automations/query', 'GET /v3/automations', 'POST /v3/automations']) answerAutomation(route);
 
+        home.answer(serverId, 'POST /v1/plugins/webhooks/endpoints/read', { body: {
+            webhookEndpointId: WEBHOOK_ENDPOINT_ID, revision: 1,
+            contribution: { pluginId: PLUGIN_ID, localId: WEBHOOK_LOCAL_ID },
+            targetMaterialization: { machineId: MACHINE_ID, materializationId: MATERIALIZATION_ID, pluginId: PLUGIN_ID },
+            sourceInstanceId: 'repository:42', routing: 'accountEndpoint', readiness: 'ready',
+            publicUrl: 'https://assignment-setup.test/webhook', createdAt: 1,
+        } });
         const webhookRequest = vi.fn(async () => Response.json({ error: 'route_unavailable' }, { status: 404 }));
         const executeAction = createPluginWebhookEndpointHttpActionExecutor({ request: webhookRequest });
+        const answeredRestart = knows === 'answered alone' || knows === 'answered beside another source' || knows === 'moved project';
+        let privateRepository = knows !== 'window' && knows !== 'Home' && !answeredRestart;
+        let unavailableRepository: string | undefined;
         const source = (id: string, sourceName: string, place: string, push: boolean) => {
-            const base = push ? durablePushEligibleEvent() : eligibleEvent();
+            const base = durablePushEligibleEvent();
             const pluginId = push ? 'acme.linear' : PLUGIN_ID;
             const eventRef = { ...base.event.identity, pluginId };
             const actionRef = { ...base.setupAction.identity, pluginId };
@@ -1343,7 +1359,7 @@ describe('Plugin Event Automation setup orchestration', () => {
                 ...base,
                 event: { ...base.event, id: `${pluginId}/${eventRef.localId}`, identity: eventRef,
                     automation: { ...base.event.automation, source: { ...base.event.automation.source, setupActionRef: actionRef,
-                        ...(!push && knows === 'window' ? { strangersCanWrite: true } : {}),
+                        ...(!push && knows !== 'Home' ? { strangersCanWrite: true } : {}),
                         ...(push ? { webhookContributionRef: { pluginId, localId: WEBHOOK_LOCAL_ID } } : {}),
                         assignment: { connectedAccountInputPath: 'credentialRef',
                             assignee: { kind: 'filter', field: '/eventId', viewer: 'providerAccountId' } },
@@ -1370,11 +1386,15 @@ describe('Plugin Event Automation setup orchestration', () => {
                 localInstanceKey: `${sourceName}:42`, configuration: { v: 1, token: 'provider-owned' },
                 binding: { purpose: 'issues', account: ACCOUNT },
             });
-            const dispatch = vi.fn<PluginContributedActionDispatch>(async () => ({ ok: true, result: {
-                v: 1, sourceInstanceId: 'repository:42', sourceContractVersion: 3,
-                sourceConfig: { repositoryId: '42' }, displayLabel: place,
-                ...(push ? { webhookDelivery: 'required' } : {}),
-            } }));
+            const dispatch = vi.fn<PluginContributedActionDispatch>(async () => {
+                if (unavailableRepository === id) return { ok: false, code: 'unavailable', reason: 'unavailable' };
+                return { ok: true, result: {
+                    v: 1, sourceInstanceId: `repository:${id}`, sourceContractVersion: 3,
+                    sourceConfig: { repositoryId: id }, displayLabel: place,
+                    ...(!push && privateRepository ? { strangersCanWrite: false } : {}),
+                    ...(push ? { webhookDelivery: 'required' } : {}),
+                } };
+            });
             return { row: buildAssignmentStartSource({
                 instance, sourceName,
                 selectedScope: push ? { kind: 'team', teamId: 'team-42', allowedActorIds: ['viewer'], label: place }
@@ -1394,17 +1414,167 @@ describe('Plugin Event Automation setup orchestration', () => {
         const linearId = '00000000-0000-4000-8000-000000000429';
         const github = source(githubId, 'GitHub', 'acme/widgets', false);
         const linear = source(linearId, 'Linear', 'Engineering', true);
+        const otherId = '00000000-0000-4000-8000-000000000430';
+        const other = source(otherId, 'GitHub', 'acme/other', false);
         const workflowTitle = 'Review assignments';
+        let project = { machineId: machine.id, directory: '/repo/project' };
+        let githubSource = github.row;
         const open = () => renderHook(() => useAssignmentStart({
-            accountLifetime, workflowTitle, sources: [github.row, linear.row],
+            accountLifetime, workflowTitle,
+            sources: [githubSource, knows === 'unreadable' || knows === 'unticked' || answeredRestart ? other.row : linear.row],
             computer: { machineId: machine.id, name: 'Watcher' },
-            project: { machineId: machine.id, directory: '/repo/project' },
+            project,
             responders: [{ id: 'agent:happier.agent.codex/codex', name: 'Codex' }], defaultAtOnce: 1,
         }));
         const window = await open();
         await waitForHomeGovernance(() => expect(window.getCurrent()).toMatchObject({ state: { status: 'ready' }, on: false }));
         expect(await readOrCreateAssignmentWorkflow({ accountLifetime, title: workflowTitle })).toBeNull();
         const choices = { on: true, atOnce: 2, responderId: 'agent:happier.agent.codex/codex', sources: { [githubId]: true, [linearId]: true } };
+        if (answeredRestart) {
+            const startBoth = knows === 'answered beside another source';
+            const selected = { ...choices, sources: { [githubId]: true, [otherId]: startBoth } };
+            const enabled = startBoth ? [{ enabled: true }, { enabled: true }] : [{ enabled: true }];
+            expect(await window.getCurrent().apply({
+                ...selected, approvals: { [githubId]: null, [otherId]: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID },
+            })).toMatchObject({ kind: 'saved', set: { enabled: true, project, triggers: enabled } });
+            await window.unmount();
+            const started = await open();
+            await waitForHomeGovernance(() => expect(started.getCurrent()).toMatchObject({ state: { status: 'ready' }, on: true }));
+            expect(await started.getCurrent().apply({ ...selected, on: false })).toMatchObject({
+                kind: 'saved', set: { enabled: false },
+            });
+            await started.unmount();
+
+            const savedProject = project;
+            if (knows === 'moved project') {
+                project = { ...project, directory: '/repo/moved' };
+                if (github.row.kind !== 'eligible') throw new Error('Expected the original Project source');
+                githubSource = { ...github.row, requiredProject: project };
+            } else {
+                githubSource = { id: githubId, sourceName: 'GitHub', place: 'acme/widgets', pluginId: PLUGIN_ID,
+                    kind: 'unavailable', failure: { kind: 'unavailable', reason: 'machine_offline' } };
+            }
+            const reopened = await open();
+            await waitForHomeGovernance(() => expect(reopened.getCurrent()).toMatchObject({ state: { status: 'ready' }, on: false }));
+            expect(await reopened.getCurrent().apply(selected)).toMatchObject({
+                kind: 'saved', set: { enabled: true, project: savedProject, triggers: enabled },
+            });
+            await reopened.unmount();
+            return;
+        }
+        if (knows === 'rearm') {
+            const githubOnly = { ...choices, sources: { [githubId]: true, [linearId]: false } };
+            expect(await window.getCurrent().apply(githubOnly)).toMatchObject({
+                kind: 'saved', set: { enabled: true, triggers: [{ defaultApprovalProfileId: null }] },
+            });
+            await window.unmount();
+            const reopened = await open();
+            await waitForHomeGovernance(() => expect(reopened.getCurrent()).toMatchObject({ state: { status: 'ready' }, on: true }));
+            expect(await reopened.getCurrent().apply({ ...githubOnly, on: false })).toMatchObject({
+                kind: 'saved', set: { enabled: false },
+            });
+            privateRepository = false;
+            expect(await reopened.getCurrent().apply(githubOnly)).toEqual({ kind: 'strangerChoiceRequired', sourceIds: [githubId] });
+            const starter = await readOrCreateAssignmentWorkflow({ accountLifetime, title: workflowTitle });
+            if (!starter) throw new Error('Expected the Workflow created by Apply');
+            expect(await loadAssignmentAutomation(starter.workflow, { accountLifetime })).toMatchObject({ set: { enabled: false } });
+            expect(await reopened.getCurrent().apply({ ...githubOnly, approvals: { [githubId]: null } })).toMatchObject({
+                kind: 'saved', set: { enabled: true, triggers: [{ defaultApprovalProfileId: null }] },
+            });
+            expect(await reopened.getCurrent().apply({ ...githubOnly, on: false })).toMatchObject({ kind: 'saved' });
+            expect(await reopened.getCurrent().apply(githubOnly)).toMatchObject({ kind: 'saved', set: { enabled: true } });
+            await reopened.unmount();
+            return;
+        }
+        if (knows === 'unreadable' || knows === 'unticked' || knows === 'edited') {
+            const { updateWorkflowTrigger } = await import('@/sync/domains/workflows/workflowTriggerActions');
+            const { assignmentStartTriggerId, findAssignmentStartTrigger } = await import('../assignment/assignmentStartActions');
+            const selected = { ...choices, sources: { [githubId]: true, [otherId]: knows !== 'edited' } };
+            expect(await window.getCurrent().apply(selected)).toMatchObject({ kind: 'saved', set: { enabled: true } });
+            const starter = await readOrCreateAssignmentWorkflow({ accountLifetime, title: workflowTitle });
+            if (!starter) throw new Error('Expected the saved Workflow');
+            const readSet = async () => (await loadAssignmentAutomation(starter.workflow, { accountLifetime })).set;
+            const saved = await readSet();
+            const githubTriggerId = findAssignmentStartTrigger(saved, assignmentStartTriggerId(starter.workflow, githubId))?.id;
+            const otherTriggerId = findAssignmentStartTrigger(saved, assignmentStartTriggerId(starter.workflow, otherId))?.id;
+            if (!githubTriggerId || (knows !== 'edited' && !otherTriggerId)) throw new Error('Expected the saved triggers');
+            await window.unmount();
+            const reopened = await open();
+            await waitForHomeGovernance(() => expect(reopened.getCurrent()).toMatchObject({ state: { status: 'ready' }, on: true }));
+
+            if (knows === 'edited') {
+                const before = await readSet();
+                if (!before) throw new Error('Expected the saved Automation');
+                const { loadAssignmentSource } = await import('./assignmentAutomationActions');
+                const opened = await loadAssignmentSource(before.automationId, githubTriggerId, { accountLifetime });
+                if (!opened) throw new Error('Expected the saved Event definition');
+                const changed = {
+                    observationTransport: {
+                        kind: 'durablePush' as const, webhookEndpointId: WEBHOOK_ENDPOINT_ID,
+                        endpointMaterializationRef: { machineId: MACHINE_ID, materializationId: MATERIALIZATION_ID, pluginId: PLUGIN_ID },
+                        webhookRoutingSourceInstanceId: opened.definition.sourceInstanceId,
+                    },
+                    sourceConfig: { repositoryId: '42', credentialRef: { ...ACCOUNT, accountId: 'account-from-editor' } },
+                    filter: { v: 1 as const, all: [{ field: '/eventId', op: 'eq' as const, value: 'another-assignee' }] },
+                    maximumObservationAgeMs: 42_000,
+                };
+                await updateWorkflowTrigger({
+                    automationId: before.automationId, triggerId: githubTriggerId, expectedRevision: before.revision,
+                    patch: { trigger: {
+                        kind: 'pluginEvent', eventRef: { pluginId: PLUGIN_ID, localId: EVENT_LOCAL_ID }, sourceContractVersion: 3,
+                        sourceInstanceId: opened.definition.sourceInstanceId, displayLabel: opened.definition.displayLabel,
+                        defaultApprovalProfileId: null, strangersCanWrite: false, ...changed,
+                    } },
+                }, { accountLifetime, previousSet: before });
+                expect(await reopened.getCurrent().apply({ ...selected, on: false })).toMatchObject({ kind: 'saved', set: { enabled: false } });
+                privateRepository = false;
+                expect(await reopened.getCurrent().apply(selected)).toEqual({ kind: 'strangerChoiceRequired', sourceIds: [githubId] });
+                expect(await reopened.getCurrent().apply({ ...selected, approvals: { [githubId]: null } })).toMatchObject({
+                    kind: 'saved', set: { enabled: true, triggers: [{ id: githubTriggerId, enabled: true,
+                        observation: { kind: 'durablePush', webhookEndpointId: WEBHOOK_ENDPOINT_ID }, defaultApprovalProfileId: null }] },
+                });
+                const retained = await loadAssignmentSource(before.automationId, githubTriggerId, { accountLifetime });
+                expect(retained?.definition).toMatchObject({
+                    sourceConfig: changed.sourceConfig, filter: changed.filter,
+                    maximumObservationAgeMs: changed.maximumObservationAgeMs, defaultApprovalProfileId: null,
+                });
+                expect(retained?.definition).not.toHaveProperty('strangersCanWrite');
+            } else {
+                expect(await reopened.getCurrent().apply({ ...selected, on: false })).toMatchObject({ kind: 'saved', set: { enabled: false } });
+                const restart = { ...selected, sources: { ...selected.sources, [otherId]: knows === 'unreadable' } };
+                if (knows === 'unreadable') {
+                    unavailableRepository = otherId;
+                    const neither = { ...restart, sources: { [githubId]: false, [otherId]: true } };
+                    const before = await readSet();
+                    expect(await reopened.getCurrent().apply(neither)).toMatchObject({
+                        kind: 'partly', failures: [{ id: otherId }],
+                    });
+                    expect((await readSet())?.revision).toBe(before?.revision);
+                    expect(await reopened.getCurrent().apply(restart)).toMatchObject({
+                        kind: 'partly', set: { enabled: true }, failures: [{ id: otherId }],
+                        sources: [{ id: githubId, on: true }, { id: otherId, on: false }],
+                    });
+                } else {
+                    const writesBefore = automation.reconciles.length;
+                    rejectWrite = true;
+                    expect(await reopened.getCurrent().apply(restart)).toMatchObject({
+                        kind: 'partly', failures: [{ id: otherId }],
+                    });
+                    expect((await readSet())?.enabled).toBe(false);
+                    rejectWrite = false;
+                    expect(await reopened.getCurrent().apply(restart)).toMatchObject({ kind: 'saved', set: { enabled: true } });
+                    const writes = automation.reconciles.slice(writesBefore + 1).map(({ input }) => input);
+                    expect(writes.map(input => input.enabled)).toEqual([false, true]);
+                    expect(writes[0]?.triggers).toContainEqual(expect.objectContaining({ triggerId: otherTriggerId, enabled: false }));
+                }
+                expect(await readSet()).toMatchObject({ enabled: true, triggers: expect.arrayContaining([
+                    expect.objectContaining({ id: githubTriggerId, enabled: true }),
+                    expect.objectContaining({ id: otherTriggerId, enabled: false }),
+                ]) });
+            }
+            await reopened.unmount();
+            return;
+        }
         // The Workflow exists after this press, but nothing starts anything before the person has answered.
         expect(await window.getCurrent().apply(choices)).toEqual({ kind: 'strangerChoiceRequired', sourceIds: [githubId] });
         expect(automation.rows.size).toBe(0);

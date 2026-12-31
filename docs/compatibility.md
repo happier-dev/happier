@@ -14562,7 +14562,9 @@ records it in `origin.actionPolicy` with `approvalProfileSource: 'trigger'`, and
 Sessions, background agents, direct Workflow Actions and child Workflows consume it.
 A selected approval profile takes precedence in step, Workflow, trigger order, except
 that a trigger's `builtin:external_restricted` holds against every other choice but Read
-only. The profile's own Require still applies. Delivery to an existing Session keeps that Session's
+only. The profile's own Require still applies. A start or trigger turned on while its
+repository was private and left on isn't asked about again when the repository becomes
+public; turning it off and on asks. Delivery to an existing Session keeps that Session's
 settings. If the trigger asks first and that Session's mode goes beyond Default, the step first creates an
 approval for `session.message.send` under the request id `<input local id>:session-message-ask`. The step
 sends the input after a yes; an approval replay with that id returns `accepted` and sends nothing. A client

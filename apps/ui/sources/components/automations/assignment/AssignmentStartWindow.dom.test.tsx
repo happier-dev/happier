@@ -189,3 +189,34 @@ it('waits for an Agent when none is settled, because a start by itself would be 
     expect(app.text()).toContain(t('assignmentStart.with'));
     expect(app.pressed).toEqual([]);
 });
+
+it('keeps an unticked source out when the person retries a paused start', async () => {
+    const apply = vi.fn<Ready['apply']>()
+        .mockResolvedValueOnce({ kind: 'partly', set: null, sources: [], failures: [{ id: 'li', ...linearUnavailable }] })
+        .mockResolvedValueOnce({ kind: 'saved', set: null });
+    const paused = { ...FRESH, apply, sources: FRESH.sources.map(source => ({ ...source, on: true, unavailable: null })) };
+    const app = await show(props => <AssignmentStartReady {...props} scope={SCOPE} data={paused} />);
+    await app.press('assignment-start.options');
+    const switchId = 'assignment-start.source.gh.on';
+    await app.until(() => app.find(switchId));
+    await act(async () => {
+        const toggle = app.find(switchId)!;
+        (toggle.querySelector<HTMLInputElement>('input[type="checkbox"]') ?? toggle).click();
+    });
+    await app.press('assignment-start.apply');
+    await app.until(() => app.text().includes(LINEAR_SENTENCE));
+    await app.press('assignment-start.apply');
+    expect(apply.mock.calls.map(([input]) => input.sources)).toEqual([
+        { gh: false, li: true }, { gh: false, li: true },
+    ]);
+});
+
+it('names the source left out when the rest start', async () => {
+    const app = await openWindow(FRESH, () => ({ kind: 'partly', set: null, sources: [], failures: [{ id: 'li', ...linearUnavailable }] }));
+    await app.press('assignment-start.apply');
+    await app.until(() => app.find('assignment-start.done'));
+    const source = app.find('assignment-start.source.li');
+    expect(source?.textContent ?? '').toContain('Shop');
+    expect(source?.textContent ?? '').toContain(LINEAR_SENTENCE);
+    expect(app.find('assignment-start.source.li.on')).toBeNull();
+});

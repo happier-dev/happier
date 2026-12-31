@@ -1554,6 +1554,39 @@ describe('scoped workflow claim admission', () => {
     },
   );
 
+  it('admits a still-enabled GitHub trigger with the null approval saved while private', async () => {
+    const harness = admissionHarness(input => prepareWorkflowAcceptedWorkspaceTarget({ ...input,
+      env: { NODE_ENV: 'test', HOME: '/home/reviewer' }, platform: 'linux', pathIsDirectory: async () => true,
+      inspectLocation: async () => ({ inspection: { rootPath: '/repo' } }),
+    }), undefined, undefined, async () => true);
+    const triggerId = AutomationTriggerIdSchema.parse('private-source-trigger');
+    const event = normalizeGithubWebhookDelivery({ rawBody: new TextEncoder().encode(JSON.stringify({
+      ref: 'refs/heads/main', before: 'a'.repeat(40), after: 'b'.repeat(40), repository: { id: 77, full_name: 'acme/widgets', private: false },
+    })), eventType: 'push', providerDeliveryId: 'repository-now-public', receivedAtMs: 1 }).automationEvent!;
+    const occurrence = { v: 1 as const, kind: 'pluginEvent' as const, eventRef: event.eventRef,
+      sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse('9d5af559-2c82-4c22-b6a0-ecabce38a631'),
+      occurrenceId: event.occurrenceId, occurredAt: event.occurredAtMs, payload: PluginJsonValueV2Schema.parse(event.payload) };
+    const evidence = AutomationRunPluginEventTriggerEvidenceV1Schema.parse({ ...occurrence,
+      sourceInstanceId: event.sourceInstanceId, sourceContractVersion: 1, observationReceivedAt: 1,
+      filter: { version: null, result: 'matched' } });
+    const request = claim(definition);
+    const triggerDefinitionEnvelope = JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
+      mode: 'plain',
+      binding: { v: 1, automationId: request.automationId, triggerId, triggerRevision: 1, triggerKind: 'pluginEvent',
+        eventRef: occurrence.eventRef, sourceSelectorId: occurrence.sourceSelectorId },
+      definition: { v: 1, sourceInstanceId: event.sourceInstanceId, displayLabel: 'GitHub push', filter: null,
+        maximumObservationAgeMs: 60_000, sourceConfig: {}, defaultApprovalProfileId: null, strangersCanWrite: false },
+    }));
+    await expect(harness.coordinate({ ...request, scopeSessionId: null, triggerDefinitionEnvelope,
+      automationEvidenceEnvelope: JSON.stringify({ t: 'plain', v: evidence }),
+      automationCause: { kind: 'trigger', triggerKind: 'pluginEvent', triggerId, triggerRevision: 1,
+        occurredAt: occurrence.occurredAt, occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: occurrence }),
+        evidence: { eventRef: occurrence.eventRef, sourceSelectorId: occurrence.sourceSelectorId } } })).rejects.toBe(captured);
+    expect(harness.snapshots[0]?.origin?.actionPolicy).toMatchObject({
+      approvalProfileId: null, approvalProfileSource: 'trigger',
+    });
+  });
+
   it('does not turn arbitrary webhook payload into an origin Session', async () => {
     const harness = admissionHarness(input => prepareWorkflowAcceptedWorkspaceTarget({ ...input,
         env: { NODE_ENV: 'test', HOME: '/home/reviewer' }, platform: 'linux', pathIsDirectory: async () => true,
