@@ -145,6 +145,7 @@ describe('billing administration activity', () => {
         const entry = presentHomeBillingLedgerEvent(event);
         expect(entry.title).toBe('homeGovernance.errorOutcomeUnknownTitle');
         expect(entry.detail).not.toContain('homeGovernance.billing.timeline.now');
+        expect(entry.detail).not.toContain('homeGovernance.billing.timeline.refundRefused');
     });
 
     it('signs a credit correction and keeps other events out of the billing timeline', () => {

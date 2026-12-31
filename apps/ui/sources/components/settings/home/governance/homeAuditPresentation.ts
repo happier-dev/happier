@@ -561,10 +561,11 @@ export function presentHomeBillingLedgerEvent(
             return { ...base, glyph: 'arrows-down-up', title: t('homeGovernance.billing.timeline.planSet', { plan: homeBillingPlanName(event.summary.planId, plans) }), detail: [how, ...tail].join(' · ') };
         }
         case 'billing.plan.cancel': {
-            const refund = event.summary.refundStatus === 'submitted' ? t('homeGovernance.billing.timeline.refundSubmitted')
+            const unconfirmed = unconfirmedCancellationLabel(event.summary);
+            // A refund waits for the confirmed end, so nobody has refused one yet.
+            const refund = unconfirmed ? null : event.summary.refundStatus === 'submitted' ? t('homeGovernance.billing.timeline.refundSubmitted')
                 : event.summary.refundStatus === 'refused' ? t('homeGovernance.billing.timeline.refundRefused')
                     : event.summary.refundStatus === 'outcome_unknown' ? t('homeGovernance.billing.timeline.refundUnknown') : null;
-            const unconfirmed = unconfirmedCancellationLabel(event.summary);
             const when = event.summary.timing === 'period_end' ? t('homeGovernance.billing.timeline.atPeriodEnd') : t('homeGovernance.billing.timeline.now');
             return {
                 ...base,
