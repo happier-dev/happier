@@ -49,6 +49,7 @@ import { activate as activateOpenRouter, PLUGIN_MANIFEST as openRouterManifest }
 import { createAuthoredAdmittedPluginRuntimeFixture, requireDaemonEntrypoint } from '@/plugins/testkit/admittedRuntime';
 import { resolvePluginContributes } from '@/plugins/projection/registry/resolvePluginContributions';
 import { createQualifiedConnectedAccountEstablishedRuntimeOwner } from '../connectedServices/qualifiedConnectedAccountEstablishedRuntimeOwner';
+import { resolveQualifiedConnectedAccountPeerOperationTransport } from '@/api/client/qualifiedConnectedAccountApi';
 import { executeConnectedServiceConfigurationActionV1 } from '@happier-dev/protocol/connect/executeConfigurationActionV1';
 import { routeSessionUsageLimitRecoveryWaitResumeEnable } from '@/session/usageLimitRecoveryControls/sessionUsageLimitRecoveryControlRouter';
 
@@ -5928,12 +5929,13 @@ describe('startDaemonSessionControlRuntime', () => {
 
         const credentialRevision =
             'csr_0123456789ABCDEFGHJKMNPQRS';
+        const expiresAt = Date.now() + 60 * 60 * 1000;
         const credential = buildConnectedServiceCredentialRecord({
             now: 1_000,
             serviceId: 'openai-codex',
             profileId: 'primary',
             kind: 'oauth',
-            expiresAt: null,
+            expiresAt,
             oauth: {
                 accessToken: 'rotated-daemon-access-token',
                 refreshToken: 'refresh-token',
@@ -6647,6 +6649,20 @@ describe('startDaemonSessionControlRuntime', () => {
                 typeof sessionRunnerRespawnModule
                     .createSessionRunnerRespawnManager
             >[0];
+        const accountPlugins = await createAdmittedPluginRuntimeFixture({
+            runtimeOptions: { pluginIds: ['happier.agent.codex'] },
+        });
+        onTestFinished(() => accountPlugins.dispose());
+        const establishedConnectedAccountRuntimeOwner = createQualifiedConnectedAccountEstablishedRuntimeOwner({
+            reloadController: accountPlugins.controller,
+            credentials: { token: 'token-daemon', encryption: null },
+            getAccountEncryptionMode: async () => 'plain',
+            configuration: {
+                read: async () => null,
+                secrets: { admit: async () => undefined, has: async () => false, read: async () => null },
+            },
+        });
+        let homeFeatures: CliServerFeaturesSnapshot | undefined;
         const respawnOwnerInputs: RespawnOwnerParams[] = [];
         const createSessionRunnerRespawnManager =
             sessionRunnerRespawnModule
@@ -6677,11 +6693,10 @@ describe('startDaemonSessionControlRuntime', () => {
                 getConnectedServiceRefreshCoordinator: () => null,
                 getConnectedServiceQuotasCoordinator: () => null,
                 resolveQualifiedConnectedAccountRequestAuthTransport:
-                    () => ({
-                        kind: 'legacy',
-                        peerClass: 'revisioned_v2_v3',
-                        serviceId: 'openai-codex',
+                    service => resolveQualifiedConnectedAccountPeerOperationTransport({
+                        service, operation: 'request_auth', snapshot: homeFeatures,
                     }),
+                establishedConnectedAccountRuntimeOwner,
                 trackedSessionsByKey,
                 spawnAwaiterByKey: new Map(),
                 spawnResultResolverByKey: new Map(),
@@ -7397,6 +7412,12 @@ describe('startDaemonSessionControlRuntime', () => {
                 readTrustedCaller: async () => runnerBirth,
                 registerTranscriptSecrets: values => { transcriptSecrets.push(...values); },
             }));
+            await expect(controlInput?.connectedAccountRequestAuth?.lookupRequestAuth({
+                subject: replacementPrincipal!, purpose,
+            })).rejects.toMatchObject({ code: 'connected_account_capability_indeterminate' });
+            expect(readQualifiedCredential).not.toHaveBeenCalled();
+            expect(transcriptSecrets).toEqual([]);
+            homeFeatures = providerAccountUsageV4ServerFeatures;
             const replacementRequestAuthLease =
                 await controlInput?.connectedAccountRequestAuth
                     ?.lookupRequestAuth({
@@ -7404,6 +7425,7 @@ describe('startDaemonSessionControlRuntime', () => {
                         purpose,
                     });
             expect(replacementRequestAuthLease).toMatchObject({
+                expiresAt,
                 headers: {
                     authorization: 'Bearer rotated-daemon-access-token',
                     'chatgpt-account-id': 'account-primary',
@@ -7416,6 +7438,8 @@ describe('startDaemonSessionControlRuntime', () => {
                 },
             });
             expect(transcriptSecrets).toContain('rotated-daemon-access-token');
+            expect(transcriptSecrets).not.toContain('refresh-token');
+            expect(transcriptSecrets).not.toContain('id-token');
             // Current H only declares `authorization`; the account-id header
             // therefore discriminates the retained-G request-auth use. The
             // current Account selection still narrows it to `primary` above.

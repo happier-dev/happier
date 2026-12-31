@@ -1,7 +1,7 @@
 import { projectConnectedServiceBindingsToQualifiedPurposeBindingSnapshot as projectSessionPurposeBindings } from '@happier-dev/cli-common/connectedAccounts';
 import { ConnectedServiceCredentialRevisionV1Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { readBuiltInLegacyConnectedAccountServiceKeyIngress } from '@happier-dev/protocol/connect/connected-service-bindings';
-import type { ConnectedAccountPurposeDeclarationV1, ConnectedAccountServiceKey, ConnectedServiceBindingsV2, ConnectedServiceCredentialRecordV1, ConnectedServiceCredentialRevisionV1, ConnectedServiceId, PluginContributionIdentityV1, QualifiedConnectedAccountRef, QualifiedConnectedAccountPurposeBindingV1, QualifiedConnectedAccountRequestAuthUseV1 } from '@happier-dev/protocol';
+import type { ConnectedAccountPurposeDeclarationV1, ConnectedAccountServiceKey, ConnectedServiceBindingsV2, ConnectedServiceId, PluginContributionIdentityV1, QualifiedConnectedAccountRef, QualifiedConnectedAccountPurposeBindingV1, QualifiedConnectedAccountRequestAuthUseV1 } from '@happier-dev/protocol';
 import {
     ConnectedAccountRequestAuthError,
     type ConnectedAccountRequestAuthResolvedBinding,
@@ -10,9 +10,6 @@ import {
     resolveFirstPartyLegacyAgentConnectedAccountServiceId,
     resolveFirstPartyLegacyRequestAuthServiceId,
 } from '@/plugins/projection/registry/connectedAccountPurposeCompatibility';
-import type {
-    QualifiedConnectedAccountPeerOperationTransport,
-} from '@/api/client/qualifiedConnectedAccountApi';
 import {
     parseHttpHeadersRequestAuthMaterial,
 } from './parseHttpHeadersRequestAuthMaterial';
@@ -26,8 +23,7 @@ export type QualifiedPurposeTeamDirectMaterialOrigin = ConnectedAccountTeamDirec
  * adapter only translates at the legacy credential/projection boundary. It never selects or writes
  * a binding. Consumers are prepareConnectedAccountRequestAuthForSpawn,
  * prepareForegroundAdmission and startDaemonSessionControlRuntime; their released
- * service-keyed inputs meet qualified purposes at this ingress. OAuth/header
- * recipes below preserve that predecessor, not modern service selection.
+ * service-keyed inputs meet qualified purposes at this ingress.
  * Remove each entry after the corresponding service-keyed Agent/session producers,
  * rollback readers, and persisted inputs leave the supported release frontier.
  */
@@ -122,12 +118,6 @@ export function resolveFirstPartyConnectedAccountBinding(
     });
 }
 
-type FirstPartyCredentialResolution = Readonly<{
-    record: ConnectedServiceCredentialRecordV1;
-    credentialRevision: ConnectedServiceCredentialRevisionV1;
-    revisionSemantics: 'revisioned';
-}>;
-
 type ConnectedAccountRequestAuthEstablishedMaterializer = Readonly<{
     invokeWithReceipt(input: Readonly<{
         account: QualifiedConnectedAccountRef;
@@ -148,85 +138,35 @@ type ConnectedAccountRequestAuthEstablishedMaterializer = Readonly<{
 export async function materializeFirstPartyConnectedAccountHeaders(input: Readonly<{
     resolved: ConnectedAccountRequestAuthResolvedBinding;
     materialization: QualifiedConnectedAccountRequestAuthUseV1['materialization'];
-    transport: QualifiedConnectedAccountPeerOperationTransport;
     signal?: AbortSignal;
     establishedRuntimeOwner?: ConnectedAccountRequestAuthEstablishedMaterializer;
-    resolveCredential: (input: Readonly<{
-        serviceId: ConnectedServiceId;
-        profileId: string;
-        signal?: AbortSignal;
-    }>) => Promise<FirstPartyCredentialResolution | null>;
 }>): Promise<Readonly<{
     headers: Readonly<Record<string, string>>;
     facts: Readonly<Record<string, string | number | boolean>>;
     expiresAt?: number;
 }>> {
     input.signal?.throwIfAborted();
-    if (input.transport.kind === 'v4') {
-        if (!input.establishedRuntimeOwner) {
-            throw new ConnectedAccountRequestAuthError('request_auth_credential_unavailable', { causeCode: 'request_auth_established_runtime_unavailable' });
-        }
-        const invocation = await input.establishedRuntimeOwner.invokeWithReceipt({
-            account: input.resolved.account,
-            operation: Object.freeze({
-                kind: 'materialize' as const,
-                request: input.materialization,
-            }),
-            ...(input.signal ? { signal: input.signal } : {}),
-        });
-        input.signal?.throwIfAborted();
-        if (
-            invocation.basis.credentialRevision
-                !== input.resolved.credentialRevision
-            || !invocation.basis.isCurrent()
-        ) {
-            throw new ConnectedAccountRequestAuthError('request_auth_credential_unavailable', { causeCode: 'request_auth_credential_superseded' });
-        }
-        return parseHttpHeadersRequestAuthMaterial(
-            input.materialization,
-            invocation.result,
-        );
+    if (!input.establishedRuntimeOwner) {
+        throw new ConnectedAccountRequestAuthError('request_auth_credential_unavailable', { causeCode: 'request_auth_established_runtime_unavailable' });
     }
-    if (input.transport.peerClass !== 'revisioned_v2_v3') {
-        throw new ConnectedAccountRequestAuthError('request_auth_credential_unavailable', { causeCode: 'request_auth_revision_fence_required' });
-    }
-
-    const serviceId = resolveFirstPartyLegacyRequestAuthServiceId(input.resolved.account.service);
-    if (!serviceId || serviceId !== input.transport.serviceId) {
-        throw new ConnectedAccountRequestAuthError('request_auth_credential_unavailable', { causeCode: 'request_auth_service_unsupported' });
-    }
-    const resolution = await input.resolveCredential({
-        serviceId,
-        profileId: input.resolved.account.accountId,
+    const invocation = await input.establishedRuntimeOwner.invokeWithReceipt({
+        account: input.resolved.account,
+        operation: Object.freeze({
+            kind: 'materialize' as const,
+            request: input.materialization,
+        }),
         ...(input.signal ? { signal: input.signal } : {}),
     });
     input.signal?.throwIfAborted();
-    if (!resolution) throw new ConnectedAccountRequestAuthError('request_auth_credential_unavailable');
-    if (resolution.credentialRevision !== input.resolved.credentialRevision) {
+    if (
+        invocation.basis.credentialRevision
+            !== input.resolved.credentialRevision
+        || !invocation.basis.isCurrent()
+    ) {
         throw new ConnectedAccountRequestAuthError('request_auth_credential_unavailable', { causeCode: 'request_auth_credential_superseded' });
     }
-    if (resolution.record.kind !== 'oauth') {
-        throw new ConnectedAccountRequestAuthError('request_auth_credential_unavailable', { causeCode: 'request_auth_oauth_bearer_required' });
-    }
-
-    const providerAccountId = resolution.record.oauth.providerAccountId?.trim() || null;
-    const headers: Record<string, string> = {
-        authorization: `Bearer ${resolution.record.oauth.accessToken}`,
-    };
-    for (const headerName of input.materialization.headerNames) {
-        if (headerName === 'authorization') continue;
-        if (headerName === 'chatgpt-account-id' && providerAccountId) {
-            headers[headerName] = providerAccountId;
-        }
-    }
-    const materialized = parseHttpHeadersRequestAuthMaterial(
+    return parseHttpHeadersRequestAuthMaterial(
         input.materialization,
-        { kind: 'httpHeaders', headers },
+        invocation.result,
     );
-    return Object.freeze({
-        ...materialized,
-        ...(resolution.record.expiresAt === null
-            ? {}
-            : { expiresAt: resolution.record.expiresAt }),
-    });
 }

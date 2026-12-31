@@ -258,7 +258,7 @@ import { projectTemporaryThrottleRecoveryMetadata } from '@/daemon/connectedServ
 import { resolveConnectedServiceCredentialResolutions } from '@/cloud/connectedServices/resolveConnectedServiceCredentials';
 import { resolveConnectedServiceAccountMode } from '@/cloud/connectedServices/resolveConnectedServiceAccountMode';
 import { validateConnectedServiceGroupMutationCurrentness as validateGroupMutationCurrentness } from '../connectedServices/accountGroups/generation/validateGroupMutationCurrentness';
-import type { QualifiedConnectedAccountPeerOperationTransport } from '@/api/client/qualifiedConnectedAccountApi';
+import type { resolveQualifiedConnectedAccountPeerOperationTransport } from '@/api/client/qualifiedConnectedAccountApi';
 import {
   listQualifiedConnectedAccountsV4,
   readQualifiedConnectedAccountGroupV4,
@@ -1428,7 +1428,7 @@ export async function startDaemonSessionControlRuntime(
     resolveQualifiedConnectedAccountV4Support?: () => QualifiedConnectedAccountV4Support;
     resolveQualifiedConnectedAccountRequestAuthTransport?: (
       service: QualifiedConnectedAccountServiceRef,
-    ) => QualifiedConnectedAccountPeerOperationTransport;
+    ) => ReturnType<typeof resolveQualifiedConnectedAccountPeerOperationTransport>;
     establishedConnectedAccountRuntimeOwner?: Pick<
       QualifiedConnectedAccountEstablishedRuntimeOwner,
       'invokeWithReceipt' | 'readMaterialSnapshot' | 'recordScopeChallenge'
@@ -3406,47 +3406,23 @@ export async function startDaemonSessionControlRuntime(
             signal,
           });
         }
+        if (params.resolveQualifiedConnectedAccountRequestAuthTransport) {
+          params.resolveQualifiedConnectedAccountRequestAuthTransport(
+            resolved.account.service,
+          );
+        } else if (params.resolveQualifiedConnectedAccountV4Support?.() !== 'advertised') {
+          throw new Error('request_auth_capability_indeterminate');
+        }
         return await materializeFirstPartyConnectedAccountHeaders({
           resolved,
           materialization,
           signal,
-          transport: params.resolveQualifiedConnectedAccountRequestAuthTransport
-            ? params.resolveQualifiedConnectedAccountRequestAuthTransport(
-                resolved.account.service,
-              )
-            : params.resolveQualifiedConnectedAccountV4Support?.() ===
-                'advertised'
-              ? Object.freeze({ kind: 'v4' as const })
-              : (() => {
-                  throw new Error('request_auth_capability_indeterminate');
-                })(),
           ...(params.establishedConnectedAccountRuntimeOwner
             ? {
                 establishedRuntimeOwner:
                   params.establishedConnectedAccountRuntimeOwner,
               }
             : {}),
-          resolveCredential: async ({
-            serviceId,
-            profileId,
-            signal: credentialSignal,
-          }) => {
-            credentialSignal?.throwIfAborted();
-            const resolutions =
-              await resolveConnectedServiceCredentialResolutions({
-                credentials: params.credentials,
-                api: params.api,
-                bindings: [{ serviceId, profileId }],
-                ...(credentialSignal ? { signal: credentialSignal } : {}),
-              });
-            credentialSignal?.throwIfAborted();
-            const resolution = resolutions.get(serviceId) ?? null;
-            // Exact v0.2.1 credentials remain readable for passive compatibility, but
-            // authority-bearing consumers must have a server revision fence.
-            return resolution?.revisionSemantics === 'revisioned'
-              ? resolution
-              : null;
-          },
         });
       },
       refreshExpiredReplacement: async ({ subject, resolved, signal }) => {

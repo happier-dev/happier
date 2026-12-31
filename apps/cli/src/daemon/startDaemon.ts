@@ -2758,7 +2758,6 @@ export async function startDaemon(
         token: credentials.token,
         establishedRuntimeOwner: establishedConnectedAccountRuntimeOwner,
         cleanupAccountHomes: account => scheduleRevokedConnectedAccountHomeCleanup(connectedServiceGroupHomeCleanupScheduler, account),
-        legacyCredentialApi: api,
         resolveV4Support: () =>
           resolveQualifiedConnectedAccountAtomicV4Negotiation(
             serverFeaturesSnapshotStore.getSnapshot(),

@@ -45,9 +45,6 @@ import {
 } from './revokeQualifiedConnectedAccount';
 import { readSelectedConnectedAccountSecrets } from './readSelectedConnectedAccountSecrets';
 import type { QualifiedConnectedAccountEstablishedRuntimeOwner } from './qualifiedConnectedAccountEstablishedRuntimeOwner';
-import {
-    revokeRevisionedLegacyConnectedAccount,
-} from './revokeRevisionedLegacyConnectedAccount';
 
 export type {
     ConnectedAccountAttemptResponse,
@@ -62,9 +59,6 @@ type AttemptOwnerParams = Parameters<
 >[0];
 type ConfigurationOwnerParams = Parameters<
     typeof createConnectedAccountConfigurationOwner
->[0];
-type RevisionedLegacyRevocationInput = Parameters<
-    typeof revokeRevisionedLegacyConnectedAccount
 >[0];
 
 function sameService(
@@ -256,7 +250,6 @@ export function createConnectedAccountDaemonRuntime(params: Readonly<{
         /** Revocation reads revisions and receipts; Test connection invokes the same established owner. */
         establishedRuntimeOwner: Pick<QualifiedConnectedAccountEstablishedRuntimeOwner,
             'invoke' | 'invokeWithReceipt' | 'readCredentialRevision'>;
-        legacyCredentialApi?: RevisionedLegacyRevocationInput['api'];
     }>;
 }>): ConnectedAccountDaemonRuntime & Readonly<{ dispose(): void }> {
     const configuration = params.configurationOwner
@@ -654,12 +647,9 @@ export function createConnectedAccountDaemonRuntime(params: Readonly<{
                                 };
                             }
                         }
-                        const accounts =
-                            operationTransport?.kind === 'legacy'
-                                ? Object.freeze([])
-                                : await params.persistence.profiles.list(
-                                    command.service,
-                                );
+                        const accounts = await params.persistence.profiles.list(
+                            command.service,
+                        );
                         assertNotAborted(options?.signal);
                         if (
                             !params.reloadController.isRuntimeRegistryCurrent(
@@ -693,98 +683,27 @@ export function createConnectedAccountDaemonRuntime(params: Readonly<{
                             operation: { kind: 'testConnection' }, ...(options?.signal ? { signal: options.signal } : {}) }) });
                 }
                 if (command.operation === 'revokeAccount') {
-                    const operationTransport =
-                        params.resolvePeerOperationTransport?.({
-                            service: command.account.service,
-                            operation: 'credential_delete',
-                        });
-                    let result:
-                        | Awaited<
-                            ReturnType<typeof revokeQualifiedConnectedAccount>
-                        >
-                        | Awaited<
-                            ReturnType<
-                                typeof revokeRevisionedLegacyConnectedAccount
-                            >
-                        >;
-                    if (
-                        operationTransport?.kind === 'legacy'
-                        && operationTransport.peerClass
-                            === 'revisioned_v2_v3'
-                    ) {
-                        if (command.remoteOnlyForErasure) {
-                            // Legacy revoke deletes Home custody without an upstream callback.
-                            // Erasure owns that deletion, so report manual revocation instead.
-                            return Object.freeze({ status: 'remoteOnly' as const,
-                                account: command.account, remoteStatus: 'remoteUnsupported' as const });
-                        }
-                        if (!command.emergencyRevoke && (command.expectedCredentialRevision !== undefined || command.managedResourceDispositions?.length)) {
-                            return Object.freeze({ status: 'unavailable' as const, code: 'connected_account_legacy_operation_unsupported' });
-                        }
-                        const legacyCredentialApi =
-                            params.revocation.legacyCredentialApi;
-                        if (!legacyCredentialApi) {
-                            throw Object.assign(
-                                new Error(
-                                    'Revisioned legacy Connected Account revocation is unavailable',
-                                ),
-                                {
-                                    code:
-                                        'connected_account_daemon_runtime_unavailable',
-                                },
-                            );
-                        }
-                        const legacyResult =
-                            await revokeRevisionedLegacyConnectedAccount({
-                                account: command.account,
-                                serviceId: operationTransport.serviceId,
-                                cleanupGroupReferences:
-                                    command.emergencyRevoke || command.cleanupGroupReferences,
-                                api: legacyCredentialApi,
-                                resolvePeerOperationTransport: () => {
-                                    const current =
-                                        params.resolvePeerOperationTransport?.({
-                                            service:
-                                                command.account.service,
-                                            operation: 'credential_delete',
-                                        });
-                                    if (current) return current;
-                                    throw Object.assign(
-                                        new Error(
-                                            'Connected-account peer operation admission is unavailable',
-                                        ),
-                                        {
-                                            code:
-                                                'connected_account_peer_operation_admission_unavailable',
-                                        },
-                                    );
-                                },
-                            });
-                        // This legacy owner only deletes local credential custody;
-                        // it never issues a provider callback or receives new query fields.
-                        result = command.emergencyRevoke
-                            ? Object.freeze({ ...legacyResult, remoteStatus: 'remoteNotAttempted' as const })
-                            : legacyResult;
-                        if (result.status === 'deleted') await params.revocation.cleanupAccountHomes?.(command.account);
-                    } else {
-                        result = await revokeQualifiedConnectedAccount({
-                            ...params.revocation,
-                            account: command.account,
-                            ...(command.expectedCredentialRevision === undefined ? {} : { expectedCredentialRevision: command.expectedCredentialRevision }),
-                            cleanupGroupReferences:
-                                command.cleanupGroupReferences,
-                            ...(command.emergencyRevoke === undefined ? {} : { emergencyRevoke: command.emergencyRevoke }),
-                            ...(command.remoteOnlyForErasure === undefined ? {} : {
-                                remoteOnlyForErasure: command.remoteOnlyForErasure,
-                            }),
-                            ...(command.managedResourceDispositions === undefined ? {} : {
-                                managedResourceDispositions: command.managedResourceDispositions,
-                            }),
-                            ...(options?.signal
-                                ? { signal: options.signal }
-                                : {}),
-                        });
-                    }
+                    params.resolvePeerOperationTransport?.({
+                        service: command.account.service,
+                        operation: 'credential_delete',
+                    });
+                    const result = await revokeQualifiedConnectedAccount({
+                        ...params.revocation,
+                        account: command.account,
+                        ...(command.expectedCredentialRevision === undefined ? {} : { expectedCredentialRevision: command.expectedCredentialRevision }),
+                        cleanupGroupReferences:
+                            command.cleanupGroupReferences,
+                        ...(command.emergencyRevoke === undefined ? {} : { emergencyRevoke: command.emergencyRevoke }),
+                        ...(command.remoteOnlyForErasure === undefined ? {} : {
+                            remoteOnlyForErasure: command.remoteOnlyForErasure,
+                        }),
+                        ...(command.managedResourceDispositions === undefined ? {} : {
+                            managedResourceDispositions: command.managedResourceDispositions,
+                        }),
+                        ...(options?.signal
+                            ? { signal: options.signal }
+                            : {}),
+                    });
                     // The revocation has settled at its canonical owner. A
                     // caller detaching now cannot undo the credential delete,
                     // so the committed outcome is reported rather than
@@ -797,7 +716,7 @@ export function createConnectedAccountDaemonRuntime(params: Readonly<{
                             status: 'revoked' as const,
                             account: command.account,
                             remoteStatus: result.remoteStatus,
-                            ...('revocationInstruction' in result && result.revocationInstruction
+                            ...(result.revocationInstruction
                                 ? { revocationInstruction: result.revocationInstruction } : {}),
                         })
                         : Object.freeze({

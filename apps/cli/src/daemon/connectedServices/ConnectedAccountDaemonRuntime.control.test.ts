@@ -4,6 +4,10 @@ import axios from 'axios';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
   accountSettingsParse,
+  FeaturesResponseSchema,
+  QualifiedConnectedAccountCredentialSnapshotV4Schema,
+  QualifiedConnectedAccountCredentialMutationV4Schema,
+  QualifiedConnectedAccountCredentialHealthPatchV4Schema,
   assertConnectedAccountOperationTransportV1,
   sealSavedSecretResourceStoredContentV1,
   PluginConnectedAccountDescriptorContributionV2Schema,
@@ -25,7 +29,11 @@ import { createSecretSourceHostFixture } from '@/plugins/testkit/secretSources';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { SAVED_SECRET_RESOURCE_MATERIALS_ROUTE_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
-import { createAccountSettingsConnectedAccountSecrets } from './qualifiedConnectedAccountDaemonPersistence';
+import {
+  createAccountSettingsConnectedAccountSecrets,
+  createQualifiedConnectedAccountDaemonPersistence,
+} from './qualifiedConnectedAccountDaemonPersistence';
+import { resolveQualifiedConnectedAccountPeerOperationTransport } from '@/api/client/qualifiedConnectedAccountApi';
 import { createConnectedAccountAttemptTransactionApiBoundary } from '@/testkit/connectedAccountAttemptTransactionApi';
 import { createQualifiedConnectedAccountAttemptTransactionAdapters } from './qualifiedConnectedAccountAttemptTransactionAdapters';
 import { createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
@@ -69,6 +77,14 @@ type ConfigurationConsequenceApply = Parameters<
 
 const service = Object.freeze({ pluginId: 'acme.accounts', localId: 'work' });
 const account = Object.freeze({ service, accountId: 'account-1' });
+const qualifiedAccountFeatures = {
+  status: 'ready' as const,
+  features: FeaturesResponseSchema.parse({
+    features: {},
+    capabilities: { connectedServices: { qualifiedAccounts: { protocolVersion: 4 } } },
+  }),
+};
+
 function createAttemptAddresses(now?: () => number) {
   const credentials = { token: 'fixture', encryption: null };
   return createQualifiedConnectedAccountAttemptTransactionAdapters({
@@ -402,7 +418,7 @@ describe('ConnectedAccountDaemonRuntime control facade', () => {
     },
   );
 
-  it('revalidates mutable peer admission before an active attempt invokes its plugin', async () => {
+  it('revalidates mutable peer admission before an active reconnect invokes its plugin', async () => {
     const logInfo = vi.spyOn(logger, 'info').mockImplementation(() => undefined);
     const manualDescriptor =
       PluginConnectedAccountDescriptorContributionV2Schema.parse({
@@ -423,23 +439,90 @@ describe('ConnectedAccountDaemonRuntime control facade', () => {
           }],
         },
       });
-    let peer: 'v4' | 'exact-old' = 'v4';
-    const assertAuthenticationActionAllowed = vi.fn((_input: unknown) => {
-      if (peer === 'exact-old') {
-        throw Object.assign(
-          new Error('credential write is no longer supported'),
-          { code: 'connected_account_legacy_operation_unsupported' },
-        );
-      }
+    let snapshot: typeof qualifiedAccountFeatures | undefined = qualifiedAccountFeatures;
+    const credentialRevision = 'csr_0123456789ABCDEFGHJKMNPQRS';
+    const nextRevision = 'csr_aaaaaaaaaaaaaaaaaaaaaa';
+    let grant = QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
+      ref: account,
+      authenticationModeId: 'manual',
+      revisionSemantics: 'revisioned',
+      credentialRevision,
+      configurationRevision: null,
+      content: { t: 'plain', v: { v: 1, values: { token: 'existing-token' } } },
+      metadata: { scopes: [] },
     });
-    const invokeAuthentication = vi.fn();
+    const getCredential = vi.spyOn(axios, 'get').mockImplementation(async url => {
+      const requested = new URL(String(url));
+      expect(requested.pathname).toBe('/v4/connect/qualified/credential');
+      expect(JSON.parse(requested.searchParams.get('ref') ?? 'null')).toEqual(account);
+      return { status: 200, data: grant };
+    });
+    const replaceCredential = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+      expect(new URL(String(url)).pathname).toBe('/v4/connect/qualified/credential');
+      const mutation = QualifiedConnectedAccountCredentialMutationV4Schema.parse(body);
+      expect(mutation.ref).toEqual(account);
+      expect(mutation.expectedCredentialRevision).toBe(grant.credentialRevision);
+      grant = QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
+        ...grant, credentialRevision: nextRevision, content: mutation.content, metadata: mutation.metadata,
+      });
+      return { status: 200, data: { success: true, credentialRevision: nextRevision, configurationRevision: null } };
+    });
+    const updateCredentialHealth = vi.spyOn(axios, 'patch').mockImplementation(async (url, body) => {
+      expect(new URL(String(url)).pathname).toBe('/v4/connect/qualified/credential/health');
+      const patch = QualifiedConnectedAccountCredentialHealthPatchV4Schema.parse(body);
+      expect(patch.ref).toEqual(account);
+      expect(patch.expectedCredentialRevision).toBe(grant.credentialRevision);
+      grant = QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({ ...grant, health: patch.health });
+      return { status: 200, data: { success: true, credentialRevision: grant.credentialRevision, configurationRevision: null } };
+    });
+    onTestFinished(() => {
+      getCredential.mockRestore();
+      replaceCredential.mockRestore();
+      updateCredentialHealth.mockRestore();
+    });
+    const credentials = { token: 'fixture', encryption: null };
+    const persistence = createQualifiedConnectedAccountDaemonPersistence({
+      credentials,
+      getAccountEncryptionMode: async () => 'plain',
+      resolveServerFeaturesSnapshot: () => snapshot,
+      attemptTransactions: createQualifiedConnectedAccountAttemptTransactionAdapters({
+        credentials, getAccountEncryptionMode: async () => 'plain',
+        requestCurrentness: createAccountEncryptionCurrentnessRequestFixture(credentials),
+        api: createConnectedAccountAttemptTransactionApiBoundary(),
+      }),
+      secrets: { admit: async () => undefined, has: async () => false, read: async () => null },
+    });
+    const complete: Extract<
+      Extract<ConnectedAccountRuntimeRegistration, { realm?: 'daemon' }>['runtime']['authentication']['modes'][string],
+      { kind: 'manual' }
+    >['complete'] = async ({ fields }, context) => {
+      if (typeof fields.token !== 'string') throw new Error('manual token is required');
+      await context.attemptCredentials.set('token', fields.token);
+      return { status: 'connected', scopes: [] };
+    };
     const runtimeLease = Object.freeze({
       ref: service,
       descriptor: manualDescriptor,
       ...runtimeIdentity,
-      runtime: {},
+      runtime: {
+        authentication: { modes: { manual: { kind: 'manual' as const, complete } } },
+        refresh: async () => ({ status: 'connected' as const }),
+        revoke: async () => ({ status: 'remoteUnsupported' as const }),
+        status: async () => ({ status: 'connected' as const }),
+        materialize: async () => ({ kind: 'environment' as const, env: {} }),
+      },
       isCurrent: () => true,
     });
+    const invoker = createConnectedAccountHostRuntimeInvoker({
+      resolveRuntime: async () => runtimeLease,
+      resolvePlugin: () => ({ version: '1.0.0', hostAccessRequests: [] }),
+      resolveHostPolicy: () => ({
+        hostAccess: [], serviceBinding: createPluginInvocationServiceBinding(runtimeIdentity.occurrenceId, 'producer'),
+      }),
+      createServices: () => createUnavailablePluginServices(),
+      registerRawForRedaction: () => {},
+    });
+    const invokeAuthentication = vi.fn(invoker.invokeAuthentication);
     const registry = {
       generation: 'generation-1',
       connectedAccountContributions: {
@@ -466,26 +549,7 @@ describe('ConnectedAccountDaemonRuntime control facade', () => {
         tryAcquireRuntimeRegistry: vi.fn(() => lease()),
         isRuntimeRegistryCurrent: vi.fn(() => true),
       } as unknown as PluginReloadController,
-      persistence: {
-        profiles: { list: vi.fn(async () => []) },
-        configuration: {
-          read: vi.fn(async () => null),
-          replace: vi.fn(),
-          destroyAttempt: vi.fn(),
-          secrets: {
-            admit: vi.fn(async () => undefined),
-            has: vi.fn(async () => false),
-            read: vi.fn(async () => null),
-          },
-        },
-        attempts: {
-          assertAuthenticationActionAllowed,
-          attemptAddresses: createAttemptAddresses(),
-          accounts: { readExact: vi.fn(async () => null) },
-          oauth: { create: vi.fn() },
-          settlement: { settle: vi.fn() },
-        },
-      } as unknown as ConnectedAccountDaemonPersistence,
+      persistence,
       configurationConsequences: {
         assertAvailable: vi.fn(),
         apply: vi.fn(),
@@ -494,26 +558,18 @@ describe('ConnectedAccountDaemonRuntime control facade', () => {
     });
 
     const activeAttempt = await daemon.execute({
-      operation: 'beginConnect',
-      service,
-      modeId: 'manual',
+      operation: 'beginReconnect',
+      account,
     });
     expect(activeAttempt).toEqual({
       status: 'awaitingManual',
       attemptId: expect.any(String),
     });
-    const beginAdmission = assertAuthenticationActionAllowed.mock.calls.at(-1);
-    expect(beginAdmission?.[0]).toMatchObject({
-      intent: 'connect',
-      service,
-      authenticationModeId: 'manual',
-      authenticationModeCardinality: 'single',
-      configurationState: 'unconfigured',
-    });
+    expect(getCredential).toHaveBeenCalled();
     if (activeAttempt.status !== 'awaitingManual') {
       throw new Error('manual attempt did not start');
     }
-    peer = 'exact-old';
+    snapshot = undefined;
     await expect(daemon.execute({
       operation: 'submitManual',
       attemptId: activeAttempt.attemptId,
@@ -521,7 +577,7 @@ describe('ConnectedAccountDaemonRuntime control facade', () => {
     })).resolves.toEqual({
       status: 'unavailable',
       attemptId: activeAttempt.attemptId,
-      code: 'connected_account_legacy_operation_unsupported',
+      code: 'connected_account_capability_indeterminate',
     });
     expect(invokeAuthentication).not.toHaveBeenCalled();
     const events = logInfo.mock.calls
@@ -531,12 +587,26 @@ describe('ConnectedAccountDaemonRuntime control facade', () => {
       operation: 'submitManual',
       serviceId: 'acme.accounts/work',
       status: 'unavailable',
-      code: 'connected_account_legacy_operation_unsupported',
+      code: 'connected_account_capability_indeterminate',
       settlementPhase: 'notPrepared',
       attemptCorrelationHash: expect.any(String),
     }));
     expect(JSON.stringify(events)).not.toContain(activeAttempt.attemptId);
     expect(JSON.stringify(events)).not.toContain('secret');
+    expect(replaceCredential).not.toHaveBeenCalled();
+
+    snapshot = qualifiedAccountFeatures;
+    const retry = await daemon.execute({ operation: 'beginReconnect', account });
+    if (retry.status !== 'awaitingManual') throw new Error('manual reconnect did not start');
+    await expect(daemon.execute({
+      operation: 'submitManual', attemptId: retry.attemptId, fields: { token: 'replacement-token' },
+    })).resolves.toMatchObject({ status: 'connected', account });
+    expect(grant).toMatchObject({
+      credentialRevision: nextRevision,
+      health: { status: 'connected', reconnectRequired: false },
+      content: { t: 'plain', v: { values: { token: 'replacement-token' } } },
+    });
+    expect(replaceCredential).toHaveBeenCalledOnce();
     logInfo.mockRestore();
   });
 
@@ -615,26 +685,37 @@ describe('ConnectedAccountDaemonRuntime control facade', () => {
       });
   });
 
-  it('keeps revisioned legacy credential deletion on its exact guarded route', async () => {
-    const legacyService = Object.freeze({
+  it('retries local home cleanup after the Home settles a guarded account removal', async () => {
+    const githubService = Object.freeze({
       pluginId: 'happier.scm.forge.github',
       localId: 'github-account',
     });
-    const legacyAccount = Object.freeze({
-      service: legacyService,
+    const githubAccount = Object.freeze({
+      service: githubService,
       accountId: 'work',
     });
-    const deleteConnectedServiceCredentialRevisioned =
-      vi.fn(async () => undefined);
-    const activeServerDir = await createTempDir('happier-legacy-account-cleanup-');
+    const credentialRevision = 'csr_0123456789ABCDEFGHJKMNPQRS';
+    const deleteCredential = vi.spyOn(axios, 'delete').mockImplementation(async url => {
+      const requested = new URL(String(url));
+      expect(requested.pathname).toBe('/v4/connect/qualified/credential');
+      expect(JSON.parse(requested.searchParams.get('ref') ?? 'null')).toEqual(githubAccount);
+      expect(requested.searchParams.get('expectedCredentialRevision')).toBe(credentialRevision);
+      expect(requested.searchParams.get('cleanupGroupReferences')).toBe('true');
+      return { status: 200, data: { success: true } };
+    });
+    onTestFinished(() => deleteCredential.mockRestore());
+    const activeServerDir = await createTempDir('happier-account-cleanup-');
     onTestFinished(async () => { await removeTempDir(activeServerDir); });
     const home = resolveConnectedServiceAccountHomesDir({
-      activeServerDir, serviceId: buildQualifiedPluginContributionKey(legacyService), profileId: legacyAccount.accountId,
+      activeServerDir, serviceId: buildQualifiedPluginContributionKey(githubService), profileId: githubAccount.accountId,
     });
     await mkdir(dirname(home), { recursive: true });
     await writeFile(home, 'unavailable-directory');
     const cleanupScheduler = new ConnectedServiceGroupHomeCleanupScheduler({ activeServerDir, hasLiveTarget: () => false });
-    const invokeWithReceipt = vi.fn();
+    const invokeWithReceipt = vi.fn(async () => ({
+      result: { status: 'remoteUnsupported' as const },
+      basis: { credentialRevision },
+    }));
     const daemon = createConnectedAccountDaemonRuntime({
       reloadController: {} as PluginReloadController,
       persistence: {
@@ -655,10 +736,8 @@ describe('ConnectedAccountDaemonRuntime control facade', () => {
           settlement: { settle: vi.fn() },
         },
       } as unknown as ConnectedAccountDaemonPersistence,
-      resolvePeerOperationTransport: () => ({
-        kind: 'legacy',
-        peerClass: 'revisioned_v2_v3',
-        serviceId: 'github',
+      resolvePeerOperationTransport: input => resolveQualifiedConnectedAccountPeerOperationTransport({
+        ...input, snapshot: qualifiedAccountFeatures,
       }),
       configurationConsequences: {
         assertAvailable: vi.fn(),
@@ -673,62 +752,27 @@ describe('ConnectedAccountDaemonRuntime control facade', () => {
           QualifiedConnectedAccountEstablishedRuntimeOwner,
           'invoke' | 'invokeWithReceipt' | 'readCredentialRevision'
         >,
-        resolveV4Support: () => 'absent',
+        resolveV4Support: () => 'advertised',
         resolveRemovalReviewSupport: () => 'absent',
         cleanupAccountHomes: account => scheduleRevokedConnectedAccountHomeCleanup(cleanupScheduler, account),
-        legacyCredentialApi: {
-          getAccountEncryptionMode: vi.fn(async () => 'plain' as const),
-          getConnectedServiceCredentialPlain: vi.fn(async () => ({
-            revisionSemantics: 'revisioned' as const,
-            credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
-            content: {
-              t: 'plain' as const,
-              v: {
-                v: 1 as const,
-                serviceId: 'github' as const,
-                profileId: 'work',
-                createdAt: 1,
-                updatedAt: 1,
-                expiresAt: null,
-                kind: 'token' as const,
-                oauth: null,
-                token: {
-                  token: 'secret',
-                  providerAccountId: null,
-                  providerEmail: null,
-                  raw: null,
-                },
-              },
-            },
-          })),
-          getConnectedServiceCredentialSealed: vi.fn(),
-          deleteConnectedServiceCredentialRevisioned,
-        },
       },
     });
 
     await expect(daemon.control({
       operation: 'revokeAccount',
-      account: legacyAccount,
+      account: githubAccount,
       cleanupGroupReferences: true,
     })).resolves.toEqual({
       status: 'revoked',
-      account: legacyAccount,
+      account: githubAccount,
       remoteStatus: 'remoteUnsupported',
     });
-    expect(deleteConnectedServiceCredentialRevisioned).toHaveBeenCalledWith({
-      storageMode: 'plain',
-      serviceId: 'github',
-      profileId: 'work',
-      expectedCredentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
-      cleanupGroupReferences: true,
-    });
-    expect(invokeWithReceipt).not.toHaveBeenCalled();
+    expect(invokeWithReceipt).toHaveBeenCalledWith({ account: githubAccount, operation: { kind: 'revoke' } });
     await expect(cleanupScheduler.cleanupPendingDeletedGroupHomes()).rejects.toMatchObject({ code: 'ENOTDIR' });
     await unlink(home);
     await expect(cleanupScheduler.cleanupPendingDeletedGroupHomes()).resolves.toEqual([{ cleaned: true, path: home }]);
     await expect(cleanupScheduler.cleanupPendingDeletedGroupHomes()).resolves.toEqual([]);
-    expect(deleteConnectedServiceCredentialRevisioned).toHaveBeenCalledOnce();
+    expect(deleteCredential).toHaveBeenCalledOnce();
   });
 
   it('returns the committed revocation when the caller aborts inside credential deletion', async () => {
@@ -1143,15 +1187,10 @@ describe('ConnectedAccountDaemonRuntime control facade', () => {
         await consequenceGate;
       }
     });
-    const resolvePeerOperationTransport = vi.fn((
-      input: Readonly<{ operation: string }>,
-    ) => input.operation === 'credential_delete'
-      ? { kind: 'v4' as const }
-      : {
-          kind: 'legacy' as const,
-          peerClass: 'exact_v0_2_1' as const,
-          serviceId: 'openai-codex' as const,
-        });
+    const resolvePeerOperationTransport = vi.fn(
+      (input: Omit<Parameters<typeof resolveQualifiedConnectedAccountPeerOperationTransport>[0], 'snapshot' | 'serverContract'>) =>
+        resolveQualifiedConnectedAccountPeerOperationTransport({ ...input, snapshot: qualifiedAccountFeatures }),
+    );
     const runtime = createConnectedAccountDaemonRuntime({
       reloadController,
       persistence,
@@ -1179,13 +1218,12 @@ describe('ConnectedAccountDaemonRuntime control facade', () => {
       descriptor: { id: 'work', title: 'Acme Work' },
       occurrenceId: runtimeIdentity.occurrenceId,
       sourceCustody: runtimeIdentity.sourceCustody,
-      operationTransport: {
-        kind: 'legacy',
-        peerClass: 'exact_v0_2_1',
-        serviceId: 'openai-codex',
-      },
+      operationTransport: { kind: 'v4' },
+      accounts: expect.arrayContaining([
+        expect.objectContaining({ ref: account, credentialRevision: 'credential-1' }),
+      ]),
     });
-    expect(listProfiles).not.toHaveBeenCalled();
+    expect(listProfiles).toHaveBeenCalledWith(service);
     expect(resolvePeerOperationTransport).toHaveBeenCalledWith({
       service,
       operation: 'account_list',

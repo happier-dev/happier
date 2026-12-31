@@ -1260,7 +1260,6 @@
     "src/daemon/connectedServices/resolveConnectedServiceAuthForLaunch.ts",
     "src/daemon/connectedServices/resolveConnectedServiceAuthForSpawn.ts",
     "src/daemon/connectedServices/revokeQualifiedConnectedAccount.ts",
-    "src/daemon/connectedServices/revokeRevisionedLegacyConnectedAccount.ts",
     "src/daemon/connectedServices/runs/createAdoptedExecutionRunRootCleanup.ts",
     "src/daemon/connectedServices/runs/executionRunGenerationAdmission.ts",
     "src/daemon/connectedServices/runs/executionRunMaterialization.ts",

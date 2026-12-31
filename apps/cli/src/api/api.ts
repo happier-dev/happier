@@ -2740,13 +2740,6 @@ export class ApiClient {
     return await this.connectedServiceCredentialApi.getConnectedServiceCredentialPlain(params);
   }
 
-  async deleteConnectedServiceCredentialRevisioned(params: Parameters<
-    ConnectedServiceCredentialApi['deleteConnectedServiceCredentialRevisioned']
-  >[0]): Promise<void> {
-    await this.connectedServiceCredentialApi
-      .deleteConnectedServiceCredentialRevisioned(params);
-  }
-
   async registerConnectedServiceCredentialPlain(params: {
     serviceId: ConnectedServiceId;
     profileId: string;

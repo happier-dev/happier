@@ -2171,7 +2171,6 @@
     "src/daemon/connectedServices/resolveConnectedServiceAuthForSpawn.test.ts",
     "src/daemon/connectedServices/resolveConnectedServiceCredentials.test.ts",
     "src/daemon/connectedServices/revokeQualifiedConnectedAccount.test.ts",
-    "src/daemon/connectedServices/revokeRevisionedLegacyConnectedAccount.test.ts",
     "src/daemon/connectedServices/runs/createAdoptedExecutionRunRootCleanup.test.ts",
     "src/daemon/connectedServices/runs/executionRunConnectedServicesDaemonReplacement.integration.test.ts",
     "src/daemon/connectedServices/runs/executionRunGenerationAdmission.test.ts",

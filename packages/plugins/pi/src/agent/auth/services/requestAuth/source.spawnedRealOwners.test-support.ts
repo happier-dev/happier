@@ -1107,14 +1107,8 @@ describe('Pi request-auth strict spawned real-owner composition', () => {
           return await materializeFirstPartyConnectedAccountHeaders({
             resolved,
             materialization,
-            transport: { kind: 'v4' },
             establishedRuntimeOwner:
               establishedConnectedAccountRuntimeOwner,
-            resolveCredential: async () => {
-              throw new Error(
-                'joined_topology_unexpected_legacy_credential_resolution',
-              );
-            },
           });
         },
         refreshAfterAuthFailure: async ({ resolved, failure }) => {
