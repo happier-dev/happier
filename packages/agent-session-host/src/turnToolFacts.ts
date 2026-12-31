@@ -388,7 +388,7 @@ export function readTestRunCallEvidence(input: unknown): TestRunCallEvidence | n
             || (index > firstRunner && /^git commit(?:\s|$)/.test(words.join(' ')));
     });
     if (!ownsOutput && !sharesOutput) return null;
-    const lastRunner = candidates.findLastIndex(candidate => candidate !== undefined);
+    const lastRunner = candidates.map(candidate => candidate !== undefined).lastIndexOf(true);
     const order = firstWithSuccess === 0 && parts.every(({ words }, index) => candidates[index] || words[0] === 'cd')
         ? 'conditional'
         : parts.every(({ words, followedBy }, index) => index < firstRunner
