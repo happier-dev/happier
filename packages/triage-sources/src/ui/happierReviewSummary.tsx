@@ -16,7 +16,7 @@ import {
 import { useTriagePageRefresh } from './activityAgent.js';
 import {
   usePublishTriageDetailReviewShown,
-  useTriageDetailReviewAnyway,
+  useTriageDetailReviewAnyway, useTriageDetailReviewTask,
   useTriageReviewPublicationOpenerV1,
   useTriageReviewPublicationReportV1,
 } from './detailPanelNavigation.js';
@@ -62,6 +62,7 @@ function AdmittedReviewSummary({ reviewId, roundOrdinal, observedHead, publish }
   const refresh = React.useCallback(async () => { await summary.current?.refresh(); }, []);
   useTriagePageRefresh(refresh);
   usePublishTriageDetailReviewShown(reviewId);
+  const task = useTriageDetailReviewTask();
   const text = usePluginTranslation();
   const openPublish = useTriageReviewPublicationOpenerV1(publish?.panel ?? '');
   const published = useTriageReviewPublicationReportV1();
@@ -74,7 +75,8 @@ function AdmittedReviewSummary({ reviewId, roundOrdinal, observedHead, publish }
     count: proposals.proposals.filter(({ parentCommentId, published: posted }) => parentCommentId === undefined && !posted).length,
     more: proposals.loadMore !== undefined,
   };
-  const card = <HappierReviewSummaryHost ref={summary} reviewId={reviewId} pullRequest={{
+  const card = <HappierReviewSummaryHost ref={summary} reviewId={reviewId}
+    {...(task === undefined ? {} : { task })} pullRequest={{
     roundOrdinal,
     ...(observedHead === undefined ? {} : { observedHead }),
     ...(publish === undefined || openPublish === undefined ? {} : { publish: {

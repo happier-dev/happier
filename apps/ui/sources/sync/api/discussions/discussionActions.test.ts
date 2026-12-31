@@ -1,8 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
-import { act, createDeferred, renderScreen } from '@/dev/testkit';
+import { act, createDeferred, renderHook, renderScreen } from '@/dev/testkit';
+import { createTodoItemV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
+import { clearBrowserRecords } from '@/sync/domains/state/browserRecordStorage';
+import { discardSessionDraftPersistenceWrites, prepareSessionDraftPersistenceStorage } from '@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage';
+import { resetSessionDraftRepositoryForTests } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { createElement } from 'react';
 import { ArtifactReadBatchHttpInputV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createRotatedRecoveryAccountFixture } from '@/dev/testkit/fixtures/rotatedRecoveryAccount';
 import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { adoptHomeProfile } from '@/sync/domains/server/serverProfiles';
@@ -11,7 +16,7 @@ import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch'
 import { ACCOUNT_RECOVERY_HISTORY_PATH_V1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
 import { createArtifactReadBatchHttpResponse } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
-import { DISCUSSION_DEFAULT_PAGE_SIZE_V1, DISCUSSION_HTTP_PATHS_V1, DISCUSSION_MESSAGE_REACTIONS_ACCEPT_V1, DiscussionAttentionQueryV1Schema, DiscussionCreateRequestV1Schema, DiscussionCreateResponseV1Schema, DiscussionListResponseV1Schema, DiscussionPostRequestV1Schema, type DiscussionCreateRequestV1, type DiscussionCreateResponseV1, type DiscussionPostRequestV1 } from '@happier-dev/protocol/discussions/api';
+import { DISCUSSION_DEFAULT_PAGE_SIZE_V1, DISCUSSION_HTTP_PATHS_V1, DISCUSSION_MESSAGE_REACTIONS_ACCEPT_V1, discussionTaskAudiencePathV1, DiscussionAttentionQueryV1Schema, DiscussionCreateRequestV1Schema, DiscussionCreateResponseV1Schema, DiscussionListResponseV1Schema, DiscussionPostRequestV1Schema, type DiscussionCreateRequestV1, type DiscussionCreateResponseV1, type DiscussionPostRequestV1 } from '@happier-dev/protocol/discussions/api';
 import { DiscussionInviteRequestV1Schema, DiscussionOwnerTransferRequestV1Schema } from '@happier-dev/protocol/discussions/participants';
 import { DiscussionCreateResultV1Schema, DiscussionDetailsResultV1Schema, DiscussionListResultV1Schema, DiscussionPostResultV1Schema } from '@happier-dev/protocol/discussions/actions';
 import { CanvasEditProposeInputV1Schema, prepareCanvasDiscussionMutationV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
@@ -36,7 +41,7 @@ import { makeSignedAccountResourceRecipient } from '@/dev/testkit/harness/accoun
 import { readDiscussionMentionedParticipantIdsV1 } from '@happier-dev/protocol/discussions/content';
 import { deriveDiscussionMutationEqualityTagV1, serializeDiscussionMutationEqualityIntentV1 } from '@happier-dev/protocol/discussions/equality';
 import { SessionInputSourceSessionV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1, TriageEntryRefV1Schema } from '@happier-dev/protocol/tasks/entryRefV1';
+import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1, internalTaskOwnerAccountIdV1, isInternalTaskReferenceV1, TriageEntryRefV1Schema } from '@happier-dev/protocol/tasks/entryRefV1';
 import { createUiTaskResourceCrypto } from '@/sync/encryption/taskResourceCrypto';
 import { sealDiscussionArtifactWrappedKeyV1 } from '@happier-dev/protocol/discussions/taskKeys';
 import { hashBinaryContent, createBinaryContentEncryption, openBinaryContent } from '@/sync/encryption/binaryContent';
@@ -52,6 +57,8 @@ import { t } from '@/text';
 
 // Browser HTTP is this suite's platform boundary; native URI custody has its own real-sink tests.
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
+vi.mock('@/sync/domains/state/browserRecordStorage', async () =>
+    (await import('@/dev/testkit/mocks/browserRecordStorage')).createBrowserRecordStorageModuleMock());
 
 const scope = { serverId: 'home-a', accountId: 'account-a' };
 const recipientHome = 'srv_discussion_test';
@@ -126,8 +133,9 @@ function http(mode: 'plain' | 'e2ee', loseCreate = false, losePost = false, home
                     ...(body.firstMessage.replyTarget ? { replyTarget: body.firstMessage.replyTarget } : {}), createdAt: 10 };
                 const { content: _content, mentionedAccountIds: _mentions, discussionId: _discussion, replyTarget: _target, ...latestMessage } = firstMessage;
                 stored = DiscussionCreateResponseV1Schema.parse({
-                    discussion: { id, ownerAccountId: scope.accountId, encryptionMode: mode,
-                        anchor: body.anchor ?? null, access: 'owner', keyReadiness: true, dataEncryptionKey: body.dataEncryptionKey ?? null,
+                    discussion: { id, ownerAccountId: (body.anchor?.kind === 'task' && isInternalTaskReferenceV1(body.anchor.entry)
+                        ? internalTaskOwnerAccountIdV1(body.anchor.entry, scope.accountId) : null) ?? scope.accountId, encryptionMode: mode,
+                        anchor: body.anchor ?? null, access: body.anchor?.kind === 'task' ? 'comment' : 'owner', keyReadiness: true, dataEncryptionKey: body.dataEncryptionKey ?? null,
                         creationLocalId: body.creationLocalId, titleContent: body.titleContent,
                         latestMessage: { ...latestMessage, content: body.firstMessage.content },
                         messageSeq: 1, lastReadSeq: 1, unreadCount: 0, unreadMentionCount: 0,
@@ -1790,4 +1798,151 @@ describe('Discussion UI Action adapter', () => {
         expect(b).toMatchObject({ firstMessage: { messageRef: { discussion: { serverId: 'home-b', discussionId: createdId } } } });
         expect(await second({ actionId: 'discussion.create', input, context })).toMatchObject({ errorCode: 'discussion_not_found' });
     });
+});
+
+it('retains the selected Task correction and its delivery ID after a lost response and reopening', async () => {
+    const { useTaskDiscussionCorrection } = await import('@/components/discussions/useTaskDiscussionCorrection');
+    const network = await installSessionOpsNetworkBoundary();
+    const features = createRootLayoutFeaturesResponse({ features: { sessions: { enabled: true, conversations: { enabled: true } } } });
+    const delivery = http('plain', true);
+    const task = { ownerAccountId: 'task-owner', taskId: 'linked-task' };
+    const responsible = { accountId: 'task-responsible', name: 'Task Responsible' };
+    const prAuthor = 'outside-author';
+    const anchorTask = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(task.taskId, task.ownerAccountId) };
+    const audiencePath = discussionTaskAudiencePathV1(anchorTask);
+    const taskPath = `/v1/tasks/${task.ownerAccountId}/${task.taskId}`;
+    const draftText = 'Please address these findings';
+    const chosen = 'Please address these findings\n\n- Repair the empty state';
+    const posted = vi.fn();
+    try {
+        await prepareSessionDraftPersistenceStorage();
+        const home = await network.addHome('https://discussion-task-correction.test', scope.accountId, { encryptionMode: 'plain' });
+        network.setHttpResponder(async (request, init) => {
+            const url = new URL(String(request));
+            const path = url.pathname + url.search;
+            if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(features);
+            if (path === '/v1/kv/bulk' && init?.method === 'POST') return json({ values: [] });
+            if (path === taskPath) return json({
+                ...task, version: 1, access: 'edit', encryptionMode: 'plain', encryptedDataKey: null, ownerDisplayName: 'Task Owner',
+                content: { t: 'plain', v: { ...createTodoItemV1({ id: task.taskId, title: 'Linked Task', owner: responsible.accountId }, 1), results: [{ artifactId: 'linked-review', bodyVersion: 1 }] } },
+            });
+            if (path === audiencePath) return json({ reviewedAudience: 'reviewed-audience', homeReadable: true,
+                hasUnnamedReaders: false, includesFutureTeamMembers: false, namedReaders: [
+                    { accountId: task.ownerAccountId, name: 'Task Owner' }, responsible,
+                ] });
+            if (url.pathname.startsWith('/v1/discussions')) {
+                expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${home.token}`);
+                return delivery.request(path, init);
+            }
+            return null;
+        });
+        const { captureActionAccountTransport } = await import('@/sync/ops/actions/actionAccountContext');
+        const account = await captureActionAccountTransport({ serverId: home.id, accountId: home.accountId });
+        const mount = () => renderHook(() => useTaskDiscussionCorrection({ task, reviewId: 'linked-review', lifetime: account.accountLifetime, onPosted: posted }));
+        try {
+            const first = await mount();
+            try {
+                await vi.waitFor(() => expect(first.getCurrent()).toMatchObject({ canPost: true, responsible,
+                    audience: { preview: { namedReaders: [{ accountId: task.ownerAccountId, name: 'Task Owner' }, responsible] } } }));
+                await act(async () => first.getCurrent().setText(draftText));
+                await act(async () => first.getCurrent().send(chosen));
+                expect(first.getCurrent(), JSON.stringify(network.httpRequests.map(({ method, url }) => [method, new URL(url).pathname]))).toMatchObject({
+                    text: draftText, errorCode: 'outcome_unknown', hasPendingDelivery: true, pendingText: chosen,
+                });
+                expect(delivery.creates).toHaveLength(1);
+                expect(delivery.creates[0]).toMatchObject({ anchor: { kind: 'task', entry: anchorTask }, firstMessage: {
+                    reviewedAudience: 'reviewed-audience', mentionedAccountIds: [responsible.accountId],
+                } });
+                expect(delivery.messages).toHaveLength(1);
+                expect(delivery.messages[0]?.authorAccountId).toBe(home.accountId);
+                expect(delivery.messages[0]?.mentionedAccountIds).not.toContain(prAuthor);
+                expect(delivery.messages[0]?.content).toMatchObject({ t: 'plain', v: { parts: expect.arrayContaining([
+                    { t: 'text', text: chosen },
+                ]) } });
+                expect(posted).not.toHaveBeenCalled();
+            } finally { await first.unmount(); }
+            resetSessionDraftRepositoryForTests();
+            const reopened = await mount();
+            try {
+                await vi.waitFor(() => expect(reopened.getCurrent()).toMatchObject({ text: draftText, hasPendingDelivery: true, pendingText: chosen }));
+                await act(async () => reopened.getCurrent().retry());
+                await vi.waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+                expect(reopened.getCurrent().text).toBe('');
+                expect(delivery.creates).toHaveLength(1);
+                expect(delivery.posts).toHaveLength(0);
+                expect(delivery.messages).toHaveLength(1);
+            } finally { await reopened.unmount(); }
+        } finally { account.dispose(); }
+    } finally {
+        await discardSessionDraftPersistenceWrites();
+        resetSessionDraftRepositoryForTests();
+        await clearBrowserRecords();
+        await network.dispose();
+    }
+});
+
+it.each(['view', 'edit'] as const)('keeps the Discussion correction local for a Task %s Account when the owner refuses', async access => {
+    const { useTaskDiscussionCorrection } = await import('@/components/discussions/useTaskDiscussionCorrection');
+    const network = await installSessionOpsNetworkBoundary();
+    const features = createRootLayoutFeaturesResponse({ features: { sessions: { enabled: true, conversations: { enabled: true } } } });
+    const task = { ownerAccountId: 'task-owner', taskId: 'linked-task' };
+    const responsible = 'unshared-responsible';
+    const taskPath = `/v1/tasks/${task.ownerAccountId}/${task.taskId}`;
+    const anchorTask = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(task.taskId, task.ownerAccountId) };
+    const audiencePath = discussionTaskAudiencePathV1(anchorTask);
+    const writes: string[] = [];
+    const wording = 'The second finding needs a correction';
+    try {
+        await prepareSessionDraftPersistenceStorage();
+        const home = await network.addHome(`https://discussion-task-${access}-refusal.test`, scope.accountId, { encryptionMode: 'plain' });
+        network.setHttpResponder(async (request, init) => {
+            const url = new URL(String(request));
+            const path = url.pathname;
+            if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(features);
+            if (path === '/v1/kv/bulk' && init?.method === 'POST') return json({ values: [] });
+            if (init?.method && init.method !== 'GET') writes.push(path);
+            if (path === taskPath) return json({
+                ...task, version: 1, access, encryptionMode: 'plain', encryptedDataKey: null, ownerDisplayName: 'Task Owner',
+                content: { t: 'plain', v: { ...createTodoItemV1({ id: task.taskId, title: 'Linked Task', owner: responsible }, 1), results: [{ artifactId: 'linked-review', bodyVersion: 1 }] } },
+            });
+            if (url.pathname + url.search === audiencePath) return access === 'view' ? json({ error: 'discussion_publication_read_only' }, 403)
+                : json({ reviewedAudience: 'reviewed-audience', homeReadable: true,
+                    hasUnnamedReaders: false, includesFutureTeamMembers: false, namedReaders: [
+                        { accountId: task.ownerAccountId, name: 'Task Owner' },
+                    ] });
+            if (path === '/v1/discussions') {
+                if (init?.method === 'POST') {
+                    const sent = DiscussionCreateRequestV1Schema.parse(JSON.parse(String(init.body)));
+                    expect(sent.firstMessage.mentionedAccountIds).toEqual([responsible]);
+                    return json({ error: 'discussion_task_share_required' }, 403);
+                }
+                return json({ discussions: [], nextCursor: null });
+            }
+            return null;
+        });
+        const { captureActionAccountTransport } = await import('@/sync/ops/actions/actionAccountContext');
+        const account = await captureActionAccountTransport({ serverId: home.id, accountId: home.accountId });
+        const opened = await renderHook(() => useTaskDiscussionCorrection({ task, reviewId: 'linked-review', lifetime: account.accountLifetime }));
+        try {
+            await vi.waitFor(() => expect(opened.getCurrent()).toMatchObject({
+                sender: { accountId: task.ownerAccountId, name: 'Task Owner' }, canPost: access === 'edit',
+                ...(access === 'view' ? { errorCode: 'discussion_publication_read_only' } : {}),
+            }));
+            await act(async () => opened.getCurrent().setText(wording));
+            await act(async () => opened.getCurrent().send(wording));
+            expect(opened.getCurrent(), JSON.stringify(network.httpRequests.map(({ method, url }) => [method, new URL(url).pathname]))).toMatchObject({
+                text: wording, hasPendingDelivery: false,
+                errorCode: access === 'view' ? 'discussion_publication_read_only' : 'discussion_task_share_required',
+            });
+            expect(writes).toEqual(access === 'view' ? [] : ['/v1/discussions']);
+        } finally {
+            await opened.unmount();
+            account.dispose();
+        }
+    } finally {
+        await discardSessionDraftPersistenceWrites();
+        resetSessionDraftRepositoryForTests();
+        await clearBrowserRecords();
+        await network.dispose();
+    }
 });

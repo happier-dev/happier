@@ -1,3 +1,4 @@
+import type { TaskResourceAddressV1 } from '@happier-dev/protocol/todos/taskResourceV1';
 import { SELECTION_BAR_LIST_TYPES } from '@/components/ui/selection/selectionBarListTypes';
 import * as React from 'react';
 import { HappierDisclosureToggle, useListMultiSelectionController, type ListMultiSelectionStore } from '@happier-dev/plugin-ui/components';
@@ -7,6 +8,7 @@ import { retainDeep, retainKeyedRows } from '@/sync/domains/state/structuralShar
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
   openReviewArtifactV1,
+  resolveReviewSourceSessionIdV1,
   readReviewRoundRangeV1,
   describeReviewRoundQualityV1,
   REVIEW_ARTIFACT_KIND_V1,
@@ -35,7 +37,9 @@ import { useScopedSharingRead, useSharePrincipalNames } from '@/components/shari
 import { readReviewRoundRequests } from '@/sync/api/reviews/detail';
 import { presentSharePrincipal, sharePrincipalKey } from '@/components/sharing/sharePrincipalPresentation';
 import { Avatar } from '@/components/ui/avatar/Avatar';
-import { presentActionExecutionResult } from '@/sync/ops/actions/alertActionExecutionFailure';
+import { alertActionExecutionFailure, presentActionExecutionResult } from '@/sync/ops/actions/alertActionExecutionFailure';
+import { captureScmComparisonForSession } from '@/sync/ops/scmDiffSummary/generate';
+import { useOpenResource } from '@/utils/url/openResource';
 import { presentActionExecutionFailure, resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { formatReviewCommentAnchor, resolveReviewCommentBodyPromptDefault } from '../content';
 import { formatCodeCommitShortOid } from '@/components/projects/files/code/codeEntryHistoryPresentation';
@@ -195,6 +199,8 @@ export function isReviewArtifact(
 const ReviewFindingCodeCorner = React.lazy(() => import('../finding/ReviewFindingBody').then(module => ({ default: module.ReviewFindingCodeCorner })));
 const ReviewChangesHost = React.lazy(() => import('../ReviewChangesHost').then(module => ({ default: module.ReviewChangesHost })));
 const ReviewTryItReport = React.lazy(() => import('../tryIt/ReviewTryItReport').then(module => ({ default: module.ReviewTryItReport })));
+const ReviewRequestChangesPanel = React.lazy(() => import('./ReviewRequestChangesPanel')
+  .then(module => ({ default: module.ReviewRequestChangesPanel })));
 const ReviewSubmitPanel = React.lazy(() => import('./ReviewSubmitPanel').then(module => ({ default: module.ReviewSubmitPanel })));
 const ReviewPeopleEditor = React.lazy(() => import('./ReviewPeopleEditor').then(module => ({ default: module.ReviewPeopleEditor })));
 const ReviewActivityFeed = React.lazy(() => import('./ReviewActivityFeed').then(module => ({ default: module.ReviewActivityFeed })));
@@ -581,6 +587,7 @@ export function projectPeople(input: Readonly<{
 type ReviewDetailHostProps = Readonly<({ artifact: DecryptedArtifact; reviewId?: string }
   | { reviewId: string; artifact?: DecryptedArtifact | null }) & {
   serverId?: string;
+  task?: TaskResourceAddressV1;
   openedContent?: OpenedArtifactViewContent;
   addressedScope?: ServerAccountScope;
   bodyState?: 'ready' | 'loading' | 'missing' | 'failed';
@@ -689,7 +696,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   bodyState: 'ready' | 'loading' | 'missing' | 'failed';
   onRetry: () => void;
 }>): React.ReactElement {
-  const { artifact, record, detail, tab, setTab: showTab, presented, comments, step } = props;
+  const { artifact, record, detail, tab, setTab: showTab, presented, comments, step, task } = props;
   const router = useRouter();
   // Changes and Walkthrough are two tabs on one retained comparison; it keeps the view it was left in.
   const [changesView, setChangesView] = React.useState<'files' | 'walkthrough'>(tab === 'walkthrough' ? 'walkthrough' : 'files');
@@ -718,13 +725,18 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const [selected, setSelected] = React.useState<number | null>(null);
   const selectedRound = selected ?? props.roundOrdinal ?? lastOrdinal;
   const openOneByOne = React.useCallback(() => {
-    router.push(reviewViewRoute(artifact.id, { serverId: scope?.serverId, roundOrdinal: selectedRound, oneByOne: true }) as never);
-  }, [router, artifact.id, scope?.serverId, selectedRound]);
+    router.push(reviewViewRoute(artifact.id, { serverId: scope?.serverId, task, roundOrdinal: selectedRound, oneByOne: true }) as never);
+  }, [router, artifact.id, scope?.serverId, selectedRound, task]);
   const embedded = props.presentation === 'embedded';
   const [openFinding, setOpenFinding] = React.useState<string | null>(props.focusThreadId ?? null);
-  const [openedSubmit, setOpenedSubmit] = React.useState<Readonly<{ scope: ServerAccountScope; human: ReviewHumanActionStateV1 }> | null>(null);
-  const submitDraft = openedSubmit?.human.reviewId === artifact.id && areServerAccountScopesEqual(openedSubmit.scope, scope)
-    ? openedSubmit : null;
+  const correctionKey = props.task && detail.lifetime
+    ? JSON.stringify([scope?.serverId, scope?.accountId, artifact.id, selectedRound, props.task.ownerAccountId, props.task.taskId]) : null;
+  const [openedSubmit, setOpenedSubmit] = React.useState<Readonly<
+    { scope: ServerAccountScope; human: ReviewHumanActionStateV1 } | { correctionKey: string }
+  > | null>(null);
+  const submitDraft = openedSubmit && 'human' in openedSubmit && openedSubmit.human.reviewId === artifact.id
+    && areServerAccountScopesEqual(openedSubmit.scope, scope) ? openedSubmit : null;
+  const correctionOpen = correctionKey !== null && openedSubmit && 'correctionKey' in openedSubmit && openedSubmit.correctionKey === correctionKey;
   const openSubmit = () => {
     if (scope && human && !submitDraft) setOpenedSubmit({ scope, human });
   };
@@ -816,6 +828,30 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     return { ...reviewer, displayName: identity.named ? identity.name : reviewer.displayName ?? identity.name };
   }) : roundQuality.reviewers, [roster, round, roundQuality.reviewers]);
   const capture = round?.comparisonCapture ?? null;
+  const { openResource } = useOpenResource({ serverId: scope?.serverId, expectedAccountId: scope?.accountId });
+  const openPullRequestPublication = !props.task && !embedded && detail.lifetime && capture?.input.source.kind === 'pullRequest'
+    ? async () => {
+      const lifetime = detail.lifetime;
+      if (!lifetime?.isCurrent()) return;
+      const commentIds = Array.from(selectionStore.getSnapshot().selectedKeys);
+      const result = await captureScmComparisonForSession({
+        machineId: capture.target.machineId,
+        serverId: lifetime.scope.serverId,
+        scope: lifetime.scope,
+        comparisonSessionId: resolveReviewSourceSessionIdV1(capture),
+        shouldContinue: () => lifetime.isCurrent(),
+        input: { ...capture.input, projection: { kind: 'index', limit: 1 } },
+      });
+      if (!lifetime.isCurrent()) return;
+      if (!result.success) {
+        alertActionExecutionFailure({ ok: false, errorCode: result.errorCode ?? 'result_unavailable', error: result.error });
+        return;
+      }
+      const url = result.comparison.pullRequest?.url;
+      if (!url || !await openResource({ kind: 'pullRequest', url, publishReview: { reviewId: artifact.id, commentIds } })) {
+        alertActionExecutionFailure({ ok: false, errorCode: 'result_unavailable' });
+      }
+    } : undefined;
   const audienceResource = React.useMemo(() => ({ artifactId: artifact.id, header: {}, ownerAccountId: artifact.ownerAccountId,
     access: artifact.access, ...(artifact.publicAudience ? { publicAudience: artifact.publicAudience } : {}) }),
   [artifact.access, artifact.id, artifact.ownerAccountId, artifact.publicAudience]);
@@ -1285,7 +1321,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   React.useLayoutEffect(() => { openedFindingRef.current = openFinding; }, [openFinding]);
   const toggleFinding = React.useCallback((commentId: string) => {
     if (pushedFindingId === commentId) return;
-    if (phone && openedFindingRef.current !== commentId) { router.push(reviewViewRoute(artifact.id, { thread: commentId, serverId: scope?.serverId, roundOrdinal: selectedRound }) as never); return; }
+    if (phone && openedFindingRef.current !== commentId) { router.push(reviewViewRoute(artifact.id, { thread: commentId, serverId: scope?.serverId, task, roundOrdinal: selectedRound }) as never); return; }
     const next = openedFindingRef.current === commentId ? null : commentId;
     if (embedded) {
       // The embedded row supplies its own mounted finding ID. This is local expansion.
@@ -1293,10 +1329,10 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
       return;
     }
     void viewCommands.invoke('review.detail.open_finding', { commentId: next });
-  }, [artifact.id, embedded, phone, pushedFindingId, router, scope?.serverId, selectedRound, viewCommands]);
+  }, [artifact.id, embedded, phone, pushedFindingId, router, scope?.serverId, selectedRound, task, viewCommands]);
   const openDuplicateFinding = React.useCallback((commentId: string) => {
-    router.push(reviewViewRoute(artifact.id, { thread: commentId, serverId: scope?.serverId, roundOrdinal: selectedRound }) as never);
-  }, [artifact.id, router, scope?.serverId, selectedRound]);
+    router.push(reviewViewRoute(artifact.id, { thread: commentId, serverId: scope?.serverId, task, roundOrdinal: selectedRound }) as never);
+  }, [artifact.id, router, scope?.serverId, selectedRound, task]);
   React.useEffect(() => { setOpenFinding(props.focusThreadId ?? null); }, [artifact.id, props.focusThreadId]);
   const focusedStep = React.useMemo(() => readTryItStepRouteParam(step, artifact.id), [artifact.id, step]);
   const openedStep = React.useRef(focusedStep);
@@ -1581,7 +1617,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   if (props.oneByOne && !isDocumentReview && canEdit && !embedded && !pushedFindingId) {
     const leave = () => {
       if (router.canGoBack()) router.back();
-      else router.replace(reviewViewRoute(artifact.id, { serverId: scope?.serverId, roundOrdinal: selectedRound }) as never);
+      else router.replace(reviewViewRoute(artifact.id, { serverId: scope?.serverId, task, roundOrdinal: selectedRound }) as never);
     };
     const walkTitle = record.title || t('detailsSurface.review.title');
     // The answers move on to the next card, so a choice that wasn't saved is said above whichever one is shown.
@@ -1857,9 +1893,12 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   return (
     <ReviewArtifactPageContent artifact={artifact} addressedScope={props.addressedScope} onDeleted={props.onDeleted}
       reviewId={artifact.id} serverId={artifact.sourceServerId ?? scope?.serverId ?? null}
-      accountLifetime={detail.lifetime} selection={props.pluginPageSelection}>{(menu, operations) => {
+      accountLifetime={detail.lifetime} task={task} selection={props.pluginPageSelection}>{(menu, operations) => {
     const headerMenu: readonly PageHeaderMenuAction[] = [...(canSubmit && !submitLeads && !submitDraft ? [{ id: 'submit', testID: 'review-detail:submit-menu',
         title: t('reviewWalkthrough.detail.submitReview'), onSelect: openSubmit }] : []),
+        ...((correctionKey && !correctionOpen) || openPullRequestPublication ? [{ id: 'request-changes', testID: 'review-detail:request-changes',
+          title: t('reviewWalkthrough.detail.requestChanges'),
+          onSelect: openPullRequestPublication ?? (() => { if (correctionKey) setOpenedSubmit({ correctionKey }); }) }] : []),
         ...((submitLeads || reopenAction) && implementAction ? [{ id: 'implement', testID: 'review-detail:implement-menu', title: implementAction.title,
         disabled: implementAction.disabled, onSelect: implementAction.onPress }] : []),
         ...(answerAction && stopAction ? [{ id: 'stop', testID: stopAction.testID, title: stopAction.title,
@@ -1960,7 +1999,11 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
       roundChoices={roundChoices}
       selectedRound={selectedRound}
       onSelectRound={ordinal => { void viewCommands.invoke('review.detail.round', { ordinal }); }}
-      submit={submitDraft ? (
+      submit={correctionOpen && detail.lifetime && props.task ? (
+        <React.Suspense fallback={<ReviewFindingsLoading />}><ReviewRequestChangesPanel key={correctionKey} reviewId={artifact.id}
+          lifetime={detail.lifetime} task={props.task} selection={selectionStore} findings={findingById}
+          onClose={() => setOpenedSubmit(null)} /></React.Suspense>
+      ) : submitDraft ? (
         <React.Suspense fallback={<ReviewFindingsLoading />}><ReviewSubmitPanel roundOrdinal={submitDraft.human.roundOrdinal}
           initialVerdict={submitDraft.human.verdicts.find(item => item.roundOrdinal === submitDraft.human.roundOrdinal && item.accountId === viewerAccountId)}
           blockedReason={canSendDraft ? undefined : t('common.unavailable')}

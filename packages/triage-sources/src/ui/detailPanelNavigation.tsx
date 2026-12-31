@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { HappierReviewSummaryHostProps } from '@happier-dev/plugin-ui/components';
 import type { TriageEntryRefV1, TriagePagedPanelStateV1 } from '@happier-dev/triage-protocol/v1';
 
 import { resolveTriageCrossCopyContext } from './crossCopyContext.js';
@@ -25,6 +26,10 @@ export function useTriageDetailReviewAnyway(): (() => void) | null {
   return React.useContext(TriageDetailPanelNavigationContext)?.reviewAnyway ?? null;
 }
 
+export function useTriageDetailReviewTask(): HappierReviewSummaryHostProps['task'] {
+  return React.useContext(TriageDetailPanelNavigationContext)?.reviewTask;
+}
+
 /** Only the association owner can establish that an entry has no linked fix. */
 export function useTriageDetailFixPullRequestsEmpty(): boolean {
   return React.useContext(TriageDetailPanelNavigationContext)?.fixPullRequestsEmpty === true;
@@ -48,6 +53,8 @@ export type TriageDetailPanelNavigationV1 = Readonly<{
   publishFilesCount?(count: number | null): void;
   /** The admitted Review whose card, findings included, the mounted source draws; the frame then lists none itself. */
   reviewShown?: string | null;
+  /** The Task associated with this entry's Review, selected by the detail frame. */
+  reviewTask?: HappierReviewSummaryHostProps['task'];
   publishReviewShown?(reviewId: string): void;
   fixPullRequest?: TriageDetailFixPullRequestNavigationV1;
   /** The fix owner answered with no primary association; navigation readiness is independent. */
@@ -64,6 +71,10 @@ export type TriageDetailPanelNavigationV1 = Readonly<{
     fromOverview?: boolean | undefined;
     /** What the last publication from that card put on the service, until the step opens again. */
     published?: TriageReviewPublicationReportV1 | undefined;
+    /** Findings selected by the host Review route before the existing publication form opens. */
+    initialCommentIds?: readonly string[];
+    /** Review id carried by the host seed, used to reject a changed pull-request Review. */
+    initialReviewId?: string;
     onOpenChange(open: boolean, change?: Readonly<{ fromOverview?: boolean; published?: TriageReviewPublicationReportV1 }>): void;
   }>;
 }>;
@@ -155,6 +166,15 @@ export function useTriageReviewPublicationOpenV1(offered: boolean): readonly [op
 /** The last publication made from the Overview's Review card, for that card to say. */
 export function useTriageReviewPublicationReportV1(): TriageReviewPublicationReportV1 | undefined {
   return React.useContext(TriageDetailPanelNavigationContext)?.publication?.published;
+}
+
+/** Findings seeded by a host Review route, consumed once by the existing publication selection owner. */
+export function useTriageReviewPublicationInitialCommentIdsV1(): readonly string[] | undefined {
+  return React.useContext(TriageDetailPanelNavigationContext)?.publication?.initialCommentIds;
+}
+
+export function useTriageReviewPublicationInitialReviewIdV1(): string | undefined {
+  return React.useContext(TriageDetailPanelNavigationContext)?.publication?.initialReviewId;
 }
 
 /** Goes to the panel that holds the Publish step with the step open, or `undefined` when the frame cannot. */

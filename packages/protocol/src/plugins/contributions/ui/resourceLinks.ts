@@ -3,9 +3,10 @@ import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { SAVED_SECRET_REF_MAX_LENGTH_V1 } from '../../../account/settings/savedSecretReferenceV1.js';
 import { PluginIdSchema } from '../../pluginId.js';
 import { PluginContributionIdentityV1Schema, PluginContributionLocalIdSchema } from '../../contributionIdentity.js';
-import { asProtocolZod } from '../../actions/internalProtocolZodAdapter.js';
+import { asProtocolZod, projectZodProtocolSchema } from '../../actions/internalProtocolZodAdapter.js';
 import { defineProtocolArray, defineProtocolJsonValue, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '../../actions/protocolComposableSchema.js';
 import { discussionAddressV1ProtocolFields } from '../../../discussions/references.js';
+import { TaskResourceAddressV1Schema } from '../../../todos/taskResourceAddressV1.js';
 
 const ResourceKindProtocolSchema = defineProtocolUnion([
   defineProtocolLiteral('pullRequest'), defineProtocolLiteral('issue'),
@@ -84,9 +85,22 @@ export type PluginUiOpenResourceIntentV1 = ReturnType<typeof PluginUiOpenResourc
  * Stored Workflow links retain their existing grammar.
  */
 const hostOpenResourceIntentSchema = defineProtocolUnion([
-  PluginUiOpenResourceIntentV1Schema, PluginUiWorkspaceFileResourceIntentV1Schema,
+  PluginUiOpenResourceIntentV1Schema,
+  defineProtocolObject({
+    kind: defineProtocolLiteral('pullRequest'),
+    url: defineProtocolString({ minLength: 1, pattern: '^https?://' }),
+    publishReview: defineProtocolObject({
+      reviewId: defineProtocolString({ minLength: 1 }),
+      commentIds: defineProtocolArray(defineProtocolString({ minLength: 1 })),
+    }, { policy: 'closed' }),
+  }, { policy: 'closed' }),
+  PluginUiWorkspaceFileResourceIntentV1Schema,
   defineProtocolObject({ ...artifactShareFields, photoCount: designAlbumPhotoCount }, { policy: 'closed' }),
   defineProtocolObject({ ...repoDesignShareFields, photoCount: designAlbumPhotoCount }, { policy: 'closed' }),
+  defineProtocolObject({
+    kind: defineProtocolLiteral('artifact'), artifactId: defineProtocolString({ minLength: 1 }),
+    task: projectZodProtocolSchema(TaskResourceAddressV1Schema),
+  }, { policy: 'closed' }),
   defineProtocolObject({
     kind: defineProtocolLiteral('discussion'), ...discussionAddressV1ProtocolFields,
     reportDraft: defineProtocolObject({

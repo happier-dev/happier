@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
+import type { TaskResourceAddressV1 } from '@happier-dev/protocol/todos/taskResourceAddressV1';
 import type { ReviewStartInput } from '@happier-dev/plugin-sdk/reviews';
 import {
   Button,
@@ -29,6 +30,7 @@ import {
 
 export type TriagePullRequestReviewChooserPropsV1 = Readonly<{
   pending: TriagePendingPullRequestReviewV1;
+  task?: TaskResourceAddressV1 | undefined;
   /** Changes when the start form is asked for: the Session became ready, or Review was pressed again. */
   formRequest: number;
   /** The entry's controller hands out each ask once. */
@@ -47,7 +49,7 @@ export type TriagePullRequestReviewChooserPropsV1 = Readonly<{
 export function TriagePullRequestReviewChooser(
   props: TriagePullRequestReviewChooserPropsV1,
 ): React.ReactElement | null {
-  const { pending, phase, formRequest, takeFormRequest } = props;
+  const { pending, task, phase, formRequest, takeFormRequest } = props;
   const setPhase = (value: TriageReviewChooserPhaseV1) => props.onPhaseChange(pending, value);
   const host = usePluginHostApi();
   const text = usePluginTranslation();
@@ -84,7 +86,7 @@ export function TriagePullRequestReviewChooser(
     const signal = lifetime.current?.signal;
     setPhase({ kind: 'settled' });
     try {
-      await host.openResource({ kind: 'artifact', artifactId: reviewId });
+      await host.openResource({ kind: 'artifact', artifactId: reviewId, ...(task === undefined ? {} : { task }) });
     } catch {
       if (signal?.aborted === false) await openSession();
       else setPhase({ kind: 'failed', failure: 'open' });

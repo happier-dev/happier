@@ -33,13 +33,14 @@ import { takeTriageCreatedTaskStart } from './taskDraftHandoff.js';
 import type { TriageDetailRegionProps } from './detail/region.js';
 
 const EMPTY_LANES: readonly TriageListLaneV1[] = Object.freeze([]);
+type TriagePublicationLaunchV1 = NonNullable<TriageDetailRegionProps['publicationLaunch']>;
 
 /** URL opens read one exact entry; they never demand an aggregate scan. */
-export function TriageResourceSurface({ resource }: Readonly<{ resource: PluginUiResourceIntentV1 }>): React.ReactElement {
-  return <TriageResourceDetail key={JSON.stringify(resource)} resource={resource} />;
+export function TriageResourceSurface({ resource, publication }: Readonly<{ resource: PluginUiResourceIntentV1; publication?: TriagePublicationLaunchV1 }>): React.ReactElement {
+  return <TriageResourceDetail key={JSON.stringify([resource, publication])} resource={resource} {...(publication === undefined ? {} : { publication })} />;
 }
 
-function TriageResourceDetail({ resource }: Readonly<{ resource: PluginUiResourceIntentV1 }>): React.ReactElement {
+function TriageResourceDetail({ resource, publication }: Readonly<{ resource: PluginUiResourceIntentV1; publication?: TriagePublicationLaunchV1 }>): React.ReactElement {
   const host = usePluginHostApi();
   const [resolveGeneration, setResolveGeneration] = React.useState(0);
   const [result, setResult] = React.useState<Readonly<{
@@ -67,14 +68,15 @@ function TriageResourceDetail({ resource }: Readonly<{ resource: PluginUiResourc
     setResolveGeneration(value => value + 1);
   }, []);
   useTriageMachineReadRecovery(current?.failure, retryResolution);
-  return <TriageEntryDetail launch={current?.launch ?? null} resource={resource}
+  return <TriageEntryDetail launch={current?.launch ?? null} resource={resource} {...(publication === undefined ? {} : { publication })}
     resolutionFailure={current?.launch === null ? current : null} retryResolution={retryResolution} />;
 }
 
 /** A qualified launch already names the connection and needs no app page location. */
-export function TriageEntryDetail({ launch, resource, resolutionFailure, retryResolution }: Readonly<{
+export function TriageEntryDetail({ launch, resource, publication, resolutionFailure, retryResolution }: Readonly<{
   launch: TriageEntryDetailLaunchInputV1 | null;
   resource?: PluginUiResourceIntentV1;
+  publication?: TriagePublicationLaunchV1;
   resolutionFailure?: Readonly<{ remedy?: string; failure?: PluginError }> | null;
   retryResolution?: () => void;
 }>): React.ReactElement {
@@ -233,6 +235,7 @@ export function TriageEntryDetail({ launch, resource, resolutionFailure, retryRe
         onAvailableSessionsChange: reportSessions, onLoadMore: () => execute({ kind: 'loadMore', section: 'linkedSessions' }) }}
       lanes={EMPTY_LANES} rows={[row]} connectionLabel={null} target={resolveTriageActionTargetV1({ selection })}
       actions={actions} onEditAction={editAction} originComposer={null} pin={pin}
+      {...(publication === undefined ? {} : { publicationLaunch: publication })}
       takeCreatedTaskStart={takeCreatedTaskStart} headActionPlace={headActionPlace ?? undefined} /></TriagePaneMenuContext.Provider>}
   </DetailPage>;
 }

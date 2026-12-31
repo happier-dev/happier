@@ -27,11 +27,16 @@ import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixture
 import { createWorkflowDefinitionFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { readNewSessionDraftFromRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
+import { discardSessionDraftPersistenceWrites, prepareSessionDraftPersistenceStorage } from '@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage';
+import { createPluginUiResourceProjection } from '@/dev/testkit/fixtures/pluginUiResourceProjection';
+import { type PluginSurfaceDestinationNavigationBinding, PluginSurfaceDestinationNavigationBindingProvider } from '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation';
+
 import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
 import { findPendingOutboxMessage } from '@/sync/domains/state/pendingOutboxPersistence';
 import { renderScreenWithHappierUi } from '@/dev/testkit/render/renderInCollectionLayout';
 import { createPlainArtifactHttpFixture, projectArtifactBoundaryReadRow } from '@/dev/testkit/harness/artifactStoreBoundary';
 import {
+    answerDiscussionThreadForTests,
     createAccountTokenForTests,
     createHomeGovernanceHarness,
     installHomeGovernanceBoundaries,
@@ -84,13 +89,15 @@ const { ReviewDetailRoute } = await import('@/app/(app)/reviews/[id]');
 
 afterEach(async () => { navigator.resetParams(); await homes.reset(); });
 
+type ReviewArtifactV1SubjectKind = 'repository' | 'pull_request';
+
 const detailPath = '/v1/reviews/get';
 
 async function addReviewHome(reviewId: string, accountId: string, summary: string, active: boolean, bundledRead?: Promise<void>,
     comparisonCapture?: ReviewRoundComparisonCaptureV1, sourceSessionId?: string,
     roundEvidence?: Pick<ReviewArtifactBodyV1['rounds'][number], 'summary' | 'reviewerIds' | 'reviewerOutcomes'> & Partial<Pick<ReviewArtifactBodyV1['rounds'][number], 'runs'>>,
     runsWorkflows = false,
-    recorded: Readonly<{ requestedBy?: ReviewArtifactV1['requestedBy']; findings?: number; roundCount?: number }> = {},
+    recorded: Readonly<{ requestedBy?: ReviewArtifactV1['requestedBy']; findings?: number; roundCount?: number; subjectKind?: ReviewArtifactV1SubjectKind }> = {},
 ) {
     const serverUrl = `https://${accountId}.review-detail.test`;
     const token = createAccountTokenForTests(accountId, { currentAccount: true });
@@ -112,7 +119,7 @@ async function addReviewHome(reviewId: string, accountId: string, summary: strin
     homes.answer(serverId, `GET /v1/artifacts/${reviewId}`, { body: contentArtifact });
     homes.answer(serverId, `POST ${detailPath}`, { respondAfter: bundledRead, body: {
         ...(bundledRead ? { contentArtifact } : {}),
-        review: { reviewId, projectSourceId: null, workflowId: null, subjectKind: 'repository', sourceKind: 'direct',
+        review: { reviewId, projectSourceId: null, workflowId: null, subjectKind: recorded.subjectKind ?? 'repository', sourceKind: 'direct',
             ...(sourceSessionId ? { sourceSessionId, sourceSessionSeq: 4 } : {}),
             state: 'completed', currentRoundOrdinal, startedAt: 1, finishedAt: 2, createdAt: 1, updatedAt: 2,
             counts: { total: recorded.findings ?? 0, needsDecision: 0 } },
@@ -171,7 +178,7 @@ it('recovers the addressed Home from a device credential read failure and keeps 
     } finally {
         reader.mockRestore();
         await screen.unmount();
-        storage.setState({ profileScope: previous.profileScope, artifacts: previous.artifacts });
+        storage.setState({ profileScope: previous.profileScope, artifacts: previous.artifacts, settings: previous.settings });
     }
 });
 
@@ -197,7 +204,8 @@ it('says why a teammate with Home-managed storage cannot open an encrypted share
                 requestedVerdict: false, pendingDecisions: false, canSubmitVerdict: false } },
     } });
     const previous = storage.getState();
-    storage.setState({ profileScope: { serverId: home.serverId, accountId: home.accountId } });
+    storage.setState({ profileScope: { serverId: home.serverId, accountId: home.accountId },
+        settings: { ...previous.settings, scmResourceOpenLocation: 'happier' } });
     publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
     navigator.params = { id, serverId: home.serverId };
     const screen = await renderScreenWithHappierUi(<ReviewDetailRoute />);
@@ -1782,5 +1790,160 @@ it('holds the composer menu while history loads and retries that same history on
     } finally {
         historyRead.resolve();
         await page.close();
+    }
+});
+
+it('carries exactly the chosen pull-request findings into the existing publication form and excludes a finding published meanwhile', async () => {
+    const { createTodoItemV1 } = await import('@happier-dev/protocol/todos/todoSessionLinkV1');
+    const { ReviewDetailView } = await import('./ReviewDetailView');
+    const { ReviewPublicationSheet, Tabs } = await import('@happier-dev/plugin-ui/components');
+    const { PluginUiProvider } = await import('@happier-dev/plugin-ui/advanced');
+    const { createHostApiStub, createSurfaceContext } = await import('../../../../../../packages/plugin-ui/src/surfaceFixture.testSupport');
+    const { ReviewRequestChangesPanel } = await import('./ReviewRequestChangesPanel');
+    const { RoundButton } = await import('@/components/ui/buttons/RoundButton');
+    const { TriageDetailSurfaceInputV1Schema } = await import('@happier-dev/triage-protocol/v1');
+    const { TriageDetailPanelNavigationProvider, TriageReviewPublicationStep, useTriageReviewPublicationFormV1,
+        useTriageReviewPublicationActionV1, useTriageReviewPublicationOpenV1 } = await import('@happier-dev/triage-sources/ui');
+    const { readTriageReviewPublicationLaunch } = await import('@happier-dev/plugins-triage/happier-plugin-ui/triage-list-page-native');
+    const id = 'pull-request-correction-review';
+    const pullRequestUrl = 'https://forge.example/acme/repo/pull/42';
+    const sender = 'correction-pr-sender';
+    const task = { ownerAccountId: 'task-owner', taskId: 'linked-pr-task' };
+    const home = await addReviewHome(id, sender, 'Pull request correction review', true, Promise.resolve(), undefined, undefined, undefined, false,
+        { requestedBy: { actorKind: 'person', accountId: 'forge-author' }, findings: 3, subjectKind: 'pull_request' });
+    const features = createRootLayoutFeaturesResponse({ features: { sessions: { enabled: true, conversations: { enabled: true } } } });
+    homes.answer(home.serverId, 'GET /v1/features', { body: features });
+    homes.answer(home.serverId, 'GET /v1/features/authenticated', { body: features });
+    const finding = (index: number) => buildReviewCommentFixture({
+        id: `pr-correction-finding-${index}`, reviewId: id, accountId: sender, roundOrdinal: 1,
+        findingIdentity: (index + 10).toString(16).padStart(64, '0'),
+        author: { kind: 'workflow', runId: 'review-workflow' }, reviewTriageStatus: 'accept', body: 'Correction',
+        finding: { id: `pr-finding-${index}`, title: `PR Finding ${index}`, summary: `PR correction detail [${index}]`,
+            severity: 'high', category: 'correctness', filePath: `src/pr-file-${index}.ts` },
+    });
+    const findings = [finding(0), finding(1), finding(2)];
+    homes.answer(home.serverId, 'GET /v1/reviews/comments', { body: { items: findings.map(storePlainReviewCommentFixture), cursor: null } });
+    homes.answer(home.serverId, 'POST /v1/kv/bulk', { body: { values: [] } });
+    homes.answer(home.serverId, `GET /v1/tasks/${task.ownerAccountId}/${task.taskId}`, { body: {
+        ...task, version: 1, access: 'edit', encryptionMode: 'plain', encryptedDataKey: null, ownerDisplayName: 'Task Owner',
+        content: { t: 'plain', v: { ...createTodoItemV1({ id: task.taskId, title: 'Linked PR Task', owner: 'task-responsible' }, 1),
+            results: [{ artifactId: id, bodyVersion: 1 }], handoff: {
+                prRef: { url: pullRequestUrl }, kind: 'leave_in_review', taskId: task.taskId,
+                attempt: { sessionId: 'worker-session' },
+            } } },
+    } });
+    const projection = createPluginUiResourceProjection(true, 'app', 'destination');
+    const launches: unknown[] = [];
+    // The test stands in for mounting the native destination, after resource routing has resolved it.
+    const navigation: PluginSurfaceDestinationNavigationBinding = {
+        targetKind: 'app',
+        projection,
+        openSurface: request => {
+            launches.push(request.input);
+            return { ok: true };
+        },
+        registerOwner: () => () => {},
+    };
+    await prepareSessionDraftPersistenceStorage();
+    const previous = storage.getState();
+    storage.setState({ profileScope: { serverId: home.serverId, accountId: home.accountId },
+        settings: { ...previous.settings, scmResourceOpenLocation: 'happier' } });
+    publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+    const connection = await restoreServerAccountForTest({
+        serverUrl: home.serverUrl, accountId: home.accountId, credentials: { token: home.token },
+        request: createSessionReadBatchFetchBoundary(homes.request),
+    });
+    storage.setState(state => ({ settings: { ...state.settings, scmResourceOpenLocation: 'happier' } }));
+    const url = new URL(reviewViewRoute(id, { serverId: home.serverId, task }), 'https://app.test');
+    navigator.params = { id, ...Object.fromEntries(url.searchParams) };
+    const screen = await renderScreenWithHappierUi(
+        <PluginSurfaceDestinationNavigationBindingProvider binding={navigation}>
+            <ModalProvider><ReviewDetailRoute /></ModalProvider>
+        </PluginSurfaceDestinationNavigationBindingProvider>,
+    );
+    try {
+        await waitForHomeGovernance(() => expect(screen.findAllByType(ReviewDetailView)).toHaveLength(1));
+        await waitForHomeGovernance(() => expect(screen.findHostByTestId('review-findings:select-mode')).not.toBeNull());
+        await screen.pressByTestIdAsync('review-findings:select-mode');
+        await screen.pressByTestIdAsync(`review-findings:select:${findings[0]!.id}`);
+        await screen.pressByTestIdAsync(`review-findings:select:${findings[1]!.id}`);
+        const menu = screen.findByType(ReviewDetailView).props.menu;
+        const requestChanges = menu.find((action: { testID?: string }) => action.testID === 'review-detail:request-changes');
+        expect(requestChanges).toBeDefined();
+        await act(async () => { await requestChanges.onSelect(); });
+        await waitForHomeGovernance(() => expect(screen.findHostByTestId('review-detail:task-correction:pull-request')).not.toBeNull());
+        expect(screen.findByType(ReviewRequestChangesPanel).props.lifetime.isCurrent()).toBe(true);
+        const openPullRequest = screen.findAllByType(RoundButton).find(button => button.props.testID === 'review-detail:task-correction:pull-request');
+        if (!openPullRequest) throw new Error('Pull request button required');
+        await act(async () => { openPullRequest.props.onPress(); });
+        await waitForHomeGovernance(() => expect(launches).toHaveLength(1));
+        const launch = launches[0];
+        const intent = readTriageReviewPublicationLaunch(launch);
+        if (!intent) throw new Error('Review publication launch required');
+        expect(launch).toEqual({ resource: { kind: 'pullRequest', url: pullRequestUrl,
+            publishReview: { reviewId: id, commentIds: [findings[0]!.id, findings[1]!.id] } } });
+
+        const source = { pluginId: 'test.forge', localId: 'forge' };
+        const head = 'a'.repeat(40);
+        const currentObservation = {
+            entryRef: { source, kindId: 'pull-request', collisionScope: 'forge:acme/repo', entryId: '42' },
+            observedAtMs: 1,
+            locator: { v: 1, webUrl: intent.resource.url, displayPath: 'acme/repo#42' },
+            snapshot: { v: 1, title: 'Pull request under review', scopeLabel: 'acme/repo',
+                state: { presentation: 'active', nativeLabel: 'Open' }, facts: [],
+                reviewRevision: { baseSha: 'b'.repeat(40), headSha: head, nativeRevision: head } },
+            viewer: { involvement: [] },
+        };
+        const context = createSurfaceContext();
+        const hostApi = createHostApiStub(context);
+        const showForm = (currentReview: string, published?: string) => {
+            const detail = TriageDetailSurfaceInputV1Schema.safeParse({
+                v: 1, observation: currentObservation,
+                instance: { v: 1, instance: { source, sourceInstanceId: '9d2a6b1e-6c1a-4b7d-9f31-1d4a6c8b2e70' },
+                    binding: { purpose: 'forge', account: { service: source, accountId: 'forge-account' } },
+                    localInstanceKey: 'forge.example', configuration: { v: 1, token: 'forge-test' } },
+                linkedSessions: [], admittedReview: { reviewId: currentReview, roundOrdinal: 1 },
+            });
+            if (!detail.success) throw new Error(JSON.stringify(detail.error.issues));
+            const input = detail.data;
+            const proposals = { status: 'ready' as const, proposals: findings.map(finding => ({
+                ...finding,
+                body: 'Correction',
+                snapshot: { kind: 'none' as const, capturedAt: 1 },
+                ...(published === finding.id ? { published: true as const } : {}),
+            })) };
+            function PublicationForm() {
+                const [open, onOpenChange] = useTriageReviewPublicationOpenV1(true);
+                const form = useTriageReviewPublicationFormV1({
+                    input, open, onOpenChange, verdictRequired: false, proposals,
+                    buildInput: (_input, content) => ({ commentIds: content.proposals.map(proposal => proposal.id) }),
+                });
+                const action = useTriageReviewPublicationActionV1({ forgeName: 'Forge', readAnswer: () => null });
+                return <TriageReviewPublicationStep form={form} action={action} forgeName="Forge"
+                    submit={{ unavailable: <></> }} testID="review-publication-from-review" />;
+            }
+            return <PluginUiProvider hostApi={hostApi} context={context}><TriageDetailPanelNavigationProvider navigation={{ panels: ['overview'], select() {},
+                publication: { ...intent.publication, onOpenChange() {} } }}>
+                <Tabs value="actions" onValueChange={() => {}} ariaLabel="Pull request" tabList="host">
+                    <Tabs.Item value="actions" title="Actions"><PublicationForm /></Tabs.Item>
+                </Tabs>
+            </TriageDetailPanelNavigationProvider></PluginUiProvider>;
+        };
+        const formScreen = await renderScreenWithHappierUi(showForm(id));
+        try {
+            expect(formScreen.findByType(ReviewPublicationSheet).props.selectedIds).toEqual([findings[0]!.id, findings[1]!.id]);
+            await formScreen.update(showForm(id, findings[0]!.id));
+            expect(formScreen.findByType(ReviewPublicationSheet).props.selectedIds).toEqual([findings[1]!.id]);
+            await formScreen.update(showForm('newer-review'));
+            expect(formScreen.findByType(ReviewPublicationSheet).props.blocked).toBe('reviewRoundUnavailable');
+            expect(formScreen.findByType(ReviewPublicationSheet).props.selectedIds).toEqual([]);
+        } finally {
+            await formScreen.unmount();
+        }
+    } finally {
+        await screen.unmount();
+        await discardSessionDraftPersistenceWrites();
+        storage.setState({ profileScope: previous.profileScope, artifacts: previous.artifacts, settings: previous.settings });
+        await connection.dispose();
     }
 });

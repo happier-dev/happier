@@ -37,6 +37,7 @@ const VIEWED_ACTIONS = {
   set: { action: { pluginId: 'example.forge', localId: 'set-viewed' } },
 };
 const COMPARISON_ID = 'e'.repeat(64);
+const PULL_REQUEST_URL = 'https://forge.example/example/repo/pull/2481';
 const SOURCE = {
   kind: 'pullRequest',
   locator: {
@@ -110,6 +111,7 @@ function reviewArtifact(serverId: string): DecryptedArtifact {
 async function renderReview(
   settings?: Readonly<{ reviewQualityAggregation: 'lowest' | 'median' }>,
   viewedStates: readonly string[] = ['unviewed', 'viewed', 'viewed'],
+  navigation?: import('@/components/plugins/surfaces/pluginSurfaceDestinationNavigation').PluginSurfaceDestinationNavigationBinding,
 ) {
   const serverUrl = 'https://review-viewed.test';
   const viewed = new Map<string, string>(PATHS.map((path, index) => [path, viewedStates[index]!]));
@@ -119,6 +121,7 @@ async function renderReview(
     repository: { rootPath: '/repo' },
     endpoints: { after: 'head' },
     freshness: 'current',
+    pullRequest: { baseOid: 'base', url: PULL_REQUEST_URL },
     inventory: {
       state: 'complete',
       reasons: [],
@@ -164,14 +167,15 @@ async function renderReview(
   viewedLease.setActive(true);
   await viewedLease.source.refresh();
   const { ReviewDetailHost } = await import('./ReviewDetailHost');
+  const { PluginSurfaceDestinationNavigationBindingProvider } = await import('@/components/plugins/surfaces/pluginSurfaceDestinationNavigation');
   const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
-  return await fixture.render(
-    <PluginSurfaceFocusEligibilityProvider active currentUiContextActive><ReviewDetailHost
+  const content = <PluginSurfaceFocusEligibilityProvider active currentUiContextActive><ReviewDetailHost
       artifact={reviewArtifact(fixture.scope.serverId)}
       bodyState="ready"
       onRetry={() => {}}
-    /></PluginSurfaceFocusEligibilityProvider>,
-  );
+    /></PluginSurfaceFocusEligibilityProvider>;
+  return await fixture.render(navigation === undefined ? content :
+    <PluginSurfaceDestinationNavigationBindingProvider binding={navigation}>{content}</PluginSurfaceDestinationNavigationBindingProvider>);
 }
 
 
@@ -292,3 +296,27 @@ function textOf(screen: Awaited<ReturnType<typeof renderReview>>, testID: string
   return node ? node.findAll((child) => typeof child.type === 'string').flatMap((child) => child.children)
     .filter((child): child is string => typeof child === 'string').join('') : '';
 }
+
+it('opens publication for the captured pull request when the Review has no Task', async () => {
+  const { ReviewDetailView } = await import('./ReviewDetailView');
+  const { createPluginUiResourceProjection } = await import('@/dev/testkit/fixtures/pluginUiResourceProjection');
+  const openSurface = vi.fn<import('@/components/plugins/surfaces/openPluginSurface').PluginSurfaceOpenHandler>(async () => ({ ok: true }));
+  const screen = await renderReview(undefined, undefined, {
+    targetKind: 'app', projection: createPluginUiResourceProjection(true, 'app', 'destination'), openSurface,
+    registerOwner: () => () => {},
+  });
+  try {
+    const requestChanges = screen.findByType(ReviewDetailView).props.menu.find(
+      (action: { testID?: string }) => action.testID === 'review-detail:request-changes',
+    );
+    expect(requestChanges).toBeDefined();
+    await act(async () => { await requestChanges.onSelect(); });
+    expect(openSurface.mock.calls.map(([request, scope]) => ({ input: request.input, scope }))).toEqual([{
+      input: { resource: { kind: 'pullRequest', url: PULL_REQUEST_URL,
+        publishReview: { reviewId: 'review-quality-viewed', commentIds: [] } } },
+      scope: { serverId: fixture?.scope.serverId, accountId: 'alice' },
+    }]);
+  } finally {
+    await screen.unmount();
+  }
+});

@@ -148,7 +148,7 @@ export function projectTriageWhereItStands(input: DeliveryInput): TriageWhereItS
   return steps;
 }
 
-function selectTaskReturn(
+export function selectTriageTaskReturnForPullRequest(
   returns: readonly DetailTaskReturn[],
   pullRequestUrl: string,
   headSha: string | undefined,
@@ -193,7 +193,7 @@ function projectTaskReturn(
   open: TriageWhereItStands,
 ): TriageWhatCameBack {
   if (input.taskReturns === undefined || pullRequestUrl === undefined) return null;
-  const returned = selectTaskReturn(input.taskReturns, pullRequestUrl, headSha);
+  const returned = selectTriageTaskReturnForPullRequest(input.taskReturns, pullRequestUrl, headSha);
   return returned === undefined ? null : projectTaskReturnValue(input, returned, headSha, open);
 }
 

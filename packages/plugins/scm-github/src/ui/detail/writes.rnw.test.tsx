@@ -10,7 +10,8 @@ import type { PluginUiTestkit, PluginUiTestkitExecuteActionInput } from '@happie
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { completeReviewComment, createReviewPublicationPreviewFixture } from '../../../../../plugin-ui/src/testing/reviewPublicationPreview.testSupport.js';
 import { HAPPIER_MOTION_V1 } from '@happier-dev/plugin-ui/components';
-import { TriageEvidenceDisclosureProvider, TriagePostMutationCompletionProvider,
+import { TriageDetailPanelNavigationProvider, TriageEvidenceDisclosureProvider, TriagePostMutationCompletionProvider,
+  type TriageDetailPanelNavigationV1,
   type TriageDetailPrimaryWriteHostV1, type TriageDetailPrimaryWriteV1, type TriageDetailStatusOfferV1 } from '@happier-dev/triage-sources/ui';
 import { SessionPullRequestNativeStatusV1Schema, TriageDetailSurfaceInputV1Schema,
   type TriageDetailSurfaceInputV1, type TriagePullRequestStatusV1 } from '@happier-dev/triage-protocol/v1';
@@ -230,6 +231,7 @@ async function mountDetail(
   linkedSessions: readonly JsonValue[] = [],
   primaryWrite?: TriageDetailPrimaryWriteHostV1,
   panel?: 'overview' | 'actions',
+  proposalFixture?: Readonly<{ count: number; publication?: TriageDetailPanelNavigationV1['publication'] }>,
 ): Promise<PluginUiTestkit> {
   let fixture!: PluginUiTestkit;
   const launch = projectNativeJsonValueForTransport({
@@ -238,10 +240,10 @@ async function mountDetail(
   });
   const parsedLaunch = TriageDetailSurfaceInputV1Schema.parse(launch);
   /** The canonical proposed Review comment the Account lists for this entry, parsed by the real schema. */
-  const proposalRows = () => [completeReviewComment({
-        id: 'review-comment-1',
+  const proposalRows = () => Array.from({ length: proposalFixture?.count ?? 1 }, (_item, index) => completeReviewComment({
+        id: `review-comment-${index + 1}`,
         reviewId: nextAdmittedReview?.reviewId ?? 'review-publication',
-        body: 'The implementation is ready to merge.',
+        body: proposalFixture === undefined ? 'The implementation is ready to merge.' : `Finding ${index + 1}`,
         serverRevision: 3,
         anchor: { kind: 'line', filePath: 'src/index.ts', line: 12, side: 'after' },
         snapshot: {
@@ -280,7 +282,7 @@ async function mountDetail(
             ? 'https://github.com/octo-org/example-app/issues/1284'
             : 'https://github.com/octo-org/example-app/pull/1284',
         }],
-      })];
+      }));
   const executeBoundary = async ({ action, input }: Pick<PluginUiTestkitExecuteActionInput, 'action' | 'input'>): Promise<JsonValue> => {
           if (typeof action === 'object' && action !== null
             && 'localId' in action
@@ -351,7 +353,11 @@ async function mountDetail(
           onComplete={async () => { completedMutations += 1; }}
         >
           {/* The SDK surface produces an opaque host element, not a React node. */}
-          {primaryWrite === undefined ? renderSurface(context) as React.ReactNode
+          {proposalFixture?.publication ? (
+            <TriageDetailPanelNavigationProvider navigation={{ panels: ['actions'], select() {}, publication: proposalFixture.publication }}>
+              {renderSurface(context) as React.ReactNode}
+            </TriageDetailPanelNavigationProvider>
+          ) : primaryWrite === undefined ? renderSurface(context) as React.ReactNode
             : <TriageEvidenceDisclosureProvider disclosure={{ available: false, disclose: async () => ({ kind: 'inert' }), primaryWrite }}>
               {renderSurface(context) as React.ReactNode}
             </TriageEvidenceDisclosureProvider>}
@@ -383,7 +389,7 @@ async function mountDetail(
                   roundRevision: nextRoundRevision }
               : { status: 'loaded', cursor: null, pending: {},
                 // The verdict-scope cases publish no comments; the proposal-read cases list the one proposal.
-                comments: nextRoundRevision === undefined ? proposalRows() : [], unavailableFindings: [], rows: [] })),
+                comments: nextRoundRevision === undefined || proposalFixture !== undefined ? proposalRows() : [], unavailableFindings: [], rows: [] })),
             digest: `sha256:${'1'.repeat(64)}`,
           };
         },
@@ -1237,6 +1243,44 @@ describe('the mounted GitHub write controls', () => {
     expect(await detail.queryByRole('radio', { name: 'Approve' })).toBeUndefined();
     expect(await detail.queryByRole('radio', { name: 'Request changes' })).toBeUndefined();
     expect(actionHost(detail).presentation('Publish review')?.disabled).toBe(true);
+  });
+
+  it.each([false, true])('publishes only the seeded PR findings with a manual uncheck: %s', async uncheck => {
+    nextAdmittedReview = { reviewId: 'review-publication', roundOrdinal: 2 };
+    nextRoundRevision = { roundOrdinal: 2, reviewedHead: OBSERVED_HEAD };
+    const state = { presentation: 'active', nativeLabel: 'Open' };
+    const detail = await mountDetail(state, 'pull-request', [], undefined, 'actions', {
+      count: 20,
+      publication: {
+        open: true,
+        initialReviewId: nextAdmittedReview.reviewId,
+        initialCommentIds: ['review-comment-1', 'review-comment-17', 'unknown-comment'],
+        onOpenChange() {},
+      },
+    });
+    const checkbox = (number: number) => detail.findByRole('checkbox', { name: `Finding ${number}` });
+    await expect(checkbox(1)).resolves.toMatchObject({ state: { checked: true } });
+    await expect(checkbox(17)).resolves.toMatchObject({ state: { checked: true } });
+    await expect(checkbox(2)).resolves.toMatchObject({ state: { checked: false } });
+    const expected = uncheck ? ['review-comment-17'] : ['review-comment-1', 'review-comment-17'];
+    if (uncheck) await act(async () => detail.press(await checkbox(1)));
+    const publish = uncheck ? 'Publish 1 comment' : 'Publish 2 comments';
+    await expect.poll(() => actionHost(detail).presentation(publish)?.disabled).toBe(false);
+    await act(async () => { await actionHost(detail).press(publish); });
+    const submitted = recorded.filter(entry => typeof entry.action === 'object').at(-1);
+    expect(submitted?.input).toMatchObject({
+      localRef: { kindId: 'pull-request', collisionScope: 'github:1296269', entryId: '1284' },
+      routingToken: 'octo-org/example-app',
+      publicationPlan: {
+        target: { subtarget: null, entryRef: { kindId: 'pull-request', collisionScope: 'github:1296269', entryId: '1284' } },
+        baseRevision: '1b0847af63d5c1e299f2c1a7d4b6e08f3a5c9d2e',
+        headRevision: OBSERVED_HEAD,
+        entries: expected.map(happierCommentId => ({ happierCommentId })),
+      },
+    });
+    const reopened = await mountDetail(state, 'pull-request', [], undefined, 'actions', { count: 20 });
+    await expect(reopened.findByRole('button', { name: 'Publish review' })).resolves.toBeDefined();
+    await expect(reopened.queryByRole('checkbox', { name: 'Finding 1' })).resolves.toBeUndefined();
   });
 
   it('approves without asking for words', async () => {

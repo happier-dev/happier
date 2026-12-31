@@ -7,6 +7,7 @@ import { ArtifactDocumentV1Schema } from '@happier-dev/protocol/artifacts/artifa
 import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { createDataViewScheduleRoute } from '@/components/workflows/workflowsRoutes';
+import { reviewViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { buildDiscussionRouteHref } from '@/components/discussions/discussionRoutes';
 import { buildComposerEntityReferenceSelection } from '@/sync/domains/input/composerReferenceSelection';
 import { readArtifactTitleProjection } from '@/components/artifacts/useArtifactTitleProjections';
@@ -135,6 +136,12 @@ export function createPluginSurfaceLocalHostHandlers(
             const refusal = preflight(input, options, 'plugin_surface_resource_open_cancelled');
             if (refusal) return refusal;
             const { resource } = parsed;
+            if (resource.kind === 'artifact' && 'task' in resource) {
+                const serverId = input.deviceScope?.serverId;
+                if (!serverId) return unavailable('plugin_surface_resource_open_unavailable');
+                router.push(reviewViewRoute(resource.artifactId, { serverId, task: resource.task }) as Href);
+                return { status: 'opened' };
+            }
             if (resource.kind === 'discussion') {
                 if (resource.reportDraft) {
                     const { accountLifetime } = input;

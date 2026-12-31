@@ -7,6 +7,7 @@ import {
   createSurfaceContextFixture,
 } from '@happier-dev/plugin-sdk/testing';
 import type { PluginUiTestkit, PluginUiTestkitOptions } from '@happier-dev/plugin-sdk/testing';
+import type { TaskResourceAddressV1 } from '@happier-dev/protocol/todos/taskResourceV1';
 import type { ReviewCommentV1 } from '@happier-dev/plugin-sdk/reviews';
 import type { RenderContext, SessionStateV1 } from '@happier-dev/plugin-sdk/ui';
 import {
@@ -186,6 +187,8 @@ let fixMount: React.ComponentProps<typeof TriageDetailTabbedBody>['fixPullReques
 let disclosure: TriageEvidenceDisclosureV1 | null = null;
 let renderAdmitted: ((launchInput: unknown) => React.ReactNode) | null = null;
 let admittedReviewId: string | undefined;
+let reviewTask: TaskResourceAddressV1 | undefined;
+const openedResources: unknown[] = [];
 const renderBody = defineUiSurface(function Body(
   _context: RenderContext,
 ): React.ReactElement {
@@ -196,6 +199,7 @@ const renderBody = defineUiSurface(function Body(
       entry={{ surface: SURFACE, input: INPUT, instanceKey: 'entry-a' }}
       fixPullRequest={fixMount}
       fixPullRequestNavigation={fixNavigation}
+      {...(reviewTask === undefined ? {} : { reviewTask })}
       pushed={pushed}
       session={session}
       overviewTail={
@@ -224,6 +228,8 @@ afterEach(async () => {
   disclosure = null;
   renderAdmitted = null;
   admittedReviewId = undefined;
+  reviewTask = undefined;
+  openedResources.length = 0;
 });
 
 /** The Home's answers for one completed Review with one open finding. */
@@ -290,6 +296,7 @@ async function mountBody(
     handlers: {
       executeAction: async () => ({}),
       readSession: () => LIVE_SESSION,
+      openResource: ({ resource }) => { openedResources.push(resource); },
       ...(admittedReviewId === undefined ? {} : reviewReads(admittedReviewId)),
     },
   });
@@ -364,6 +371,19 @@ describe('the tabbed detail body (r0.42)', () => {
     expect(step().textContent).not.toContain('1 finding');
     // What the Agent did stays: its Session.
     expect(step().textContent).toContain('Fix rounding');
+  });
+  it('reopens the selected pull request Review card with its returned Task address', async () => {
+    if (PR_TABS.kind !== 'tabs') throw new Error('Expected tabs');
+    const reviewId = '1cc48915-fe5f-45b8-b630-d62bf77754ea';
+    admittedReviewId = reviewId;
+    reviewTask = { ownerAccountId: 'task-owner', taskId: 'returned-task' };
+    const body = await mountBody(PR_TABS.tabs, <TriageHappierReviewSummary admittedReview={{ reviewId, roundOrdinal: 1 }} />);
+
+    const open = await body.findByRole('button', { name: 'Open review' });
+    await body.press(open);
+
+    await expect.poll(() => openedResources).toEqual([{ kind: 'artifact', artifactId: reviewId,
+      task: { ownerAccountId: 'task-owner', taskId: 'returned-task' } }]);
   });
   it('offers no fix navigation when the frame has no admitted primary', async () => {
     if (PR_TABS.kind !== 'tabs') throw new Error('Expected tab composition');

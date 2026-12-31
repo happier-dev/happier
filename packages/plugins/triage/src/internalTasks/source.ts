@@ -1,5 +1,6 @@
 import { isPluginError, PluginError, type PluginWorkItemV1 } from '@happier-dev/plugin-sdk';
 import { readTriageBeforeTakeV1, type TriageTaskClaimReceiptV1 } from '../actions/taskTakeProtocol.js';
+import type { TaskResourceAddressV1 } from '@happier-dev/protocol/todos/taskResourceAddressV1';
 import { isHostCancellation } from '../hostCancellation.js';
 import {
   hasCompleteTodoMembershipV1, hasTodoEarlierWorkV1, readTodoClaimedSessionIdV1, readTodoOutsideTakeWorkBlockV1, readTodoReturnAcceptanceV1,
@@ -91,6 +92,7 @@ export type IssueLinkedTask = Readonly<{
 export type IssueTaskChoice = IssueLinkedTask & Readonly<{ linked: boolean }>;
 
 export type DetailTaskReturn = Readonly<{
+  task: TaskResourceAddressV1;
   pullRequest: NonNullable<Task['handoff']>['prRef'];
   sessionId: string;
   at?: number;
@@ -177,6 +179,7 @@ export function projectDetailTaskLinks(pass: TaskList | null, webUrl: string | u
       && (issueRef === undefined ? handoff.prRef.url === webUrl : linked || isAbout)) {
       if (issueRef === undefined) mergeTask = projectTaskMerge(pass, task, owner);
       returns.push({
+        task: { ownerAccountId: owner, taskId: task.id },
         pullRequest: handoff.prRef,
         sessionId: lastReturned.by.sessionId,
         // Later Task writes advance both the version and the update time.

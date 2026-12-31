@@ -52,7 +52,7 @@ import type {
   TriageSourceEntrySnapshotV1,
   TriageSourceFailureV1,
 } from '@happier-dev/triage-protocol/v1';
-import { isInternalTaskReferenceV1, isTriageSourceConnectedAccountInstanceV1 } from '@happier-dev/triage-protocol/v1';
+import { createTriageConfigureSourceOfferV1, isInternalTaskReferenceV1, isTriageSourceConnectedAccountInstanceV1 } from '@happier-dev/triage-protocol/v1';
 import { readInternalTaskDetailDataV1 } from '../../internalTasks/detailData.js';
 import { InternalTaskPageDetail } from '../../internalTasks/detail.js';
 import { readTriageTaskClaimReleaseV1 } from '../../internalTasks/claimRelease.js';
@@ -133,7 +133,7 @@ import { readTriageSelectedObservationV1 } from '../window/selectedObservation.j
 import { presentInternalTaskReadFailure } from '../../internalTasks/readFailure.js';
 import { projectTriageDetailHeaderV1, readTriageDetailReadingLineV1, readTriageDetailLeadV1, readTriageDetailContextSegmentsV1, type TriageDetailHeaderV1 } from './header.js';
 import { TriageCameBack } from './delivery.js';
-import { projectTriageDeliveryFacts, type TriageWhereItStands } from './deliveryFacts.js';
+import { projectTriageDeliveryFacts, selectTriageTaskReturnForPullRequest, type TriageWhereItStands } from './deliveryFacts.js';
 import { TriageDetailHeaderFacts } from './headerFacts.js';
 import {
   readTriageSourceDetailContributionV1,
@@ -301,6 +301,8 @@ export type TriageDetailRegionProps = Readonly<{
   pin: TriageDetailPinActionV1;
   /** Opens the list page's one actions editor on an action; a detail outside that page offers no "Edit action…". */
   onEditAction?: (actionId: string) => void;
+  /** Findings selected by a host Review route when it opens this PR detail. */
+  publicationLaunch?: Required<Pick<NonNullable<TriageDetailPanelNavigationV1['publication']>, 'open' | 'initialReviewId' | 'initialCommentIds'>>;
   /** Clears the selection; the stacked composition returns to the list. */
   onClose?: (() => void) | undefined;
 }>;
@@ -474,6 +476,7 @@ function TriageEntryScopedActionRegion(props: Readonly<{
   sourceContributions?: TriageEntrySessionStartRequestV1['sourceContributions'];
   reviewPreparation: TriageReviewPreparationV1;
   review?: TriageEntryActionControlsPropsV1['review'];
+  reviewTask?: TriageDetailPanelNavigationV1['reviewTask'];
   agentAtWork: boolean;
   fixBlock: ReturnType<typeof useDetailTaskLinks>['fixBlock'];
   onOpenTask: ReturnType<typeof useDetailTaskLinks>['openTask'];
@@ -1067,6 +1070,7 @@ function TriageEntryScopedActionRegion(props: Readonly<{
       {controller.review === null ? null : (
         <TriagePullRequestReviewChooser
           pending={controller.review}
+          task={props.reviewTask}
           formRequest={controller.reviewFormRequest}
           takeFormRequest={controller.takeReviewFormRequest}
           phase={controller.reviewChooserPhase}
@@ -1140,6 +1144,11 @@ function TriageDetailKindMark(props: Readonly<{ header: TriageDetailHeaderV1 }>)
   return <Icon name={mark.name} tone={mark.tone} />;
 }
 
+function renderManageSourcesAction(onPress: (() => unknown) | undefined): React.ReactElement | undefined {
+  return onPress === undefined ? undefined
+    : <Button titleKey="plugins.triage.surface.sources.manage" title="Manage sources" variant="secondary" onPress={onPress} />;
+}
+
 /** The same failure body for an entry with only a route reference and one with retained facts. */
 export function TriageDetailReadFailure(props: Readonly<{
   failure?: PluginError;
@@ -1165,8 +1174,7 @@ export function TriageDetailReadFailure(props: Readonly<{
     ];
     return <ErrorState testID="triage-detail-read-failure" kind="unavailable" {...connectionFailure}
       details={[...new Set(details.filter(Boolean))].join('\n')}
-      action={props.manageSources === undefined ? undefined
-        : <Button titleKey="plugins.triage.surface.sources.manage" title="Manage sources" variant="secondary" onPress={props.manageSources} />} />;
+      action={renderManageSourcesAction(props.manageSources)} />;
   }
   const refusal = presentInternalTaskReadFailure(code, text, accountEncryptionMode);
   const machineUnreachable = isMachineUnreachable(sourceFailure ?? failure ?? rosterFailure ?? {});
@@ -1447,10 +1455,16 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
     candidate.outcome.kind === 'unresolved' ? [candidate.outcome.failure] : []
   ))[0] : undefined;
   const primaryWriteKey = selected === null ? null : deriveTriageDetailMountInstanceKey(row.entryRef, selected.sourceInstanceId);
-  const [sourceChanges, setSourceChanges] = React.useState<Readonly<{
-    key: string | null; open: boolean; publishing: boolean; fromOverview?: boolean | undefined; published?: PublicationReport;
-  }>>({ key: primaryWriteKey, open: false, publishing: false });
-  if (sourceChanges.key !== primaryWriteKey) setSourceChanges({ key: primaryWriteKey, open: false, publishing: false });
+  const initialSourceChanges = React.useMemo<Readonly<{
+    key: string | null; open: boolean; publishing: boolean; fromOverview?: boolean | undefined; published?: PublicationReport; initialCommentIds?: readonly string[]; initialReviewId?: string;
+  }>>(() => ({
+    key: primaryWriteKey, open: false, publishing: false,
+    ...(props.publicationLaunch === undefined ? {} : {
+      ...props.publicationLaunch, publishing: props.publicationLaunch.open, fromOverview: true,
+    }),
+  }), [primaryWriteKey, props.publicationLaunch]);
+  const [sourceChanges, setSourceChanges] = React.useState(initialSourceChanges);
+  if (sourceChanges.key !== primaryWriteKey) setSourceChanges(initialSourceChanges);
   const sourceChangesOpen = sourceChanges.key === primaryWriteKey && sourceChanges.open;
   const actionsNavigation = React.useMemo<TriageDetailActionsNavigationV1>(() => ({
     open: () => { setSourceChanges(current => ({ ...current, key: primaryWriteKey, open: true })); },
@@ -1459,13 +1473,15 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   // The Review card on Overview opens the Publish step that another panel holds and shows what it published,
   // so the frame keeps both.
   const publishing = sourceChanges.key === primaryWriteKey && sourceChanges.publishing;
-  const { fromOverview, published } = sourceChanges;
+  const { fromOverview, published, initialCommentIds, initialReviewId } = sourceChanges;
   const publication = React.useMemo<NonNullable<TriageDetailPanelNavigationV1['publication']>>(() => ({
     open: publishing, fromOverview, published,
+    ...(initialCommentIds === undefined ? {} : { initialCommentIds }),
+    ...(initialReviewId === undefined ? {} : { initialReviewId }),
     onOpenChange: (next, change) => {
       setSourceChanges(({ open }) => ({ key: primaryWriteKey, open, publishing: next, ...change }));
     },
-  }), [fromOverview, primaryWriteKey, published, publishing]);
+  }), [fromOverview, initialCommentIds, initialReviewId, primaryWriteKey, published, publishing]);
   const actionsPanelNavigation = React.useMemo<TriageDetailPanelNavigationV1>(() => ({
     panels: ['overview'], select: actionsNavigation.close, publication,
   }), [actionsNavigation, publication]);
@@ -1504,6 +1520,12 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
     ? detail.linkedSessionsNextCursor !== undefined
     : false;
   const sourceDescriptor = props.lastKnown === true ? null : readTriageSourceDescriptorV1(context, row.entryRef.source, text);
+  const sourceSetup = detail?.kind === 'unavailable' && sourceDescriptor !== null
+    ? createTriageConfigureSourceOfferV1(row.entryRef.source.pluginId, sourceDescriptor) : undefined;
+  const manageUnavailableSource = sourceSetup === undefined ? props.manageSources : async () => {
+    try { await hostApi.openSurface(sourceSetup.destination); }
+    catch (error: unknown) { await presentTriageMountedUiActionFailure(hostApi, error, text); }
+  };
   // The header's change facts read the source's own live status offer, the value its write carries: never a second read.
   const detailSourceStatus = sourceStatus?.kind === 'detail' ? sourceStatus : undefined;
   const pullRequestStatus = sourceStatus?.kind === 'current' || sourceStatus?.kind === 'stale' ? sourceStatus.value : null;
@@ -1891,6 +1913,8 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   const { state: fixLinks, primarySnapshot, primaryUrl } = fixPullRequest;
   const taskReturns = taskLinks.returns;
   const pullRequestUrl = locator?.webUrl;
+  const reviewTask = workflowSubject === 'pullRequest' && pullRequestUrl !== undefined
+    ? selectTriageTaskReturnForPullRequest(taskReturns, pullRequestUrl, observedHead)?.task : undefined;
   const delivery = React.useMemo(() => projectTriageDeliveryFacts({
     header, readFailed: detailFailed, fixes: fixLinks,
     ...(snapshot === undefined ? {} : { snapshot }),
@@ -2159,7 +2183,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
           </TriagePostMutationCompletionProvider>
         );
       })() : detail.kind === 'unavailable' ? (
-        <EmptyState {...presentRetiredTriageSourceConnection(text)} />
+        <EmptyState {...presentRetiredTriageSourceConnection(text)} action={renderManageSourcesAction(manageUnavailableSource)} />
       ) : detail.kind === 'unreachable' ? (
         <TriageDetailReadFailure failure={detail.failure}
           lastReadAtMs={header.lastReadAtMs} retry={detail.retry} manageSources={props.manageSources} />
@@ -2195,6 +2219,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
               fixPullRequestsEmpty={fixPullRequest.state?.kind === 'ready' && fixPullRequest.state.primary === null}
               {...(manualReviewStart === null ? {} : { reviewAnyway: manualReviewStart.start })}
               publication={publication}
+              reviewTask={reviewTask}
               overviewLead={(
                 <>
                   {liveState === null || liveSessionId === null ? null : liveState.pendingPermissions.map((request) => (
@@ -2474,6 +2499,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
           key={actionKey}
           takeCreatedTaskStart={detail?.kind === 'ready' ? props.takeCreatedTaskStart : undefined}
           reviewKey={workflowSubject === 'pullRequest' ? actionKey : undefined}
+          reviewTask={reviewTask}
           taskKey={isInternalTaskReferenceV1(row.entryRef) ? actionKey : undefined}
           taskWorkVersion={taskReview?.claim !== undefined || taskReview?.earlierResult !== undefined
             ? props.exactRead?.taskVersion : undefined}

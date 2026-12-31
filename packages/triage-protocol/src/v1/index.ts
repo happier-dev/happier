@@ -514,3 +514,6 @@ export {
 } from './entryActionInputHints.js';
 
 export * from './resolveResource.js';
+
+export * from './entryDetailProtocol.js';
+export * from './taskReviewProtocol.js';

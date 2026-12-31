@@ -15,6 +15,7 @@ import type { PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage'
 import { TRIAGE_ACCOUNT_RESOURCES } from '../../accountDefinition.js';
 import { createTestkitCorpusCollections } from '../../corpus/testkit/corpusCollections.test-support.js';
 import { setTaskOriginError, setTaskOriginReview } from '../../corpus/marks/setPinned.js';
+import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '../../internalTasks/identity.js';
 import { TriageTaskOrigin, TriageTaskOriginLink } from './taskOrigin.js';
 import { TriageTaskOriginText, useTaskDiscussion, useTriageTaskDiscussionDirectory, useTriageTaskDiscussionOrigin, type TriageLinkedTaskDiscussion } from './taskDiscussionLink.js';
 
@@ -28,7 +29,7 @@ function originContent(originError: unknown = null, originReview: unknown = null
 }
 
 it('reads requester Account origin backlinks without available Machine Actions or finding bodies', async () => {
-  const entryRef = testkitEntryRef({ kindId: 'issue', entryId: 'review-task' });
+  const entryRef = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('review-task', 'task-owner') };
   const originReview = { reviewId: 'review-1', findingIds: ['finding-1', 'finding-2'] };
   const originError = { entryRef: testkitEntryRef({ kindId: 'error', entryId: 'origin-error' }),
     display: { title: 'Original error', scopeLabel: 'Production' } };
@@ -82,7 +83,8 @@ it('reads requester Account origin backlinks without available Machine Actions o
   expect(reads).toEqual([{ v: 1, entryRef }]);
   expect(executeAction).not.toHaveBeenCalled();
   await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'From Review' })); });
-  expect(opens).toEqual([{ kind: 'artifact', artifactId: 'review-1' }]);
+  expect(opens).toEqual([{ kind: 'artifact', artifactId: 'review-1',
+    task: { ownerAccountId: 'task-owner', taskId: 'review-task' } }]);
 });
 
 it('reads the persisted origin once per open or explicit refresh and opens the complete error reference', async () => {

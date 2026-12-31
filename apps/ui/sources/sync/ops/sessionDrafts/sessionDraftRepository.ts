@@ -6,6 +6,7 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import { z } from 'zod/mini';
 import { DiscussionCommentItemModeV1Schema, type DiscussionCommentItemModeV1 } from '@happier-dev/protocol/discussions/artifactCommentRecipientsV1';
+import { TriageEntryRefV1Schema, type TriageEntryRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import type { DocPassageRefV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationV1';
 import { DiscussionDraftRecipientsV2Schema, type DiscussionDraftRecipientV2, type DiscussionDraftSubmittedContentV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
 import { omit } from 'zod/mini';
@@ -129,6 +130,10 @@ export function discussionSubmittedDraftFields(address: SessionDraftAddressV2): 
     return address.kind === 'newDiscussion' ? NEW_DISCUSSION_SUBMITTED_FIELDS : DISCUSSION_SUBMITTED_FIELDS;
 }
 
+type DiscussionDraftPostTarget =
+    | Readonly<{ discussionId: string; anchorTask?: never }>
+    | Readonly<{ anchorTask: TriageEntryRefV1; discussionId?: never }>;
+
 export type SessionDiscussionDraftMutationAttempt = Readonly<{
     retryOnReconnect?: true;
     heldComposer?: z.infer<typeof heldDiscussionComposerSchema>;
@@ -143,19 +148,19 @@ export type SessionDiscussionDraftMutationAttempt = Readonly<{
         replyTarget?: DiscussionReplyTargetV1;
         currentness: SessionDraftCurrentness;
     }
-    | {
+    | ({
         kind: 'post';
-        discussionId: string;
         localId: string;
         replyTarget?: DiscussionReplyTargetV1;
         currentness: SessionDraftCurrentness;
         /** Device-local receipt, or null when the Home refused this review. */
         reviewedAudience?: string | null;
-    }
+    } & DiscussionDraftPostTarget)
 )>;
 export type SessionDiscussionDraftMutationAttemptInput =
     | Omit<Extract<SessionDiscussionDraftMutationAttempt, { kind: 'create' }>, 'currentness'>
-    | Omit<Extract<SessionDiscussionDraftMutationAttempt, { kind: 'post' }>, 'currentness'>;
+    | (Omit<Extract<SessionDiscussionDraftMutationAttempt, { kind: 'post' }>, 'currentness' | keyof DiscussionDraftPostTarget>
+        & DiscussionDraftPostTarget);
 
 export type SessionMessagingDraftMutationAttempt = Readonly<{
     localId: string;
@@ -1268,13 +1273,17 @@ function normalizeLocalSupplement(value: unknown, expectedAddress: SessionDraftA
                     ...(value.retryOnReconnect === true ? { retryOnReconnect: true } : {}),
                     currentness,
                 };
-            } else if (currentness && kind === 'post'
-                && expectedAddress.kind === 'discussion'
-                && typeof value.discussionId === 'string' && value.discussionId.trim() === expectedAddress.discussionId
-                && typeof value.localId === 'string' && value.localId.trim()) {
-                normalized.discussionMutationAttempt = {
+            } else if (currentness && kind === 'post' && typeof value.localId === 'string' && value.localId.trim()) {
+                const parsedAnchorTask = expectedAddress.kind === 'newDiscussion'
+                    ? TriageEntryRefV1Schema.safeParse(value.anchorTask) : undefined;
+                const anchorTask = parsedAnchorTask?.success ? parsedAnchorTask.data : undefined;
+                const target = expectedAddress.kind === 'discussion' && typeof value.discussionId === 'string'
+                    && value.discussionId.trim() === expectedAddress.discussionId
+                    ? { discussionId: expectedAddress.discussionId }
+                    : anchorTask ? { anchorTask } : null;
+                if (target) normalized.discussionMutationAttempt = {
                     kind,
-                    discussionId: expectedAddress.discussionId,
+                    ...target,
                     localId: value.localId.trim(),
                     ...readHeldComposer(),
                     ...(value.reviewedAudience === undefined ? {} : {
@@ -2089,6 +2098,7 @@ export class SessionDraftRepository {
         address: SessionDraftAddressV2,
         writes: ReadonlyArray<Readonly<{ path: DraftFieldPathV1; value: StrictJsonValue | undefined }>>,
         materializationIntent: SessionDraftMaterializationIntent,
+        deviceLocal?: true,
     ): boolean {
         const existing = this.readReplica(scope, address);
         let document = existing?.localRawDocument ?? createEmptyDocument(address, this.randomUUID);
@@ -2162,7 +2172,7 @@ export class SessionDraftRepository {
         const entryContext = !materialized && address.kind === 'newSession';
         if (entryContext && !existing && materializationIntent !== 'seededContext') return false;
         const meaningfulContent = hasMeaningfulContent(document, address, { localSupplement: existing?.localSupplement });
-        const shouldSync = !entryContext && this.canQueueHomeSave(scope);
+        const shouldSync = !deviceLocal && !entryContext && this.canQueueHomeSave(scope);
         this.writeReplica(scope, {
             address,
             baseRevision: existing?.baseRevision ?? 'absent',
@@ -2171,7 +2181,7 @@ export class SessionDraftRepository {
             documentRevision: (existing?.documentRevision ?? 0) + (changed ? 1 : 0),
             pendingFieldMutations: pending,
             unansweredFieldIds: existing?.unansweredFieldIds,
-            keepLocal: existing?.keepLocal,
+            keepLocal: deviceLocal ?? existing?.keepLocal,
             status: conflict ? 'conflict' : shouldSync && (!existing?.conflict || pending.length > 0) ? 'pending' : 'clean',
             conflict,
             createdAt: existing?.createdAt ?? now,
@@ -2376,6 +2386,7 @@ export class SessionDraftRepository {
         address: Extract<SessionDraftAddressV2, { kind: 'discussion' | 'newDiscussion' }>;
         patch: DiscussionSessionDraftPatch;
         materializationIntent?: SessionDraftMaterializationIntent;
+        deviceLocal?: true;
     }>): boolean {
         const writes: Array<{ path: DraftFieldPathV1; value: StrictJsonValue }> = [];
         if (params.patch.replyTarget !== undefined) writes.push({ path: { kind: 'replyTarget' }, value: params.patch.replyTarget === null ? null : DiscussionReplyTargetV1Schema.parse(params.patch.replyTarget) });
@@ -2402,7 +2413,7 @@ export class SessionDraftRepository {
             }
             writes.push({ path: { kind: 'title' }, value: params.patch.title });
         }
-        return this.applyWrites(params.scope, params.address, writes, params.materializationIntent ?? 'userEdit');
+        return this.applyWrites(params.scope, params.address, writes, params.materializationIntent ?? 'userEdit', params.deviceLocal);
     }
 
     writeNewSessionDraft(params: Readonly<{

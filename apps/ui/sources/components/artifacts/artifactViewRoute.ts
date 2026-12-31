@@ -1,3 +1,5 @@
+import { TaskResourceAddressV1Schema, type TaskResourceAddressV1 } from '@happier-dev/protocol/todos/taskResourceV1';
+
 const DOC_VIEW_PREFIX = '/artifacts/';
 const REVIEW_VIEW_PREFIX = '/reviews/';
 
@@ -22,7 +24,7 @@ export function readArtifactBodyVersionRouteParam(value: unknown): number | unde
 
 type ArtifactViewAnchor = Readonly<{ thread?: string; serverId?: string; bodyVersion?: number }>;
 
-type ReviewViewAnchor = Omit<ArtifactViewAnchor, 'bodyVersion'> & Readonly<{ roundOrdinal?: number; step?: string; compare?: boolean; oneByOne?: boolean }>;
+type ReviewViewAnchor = Omit<ArtifactViewAnchor, 'bodyVersion'> & Readonly<{ roundOrdinal?: number; step?: string; compare?: boolean; oneByOne?: boolean; task?: TaskResourceAddressV1 }>;
 
 function withAnchor<P extends string>(path: P, anchor: (ArtifactViewAnchor & ReviewViewAnchor) | undefined): P {
     const params = [
@@ -33,6 +35,8 @@ function withAnchor<P extends string>(path: P, anchor: (ArtifactViewAnchor & Rev
         anchor?.step === undefined ? null : `step=${encodeURIComponent(anchor.step)}`,
         anchor?.compare ? 'compare=1' : null,
         anchor?.oneByOne ? 'oneByOne=1' : null,
+        anchor?.serverId && anchor.task ? `taskOwnerAccountId=${encodeURIComponent(anchor.task.ownerAccountId)}` : null,
+        anchor?.serverId && anchor.task ? `taskId=${encodeURIComponent(anchor.task.taskId)}` : null,
     ].filter(Boolean);
     return (params.length ? `${path}?${params.join('&')}` : path) as P;
 }
@@ -48,6 +52,14 @@ export function artifactViewRoute(artifactId: string, anchor?: ArtifactViewAncho
  */
 export function reviewViewRoute(reviewId: string, anchor?: ReviewViewAnchor): `/reviews/${string}` {
     return withAnchor(`${REVIEW_VIEW_PREFIX}${encodeURIComponent(reviewId)}` as const, anchor);
+}
+
+/** Task identity is meaningful only on the Home named in the Review address. */
+export function readReviewTaskRouteParam(params: Readonly<{
+    serverId?: unknown; taskOwnerAccountId?: unknown; taskId?: unknown;
+}>): TaskResourceAddressV1 | undefined {
+    if (!readArtifactThreadRouteParam(params.serverId)) return undefined;
+    return TaskResourceAddressV1Schema.safeParse({ ownerAccountId: params.taskOwnerAccountId, taskId: params.taskId }).data;
 }
 
 /** Forward a previously captured Home from the document view to its editor. */

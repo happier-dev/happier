@@ -1,3 +1,4 @@
+import type { TaskResourceAddressV1 } from '@happier-dev/protocol/todos/taskResourceV1';
 import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { normalizePluginUiSubPathV1, PluginUiDestinationReferenceV1Schema } from '@happier-dev/protocol/plugins/ui';
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
@@ -109,7 +110,7 @@ export function parsePluginAppPageRoutePath(href: string): Readonly<{
     } catch { return null; }
 }
 
-export type PluginPageTarget = Readonly<{ kind: 'app'; context?: Readonly<{ kind: 'review'; reviewId: string; serverId?: string | null }> }> | Readonly<{
+export type PluginPageTarget = Readonly<{ kind: 'app'; context?: Readonly<{ kind: 'review'; reviewId: string; serverId?: string | null; task?: TaskResourceAddressV1 }> }> | Readonly<{
     kind: 'project';
     workspaceRefId: string;
     serverId?: string | null;
@@ -123,7 +124,7 @@ export function pluginPageTargetKey(target: PluginPageTarget): string {
     if (target.kind === 'deploymentEnvironment') {
         return JSON.stringify([target.kind, target.serverId, target.projectSourceId, target.environmentId]);
     }
-    return target.kind === 'app' ? target.context ? JSON.stringify(['app', 'review', target.context.serverId ?? null, target.context.reviewId]) : 'app' : JSON.stringify([
+    return target.kind === 'app' ? target.context ? JSON.stringify(['app', 'review', target.context.serverId ?? null, target.context.reviewId, target.context.task?.ownerAccountId ?? null, target.context.task?.taskId ?? null]) : 'app' : JSON.stringify([
         'project', target.serverId ?? null, target.workspaceRefId,
         target.rawWorktreeId ?? null, target.rawActiveRootPath ?? null,
     ]);
@@ -153,7 +154,7 @@ export function buildPluginPageRoutePath(input: PluginPageTarget & Readonly<{
             const query = new URLSearchParams({ pluginId: input.pluginId, localId: input.localId });
             if (subPath) query.set('pluginPath', subPath);
             if (input.view != null && input.view !== input.localId) query.set('view', input.view);
-            const path = reviewViewRoute(input.context.reviewId, { serverId: input.context.serverId ?? undefined });
+            const path = reviewViewRoute(input.context.reviewId, { serverId: input.context.serverId ?? undefined, task: input.context.task });
             return `${path}${input.context.serverId == null ? '?' : '&'}${query}`;
         }
         case 'project': return buildPluginProjectPageRoutePath(input);

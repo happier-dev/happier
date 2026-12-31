@@ -256,7 +256,7 @@ it.each([2, 20])('uses one authorized list per linked pull request with %i Tasks
   const headSha = 'a'.repeat(40);
   const todos = Array.from({ length: size }, (_, index) => {
     const id = `task-${index}`;
-    const task = { id, title: 'Work', done: false, state: 'ready_for_review', createdAt: 1, updatedAt: 200, version: 3 };
+    const task = { id, ownerAccountId: 'task-owner', title: 'Work', done: false, state: 'ready_for_review', createdAt: 1, updatedAt: 200, version: 3 };
     if (index >= 2) return task;
     return { ...task, lastReturned: { by: returnedBy, version: 3 }, report: index === 0 ? 'Matching report.' : 'Other report.',
       handoff: { taskId: id, kind: 'mark_completed_on_merge', returnVersion: 3, attempt: returnedBy,
@@ -309,6 +309,7 @@ it.each([2, 20])('uses one authorized list per linked pull request with %i Tasks
     await update();
     expect(listCalls).toBe(1);
     expect(controls.returns).toEqual([{
+      task: { ownerAccountId: 'task-owner', taskId: 'task-0' },
       pullRequest: { url: prUrl, headSha }, sessionId: 'worker', at: 200, report: 'Matching report.',
     }]);
     expect(controls.choices).toEqual([]);

@@ -6,6 +6,7 @@ import { buildTriageEntryDetailLaunchInput, parseTriageEntryDetailLaunchInput } 
 import { TriageListShell } from './shell/root.js';
 import { buildTriageResourceSubPathV1, readTriageResourceSubPathV1 } from './navigation/location.js';
 import { PluginUiResourceIntentV1Schema } from '@happier-dev/plugin-sdk/protocol';
+import { parsePluginUiOpenResourceRequestV1 } from '@happier-dev/protocol/plugins/ui';
 import {
   INTERNAL_TASK_SOURCE_INSTANCE_ID_V1,
   readTriageDetailsTabAddressV1,
@@ -20,6 +21,20 @@ import { useTriageTaskDraftLaunch } from './taskDraftLaunch.js';
 import { openTriageEntryDetails, TRIAGE_TASKS_PAGE_LOCAL_ID_V1 } from '../composer/openEntryDetails.js';
 import { TriageTaskDraftLaunchV1Schema } from '../actions/tasksProtocol.js';
 import { readReviewDetailInput, ReviewDetail } from '../reviews/detail.js';
+
+export function readTriageReviewPublicationLaunch(input: unknown) {
+  if (typeof input !== 'object' || input === null || !('resource' in input)) return undefined;
+  const intent = parsePluginUiOpenResourceRequestV1(input.resource)?.resource;
+  if (intent?.kind !== 'pullRequest' || !('publishReview' in intent)) return undefined;
+  return {
+    resource: { kind: intent.kind, url: intent.url },
+    publication: {
+      open: true,
+      initialReviewId: intent.publishReview.reviewId,
+      initialCommentIds: intent.publishReview.commentIds,
+    },
+  } as const;
+}
 
 /**
  * The Triage list surface.
@@ -53,7 +68,9 @@ function TriageListSurface(context: RenderContext): React.ReactElement {
   const mount = context.surface.mount;
   const detailsAddress = React.useMemo(() => mount.kind === 'destination' && mount.container === 'detailsTab'
     ? readTriageDetailsTabAddressV1(mount.destination, mount.instanceKey) : null, [mount]);
+  const publicationLaunch = React.useMemo(() => readTriageReviewPublicationLaunch(context.launchInput), [context.launchInput]);
   const resource = React.useMemo(() => {
+    if (publicationLaunch !== undefined) return publicationLaunch.resource;
     const input = context.launchInput;
     const parsed = PluginUiResourceIntentV1Schema.safeParse(typeof input === 'object' && input !== null && 'resource' in input ? input.resource : undefined);
     if (parsed.success) return parsed.data;
@@ -61,7 +78,7 @@ function TriageListSurface(context: RenderContext): React.ReactElement {
     if (restored !== null) return restored;
     if (detailsAddress !== null) return detailsAddress.kind === 'resource' ? detailsAddress.resource : null;
     return mount.kind === 'destination' && mount.instanceKey !== undefined ? readTriageResourceIntent(mount.instanceKey) ?? null : null;
-  }, [context.launchInput, context.subPath, detailsAddress, mount]);
+  }, [context.launchInput, context.subPath, detailsAddress, mount, publicationLaunch]);
   React.useEffect(() => {
     if (resource === null || context.surface.mount.kind !== 'destination' || context.surface.mount.container !== 'appPage') return;
     const subPath = buildTriageResourceSubPathV1(resource);
@@ -110,7 +127,8 @@ function TriageListSurface(context: RenderContext): React.ReactElement {
     });
   }, [context.hostApi, context.signal, draftClose]);
 
-  if (resource !== null) return <TriageResourceSurface resource={resource} />;
+  if (resource !== null) return <TriageResourceSurface resource={resource}
+    {...(publicationLaunch === undefined ? {} : { publication: publicationLaunch.publication })} />;
   if (draftEnded) return <></>;
   if (draft.status === 'unavailable') return draft.notice;
   if (draft.status === 'ready') {

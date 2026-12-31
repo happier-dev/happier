@@ -1,6 +1,8 @@
 const TASK_ORIGIN_UTF8_DECODER = new TextDecoder();
 import * as React from 'react';
-import { Button, Row, Stack, Status, Text, usePluginHostApi, usePluginTranslation, usePluginUiDataClientOrNull } from '@happier-dev/plugin-ui';
+import { Button, Row, Stack, Status, Text, usePluginHostApi, usePluginTranslation, usePluginUiDataClientOrNull, useSurfaceContext } from '@happier-dev/plugin-ui';
+import { internalTaskAddressFromRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
+import type { TaskResourceAddressV1 } from '@happier-dev/protocol/todos/taskResourceAddressV1';
 import type { TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 import { TRIAGE_TASK_ORIGIN_RESOURCE_LOCAL_ID_V1, TriageTaskOriginResourceResultV1Schema,
   type TriageTaskOriginErrorV1Schema } from '../../actions/taskOriginProtocol.js';
@@ -30,14 +32,14 @@ export function TriageTaskOriginLink({ origin }: Readonly<{ origin: OriginError 
 }
 
 /** Review context stays reference-only in both the draft and the saved Task. */
-export function TriageTaskReviewOriginLink({ origin }: Readonly<{ origin: TriageTaskOriginReviewV1 }>) {
+export function TriageTaskReviewOriginLink({ origin, task }: Readonly<{ origin: TriageTaskOriginReviewV1; task?: TaskResourceAddressV1 }>) {
   const host = usePluginHostApi();
   const text = usePluginTranslation();
   const pluralCount = useTriagePluralCount();
   return <Stack gap="small" align="flex-start">
     <Button variant="plain" size="small" title={text('plugins.triage.tasks.review.origin', 'From Review')}
       onPress={async () => {
-        try { await host.openResource({ kind: 'artifact', artifactId: origin.reviewId }); }
+        try { await host.openResource({ kind: 'artifact', artifactId: origin.reviewId, ...(task === undefined ? {} : { task }) }); }
         catch (error: unknown) { await presentTriageMountedUiActionFailure(host, error, text); }
       }} />
     <Text variant="meta" tone="secondary" value={pluralCount('tasks.review.findings', origin.findingIds.length, {
@@ -51,8 +53,9 @@ export function TriageTaskOrigin(props: Readonly<{ entryRef: TriageEntryRefV1; r
   const host = usePluginHostApi();
   const text = usePluginTranslation();
   const data = usePluginUiDataClientOrNull();
+  const viewerAccountId = useSurfaceContext().accountScope?.accountId ?? '';
   const [origin, setOrigin] = React.useState<OriginError | null>(null);
-  const [originReview, setOriginReview] = React.useState<TriageTaskOriginReviewV1 | null>(null);
+  const [reviewOrigin, setReviewOrigin] = React.useState<Readonly<{ origin: TriageTaskOriginReviewV1; task: TaskResourceAddressV1 | null }> | null>(null);
   const [failed, setFailed] = React.useState(false);
   const [retry, setRetry] = React.useState(0);
   const key = triageEntryRowKey(props.entryRef);
@@ -60,13 +63,13 @@ export function TriageTaskOrigin(props: Readonly<{ entryRef: TriageEntryRefV1; r
   React.useEffect(() => {
     const controller = new AbortController();
     setOrigin(null);
-    setOriginReview(null);
+    setReviewOrigin(null);
     setFailed(false);
     const input = { v: 1, entryRef: props.entryRef };
     void host.readResource(TRIAGE_TASK_ORIGIN_RESOURCE_LOCAL_ID_V1, { input, signal: controller.signal })
       .then(content => TriageTaskOriginResourceResultV1Schema.parse(JSON.parse(TASK_ORIGIN_UTF8_DECODER.decode(content.bytes))))
       .then(({ originError, originReview }) => {
-        if (!controller.signal.aborted) { setOrigin(originError); setOriginReview(originReview); }
+        if (!controller.signal.aborted) { setOrigin(originError); setReviewOrigin(originReview === null ? null : { origin: originReview, task: internalTaskAddressFromRefV1(input.entryRef, viewerAccountId) }); }
       })
       .catch(async (error: unknown) => {
         if (isHostCancellation(error, controller.signal)) return;
@@ -74,7 +77,7 @@ export function TriageTaskOrigin(props: Readonly<{ entryRef: TriageEntryRefV1; r
         await presentFailure(error);
       });
     return () => controller.abort();
-  }, [host, key, props.refreshGeneration, retry]);
+  }, [host, key, props.refreshGeneration, retry, viewerAccountId]);
   // A read lost with the connection is asked again when the Home answers: the Account's Tasks then change without naming one.
   React.useEffect(() => {
     if (!failed || data === null) return;
@@ -89,9 +92,9 @@ export function TriageTaskOrigin(props: Readonly<{ entryRef: TriageEntryRefV1; r
     <Text variant="meta" tone="secondary" value={text('plugins.triage.tasks.origin.readFailed', 'Couldn’t read where this came from.')} />
     <Button variant="plain" size="small" title={text('plugins.triage.tasks.origin.retry', 'Try again')} onPress={() => setRetry(value => value + 1)} />
   </Row>;
-  if (origin === null && originReview === null) return null;
+  if (origin === null && reviewOrigin === null) return null;
   return <Stack gap="small" align="flex-start">
     {origin === null ? null : <TriageTaskOriginLink origin={origin} />}
-    {originReview === null ? null : <TriageTaskReviewOriginLink origin={originReview} />}
+    {reviewOrigin === null ? null : <TriageTaskReviewOriginLink origin={reviewOrigin.origin} {...(reviewOrigin.task === null ? {} : { task: reviewOrigin.task })} />}
   </Stack>;
 }

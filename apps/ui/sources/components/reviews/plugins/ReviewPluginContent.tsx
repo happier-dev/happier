@@ -1,3 +1,4 @@
+import type { TaskResourceAddressV1 } from '@happier-dev/protocol/todos/taskResourceV1';
 import * as React from 'react';
 import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import { Text } from '@/components/ui/text/Text';
@@ -77,6 +78,7 @@ function AddressedPagePlugins(props: Readonly<{
 }
 
 type ReviewPageProps = Readonly<{
+  task?: TaskResourceAddressV1;
   reviewId: string; serverId: string | null; accountLifetime?: ServerAccountScopeLifetime | null; selection?: PluginReviewPageSelection | null;
   children: (menu: readonly PageHeaderMenuAction[]) => React.ReactNode;
 }>;
@@ -109,7 +111,7 @@ function ReviewPageCatalog(props: ReviewPageProps & Readonly<{
   const locale = usePreferredLanguage();
   const localize = usePluginLocalizedTextResolver({ projection: projection.pluginUiProjection, locale });
   const target = React.useMemo(() => ({ kind: 'app' as const,
-    context: { kind: 'review' as const, reviewId: props.reviewId, serverId: props.serverId } }), [props.reviewId, props.serverId]);
+    context: { kind: 'review' as const, reviewId: props.reviewId, serverId: props.serverId, task: props.task } }), [props.reviewId, props.serverId, props.task]);
   const placements = React.useMemo(() => selectPluginPagePlacements(projection.pluginUiProjection,
     { container: 'appPage', targetKind: 'app' }, 'review'), [projection.pluginUiProjection]);
   const pages = usePluginPages({ target, placements, localize, accountLifetime: projection.accountLifetime });

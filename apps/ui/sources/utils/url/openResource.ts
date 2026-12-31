@@ -1,3 +1,4 @@
+import { TRIAGE_APP_PAGE_DESTINATION_V1 } from '@happier-dev/triage-protocol/v1';
 import type { PluginUiHostOpenResourceIntentV1 } from '@happier-dev/protocol/plugins/contributions/ui/resourceLinks';
 import * as React from 'react';
 import type { PluginUiResourceIntentV1, PluginUiOpenResourceIntentV1 } from '@happier-dev/protocol/plugins/ui';
@@ -22,6 +23,7 @@ import { selectChatLinkEngineOverride } from '@/sync/domains/browser/adapters/se
 import { BrowserWorkspaceOpenResultV1Schema } from '@happier-dev/protocol/browser/control/v1';
 import { buildCredentialsSecretRoute } from '@/components/settings/connectedServices/collection/connectedServicesCollectionRoutes';
 import { artifactResourceRoute, automationResourceRoute } from './resourceRoute';
+import { reviewViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { WorkspaceFileOpenInputSchema } from '@happier-dev/protocol/actions/workspaceActionFamily';
 
 const execute = createFrontDoorActionExecute();
@@ -79,7 +81,17 @@ export function resolveWorkspaceFileResource(resource: Extract<PluginUiHostOpenR
   return file.success ? file.data : null;
 }
 
-async function openResourceUrl(url: string, kind: PluginUiResourceIntentV1['kind'] | undefined, context?: OpenResourceContext): Promise<OpenResourceOutcome> {
+type PullRequestPublicationRouteV1 = Extract<
+  PluginUiHostOpenResourceIntentV1,
+  { kind: 'pullRequest'; publishReview: unknown }
+>;
+type ReviewTaskRouteV1 = Extract<PluginUiHostOpenResourceIntentV1, { kind: 'artifact'; task: unknown }>;
+
+async function openResourceUrl(
+  url: string,
+  kind: PluginUiResourceIntentV1['kind'] | undefined,
+  context?: OpenResourceContext,
+): Promise<OpenResourceOutcome> {
   const external = async (): Promise<OpenResourceOutcome> => {
     const opened = await (context?.openExternal ? context.openExternal(url) : requestOpenExternalUrl(url));
     return { status: opened ? 'external' : 'unavailable' };
@@ -125,7 +137,7 @@ async function openContributedResource(
   kind: PluginUiResourceIntentV1['kind'] | undefined,
   context?: OpenResourceContext,
 ): Promise<OpenResourceOutcome | undefined> {
-  if (storage.getState().settings.scmResourceOpenLocation === 'github' || !context?.navigation) return undefined;
+  if (!context?.navigation || storage.getState().settings.scmResourceOpenLocation === 'github') return undefined;
   const scopedProjection = context.projection === undefined ? context.navigation.projection : context.projection;
   const scoped = scopedProjection === undefined ? readCurrentAppShellPluginUiProjection() : scopedProjection;
   const matchesIn = (catalog: PluginUiProjectionModel, targetKind: 'session' | 'app') => selectRenderablePluginResourceLinkPlacements(catalog)
@@ -148,12 +160,11 @@ async function openContributedResource(
   const destination = qualifyPluginContributionReferenceV1(match.destination, match.pluginId);
   const placements = selectPluginSurfacePlacementsByDestination(projection, destination);
   if (placements.length !== 1) return undefined;
-  const resource = { kind: match.kind, url };
   try {
     const result = await context.navigation.openSurface({
       destination,
       ...(placements[0]!.binding.instancePolicy === 'multiple' ? { instanceKey: url } : {}),
-      input: { resource },
+      input: { resource: { kind: match.kind, url } },
     });
     if (result.ok) return { status: 'inApp' };
     // A refusal (for example a cancelled handoff) is not an unavailable renderer.
@@ -168,12 +179,18 @@ export async function requestOpenResourceUrl(url: string, context?: OpenResource
   return (await openResourceUrl(url, undefined, context)).status !== 'unavailable';
 }
 
-export async function requestOpenResource(resource: PluginUiOpenResourceIntentV1, context?: OpenResourceContext): Promise<boolean> {
+export async function requestOpenResource(
+  resource: PluginUiOpenResourceIntentV1 | PullRequestPublicationRouteV1 | ReviewTaskRouteV1,
+  context?: OpenResourceContext,
+): Promise<boolean> {
   return (await requestOpenResourceOutcome(resource, context)).status !== 'unavailable';
 }
 
 /** Preserve the actual destination for Actions; an external recovery did not open a workspace tab. */
-export async function requestOpenResourceOutcome(resource: PluginUiOpenResourceIntentV1, context?: OpenResourceContext): Promise<OpenResourceOutcome> {
+export async function requestOpenResourceOutcome(
+  resource: PluginUiOpenResourceIntentV1 | PullRequestPublicationRouteV1 | ReviewTaskRouteV1,
+  context?: OpenResourceContext,
+): Promise<OpenResourceOutcome> {
   if (resource.kind === 'external_url') {
     const opened = await (context?.openExternal ?? requestOpenExternalUrl)(resource.url);
     return { status: opened ? 'external' : 'unavailable' };
@@ -212,11 +229,22 @@ export async function requestOpenResourceOutcome(resource: PluginUiOpenResourceI
     router.push(buildCredentialsSecretRoute({ ref: resource.ref, serverId: context.serverId }) as never);
     return { status: 'inApp' };
   }
+  if (resource.kind === 'artifact' && 'task' in resource) {
+    if (!context?.serverId) return { status: 'unavailable' };
+    const { router } = await import('expo-router');
+    router.push(reviewViewRoute(resource.artifactId, { serverId: context.serverId, task: resource.task }) as never);
+    return { status: 'inApp' };
+  }
   if (resource.kind === 'artifact' || resource.kind === 'automation') {
     const { router } = await import('expo-router');
     router.push((resource.kind === 'artifact' ? artifactResourceRoute(resource, context?.serverId)
       : automationResourceRoute(resource, context?.serverId)) as never);
     return { status: 'inApp' };
+  }
+  if (resource.kind === 'pullRequest' && 'publishReview' in resource) {
+    // The publication form is a specific App destination, independent of the preference for ordinary PR links.
+    const opened = await context?.navigation?.openSurface({ destination: TRIAGE_APP_PAGE_DESTINATION_V1, input: { resource } }, context.accountScope);
+    return { status: opened?.ok ? 'inApp' : 'unavailable' };
   }
   return openResourceUrl(resource.url, resource.kind, context);
 }
@@ -229,10 +257,11 @@ export function useOpenResource(context?: Readonly<{ sessionId?: string; serverI
   const chatLink = context?.chatLink;
   const instanceKey = useDestinationInstanceKey();
   const scopeId = sessionId ? createSessionPaneScopeId(sessionId, serverId, instanceKey) : undefined;
-  const openResource = React.useCallback((resource: PluginUiOpenResourceIntentV1) => (
-    requestOpenResource(resource, { navigation, sessionId, serverId,
-      ...(expectedAccountId === undefined ? {} : { openExternal: (url) => requestOpenExternalUrl(url, { serverId, expectedAccountId }) }) })
-  ), [navigation, serverId, sessionId, expectedAccountId]);
+  const openResource = React.useCallback((resource: PluginUiOpenResourceIntentV1 | PullRequestPublicationRouteV1) => {
+    return requestOpenResource(resource, { navigation, sessionId, serverId,
+      ...(serverId && expectedAccountId ? { accountScope: { serverId, accountId: expectedAccountId } } : {}),
+      ...(expectedAccountId === undefined ? {} : { openExternal: (url) => requestOpenExternalUrl(url, { serverId, expectedAccountId }) }) });
+  }, [navigation, serverId, sessionId, expectedAccountId]);
   const openResourceUrl = React.useCallback((url: string) => (
     requestOpenResourceUrl(url, { navigation, sessionId, serverId, chatLink, scopeId })
   ), [navigation, serverId, sessionId, chatLink, scopeId]);

@@ -4,6 +4,8 @@ import * as React from 'react';
 import { act } from 'react';
 import { Button } from '@happier-dev/plugin-ui';
 import { PluginError } from '@happier-dev/plugin-sdk';
+import { ReviewStartInputSchema, type ReviewStartInput } from '@happier-dev/plugin-sdk/reviews';
+import { InternalTaskListOutputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { createPluginUiTestkit, createPluginUiActionControlTestHost, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
 import type { PluginUiTestkit, PluginUiTestkitOpenSurfaceInput } from '@happier-dev/plugin-sdk/testing';
 import { TRIAGE_RESOLVE_RESOURCE_ACTION_LOCAL_ID_V1 } from '../actions/resolveResourceProtocol.js';
@@ -41,6 +43,7 @@ import {
 } from '../actions/entryDetailProtocol.js';
 import {
     TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1,
+    TRIAGE_START_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1,
     TriageStartEntrySessionInputV1Schema,
     TriageStartEntrySessionResultV1Schema,
     type TriageStartEntrySessionInputV1,
@@ -77,6 +80,7 @@ import {
     createTestkitPrepareReviewWorkspace,
     createTestkitSourceSessionRelations,
     spawnSuccess,
+    TESTKIT_REVIEW_WORKFLOW_RECEIPT,
     testkitTriageActionId,
 } from '../sessions/testkit/entrySessionTestkit.test-support.js';
 import type { TriageEntrySessionDepsV1 } from '../sessions/entrySessionOrchestrator.js';
@@ -180,6 +184,7 @@ const DESCRIPTOR = Object.freeze({
     v: 1,
     purpose: 'triage-source',
     displayName: 'Example forge',
+    settingsPageId: 'source-settings',
     kinds: [{
         id: 'pull-request',
         workflowSubject: 'pullRequest',
@@ -558,7 +563,8 @@ let newSessionSeeds: unknown[] = [];
 let connectedAccountOpens: unknown[] = [];
 
 async function mountShell(harness: Harness, hostedDetail: boolean | Readonly<{ available: boolean }> = false, chooseDraft?: (signal: AbortSignal) => Promise<SessionServerStartSpawnDraftV1 | null>,
-    page?: Readonly<{ pendingApproval?: Readonly<{ artifactId: string; href: string }>; launchInput?: Parameters<typeof createPluginUiTestkit>[0]['launchInput']; opens?: PluginUiTestkitOpenSurfaceInput[]; loseSecondSendReply?: boolean }>): Promise<PluginUiTestkit> {
+    page?: Readonly<{ pendingApproval?: Readonly<{ artifactId: string; href: string }>; launchInput?: Parameters<typeof createPluginUiTestkit>[0]['launchInput']; opens?: PluginUiTestkitOpenSurfaceInput[]; loseSecondSendReply?: boolean;
+        reviewInput?: ReviewStartInput; openedResources?: unknown[] }>): Promise<PluginUiTestkit> {
     const ephemeralSharedScope = createTriageEphemeralSharedScopeFixture();
     let fixture!: PluginUiTestkit;
     const presented: TriageRunConfiguredActionInputV1[] = [];
@@ -708,7 +714,8 @@ async function mountShell(harness: Harness, hostedDetail: boolean | Readonly<{ a
                     }
                     if ('hostAction' in request && request.hostAction.action === 'review.start') {
                         reviewForms.push(request);
-                        return { kind: 'cancelled' } as never;
+                        return page?.reviewInput === undefined ? { kind: 'cancelled' } as const
+                            : { kind: 'reviewComposition', input: page.reviewInput } as const;
                     }
                     draftsOpened += 1;
                     draftSeeds.push(request.draft);
@@ -729,6 +736,7 @@ async function mountShell(harness: Harness, hostedDetail: boolean | Readonly<{ a
                     return null;
                 },
                 replacePageLocation: ({ subPath }) => subPath,
+                ...(page?.openedResources === undefined ? {} : { openResource: ({ resource }: { resource: unknown }) => { page.openedResources!.push(resource); } }),
                 ...(page?.opens === undefined ? {} : { openSurface: (input: PluginUiTestkitOpenSurfaceInput) => { page.opens!.push(input); } }),
             },
         });
@@ -944,6 +952,18 @@ describe('the entry action controls on the mounted detail header', () => {
         await expect(shell.queryByRole('button', { name: 'Fix' })).resolves.toBeUndefined();
         await expect(shell.queryByText(PREPARATION_UNSUPPORTED_COPY)).resolves.toBeUndefined();
     }, 60_000);
+    it('opens setup for the selected source when its connection is no longer configured', async () => {
+        const harness = createHarness({ formalReviewReady: true, detailUnavailable: true });
+        const opens: PluginUiTestkitOpenSurfaceInput[] = [];
+        const shell = await mountShell(harness, false, undefined, { opens });
+        await openTheRow(shell);
+
+        await pressAction(shell, 'Manage sources');
+
+        expect(opens).toEqual([expect.objectContaining({ view: { pluginId: SOURCE.pluginId, localId: 'source-settings' } })]);
+        expect(harness.startRequests).toEqual([]);
+    });
+
     it.each([true, false])('enables the Review options split only after the exact detail is ready (available: %s)', async available => {
         const harness = createHarness({ formalReviewReady: true, detailUnavailable: !available });
         harness.setActions([{
@@ -1296,6 +1316,61 @@ describe('the entry action controls on the mounted detail header', () => {
             directory: { kind: 'path', path: '/workspaces/example-review' },
         }) })]);
         await expect.poll(() => reviewForms).toHaveLength(1);
+    });
+
+    it('opens a selected pull request Review with its returned Task address', async () => {
+        const attempt = { sessionId: 'task-worker' };
+        const prUrl = testkitLocator().webUrl;
+        const list = InternalTaskListOutputSchema.parse({
+            status: 'ok', scope: { serverId: 'server-a', accountId: 'reviewer' },
+            undoneOrder: [], completedOrder: [],
+            todos: [
+                { id: 'matching', ownerAccountId: 'task-owner', title: 'Selected work', done: false,
+                    state: 'ready_for_review', createdAt: 1, updatedAt: 2, version: 3,
+                    lastReturned: { by: attempt, version: 3 },
+                    handoff: { taskId: 'matching', kind: 'mark_completed_on_merge', returnVersion: 3,
+                        attempt, prRef: { url: prUrl } } },
+                { id: 'other', ownerAccountId: 'other-owner', title: 'Another repository', done: false,
+                    state: 'ready_for_review', createdAt: 1, updatedAt: 2, version: 3,
+                    lastReturned: { by: attempt, version: 3 },
+                    handoff: { taskId: 'other', kind: 'mark_completed_on_merge', returnVersion: 3,
+                        attempt, prRef: { url: 'https://example.test/other/repository/pull/17' } } },
+            ],
+        });
+        const invoker = createTestkitActionInvoker({ spawn: [spawnSuccess({ sessionId: 'session-review' })] });
+        const prepared = createTestkitPrepareReviewWorkspace({ results: [
+            { kind: 'prepared', repositoryPath: '/workspaces/example-review', branch: 'pr-17', created: true,
+                pullRequest: { number: 17 }, currentness: { kind: 'currentAtObservedHead' } },
+        ] });
+        const harness = createHarness({ formalReviewReady: true,
+            linkedSessions: [{ sessionId: attempt.sessionId, displayTitle: 'Task Session', updatedAtMs: 2 }],
+            sessionBoundary: { execute: invoker.execute, prepareReviewWorkspace: prepared.deps },
+        });
+        harness.setActions([{
+            actionId: 'formal-review', label: 'Formal review', enabled: true, appliesTo: ['pullRequest'],
+            profileId: 'profile-1', workspaceMode: 'pull_request',
+            target: { kind: 'reviewStart', promptInvocationId: 'review-prompt' },
+        }]);
+        resolveDirectStart(harness);
+        const openedResources: unknown[] = [];
+        const shell = await mountShell({ ...harness, executeAction: async request => {
+            const action = testkitTriageActionId(request.action);
+            if (action === 'tasks.internal.list') return list;
+            if (action === TRIAGE_START_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1) {
+                return { v: 1, status: 'accepted', reviewResult: TESTKIT_REVIEW_WORKFLOW_RECEIPT,
+                    review: TESTKIT_REVIEW_WORKFLOW_RECEIPT.reviewRound };
+            }
+            return await harness.executeAction(request);
+        } }, false, undefined, {
+            reviewInput: ReviewStartInputSchema.parse({ instructions: 'Check the changes.', reviewers: [{ kind: 'engine', engineId: 'codex' }] }),
+            openedResources,
+        });
+        await openTheRow(shell);
+        await pressAction(shell, 'Formal review');
+
+        await expect.poll(() => openedResources).toHaveLength(1);
+        expect(openedResources).toEqual([{ kind: 'artifact', artifactId: TESTKIT_REVIEW_WORKFLOW_RECEIPT.reviewRound.reviewId,
+            task: { ownerAccountId: 'task-owner', taskId: 'matching' } }]);
     });
 
     it('retries an unknown mounted delivery against the linked Session with the same delivery identity', async () => {

@@ -1822,6 +1822,8 @@ export function createDiscussionClient(options: Readonly<{ scope: ServerAccountS
         archive: (discussionId: string, signal?: AbortSignal) => run('discussion.archive', { discussionId }, signal),
         restore: (discussionId: string, signal?: AbortSignal) => run('discussion.restore', { discussionId }, signal),
         readState: (discussionId: string, lastReadSeq: number, signal?: AbortSignal) => run('discussion.read_state.set', { discussionId, lastReadSeq }, signal),
+        readTaskMessage: (anchorTask: TriageEntryRefV1, localId: string, signal?: AbortSignal) =>
+            run('discussion.read', { anchorTask, localId }, signal),
         taskAudience: (anchorTask: TriageEntryRefV1, signal?: AbortSignal, reviewedAudience?: string) =>
             runOnAccount(signal, async adapter => {
                 try {

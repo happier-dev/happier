@@ -9,6 +9,7 @@ import { t } from '@/text';
 import type { PluginUiSurfaceContextV1 } from '@happier-dev/protocol/plugins/ui';
 import type { ArtifactDocumentV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { router } from 'expo-router';
+import { readReviewTaskRouteParam } from '@/components/artifacts/artifactViewRoute';
 import { expect, it, vi } from 'vitest';
 
 import { createConsoleDeviceStorage } from '../../../../../../packages/plugins/database-workbench/src/ui/consoleDeviceStorage';
@@ -266,6 +267,28 @@ function mountDeviceState(serverId: string, accountId: string, requestSurface = 
         },
     };
 }
+
+it('opens the addressed Review for a linked Task in the invoking Home', async () => {
+    const mount = mountDeviceState('review-home', 'sender');
+    const task = { ownerAccountId: 'task-owner', taskId: 'same/task' };
+    vi.mocked(router.push).mockClear();
+    try {
+        await mount.api.openResource({ kind: 'artifact', artifactId: 'private/review', task });
+        const href = vi.mocked(router.push).mock.lastCall?.[0];
+        expect(typeof href).toBe('string');
+        const reopened = new URL(String(href), 'https://app.test');
+        expect(reopened.pathname).toBe('/reviews/private%2Freview');
+        expect(Object.fromEntries(reopened.searchParams)).toEqual({
+            serverId: 'review-home', taskOwnerAccountId: task.ownerAccountId, taskId: task.taskId,
+        });
+        expect(readReviewTaskRouteParam(Object.fromEntries(reopened.searchParams))).toEqual(task);
+        reopened.searchParams.delete('serverId');
+        expect(readReviewTaskRouteParam(Object.fromEntries(reopened.searchParams))).toBeUndefined();
+        await expect(mount.api.openResource({ kind: 'artifact', artifactId: 'private/review',
+            task: { ...task, taskId: 'index' } })).rejects.toMatchObject({ code: 'invalid_payload' });
+        expect(router.push).toHaveBeenCalledTimes(1);
+    } finally { mount.dispose(); }
+});
 
 it('opens the canonical shared folder sheet for the Project mount’s captured Home', async () => {
     const scope = { serverId: 'project-home', accountId: 'project-requester' };
