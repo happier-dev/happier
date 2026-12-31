@@ -7,6 +7,7 @@ import { publishRuntimeTurnChangeSet, RuntimeTranscriptRequiredAdmissionError, t
 import type { PromptLoopCheckpointLifecycle } from '@/agent/runtime/runPermissionModePromptLoop';
 import { runWithScmCommandRunner, ScmExecUnavailableError, type ScmCommandRunner } from '@/scm/runtime';
 import { buildRepositoryCheckpointRefs, projectRepositoryCheckpointTurnChangeSet } from '@/scm/checkpoints';
+import { projectCheckpointTextEdits } from '@/scm/checkpoints/projection';
 import { createGitCheckpointRollbackDependencies, gitCheckpointAdapter, resolveGitCheckpointBackendContext } from '@/scm/checkpoints/gitCheckpointAdapter';
 import {
     runRepositoryCheckpointPhase,
@@ -260,7 +261,7 @@ export function createRepositoryCheckpointPromptLifecycle(params: Readonly<{
         startRef?: string;
         finalRef?: string;
     }>): Promise<void> {
-        const turnChangeSet = projectRepositoryCheckpointTurnChangeSet({
+        let turnChangeSet = projectRepositoryCheckpointTurnChangeSet({
             providerTurnChangeSet: input.binding.publication?.turnChangeSet ?? {
                 sessionId: params.session.sessionId,
                 turnId: input.turnId,
@@ -283,6 +284,15 @@ export function createRepositoryCheckpointPromptLifecycle(params: Readonly<{
             finalRef: input.finalRef,
         });
         const repoRoot = input.binding.repoRoot ?? (input.binding.turnCommitSha ? input.binding.directory : undefined);
+        const fileEdits = input.binding.publication?.fileEdits;
+        const startCommit = input.binding.messageStartCommitSha;
+        const checkpointFiles = input.checkpointDiff.success ? input.checkpointDiff.files : [];
+        if (repoRoot && startCommit && checkpointFiles.length && fileEdits?.length) {
+            turnChangeSet = await runWithScmCommandRunner(params.scmCommandRunner, () => projectCheckpointTextEdits({
+                turnChangeSet, repoRoot, startCommit, checkpointFiles,
+                fileEdits,
+            }));
+        }
         if (repoRoot) {
             try {
                 await runWithScmCommandRunner(params.scmCommandRunner, () => retainRepositoryCheckpointTurnEvidence({

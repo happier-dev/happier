@@ -22174,6 +22174,14 @@ omission. An older strict 0.3 reader rejects the whole reply: its Share sheet
 shows a load error, and after a move that the Home has already made it reports a
 failure before preparing keys. Upgrade the Home and Protocol readers together.
 
+## Confirming unattributed changes in checkpoint Undo (unreleased 0.3)
+
+The checkpoint code rollback Action accepts the optional boolean
+`includeUnattributedChanges`. Omission preserves the attribution check. Use
+matching App and Session runner builds for the confirmation retry. An earlier
+strict 0.3 reader rejects the additional field. The Action result shape and
+existing approval policy carry forward.
+
 ## Native Agent rollback scope (unreleased 0.3)
 
 The existing `session.rollback` Action and v1 Session RPC accept an optional

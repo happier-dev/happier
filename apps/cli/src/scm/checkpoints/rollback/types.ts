@@ -2,6 +2,7 @@ import type {
     CheckpointCodeRollbackBackupMode,
     CheckpointCodeRollbackReceiptId,
     CheckpointCodeRollbackRequest,
+    CheckpointCodeRollbackResult,
     SessionRollbackCodeMode,
 } from '@happier-dev/protocol';
 
@@ -30,7 +31,7 @@ export type CheckpointRollbackAdapterContext = Readonly<{
 }>;
 
 export type CheckpointRollbackApplyContext = CheckpointRollbackAdapterContext & Readonly<{
-    backupCaptured: boolean;
+    withBackup: (apply: () => Promise<CheckpointCodeRollbackResult>) => Promise<CheckpointCodeRollbackResult>;
 }>;
 
 export type CheckpointRollbackOrchestrationDependencies = Readonly<{
@@ -42,15 +43,7 @@ export type CheckpointRollbackOrchestrationDependencies = Readonly<{
         | { success: true; gitStashRef: string; diagnostics?: readonly string[] }
         | { success: false; diagnostics: readonly string[] }
     >;
-    applyReversePatch: (input: CheckpointRollbackApplyContext) => Promise<
-        | {
-            status: 'applied' | 'conflict' | 'unavailable' | 'aborted';
-            changedPaths: readonly string[];
-            skippedPaths: readonly string[];
-            receipts: readonly CheckpointCodeRollbackReceiptId[];
-            diagnostics: readonly string[];
-        }
-    >;
+    applyReversePatch: (input: CheckpointRollbackApplyContext) => Promise<CheckpointCodeRollbackResult>;
 }>;
 
 export type { CheckpointCodeRollbackBackupMode, CheckpointCodeRollbackReceiptId, CheckpointCodeRollbackRequest, SessionRollbackCodeMode };

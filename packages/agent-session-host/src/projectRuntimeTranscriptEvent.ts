@@ -1,3 +1,4 @@
+import type { OrderedFileEdit } from './diff/turnChangeSetCollector.js';
 import type { ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { createHash } from 'node:crypto';
 
@@ -497,6 +498,7 @@ function readNormalizedToolChangeResult(value: unknown): NormalizedToolChangeRes
 
 export type RuntimeTurnChangeSetPublication = Readonly<{
   turnChangeSet: TurnChangeSet;
+  fileEdits?: readonly OrderedFileEdit[];
   eventKind: string;
   /** Host-private evidence: opaque tools count even when they report no file paths. */
   hasToolActivity?: boolean;
@@ -515,6 +517,7 @@ export async function publishRuntimeTurnChangeSet(params: RuntimeTurnChangeSetPu
   if (params.publishTurnChangeSet) {
     await params.publishTurnChangeSet({
       turnChangeSet: params.turnChangeSet,
+      fileEdits: params.fileEdits,
       eventKind: params.eventKind,
       ...(params.hasToolActivity === undefined ? {} : { hasToolActivity: params.hasToolActivity }),
       ...(params.onTurnChangeFacts === undefined ? {} : { onTurnChangeFacts: params.onTurnChangeFacts }),
@@ -1205,7 +1208,9 @@ async function projectRuntimeTranscriptEventContent(
       event,
       onTurnRowCommitted,
     });
+    let fileEdits: readonly OrderedFileEdit[] | undefined;
     const normalizedTurnChangeSet = params.normalizedToolTurnChangeTracker?.completeTurn({
+      onFileEdits: edits => { fileEdits = edits; },
       sessionId: params.session.sessionId,
       turnId: event.turnId,
       agentTurnId: event.agentTurnId ?? null,
@@ -1222,6 +1227,7 @@ async function projectRuntimeTranscriptEventContent(
         provider: params.provider,
         source: params.toolNormalizationSource,
         turnChangeSet: normalizedTurnChangeSet,
+        fileEdits,
         hasToolActivity: params.normalizedToolTurnChangeTracker!.hasToolActivity,
         eventKind: event.kind,
         ...(params.admission === undefined ? {} : { admission: params.admission }),
@@ -1273,7 +1279,9 @@ async function projectRuntimeTranscriptEventContent(
       event,
       interruptedReason: 'turn-failed',
     });
+    let fileEdits: readonly OrderedFileEdit[] | undefined;
     const normalizedTurnChangeSet = params.normalizedToolTurnChangeTracker?.completeTurn({
+      onFileEdits: edits => { fileEdits = edits; },
       sessionId: params.session.sessionId,
       turnId: event.turnId,
       agentTurnId: event.agentTurnId ?? null,
@@ -1290,6 +1298,7 @@ async function projectRuntimeTranscriptEventContent(
         provider: params.provider,
         source: params.toolNormalizationSource,
         turnChangeSet: normalizedTurnChangeSet,
+        fileEdits,
         hasToolActivity: params.normalizedToolTurnChangeTracker!.hasToolActivity,
         eventKind: event.kind,
         ...(params.admission === undefined ? {} : { admission: params.admission }),
@@ -1317,7 +1326,9 @@ async function projectRuntimeTranscriptEventContent(
       stoppedSession: params.session,
       onTurnRowCommitted,
     }) : {};
+    let fileEdits: readonly OrderedFileEdit[] | undefined;
     const normalizedTurnChangeSet = params.normalizedToolTurnChangeTracker?.completeTurn({
+      onFileEdits: edits => { fileEdits = edits; },
       sessionId: params.session.sessionId,
       turnId: event.turnId,
       agentTurnId: event.agentTurnId ?? null,
@@ -1334,6 +1345,7 @@ async function projectRuntimeTranscriptEventContent(
         provider: params.provider,
         source: params.toolNormalizationSource,
         turnChangeSet: normalizedTurnChangeSet,
+        fileEdits,
         hasToolActivity: params.normalizedToolTurnChangeTracker!.hasToolActivity,
         eventKind: event.kind,
         ...(params.admission === undefined ? {} : { admission: params.admission }),

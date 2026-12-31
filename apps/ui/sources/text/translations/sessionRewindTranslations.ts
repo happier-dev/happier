@@ -16,6 +16,12 @@ const en = {
   refusedAttachmentRecovery: "Use Rewind → Conversation only on the message with the attachment if available, or start a new Session, then send your message again without the attachment.",
   unsupportedImageRecovery: "The picture stays in this conversation, so this model will keep refusing. Choose a model that can read pictures, or use Rewind → Conversation only on the message with the picture, if available.",
   backupKept: 'Your files from before this rewind were kept as a backup.',
+  otherChangesTitle: 'Undo the other changes too?',
+  otherChangesSubtitle:
+    'Some changes in this turn may come from a command or from you. Happier makes a backup first.',
+  otherChangesSubtitleConversationBack:
+    'The conversation went back, the files not yet. Some file changes in this turn may come from a command or from you. Happier makes a backup first.',
+  otherChangesPrimary: 'Undo them too',
   refusedTitle: 'Couldn’t rewind',
   partialTitle: 'The conversation went back, but the files didn’t',
   checkpointConflict: 'The files changed after this turn, so Happier couldn’t undo it cleanly.',
@@ -62,6 +68,12 @@ export const sessionRewindTranslations = {
     refusedAttachmentRecovery: "Si està disponible, tria Rebobina → Només la conversa al missatge amb l’adjunt, o inicia una sessió nova, i torna a enviar el missatge sense l’adjunt.",
     unsupportedImageRecovery: "La imatge continua en aquesta conversa, així que aquest model la seguirà rebutjant. Tria un model que pugui llegir imatges o, si està disponible, Rebobina → Només la conversa al missatge amb la imatge.",
     backupKept: 'Els fitxers d’abans de rebobinar s’han desat com a còpia de seguretat.',
+    otherChangesTitle: 'Vols desfer també els altres canvis?',
+    otherChangesSubtitle:
+      'Alguns canvis d’aquest torn poden venir d’una ordre o de tu. Happier fa primer una còpia de seguretat.',
+    otherChangesSubtitleConversationBack:
+      'La conversa ha tornat enrere, els fitxers encara no. Alguns canvis als fitxers d’aquest torn poden venir d’una ordre o de tu. Happier fa primer una còpia de seguretat.',
+    otherChangesPrimary: 'Desfés-los també',
     refusedTitle: 'No s’ha pogut rebobinar',
     partialTitle: 'La conversa ha tornat enrere, però els fitxers no',
     checkpointConflict: 'Els fitxers han canviat després d’aquest torn, així que Happier no l’ha pogut desfer netament.',
@@ -104,6 +116,12 @@ export const sessionRewindTranslations = {
     refusedAttachmentRecovery: "Wähle bei der Nachricht mit dem Anhang, falls verfügbar, Zurückspulen → Nur Unterhaltung oder starte eine neue Sitzung und sende die Nachricht erneut ohne Anhang.",
     unsupportedImageRecovery: "Das Bild bleibt in dieser Unterhaltung, deshalb lehnt dieses Modell weiter ab. Wähle ein Modell, das Bilder lesen kann, oder bei der Nachricht mit dem Bild, falls verfügbar, Zurückspulen → Nur Unterhaltung.",
     backupKept: 'Deine Dateien von vor dem Zurückspulen wurden als Sicherung aufbewahrt.',
+    otherChangesTitle: 'Die anderen Änderungen auch rückgängig machen?',
+    otherChangesSubtitle:
+      'Manche Änderungen in diesem Schritt können von einem Befehl oder von dir stammen. Happier legt vorher eine Sicherung an.',
+    otherChangesSubtitleConversationBack:
+      'Die Unterhaltung ist zurückgesetzt, die Dateien noch nicht. Manche Dateiänderungen in diesem Schritt können von einem Befehl oder von dir stammen. Happier legt vorher eine Sicherung an.',
+    otherChangesPrimary: 'Auch rückgängig machen',
     refusedTitle: 'Zurückspulen nicht möglich',
     partialTitle: 'Die Unterhaltung wurde zurückgesetzt, die Dateien nicht',
     checkpointConflict: 'Die Dateien wurden nach diesem Schritt geändert, daher konnte Happier ihn nicht sauber rückgängig machen.',
@@ -146,6 +164,12 @@ export const sessionRewindTranslations = {
     refusedAttachmentRecovery: "Si está disponible, usa Rebobinar → Solo la conversación en el mensaje con el adjunto, o inicia una sesión nueva y envía el mensaje de nuevo sin el adjunto.",
     unsupportedImageRecovery: "La imagen sigue en esta conversación, así que este modelo la seguirá rechazando. Elige un modelo que pueda leer imágenes o, si está disponible, usa Rebobinar → Solo la conversación en el mensaje con la imagen.",
     backupKept: 'Tus archivos de antes de rebobinar se guardaron como copia de seguridad.',
+    otherChangesTitle: '¿Deshacer también los demás cambios?',
+    otherChangesSubtitle:
+      'Algunos cambios de este turno pueden venir de un comando o de ti. Happier hace antes una copia de seguridad.',
+    otherChangesSubtitleConversationBack:
+      'La conversación volvió atrás, los archivos todavía no. Algunos cambios de archivos de este turno pueden venir de un comando o de ti. Happier hace antes una copia de seguridad.',
+    otherChangesPrimary: 'Deshacerlos también',
     refusedTitle: 'No se pudo rebobinar',
     partialTitle: 'La conversación volvió atrás, pero los archivos no',
     checkpointConflict: 'Los archivos cambiaron después de este turno, así que Happier no pudo deshacerlo limpiamente.',
@@ -188,6 +212,12 @@ export const sessionRewindTranslations = {
     refusedAttachmentRecovery: "Si l’option est disponible, choisis Rembobiner → Conversation seulement sur le message avec la pièce jointe, ou démarre une nouvelle session, puis renvoie ton message sans la pièce jointe.",
     unsupportedImageRecovery: "L’image reste dans cette conversation, donc ce modèle continuera de refuser. Choisis un modèle qui sait lire les images ou, si l’option est disponible, Rembobiner → Conversation seulement sur le message avec l’image.",
     backupKept: 'Vos fichiers d’avant le rembobinage ont été conservés en sauvegarde.',
+    otherChangesTitle: 'Annuler aussi les autres modifications ?',
+    otherChangesSubtitle:
+      'Certaines modifications de ce tour peuvent venir d’une commande ou de vous. Happier fait d’abord une sauvegarde.',
+    otherChangesSubtitleConversationBack:
+      'La conversation est revenue en arrière, pas encore les fichiers. Certaines modifications de fichiers de ce tour peuvent venir d’une commande ou de vous. Happier fait d’abord une sauvegarde.',
+    otherChangesPrimary: 'Les annuler aussi',
     refusedTitle: 'Impossible de rembobiner',
     partialTitle:
       'La conversation est revenue en arrière, mais pas les fichiers',
@@ -231,6 +261,12 @@ export const sessionRewindTranslations = {
     refusedAttachmentRecovery: "Se disponibile, scegli Riavvolgi → Solo conversazione sul messaggio con l’allegato, oppure avvia una nuova sessione, poi invia di nuovo il messaggio senza allegato.",
     unsupportedImageRecovery: "L’immagine resta in questa conversazione, quindi questo modello continuerà a rifiutare. Scegli un modello che sappia leggere le immagini oppure, se disponibile, Riavvolgi → Solo conversazione sul messaggio con l’immagine.",
     backupKept: 'I file com’erano prima del riavvolgimento sono stati conservati come backup.',
+    otherChangesTitle: 'Annullare anche le altre modifiche?',
+    otherChangesSubtitle:
+      'Alcune modifiche di questo turno possono venire da un comando o da te. Happier fa prima un backup.',
+    otherChangesSubtitleConversationBack:
+      'La conversazione è tornata indietro, i file non ancora. Alcune modifiche ai file di questo turno possono venire da un comando o da te. Happier fa prima un backup.',
+    otherChangesPrimary: 'Annulla anche queste',
     refusedTitle: 'Impossibile riavvolgere',
     partialTitle: 'La conversazione è tornata indietro, ma i file no',
     checkpointConflict: 'I file sono cambiati dopo questo turno, quindi Happier non è riuscito ad annullarlo in modo pulito.',
@@ -274,6 +310,12 @@ export const sessionRewindTranslations = {
     refusedAttachmentRecovery: "添付ファイル付きのメッセージで「巻き戻す → 会話のみ」を選べる場合はそれを使い、選べない場合は新しいセッションを開始して、添付ファイルを外してメッセージを送り直してください。",
     unsupportedImageRecovery: "画像がこの会話に残っているため、このモデルは今後も応答を拒否します。画像を読み取れるモデルを選ぶか、画像付きのメッセージで「巻き戻す → 会話のみ」を選べる場合はそれを使ってください。",
     backupKept: '巻き戻す前のファイルはバックアップとして保存されています。',
+    otherChangesTitle: 'ほかの変更も元に戻しますか？',
+    otherChangesSubtitle:
+      'このターンの変更には、コマンドやあなたによるものが含まれている可能性があります。Happier は先にバックアップを作成します。',
+    otherChangesSubtitleConversationBack:
+      '会話は戻りましたが、ファイルはまだです。このターンのファイル変更には、コマンドやあなたによるものが含まれている可能性があります。Happier は先にバックアップを作成します。',
+    otherChangesPrimary: 'これらも元に戻す',
     refusedTitle: '巻き戻せませんでした',
     partialTitle: '会話は戻りましたが、ファイルは戻りませんでした',
     checkpointConflict: 'このターンの後にファイルが変更されたため、Happier はきれいに元に戻せませんでした。',
@@ -313,6 +355,12 @@ export const sessionRewindTranslations = {
     refusedAttachmentRecovery: "Jeśli ta opcja jest dostępna, przy wiadomości z załącznikiem wybierz Cofnij → Tylko rozmowa lub rozpocznij nową sesję, a potem wyślij wiadomość ponownie bez załącznika.",
     unsupportedImageRecovery: "Obraz pozostaje w tej rozmowie, więc ten model nadal będzie odmawiać. Wybierz model, który potrafi odczytywać obrazy, lub – jeśli ta opcja jest dostępna – przy wiadomości z obrazem wybierz Cofnij → Tylko rozmowa.",
     backupKept: 'Pliki sprzed cofnięcia zachowano jako kopię zapasową.',
+    otherChangesTitle: 'Cofnąć też pozostałe zmiany?',
+    otherChangesSubtitle:
+      'Niektóre zmiany w tej turze mogą pochodzić z polecenia albo od Ciebie. Happier najpierw robi kopię zapasową.',
+    otherChangesSubtitleConversationBack:
+      'Rozmowa została cofnięta, pliki jeszcze nie. Niektóre zmiany plików w tej turze mogą pochodzić z polecenia albo od Ciebie. Happier najpierw robi kopię zapasową.',
+    otherChangesPrimary: 'Cofnij je też',
     refusedTitle: 'Nie udało się cofnąć',
     partialTitle: 'Rozmowa została cofnięta, ale pliki nie',
     checkpointConflict: 'Pliki zmieniły się po tej turze, więc Happier nie mógł jej czysto cofnąć.',
@@ -354,6 +402,12 @@ export const sessionRewindTranslations = {
     refusedAttachmentRecovery: "Se disponível, use Retroceder → Só a conversa na mensagem com o anexo ou inicie uma nova sessão e reenvie a mensagem sem o anexo.",
     unsupportedImageRecovery: "A imagem continua nesta conversa, então este modelo continuará recusando. Escolha um modelo que consiga ler imagens ou, se disponível, use Retroceder → Só a conversa na mensagem com a imagem.",
     backupKept: 'Seus arquivos de antes de retroceder foram guardados como cópia de segurança.',
+    otherChangesTitle: 'Desfazer também as outras alterações?',
+    otherChangesSubtitle:
+      'Algumas alterações deste turno podem vir de um comando ou de você. O Happier faz antes uma cópia de segurança.',
+    otherChangesSubtitleConversationBack:
+      'A conversa voltou atrás, os arquivos ainda não. Algumas alterações de arquivos deste turno podem vir de um comando ou de você. O Happier faz antes uma cópia de segurança.',
+    otherChangesPrimary: 'Desfazer também',
     refusedTitle: 'Não foi possível retroceder',
     partialTitle: 'A conversa voltou atrás, mas os arquivos não',
     checkpointConflict: 'Os arquivos mudaram depois deste turno, então o Happier não conseguiu desfazê-lo de forma limpa.',
@@ -396,6 +450,12 @@ export const sessionRewindTranslations = {
     refusedAttachmentRecovery: "Если для сообщения с вложением доступно «Отмотать → Только разговор», выберите этот вариант или начните новый сеанс, а затем отправьте сообщение повторно без вложения.",
     unsupportedImageRecovery: "Изображение остаётся в этом разговоре, поэтому эта модель и дальше будет отказывать. Выберите модель, которая умеет читать изображения, или, если для сообщения с изображением это доступно, «Отмотать → Только разговор».",
     backupKept: 'Файлы, какими они были до отмотки, сохранены как резервная копия.',
+    otherChangesTitle: 'Отменить и остальные изменения?',
+    otherChangesSubtitle:
+      'Часть изменений за этот шаг могла появиться из-за команды или сделана вами. Сначала Happier сделает резервную копию.',
+    otherChangesSubtitleConversationBack:
+      'Разговор вернулся назад, файлы пока нет. Часть изменений в файлах за этот шаг могла появиться из-за команды или сделана вами. Сначала Happier сделает резервную копию.',
+    otherChangesPrimary: 'Отменить и их',
     refusedTitle: 'Не удалось отмотать',
     partialTitle: 'Разговор вернулся назад, а файлы — нет',
     checkpointConflict: 'Файлы изменились после этого шага, поэтому Happier не смог чисто его отменить.',
@@ -437,6 +497,12 @@ export const sessionRewindTranslations = {
     refusedAttachmentRecovery: "如果带附件的消息提供“回退 → 仅对话”，请使用该选项，否则请开始新会话，然后重新发送不带附件的消息。",
     unsupportedImageRecovery: "图片仍在此对话中，因此该模型会继续拒绝。请选择能读取图片的模型；如果带图片的消息提供“回退 → 仅对话”，也可以使用该选项。",
     backupKept: '回退前的文件已保留为备份。',
+    otherChangesTitle: '也撤销其他更改？',
+    otherChangesSubtitle:
+      '这一轮中的部分更改可能来自命令或你自己。Happier 会先创建备份。',
+    otherChangesSubtitleConversationBack:
+      '对话已回退，文件尚未恢复。这一轮中的部分文件更改可能来自命令或你自己。Happier 会先创建备份。',
+    otherChangesPrimary: '一并撤销',
     refusedTitle: '无法回退',
     partialTitle: '对话已回退，但文件没有恢复',
     checkpointConflict: '这一轮之后文件已被修改，因此 Happier 无法干净地撤销它。',
@@ -474,6 +540,12 @@ export const sessionRewindTranslations = {
     refusedAttachmentRecovery: "如果含附件的訊息提供「回退 → 僅對話」，請使用該選項，否則請開啟新工作階段，再重新傳送不含附件的訊息。",
     unsupportedImageRecovery: "圖片仍在此對話中，因此該模型會繼續拒絕。請選擇能讀取圖片的模型；如果含圖片的訊息提供「回退 → 僅對話」，也可以使用該選項。",
     backupKept: '回退前的檔案已保留為備份。',
+    otherChangesTitle: '也復原其他變更？',
+    otherChangesSubtitle:
+      '這一輪中的部分變更可能來自指令或你自己。Happier 會先建立備份。',
+    otherChangesSubtitleConversationBack:
+      '對話已回退，檔案尚未還原。這一輪中的部分檔案變更可能來自指令或你自己。Happier 會先建立備份。',
+    otherChangesPrimary: '一併復原',
     refusedTitle: '無法回退',
     partialTitle: '對話已回退，但檔案沒有還原',
     checkpointConflict: '這一輪之後檔案已被修改，因此 Happier 無法乾淨地復原。',

@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import { createDeferred, renderScreen, standardCleanup } from '@/dev/testkit';
 import { resolveRewindScopePlan } from '@/sync/domains/sessionRollback/rewindScopeChoices';
+import type { TranscriptRewindOutcome } from './transcriptRewindOutcome';
 
 vi.mock('@/text', async () => {
   const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
@@ -57,7 +58,7 @@ describe('TranscriptRewindSheet', () => {
       expectedFinalRef: 'refs/happier/final',
     };
     const started = createDeferred<void>();
-    const conflict = { ok: true, result: { status: 'conflict' } };
+    const conflict = { ok: true, result: { status: 'conflict', changedPaths: [], skippedPaths: [], receipts: [], diagnostics: [] } };
     const pending = createDeferred<typeof conflict>();
     const execute = vi.fn().mockResolvedValueOnce({ ok: true, result: {
       ok: true, target: { type: 'before_user_message', userMessageSeq: 7 }, threadId: 'thread-1',
@@ -120,6 +121,72 @@ describe('TranscriptRewindSheet', () => {
       expect(onFinish).toHaveBeenCalledOnce();
       expect(execute).toHaveBeenCalledOnce();
     } finally { await screen.unmount(); }
+  });
+
+  describe('when the turn also holds changes the Agent did not report', () => {
+    const checkpointChoices = (conversationRollbackSupported: boolean) =>
+      choicesFor({ checkpoint: { conversationRollbackSupported } });
+    const otherChanges = (skippedPaths: string[], confirm: () => Promise<TranscriptRewindOutcome>) =>
+      vi.fn(async () => ({ kind: 'otherChangesInTurn' as const, skippedPaths, confirm }));
+
+    it('names the files and undoes them only after the person agrees', async () => {
+      const confirm = vi.fn(async () => ({ kind: 'done' as const, backupCheckpointRef: 'refs/happier/checkpoints/backup' }));
+      const run = otherChanges(['src/mixed.ts', 'new.txt'], confirm);
+      const { screen, onFinish } = await renderSheet({ choices: checkpointChoices(false), run });
+      await screen.pressByTestIdAsync('rewind-scope-show-advanced');
+      await screen.pressByTestIdAsync('rewind-scope-choice:code_only_without_stash');
+      await screen.pressByTestIdAsync('rewind-scope-confirm');
+
+      expect(screen.getTextContent()).toContain('src/mixed.ts\nnew.txt');
+      expect(screen.getTextContent()).toContain('session.rollback.rewind.otherChangesPrimary');
+      expect(confirm).not.toHaveBeenCalled();
+      expect(onFinish).not.toHaveBeenCalled();
+      await screen.pressByTestIdAsync('rewind-scope-confirm');
+      expect(run).toHaveBeenCalledOnce();
+      expect(confirm).toHaveBeenCalledOnce();
+      expect(screen.findByTestId('rewind-scope-other-changes')).toBeNull();
+      expect(screen.getTextContent()).toContain('session.rollback.rewind.backupKept');
+      await screen.unmount();
+    });
+
+    it('leaves the files alone on Cancel', async () => {
+      const confirm = vi.fn(async () => ({ kind: 'done' as const }));
+      const { screen, onFinish } = await renderSheet({
+        choices: checkpointChoices(true),
+        run: otherChanges(['new.txt'], confirm),
+      });
+      await screen.pressByTestIdAsync('rewind-scope-choice:conversation_and_code_with_stash');
+      await screen.pressByTestIdAsync('rewind-scope-confirm');
+      await screen.pressByTestIdAsync('rewind-scope-cancel');
+      expect(onFinish).toHaveBeenCalledOnce();
+      expect(confirm).not.toHaveBeenCalled();
+      await screen.unmount();
+    });
+
+    it('says that the conversation already went back, and stays open while the agreed undo runs', async () => {
+      const { ModalProvider } = await import('@/modal/ModalProvider');
+      const { showTranscriptRewindSheet } = await import('./TranscriptRewindSheet');
+      const screen = await renderScreen(<ModalProvider>{null}</ModalProvider>);
+      const undo = createDeferred<TranscriptRewindOutcome>();
+      let closed = false;
+      await act(async () => {
+        void showTranscriptRewindSheet({
+          choices: checkpointChoices(true),
+          targetKind: 'latest_turn',
+          run: otherChanges(['new.txt'], () => undo.promise),
+        }).then(() => { closed = true; });
+      });
+      try {
+        await screen.pressByTestIdAsync('rewind-scope-choice:conversation_and_code_with_stash');
+        await screen.pressByTestIdAsync('rewind-scope-confirm');
+        expect(screen.getTextContent()).toContain('session.rollback.rewind.otherChangesSubtitleConversationBack');
+        await screen.pressByTestIdAsync('rewind-scope-confirm');
+        await screen.pressByTestIdAsync('modal-card-close');
+        expect(closed).toBe(false);
+        await act(async () => undo.resolve({ kind: 'done' }));
+        expect(closed).toBe(true);
+      } finally { await screen.unmount(); }
+    });
   });
 
   it('offers only the published scopes and runs the one chosen', async () => {
@@ -288,6 +355,7 @@ describe('TranscriptRewindSheet', () => {
         pick: 'conversation_and_code_with_stash',
         results: [notRecorded(), { ok: true, result: {
           status: 'applied', backupCheckpointRef: 'refs/happier/checkpoints/session/rollback-backup/combined',
+          changedPaths: [], skippedPaths: [], receipts: [], diagnostics: [],
         } }],
         filesRestored: true,
         files: null,
@@ -302,6 +370,9 @@ describe('TranscriptRewindSheet', () => {
             ok: true,
             result: {
               status: 'conflict',
+              changedPaths: [],
+              skippedPaths: [],
+              receipts: [],
               diagnostics: ['reverse patch did not apply cleanly'],
             },
           },

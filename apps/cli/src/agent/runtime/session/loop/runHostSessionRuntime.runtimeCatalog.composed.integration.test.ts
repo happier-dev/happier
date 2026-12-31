@@ -1771,14 +1771,18 @@ describe('runHostSessionRuntime', () => {
             return true;
           },
         });
-        const executed = await executor.execute('session.checkpoint_code_rollback', request, {
-          surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
-          approvalProfileId: null,
-          defaultSessionId: harness.session.sessionId,
-        });
-        expect(executed, JSON.stringify(executed)).toMatchObject({ ok: true });
-        if (!executed.ok) throw new Error('Checkpoint Action failed');
-        const result = CheckpointCodeRollbackResultSchema.parse(executed.result);
+        const runRollback = async (input: typeof request & { includeUnattributedChanges?: boolean }) => {
+          const executed = await executor.execute('session.checkpoint_code_rollback', input, {
+            surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+            approvalProfileId: null,
+            defaultSessionId: harness.session.sessionId,
+          });
+          expect(executed, JSON.stringify(executed)).toMatchObject({ ok: true });
+          if (!executed.ok) throw new Error('Checkpoint Action failed');
+          return CheckpointCodeRollbackResultSchema.parse(executed.result);
+        };
+        const first = await runRollback(request);
+        let result = first;
         if (submodule) {
           expect(await git('rev-parse', `${refs.turnFinal?.ref}:dependency`)).toBe(nextDependencyHead);
           expect(await git('-C', dependency, 'rev-parse', 'HEAD')).toBe(nextDependencyHead);
@@ -1788,6 +1792,13 @@ describe('runHostSessionRuntime', () => {
             receipts: expect.arrayContaining(['checkpoint.rollback_aborted']),
           });
         } else {
+          expect(first).toMatchObject({
+            status: 'conflict', changedPaths: [], skippedPaths: ['tracked.txt'],
+            diagnostics: ['checkpoint_rollback_unattributed_changes'],
+          });
+          expect(first.backupCheckpointRef).toBeUndefined();
+          expect(await readFile(join(root, 'tracked.txt'), 'utf8')).toBe('agent change\n');
+          result = await runRollback({ ...request, includeUnattributedChanges: true });
           expect(result).toMatchObject({ status: 'applied', changedPaths: ['tracked.txt'], diagnostics: [] });
           expect(await readFile(join(root, 'tracked.txt'), 'utf8')).toBe('initial\n');
         }

@@ -12,6 +12,11 @@ import {
     type SessionRollbackMode,
     type SessionRollbackTarget,
 } from '@happier-dev/protocol/sessions/rollback';
+import {
+    CHECKPOINT_ROLLBACK_UNATTRIBUTED_CHANGES,
+    CheckpointCodeRollbackResultSchema,
+    type CheckpointCodeRollbackActionRequest,
+} from '@happier-dev/protocol/sessions/control/rollback/checkpointCodeRollback';
 import { storage } from '@/sync/domains/state/storage';
 import { hydrateComposerDraftReferencesFromMessage } from '@/components/sessions/composer/composerScopeAdapters';
 import { joinSubmittedComposerDocument } from '@/components/sessions/composer/composerDocumentOwner';
@@ -24,7 +29,7 @@ import {
 import { showTranscriptRewindSheet } from './TranscriptRewindSheet';
 import {
     presentUnsettledTranscriptRewind,
-    type CheckpointRollbackFailureStatus,
+    type PartialTranscriptRewind,
     type TranscriptRewindOutcome,
 } from './transcriptRewindOutcome';
 
@@ -54,11 +59,6 @@ function asRecord(value: unknown): Readonly<Record<string, unknown>> | null {
 
 function isApprovalRequestCreated(value: unknown): boolean {
     return asRecord(value)?.kind === 'approval_request_created';
-}
-
-/** The checkpoint's typed status when it did not put the files back; its English diagnostics stay in its log. */
-function readCheckpointRollbackFailure(status: unknown): CheckpointRollbackFailureStatus | null {
-    return status === 'conflict' || status === 'aborted' || status === 'unavailable' ? status : null;
 }
 
 function toCodeOnlyCheckpointRollbackMode(mode: string): 'code_only_with_stash' | 'code_only_without_stash' | null {
@@ -116,6 +116,52 @@ async function rewindThroughSession(
     return { kind: 'done' };
 }
 
+async function rewindThroughCheckpoint(
+    request: TranscriptRewindRequest,
+    checkpoint: CheckpointCodeRollbackActionRequest,
+    conversationOutcome: PartialTranscriptRewind | Readonly<{ kind: 'done' }> | null,
+    expectedAccountId?: string,
+): Promise<TranscriptRewindOutcome> {
+    const result = await request.executor.execute('session.checkpoint_code_rollback', checkpoint, {
+        defaultSessionId: request.sessionId,
+        ...(request.serverId ? { serverId: request.serverId } : {}),
+        ...(expectedAccountId ? { expectedAccountId } : {}),
+        surface: 'ui',
+    });
+    const range = conversationOutcome?.kind === 'partial' && conversationOutcome.rangePublicationFailure
+        ? { rangePublicationFailure: conversationOutcome.rangePublicationFailure }
+        : null;
+    if (!result.ok) {
+        return conversationOutcome ? { kind: 'partial', failure: result, ...range } : { kind: 'failed', failure: result };
+    }
+    if (isApprovalRequestCreated(result.result)) return { kind: 'approval' };
+
+    const parsed = CheckpointCodeRollbackResultSchema.safeParse(result.result);
+    const checkpointResult = parsed.success ? parsed.data : null;
+    if (!checkpointResult) {
+        return conversationOutcome ? { kind: 'partial', checkpointStatus: 'unavailable', ...range } : { kind: 'refused', code: null };
+    }
+    const { status, skippedPaths, diagnostics } = checkpointResult;
+    if (status === 'conflict' && diagnostics.includes(CHECKPOINT_ROLLBACK_UNATTRIBUTED_CHANGES)) {
+        return {
+            kind: 'otherChangesInTurn',
+            skippedPaths,
+            ...range,
+            confirm: () => rewindThroughCheckpoint(request, { ...checkpoint, includeUnattributedChanges: true }, conversationOutcome, expectedAccountId),
+        };
+    }
+    if (status !== 'applied' && status !== 'conversation_only') {
+        return conversationOutcome
+            ? { kind: 'partial', checkpointStatus: status, ...range }
+            : { kind: 'refused', checkpointStatus: status };
+    }
+
+    const backup = checkpointResult.backupCheckpointRef ? { backupCheckpointRef: checkpointResult.backupCheckpointRef } : {};
+    if (range) return { kind: 'partial', ...range, filesRestored: status === 'applied', ...backup };
+    if (conversationOutcome?.kind === 'partial') return conversationOutcome;
+    return { kind: 'done', ...backup };
+}
+
 /**
  * Runs one rewind in the chosen scope: the Agent's own rewind in a published mode, or the conversation rewind
  * followed by Happier's Git checkpoint. A rewound conversation hands the selected prompt back to the composer,
@@ -138,7 +184,7 @@ export async function runTranscriptRewind(
     const checkpoint = request.checkpointCodeRollback;
     const codeMode = selection?.kind === 'checkpoint' ? toCodeOnlyCheckpointRollbackMode(selection.mode) : null;
     if (selection?.kind === 'checkpoint' && checkpoint && codeMode) {
-        const result = await request.executor.execute('session.checkpoint_code_rollback', {
+        outcome = await rewindThroughCheckpoint(request, {
             v: 1,
             sessionId: request.sessionId,
             turnId: checkpoint.turnId,
@@ -148,29 +194,7 @@ export async function runTranscriptRewind(
             expectedStartRef: checkpoint.expectedStartRef,
             expectedFinalRef: checkpoint.expectedFinalRef,
             codeOnlyTranscriptDivergenceConfirmed: true,
-        } as const, {
-            defaultSessionId: request.sessionId,
-            ...(request.serverId ? { serverId: request.serverId } : {}),
-            ...(draftScope ? { expectedAccountId: draftScope.accountId } : {}),
-            surface: 'ui',
-        });
-        const checkpointResult = result.ok === true ? asRecord(result.result) : null;
-        const failure = readCheckpointRollbackFailure(checkpointResult?.status);
-        const backupCheckpointRef = checkpointResult?.status === 'applied' && typeof checkpointResult.backupCheckpointRef === 'string'
-            ? checkpointResult.backupCheckpointRef : undefined;
-        const backup = backupCheckpointRef ? { backupCheckpointRef } : {};
-        const codeOutcome: TranscriptRewindOutcome = result.ok !== true ? { kind: 'failed', failure: result }
-            : failure ? (rewindsConversation ? { kind: 'partial', checkpointStatus: failure } : { kind: 'refused', checkpointStatus: failure })
-                : { kind: 'done', ...backup };
-        if (!rewindsConversation) return codeOutcome;
-        // The conversation already went back: a code failure leaves it there and says the files did not follow.
-        const range = outcome.kind === 'partial' && outcome.rangePublicationFailure
-            ? { rangePublicationFailure: outcome.rangePublicationFailure }
-            : null;
-        if (codeOutcome.kind === 'failed') outcome = { kind: 'partial', failure: codeOutcome.failure, ...range };
-        else if (codeOutcome.kind === 'partial') outcome = { ...codeOutcome, ...range };
-        else if (range) outcome = { kind: 'partial', ...range, filesRestored: true, ...backup };
-        else if (outcome.kind === 'done') outcome = codeOutcome;
+        }, rewindsConversation ? outcome : null, draftScope?.accountId);
     }
     if (draftScope && restoredDraft) {
         const owner = createExistingSessionComposerDocumentOwner({

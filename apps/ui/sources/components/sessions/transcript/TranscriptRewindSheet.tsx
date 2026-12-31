@@ -11,15 +11,17 @@ import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/Cor
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { DisclosedCodeText } from '@/components/ui/lists/DisclosureCaret';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { Modal, type CustomModalInjectedProps } from '@/modal';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
 import { useFlowSheetGutterPx } from '@/modal/components/card/ModalCardFrame';
 import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
-import type {
-  RewindScopeChoice,
-  RewindScopeSelection,
+import {
+  rewindSelectionRestoresConversation,
+  type RewindScopeChoice,
+  type RewindScopeSelection,
 } from '@/sync/domains/sessionRollback/rewindScopeChoices';
 import { t } from '@/text';
 import {
@@ -61,6 +63,44 @@ function choiceCopy(
   };
 }
 
+/** How many files the question about other changes shows before "38 more" opens the rest. */
+const SHOWN_OTHER_CHANGES = 5;
+
+/** The files of the question about other changes, in the frame of the choices it takes the place of. */
+function OtherChangedFiles(props: Readonly<{ paths: readonly string[] }>) {
+  const { theme } = useUnistyles();
+  const [showAll, setShowAll] = React.useState(false);
+  // One file past the limit shows its name instead of "1 more".
+  const hidden = !showAll && props.paths.length > SHOWN_OTHER_CHANGES + 1
+    ? props.paths.length - SHOWN_OTHER_CHANGES : 0;
+  const shown = hidden ? props.paths.slice(0, SHOWN_OTHER_CHANGES) : props.paths;
+  return (
+    <View
+      testID="rewind-scope-other-changes"
+      style={{
+        gap: theme.space.s8,
+        paddingHorizontal: theme.space.s16,
+        paddingVertical: theme.space.s12,
+        borderWidth: 1,
+        borderColor: theme.colors.border.default,
+        borderRadius: theme.borderRadius.md,
+      }}
+    >
+      <DisclosedCodeText>{shown.join('\n')}</DisclosedCodeText>
+      {hidden ? (
+        <View style={{ alignSelf: 'flex-start' }}>
+          <TextLinkButton
+            testID="rewind-scope-other-changes-more"
+            size="meta"
+            label={t('taskDeletion.andMore', { count: hidden })}
+            onPress={() => setShowAll(true)}
+          />
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
 /**
  * The transcript's one rewind sheet: what goes back (the conversation, the files, or both, as the Session's runtime
  * offers them; or Happier's Git checkpoint), and the run with its outcome.
@@ -89,6 +129,7 @@ export function TranscriptRewindSheet(props: TranscriptRewindSheetProps) {
     !showAdvanced && props.choices.some((choice) => !choice.primary);
   const unsettled = outcome?.kind === 'done' ? null : outcome;
   const partial = unsettled?.kind === 'partial';
+  const otherChanges = unsettled?.kind === 'otherChangesInTurn' ? unsettled : null;
   const backupCheckpointRef = outcome && 'backupCheckpointRef' in outcome
     ? outcome.backupCheckpointRef : undefined;
   const finished = partial || !!backupCheckpointRef;
@@ -99,8 +140,9 @@ export function TranscriptRewindSheet(props: TranscriptRewindSheetProps) {
     if (finished) return onFinish();
     if (!selected || busy) return;
     setBusy(true);
-    setOutcome(null);
-    const result = await run(selected.selection);
+    // The question stays in view while its own answer runs.
+    if (!otherChanges) setOutcome(null);
+    const result = await (otherChanges ? otherChanges.confirm() : run(selected.selection));
     setBusy(false);
     if (result.kind === 'approval' || (result.kind === 'done' && !result.backupCheckpointRef)) onFinish();
     else setOutcome(result);
@@ -114,10 +156,18 @@ export function TranscriptRewindSheet(props: TranscriptRewindSheetProps) {
     props.choices[0]?.selection.kind === 'native' &&
     props.choices[0].selection.mode === 'workspace_only';
   const latest = props.targetKind === 'latest_turn';
-  const title = filesOnly
+  const title = otherChanges
+    ? t('session.rollback.rewind.otherChangesTitle')
+    : filesOnly
     ? t('session.rollback.rewind.filesOnlyTitle')
     : t('session.rollback.rewind.chooseTitle');
-  const subtitle = filesOnly
+  const subtitle = otherChanges
+    ? t(
+        rewindSelectionRestoresConversation(selected?.selection)
+          ? 'session.rollback.rewind.otherChangesSubtitleConversationBack'
+          : 'session.rollback.rewind.otherChangesSubtitle',
+      )
+    : filesOnly
     ? t(
         latest
           ? 'session.rollback.rewind.filesOnlySubtitleLatestTurn'
@@ -130,6 +180,8 @@ export function TranscriptRewindSheet(props: TranscriptRewindSheetProps) {
       );
   const primaryTitle = finished
     ? t('common.done')
+    : otherChanges
+    ? t('session.rollback.rewind.otherChangesPrimary')
     : filesOnly
       ? t('session.rollback.rewind.filesOnlyPrimary')
       : t('session.rollback.rewind.primary');
@@ -194,7 +246,9 @@ export function TranscriptRewindSheet(props: TranscriptRewindSheetProps) {
         testID="transcript-rewind-sheet-body"
         style={{ paddingHorizontal: gutter, gap: theme.space.s16 }}
       >
-        {single ? null : (
+        {otherChanges ? (
+          <OtherChangedFiles paths={otherChanges.skippedPaths} />
+        ) : single ? null : (
           <HappierRadioChoiceList<ChoiceId>
             presentation="rows"
             theme={pluginTheme}
@@ -204,7 +258,7 @@ export function TranscriptRewindSheet(props: TranscriptRewindSheetProps) {
             options={options}
           />
         )}
-        {hasHiddenAdvanced && !finished ? (
+        {hasHiddenAdvanced && !finished && !otherChanges ? (
           <View style={{ alignSelf: 'flex-start' }}>
             <TextLinkButton
               testID="rewind-scope-show-advanced"
@@ -224,7 +278,7 @@ export function TranscriptRewindSheet(props: TranscriptRewindSheetProps) {
             }
             accessibilitySemantics="alert"
             size="line"
-            kind={partial ? 'warning' : 'error'}
+            kind={partial || otherChanges ? 'warning' : 'error'}
             title={notice.title}
             reason={notice.reason}
             {...(notice.code ? { diagnosticCode: notice.code } : {})}
@@ -260,14 +314,18 @@ export function showTranscriptRewindSheet(
     let finished = false;
     let modalId = '';
     let pending: Promise<TranscriptRewindOutcome> | undefined;
-    const run = async (selection: RewindScopeSelection) => {
-      pending = params.run(selection);
+    const track = async (start: () => Promise<TranscriptRewindOutcome>): Promise<TranscriptRewindOutcome> => {
+      pending = start();
       try {
-        return await pending;
+        const outcome = await pending;
+        return outcome.kind === 'otherChangesInTurn'
+          ? { ...outcome, confirm: () => track(outcome.confirm) }
+          : outcome;
       } finally {
         pending = undefined;
       }
     };
+    const run = (selection: RewindScopeSelection) => track(() => params.run(selection));
     const finish = () => {
       if (finished) return;
       finished = true;

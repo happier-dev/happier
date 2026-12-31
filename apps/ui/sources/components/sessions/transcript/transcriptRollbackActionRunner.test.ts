@@ -575,7 +575,7 @@ describe('executeTranscriptRollbackAction', () => {
   it('runs a code-only Git checkpoint rewind through its own Action', async () => {
     executeSpy.mockResolvedValueOnce({
       ok: true,
-      result: { status: 'applied' },
+      result: { status: 'applied', changedPaths: [], skippedPaths: [], receipts: [], diagnostics: [] },
     });
     const seen = pickInSheet('code_only_without_stash');
     await run({
@@ -600,6 +600,50 @@ describe('executeTranscriptRollbackAction', () => {
     expect(seen.outcome).toEqual({ kind: 'done' });
   });
 
+  it.each(['code_only_without_stash', 'conversation_and_code_without_stash'])(
+    'confirms other changes through a second code Action for %s',
+    async (choice) => {
+      const rewindsConversation = choice === 'conversation_and_code_without_stash';
+      if (rewindsConversation) executeSpy.mockResolvedValueOnce({ ok: true, result: { ok: true } });
+      executeSpy
+        .mockResolvedValueOnce({
+          ok: true,
+          result: {
+            status: 'conflict',
+            changedPaths: [],
+            skippedPaths: ['mixed.txt', 'new.txt'],
+            receipts: ['checkpoint.rollback_conflict'],
+            diagnostics: ['checkpoint_rollback_unattributed_changes'],
+          },
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          result: {
+            status: 'applied',
+            backupCheckpointRef: 'refs/happier/checkpoints/backup',
+            changedPaths: ['mixed.txt', 'new.txt'],
+            skippedPaths: [],
+            receipts: ['checkpoint.rollback_backup_captured', 'checkpoint.rollback_applied'],
+            diagnostics: [],
+          },
+        });
+      const seen = pickInSheet(choice);
+      await run({ checkpointCodeRollback: { conversationRollbackSupported: rewindsConversation, ...CHECKPOINT } });
+
+      expect(seen.outcome).toMatchObject({ kind: 'otherChangesInTurn', skippedPaths: ['mixed.txt', 'new.txt'] });
+      if (seen.outcome?.kind !== 'otherChangesInTurn') throw new Error('expected a confirmable checkpoint rewind');
+      expect(await seen.outcome.confirm()).toEqual({ kind: 'done', backupCheckpointRef: 'refs/happier/checkpoints/backup' });
+      const expectedActions = rewindsConversation
+        ? ['session.rollback', 'session.checkpoint_code_rollback', 'session.checkpoint_code_rollback']
+        : ['session.checkpoint_code_rollback', 'session.checkpoint_code_rollback'];
+      expect(executeSpy.mock.calls.map(([id]) => id)).toEqual(expectedActions);
+      const [first, confirmed] = executeSpy.mock.calls.slice(-2);
+      expect(first![1]).not.toHaveProperty('includeUnattributedChanges');
+      expect(confirmed![1]).toEqual({ ...first![1], includeUnattributedChanges: true });
+      expect(confirmed![2]).toEqual(first![2]);
+    },
+  );
+
   it('preserves the code Action refusal when the conversation already rewound', async () => {
     const failure = { ok: false, errorCode: 'permission_denied', error: 'permission_denied', effectAttempted: false } as const;
     executeSpy
@@ -617,6 +661,9 @@ describe('executeTranscriptRollbackAction', () => {
         ok: true,
         result: {
           status: 'conflict',
+          changedPaths: [],
+          skippedPaths: [],
+          receipts: [],
           diagnostics: ['reverse patch did not apply cleanly'],
         },
       });
@@ -655,7 +702,7 @@ describe('executeTranscriptRollbackAction', () => {
     async (status) => {
       executeSpy.mockResolvedValueOnce({
         ok: true,
-        result: { status, diagnostics: ['git apply --check failed: patch does not apply'] },
+        result: { status, changedPaths: [], skippedPaths: [], receipts: [], diagnostics: ['git apply --check failed: patch does not apply'] },
       });
       const seen = pickInSheet('code_only_without_stash');
       await run({ checkpointCodeRollback: { conversationRollbackSupported: false, ...CHECKPOINT } });

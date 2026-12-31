@@ -31,6 +31,8 @@ export const CHECKPOINT_CODE_ROLLBACK_RECEIPT_IDS = {
   aborted: 'checkpoint.rollback_aborted',
 } as const satisfies Record<string, CheckpointCodeRollbackReceiptId>;
 
+export const CHECKPOINT_ROLLBACK_UNATTRIBUTED_CHANGES = 'checkpoint_rollback_unattributed_changes';
+
 export const CheckpointCodeRollbackRequestSchema = lazyZodSchema(() => z.strictObject({
     v: z._default(z.literal(1), 1),
     sessionId: z.string().check(z.trim(), z.minLength(1)),
@@ -40,6 +42,7 @@ export const CheckpointCodeRollbackRequestSchema = lazyZodSchema(() => z.strictO
     backupMode: CheckpointCodeRollbackBackupModeSchema,
     expectedStartRef: z.string().check(z.trim(), z.minLength(1)),
     expectedFinalRef: z.string().check(z.trim(), z.minLength(1)),
+    includeUnattributedChanges: z.optional(z.boolean()),
     codeOnlyTranscriptDivergenceConfirmed: z.optional(z.boolean()),
   }).check(z.superRefine((value, ctx) => {
     const stashMode = value.backupMode === 'happier_checkpoint_and_git_stash';

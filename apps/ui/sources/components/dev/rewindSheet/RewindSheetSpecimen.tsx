@@ -17,6 +17,8 @@ const SPECIMEN_STATES = [
   'partial',
   'conflict',
   'checkpoint-refused',
+  'other-changes',
+  'other-changes-many',
   'unrecorded',
   'unrecorded-files-restored',
   'unrecorded-files-failed',
@@ -50,6 +52,15 @@ function outcomeFor(state: SpecimenState): Promise<TranscriptRewindOutcome> {
       return Promise.resolve({ kind: 'partial', checkpointStatus: 'conflict' });
     case 'checkpoint-refused':
       return Promise.resolve({ kind: 'refused', checkpointStatus: 'aborted' });
+    case 'other-changes':
+    case 'other-changes-many':
+      return Promise.resolve({
+        kind: 'otherChangesInTurn',
+        skippedPaths: state === 'other-changes'
+          ? ['notes/today.md', 'src/config.ts']
+          : Array.from({ length: 41 }, (_, index) => `src/generated/client/model${index + 1}.ts`),
+        confirm: () => Promise.resolve({ kind: 'done', backupCheckpointRef: 'refs/happier/checkpoints/session/rollback-backup/rewind-1' }),
+      });
     case 'unrecorded':
     case 'unrecorded-files-restored':
       return Promise.resolve({
@@ -78,8 +89,8 @@ function outcomeFor(state: SpecimenState): Promise<TranscriptRewindOutcome> {
 }
 
 /**
- * The transcript rewind sheet with fixture scopes (`?state=` one of `SPECIMEN_STATES`; `conflict` and
- * `checkpoint-refused` settle through the Git checkpoint):
+ * The transcript rewind sheet with fixture scopes (`?state=` one of `SPECIMEN_STATES`; `conflict`,
+ * `checkpoint-refused` and `other-changes` settle through the Git checkpoint):
  * the real sheet and chrome; the primary settles the way the state names, without a Session.
  */
 export default function RewindSheetSpecimen() {
@@ -88,7 +99,7 @@ export default function RewindSheetSpecimen() {
     SPECIMEN_STATES.find((candidate) => candidate === state) ?? 'choose';
   const open = React.useCallback(() => {
     const plan = resolveRewindScopePlan(
-      shown === 'checkpoint' || shown === 'conflict' || shown === 'checkpoint-refused'
+      shown === 'checkpoint' || shown === 'conflict' || shown === 'checkpoint-refused' || shown.startsWith('other-changes')
         ? {
             rollbackModes: ['conversation_only'],
             checkpoint: { conversationRollbackSupported: true },

@@ -20,6 +20,7 @@ export type NormalizedToolChangeResult = Readonly<{
 export type PendingNormalizedToolChange =
     | Readonly<{
         kind: 'text-diff';
+        match: 'once' | 'all';
         filePath: string;
         oldText: string;
         newText: string;

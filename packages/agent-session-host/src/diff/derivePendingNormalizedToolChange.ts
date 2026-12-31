@@ -223,6 +223,7 @@ export function derivePendingNormalizedToolChange(
         if (!filePath || oldText == null || newText == null) return null;
         return {
             kind: 'text-diff',
+            match: input.replace_all === true ? 'all' : 'once',
             filePath,
             oldText,
             newText,
@@ -258,6 +259,7 @@ export function derivePendingNormalizedToolChange(
             if (oldText != null && newText != null) {
                 return {
                     kind: 'text-diff',
+                    match: first.replace_all === true ? 'all' : 'once',
                     filePath,
                     oldText,
                     newText,

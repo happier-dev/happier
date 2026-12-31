@@ -4206,12 +4206,14 @@ method is optional. Bundled Grok requires that report before sending a rewind.
 Repository code rollback has a separate host owner in 0.3 development source.
 The Session runner binds `session.checkpoint_code_rollback` beside the repository
 checkpoint lifecycle, using its Git context and the existing SCM rollback
-executor. The host checks the Session, worktree and checkpoint scope before
-applying the reverse patch and retains a backup checkpoint. Agent runtime facets
-continue to supply native conversation rollback; they do not supply this Git
-effect. The composed source test covers Action execution through the registered
-Session RPC and real Git. Loaded-runner approval and file-state verification
-remain separate evidence.
+executor. The host checks the Session, worktree and checkpoint scope. If it
+cannot attribute every path in the checkpoint delta to the Agent, it returns a
+conflict containing the unproven paths before it creates a backup. A request
+with `includeUnattributedChanges` set to true can apply the full supported delta.
+Every apply captures a backup, and edits after the turn that diverge from the
+checkpoint still conflict. Native conversation rollback remains on the Agent
+runtime facet. The composed source test exercises the Action through the
+registered Session RPC and real Git.
 
 Claude native task completions use the plugin's existing task-notification
 projector across SDK, terminal and transcript readers. Historical 0.2 metadata
