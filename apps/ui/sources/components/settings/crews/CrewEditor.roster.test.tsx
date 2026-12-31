@@ -1,10 +1,14 @@
 import React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
+import { AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
+import { buildConfiguredAcpAgentSelectionV1 } from '@happier-dev/protocol/agents/executionTargetV1';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { CrewArtifactV1 } from '@happier-dev/protocol/sessions';
 import { BUILT_IN_ROLE_IDS_V1, BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import { readRoleInlineInstructionsV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { AgentGlyphSlotMark } from '@/agents/registry/AgentIcon';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
@@ -12,8 +16,13 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { ValueFieldSelect } from '@/components/ui/forms/ValueFieldSelect';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { EMPTY_SESSION_SETUP } from '@/components/sessions/authoring/customAgent/setupAuthoringSelection';
+import { storage } from '@/sync/domains/state/storageStore';
+import { resetAcpCatalogEngineForTests } from '@/sync/engine/settings/acpCatalogEngine';
+import { applyAcpCatalogSnapshot, resetAcpCatalogSnapshotsForTests } from '@/sync/store/settings/acpCatalogSnapshot';
 import { buildRoleCatalog, parseRolesListOutput } from '@/sync/domains/roles/roleCatalog';
 import { presentArtifactGone } from '@/components/artifacts/presentLockedArtifact';
+import { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { t } from '@/text';
 import { useEntityDragDropRuntime } from '@/components/ui/treeDragDrop/entityDragDropHooks';
 import { getActiveUnsavedChangesGuard } from '@/utils/navigation/runGuardedNavigation';
@@ -21,6 +30,7 @@ import { getActiveUnsavedChangesGuard } from '@/utils/navigation/runGuardedNavig
 import { CrewEditField } from './CrewEditField';
 import { CrewEditor } from './CrewEditor';
 import { CrewRosterRow } from './CrewRosterRow';
+import { useCrewRowEngines } from './useCrewRowEngines';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 const device = vi.hoisted(() => ({ type: 'tablet' as 'phone' | 'tablet' }));
@@ -366,6 +376,50 @@ it("says that a row's Role isn't shared when someone else's Crew uses it", async
     expect(view.findByTestId('crew.row.keeper.roleProblem')).not.toBeNull();
     expect(view.getTextContent()).toContain(t('crews.memberNotShared'));
     expect(view.findAllByType(Item).find(item => item.props.testID === 'crew.row.keeper')!.props.title).toBe(t('crews.session'));
+});
+
+it('says that a member\u2019s own Agent isn\u2019t there for whoever opens the Crew, once their Agents are read', async () => {
+    await loadSyncSingletonForTests();
+    const scope = { serverId: 'crew-reader-home', accountId: 'crew-reader' };
+    const custom = (id: string): CrewArtifactV1['members'][number]['setup'] => ({ kind: 'custom', setup: { ...EMPTY_SESSION_SETUP,
+        preferredAgentTargetKey: buildBackendTargetKeyV2(buildConfiguredAcpAgentSelectionV1(id).agentTarget) } });
+    const definition = { id: 'mine', name: 'mine', title: 'My agent', launch: { kind: 'command' as const, command: 'mine', args: [] }, env: {},
+        capabilities: { supportsLoadSession: false, supportsModes: 'unknown', supportsModels: 'unknown', supportsConfigOptions: 'unknown', promptImageSupport: 'unknown' },
+        createdAt: 1, updatedAt: 1 };
+    const value: CrewArtifactV1 = { name: 'Release crew', lead: { rowId: 'lead', as: 'session', job: '', setup: custom('theirs') }, members: [
+        { rowId: 'builder', as: 'session', label: 'Builder', job: '', setup: custom('theirs') },
+        { rowId: 'writer', as: 'session', label: 'Writer', job: '', setup: custom('mine') },
+    ] };
+    function Opened({ access }: Readonly<{ access: 'owner' | 'view' }>) {
+        const engines = useCrewRowEngines({ scope, roleEntries: [] });
+        return <CrewEditor api={{ create: vi.fn(), update: vi.fn(), remove: vi.fn(), get: vi.fn() }} scope={scope} roleEntries={[]} rolesStatus="ready" depthLimit={4}
+            {...engines} onCreated={() => {}} onClose={() => {}} initial={{ crew: value, saved: { crewId: 'release', revision: { headerVersion: 1, bodyVersion: 1 }, access } }} />;
+    }
+    const previous = storage.getState();
+    const previousServer = getAppliedActiveServerSnapshot();
+    const previousAvailable = isAppliedActiveServerRuntimeAvailable();
+    publishAppliedActiveServerSnapshot({ serverId: scope.serverId, serverUrl: 'https://crew-reader-home.test', generation: 1 });
+    storage.getState().activateProfileScope(scope);
+    storage.setState({ settingsScope: scope });
+    try {
+        const view = await renderScreen(<Opened access="view" />);
+        expect(view.findByTestId('crew.row.builder.setupProblem')).toBeNull();
+        await act(async () => { applyAcpCatalogSnapshot(scope, { status: 'ready', revision: 1,
+            record: AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [definition] }) }, true); });
+        expect(view.findByTestId('crew.row.builder.setupProblem')).not.toBeNull();
+        expect(view.getTextContent()).toContain(t('crews.memberNotShared'));
+        expect(view.findByTestId('crew.row.writer.setupProblem')).toBeNull();
+        // Start as keeps the lead's Agent and lets the person choose another one, so the lead alone stops nothing here.
+        expect(view.findByTestId('crew.row.lead.setupProblem')).toBeNull();
+        const own = await renderScreen(<Opened access="owner" />);
+        expect(own.getTextContent()).toContain(t('newSession.agentUnavailable'));
+    } finally {
+        resetAcpCatalogEngineForTests();
+        resetAcpCatalogSnapshotsForTests();
+        storage.getState().clearProfileScope();
+        storage.setState(previous, true);
+        publishAppliedActiveServerSnapshot(previousServer, previousAvailable);
+    }
 });
 
 it('says which Role is gone or turned off, and only the lead’s own stops Start', async () => {

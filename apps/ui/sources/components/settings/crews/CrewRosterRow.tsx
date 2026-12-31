@@ -55,6 +55,7 @@ export const isCrewRoleUsed = (crew: CrewArtifactV1, roleId: string, exceptRowId
 /** Why a row's Setup can't run, in words. */
 export function crewSetupProblemText(problem: CrewRowSetupProblem, row: Pick<CrewRowV1, 'setup'>, lead: boolean): string {
     return problem.kind === 'agentChangesFiles' ? t('errors.rolePolicyUnenforceable')
+        : row.setup?.kind === 'custom' ? t('newSession.agentUnavailable')
         : t(row.setup?.kind === 'crew' ? 'crews.memberCrewGone' : lead ? 'crews.leadPresetGone' : 'crews.memberPresetGone', { name: problem.name });
 }
 const roleChoiceId = (id: string) => `role:${id}`;

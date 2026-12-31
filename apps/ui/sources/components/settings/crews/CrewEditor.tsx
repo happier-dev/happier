@@ -159,8 +159,11 @@ export function CrewEditor(props: CrewEditorProps) {
     const crewReferences = useProjectCrewReferences(props.scope ?? null, crewIds);
     // Without a lead, whichever Session uses this list starts its rows.
     const startedBySession = crew.lead === undefined;
-    const setupProblem = (row: CrewRowV1) =>
-        props.setupProblemForRow?.(row, crewRowStarters(rows, row), startedBySession ? null : undefined, crewReferences);
+    const setupProblem = (row: CrewRowV1) => {
+        const problem = props.setupProblemForRow?.(row, crewRowStarters(rows, row), startedBySession ? null : undefined, crewReferences);
+        // Start as asks for another Agent when the lead's own isn't there, so that doesn't stop the crew.
+        return problem?.kind === 'gone' && row.setup?.kind === 'custom' && row.rowId === crew.lead?.rowId ? null : problem;
+    };
     const agentIds = React.useMemo(() => agentIdForRow ? rows.ordered.map(({ row }) => agentIdForRow(row, crewRowStarters(rows, row), startedBySession)) : [],
         [agentIdForRow, rows, startedBySession]);
 

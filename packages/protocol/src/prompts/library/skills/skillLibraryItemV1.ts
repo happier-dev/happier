@@ -176,6 +176,18 @@ export type SkillUnavailableItemV1 = z.infer<typeof SkillUnavailableItemV1Schema
 
 export const SKILL_NAME_PATTERN_V1 = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
 export const SkillNameV1Schema = lazyZodSchema(() => z.string().check(z.regex(SKILL_NAME_PATTERN_V1)));
+const SKILL_NAME_MAX_LENGTH_V1 = 64;
+/** A title in the characters of a Skill's name, neither cut nor trimmed. */
+export function skillNameCharactersV1(title: string): string {
+  return title.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-');
+}
+/** The name a new Skill takes from a title, cut at a word; null when no character of it can be in a name. */
+export function skillNameFromTitleV1(title: string): string | null {
+  const name = skillNameCharactersV1(title).replace(/^-|-$/g, '');
+  if (name.length <= SKILL_NAME_MAX_LENGTH_V1) return name || null;
+  const word = name.lastIndexOf('-', SKILL_NAME_MAX_LENGTH_V1);
+  return name.slice(0, word > 0 ? word : SKILL_NAME_MAX_LENGTH_V1);
+}
 const SkillFrontmatterV1Schema = lazyZodSchema(() => z.object({
   name: z.optional(SkillNameV1Schema),
   description: z.optional(z.string()),

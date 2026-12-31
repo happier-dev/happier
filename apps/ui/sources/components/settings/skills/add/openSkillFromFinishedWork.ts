@@ -1,5 +1,5 @@
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
-import { SkillNameV1Schema, writeSkillFrontmatterV1 } from '@happier-dev/protocol/prompts/library/skills/skillLibraryItemV1';
+import { skillNameFromTitleV1, writeSkillFrontmatterV1 } from '@happier-dev/protocol/prompts/library/skills/skillLibraryItemV1';
 
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -44,9 +44,9 @@ export async function openSkillFromFinishedWork(input: Readonly<{
     const heading = title && !messages.some(message => message.startsWith(title)) ? `# ${title}` : '';
     const body = [heading, goal, ...messages].filter(Boolean).join('\n\n');
     if (!body) return { kind: 'unavailable', reason: 'no_portable_text' };
-    const name = SkillNameV1Schema.safeParse(title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''));
+    const name = skillNameFromTitleV1(title);
     const text = writeSkillFrontmatterV1(`${SKILL_DRAFT_FRONTMATTER}${body}\n`, {
-        ...(name.success ? { name: name.data } : {}),
+        ...(name ? { name } : {}),
         ...(goal || title ? { description: goal || title } : {}),
     });
     if (text === null) return { kind: 'unavailable', reason: 'no_portable_text' };

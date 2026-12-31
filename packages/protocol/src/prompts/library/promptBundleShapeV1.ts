@@ -5,7 +5,7 @@ import { ArtifactRevisionV1Schema } from '../../artifacts/artifactRevisionV1.js'
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 import { createPortablePathCollisionRegistry, isWindowsReservedPathSegment } from '../../filesystem/portablePathSegment.js';
 import { PromptLibrarySaveOrganizationFieldsV1, isPromptLibrarySaveFolderAssignmentV1 } from './promptFolderActionSchemasV1.js';
-import { readStoredSkillFrontmatterV1, splitSkillMarkdownV1, writeSkillFrontmatterV1 } from './skills/skillLibraryItemV1.js';
+import { readStoredSkillFrontmatterV1, skillNameCharactersV1, splitSkillMarkdownV1, writeSkillFrontmatterV1 } from './skills/skillLibraryItemV1.js';
 import { computePromptBundleDigestV1 } from './promptLibraryDigests.js';
 
 import { PromptBundleArtifactHeaderV1Schema, PromptBundleSchemaIdV1Schema, type PromptBundleSchemaIdV1 } from './promptBundleHeaderV1.js';
@@ -70,8 +70,8 @@ const utf8Decoder = new TextDecoder();
 const RELEASED_PREFILLED_SKILL_NAME = 'skill';
 
 function skillAgentNameFromTitle(title: string, body: PromptBundleBodyV1): string {
-  const name = title.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-').slice(0, 64).replace(/^-|-$/g, '');
+  // Agents already have saved Skills under this cut, so it stays at the character.
+  const name = skillNameCharactersV1(title).slice(0, 64).replace(/^-|-$/g, '');
   return name || `skill-${computePromptBundleDigestV1(body).slice(-8)}`;
 }
 

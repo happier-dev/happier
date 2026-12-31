@@ -335,6 +335,26 @@ describe('Skills Add modal through the real Account and registry owners', () => 
         expect(home.boundary.list()).toHaveLength(0);
     });
 
+    it.each([
+        // Longer than a Skill's name may be: cut at a word.
+        ['Read CHANGELOG.md in ~/work/storefront and list what changed since the last release', 'read-changelog-md-in-work-storefront-and-list-what-changed-since'],
+        ['R\u00e9sum\u00e9 der Pr\u00fcfung', 'resume-der-prufung'],
+        ['A'.repeat(80), 'a'.repeat(64)],
+        // Nothing a Skill's name may hold is left, so the text itself still carries the title.
+        ['\u30ea\u30ea\u30fc\u30b9\u30ce\u30fc\u30c8', 'new-skill'],
+    ])('names the Skill after the finished work: %s', async (title, name) => {
+        await createRegistrySourcesUiHome('use-again-name');
+        const { Modal } = await import('@/modal');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { openSkillFromFinishedWork } = await import('./openSkillFromFinishedWork');
+        vi.mocked(Modal.show).mockClear();
+        await openSkillFromFinishedWork({ title, goal: 'Explain the changes', selectedMessages: [], lifetime: captureActiveServerAccountScopeLifetime(), push: vi.fn() });
+        const { text } = (vi.mocked(Modal.show).mock.calls.at(-1)![0] as { props: { params: { initialWriteDraft: { text: string } } } }).props.params.initialWriteDraft;
+        expect(/^name: (.+)$/m.exec(text)?.[1]).toBe(name);
+        expect(text).toContain(`# ${title}`);
+        expect(text).toContain('Explain the changes');
+    });
+
     it('opens what was chosen from finished work as an unsaved Skill without its keys, saves it on Add and reopens it', async () => {
         const { home } = await createRegistrySourcesUiHome('use-again-skill');
         const { Modal } = await import('@/modal');
