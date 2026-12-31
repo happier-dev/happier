@@ -1,7 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { mkdir } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { execFileSync } from 'node:child_process';
 
 import { createRunDirs } from '../../src/testkit/runDir';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
@@ -10,6 +9,7 @@ import { gotoDomContentLoadedWithRetries, normalizeLoopbackBaseUrl } from '../..
 import { reserveAvailablePort } from '../../src/testkit/network/reserveAvailablePort';
 import { startFakeGitHubOAuthServer, type StopFn } from '../../src/testkit/oauth/fakeGithubOAuthServer';
 import { waitForInitialAppUi } from '../../src/testkit/uiE2e/waitForInitialAppUi';
+import { queryServerLightDb } from '../../src/testkit/serverLightDb';
 
 const run = createRunDirs({ runLabel: 'ui-e2e' });
 
@@ -119,17 +119,6 @@ test.describe('ui e2e: keyless OAuth auto-redirect (GitHub)', () => {
     expect((counts.user ?? 0) > 0).toBe(true);
 
     const dbPath = resolveServerLightSqliteDbPath({ server });
-    const raw = execFileSync(
-      'sqlite3',
-      [
-        '-json',
-        dbPath,
-        "select count(1) as n from AccountIdentity where provider = 'github';",
-      ],
-      { encoding: 'utf8' },
-    );
-    const parsed = JSON.parse(raw) as Array<{ n?: unknown }>;
-    const n = parsed?.[0]?.n;
-    expect(n === 1 || n === '1').toBe(true);
+    expect(queryServerLightDb(dbPath, "select count(1) as n from AccountIdentity where provider = 'github';")).toEqual([{ n: 1 }]);
   });
 });

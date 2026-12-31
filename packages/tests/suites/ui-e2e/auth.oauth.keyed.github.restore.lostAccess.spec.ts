@@ -1,6 +1,5 @@
 import { test, expect } from '@playwright/test';
 import { mkdir } from 'node:fs/promises';
-import { execFileSync } from 'node:child_process';
 import { join, resolve } from 'node:path';
 
 import { createRunDirs } from '../../src/testkit/runDir';
@@ -11,6 +10,7 @@ import { gotoDomContentLoadedWithRetries, normalizeLoopbackBaseUrl } from '../..
 import { waitForInitialAppUi } from '../../src/testkit/uiE2e/waitForInitialAppUi';
 import { reserveAvailablePort } from '../../src/testkit/network/reserveAvailablePort';
 import { startFakeGitHubOAuthServer, type StopFn } from '../../src/testkit/oauth/fakeGithubOAuthServer';
+import { queryServerLightDb } from '../../src/testkit/serverLightDb';
 
 const run = createRunDirs({ runLabel: 'ui-e2e' });
 
@@ -22,11 +22,6 @@ type GithubOAuthHarness = Readonly<{
 
 function resolveServerLightSqliteDbPath(params: { server: StartedServer }): string {
   return resolve(join(params.server.dataDir, 'happier-server-light.sqlite'));
-}
-
-function querySqliteJson(dbPath: string, sql: string): unknown {
-  const raw = execFileSync('sqlite3', ['-json', dbPath, sql], { encoding: 'utf8' });
-  return JSON.parse(raw) as unknown;
 }
 
 async function readKeyedSecretFromLocalStorage(page: { evaluate: <T>(fn: () => T | Promise<T>) => Promise<T> }): Promise<string> {
@@ -142,13 +137,13 @@ test.describe('ui e2e: keyed GitHub OAuth restore + lost access', () => {
     const secret = await readKeyedSecretFromLocalStorage(page);
 
     const dbPath = resolveServerLightSqliteDbPath({ server });
-    const identityRows = querySqliteJson(
+    const identityRows = queryServerLightDb(
       dbPath,
       "select count(1) as n from AccountIdentity where provider = 'github';",
     ) as Array<{ n?: unknown }>;
     expect(identityRows?.[0]?.n === 1 || identityRows?.[0]?.n === '1').toBe(true);
 
-    const keyedAccountRows = querySqliteJson(
+    const keyedAccountRows = queryServerLightDb(
       dbPath,
       "select count(1) as n from Account where publicKey is not null;",
     ) as Array<{ n?: unknown }>;
@@ -210,7 +205,7 @@ test.describe('ui e2e: keyed GitHub OAuth restore + lost access', () => {
     }
 
     const dbPath = resolveServerLightSqliteDbPath({ server });
-    const accountRows = querySqliteJson(dbPath, 'select count(1) as n from Account;') as Array<{ n?: unknown }>;
+    const accountRows = queryServerLightDb(dbPath, 'select count(1) as n from Account;') as Array<{ n?: unknown }>;
     expect((accountRows?.[0]?.n as any) === 2 || (accountRows?.[0]?.n as any) === '2').toBe(true);
   });
 });

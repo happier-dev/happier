@@ -1,6 +1,5 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { test, expect, type Locator, type Page } from '@playwright/test';
-import { execFileSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
@@ -49,6 +48,7 @@ import { setUiFeatureToggle } from '../../src/testkit/uiE2e/setUiFeatureToggle';
 import { waitForInitialAppUi } from '../../src/testkit/uiE2e/waitForInitialAppUi';
 import { ensureAccountReadyForConnect } from '../../src/testkit/uiE2e/ensureAccountReadyForConnect';
 import { appendBrowserDiagnostics, collectBrowserDiagnostics } from '../../src/testkit/uiE2e/browserDiagnostics';
+import { waitForDaemonMachineId } from '../../src/testkit/uiE2e/daemonMachineId';
 
 const predecessorUsageWritePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null });
 
@@ -72,38 +72,6 @@ function readString(record: UnknownRecord, key: string): string {
     const value = record[key];
     if (typeof value !== 'string') throw new Error(`Expected string ${key}`);
     return value;
-}
-
-function resolveServerLightSqliteDbPath(params: { suiteDir: string }): string {
-    return resolve(join(params.suiteDir, 'server-light-data', 'happier-server-light.sqlite'));
-}
-
-function readLatestMachineIdFromServerLightDb(params: { suiteDir: string }): string {
-    const dbPath = resolveServerLightSqliteDbPath({ suiteDir: params.suiteDir });
-    try {
-        const raw = execFileSync('sqlite3', ['-json', dbPath, 'select id from Machine order by createdAt desc limit 1;'], {
-            encoding: 'utf8',
-        });
-        const parsed = JSON.parse(raw) as Array<{ id?: unknown }>;
-        const id = parsed?.[0]?.id;
-        if (typeof id === 'string' && id.trim()) return id.trim();
-    } catch {
-        // Pollers can retry while the daemon is registering.
-    }
-    throw new Error(`Failed to read machine id from server light sqlite db: ${dbPath}`);
-}
-
-async function waitForLatestMachineId(params: { suiteDir: string; timeoutMs?: number }): Promise<string> {
-    const timeoutMs = params.timeoutMs ?? 60_000;
-    const startedAt = Date.now();
-    while (Date.now() - startedAt < timeoutMs) {
-        try {
-            return readLatestMachineIdFromServerLightDb({ suiteDir: params.suiteDir });
-        } catch {
-            await new Promise((resolve) => setTimeout(resolve, 250));
-        }
-    }
-    return readLatestMachineIdFromServerLightDb({ suiteDir: params.suiteDir });
 }
 
 async function postSessionTurnMutation(params: Readonly<{
@@ -1172,7 +1140,7 @@ test.describe('ui e2e: connected-service quota switch and recovery surfaces', ()
                 }
             }
 
-            const machineId = await waitForLatestMachineId({ suiteDir, timeoutMs: 120_000 });
+            const machineId = await waitForDaemonMachineId({ cliHomeDir });
             const sessionId = await createProfileBoundPlainSession({
                 baseUrl: server.baseUrl,
                 token: authToken,

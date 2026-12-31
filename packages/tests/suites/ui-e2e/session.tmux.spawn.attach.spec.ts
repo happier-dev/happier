@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
@@ -20,6 +20,7 @@ import {
 } from '../../src/testkit/uiE2e/createSessionFromNewSessionComposer';
 import { gotoDomContentLoadedWithRetries, normalizeLoopbackBaseUrl } from '../../src/testkit/uiE2e/pageNavigation';
 import { ensureAccountReadyForConnect } from '../../src/testkit/uiE2e/ensureAccountReadyForConnect';
+import { waitForDaemonMachineId } from '../../src/testkit/uiE2e/daemonMachineId';
 
 type TerminalAttachmentInfoV1 = {
     version: 1;
@@ -89,38 +90,6 @@ async function waitForAttachmentInfo(happyHomeDir: string, sessionId: string): P
     throw new Error(`Timed out waiting for terminal attachment info at ${path}`);
 }
 
-function resolveServerLightSqliteDbPath(params: { suiteDir: string }): string {
-    return resolve(join(params.suiteDir, 'server-light-data', 'happier-server-light.sqlite'));
-}
-
-function readLatestMachineIdFromServerLightDb(params: { suiteDir: string }): string {
-    const dbPath = resolveServerLightSqliteDbPath({ suiteDir: params.suiteDir });
-    try {
-        const raw = execFileSync('sqlite3', ['-json', dbPath, 'select id from Machine order by createdAt desc limit 1;'], {
-            encoding: 'utf8',
-        });
-        const parsed = JSON.parse(raw) as Array<{ id?: unknown }>;
-        const id = parsed?.[0]?.id;
-        if (typeof id === 'string' && id.trim()) return id.trim();
-    } catch {
-        // ignore - pollers can retry
-    }
-    throw new Error(`Failed to read machine id from server light sqlite db: ${dbPath}`);
-}
-
-async function waitForLatestMachineId(params: { suiteDir: string; timeoutMs?: number }): Promise<string> {
-    const timeoutMs = params.timeoutMs ?? 60_000;
-    const startedAt = Date.now();
-    while (Date.now() - startedAt < timeoutMs) {
-        try {
-            return readLatestMachineIdFromServerLightDb({ suiteDir: params.suiteDir });
-        } catch {
-            await sleep(250);
-        }
-    }
-    return readLatestMachineIdFromServerLightDb({ suiteDir: params.suiteDir });
-}
-
 async function ensureTmuxSettingsInUi(params: {
     page: Page;
     uiBaseUrl: string;
@@ -157,7 +126,6 @@ async function ensureTmuxSettingsInUi(params: {
 test.describe('ui e2e: tmux spawn → attach', () => {
     test.describe.configure({ mode: 'serial' });
     test.skip(!tmuxAvailable(), 'tmux is not available on this machine');
-    test.skip(!commandAvailable('sqlite3'), 'sqlite3 is not available on this machine');
     test.skip(!canReadProcessUid(), 'process.getuid is not available');
 
     const suiteDir = run.testDir('session-tmux-spawn-attach-suite');
@@ -273,7 +241,7 @@ test.describe('ui e2e: tmux spawn → attach', () => {
             },
         });
 
-        const machineId = await waitForLatestMachineId({ suiteDir, timeoutMs: 120_000 });
+        const machineId = await waitForDaemonMachineId({ cliHomeDir });
 
         const session = await createSessionFromNewSessionComposer({
             page,
