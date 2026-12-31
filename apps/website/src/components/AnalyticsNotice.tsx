@@ -8,7 +8,6 @@ import {
     subscribeAnalyticsStatus,
 } from '../analytics/analytics';
 import { rich } from '../i18n/rich';
-import { useSiteData } from '../i18n/siteData';
 
 const NOTICE_BY_STATUS = {
     active: { message: 'Anonymous, cookieless analytics.', action: 'Turn off' },
@@ -33,9 +32,11 @@ const NOTICE_SLOT = 'col-start-1 row-start-1 inline-flex flex-wrap items-center 
  * Opting out takes effect immediately for the rest of this page load (the
  * `before_send` kill switch) and for every future visit (one localStorage key,
  * which is the only thing this site ever writes to a device).
+ *
+ * `details` (PAGE_PROSE.analyticsNotice.p0, in the reader's language) comes from whoever renders it: reading it here would
+ * bring the site's whole copy into every page's download for these three words.
  */
-export function AnalyticsNotice() {
-    const { pageProse: { PAGE_PROSE } } = useSiteData();
+export function AnalyticsNotice({ details: label }: { details: string }) {
     const status = useSyncExternalStore<AnalyticsStatus>(
         subscribeAnalyticsStatus,
         getAnalyticsStatus,
@@ -51,7 +52,7 @@ export function AnalyticsNotice() {
     }
 
     const notice = status === 'loading' ? null : NOTICE_BY_STATUS[status];
-    const details = rich(PAGE_PROSE.analyticsNotice.p0);
+    const details = rich(label);
 
     return (
         <span className="inline-grid min-w-0">

@@ -15,6 +15,7 @@ import { ProofStrip } from './ProofStrip';
 import { ProviderMarkRow } from './ProviderMarkRow';
 import { HappierMark } from './HappierMark';
 import { AnalyticsNotice } from './AnalyticsNotice';
+import { PAGE_PROSE } from '../data/pageProse';
 import { MobileThemePreview } from '../sections/heroShowcase/MobileThemePreview';
 import { ThemeProvider } from './ThemeContext';
 
@@ -29,7 +30,7 @@ const EXTRAS: ReadonlyArray<[string, () => React.ReactElement]> = [
     ['component:ProofStrip', () => <ProofStrip />],
     ['component:ProviderMarkRow', () => <ProviderMarkRow />],
     ['component:HappierMark', () => <HappierMark />],
-    ['component:AnalyticsNotice', () => <AnalyticsNotice />],
+    ['component:AnalyticsNotice', () => <AnalyticsNotice details={PAGE_PROSE.analyticsNotice.p0} />],
     ['component:MobileThemePreview', () => <MobileThemePreview />],
 ];
 

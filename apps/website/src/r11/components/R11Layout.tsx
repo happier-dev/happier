@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { useSiteData } from '../../i18n/siteData';
 import { Island } from '../../islands';
 import { PLUS_PRICE } from '../data/cloudPlans';
 import { STORE_KINDS, storeKindHint, storeKindHref } from '../storeKinds';
@@ -37,6 +38,7 @@ export type R11LayoutProps = {
  * 6-group mega-menu, page content, and shared footer.
  */
 export function R11Layout({ activeSlug = '', mood = 'daybreak', pattern = 'horizon', className = '', children }: R11LayoutProps) {
+    const { pageProse: { PAGE_PROSE } } = useSiteData();
     return (
         <div className={`r11-shell${className ? ` ${className}` : ''}`}>
             {activeSlug === 'home' || activeSlug === 'store' || activeSlug === 'changelog'
@@ -44,7 +46,7 @@ export function R11Layout({ activeSlug = '', mood = 'daybreak', pattern = 'horiz
                 : <Island name="r11-world" component={R11World} props={{ mood, pattern }} />}
             <Island name="r11-nav" component={R11Nav} props={{ activeSlug, plusPrice: PLUS_PRICE, useCases: useCaseLinks, storeLinks }} />
             <main>{children}</main>
-            <Island name="r11-footer" component={R11Footer} />
+            <Island name="r11-footer" component={R11Footer} props={{ year: new Date().getFullYear(), analyticsDetails: PAGE_PROSE.analyticsNotice.p0 }} />
         </div>
     );
 }
