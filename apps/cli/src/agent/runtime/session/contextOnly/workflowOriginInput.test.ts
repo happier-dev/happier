@@ -272,7 +272,7 @@ describe('origin workflow current-state pull', () => {
       storage, resolveEncryption, resolveAccountId: async () => accountId,
       definitions: { get: async () => { throw new Error('Expected an inline Workflow'); } },
       prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project } }),
-      resolveRunReportPolicy: async () => 'follow' in row ? row.follow : { preset: 'important' },
+      resolveRunReportPolicy: async () => ('follow' in row ? row.follow : undefined) ?? { preset: 'important' },
       resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true } }),
       resolveAgentStartContext: async () => ({
         caller, baseline: { ...project, configuration: { agentTarget, permissionMode: 'default' } },
