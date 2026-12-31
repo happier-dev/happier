@@ -514,6 +514,8 @@ test('candidate code is isolated from Tauri and Apple private signing authority'
   const candidateBuild = build.steps.find((step) => step?.name === 'Build desktop candidate binary');
   assert.match(String(candidateBuild?.run ?? ''), /tauri-build-updater-artifacts/);
   assert.match(String(candidateBuild?.run ?? ''), /--no-bundle/);
+  assert.equal(build.steps.some((step) => /\bbuild:packages\b/.test(step.run ?? '')), false,
+    'the candidate preparation owns its workspace builds');
   assert.match(String(candidateBuild?.run ?? ''), /--secrets-source env/);
 
   const candidateUpload = build.steps.find((step) => step?.name === 'Upload desktop candidate');

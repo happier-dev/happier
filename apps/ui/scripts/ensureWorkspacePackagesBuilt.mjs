@@ -392,6 +392,32 @@ function readRebuiltBundledPluginWorkspaceNames(result) {
   return out;
 }
 
+export async function publishUiWorkspacePluginArtifacts({
+  repoRoot,
+  publicationMode,
+  pluginFailures,
+  generateBundledPluginUiArtifacts = generateBundledPluginUiArtifactsDefault,
+}) {
+  if (publicationMode === 'artifact') {
+    // Portable UI graphs are separate from the workspace package outputs.
+    // A retry can reuse all package outputs and still need these graphs.
+    const { prepareSourceCliPluginUiArtifacts } = await import('../../cli/scripts/prepareSourcePluginUiArtifacts.mjs');
+    const preparation = await prepareSourceCliPluginUiArtifacts({ repoRoot });
+    if (preparation?.diagnostics.length) {
+      const details = preparation.diagnostics.map(({ pluginId, code, message }) => (
+        `${pluginId} [${code}]: ${message}`
+      ));
+      throw new Error(`Bundled Plugin UI source artifact preparation failed:\n${details.join('\n')}`);
+    }
+  }
+  return await generateBundledPluginUiArtifacts({
+    repoRoot,
+    mode: 'write',
+    publicationMode,
+    ...(pluginFailures?.length ? { pluginFailures } : {}),
+  });
+}
+
 export async function ensureUiWorkspacePackagesBuilt({
   env = process.env,
   publicationMode = 'live',
@@ -476,11 +502,8 @@ export async function ensureUiWorkspacePackagesBuilt({
       });
     }
   }
-  const uiArtifacts = await generateBundledPluginUiArtifacts({
-    repoRoot,
-    mode: 'write',
-    publicationMode,
-    ...(result.pluginFailures?.length ? { pluginFailures: result.pluginFailures } : {}),
+  const uiArtifacts = await publishUiWorkspacePluginArtifacts({
+    repoRoot, publicationMode, pluginFailures: result.pluginFailures, generateBundledPluginUiArtifacts,
   });
   const inheritedFailures = result.pluginFailures ?? [];
   if (publicationMode === 'artifact' && (uiArtifacts?.pluginFailures?.length ?? 0) > 0) {

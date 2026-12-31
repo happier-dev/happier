@@ -173,7 +173,7 @@ export function resolveLinuxAppImageDiagnosticsLayout(opts) {
  * @param {{ dryRun: boolean }} opts
  * @param {string} cmd
  * @param {string[]} args
- * @param {{ cwd: string; env?: NodeJS.ProcessEnv; timeoutMs?: number; stdio?: import('node:child_process').StdioOptions }} extra
+ * @param {{ cwd: string; env?: NodeJS.ProcessEnv; stdio?: import('node:child_process').StdioOptions }} extra
  */
 function run(opts, cmd, args, extra) {
   const printable = `${cmd} ${args.map((a) => (a.includes(' ') ? JSON.stringify(a) : a)).join(' ')}`;
@@ -186,7 +186,6 @@ function run(opts, cmd, args, extra) {
     cwd: extra.cwd,
     env: { ...process.env, ...(extra.env ?? {}) },
     stdio: extra.stdio ?? 'inherit',
-    timeout: extra.timeoutMs ?? 30 * 60_000,
   });
 }
 
@@ -499,7 +498,7 @@ function main() {
   const tmpRoot = String(process.env.RUNNER_TEMP ?? '').trim() || os.tmpdir();
 
   if (tauriTarget) {
-    run(opts, 'rustup', ['target', 'add', tauriTarget], { cwd: absUiDir, timeoutMs: 10 * 60_000 });
+    run(opts, 'rustup', ['target', 'add', tauriTarget], { cwd: absUiDir });
   }
 
   const platform = process.platform;
@@ -629,7 +628,7 @@ function main() {
         '--output-dir',
         path.join(irohPackageRoot, 'release-evidence'),
       ],
-      { cwd: repoRoot, env: baseTauriEnv, timeoutMs: 10 * 60_000 },
+      { cwd: repoRoot, env: baseTauriEnv },
     );
   }
 

@@ -457,6 +457,37 @@ test('conditional portable source exports publish executable graphs through sour
   } finally { await rm(fixture.repoRoot, { recursive: true, force: true }); }
 });
 
+test('strict UI workspace publication compiles source-only plugin pages before publishing the Expo inventory', async t => {
+  const { repoRoot, artifactRoot } = await createFixture();
+  t.after(() => rm(repoRoot, { recursive: true, force: true }));
+  const pluginRoot = join(repoRoot, 'packages/plugins/fixture');
+  await rm(artifactRoot, { recursive: true });
+  await mkdir(join(pluginRoot, 'src'), { recursive: true });
+  await writeFile(join(pluginRoot, 'src/card.ts'), 'export function renderSurface() { return null; }');
+  await writeFile(join(pluginRoot, 'package.json'), JSON.stringify({
+    name: '@happier-dev/plugins-fixture', version: '0.0.0',
+    exports: { './happier-plugin-ui/fixture-card': { 'happier-source': './src/card.ts', default: './dist/card.js' } },
+    scripts: { build: 'node ../../../scripts/workspaces/buildTypeScriptPackageDist.mjs -p tsconfig.json' },
+  }));
+  await writeFile(join(repoRoot, 'package.json'), JSON.stringify({ private: true, type: 'module' }));
+  await writeFile(join(repoRoot, 'pnpm-workspace.yaml'), 'packages:\n  - packages/plugins/*\n');
+
+  const { bundledPluginManifestAssetRelativePath } = await import('../../cli/scripts/build-owned/bundledPlugins/manifestAssetPath.mjs');
+  const { renderIndexedBundledDeclaration } = await import('../../cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs');
+  const manifest = JSON.parse(await readFile(join(pluginRoot, '.happier-plugin/plugin.json'), 'utf8'));
+  const declarationPath = join(repoRoot, 'apps/cli', bundledPluginManifestAssetRelativePath('fixture'));
+  await mkdir(dirname(declarationPath), { recursive: true });
+  await writeFile(declarationPath, renderIndexedBundledDeclaration({
+    summary: { v: 1, declarationDigest: manifest.id, canonicalDeclarationDigest: manifest.id, manifest, inputHintsByActionId: {} },
+    inputSchema: { valuesByActionId: {} }, resultSchema: { valuesByActionId: {} },
+  }));
+
+  const { publishUiWorkspacePluginArtifacts } = await import('./ensureWorkspacePackagesBuilt.mjs');
+  const result = await publishUiWorkspacePluginArtifacts({ repoRoot, publicationMode: 'artifact' });
+  const inventory = readEmittedPluginUiInventory(await readFile(result.outputPath, 'utf8'));
+  assert.deepEqual(Array.from(inventory.BUNDLED_PLUGIN_UI_APP_ARTIFACTS, ({ artifactId }) => artifactId), ['fixture-card']);
+});
+
 test('declaration data stays outside Metro JavaScript as schema fields grow', async t => {
   const fixture = await createFixture();
   try {

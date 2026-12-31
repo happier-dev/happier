@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 test('the candidate builder compiles hsetup for the requested bundle target before invoking Tauri', { skip: process.platform === 'win32' }, (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tauri-sidecar-target-'));
@@ -47,4 +48,35 @@ else if (process.argv.includes('tauri:prepare:build')) {
     });
     assert.deepEqual(JSON.parse(fs.readFileSync(capture, 'utf8')), { triple, bunTarget });
   }
+});
+
+test('desktop preparation and Tauri compilation can outlive the former 30-minute subprocess cutoff', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tauri-build-deadline-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const harness = path.join(root, 'process-boundary.mjs');
+  fs.writeFileSync(harness, `
+    import childProcess from 'node:child_process';
+    import { syncBuiltinESMExports } from 'node:module';
+    Object.defineProperty(process, 'platform', { value: 'linux' });
+    childProcess.execFileSync = (command, args, { timeout }) => {
+      const job = args.includes('tauri:prepare:build') ? 'prepare'
+        : args.includes('tauri') && args.includes('--no-bundle') ? 'compile' : null;
+      if (!job) throw new Error('Unexpected subprocess: ' + command);
+      // Model a successful 31-minute subprocess without making CI wait 31 minutes.
+      if (timeout > 0 && timeout < 31 * 60_000) {
+        throw Object.assign(new Error(job + ' exceeded subprocess deadline'), { code: 'ETIMEDOUT' });
+      }
+      console.log('completed:' + job);
+    };
+    syncBuiltinESMExports();
+  `);
+  const output = execFileSync(process.execPath, ['--import', harness,
+    fileURLToPath(new URL('./build-updater-artifacts.mjs', import.meta.url)),
+    '--environment', 'production', '--ui-dir', root, '--no-bundle',
+  ], {
+    cwd: root,
+    encoding: 'utf8',
+    env: { ...process.env, RUNNER_TEMP: root, HAPPIER_TAURI_LINUX_HSETUP_LDD_PREFLIGHT: '0' },
+  });
+  assert.match(output, /completed:prepare\s+completed:compile/);
 });

@@ -275,7 +275,7 @@ test('ensureUiWorkspacePackagesBuilt publishes rebuilt plugin artifacts before E
   }]);
 });
 
-test('UI artifact preflight keeps plugin builds strict and rejects a missing UI bundle', async () => {
+test('UI artifact preflight keeps plugin builds strict and rejects failed plugin builds', async () => {
   const failure = Object.freeze({
     packageName: '@happier-dev/plugins-broken',
     pluginId: 'happier.broken',
@@ -288,10 +288,9 @@ test('UI artifact preflight keeps plugin builds strict and rejects a missing UI 
     verifyPatchedDependencies: () => {},
     ensureWorkspacePackagesBuiltForComponent: async (_dir, options) => {
       calls.push(options);
-      return { ok: true, built: [], pluginFailures: [], skipped: [] };
+      return { ok: true, built: [], pluginFailures: [failure], skipped: [] };
     },
     syncSharedDepsForSourceDev: async () => { throw new Error('release must not invoke live source sync'); },
-    generateBundledPluginUiArtifacts: async () => ({ pluginFailures: [failure] }),
   }), /UI artifact publication failed.*plugins-broken/u);
   assert.equal(calls[0].publicationMode, 'artifact');
   assert.equal(calls[0].isolatePluginFailures, false);
