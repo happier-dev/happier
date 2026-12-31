@@ -268,6 +268,26 @@ describe('the composer failure presenter', () => {
         }
     });
 
+    it.each(['thrown', 'settled'] as const)('says the computer was deleted when a %s Send is refused for its Session', delivery => {
+        const deleted = { sessionMachineMissing: true, sessionMachineDeleted: true };
+        for (const errorCode of ['target_unavailable', 'admission_unavailable', 'access_denied']) {
+            if (delivery === 'thrown') alertComposerError(new HappyError(errorCode, false, { code: errorCode }), undefined, deleted);
+            else alertComposerActionResultFailure({ type: 'send_failed', errorCode }, deleted);
+            expect(openedAlert()).toMatchObject({
+                title: t('session.machineDeleted'),
+                message: `${t('session.machineNoLongerAvailable')} ${t('session.accessWithdrawnContinue')}${t('errors.sentenceEnd')}`,
+                disclosed: { code: errorCode },
+            });
+            vi.mocked(Modal.alert).mockClear();
+        }
+        // A refusal about something else keeps its own words, and so does a computer that is still there.
+        alertComposerActionResultFailure({ type: 'send_failed', errorCode: 'session_input_invalid' }, deleted);
+        expect(openedAlert().title).toBe(t('common.error'));
+        vi.mocked(Modal.alert).mockClear();
+        alertComposerActionResultFailure({ type: 'send_failed', errorCode: 'target_unavailable' }, { sessionMachineMissing: false });
+        expect(openedAlert()).toMatchObject({ title: t('common.error'), message: t('errors.actionTargetUnavailable') });
+    });
+
     it('explains withdrawal for a typed Machine refusal only when the computer is missing', () => {
         const refused = { type: 'send_failed', errorCode: 'access_denied',
             failureCause: { phase: 'rpc.admission.machine', errorClass: 'Error', errorCode: 'access_denied', httpStatus: 403 } };

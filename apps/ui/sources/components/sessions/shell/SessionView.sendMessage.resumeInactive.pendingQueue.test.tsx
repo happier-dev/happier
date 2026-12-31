@@ -306,6 +306,7 @@ const offlineHomeSendRefusal = {
 };
 type HomeSendResult = SessionMessageSendResultV1 | ActionExecuteFailure;
 let homeShowsMachine = true;
+let homeMachineRevokedAt: number | null = null;
 let replacementAgentInstalled = true;
 let queueComputerOffline = false;
 let showQueueTranscript = false;
@@ -411,7 +412,8 @@ function ownerMachineRow(id: string) {
     return {
         ...(id === sendHome?.machine.id ? sendHome.machine : createPlainMachineRowFixture({ id, accountId: 'account-a' })),
         operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2] } },
-        operationProtocolCapabilitiesRevision: 1 };
+        operationProtocolCapabilitiesRevision: 1,
+        ...(homeMachineRevokedAt === null ? {} : { active: false, revokedAt: homeMachineRevokedAt }) };
 }
 
 const runtime = installSessionPaneRuntimeTestHarness({
@@ -756,6 +758,7 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         ]);
         homeSends.length = 0;
         homeShowsMachine = true;
+        homeMachineRevokedAt = null;
         replacementAgentInstalled = true;
         homeSendResult = localId => ({ status: 'accepted', localId });
         const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
@@ -818,6 +821,12 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         resetStartAskFirst = false;
         pendingProtocolVersion = 5;
         for (const row of await loadPendingOutboxForSession('s1', scope())) await removePendingOutboxMessage('s1', row.localId, scope());
+        // The next test starts with another device key and could not open files that this one left.
+        const { clearSessionAttachmentDrafts, resolveSessionAttachmentDraftScope, sessionAttachmentDraftKey } = await import('@/components/sessions/attachments/sessionAttachmentDraftStore');
+        const { flushAttachmentDraftsForKey } = await import('@/components/sessions/attachments/attachmentDraftMemoryStore');
+        const attachmentScope = resolveSessionAttachmentDraftScope({ ...scope(), sessionId: 's1' });
+        clearSessionAttachmentDrafts(attachmentScope);
+        await flushAttachmentDraftsForKey(sessionAttachmentDraftKey(attachmentScope));
         clearSessionDraftValuesForSession(scope(), 's1', { reason: 'composerClear' });
         clearAgentInputLocalUiState(scope(), draftOwner);
         (globalThis as { __DEV__?: boolean }).__DEV__ = previousDev;
@@ -4769,6 +4778,38 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
             await loadAttachmentDraftsForKey(newSessionAttachmentDraftKey(flowId, scope()));
             expect(readNewSessionAttachmentDrafts(flowId, scope()))
                 .toEqual([expect.objectContaining({ id: 'file-1', source: expect.objectContaining({ name: 'notes.txt', bytes: file.bytes }) })]);
+        } finally { await screen.unmount(); }
+    });
+
+    it.each([
+        { app: 'has the deleted computer on record', known: true },
+        { app: 'learns of the deletion from the Home', known: false },
+    ])('says that the computer was deleted each time a Send is refused, and keeps the typed message, when the App $app', async ({ known }) => {
+        setMachineOnline(true);
+        const screen = await renderSessionView({ routeServerId: runtime.serverId });
+        try {
+            await act(async () => {
+                // The Home keeps a deleted computer's row for its owner, marked with the time of its deletion.
+                homeMachineRevokedAt = Date.now();
+                storage.getState().applyMachines(known ? [createMachineFixture({ id: 'm-target', storageMode: 'plain',
+                    active: false, revokedAt: homeMachineRevokedAt })] : [], true, { sourceServerId: runtime.serverId });
+                storage.getState().markMachineListSettled(runtime.serverId);
+                updateSession({ active: false, lifecycleStateReason: 'machine_deleted' });
+            });
+            await changeText(screen, 'Written after the computer was deleted');
+            for (const _attempt of ['first', 'again']) {
+                modalMockState.current?.spies.alert.mockClear();
+                await send(screen);
+                await vi.waitFor(() => expect(modalMockState.current?.spies.alert).toHaveBeenCalled());
+                const alert = modalMockState.current?.spies.alert.mock.calls.at(-1);
+                expect(alert?.[0]).toBe('session.machineDeleted');
+                expect(alert?.[1]).toContain('session.machineNoLongerAvailable');
+                expect(alert?.[1]).toContain('session.accessWithdrawnContinue');
+                await waitForSubmittedDraft(screen);
+                expect(readComposerText(findAgentInput(screen))).toBe('Written after the computer was deleted');
+            }
+            expect(homeSends).toHaveLength(0);
+            expect(pendingWrites()).toHaveLength(0);
         } finally { await screen.unmount(); }
     });
 

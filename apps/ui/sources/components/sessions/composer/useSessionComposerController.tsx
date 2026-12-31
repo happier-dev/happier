@@ -8613,6 +8613,7 @@ export function useSessionComposerController({
                     let redirectDelivered = false;
                     const readRefusedSessionMachine = (): ComposerSessionMachine => ({
                         sessionMachineMissing: isSessionMachineMissing({ session, serverId: sessionRouteServerId }),
+                        sessionMachineDeleted: inactiveUi.inactiveStatusTextKey === 'session.machineDeleted',
                         ...(sessionMachineRecord && !isEmbedWindowContext() ? { openMachine: () => router.push(admitInternalRouteHref(
                             machineCollectionHref({ serverId: outboundAccountLifetime.scope.serverId, machineId: sessionMachineRecord.id }))) } : {}),
                     });

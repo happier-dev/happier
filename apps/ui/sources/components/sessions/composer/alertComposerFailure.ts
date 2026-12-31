@@ -54,6 +54,8 @@ function presentComposerFailure(error: unknown, message: string, fallback: strin
 /** What the composer knows about the computer this Session runs on. */
 export type ComposerSessionMachine = Readonly<{
     sessionMachineMissing: boolean;
+    /** The Session's own record says its computer was deleted. */
+    sessionMachineDeleted?: boolean;
     openMachine?: () => void;
     retrySend?: () => void;
 }>;
@@ -71,18 +73,19 @@ function showComposerSendFailure(error: Readonly<{
     // A refusal from a computer that ran this Session and has since left the person's list means access was withdrawn.
     const machineRefused = MACHINE_REFUSAL_CODES.has(code)
         && (!cause.success || (cause.data.phase === 'rpc.admission.machine' && cause.data.errorCode === 'access_denied'));
-    const withdrawal = resolveMachineAccessWithdrawalCopy(
+    const deleted = session?.sessionMachineDeleted === true && (machineRefused || code === 'target_unavailable' || code === 'admission_unavailable');
+    const unavailable = deleted ? t('session.machineNoLongerAvailable') : resolveMachineAccessWithdrawalCopy(
         session?.sessionMachineMissing && machineRefused ? 'access_removed' : cause.data?.errorCode,
     );
     const asleep = cause.success && isMachineStartRequiredFailureCause(cause.data);
     const details = readSafeFailureDetails(error.details);
     const retry = code === 'session_input_target_unavailable' && details.retryable === true ? session?.retrySend : undefined;
     alertActionFailure({
-        ...(asleep ? { title: t('managedPower.asleep') } : {}),
+        ...(deleted ? { title: t('session.machineDeleted') } : asleep ? { title: t('managedPower.asleep') } : {}),
         // Its page has the Start, and says who may press it.
         recovery: asleep && session?.openMachine ? { label: t('runs.openMachine'), onPress: session.openMachine }
             : retry ? { label: t('common.retry'), onPress: retry } : undefined,
-        reason: withdrawal ? `${withdrawal} ${t('session.accessWithdrawnContinue')}${t('errors.sentenceEnd')}` : reason,
+        reason: unavailable ? `${unavailable} ${t('session.accessWithdrawnContinue')}${t('errors.sentenceEnd')}` : reason,
         code,
         context: { ...details,
             ...(cause.success ? { causePhase: cause.data.phase, causeCode: cause.data.errorCode } : {}) },
