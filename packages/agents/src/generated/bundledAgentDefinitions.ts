@@ -2055,6 +2055,9 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
       "sessionRollback": {
         "conversation": "supported"
       },
+      "stopScope": {
+        "backgroundCommands": "ends"
+      },
       "usageLimitRecovery": {
         "checkNow": "supported",
         "consumeResetCredit": "supported"
@@ -3865,6 +3868,10 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
       "sessionListing": "supported",
       "sessionRollback": {
         "conversation": "unsupported"
+      },
+      "stopScope": {
+        "backgroundCommands": "ends",
+        "smallHelpers": "ends"
       }
     },
     "sessionStorage": {
