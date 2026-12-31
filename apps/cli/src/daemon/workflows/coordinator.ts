@@ -3209,7 +3209,7 @@ async function executeSequenceBlock(
   frame: Frame,
   context: ExecutionContext,
   parentKey?: string,
-  supplementalInputValues?: readonly WorkflowJsonValue[],
+  readSupplementalInputValues?: () => Promise<readonly WorkflowJsonValue[]>,
   excludedTest?: boolean,
 ): Promise<void> {
   if (classifyWorkflowAbort(context.alwaysAdmissionSignal) === 'cancelled') throw new WorkflowAlwaysHandoff();
@@ -3235,7 +3235,10 @@ async function executeSequenceBlock(
   }
   const isSelectedTest = context.seed?.kind === 'test_step' && context.seed.classify(path) === 'selected';
   const coordinate = { runId: context.runId, scope, ...(parentKey ? { parentKey } : {}) };
-  const current = await context.deps.store.readCurrent({ ...coordinate, blockId: block.id, memberOrdinal: String(index) });
+  const [current, supplementalInputValues] = await Promise.all([
+    context.deps.store.readCurrent({ ...coordinate, blockId: block.id, memberOrdinal: String(index) }),
+    readSupplementalInputValues?.(),
+  ]);
   if (excludedTest ?? isWorkflowTestExcluded(block.id, scope, context)) {
     if (isWorkflowBlockUnstarted(current)) await skipWorkflowBlock(block, scope, context, parentKey, String(index), 'not_selected');
     return;
@@ -7333,7 +7336,9 @@ async function executeLoop(
           && (context.seed?.kind !== 'test_step' || context.seed.shouldExecute({
             blockId: repetition.evaluator.id, scope: iterationScope,
           }))
-          ? async (iterationFrameKey) => {
+          ? (iterationFrameKey) => executeSequenceBlock(
+            iterationFrame.blocks, block.body.length, iterationScope, iterationFrame, context, iterationFrameKey,
+            async () => {
               if (evaluatorOutcomes === undefined) {
                 evaluatorOutcomes = [];
                 const readOutcome = async (prior: number) => {
@@ -7365,10 +7370,10 @@ async function executeLoop(
                 : repetition.history === 'latest'
                   ? evaluatorOutcomes.slice(-1)
                   : [...evaluatorOutcomes];
-              await executeSequenceBlock(iterationFrame.blocks, block.body.length, iterationScope, iterationFrame,
-                context, iterationFrameKey, selectedEvaluatorHistory.length === 0
-                  ? [] : [{ kind: 'evaluation_history', evaluations: selectedEvaluatorHistory }]);
-            }
+              return selectedEvaluatorHistory.length === 0
+                ? [] : [{ kind: 'evaluation_history', evaluations: selectedEvaluatorHistory }];
+            },
+          )
           : undefined,
       });
       if (admission === 'time_limit') {
