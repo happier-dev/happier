@@ -626,7 +626,7 @@ describe("Home billing mutations", () => {
         }
     });
 
-    it.each(["lost-revoke", "lost-revoke-with-replacement", "revoke-not-applied", "natural-end", "replaced-before-cancel", "two-live", "validation", "bought-again", "token-rejected", "missing-right", "refunds-blocked", "failed", "canceled", "unnamed-403", "timeout", "server-error", "unreadable", "unproven-422"])(
+    it.each(["lost-revoke", "lost-revoke-with-replacement", "revoke-not-applied", "natural-end", "lost-revoke-readback", "revoke-not-applied-readback", "natural-end-readback", "replaced-before-cancel", "two-live", "validation", "bought-again", "token-rejected", "missing-right", "refunds-blocked", "failed", "canceled", "unnamed-403", "timeout", "server-error", "unreadable", "unproven-422"])(
         "retries only the cancelled subscription's verified refund: %s", async (failure) => {
         const productId = "897b5f06-d925-45a8-8de7-af2815372d11";
         vi.stubEnv("HAPPIER_PLANS__CONFIG", JSON.stringify({ ...HAPPIER_CLOUD_PLANS_CONFIG_V1,
@@ -645,7 +645,10 @@ describe("Home billing mutations", () => {
             kind: "account", authority: "present_user",
             authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
         });
-        const revokeReplyLost = failure === "lost-revoke" || failure === "lost-revoke-with-replacement";
+        const readbackUnavailable = failure.endsWith("-readback");
+        const revokeReplyLost = failure.startsWith("lost-revoke");
+        const revokeNotApplied = failure.startsWith("revoke-not-applied");
+        const naturalEnd = failure.startsWith("natural-end");
         const subscription = { product_id: productId, id: "original-subscription", status: "active", customer_id: "existing-customer",
             recurring_interval: "month", product: { metadata: { happier_kind: "plus" } }, metadata: { reference_id: target.id } };
         const order = { id: `refund-retry-order-${failure}`, status: "paid", paid: true, net_amount: 1200,
@@ -663,19 +666,33 @@ describe("Home billing mutations", () => {
         let overlapRetries = false;
         let retryReads = 0;
         let boughtAgain = false;
+        let replacementScheduled = false;
+        let failNextSubscriptionRead = false;
         let endedElsewhere = false;
         let endedAt: string | null = null;
         let canceledAt: string | null = null;
         vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
             const path = new URL(String(input)).pathname;
-            if (path === "/v1/subscriptions/") return list([
-                { ...subscription, status: cancelled.length || endedElsewhere ? "canceled" : "active",
-                    ended_at: endedAt, canceled_at: canceledAt },
-                ...(boughtAgain ? [replacement] : []),
-            ]);
+            if (path === "/v1/subscriptions/") {
+                if (failNextSubscriptionRead) {
+                    failNextSubscriptionRead = false;
+                    return new Response(null, { status: 503 });
+                }
+                return list([
+                    { ...subscription, status: cancelled.length || endedElsewhere ? "canceled" : "active",
+                        ended_at: endedAt, canceled_at: canceledAt },
+                    ...(boughtAgain ? [{ ...replacement, cancel_at_period_end: replacementScheduled }] : []),
+                ]);
+            }
+            if (path === `/v1/subscriptions/${replacement.id}` && init?.method === "PATCH") {
+                expect(JSON.parse(String(init.body))).toEqual({ cancel_at_period_end: true });
+                replacementScheduled = true;
+                return Response.json({ ...replacement, cancel_at_period_end: true });
+            }
             if (path.startsWith("/v1/subscriptions/") && init?.method === "DELETE") {
-                if (failure === "revoke-not-applied") throw new DOMException("Timed out", "TimeoutError");
-                if (failure === "natural-end") {
+                failNextSubscriptionRead = readbackUnavailable;
+                if (revokeNotApplied) throw new DOMException("Timed out", "TimeoutError");
+                if (naturalEnd) {
                     endedElsewhere = true;
                     canceledAt = "2026-12-01T00:00:00Z";
                     endedAt = "2026-12-31T00:00:00Z";
@@ -684,7 +701,7 @@ describe("Home billing mutations", () => {
                 cancelled.push(path.split("/").at(-1)!);
                 if (revokeReplyLost) {
                     canceledAt = endedAt = new Date().toISOString();
-                    boughtAgain = failure === "lost-revoke-with-replacement";
+                    boughtAgain = failure === "lost-revoke-with-replacement" || readbackUnavailable;
                     throw new DOMException("Timed out", "TimeoutError");
                 }
                 return new Response(null, { status: 204 });
@@ -785,7 +802,22 @@ describe("Home billing mutations", () => {
                 return;
             }
             const first = await cancel({ subscriptionId });
-            if (revokeReplyLost || failure === "natural-end" || failure === "revoke-not-applied") {
+            if (readbackUnavailable) {
+                expect(first.statusCode, first.body).toBe(503);
+                expect(first.json()).toEqual({ error: "home_billing_provider_unavailable" });
+                const recovered = await post("/v1/home/billing/resync", {});
+                expect(recovered.statusCode, recovered.body).toBe(200);
+                const person = await post("/v1/home/billing/people/get", {});
+                expect(person.statusCode, person.body).toBe(200);
+                expect(person.json().polarSubscriptionId).toBe(revokeReplyLost ? replacement.id : revokeNotApplied ? subscription.id : undefined);
+                expect(person.json().polarRefundRetrySubscriptionId).toBeUndefined();
+                expect((await cancel({ retryRefundForSubscriptionId: subscriptionId })).statusCode).toBe(409);
+                expect(await db.homeAdministrationEvent.count({ where: { action: "billing.plan.cancel", targetId: target.id } })).toBe(0);
+                expect(refunds).toEqual([]);
+                expect(cancelled).toEqual(revokeReplyLost ? [subscriptionId] : []);
+                return;
+            }
+            if (revokeReplyLost || naturalEnd || revokeNotApplied) {
                 const secondOwner = await db.account.create({ data: {
                     publicKey: `billing-refund-retry-second-owner-${failure}`, encryptionMode: "plain", homeRole: "owner",
                 } });
@@ -850,6 +882,18 @@ describe("Home billing mutations", () => {
                 expect(refreshed.json().polarRefundRetrySubscriptionId).toBe(subscription.id);
             }
             boughtAgain = failure === "bought-again";
+            if (boughtAgain) {
+                const scheduled = await cancel({ subscriptionId: replacement.id, timing: "period_end", refundLastOrder: false });
+                expect(scheduled.statusCode, scheduled.body).toBe(200);
+                expect(HomeBillingPlanCancelResultV1Schema.parse(scheduled.json())).toMatchObject({
+                    kind: "polar", subscriptionId: replacement.id, refund: { status: "not_requested" },
+                });
+                expect(replacementScheduled).toBe(true);
+                const reopened = await post("/v1/home/billing/people/get", {});
+                expect(reopened.statusCode, reopened.body).toBe(200);
+                expect(reopened.json().polarSubscriptionId).toBe(replacement.id);
+                expect.soft(reopened.json().polarRefundRetrySubscriptionId).toBe(subscription.id);
+            }
             const retryRefund = () => cancel({ retryRefundForSubscriptionId: first.json().subscriptionId });
             if (failure === "validation") {
                 overlapRetries = true;
@@ -883,6 +927,15 @@ describe("Home billing mutations", () => {
             expect(cancelled).toEqual([subscription.id]);
             expect(refunds).toEqual(retryable ? [order.id, order.id] : [order.id]);
             expect(providerRefunded).toBe(failure === "unproven-422" || failure === "unnamed-403" ? 0 : 1);
+            if (boughtAgain) {
+                expect((await retryRefund()).statusCode).toBe(409);
+                const reopened = await post("/v1/home/billing/people/get", {});
+                expect(reopened.statusCode, reopened.body).toBe(200);
+                expect(reopened.json().polarRefundRetrySubscriptionId).toBeUndefined();
+                expect(reopened.json().polarSubscriptionId).toBe(replacement.id);
+                expect(refunds).toEqual([order.id, order.id]);
+                expect(cancelled).toEqual([subscription.id]);
+            }
         } finally {
             vi.unstubAllGlobals();
             vi.unstubAllEnvs();
