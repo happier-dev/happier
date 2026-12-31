@@ -1,5 +1,5 @@
 import type { ScmComparisonDiscardEntry, ScmChangeDiscardResultEntry } from '@happier-dev/protocol/scm';
-import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm/operationError';
+import { SCM_OPERATION_ERROR_CODES, type ScmOperationErrorCode } from '@happier-dev/protocol/scm/operationError';
 import { decodeBase64 } from '@/encryption/base64';
 import { machineScmChangeDiscard, type MachineScmCallOptions } from '@/sync/ops/scm/machineScm';
 import { workspaceWriteFile } from '@/sync/ops/workspaceFileSystem/fileReadWrite';
@@ -11,6 +11,7 @@ import {
 } from '@/sync/domains/transfers/runtime/transferRuntime';
 import { publishPresentationNotice, readPresentationNotices, retirePresentationNotice, subscribePresentationNotices,
   type PresentationNotice } from '@/components/sessions/presentation/presentationNotices';
+import { getScmUserFacingError } from '@/scm/operations/userFacingErrors';
 import { sendFileReviewNote } from './sendFileReviewNote';
 import { t } from '@/text';
 
@@ -19,7 +20,9 @@ export type DiscardChangeMessages = Readonly<Record<FailureReason | 'discarded' 
 export type DiscardUndoResult = Readonly<{ success: false }> | Readonly<{ success: true; noteDelivery?: 'queued' | 'failed' }>;
 export type DiscardChangeResult =
   | Readonly<{ ok: true; entry: ScmChangeDiscardResultEntry; fileReplaced: boolean; undo?: () => Promise<DiscardUndoResult>; undoUnavailable?: true; retire: () => void; refreshFailed: boolean; noteDelivery?: 'queued' | 'failed' }>
-  | Readonly<{ ok: false; reason: FailureReason }>;
+  | Readonly<{ ok: false; reason: FailureReason }>
+  | Readonly<{ ok: false; reason: 'refused' } & ScmDiscardRefusal>;
+type ScmDiscardRefusal = Readonly<{ errorCode?: ScmOperationErrorCode; error?: string; actionErrorCode?: string }>;
 export type DiscardChangeParams = Readonly<{
   target: Parameters<typeof workspaceFileSystemTargetFromScope>[0];
   entry: Omit<ScmComparisonDiscardEntry, 'includeUndo'>;
@@ -40,12 +43,12 @@ async function readPreviousBytes(params: DiscardChangeParams, previous: NonNulla
   return buffered.toBytes();
 }
 
-function failureReason(errorCode?: string): FailureReason {
+function failureReason(errorCode?: ScmOperationErrorCode): FailureReason | 'refused' {
   if (errorCode === 'CHANGE_MOVED_ON' || errorCode === 'FILE_CHANGED') return 'moved_on';
   if (errorCode === 'INVALID_REQUEST') return 'update_required';
   if (errorCode === 'DISCARD_UNSUPPORTED' || errorCode === SCM_OPERATION_ERROR_CODES.FEATURE_UNSUPPORTED) return 'unsupported';
   if (errorCode === 'COMPARISON_UNAVAILABLE') return 'unavailable';
-  return 'unknown';
+  return errorCode === SCM_OPERATION_ERROR_CODES.COMMAND_OUTCOME_UNKNOWN ? 'unknown' : 'refused';
 }
 
 /** One present-user facade over scm.change.discard; selected-hunk Undo uses the restore Action. */
@@ -65,6 +68,16 @@ export async function discardChange(params: DiscardChangeParams): Promise<Discar
   retirePresentationNotice(key);
   const notice = (message: string, severity: 'info' | 'error' = 'info') => publishPresentationNotice({ key, message, severity, sticky: true });
   const refresh = async () => { try { await params.refresh(); return true; } catch { return false; } };
+  const fail = async (refusal?: ScmDiscardRefusal): Promise<DiscardChangeResult> => {
+    const { errorCode, error, actionErrorCode } = refusal ?? {};
+    const reason = refusal ? failureReason(errorCode) : 'unknown';
+    notice(reason === 'refused'
+      ? getScmUserFacingError({ errorCode, error, actionErrorCode, fallback: t('errors.operationFailed') })
+      : params.messages[reason], 'error');
+    await refresh();
+    if (reason !== 'refused') return { ok: false, reason };
+    return { ok: false, reason, errorCode, error, actionErrorCode };
+  };
   let response: Awaited<ReturnType<typeof machineScmChangeDiscard>>;
   try {
     response = await machineScmChangeDiscard(params.target.machineId, { cwd: params.target.rootPath,
@@ -72,23 +85,11 @@ export async function discardChange(params: DiscardChangeParams): Promise<Discar
       workspace: params.target.workspace,
       ...(params.sessionTarget ? { authorization: { kind: 'session.write', sessionId: params.sessionTarget.sessionId } } : {}) });
   } catch {
-    notice(params.messages.unknown, 'error');
-    await refresh();
-    return { ok: false, reason: 'unknown' };
+    return fail();
   }
-  if (!response.success) {
-    const reason = failureReason(response.errorCode);
-    notice(params.messages[reason], 'error');
-    await refresh();
-    return { ok: false, reason };
-  }
+  if (!response.success) return fail(response);
   const entry = response.entries?.find(result => result.path === params.entry.path);
-  if (!entry || entry.status === 'refused') {
-    const reason = entry ? failureReason(entry.errorCode) : 'unknown';
-    notice(params.messages[reason], 'error');
-    await refresh();
-    return { ok: false, reason };
-  }
+  if (!entry || entry.status === 'refused') return fail(entry);
   const restore = !params.entry.changeKeys && !params.entry.changeRefs;
   let undo: (() => Promise<DiscardUndoResult>) | undefined;
   let undoUnavailable = false;
