@@ -23,7 +23,7 @@ import { readTriageSelectedObservationV1 } from '../window/selectedObservation.j
 import { readTriageEntryAgentStatusV1, readTriageJobAgentStatusV1, type TriageAgentStateV1, type TriageAgentStatusV1 } from '../detail/agentState.js';
 import { INTERNAL_TASK_OWNERSHIP_SCOPE_V1, INTERNAL_TASK_SOURCE_V1, isInternalTaskReferenceV1 } from '../../internalTasks/identity.js';
 import { internalTaskStateV1 } from '../../internalTasks/source.js';
-import { indexTriagePersonalTaskOrderV1 } from '../../internalTasks/listProjection.js';
+import { indexTriagePersonalTaskOrderV1, type InternalTaskListProjection } from '../../internalTasks/listProjection.js';
 import { TRIAGE_PR_VIEW_INVENTORY_V1 } from './viewInventory.js';
 
 /**
@@ -84,6 +84,27 @@ export type TriageListItemV1 = Readonly<{
   locator?: TriageEntryLocatorV1 | null;
   /** On the Tasks lens: the task's shared status category, the source's own status word and its live relations. */
   task?: TriageListTaskFactsV1 | null;
+  issueWork?: TriageListIssueWorkV1;
+}>;
+
+type OutsideWorkFacts = Pick<InternalTaskListProjection['entries'][number], 'about' | 'outsideWorkOutcome'>;
+type OutsideWorkReader = (key: string) => OutsideWorkFacts | undefined;
+
+export function readTriageIssueWorkLabelV1(outcome: OutsideWorkFacts['outsideWorkOutcome'], text: PluginTranslate): string | null {
+  if (outcome === 'merged') return text('plugins.triage.stands.merged', 'Merged');
+  if (outcome === 'accepted') return text('plugins.triage.stands.accepted', 'Accepted');
+  return null;
+}
+
+/** Several Tasks about one outside issue stand in one row. What changes a Task waits until the person has chosen which. */
+export function readTriageRowHoldsSeveralTasksV1(item: Pick<TriageListItemV1, 'row' | 'issueWork'>): boolean {
+  return isInternalTaskReferenceV1(item.row.entryRef) && (item.issueWork?.tasks.length ?? 0) > 1;
+}
+
+export type TriageListIssueWorkV1 = Readonly<{
+  about: NonNullable<OutsideWorkFacts['about']>;
+  tasks: readonly Readonly<{ entryRef: TriageListRowV1['entryRef']; title: string; status: string | null; jobTitle?: string }>[];
+  outcome?: OutsideWorkFacts['outsideWorkOutcome'];
 }>;
 
 /** A task row's status and relation facts, read from the source's live snapshot (never stored by Happier). */
@@ -238,6 +259,7 @@ export function planTriageListItemsV1(input: Readonly<{
     urgency?: Readonly<{ nowMs: number; locale: string; text: PluginTranslate }>;
     isTask: (entryRef: TriageListRowV1['entryRef']) => boolean;
     isGroupTask?: (key: string) => boolean;
+    outsideWorkOf?: OutsideWorkReader;
     /** The row of the job a Task stands in; the everyday list says a job once and leaves its Tasks to its page. */
     jobRowOf?: (key: string) => TriageListRowV1 | null;
     /** A job's Tasks through every phase; `completed` only when the reader sees all of them. */
@@ -343,13 +365,17 @@ export function planTriageListItemsV1(input: Readonly<{
       locator: projected === null ? null : readTriageSelectedObservationV1(projected)?.observation.locator ?? null,
     });
   });
+  const workInListedJobs: TriageListItemV1[] = [];
+  const outsideWorkOf = input.tasks?.outsideWorkOf;
   for (const windowRow of input.rows) {
     if (!included(windowRow.entryRef, windowRow)) continue;
     const row = projectTriageWindowRow(windowRow, pinIndex, input.display);
-    if (row.pinned || standsInListedJob(row.key, windowRow) || input.removedKeys?.includes(row.key)) continue;
+    if (row.pinned || input.removedKeys?.includes(row.key)) continue;
+    const inListedJob = standsInListedJob(row.key, windowRow);
+    if (inListedJob && outsideWorkOf?.(row.key)?.about === undefined) continue;
     const shown = projectTaskRow(row, windowRow);
     const statusGroup = statusGroupOf(windowRow, row.key);
-    items.push(Object.freeze({
+    (inListedJob ? workInListedJobs : items).push(Object.freeze({
       key: row.key,
       ...shown,
       group: statusGroup,
@@ -360,6 +386,7 @@ export function planTriageListItemsV1(input: Readonly<{
       locator: readTriageSelectedObservationV1(windowRow)?.observation.locator ?? null,
     }));
   }
+  if (outsideWorkOf !== undefined) groupOutsideWork(items, workInListedJobs, outsideWorkOf, key => input.tasks?.jobRowOf?.(key));
   if (input.lens?.sort === undefined && input.tasks?.personalOrder !== undefined) {
     const rankOf = indexTriagePersonalTaskOrderV1(input.tasks.personalOrder, input.tasks.personalAccountId);
     const groups = new Map<TriageListGroupIdV1, { slots: number[]; items: { item: TriageListItemV1; rank: number }[] }>();
@@ -381,7 +408,7 @@ export function planTriageListItemsV1(input: Readonly<{
       const due = item.task == null ? null : readTriageTaskDueV1(item.task.dueDate, item.task.category, locale, nowMs, text);
       const needsYou = agentStatesOf(item.key).some(state => state.workStatus.bucket === 'needs_you');
       return [item.key, needsYou ? 0 : due?.tone === 'danger' ? 1 : due?.tone === 'warning' ? 2
-        : item.task?.category === 'started' ? 3 : 4] as const;
+        : item.statusGroup === 'started' ? 3 : 4] as const;
     }));
     items.sort((left, right) => ranks.get(left.key)! - ranks.get(right.key)!);
   }
@@ -397,6 +424,7 @@ export function planTriageListItemsV1(input: Readonly<{
       ? prior.row : item.row;
     if (row === prior.row && item.group === prior.group && item.statusGroup === prior.statusGroup && item.summary === prior.summary
       && item.locator === prior.locator
+      && samePlainValue(item.issueWork, prior.issueWork)
       && sameTaskFacts(item.task, prior.task)
       && sameSignal(item.signal, prior.signal)
       && sameAgentStatus(item.agent, prior.agent)) return prior;
@@ -404,6 +432,64 @@ export function planTriageListItemsV1(input: Readonly<{
   });
   return retained.length === previous.length && retained.every((item, index) => item === previous[index])
     ? previous : Object.freeze(retained);
+}
+
+// Group the rows the current lens admitted. Hidden job members can supply choices for a
+// visible issue, but do not add another row beside the job on their own.
+function groupOutsideWork(
+  visible: TriageListItemV1[],
+  jobMembers: readonly TriageListItemV1[],
+  workOf: OutsideWorkReader,
+  jobOf: (key: string) => TriageListRowV1 | null | undefined,
+) {
+  type Work = Readonly<{ item: TriageListItemV1; facts: OutsideWorkFacts }>;
+  const issueKeyByTask = new Map<string, string>();
+  const workByIssue = new Map<string, { about: TriageListIssueWorkV1['about']; work: Work[] }>();
+  for (const item of [...visible, ...jobMembers]) {
+    const facts = workOf(item.key);
+    if (facts?.about === undefined) continue;
+    const issueKey = triageEntryRowKey(facts.about);
+    const bucket = workByIssue.get(issueKey) ?? { about: facts.about, work: [] };
+    bucket.work.push({ item, facts });
+    workByIssue.set(issueKey, bucket);
+    issueKeyByTask.set(item.key, issueKey);
+  }
+  if (workByIssue.size === 0) return;
+  const itemsByKey = new Map(visible.map(item => [item.key, item] as const));
+  const openGroups: readonly TriageListItemV1['statusGroup'][] = ['started', 'unstarted', 'backlog'];
+  const emitted = new Set<string>();
+  let write = 0;
+  for (const item of visible) {
+    const issueKey = issueKeyByTask.get(item.key) ?? item.key;
+    const bucket = workByIssue.get(issueKey);
+    if (bucket === undefined) {
+      visible[write++] = item;
+      continue;
+    }
+    if (emitted.has(issueKey)) continue;
+    emitted.add(issueKey);
+    const source = itemsByKey.get(issueKey);
+    const open = bucket.work.reduce<TriageListItemV1 | undefined>((best, member) => {
+      const rank = openGroups.indexOf(member.item.statusGroup);
+      return rank !== -1 && (best === undefined || rank < openGroups.indexOf(best.statusGroup)) ? member.item : best;
+    }, undefined);
+    // What the person pinned stays pinned, and its Unpin stays with it.
+    const pinned = [source, ...bucket.work.map(member => member.item)].find(member => member?.row.pinned === true);
+    const primary = pinned ?? source ?? (open !== undefined && itemsByKey.has(open.key) ? open : item);
+    const statusGroup = open?.statusGroup ?? primary.statusGroup;
+    const outcome = open === undefined
+      ? bucket.work.find(member => member.facts.outsideWorkOutcome === 'merged')?.facts.outsideWorkOutcome
+        ?? bucket.work.find(member => member.facts.outsideWorkOutcome !== undefined)?.facts.outsideWorkOutcome
+      : undefined;
+    visible[write++] = Object.freeze({ ...primary, statusGroup, group: primary.row.pinned ? 'pinned' : statusGroup,
+      issueWork: { about: bucket.about, ...(outcome === undefined ? {} : { outcome }),
+        tasks: bucket.work.map(({ item: member }) => {
+          const jobTitle = jobOf(member.key)?.content?.outcome.snapshot.title;
+          return { entryRef: member.row.entryRef, title: member.row.title, status: member.task?.statusLabel ?? null,
+            ...(jobTitle === undefined ? {} : { jobTitle }) };
+        }) } });
+  }
+  visible.length = write;
 }
 
 function samePlainValue(left: unknown, right: unknown): boolean {

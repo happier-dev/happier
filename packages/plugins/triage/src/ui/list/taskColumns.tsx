@@ -6,7 +6,7 @@ import type { TriageEntryRefV1, TriageEntryRelationsV1 } from '@happier-dev/tria
 import { readTriageUnseenTaskWaitLabelV1 } from '../detail/job/jobWords.js';
 import type { TodoReadinessV1 } from '@happier-dev/plugin-sdk/protocol';
 import { TriageTaskStatusLabel } from '../detail/taskFields.js';
-import type { TriageListItemV1 } from './sections.js';
+import { readTriageIssueWorkLabelV1, type TriageListItemV1 } from './sections.js';
 
 function TaskOwner({ item, text, personName }: Readonly<{ item: TriageListItemV1; text: PluginTranslate; personName?: ReadonlyMap<string, string> | undefined }>) {
   const self = useAccountActorName({ kind: 'self' });
@@ -47,7 +47,11 @@ export function createTriageTaskColumnsV1(input: Readonly<{
   type Field = NonNullable<CollectionAnatomy<TriageListItemV1>['fields']>[number];
   const status: Field = {
     key: 'status', title: text('plugins.triage.tasks.column.status', 'Status'), leading: true, minWidth: 104, priority: 3,
-    render: item => <TriageTaskStatusLabel entryRef={item.row.entryRef} statusLabel={item.task?.statusLabel ?? null} />,
+    render: item => {
+      const status = <TriageTaskStatusLabel entryRef={item.row.entryRef} statusLabel={item.task?.statusLabel ?? null} />;
+      const outcome = readTriageIssueWorkLabelV1(item.issueWork?.outcome, text);
+      return outcome === null ? status : <Row gap="xsmall" align="center">{status}<Text variant="meta" tone="muted" value={`· ${outcome}`} numberOfLines={1} /></Row>;
+    },
   };
   if (audience === 'agents') return [status, {
     key: 'agent', title: text('plugins.triage.surface.column.agent', 'Agent'), leading: true, minWidth: 224, priority: 3,

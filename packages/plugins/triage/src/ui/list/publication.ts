@@ -15,6 +15,7 @@ export function createTriageListPublicationV1() {
   let items: readonly TriageListItemV1[] = [];
   let byKey = new Map<string, TriageListItemV1 | undefined>();
   let revision = 0;
+  let issueWorkKeys = new Set<string>();
 
   function rebuild() {
     items = planner?.(snapshot?.window?.rows ?? [], items) ?? [];
@@ -35,13 +36,20 @@ export function createTriageListPublicationV1() {
     synchronize(next: TriageListWindowSnapshotV1, change?: TriageListWindowChangeV1) {
       if (snapshot === next) return;
       const previousWindow = snapshot?.window;
+      const taskFactsChanged = snapshot?.taskProjection !== next.taskProjection;
       snapshot = next;
+      const previousIssueWorkKeys = issueWorkKeys;
+      if (taskFactsChanged) {
+        issueWorkKeys = new Set((next.taskProjection?.entries ?? []).flatMap(entry => entry.about === undefined ? []
+          : [triageEntryRowKey(entry.entryRef), triageEntryRowKey(entry.about)]));
+      }
+      const issueFactsChanged = taskFactsChanged && (previousIssueWorkKeys.size > 0 || issueWorkKeys.size > 0);
       if (change === undefined) {
-        if (previousWindow !== next.window) rebuild();
+        if (previousWindow !== next.window || issueFactsChanged) rebuild();
         revision += 1;
         return;
       }
-      if (change.structureChanged) {
+      if (change.structureChanged || issueFactsChanged || change.changedRows.some(row => issueWorkKeys.has(triageEntryRowKey(row.entryRef)))) {
         rebuild();
         revision += 1;
         return;

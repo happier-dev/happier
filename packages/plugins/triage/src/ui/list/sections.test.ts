@@ -12,6 +12,7 @@ import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '../../internalT
 import { internalTaskStateV1 } from '../../internalTasks/source.js';
 import {
   planTriageListItemsV1,
+  readTriageRowHoldsSeveralTasksV1,
   readTriageListGroupV1,
   readTriageSharedGroupReasonsV1,
   type TriageListItemV1,
@@ -80,6 +81,48 @@ function byGroup(items: readonly TriageListItemV1[]): Readonly<Record<string, re
 }
 
 describe('the PRs & Issues grouping axis', () => {
+  it('groups readable work by full outside address and removes only the addressed Task', () => {
+    const issue = row('42', { kindId: 'issue', state: { presentation: 'resolved' }, lane: CORPUS_LANE.done });
+    const otherIssue = { ...issue, entryRef: { ...issue.entryRef, collisionScope: 'another-repo' } };
+    const task = (id: string, state: 'started' | 'completed') => ({
+      ...row(id, { kindId: 'task', state: internalTaskStateV1(state) }),
+      entryRef: { source: INTERNAL_TASK_SOURCE_V1, kindId: 'task', collisionScope: 'personal', entryId: id },
+    });
+    const open = task('open', 'started');
+    const done = task('done', 'completed');
+    const other = task('other', 'started');
+    const separate = task('separate', 'started');
+    const work = new Map([
+      [triageEntryRowKey(open.entryRef), { about: issue.entryRef }],
+      [triageEntryRowKey(done.entryRef), { about: issue.entryRef, outsideWorkOutcome: 'accepted' as const }],
+      [triageEntryRowKey(other.entryRef), { about: otherIssue.entryRef }],
+    ]);
+    const input = {
+      rows: [issue, open, done, otherIssue, other, separate], pins: [],
+      workflowSubjectOf: pullRequests,
+      tasks: { audience: 'everyone' as const, isTask: () => true, hasSessions: () => false,
+        outsideWorkOf: (key: string) => work.get(key) },
+    };
+    const items = planTriageListItemsV1(input);
+    expect(items.map(item => item.row.entryRef)).toEqual([issue.entryRef, otherIssue.entryRef, separate.entryRef]);
+    expect(items[0]).toMatchObject({ statusGroup: 'started', issueWork: { tasks: [{ entryRef: open.entryRef }, { entryRef: done.entryRef }] } });
+    expect(items[1]).toMatchObject({ issueWork: { tasks: [{ entryRef: other.entryRef }] } });
+    const afterRemoval = planTriageListItemsV1({ ...input, removedKeys: [triageEntryRowKey(open.entryRef)] });
+    expect(afterRemoval[0]).toMatchObject({ statusGroup: 'completed', issueWork: { outcome: 'accepted', tasks: [{ entryRef: done.entryRef }] } });
+
+    // A Task-only result still carries the qualified group, without adding the filtered source row.
+    const search = planTriageListItemsV1({ ...input, rows: [done, open, other, separate] });
+    expect(search.map(item => item.row.entryRef)).toEqual([open.entryRef, other.entryRef, separate.entryRef]);
+    // Which of the two a change means is the person's choice; one Task or the issue itself leaves no doubt.
+    expect(search.map(readTriageRowHoldsSeveralTasksV1)).toEqual([true, false, false]);
+    expect(items.map(readTriageRowHoldsSeveralTasksV1)).toEqual([false, false, false]);
+
+    // A pinned Task stays in Pinned although the issue and an open Task stand beside it.
+    const pinned = planTriageListItemsV1({ ...input,
+      pins: [{ ...pin('done', 'done'), entryRef: done.entryRef }] });
+    expect(pinned.filter(item => item.issueWork?.tasks.length === 2).map(item => [item.row.entryRef, item.group]))
+      .toEqual([[done.entryRef, 'pinned']]);
+  });
   it('applies the active query and facets to unread pins and exact reads outside the window', () => {
     const input = { rows: [], pins: [pin('unread', 'Repair login'), pin('read', 'Old name')],
       readRows: [row('read', { lane: CORPUS_LANE.done })], workflowSubjectOf: pullRequests,

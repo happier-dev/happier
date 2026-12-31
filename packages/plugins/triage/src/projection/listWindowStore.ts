@@ -1767,7 +1767,9 @@ function openListWindowScope(
                     entries.push({ ...entry,
                         ...(previousEntry?.groupTask === undefined ? {} : { groupTask: previousEntry.groupTask }),
                         ...(previousEntry?.job === undefined ? {} : { job: previousEntry.job }),
-                        ...(previousEntry?.jobTasks === undefined ? {} : { jobTasks: previousEntry.jobTasks }) });
+                        ...(previousEntry?.jobTasks === undefined ? {} : { jobTasks: previousEntry.jobTasks }),
+                        ...(previousEntry?.about === undefined ? {} : { about: previousEntry.about }),
+                        ...(previousEntry?.outsideWorkOutcome === undefined ? {} : { outsideWorkOutcome: previousEntry.outsideWorkOutcome }) });
                 }
                 lane.taskProjection = { ...taskProjection, entries };
             };

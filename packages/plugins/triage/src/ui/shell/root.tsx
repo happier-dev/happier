@@ -116,6 +116,7 @@ import {
   TRIAGE_LIST_GROUPS_V1,
   planTriageListItemsV1,
   triageReviewGroupAxis,
+  readTriageRowHoldsSeveralTasksV1,
   readTriageSharedGroupReasonsV1,
   readTriageTaskBlockerNameV1,
   type TriageListGroupIdV1,
@@ -538,6 +539,8 @@ function sameTriageSourceFailureFacts(a: TriageSourceFailureV1 | undefined, b: T
     && a.retryNotBeforeMs === b.retryNotBeforeMs);
 }
 
+const standsForOneEntry = (item: TriageListItemV1) => !readTriageRowHoldsSeveralTasksV1(item);
+
 export function TriageListShell(props: TriageListShellProps = {}): React.ReactElement {
   const hostApi = usePluginHostApi();
   const dataClient = usePluginUiDataClientOrNull();
@@ -874,6 +877,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
           display: { text, stale: listedStale, ...(staleCompletedAtMs === undefined ? {} : { completedAtMs: staleCompletedAtMs }) },
           ...(taskAudience === undefined ? {} : { tasks: {
             audience: taskAudience,
+            outsideWorkOf: key => taskEntriesByKey.get(key),
             isGroupTask: key => taskEntriesByKey.get(key)?.groupTask === true,
             jobTasksOf: key => taskEntriesByKey.get(key)?.jobTasks,
             jobRowOf: key => {
@@ -1191,6 +1195,13 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     const action = readRowActivation(key);
     if (action !== null) applyLensEdit(action, 'selection');
   }, [applyLensEdit, readRowActivation]);
+
+  const openWorkTaskRef = React.useRef<(entryRef: TriageEntryRefV1) => void>(() => {});
+  openWorkTaskRef.current = entryRef => {
+    const action = readEntryActivation(entryRef);
+    if (action?.kind === 'rowActivated') applyLensEdit(action, 'selection');
+  };
+  const openWorkTask = React.useCallback((entryRef: TriageEntryRefV1) => openWorkTaskRef.current(entryRef), []);
 
   // The exact Task route has a setup-free Account binding. The stored roster
   // owns other connections and list demand, and may settle after this detail.
@@ -2366,13 +2377,13 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   const onTaskDeleted = React.useCallback((key: string) => taskDeletedRef.current(key), []);
   /** The shared row facts the Collection's rows read: Pin/Unpin, and the one open path (the peek's Open). */
   const rowEnvironment = React.useMemo(
-    () => ({ handlers: rowPinHandlers, onOpen: onCollectionOpenChange, onTaskApplied: refresh, onTaskDeleted, beforeTaskDelete,
+    () => ({ handlers: rowPinHandlers, onOpen: onCollectionOpenChange, openWorkTask, onTaskApplied: refresh, onTaskDeleted, beforeTaskDelete,
       ...(takeAction === undefined ? {} : { take: { disabled: isSelecting, onTake: takeTask,
         // A Task shared for viewing offers no transitions, so nothing to take.
         canTake: (item: TriageListItemV1) => (item.task?.transitions?.length ?? 0) > 0
           && (item.task?.readiness?.ready === true
             || (releasedClaims.has(item.key) && readInternalTaskStartBlockV1(item.task?.readiness) === undefined)) } }) }),
-    [beforeTaskDelete, isSelecting, onCollectionOpenChange, onTaskDeleted, refresh, releasedClaims, rowPinHandlers, takeAction, takeTask],
+    [beforeTaskDelete, isSelecting, onCollectionOpenChange, openWorkTask, onTaskDeleted, refresh, releasedClaims, rowPinHandlers, takeAction, takeTask],
   );
   const itemAnatomy = useTriageListAnatomyV1({
     readSourceDescriptor,
@@ -3546,6 +3557,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
               // The rows this page narrowed away are HIDDEN, not gone. The shared owner cannot tell the
               // difference on its own here, because the narrowing happened before a row ever reached it.
               retainedSelectionKeys: retainedBulkKeys,
+              isItemSelectable: standsForOneEntry,
             },
           }}
           {...((state.kind === 'configureSources' || empty?.kind === 'taskFirstRun') && rowCount === 0 && surface.search.query === ''

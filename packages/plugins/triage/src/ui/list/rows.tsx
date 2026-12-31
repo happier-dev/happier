@@ -25,7 +25,7 @@ import {
   type TextTone,
 } from '@happier-dev/plugin-ui';
 import { useTriageAssigneeDirectory } from '@happier-dev/triage-sources/ui';
-import { formatTriageCompactAgeV1, formatTriageTimestampV1, resolveTriageRowFactStatusToneV1 } from '@happier-dev/triage-protocol/v1';
+import { formatTriageCompactAgeV1, formatTriageTimestampV1, presentTriageStatusWordV1, resolveTriageRowFactStatusToneV1 } from '@happier-dev/triage-protocol/v1';
 
 import type { TriageListDisplayRowV1 } from '../marks/pinnedRows.js';
 import type { TriageSourceDescriptorV1, TriageSourceKindGlyphV1, TriageSourceWorkflowSubjectV1 } from '@happier-dev/triage-protocol/v1';
@@ -36,7 +36,7 @@ import {
   readTriageEntryGlyphV1,
   type TriageEntryDisplayTextV1,
 } from '../window/entryDisplay.js';
-import { readTriageTaskBlockerNameV1, type TriageListGroupIdV1, type TriageListItemV1, type TriageListRowSignalV1, type TriageListTaskFactsV1 } from './sections.js';
+import { readTriageIssueWorkLabelV1, readTriageRowHoldsSeveralTasksV1, readTriageTaskBlockerNameV1, type TriageListGroupIdV1, type TriageListItemV1, type TriageListRowSignalV1, type TriageListTaskFactsV1 } from './sections.js';
 import { TriageTaskRowStatusControl, TriageTaskStatusDropEditor, useTriageTaskStatusLabel } from '../detail/taskFields.js';
 import { TriageTaskStopped } from '../detail/TaskStopped.js';
 import { useTriageTaskPause } from '../detail/useTaskPause.js';
@@ -294,6 +294,7 @@ export type TriageListRowEnvironmentV1 = Readonly<{
   handlers: TriageRowPinHandlersV1;
   /** Opens the entry exactly as a row press does (the peek's Open). */
   onOpen: (key: string) => void;
+  openWorkTask?: (entryRef: TriageListItemV1['row']['entryRef']) => void;
   onTaskApplied?: () => void | Promise<void>;
   onTaskDeleted?: (key: string) => void | Promise<void>;
   beforeTaskDelete?: (title: string) => Promise<boolean>;
@@ -309,6 +310,28 @@ function useTriageListRowEnvironment(): TriageListRowEnvironmentV1 {
   return environment;
 }
 
+export function triageIssueWorkMenuV1(
+  item: TriageListItemV1,
+  text: PluginTranslate,
+  open: (entryRef: TriageListItemV1['row']['entryRef']) => void,
+) {
+  const choices = item.issueWork?.tasks.flatMap(task => {
+    const key = triageEntryRowKey(task.entryRef);
+    // The row's own Task needs no second way in, unless it is one of several to choose from.
+    if (key === item.key && !readTriageRowHoldsSeveralTasksV1(item)) return [];
+    const status = task.status === null ? null : presentTriageStatusWordV1(task.status, text);
+    const subtitle = [task.jobTitle, status].filter(Boolean).join(' · ');
+    return [{ action: { id: `open-work:${key}`, label: task.title, ...(subtitle === '' ? {} : { subtitle }) }, entryRef: task.entryRef }];
+  }) ?? [];
+  return {
+    actions: choices.map(choice => choice.action),
+    select: (id: string) => {
+      const choice = choices.find(choice => choice.action.id === id);
+      if (choice !== undefined) open(choice.entryRef);
+    },
+  };
+}
+
 /**
  * The row's own controls beside its press target, which is the one Pin/Unpin affordance per row, offered through
  * the public secondary-action owner for every row (a pin this mount never materialized included).
@@ -318,18 +341,19 @@ function useTriageListRowEnvironment(): TriageListRowEnvironmentV1 {
  */
 export function useTriageListRowActions(item: TriageListItemV1): CollectionRowActions {
   const { row } = item;
-  const { handlers, take, onTaskApplied, onTaskDeleted, beforeTaskDelete } = useTriageListRowEnvironment();
+  const { handlers, openWorkTask, take, onTaskApplied, onTaskDeleted, beforeTaskDelete } = useTriageListRowEnvironment();
   const host = usePluginHostApi();
   const viewerAccountId = useSurfaceContext().accountScope?.accountId;
   const readiness = item.task?.readiness;
   const paused = readiness?.ready === false && readiness.reason === 'on_hold';
   const holder = paused ? readiness.taskId : row.entryRef.entryId;
-  const owner = row.materialized && isPersonalTaskReferenceV1(row.entryRef, viewerAccountId);
+  const severalTasks = readTriageRowHoldsSeveralTasksV1(item);
+  const owner = !severalTasks && row.materialized && isPersonalTaskReferenceV1(row.entryRef, viewerAccountId);
   const writable = onTaskApplied !== undefined && readiness !== undefined && isInternalTaskReferenceV1(row.entryRef)
     && (owner || (item.task?.transitions?.length ?? 0) > 0);
   const terminal = row.lifecyclePresentation === 'resolved' || row.lifecyclePresentation === 'closed'
     || (readiness?.ready === false && readiness.reason === 'task_terminal');
-  const pauseAction = !writable ? null
+  const pauseAction = severalTasks || !writable ? null
     : paused ? owner || holder === row.entryRef.entryId ? TASK_ALLOW_ACTION : null : terminal ? null : TASK_PAUSE_ACTION;
   // `{title}` interpolation is why these cannot go through `secondaryActions[].labelKey`: those resolve without
   // a values argument, so a placeholder would reach the reader verbatim.
@@ -343,11 +367,14 @@ export function useTriageListRowActions(item: TriageListItemV1): CollectionRowAc
     },
   });
   const taskDeletion = useTriageTaskDeletion(row.entryRef, row.title, () => onTaskDeleted?.(row.key), beforeTaskDelete);
-  const onTake = take?.canTake(item) === true ? take.onTake : undefined;
+  const onTake = !severalTasks && take?.canTake(item) === true ? take.onTake : undefined;
   const takeDisabled = take?.disabled === true;
+  const workMenu = React.useMemo(() => openWorkTask === undefined ? null : triageIssueWorkMenuV1(item, text, openWorkTask),
+    [item, openWorkTask, text]);
   const busy = useTriageRowBusy(handlers, row.key);
   const disabled = handlers.unavailableReason !== null;
   const onSecondaryAction = React.useCallback((actionId: string) => {
+    workMenu?.select(actionId);
     if (actionId === PIN_ACTION_ID) handlers.onSetPinned(row);
     if (actionId === TAKE_ACTION_ID) onTake?.(row.key);
     if (actionId === pauseAction || (actionId === TASK_DELETE_ACTION && owner && onTaskDeleted !== undefined)) {
@@ -357,7 +384,7 @@ export function useTriageListRowActions(item: TriageListItemV1): CollectionRowAc
         if (failure !== null) return host.notify(taskWriteMessage(text, failure), { severity: 'warning' });
       }).catch(() => undefined);
     }
-  }, [handlers, host, onTake, onTaskDeleted, owner, pauseAction, row, taskDeletion, taskPause, text]);
+  }, [handlers, host, onTake, onTaskDeleted, owner, pauseAction, row, taskDeletion, taskPause, text, workMenu]);
   return React.useMemo(() => ({
     busy,
     ...(onTake === undefined ? {} : { accessory: (
@@ -379,12 +406,12 @@ export function useTriageListRowActions(item: TriageListItemV1): CollectionRowAc
     }), ...(pauseAction === null ? [] : [{ id: pauseAction, label: taskLifecycleLabel(text, pauseAction), disabled: taskPause.busy,
       ...(pauseAction === TASK_PAUSE_ACTION ? { subtitle: taskPauseSubtitle(text) } : {}) }]),
       ...(!owner || onTaskDeleted === undefined ? [] : [{ id: TASK_DELETE_ACTION,
-        label: taskLifecycleLabel(text, TASK_DELETE_ACTION), disabled: taskDeletion.busy }])],
+        label: taskLifecycleLabel(text, TASK_DELETE_ACTION), disabled: taskDeletion.busy }]), ...(workMenu?.actions ?? [])],
     // Kept as an explicit override: plugin-ui's default resolves against the MOUNTED plugin's catalog, which
     // Triage does not declare, so dropping this would degrade to English rather than inherit a translation.
     secondaryActionAccessibilityLabel: text('plugins.triage.surface.row.moreActions', 'More actions for {title}', { title: row.title }),
     onSecondaryAction,
-  }), [busy, disabled, onSecondaryAction, onTake, onTaskDeleted, owner, pauseAction, row.key, row.pinned, row.title, takeDisabled, taskDeletion.busy, taskPause.busy, text]);
+  }), [busy, disabled, onSecondaryAction, onTake, onTaskDeleted, owner, pauseAction, row.key, row.pinned, row.title, takeDisabled, taskDeletion.busy, taskPause.busy, text, workMenu]);
 }
 
 /** The peek: the source's own summary, what the row already knows, and what a reader does next. */
@@ -575,7 +602,9 @@ function TriageTaskRowWhere({ item, pinned }: Readonly<{ item: TriageListItemV1;
   const text = usePluginTranslation();
   const tasks = item.task?.jobProgress;
   // The group above already says a job's status, so its line says how far it is.
-  const trail = tasks === undefined ? label : text('plugins.triage.tasks.progress.done', '{completed} of {total}', tasks);
+  const outcome = readTriageIssueWorkLabelV1(item.issueWork?.outcome, text);
+  const trail = tasks === undefined ? [label, outcome].filter(Boolean).join(' · ') || null
+    : text('plugins.triage.tasks.progress.done', '{completed} of {total}', tasks);
   return <TriageRowWhere source={item.row.entryRef.source} label={place} keep={designation} trail={trail} pinned={pinned} />;
 }
 
@@ -796,7 +825,7 @@ export function useTriageListAnatomyV1(input: Readonly<{
     const statusControl = (item: TriageListItemV1) => {
       const task = item.task ?? null;
       const { row, locator } = item;
-      if (task === null || task.category === null || !task.transitions?.length
+      if (task === null || readTriageRowHoldsSeveralTasksV1(item) || task.category === null || !task.transitions?.length
         || row.stale || row.sourceInstanceId === null || locator == null) return null;
       return <TriageTaskRowStatusControl task={task} onApplied={onTaskApplied} sourceName={descriptorOf(item)?.displayName}
         address={{ entryRef: row.entryRef, sourceInstanceId: row.sourceInstanceId, lastKnownLocator: locator }} />;
@@ -806,10 +835,11 @@ export function useTriageListAnatomyV1(input: Readonly<{
         const { row, locator } = item;
         if (!row.materialized || row.sourceInstanceId === null || locator == null) return children;
         if (widgetTaskPresentation === 'list') return children;
+        const severalTasks = readTriageRowHoldsSeveralTasksV1(item);
         const encodedKey = encodedKeyOf(item);
         const { sessionDropInput, dragReference } = readWrapData(item, row.sourceInstanceId, locator);
         if (widgetTaskPresentation) {
-          if (row.stale || !item.task?.transitions?.length) return children;
+          if (severalTasks || row.stale || !item.task?.transitions?.length) return children;
           return <TriageStatusDragSource reference={dragReference} organizing onApplied={onTaskApplied}
             testID={`triage-entry-drag:${encodedKey}`}>{children}</TriageStatusDragSource>;
         }
@@ -841,7 +871,7 @@ export function useTriageListAnatomyV1(input: Readonly<{
               preview: { before: taskOrderCopy!.before, after: taskOrderCopy!.after, target: row.title },
               unavailableReason,
             }} testID={`triage-task-order-drop:${encodedKey}`}>
-            <DragSource
+            {severalTasks ? children : <DragSource
               sourceId={TRIAGE_ENTRY_DRAG_SOURCE_ID_V1}
               organizing={organizing}
               onDropOutcome={() => { if (personal) onTaskOrderOutcome?.(); else void onTaskApplied(); }}
@@ -849,7 +879,7 @@ export function useTriageListAnatomyV1(input: Readonly<{
               testID={`triage-entry-drag:${encodedKey}`}
             >
               {sessionTarget}
-            </DragSource>
+            </DragSource>}
           </DropTarget>
         );
       },

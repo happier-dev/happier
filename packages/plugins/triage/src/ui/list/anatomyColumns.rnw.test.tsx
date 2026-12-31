@@ -9,7 +9,7 @@ import { useHappierCollection } from '@happier-dev/plugin-ui/presentation';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { PluginUiPresentationHostProviderInternal, useOptionalPluginUiPresentationHost } from '../../../../../plugin-ui/src/presentationHost/context.js';
 
-import { planTriageListItemsV1, type TriageListItemV1 } from './sections.js';
+import { planTriageListItemsV1, readTriageRowHoldsSeveralTasksV1, type TriageListItemV1 } from './sections.js';
 import { testkitEntryRef, testkitObservation, testkitPresentOutcome, testkitSnapshot } from '../../corpus/testkit/observations.test-support.js';
 import { foldTriageListWindow, TRIAGE_LIST_DEFAULT_LENS_V1, triageEntryRowKey } from '../../projection/listWindow.js';
 // A mounted plugin renderer loads after its real declaration/registration entry.
@@ -17,7 +17,7 @@ import '../../manifest.js';
 import { TRIAGE_ROW_REASON_TEST_ID_V1, triageListRowTestId, useTriageListAnatomyV1 } from './rows.js';
 import { readTriageTaskDueV1 } from './taskColumns.js';
 import type { TriageListDisplayRowV1 } from '../marks/pinnedRows.js';
-import { INTERNAL_TASK_SOURCE_V1, isInternalTaskReferenceV1 } from '../../internalTasks/identity.js';
+import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1, isInternalTaskReferenceV1 } from '../../internalTasks/identity.js';
 import { internalTaskStateV1 } from '../../internalTasks/source.js';
 import { useTriageListSessionActivityV1 } from './useListSessionActivity.js';
 import { useTriagePaneMinimumWidthsV1 } from '../shell/usePaneMinimumWidths.js';
@@ -325,6 +325,45 @@ describe('PRs & Issues table columns', () => {
     expect([...store.getSnapshot().selectedKeys]).toEqual(['status-control', 'status-mark']);
     await act(async () => { store.exit(); });
     expect(statusControls()).toEqual([1, 0]);
+  });
+  it('lets a row be dragged, selected and changed only while it stands for one Task', async () => {
+    const base = testkitObservation();
+    const window = foldTriageListWindow({ observations: [{ ...base, entryRef: testkitEntryRef({ kindId: 'issue', entryId: 'issue' }) }],
+      lanes: [], configuredSourcesStatus: 'complete', activeSourceInstanceIds: [base.sourceInstanceId],
+      lens: TRIAGE_LIST_DEFAULT_LENS_V1, assembledAtMs: base.observedAtMs });
+    const [planned] = planTriageListItemsV1({ rows: window.rows, pins: [], workflowSubjectOf: () => 'issue',
+      tasks: { audience: 'everyone', isTask: () => true, hasSessions: () => false } });
+    const task = (id: string) => ({ source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(id) });
+    const row = (key: string, ids: readonly string[]): TriageListItemV1 => ({ ...planned!, key, locator: testkitPresentOutcome().locator,
+      row: { ...planned!.row, key, entryRef: task(ids[0]!), title: key, sourceInstanceId: base.sourceInstanceId },
+      task: { ...planned!.task!, category: 'unstarted', transitions: INTERNAL_TASK_DESCRIPTOR_V1.kinds[0]!.taskCapabilities!.transitions! },
+      issueWork: { about: planned!.row.entryRef, tasks: ids.map(id => ({ entryRef: task(id), title: id, status: 'To do' })) } });
+    const items = [row('one', ['a']), row('several', ['b', 'c'])];
+    const targetedContributions = taskTransitionContribution(INTERNAL_TASK_SOURCE_V1);
+    let store!: ListMultiSelectionStore;
+    await act(async () => {
+      const fixture = await createPluginUiTestkit({ identity: { instanceId: 'several-tasks', mountNonce: 'several-tasks' },
+        authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+        surface: defineUiSurface(() => {
+          const model = useHappierCollection({ items, keyOf: item => item.key, selection: 'multiple',
+            openKey: null, onOpenChange: () => undefined });
+          store = model.selectionStore!;
+          const anatomy = useTriageListAnatomyV1({ tasks: true });
+          return <Collection model={model} anatomy={anatomy} accessibilityLabel="Tasks" presentation="list" detail="none"
+            selection={{ multiple: { store, isItemSelectable: item => !readTriageRowHoldsSeveralTasksV1(item) } }} />;
+        }),
+        surfaceContext: createSurfaceContextFixture({ targetedContributions }), handlers: {},
+        adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true, ephemeralSharedScope: createTriageEphemeralSharedScopeFixture() }),
+      });
+      mounted.push(fixture);
+    });
+    const gridRow = (key: string) => document.querySelector<HTMLElement>(`[data-testid="triage-entry-row:${key}"]`)!.closest<HTMLElement>('[role="row"]')!;
+    const each = <Value,>(read: (row: HTMLElement) => Value) => ['one', 'several'].map(key => read(gridRow(key)));
+    expect(each(found => found.closest('[data-testid^="triage-entry-drag:"]') !== null)).toEqual([true, false]);
+    expect(each(found => found.querySelectorAll('[aria-label^="Change status"]').length)).toEqual([1, 0]);
+    await act(async () => { store.replaceWith('one'); });
+    await act(async () => { document.querySelector<HTMLElement>('[data-testid="triage-entry-row:several"]')!.click(); });
+    expect([...store.getSnapshot().selectedKeys]).toEqual(['one']);
   });
   it('renders the source’s Owner value and distinguishes unassigned from unknown', async () => {
     const base = testkitObservation();

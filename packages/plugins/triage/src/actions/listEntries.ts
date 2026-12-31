@@ -2,6 +2,7 @@ import { indexTriageAdmittedSourcesV1, readAccountDataSourceRecordsV1 } from '..
 import { admitSourceFacts } from '@happier-dev/triage-protocol/v1';
 import type { TriageDataActionContext, TriageDataActionHandler } from './dataContext.js';
 import { isPluginError, readPluginErrorRequestIdV1, type LoggerService, type PluginCancellationOptions, type TargetedContributionSnapshot } from '@happier-dev/plugin-sdk';
+import { readTodoReturnAcceptanceV1 } from '@happier-dev/plugin-sdk/protocol';
 import type { AdmittedTargetedOperationExecutionHandle } from '@happier-dev/plugin-sdk/actions';
 import {
     TriageListScopeUnitsResultV1Schema,
@@ -478,7 +479,7 @@ export async function assembleTriageListPass(
             if (!refKeys.has(keyOf(entryRef))) { refs.push(entryRef); refKeys.add(keyOf(entryRef)); }
         }
         const selectedIds = new Set(refs.filter(ref => ref.collisionScope === 'personal').map(ref => ref.entryId));
-        const statusFactsByEntry = new Map<string, Pick<InternalTaskListProjection['entries'][number], 'claim' | 'hasEarlierWork' | 'savedJobLeadSessionId'>>();
+        const statusFactsByEntry = new Map<string, Pick<InternalTaskListProjection['entries'][number], 'claim' | 'hasEarlierWork' | 'savedJobLeadSessionId' | 'about' | 'outsideWorkOutcome'>>();
         const groupTasks = new Set<string>();
         const jobFactsByEntry = new Map<string, Pick<InternalTaskListProjection['entries'][number], 'job' | 'jobTasks'>>();
         if (loadedTaskList !== null) {
@@ -500,7 +501,13 @@ export async function assembleTriageListPass(
                 ? { attemptBinding: task.attemptBinding, version: task.version,
                     ...(task.claimedAt === undefined ? {} : { claimedAt: task.claimedAt }) }
                 : undefined;
-            if (claim !== undefined || hasEarlierWork !== undefined || savedJobLeadSessionId !== undefined) statusFactsByEntry.set(key, {
+            const about = task.about;
+            const acceptance = about === undefined ? undefined : readTodoReturnAcceptanceV1(task);
+            const outsideWorkOutcome = acceptance?.pullRequest === 'merged' ? 'merged'
+                : acceptance?.by === undefined ? undefined : 'accepted';
+            if (claim !== undefined || hasEarlierWork !== undefined || savedJobLeadSessionId !== undefined || about !== undefined) statusFactsByEntry.set(key, {
+                ...(about === undefined ? {} : { about }),
+                ...(outsideWorkOutcome === undefined ? {} : { outsideWorkOutcome }),
                 ...(claim === undefined ? {} : { claim }), ...(hasEarlierWork === undefined ? {} : { hasEarlierWork }),
                 ...(savedJobLeadSessionId === undefined ? {} : { savedJobLeadSessionId }),
             });

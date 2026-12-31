@@ -739,13 +739,17 @@ describe('Tasks through a separately authored source and registered aggregate Ac
     });
     it('reports a saved result and keeps the linked Sessions in the real Tasks list response', async () => {
         const returner = { sessionId: 'earlier-session' };
+        const about = { source: { pluginId: 'happier.forge', localId: 'items' }, kindId: 'issue',
+            collisionScope: 'github.example/owner/repository', entryId: '42' };
         const returned = { id: 'returned', title: 'Review the work', state: 'ready_for_review', done: false,
-            createdAt: 1, updatedAt: 2, version: 2, lastReturned: { by: returner, version: 1 },
+            createdAt: 1, updatedAt: 2, version: 2, about, lastReturned: { by: returner, version: 1 },
             linkedSessions: { 'manual-session': { title: 'Manual link', linkedAt: 1 } },
         } as const;
         const taken = { ...returned, id: 'taken', state: 'started', version: 3, claimedAt: 3,
             attemptBinding: { sessionId: 'current-session' },
         } as const;
+        const accepted = { ...returned, id: 'accepted', state: 'completed', done: true,
+            returnAcceptances: [{ returnVersion: 1, acceptedBy: { kind: 'person', accountId: 'account' } }] } as const;
         const linked = { id: 'linked', title: 'Linked by hand', state: 'unstarted', done: false, createdAt: 1, updatedAt: 1, version: 1,
             linkedSessions: { 'manual-session': { title: 'Manual link', linkedAt: 1 } } } as const;
         // Handed over once; the next worker has let it go again.
@@ -767,12 +771,14 @@ describe('Tasks through a separately authored source and registered aggregate Ac
             const claimed = entries?.find(entry => entry.entryRef.entryId === 'taken');
             expect(claimed).toMatchObject({ claim: { attemptBinding: { sessionId: 'current-session' } } });
             expect(claimed?.hasEarlierWork).toBe(true);
+            expect(claimed?.about).toEqual(about);
+            expect(entries?.find(entry => entry.entryRef.entryId === 'accepted')).toMatchObject({ about, outsideWorkOutcome: 'accepted' });
             expect(entries?.find(entry => entry.entryRef.entryId === 'handed-over')).toMatchObject({ hasEarlierWork: true,
                 result: { links: expect.arrayContaining([expect.objectContaining({ sessionId: 'first-session' })]) } });
             expect(entries?.find(entry => entry.entryRef.entryId === 'linked')).not.toHaveProperty('hasEarlierWork');
         }, { machineUnavailable: true, initialTaskPage: true, accountTaskList: {
-            status: 'ok', scope: { serverId: 'home', accountId: 'account' }, todos: [returned, taken, linked, handedOver],
-            undoneOrder: ['returned', 'taken', 'linked', 'handed-over'], completedOrder: [],
+            status: 'ok', scope: { serverId: 'home', accountId: 'account' }, todos: [returned, taken, linked, handedOver, accepted],
+            undoneOrder: ['returned', 'taken', 'linked', 'handed-over'], completedOrder: ['accepted'],
         } });
     });
     it('sends the agent task lens completion boundary only to declared task kinds through admitted scan wiring', async () => {
