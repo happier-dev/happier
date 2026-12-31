@@ -3723,6 +3723,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.askTheAgentToAdd'
     | 'plugins.design.ui.askTheAgentToAdjust'
     | 'plugins.design.ui.askToUpdateIt'
+    | 'plugins.design.ui.asksYou'
     | 'plugins.design.ui.assetRoles'
     | 'plugins.design.ui.assets'
     | 'plugins.design.ui.attachedExpressions'
@@ -4400,6 +4401,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.lines'
     | 'plugins.design.ui.linkADesignSystemTo'
     | 'plugins.design.ui.linkCards'
+    | 'plugins.design.ui.linkHasYourQuestion'
     | 'plugins.design.ui.linkedDesignWorks'
     | 'plugins.design.ui.linkedFromTheImageStays'
     | 'plugins.design.ui.linkedTo'
@@ -4670,6 +4672,9 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.pdfIsRenderedOnA'
     | 'plugins.design.ui.pencil'
     | 'plugins.design.ui.people'
+    | 'plugins.design.ui.peopleHaveYourQuestion'
+    | 'plugins.design.ui.personHasThePhotos'
+    | 'plugins.design.ui.personHasYourQuestion'
     | 'plugins.design.ui.phone'
     | 'plugins.design.ui.photoTicked'
     | 'plugins.design.ui.photos'
@@ -4960,6 +4965,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.selectionColors'
     | 'plugins.design.ui.send'
     | 'plugins.design.ui.sendThisThreadToThe'
+    | 'plugins.design.ui.sendTo'
     | 'plugins.design.ui.sendToSocial'
     | 'plugins.design.ui.sending'
     | 'plugins.design.ui.sendingToThisSession'
@@ -5001,8 +5007,11 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.showToGuests'
     | 'plugins.design.ui.showTokensAs'
     | 'plugins.design.ui.showWhen'
+    | 'plugins.design.ui.showWholePhoto'
+    | 'plugins.design.ui.showsYou'
     | 'plugins.design.ui.sideBySide'
     | 'plugins.design.ui.signInToAHome'
+    | 'plugins.design.ui.signedInAnswer'
     | 'plugins.design.ui.single'
     | 'plugins.design.ui.singleOrBulk'
     | 'plugins.design.ui.size'
@@ -5446,6 +5455,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.with'
     | 'plugins.design.ui.work'
     | 'plugins.design.ui.wrap'
+    | 'plugins.design.ui.writeAboutThem'
     | 'plugins.design.ui.you'
     | 'plugins.design.ui.youCanStillDecideOn'
     | 'plugins.design.ui.youDoNotHaveEdit'
@@ -5455,6 +5465,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.youRefined'
     | 'plugins.design.ui.youStartedKeepImproving'
     | 'plugins.design.ui.youStoppedKeepImprovingDuring'
+    | 'plugins.design.ui.yourAnswer'
     | 'plugins.design.ui.yourDesignIsUnchanged'
     | 'plugins.design.ui.yourDesignPreferencesCouldNot'
     | 'plugins.design.ui.yourDesignSystemsCouldNot'
@@ -16358,6 +16369,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.askTheAgentToAdd",
   "plugins.design.ui.askTheAgentToAdjust",
   "plugins.design.ui.askToUpdateIt",
+  "plugins.design.ui.asksYou",
   "plugins.design.ui.assetRoles",
   "plugins.design.ui.assets",
   "plugins.design.ui.attachedExpressions",
@@ -17035,6 +17047,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.lines",
   "plugins.design.ui.linkADesignSystemTo",
   "plugins.design.ui.linkCards",
+  "plugins.design.ui.linkHasYourQuestion",
   "plugins.design.ui.linkedDesignWorks",
   "plugins.design.ui.linkedFromTheImageStays",
   "plugins.design.ui.linkedTo",
@@ -17305,6 +17318,9 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.pdfIsRenderedOnA",
   "plugins.design.ui.pencil",
   "plugins.design.ui.people",
+  "plugins.design.ui.peopleHaveYourQuestion",
+  "plugins.design.ui.personHasThePhotos",
+  "plugins.design.ui.personHasYourQuestion",
   "plugins.design.ui.phone",
   "plugins.design.ui.photoTicked",
   "plugins.design.ui.photos",
@@ -17595,6 +17611,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.selectionColors",
   "plugins.design.ui.send",
   "plugins.design.ui.sendThisThreadToThe",
+  "plugins.design.ui.sendTo",
   "plugins.design.ui.sendToSocial",
   "plugins.design.ui.sending",
   "plugins.design.ui.sendingToThisSession",
@@ -17636,8 +17653,11 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.showToGuests",
   "plugins.design.ui.showTokensAs",
   "plugins.design.ui.showWhen",
+  "plugins.design.ui.showWholePhoto",
+  "plugins.design.ui.showsYou",
   "plugins.design.ui.sideBySide",
   "plugins.design.ui.signInToAHome",
+  "plugins.design.ui.signedInAnswer",
   "plugins.design.ui.single",
   "plugins.design.ui.singleOrBulk",
   "plugins.design.ui.size",
@@ -18081,6 +18101,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.with",
   "plugins.design.ui.work",
   "plugins.design.ui.wrap",
+  "plugins.design.ui.writeAboutThem",
   "plugins.design.ui.you",
   "plugins.design.ui.youCanStillDecideOn",
   "plugins.design.ui.youDoNotHaveEdit",
@@ -18090,6 +18111,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.youRefined",
   "plugins.design.ui.youStartedKeepImproving",
   "plugins.design.ui.youStoppedKeepImprovingDuring",
+  "plugins.design.ui.yourAnswer",
   "plugins.design.ui.yourDesignIsUnchanged",
   "plugins.design.ui.yourDesignPreferencesCouldNot",
   "plugins.design.ui.yourDesignSystemsCouldNot",
