@@ -32,7 +32,7 @@ import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/act
 import { createSessionMessagesFixture, createToolCallMessageFixture } from '@/dev/testkit/fixtures/transcriptFixtures';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
-import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { configureConnectedServerSocketBoundary, deliverServerSocketUpdate, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { buildRealmQualifiedSessionCompanionPreferenceKey } from '@/components/sessions/companion/state/sessionCompanionPreferenceKey';
@@ -593,6 +593,7 @@ vi.mock('@/utils/system/fireAndForget', () => ({
 installDisconnectedServerSocketBoundary();
 vi.doUnmock('@/sync/domains/state/storage');
 vi.doUnmock('@/hooks/session/useDraft');
+const { sessionRuntimeObservations } = await import('@/sync/domains/session/sessionRuntimeObservation');
 const { storage: canonicalStorage } = await import('@/sync/domains/state/storage');
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
@@ -642,6 +643,7 @@ async function renderScreen(...args: Parameters<typeof renderCanonicalScreen>) {
   return { ...screen, update: async (element: React.ReactElement) => { applyShellFixtures(); await screen.update(element); } };
 }
 
+const CLOUD_RESUME_CASE = 'observes the Cloud transcript once when the stopped Session becomes active';
 const CLOUD_REFRESH_CASE = 'refreshes an already observed Cloud transcript without reopening the Session';
 const GUEST_PROFILE_PICK_CASE = 'lends and saves the guest profile when the pick omits its selection kind';
 const GUEST_PROFILE_PICK_HOME = 'srv_guest-profile-pick-home';
@@ -650,6 +652,7 @@ let answerGuestProfilePick: HeaderHomeRequest | undefined;
 const cloudObservations: SocketRpcRequestPayload[] = [];
 const cloudSockets: Array<Parameters<typeof configureConnectedServerSocketBoundary>[0]> = [];
 let cloudSocketReady = false;
+let cloudTranscriptAvailable = true;
 
 function configureCloudRefreshSocket(socket: Parameters<typeof configureConnectedServerSocketBoundary>[0]) {
   if (cloudSocketReady) configureConnectedServerSocketBoundary(socket);
@@ -663,7 +666,8 @@ function configureCloudRefreshSocket(socket: Parameters<typeof configureConnecte
     if (event === SOCKET_RPC_EVENTS.CALL && payload && typeof payload === 'object'
       && 'method' in payload && payload.method === `s1:${SESSION_RPC_METHODS.SESSION_CLOUD_TRANSCRIPT_OBSERVE_V1}`) {
       cloudObservations.push(payload as SocketRpcRequestPayload);
-      return { ok: true, result: { status: 'observed' } };
+      return { ok: true, result: cloudTranscriptAvailable
+        ? { status: 'observed' } : { status: 'unavailable', code: 'target_unavailable' } };
     }
     return await emitWithAck(event, payload);
   };
@@ -707,8 +711,9 @@ beforeEach(async ({ task }) => {
   cloudObservations.length = 0;
   cloudSockets.length = 0;
   cloudSocketReady = false;
+  cloudTranscriptAvailable = true;
   account = await restoreHeaderTestAccount(
-    task.name === CLOUD_REFRESH_CASE ? configureCloudRefreshSocket : undefined,
+    task.name === CLOUD_REFRESH_CASE || task.name.startsWith(CLOUD_RESUME_CASE) ? configureCloudRefreshSocket : undefined,
     task.name === GUEST_PROFILE_PICK_CASE ? GUEST_PROFILE_PICK_HOME : undefined,
   );
   await waitForHomeGovernance(() => {
@@ -863,6 +868,67 @@ describe('SessionView header action menu visibility', () => {
       await waitForHomeGovernance(() => expect(cloudObservations).toHaveLength(2));
       expect(canonicalStorage.getState().getSessionCloudTranscriptIssue('s1')).toBeNull();
     });
+  });
+
+  it.each([true, false])(`${CLOUD_RESUME_CASE} (vendor available: %s)`, async (vendorAvailable) => {
+    const stopped = sessionState.session;
+    mountedComposer.enabled = true;
+    onTestFinished(() => {
+      sessionState.session = stopped;
+      mountedComposer.enabled = false;
+    });
+    cloudTranscriptAvailable = false;
+    cloudSocketReady = true;
+    const sockets = cloudSockets.splice(0);
+    for (const socket of sockets) {
+      configureConnectedServerSocketBoundary(socket);
+      socket.connect();
+    }
+    const activeAt = Date.now();
+    sessionState.session = createSessionFixture({ ...stopped, serverId: account.home.id, encryptionMode: 'plain',
+      active: false, activeAt: activeAt - 1,
+      metadata: { ...stopped.metadata!, runtimeDescriptorV1: { v: 1, agentId: 'cursor', agent: { source: 'cloud' } } },
+    });
+    const screen = await renderSessionView(account.home.id);
+    const refresh = () => screen.findAllHostsByTestId('session.externalTranscript.loadIssue.retry');
+    await waitForHomeGovernance(() => {
+      expect(cloudObservations).toHaveLength(1);
+      expect(refresh()).toHaveLength(1);
+      expect(canonicalStorage.getState().sessions.s1?.active).toBe(false);
+    });
+
+    const publishActive = async (seq: number) => {
+      const updatedAt = activeAt + seq;
+      sessionState.session = { ...sessionState.session, active: true, activeAt: updatedAt };
+      await act(async () => {
+        for (const socket of sockets) deliverServerSocketUpdate(socket, {
+          id: `cloud-active-${seq}`, seq, createdAt: updatedAt,
+          body: { t: 'update-session', id: 's1', active: true, activeAt: updatedAt },
+        });
+      });
+      await waitForHomeGovernance(() => {
+        expect(sessionRuntimeObservations.read({ serverId: account.home.id, sessionId: 's1' })?.activeAt).toBe(updatedAt);
+      });
+    };
+
+    cloudTranscriptAvailable = vendorAvailable;
+    await publishActive(2);
+    await waitForHomeGovernance(() => {
+      expect(cloudObservations).toHaveLength(2);
+      expect(refresh()).toHaveLength(vendorAvailable ? 0 : 1);
+    });
+    await publishActive(3);
+    await flushHookEffects({ cycles: 4 });
+    expect(cloudObservations).toHaveLength(2);
+
+    if (!vendorAvailable) {
+      cloudTranscriptAvailable = true;
+      await screen.pressByTestIdAsync('session.externalTranscript.loadIssue.retry');
+      await waitForHomeGovernance(() => {
+        expect(cloudObservations).toHaveLength(3);
+        expect(refresh()).toHaveLength(0);
+      });
+    }
   });
 
   it('updates the focused Session only for its matched workspace reference', async () => {

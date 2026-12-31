@@ -4580,9 +4580,7 @@ class Sync {
                         fireAndForget(reader.refreshOwnKey(), { tag: 'Sync.onSessionVisible.ownerKeyRefresh' });
                     }
                 }
-                fireAndForget(this.observeCloudSessionTranscript(sessionId, demand), {
-                    tag: 'Sync.onSessionVisible.cloudTranscript',
-                });
+                this.observeVisibleCloudSessionTranscript(sessionId, demand);
                 if (address) this.observeRunningSessionDirectory(sessionId, address.serverId, demand);
             }
             // Opening a session grows the hydrated working set; bound it (coalesced sweep).
@@ -4722,6 +4720,25 @@ class Sync {
             refresh();
         }
 
+        private observeVisibleCloudSessionTranscript(sessionId: string, demand: AbortSignal): void {
+            if (this.embedSessionScope || demand.aborted) return;
+            const session = storage.getState().sessions[sessionId];
+            if (!session || !sessionUsesCloudRuntime(readSessionOwnerMetadataView(session))) return;
+            const isCurrent = this.createServerScopeGuard();
+            const observe = () => fireAndForget(this.observeCloudSessionTranscript(sessionId, demand), {
+                tag: 'Sync.onSessionVisible.cloudTranscript',
+            });
+            const unsubscribe = storage.subscribe((state, previous) => {
+                const next = state.sessions[sessionId];
+                if (next?.active === true && previous.sessions[sessionId]?.active !== true
+                    && next.serverId === session.serverId && isCurrent()) {
+                    observe();
+                }
+            }, { sessions: [sessionId] });
+            demand.addEventListener('abort', unsubscribe, { once: true });
+            observe();
+        }
+
         private observeCloudSessionTranscript = async (
             sessionId: string,
             demand: AbortSignal,
@@ -4749,7 +4766,10 @@ class Sync {
                 observation = code ? { status: 'unavailable', code } : unavailable;
             }
             if (demand.aborted || !isCurrent()) return;
-            storage.getState().setSessionCloudTranscriptObservation(sessionId, observation);
+            const state = storage.getState();
+            // The read made while stopped can finish after the active update has started a new read.
+            if (session.active !== true && state.sessions[sessionId]?.active === true) return;
+            state.setSessionCloudTranscriptObservation(sessionId, observation);
         };
 
         refreshSessionMessages = async (

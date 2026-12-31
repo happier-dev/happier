@@ -1,9 +1,9 @@
-import type { Message, TranscriptAccountActor } from '@happier-dev/session-core/messages';
+import { isRecoveredHistoryTranscriptObservation, type Message, type TranscriptAccountActor } from '@happier-dev/session-core/messages';
 import { readTurnChangeToolMetadataFromToolCall } from '@happier-dev/protocol/sessions/messages/canonicalTurnDiffTool';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { readSessionStopTranscriptRecordV1 } from '@happier-dev/protocol/machines/guard/sessionGuardStateV1';
-import { isSessionTurnEndNoticeIssueCode } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
+import { isSessionTurnEndNoticeIssueCode, SESSION_CLOUD_ANSWER_SAVE_FAILED_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { isContinuationLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import type { SessionTurnV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 
@@ -73,19 +73,38 @@ function failedWithUsageLimit(turn: SessionTurnV1): boolean {
 /**
  * Match answered pool continuations against adjacent turns, starting at the answer so a
  * successful move can also resolve the usage-limit failures from preceding moves.
+ * A recovered Cloud answer resolves the save failure on its exact vendor run.
  */
-export function projectRecoveredUsageLimitTurnIds(
+export function projectRecoveredTranscriptTurnIds(
   turns: readonly SessionTurnV1[] | null | undefined,
   messageIds: readonly string[],
   getMessageById: (id: string) => Message | undefined,
 ): ReadonlySet<string> | undefined {
-  if (!turns?.some(failedWithUsageLimit)) return;
+  if (!turns) return;
+  let hasUsageFailure = false;
+  let cloudFailures: Map<string, string> | undefined;
+  for (const turn of turns) {
+    if (failedWithUsageLimit(turn)) hasUsageFailure = true;
+    if (turn.status === 'failed' && turn.rollback?.state !== 'rolled_back' && turn.agentTurnId
+      && turn.lastRuntimeIssue?.code === SESSION_CLOUD_ANSWER_SAVE_FAILED_TURN_ISSUE_CODE) {
+      cloudFailures ??= new Map();
+      cloudFailures.set(turn.agentTurnId, turn.turnId);
+    }
+  }
+  if (!hasUsageFailure && !cloudFailures) return;
+
+  const recovered = new Set<string>();
 
   const interruptionBeforeContinuation = new Map<number, number>();
   let lastInterruption = -1;
   for (const id of messageIds) {
     const message = getMessageById(id);
-    if (message?.seq === undefined) continue;
+    if (cloudFailures && message?.kind === 'agent-text' && !message.isThinking && message.localId
+      && isRecoveredHistoryTranscriptObservation(message)) {
+      const turnId = cloudFailures.get(message.localId);
+      if (turnId) recovered.add(turnId);
+    }
+    if (!hasUsageFailure || message?.seq === undefined) continue;
     if (message.kind === 'user-text') {
       if (isContinuationLocalId(message.localId)) interruptionBeforeContinuation.set(message.seq, lastInterruption);
       else lastInterruption = message.seq;
@@ -94,15 +113,15 @@ export function projectRecoveredUsageLimitTurnIds(
     }
   }
 
+  if (!hasUsageFailure) return recovered.size ? recovered : undefined;
   const ordered = [...turns].sort((a, b) => a.startedAt - b.startedAt || (readStartSeq(a) ?? 0) - (readStartSeq(b) ?? 0));
-  const recovered = new Set<string>();
   for (let i = ordered.length - 2; i >= 0; i--) {
     const failed = ordered[i]!;
     const next = ordered[i + 1]!;
     if (!failedWithUsageLimit(failed) || failed.rollback?.state === 'rolled_back' || next.rollback?.state === 'rolled_back') continue;
     const anchors = next.transcriptAnchors;
     const answered = next.status === 'completed' && anchors?.finalAssistantMessageSeq != null;
-    if (!answered && !recovered.has(next.turnId)) continue;
+    if (!answered && !(failedWithUsageLimit(next) && recovered.has(next.turnId))) continue;
     const start = anchors?.startUserMessageSeq;
     const end = failed.transcriptAnchors?.endSeqInclusive;
     if (start === undefined || end == null || end >= start || anchors?.userMessageSeqs?.some(seq => seq !== start)) continue;

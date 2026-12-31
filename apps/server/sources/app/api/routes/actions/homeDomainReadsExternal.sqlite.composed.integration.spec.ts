@@ -4172,7 +4172,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     expect(response.statusCode, response.body).toBe(200);
                     return response.json().messages.map((message: { localId: string }) => message.localId).sort();
                 };
-                const observe = async () => {
+                const observeTranscript = async () => {
                     const socket = Object.assign(createAuthenticatedFakeSocket({ id: randomUUID(), data: {
                         clientType: 'user-scoped', accountStoredContentCompatibility: evaluateAccountStoredContentSocketCompatibility(
                             buildAccountStoredContentCompatibilitySocketAuthV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION),
@@ -4186,8 +4186,11 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.CALL, {
                         method: `${sessionId}:${SESSION_RPC_METHODS.SESSION_CLOUD_TRANSCRIPT_OBSERVE_V1}`, params: {},
                     }, reply);
-                    expect(reply).toHaveBeenCalledExactlyOnceWith({ ok: true, result: { status: 'observed' } });
+                    expect(reply).toHaveBeenCalledTimes(1);
+                    return reply.mock.lastCall?.[0];
                 };
+                const observed = { ok: true, result: { status: 'observed' } };
+                const observe = async () => expect(await observeTranscript()).toEqual(observed);
                 if (answersQueued) {
                     await waitForReply('reply from run-1');
                     const stopped = await invoke(SESSION_STOP_ACTION_ID_V1, { sessionId }, startHeaders, targetApp);
@@ -4237,10 +4240,30 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     for (const attempt of [1, 2]) {
                         if (attempt === 2) await stop();
                         const beforeReopen = vendorRequests.length;
-                        await reopen();
-                        await observe();
-                        await observe();
-                        expect.soft(vendorRequests.slice(beforeReopen)).toContain(agentPath + '/runs/' + lostRun);
+                        const observation = Promise.withResolvers<PromiseSettledResult<unknown>>();
+                        let requested = false;
+                        const emitUpdate = eventRouter.emitUpdate.bind(eventRouter);
+                        const publication = vi.spyOn(eventRouter, 'emitUpdate').mockImplementation(update => {
+                            const { body } = update.payload;
+                            if (!requested && update.userId === owner.id && body.t === 'update-session'
+                                && body.id === sessionId && body.active === true) {
+                                requested = true;
+                                void observeTranscript().then(
+                                    value => observation.resolve({ status: 'fulfilled', value }),
+                                    reason => observation.resolve({ status: 'rejected', reason }),
+                                );
+                            }
+                            return emitUpdate(update);
+                        });
+                        try {
+                            await reopen();
+                            await vi.waitFor(() => expect(requested).toBe(true));
+                            expect(await observation.promise).toEqual({ status: 'fulfilled', value: observed });
+                        } finally {
+                            publication.mockRestore();
+                        }
+                        expect.soft(vendorRequests.slice(beforeReopen).filter(path => path === agentPath + '/runs/' + lostRun))
+                            .toHaveLength(1);
                         expect.soft(await readReplyIds()).toEqual([...savedResultIds, lostRun]);
                         expect.soft(await readTurns()).toContainEqual(failedAnswer);
                         expect(vendorSubmissions).toHaveLength(1);

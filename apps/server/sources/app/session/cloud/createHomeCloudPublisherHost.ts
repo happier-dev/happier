@@ -1,3 +1,4 @@
+import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { isPluginError } from '@happier-dev/protocol/plugins/errors';
 import type { SessionStopResult } from '@happier-dev/protocol/sessions/control/contract';
@@ -27,7 +28,7 @@ export function createHomeCloudPublisherHost(
     const lifetime = new AbortController();
     const active = new Map<string, Publisher>();
     const stops = new WeakMap<Publisher, Promise<SessionStopResult>>();
-    const opening = new Set<Promise<void>>();
+    const opening = new Map<Promise<void>, HomeSessionRuntimePlacement>();
     const unsubscribePending = replyChanges.onSessionInputReplyChange(change => {
         if (change === null) {
             for (const publisher of active.values()) publisher.wakePending();
@@ -82,7 +83,7 @@ export function createHomeCloudPublisherHost(
 
     const openPublisher: OpenHomeCloudPublisher = input => {
         const pending = open(input);
-        opening.add(pending);
+        opening.set(pending, input.placement);
         return pending.finally(() => opening.delete(pending));
     };
 
@@ -288,14 +289,24 @@ export function createHomeCloudPublisherHost(
             requester: HomeCloudRequester;
             signal?: AbortSignal;
         }>): Promise<SessionCloudTranscriptObservationResultV1> {
-            const publisher = await readActive(input.placement, input.signal);
+            const { placement, signal } = input;
+            if (!readLocalPublisher(placement) && !signal?.aborted) {
+                // Reachability can be published while the admitted native Open is still settling.
+                const pending = [];
+                for (const [registration, target] of opening) {
+                    if (target.sessionId === placement.sessionId && target.homeId === placement.homeId
+                        && target.accountId === placement.accountId) pending.push(registration);
+                }
+                if (pending.length) await raceWithAbort(Promise.allSettled(pending), signal);
+            }
+            const publisher = await readActive(placement, signal);
             if (!publisher) return { status: 'unavailable', code: 'target_unavailable' };
             return await publisher.opened.observeAdmittedTranscript(input.requester, input.signal ?? publisher.signal);
         },
         async close() {
             unsubscribePending();
             lifetime.abort();
-            await Promise.allSettled(opening);
+            await Promise.allSettled(opening.keys());
             await Promise.all([...active.values()].map(publisher =>
                 release(publisher, publisher.authority.publisherGeneration.toString()).catch(params.reportCleanupFailure)));
         },

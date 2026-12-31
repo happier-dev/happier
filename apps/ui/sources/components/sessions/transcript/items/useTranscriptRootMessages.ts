@@ -15,7 +15,7 @@ import { retainShallow } from '@/sync/domains/state/structuralSharing';
 import { collapseVoiceContinuationRuns } from '@/voice/transcript/collapseVoiceContinuationRuns';
 import { isMessageRolledBack, readSessionRollbackRangesV1 } from '@/sync/domains/sessionRollback/rollbackUiSupport';
 
-import { projectRecoveredUsageLimitTurnIds, projectTranscriptTurnEnds } from '../markers/transcriptMarkers';
+import { projectRecoveredTranscriptTurnIds, projectTranscriptTurnEnds } from '../markers/transcriptMarkers';
 
 export function useTranscriptRootMessages(sessionId: string, options?: Readonly<{
     liveText?: boolean;
@@ -97,7 +97,7 @@ export function useTranscriptRootMessages(sessionId: string, options?: Readonly<
 
     const forkMetadata = forkAwareMessageDescriptors?.metadataByMessageId;
     const recoveredTurnIds = React.useMemo(
-        () => projectRecoveredUsageLimitTurnIds(storedTurns, baseMessageIds,
+        () => projectRecoveredTranscriptTurnIds(storedTurns, baseMessageIds,
             id => forkMetadata?.[id]?.isReadOnlyContext ? undefined : messagesById[id]),
         [storedTurns, baseMessageIds, messagesById, forkMetadata],
     );
