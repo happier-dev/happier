@@ -5313,7 +5313,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
             });
             expect(transport).not.toHaveBeenCalled();
             expect(modalAlertSpy).toHaveBeenCalled();
-            expect(readComposerText(findTestInstanceByTypeWithProps(mounted, 'AgentInput', {}))).toBe(question);
+            expect(readComposerText(findTestInstanceByTypeWithProps(mounted, 'AgentInput', {})!)).toBe(question);
             await act(async () => {
                 invokeTestInstanceHandler(findTestInstanceByTypeWithProps(mounted, 'AgentInput', {}),
                     'onChangeText', '/compact explain this stop 🙂', 'AgentInput');

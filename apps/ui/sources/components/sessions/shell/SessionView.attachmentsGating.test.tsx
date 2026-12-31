@@ -577,7 +577,7 @@ describe('SessionView attachments gating', () => {
       }] });
     });
     const scope = { serverId: sessionHomeId, accountId: 'u1' };
-    const presentText = readComposerText(composer());
+    const presentText = String(readComposerText(composer()));
     const presentMentions = readSessionDraftValue(scope, 's1', 'structuredInput.mentions') ?? [];
     const ref = buildMentionRefV1('attachment', 'missing-upload');
     const token = formatInlineReferenceTokenV1({ label: 'missing.png', ref });
