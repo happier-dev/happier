@@ -1,4 +1,5 @@
 import { createWorkflowLocatorRepairTranslations } from '../workflowLocatorRepairTranslations.shared';
+import { pluralRu } from '../workflowTranslations.shared';
 
 export const workflowLocatorRepair = createWorkflowLocatorRepairTranslations({
     notFound: ({ name }) => `Не удалось найти «${name}»`,
@@ -7,7 +8,10 @@ export const workflowLocatorRepair = createWorkflowLocatorRepairTranslations({
     ambiguousUnnamed: 'Подходит несколько элементов',
     stoppedTests: ({ count }) => count === 1 ? 'Здесь остановился 1 тест' : `Здесь остановились тесты: ${count}`,
     stoppedPlaces: ({ count }) => count === 1 ? 'Остановка здесь одна' : `Остановок здесь: ${count}`,
-    onlyShown: 'Относится к уже загруженным шагам.',
+    onlyShown: 'Не удалось загрузить часть непройденных тестов. Исправление касается только показанных.',
+    moreToLoad: 'Загружены ещё не все непройденные тесты.',
+    testName: ({ name }) => `«${name}»`,
+    moreTests: ({ count }) => `ещё ${count}`,
     before: 'При сохранении', now: 'Сейчас', nothingFits: 'Ничего подходящего',
     inContext: ({ context }) => `в «${context}»`,
     kind: {
@@ -18,8 +22,13 @@ export const workflowLocatorRepair = createWorkflowLocatorRepairTranslations({
     looking: { title: 'QA ищет, что изменилось', body: 'Запуск завершён. ИИ работает только здесь.' },
     found: {
         title: ({ name }) => `Использовать «${name}»`, titleUnnamed: 'QA нашёл элемент',
-        checksStay: 'То, что проверяет тест, не меняется.',
+        checksStay: ({ count }) => count === null || count === 1 ? 'То, что проверяет тест, не меняется.'
+            : pluralRu(count, `То, что проверяет ${count} тест, не меняется.`, `То, что проверяют ${count} теста, не меняется.`, `То, что проверяют ${count} тестов, не меняется.`),
         partly: ({ count, total }) => `Найдено для остановок: ${count} из ${total}. Остальные не изменятся.`,
+        changes: ({ tests }) => `Если принять, этот шаг изменится в тестах: ${tests}.`, changesTitle: 'Какие тесты изменятся',
+        leftOut: ({ tests }) => `Не изменятся: ${tests}.`, leftOutTitle: 'Какие тесты не изменятся',
+        notSearched: 'Поиск это не охватил.', stepChanged: 'Шаг изменили после запуска.', stepUnread: 'Не удалось прочитать тест.',
+        unread: 'Не удалось загрузить часть тестов, которые изменятся, поэтому назвать их пока нельзя.',
     },
     nothing: {
         title: 'Ничто на этой странице не делает то же самое', body: 'Возможно, элемент убрали по ошибке.',

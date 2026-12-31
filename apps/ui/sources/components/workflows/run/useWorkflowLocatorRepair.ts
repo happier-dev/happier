@@ -73,8 +73,10 @@ export function useWorkflowLocatorRepair(params: Readonly<{
     runId: string | null;
     control: WorkflowMissingControl | null;
     accountLifetime: ServerAccountScopeLifetime | null;
+    /** Reads the failed steps this page doesn't hold yet, and answers with the control as it stands then. */
+    onReadFailedSteps: () => Promise<WorkflowMissingControl | null>;
 }>): WorkflowLocatorRepairController | null {
-    const { accountLifetime, control } = params;
+    const { accountLifetime, control, onReadFailedSteps } = params;
     const runId = control === null || accountLifetime === null ? null : params.runId;
     const identity = runId === null ? null : `${accountLifetime!.scope.serverId}\u0000${accountLifetime!.scope.accountId}\u0000${runId}`;
     const mounted = useMountedRef();
@@ -190,8 +192,9 @@ export function useWorkflowLocatorRepair(params: Readonly<{
     }, [mounted]);
 
     const startSearch = React.useCallback(() => {
-        if (runId === null || occurrences === undefined || next === null) return;
+        if (runId === null || control === null || next === null) return;
         perform('search', async (lifetime) => {
+            const { occurrences } = control.read === 'all' ? control : await onReadFailedSteps() ?? control;
             try {
                 const started = await callWorkflowAction({ actionId: WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, accountLifetime: lifetime,
                     input: { runId, occurrences, ...(latest === undefined ? {} : { previousSearchRunId: latest }) },
@@ -205,7 +208,7 @@ export function useWorkflowLocatorRepair(params: Readonly<{
             await refreshWorkflowRunById(next, { accountLifetime: lifetime, fence: lifetime });
             return { state: 'done' };
         });
-    }, [latest, next, occurrences, perform, runId, settleApproval]);
+    }, [control, latest, next, onReadFailedSteps, perform, runId, settleApproval]);
 
     const accept = React.useCallback(() => {
         if (chosen === undefined || findings === null || newRunId === null) return;
@@ -245,6 +248,9 @@ export function useWorkflowLocatorRepair(params: Readonly<{
         if (newRow?.summary) return { kind: 'accepted', run: newRow.summary, findings };
         return newRunChecked === newRunId ? { kind: 'found', searchRunId: chosen, findings } : { kind: 'checking' };
     }, [answer?.agentTarget, chosen, findings, held, identity, newRow?.summary, newRunChecked, newRunId, next, nextExists, search, searchOver, unopened]);
+    // A yes covers the tests it names, so every failed step is here before anybody is asked.
+    const readsMore = state.kind === 'found' && control?.read === 'more';
+    React.useEffect(() => { if (readsMore) void onReadFailedSteps(); }, [onReadFailedSteps, readsMore]);
     const currentProblem = problem !== null && problem.identity === identity ? problem : null;
     // A search that exists by now answers a refusal to start one.
     const shownProblem = currentProblem?.during === 'search' && state.kind !== 'unsearched' && state.kind !== 'nothing' && state.kind !== 'search_stopped'

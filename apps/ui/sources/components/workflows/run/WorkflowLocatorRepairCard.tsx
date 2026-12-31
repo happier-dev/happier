@@ -13,6 +13,7 @@ import { describeAgentReadinessCause } from '@/components/sessions/model/session
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
+import { CountedDisclosureItem } from '@/components/ui/lists/CountedDisclosureItem';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
@@ -23,6 +24,7 @@ import { Typography } from '@/constants/Typography';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { t } from '@/text';
+import { joinList } from '@/utils/text/joinList';
 
 import { describeWorkflowRunState } from '../presentation/workflowLifecyclePresentation';
 import { WorkflowRunStateMark } from '../presentation/WorkflowLifecycleStatus';
@@ -30,7 +32,7 @@ import { describeKnownWorkflowRunFailure, resolveWorkflowProblemPresentation } f
 import { useWorkflowAccountLifetime } from '../workflowAccountScope';
 import { useWorkflowLocatorRepair, type WorkflowLocatorRepairController, type WorkflowLocatorRepairState } from './useWorkflowLocatorRepair';
 import { describeWorkflowLocator, type WorkflowControlWords } from '@happier-dev/plugin-ui/components';
-import type { WorkflowLocatorFindings, WorkflowMissingControl } from './workflowLocatorRepair';
+import { readWorkflowLocatorRepairScope, type WorkflowLocatorFindings, type WorkflowMissingControl, type WorkflowStoppedTest } from './workflowLocatorRepair';
 import { WorkflowRunFailureAgentActions, type WorkflowRunInvestigationSubject } from './WorkflowRunFailureAgentActions';
 import { workflowRunStyles } from './workflowRunStyles';
 
@@ -43,6 +45,7 @@ export type WorkflowLocatorRepairSubject = Readonly<{
     /** The Run's computer when it is known to be out of reach. */
     offlineMachine: string | null;
     onOpenRun: (runId: string) => void;
+    onReadFailedSteps: () => Promise<WorkflowMissingControl | null>;
 }>;
 
 export type WorkflowLocatorRepairCardProps = Readonly<{
@@ -62,6 +65,8 @@ type Say = Readonly<{
     onSignIn?: () => void;
     /** The search's own Run, where its cause can be read and repaired. */
     onOpenSearch?: () => void;
+    /** The tests a sentence above only counts, each list opening in place. */
+    tests?: readonly Readonly<{ id: string; title: string; names: readonly string[] }>[];
 }>;
 
 /**
@@ -69,9 +74,9 @@ type Say = Readonly<{
  * one answer. Only the answer changes from state to state. It never says the repair works before the new Run passed.
  */
 export function WorkflowLocatorRepairCard(props: WorkflowLocatorRepairCardProps): React.ReactElement {
-    const { control, runId } = props.subject;
+    const { control, onReadFailedSteps, runId } = props.subject;
     const accountLifetime = useWorkflowAccountLifetime() ?? null;
-    const repair = useWorkflowLocatorRepair({ runId, control, accountLifetime });
+    const repair = useWorkflowLocatorRepair({ runId, control, accountLifetime, onReadFailedSteps });
     const searchAgent = useStoppedSearchAgent(repair?.state ?? null, accountLifetime?.scope.serverId ?? null);
     return <WorkflowLocatorRepairView {...props} repair={repair} searchAgent={searchAgent} />;
 }
@@ -112,6 +117,9 @@ export function WorkflowLocatorRepairView(props: WorkflowLocatorRepairCardProps 
     const headline = before.name === null
         ? t(control.ambiguous ? 'workflowLocatorRepair.ambiguousUnnamed' : 'workflowLocatorRepair.notFoundUnnamed')
         : t(control.ambiguous ? 'workflowLocatorRepair.ambiguous' : 'workflowLocatorRepair.notFound', { name: before.name });
+    const kind = repair?.state.kind;
+    const notice = control.read === 'unreadable' && kind !== 'accepted' && say.action?.id !== 'read-tests' ? t('workflowLocatorRepair.onlyShown')
+        : (control.read === 'more' || control.read === 'loading') && kind === 'unsearched' ? t('workflowLocatorRepair.moreToLoad') : null;
     const settled = repair?.state.kind === 'accepted';
     const action = say.action === undefined || (say.action.needsMachine && !subject.mayRepair) ? undefined : say.action;
     const buttons = action !== undefined || say.onSignIn !== undefined || say.onOpenSearch !== undefined || (props.onDebugInEditor !== undefined && !settled) ? <>
@@ -159,8 +167,8 @@ export function WorkflowLocatorRepairView(props: WorkflowLocatorRepairCardProps 
                             <View style={styles.mark}><Icon name="minus-circle" size={ICON_SIZE.md} color={theme.colors.state.danger.foreground} /></View>
                             <View style={styles.words}>
                                 <Text testID={`${testID}-headline`} style={styles.title} accessibilityRole="header">{headline}</Text>
-                                {count === null ? null : <Text testID={`${testID}-count`} style={workflowRunStyles.provenance}>
-                                    {control.allFailedPagesLoaded ? count : `${count}. ${t('workflowLocatorRepair.onlyShown')}`}
+                                {count === null && notice === null ? null : <Text testID={`${testID}-count`} style={workflowRunStyles.provenance}>
+                                    {[count, notice].filter((line) => line !== null).join('. ')}
                                 </Text>}
                             </View>
                         </View>
@@ -199,6 +207,13 @@ export function WorkflowLocatorRepairView(props: WorkflowLocatorRepairCardProps 
                         /> : buttons === null ? null : <View style={workflowRunStyles.actions}>{buttons}</View>}
                     </View>
                 </SectionContentRow>
+                {say.tests?.map((list) => (
+                    <CountedDisclosureItem key={list.id} testID={`${testID}-${list.id}`} title={list.title} count={list.names.length}>
+                        <SectionContentRow showDivider={false}><View style={styles.names}>
+                            {list.names.map((name, index) => <Text key={index} style={styles.why}>{name}</Text>)}
+                        </View></SectionContentRow>
+                    </CountedDisclosureItem>
+                ))}
                 <TechnicalDetailsDisclosure
                     testID={`${testID}-details`}
                     title={t('workflowLocatorRepair.details.title')}
@@ -266,8 +281,7 @@ function presentAnswer(repair: WorkflowLocatorRepairController | null, after: re
         case 'nothing': return { mark: 'magnifying-glass', body: explainNothing(state.findings, subject.offlineMachine),
             title: t(searchRuledOut(state.findings) ? 'workflowLocatorRepair.nothing.title' : 'workflowLocatorRepair.nothing.undecided'),
             action: search(t('workflowLocatorRepair.action.again'), false) };
-        case 'found': return { mark: 'magnifying-glass', ...presentFound(state.findings, after, subject.offlineMachine),
-            action: { id: 'accept', title: t('workflowLocatorRepair.action.accept'), leads: true, onPress: repair.accept, needsMachine: true, loading: pending === 'accept' } };
+        case 'found': return { mark: 'magnifying-glass', ...presentFound(repair, state.findings, after, subject) };
         case 'accepted': {
             const run = describeWorkflowRunState(state.run);
             const passed = state.run.state === 'succeeded' && run.variant !== 'danger';
@@ -282,15 +296,42 @@ function presentAnswer(repair: WorkflowLocatorRepairController | null, after: re
     }
 }
 
-function presentFound(findings: WorkflowLocatorFindings, after: readonly WorkflowControlWords[], machine: string | null): Pick<Say, 'title' | 'body'> {
+/** So many tests a sentence names; a longer list says how many more there are, and opens below. */
+const NAMED_TESTS = 3;
+
+function nameTests(tests: readonly WorkflowStoppedTest[]): string {
+    const named = tests.slice(0, NAMED_TESTS).map((test) => t('workflowLocatorRepair.testName', { name: test.name }));
+    return joinList(tests.length > NAMED_TESTS ? [...named, t('workflowLocatorRepair.moreTests', { count: tests.length - NAMED_TESTS })] : named);
+}
+
+/** The proposal, the tests a yes changes by name, and the ones it leaves out. It asks only once it can name them all. */
+function presentFound(repair: WorkflowLocatorRepairController, findings: WorkflowLocatorFindings, after: readonly WorkflowControlWords[],
+    subject: WorkflowLocatorRepairSubject): Pick<Say, 'title' | 'body' | 'action' | 'tests'> {
+    const { control } = subject;
     const name = after.length === 1 ? after[0]!.name : null;
-    const total = findings.accepted.length + findings.unresolved.length;
+    const reading = control.read === 'more' || control.read === 'loading';
+    const scope = readWorkflowLocatorRepairScope(control, findings);
+    const leftOut = scope.leftOut.flatMap((group) => group.tests);
+    const long = (id: string, title: string, tests: readonly WorkflowStoppedTest[]) =>
+        tests.length > NAMED_TESTS ? [{ id, title, names: tests.map((test) => test.name) }] : [];
+    const covers = reading ? [t('common.loading')] : scope.unnamed ? [t('workflowLocatorRepair.found.unread')] : [
+        t('workflowLocatorRepair.found.changes', { tests: nameTests(scope.changed) }),
+        ...scope.leftOut.map((group) => [t('workflowLocatorRepair.found.leftOut', { tests: nameTests(group.tests) }),
+            group.answer === null ? t('workflowLocatorRepair.found.notSearched') : explainNoRepair(group.answer, subject.offlineMachine)].join(' ')),
+        ...(scope.alsoStopsElsewhere ? [t('workflowLocatorRepair.found.partly', { count: findings.accepted.length,
+            total: new Set([...findings.accepted, ...findings.unresolved.map(({ occurrence }) => occurrence), ...control.occurrences]).size })] : []),
+    ];
     return {
         title: name === null ? t('workflowLocatorRepair.found.titleUnnamed') : t('workflowLocatorRepair.found.title', { name }),
-        body: [...findings.proposals.map((proposal) => proposal.reason),
-            findings.unresolved.length === 0 ? null : t('workflowLocatorRepair.found.partly', { count: findings.accepted.length, total }),
-            ...new Set(findings.unresolved.flatMap(refusal => refusal.reason === 'source_refused' ? [describeSourceRefusal(refusal.errorCode, machine)] : [])),
-            t('workflowLocatorRepair.found.checksStay')].filter((line) => line !== null).join('\n'),
+        body: [...findings.proposals.map((proposal) => proposal.reason), ...covers,
+            t('workflowLocatorRepair.found.checksStay', { count: reading || scope.unnamed ? null : scope.changed.length })].join('\n'),
+        ...(reading || scope.unnamed ? {} : { tests: [...long('changes', t('workflowLocatorRepair.found.changesTitle'), scope.changed),
+            ...long('left-out', t('workflowLocatorRepair.found.leftOutTitle'), leftOut)] }),
+        // With every page here nothing is left to load: a step whose record can't be opened stays unnamed, and unasked.
+        action: !reading && scope.unnamed ? control.read === 'all' ? undefined
+            : { id: 'read-tests', title: t('common.retry'), leads: true, onPress: () => { void subject.onReadFailedSteps(); }, needsMachine: false }
+            : { id: 'accept', title: t('workflowLocatorRepair.action.accept'), leads: true, onPress: repair.accept, needsMachine: true,
+                loading: reading || repair.pending === 'accept' },
     };
 }
 
@@ -300,19 +341,20 @@ function searchRuledOut(findings: WorkflowLocatorFindings): boolean {
     return reason === undefined || reason === 'no_replacement';
 }
 
-function describeSourceRefusal(code: string, machine: string | null): string {
-    return code === 'currentness_conflict' ? t('workflowLocatorRepair.changed.body')
-        : describeKnownWorkflowRunFailure(code, undefined, machine)?.message ?? t('workflowLocatorRepair.searchStopped.body');
-}
-
 function explainNothing(findings: WorkflowLocatorFindings, machine: string | null): string {
     const [first] = findings.unresolved;
-    switch (first?.reason) {
+    return first === undefined ? t('workflowLocatorRepair.nothing.body') : explainNoRepair(first, machine);
+}
+
+/** Why one stop has no repair: what the search found, or why it couldn't look at the test at all. */
+function explainNoRepair(answer: WorkflowLocatorFindings['unresolved'][number], machine: string | null): string {
+    switch (answer.reason) {
         case 'browser_proof_unavailable': return t('workflowLocatorRepair.nothing.unproven');
         case 'browser_proof_stale': return t('workflowLocatorRepair.nothing.changedMeanwhile');
         case 'no_answer': return t('workflowLocatorRepair.nothing.noAnswer');
-        case 'source_refused': return describeSourceRefusal(first.errorCode, machine);
-        default: return first?.explanation ?? t('workflowLocatorRepair.nothing.body');
+        case 'no_replacement': return answer.explanation ?? t('workflowLocatorRepair.nothing.body');
+        case 'source_refused': return answer.errorCode === 'currentness_conflict' ? t('workflowLocatorRepair.found.stepChanged')
+            : describeKnownWorkflowRunFailure(answer.errorCode, undefined, machine)?.message ?? t('workflowLocatorRepair.found.stepUnread');
     }
 }
 
@@ -355,6 +397,7 @@ const styles = StyleSheet.create((theme) => ({
     mark: { width: ICON_SIZE.md, height: ICON_SIZE.md, alignItems: 'center', justifyContent: 'center' },
     words: { flex: 1, minWidth: 0, gap: theme.space.s2 },
     title: { ...Typography.variant('body', 'semiBold'), color: theme.colors.text.primary },
+    names: { gap: theme.space.s4 },
     why: { ...Typography.variant('body', 'regular'), color: theme.colors.text.secondary },
     pair: { flexDirection: 'row', gap: theme.space.s8 },
     /** Beside the tiles, not their captions. */

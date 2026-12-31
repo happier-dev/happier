@@ -7,7 +7,10 @@ export const workflowLocatorRepair = createWorkflowLocatorRepairTranslations({
     ambiguousUnnamed: '当てはまる要素が複数あります',
     stoppedTests: ({ count }) => count === 1 ? '1 件のテストがここで停止' : `${count} 件のテストがここで停止`,
     stoppedPlaces: ({ count }) => count === 1 ? 'ここで 1 回停止' : `ここで ${count} か所停止`,
-    onlyShown: '読み込み済みのステップが対象です。',
+    onlyShown: '失敗したテストの一部を読み込めませんでした。修復の対象は表示されているものだけです。',
+    moreToLoad: '失敗したテストがまだすべて読み込まれていません。',
+    testName: ({ name }) => `「${name}」`,
+    moreTests: ({ count }) => `ほか ${count} 件`,
     before: '保存時', now: '現在', nothingFits: '当てはまるものなし',
     inContext: ({ context }) => `「${context}」内`,
     kind: {
@@ -18,8 +21,12 @@ export const workflowLocatorRepair = createWorkflowLocatorRepairTranslations({
     looking: { title: 'QA が変更点を探しています', body: '実行は終了しています。AI を使うのはこの部分だけです。' },
     found: {
         title: ({ name }) => `代わりに「${name}」を使う`, titleUnnamed: 'QA が要素を見つけました',
-        checksStay: 'テストが確認する内容は変わりません。',
+        checksStay: ({ count }) => count === null || count === 1 ? 'テストが確認する内容は変わりません。' : `${count} 件のテストが確認する内容は変わりません。`,
         partly: ({ count, total }) => `${total} か所のうち ${count} か所で見つかりました。残りはそのままです。`,
+        changes: ({ tests }) => `承認すると、${tests}のこのステップが変わります。`, changesTitle: '変わるテスト',
+        leftOut: ({ tests }) => `対象外：${tests}。`, leftOutTitle: '対象外のテスト',
+        notSearched: '今回の検索には含まれていません。', stepChanged: 'このステップは実行後に変更されました。', stepUnread: 'テストを読み取れませんでした。',
+        unread: '変わるテストの一部を読み込めなかったため、まだ名前を表示できません。',
     },
     nothing: {
         title: 'このページに同じ働きをするものはありません', body: '誤って削除された可能性があります。',

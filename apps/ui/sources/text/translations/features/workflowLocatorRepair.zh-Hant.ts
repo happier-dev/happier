@@ -7,7 +7,10 @@ export const workflowLocatorRepair = createWorkflowLocatorRepairTranslations({
     ambiguousUnnamed: '有多個控制項符合',
     stoppedTests: ({ count }) => count === 1 ? '1 個測試停在這裡' : `${count} 個測試停在這裡`,
     stoppedPlaces: ({ count }) => count === 1 ? '在這裡停了 1 次' : `在這裡停了 ${count} 處`,
-    onlyShown: '僅涵蓋目前已載入的步驟。',
+    onlyShown: '部分失敗的測試無法載入。修復僅涵蓋顯示的測試。',
+    moreToLoad: '失敗的測試尚未全部載入。',
+    testName: ({ name }) => `「${name}」`,
+    moreTests: ({ count }) => `另外 ${count} 個`,
     before: '儲存時', now: '現在', nothingFits: '沒有合適的',
     inContext: ({ context }) => `位於「${context}」`,
     kind: {
@@ -18,8 +21,12 @@ export const workflowLocatorRepair = createWorkflowLocatorRepairTranslations({
     looking: { title: 'QA 正在尋找變化', body: '執行已結束。只有這一部分使用 AI。' },
     found: {
         title: ({ name }) => `改用「${name}」`, titleUnnamed: 'QA 找到了該控制項',
-        checksStay: '測試檢查的內容不變。',
+        checksStay: ({ count }) => count === null || count === 1 ? '測試檢查的內容不變。' : `這 ${count} 個測試檢查的內容不變。`,
         partly: ({ count, total }) => `${total} 處中找到 ${count} 處，其餘保持不變。`,
+        changes: ({ tests }) => `接受後，${tests}中的這一步會變更。`, changesTitle: '會變更的測試',
+        leftOut: ({ tests }) => `不包括：${tests}。`, leftOutTitle: '不包括的測試',
+        notSearched: '這次尋找沒有包括它。', stepChanged: '該步驟在執行後被修改過。', stepUnread: '無法讀取該測試。',
+        unread: '部分會變更的測試無法載入，因此暫時無法列出名稱。',
     },
     nothing: {
         title: '此頁面上沒有作用相同的控制項', body: '該控制項可能被誤刪了。',

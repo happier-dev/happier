@@ -7,7 +7,10 @@ export const workflowLocatorRepair = createWorkflowLocatorRepairTranslations({
     ambiguousUnnamed: '有多个控件符合',
     stoppedTests: ({ count }) => count === 1 ? '1 个测试停在这里' : `${count} 个测试停在这里`,
     stoppedPlaces: ({ count }) => count === 1 ? '在这里停了 1 次' : `在这里停了 ${count} 处`,
-    onlyShown: '仅涵盖目前已加载的步骤。',
+    onlyShown: '部分失败的测试无法加载。修复仅涵盖显示的测试。',
+    moreToLoad: '失败的测试尚未全部加载。',
+    testName: ({ name }) => `“${name}”`,
+    moreTests: ({ count }) => `另外 ${count} 个`,
     before: '保存时', now: '现在', nothingFits: '没有合适的',
     inContext: ({ context }) => `位于“${context}”`,
     kind: {
@@ -18,8 +21,12 @@ export const workflowLocatorRepair = createWorkflowLocatorRepairTranslations({
     looking: { title: 'QA 正在查找变化', body: '运行已结束。只有这一部分使用 AI。' },
     found: {
         title: ({ name }) => `改用“${name}”`, titleUnnamed: 'QA 找到了该控件',
-        checksStay: '测试检查的内容不变。',
+        checksStay: ({ count }) => count === null || count === 1 ? '测试检查的内容不变。' : `这 ${count} 个测试检查的内容不变。`,
         partly: ({ count, total }) => `${total} 处中找到 ${count} 处，其余保持不变。`,
+        changes: ({ tests }) => `接受后，${tests}中的这一步会更改。`, changesTitle: '会更改的测试',
+        leftOut: ({ tests }) => `不包括：${tests}。`, leftOutTitle: '不包括的测试',
+        notSearched: '这次查找没有包括它。', stepChanged: '该步骤在运行后被修改过。', stepUnread: '无法读取该测试。',
+        unread: '部分会更改的测试无法加载，因此暂时无法列出名称。',
     },
     nothing: {
         title: '此页面上没有作用相同的控件', body: '该控件可能被误删了。',

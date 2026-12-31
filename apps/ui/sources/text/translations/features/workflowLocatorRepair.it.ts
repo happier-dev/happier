@@ -7,7 +7,10 @@ export const workflowLocatorRepair = createWorkflowLocatorRepairTranslations({
     ambiguousUnnamed: 'Più di un controllo corrisponde',
     stoppedTests: ({ count }) => count === 1 ? '1 test si è fermato qui' : `${count} test si sono fermati qui`,
     stoppedPlaces: ({ count }) => count === 1 ? 'Si è fermato qui una volta' : `Si è fermato qui in ${count} punti`,
-    onlyShown: 'Riguarda i passaggi caricati finora.',
+    onlyShown: 'Non è stato possibile caricare alcuni test non riusciti. La riparazione riguarda solo quelli mostrati.',
+    moreToLoad: 'Non tutti i test non riusciti sono ancora caricati.',
+    testName: ({ name }) => `“${name}”`,
+    moreTests: ({ count }) => `altri ${count}`,
     before: 'Al salvataggio', now: 'Ora', nothingFits: 'Niente di adatto',
     inContext: ({ context }) => `in “${context}”`,
     kind: {
@@ -18,8 +21,12 @@ export const workflowLocatorRepair = createWorkflowLocatorRepairTranslations({
     looking: { title: 'QA sta cercando che cosa è cambiato', body: 'L’esecuzione è finita. Solo questa parte usa l’IA.' },
     found: {
         title: ({ name }) => `Usa “${name}” al suo posto`, titleUnnamed: 'QA ha trovato il controllo',
-        checksStay: 'Quello che il test verifica non cambia.',
+        checksStay: ({ count }) => count === null || count === 1 ? 'Quello che il test verifica non cambia.' : `Quello che i ${count} test verificano non cambia.`,
         partly: ({ count, total }) => `Trovato per ${count} arresti su ${total}. Gli altri restano come sono.`,
+        changes: ({ tests }) => `Accettando, questo passaggio cambia in ${tests}.`, changesTitle: 'Test che cambiano',
+        leftOut: ({ tests }) => `Resta escluso: ${tests}.`, leftOutTitle: 'Test esclusi',
+        notSearched: 'La ricerca non l’ha incluso.', stepChanged: 'Il passaggio è stato cambiato dopo l’esecuzione.', stepUnread: 'Non è stato possibile leggere il test.',
+        unread: 'Non è stato possibile caricare alcuni dei test che cambiano, quindi non si possono ancora indicare.',
     },
     nothing: {
         title: 'Niente in questa pagina fa lo stesso', body: 'Forse il controllo è stato tolto per errore.',

@@ -77,6 +77,7 @@ import {
     selectWorkflowRunMemberInvocation,
     selectWorkflowRunWindowInvocations,
     workflowRunRowFromSummary,
+    type WorkflowRunInvocations,
 } from '@/sync/store/domains/workflowRuns';
 import { createWorkflowRunDetailActions, readWorkflowRunFailureSeenInput, workflowRunDetailActions } from '@/sync/domains/workflows/workflowRunDetailActions';
 import { workflowRunStoreKey, selectWorkflowInvocationOpened, selectWorkflowInvocationRecoveryAvailability } from '@/sync/store/domains/workflowRuns';
@@ -145,7 +146,7 @@ import { useWorkflowTestFilm } from '../run/useWorkflowTestFilm';
 import type { WorkflowTestFilmInput } from '../run/WorkflowTestFilmSection';
 import { readWorkflowRunFile } from '@/sync/ops/actions/readWorkflowRunFile';
 import { WorkflowLocatorRepairCard } from '../run/WorkflowLocatorRepairCard';
-import { readWorkflowMissingControl, workflowRunCanBeRepaired } from '../run/workflowLocatorRepair';
+import { readWorkflowMissingControl, workflowRunCanBeRepaired, type WorkflowFailedStepsRead } from '../run/workflowLocatorRepair';
 import {
     useWorkflowRunComposerModal,
     type WorkflowRunComposerModalProps,
@@ -638,6 +639,8 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
      * released only by the request that took it.
      */
     const pendingAttentionPageRef = React.useRef<object | null>(null);
+    /** The history page this screen has asked for and not seen settle; whoever else needs that page joins it. */
+    const pendingHistoryPageRef = React.useRef<Promise<boolean> | null>(null);
     const [pagingFailure, setPagingFailure] = React.useState<WorkflowRunPagingFailure | null>(null);
     const [controlError, setControlError] = React.useState<WorkflowProblemPresentation | null>(null);
     /**
@@ -733,6 +736,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
         setPendingPermissionDecisions(EMPTY_PERMISSION_DECISIONS);
         pendingPermissionDecisionsRef.current = EMPTY_PERMISSION_DECISIONS;
         setLoadingMoreInvocations(false);
+        pendingHistoryPageRef.current = null;
         pendingAttentionPageRef.current = null;
         setLoadingMoreAttention(false);
         setPagingFailure(null);
@@ -1902,36 +1906,49 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
         }, settleControl);
     }, [issueRunOperation, runId, settleControl, workflowRunDetailActions]);
 
-    const loadMoreInvocations = React.useCallback(async () => {
-        if (runId === null || invocationWindow?.nextCursor == null || loadingMoreInvocations) return;
+    /** The next page of the Run's history. False when it didn't arrive. */
+    const readHistoryPage = React.useCallback((cursor: string): Promise<boolean> => {
+        if (pendingHistoryPageRef.current !== null) return pendingHistoryPageRef.current;
         const requestIdentity = contentIdentity;
         const lifetime = accountLifetime;
-        if (lifetime === null) return;
+        if (runId === null || lifetime === null) return Promise.resolve(false);
+        const isCurrent = () => lifetime.isCurrent() && isContentIdentityCurrent(requestIdentity);
         setLoadingMoreInvocations(true);
-        try {
-            const page = await workflowRunDetailActions.listInvocations({
-                runId, cursor: invocationWindow.nextCursor, includeContent: true,
-                ...readStoredKnownProgressRevisions(runId, lifetime.scope),
-            });
-            if (!lifetime.isCurrent() || !isContentIdentityCurrent(requestIdentity)) return;
-            getStorage().getState().applyWorkflowRunInvocationPage({
-                runId, scope: lifetime.scope, invocations: page.invocations, nextCursor: page.nextCursor ?? null,
-                invocationDetails: page.invocationDetails,
-                parentRevision: page.parentRevision, mode: 'append',
-            });
-            publishWorkflowRunUsageFromLoadedPages(runId, lifetime.scope);
-            // Only the page that actually arrived clears the failure it replaces.
-            setPagingFailure((current) => (current?.window === 'history' ? null : current));
-        } catch {
-            // The loaded rows and the cursor are untouched: only this page is
-            // missing, and Retry asks for exactly it again.
-            if (lifetime.isCurrent() && isContentIdentityCurrent(requestIdentity)) {
-                setPagingFailure({ contentIdentity: requestIdentity, window: 'history' });
+        const read: Promise<boolean> = (async () => {
+            try {
+                const page = await workflowRunDetailActions.listInvocations({
+                    runId, cursor, includeContent: true,
+                    ...readStoredKnownProgressRevisions(runId, lifetime.scope),
+                });
+                if (!isCurrent()) return false;
+                getStorage().getState().applyWorkflowRunInvocationPage({
+                    runId, scope: lifetime.scope, invocations: page.invocations, nextCursor: page.nextCursor ?? null,
+                    invocationDetails: page.invocationDetails,
+                    parentRevision: page.parentRevision, mode: 'append',
+                });
+                publishWorkflowRunUsageFromLoadedPages(runId, lifetime.scope);
+                // Only the page that actually arrived clears the failure it replaces.
+                setPagingFailure((current) => (current?.window === 'history' ? null : current));
+                return true;
+            } catch {
+                // The loaded rows and the cursor are untouched: only this page is
+                // missing, and Retry asks for exactly it again.
+                if (isCurrent()) setPagingFailure({ contentIdentity: requestIdentity, window: 'history' });
+                return false;
             }
-        } finally {
-            if (lifetime.isCurrent() && isContentIdentityCurrent(requestIdentity)) setLoadingMoreInvocations(false);
-        }
-    }, [accountLifetime, contentIdentity, invocationWindow?.nextCursor, isContentIdentityCurrent, loadingMoreInvocations, runId, workflowRunDetailActions]);
+        })().then((arrived) => {
+            if (pendingHistoryPageRef.current === read) {
+                pendingHistoryPageRef.current = null;
+                if (isCurrent()) setLoadingMoreInvocations(false);
+            }
+            return arrived;
+        });
+        pendingHistoryPageRef.current = read;
+        return read;
+    }, [accountLifetime, contentIdentity, isContentIdentityCurrent, runId, workflowRunDetailActions]);
+    const loadMoreInvocations = React.useCallback(async () => {
+        if (invocationWindow?.nextCursor != null) await readHistoryPage(invocationWindow.nextCursor);
+    }, [invocationWindow?.nextCursor, readHistoryPage]);
 
     const loadMoreAttention = React.useCallback(async () => {
         if (runId === null || attentionNextCursor === null) return;
@@ -2596,11 +2613,25 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     const repairableDefinition = summary !== null && authoredDefinition !== null && visibleAcceptedContext !== null
         && workflowRunCanBeRepaired(summary, authoredDefinition, visibleAcceptedContext.source, visibleReplay !== undefined || visibleTestStep !== undefined)
         ? authoredDefinition : null;
-    const invocationHistoryComplete = (invocationWindow?.loaded ?? false) && invocationWindow?.nextCursor == null;
-    const missingControl = React.useMemo(() => repairableDefinition === null || selectedInvocationId === null ? null
-        : readWorkflowMissingControl({ definition: repairableDefinition, children: visibleAcceptedContext?.frozenChildren ?? {},
-            invocations: allInvocations, progressById: visibleProgressByInvocationId, selectedInvocationId, allFailedPagesLoaded: invocationHistoryComplete }),
-    [allInvocations, invocationHistoryComplete, repairableDefinition, selectedInvocationId, visibleAcceptedContext?.frozenChildren, visibleProgressByInvocationId]);
+    const readMissingControl = React.useCallback((held: WorkflowRunInvocations | null, read: WorkflowFailedStepsRead) =>
+        repairableDefinition === null || selectedInvocationId === null || held === null ? null : readWorkflowMissingControl({
+            definition: repairableDefinition, children: visibleAcceptedContext?.frozenChildren ?? {}, invocations: resolveVisibleWorkflowInvocations(held),
+            progressById: new Map(Object.entries(held.factsById).flatMap(([id, fact]) => fact.opened ? [[id, fact.opened.progress] as const] : [])),
+            selectedInvocationId, read, names: { run: runTitle.title, nodesById: announcementProjection?.nodesById } }),
+    [announcementProjection, repairableDefinition, runTitle.title, selectedInvocationId, visibleAcceptedContext?.frozenChildren]);
+    const failedStepsRead: WorkflowFailedStepsRead = invocationWindow?.loaded === true && invocationWindow.nextCursor === null ? 'all'
+        : loadingMoreInvocations ? 'loading' : visiblePagingFailure === 'history' ? 'unreadable' : 'more';
+    const missingControl = React.useMemo(() => readMissingControl(visibleInvocations, failedStepsRead),
+        [failedStepsRead, readMissingControl, visibleInvocations]);
+    const readFailedSteps = React.useCallback(async () => {
+        if (runId === null || accountLifetime === null) return null;
+        const held = () => getStorage().getState().workflowRunInvocationsByRunId[workflowRunStoreKey(runId, accountLifetime.scope)] ?? null;
+        for (;;) {
+            const cursor = held()?.history.nextCursor ?? null;
+            if (cursor === null) return readMissingControl(held(), 'all');
+            if (!await readHistoryPage(cursor)) return readMissingControl(held(), 'unreadable');
+        }
+    }, [accountLifetime, readHistoryPage, readMissingControl, runId]);
     const mayRepair = canEdit && !historyOnly && summary?.ownerAccountId === activeAccountScope?.accountId;
     const repairMachineAway = runMachineReachable === false ? runMachineName ?? t('common.machine') : null;
     const openRepairRun = React.useCallback((id: string) => router.push(createWorkflowRunRoute(id, activeAccountScope?.serverId) as never),
@@ -2609,12 +2640,13 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     const locatorRepair = React.useMemo(() => missingControl === null || runId === null || activeAccountScope === null ? null : (
         <WorkflowLocatorRepairCard
             key={`${contentIdentity}:${selectedInvocationId}`}
-            subject={{ runId, control: missingControl, mayRepair, offlineMachine: repairMachineAway, onOpenRun: openRepairRun }}
+            subject={{ runId, control: missingControl, mayRepair, offlineMachine: repairMachineAway, onOpenRun: openRepairRun,
+                onReadFailedSteps: readFailedSteps }}
             investigationSubject={{ kind: 'workflowRun', serverId: activeAccountScope.serverId, runId }}
             onDebugInEditor={onDebugInEditor}
             testIDPrefix="workflow-run"
         />
-    ), [activeAccountScope, contentIdentity, mayRepair, missingControl, onDebugInEditor, openRepairRun, repairMachineAway, runId, selectedInvocationId]);
+    ), [activeAccountScope, contentIdentity, mayRepair, missingControl, onDebugInEditor, openRepairRun, readFailedSteps, repairMachineAway, runId, selectedInvocationId]);
     const filmReading = useWorkflowTestFilm({ runId, definition: visibleDefinition, invocations: allInvocations, structure: invocationStructure,
         progressById: visibleProgressByInvocationId, selectedInvocationId, actions: workflowRunDetailActions, lifetime: accountLifetime,
         enabled: activelyViewed && summary !== null, revision: `${summary?.revision ?? 0}:${invocationInvalidationToken}` });

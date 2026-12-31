@@ -7,7 +7,10 @@ export const workflowLocatorRepair = createWorkflowLocatorRepairTranslations({
     ambiguousUnnamed: 'Hi encaixa més d’un control',
     stoppedTests: ({ count }) => count === 1 ? '1 prova s’ha aturat aquí' : `${count} proves s’han aturat aquí`,
     stoppedPlaces: ({ count }) => count === 1 ? 'S’ha aturat aquí una vegada' : `S’ha aturat aquí en ${count} llocs`,
-    onlyShown: 'Inclou els passos carregats fins ara.',
+    onlyShown: 'Algunes proves fallides no s’han pogut carregar. La reparació només inclou les que es mostren.',
+    moreToLoad: 'Encara no s’han carregat totes les proves fallides.',
+    testName: ({ name }) => `«${name}»`,
+    moreTests: ({ count }) => `${count} més`,
     before: 'Quan es va desar', now: 'Ara', nothingFits: 'Res que encaixi',
     inContext: ({ context }) => `a «${context}»`,
     kind: {
@@ -18,8 +21,12 @@ export const workflowLocatorRepair = createWorkflowLocatorRepairTranslations({
     looking: { title: 'QA està buscant què ha canviat', body: 'L’execució ha acabat. Només aquesta part fa servir IA.' },
     found: {
         title: ({ name }) => `Fes servir «${name}» en lloc seu`, titleUnnamed: 'QA ha trobat el control',
-        checksStay: 'El que comprova la prova no canvia.',
+        checksStay: ({ count }) => count === null || count === 1 ? 'El que comprova la prova no canvia.' : `El que comproven les ${count} proves no canvia.`,
         partly: ({ count, total }) => `Trobat per a ${count} de ${total} aturades. Les altres queden com estan.`,
+        changes: ({ tests }) => `En acceptar, aquest pas canvia a ${tests}.`, changesTitle: 'Proves que canvien',
+        leftOut: ({ tests }) => `Queda fora: ${tests}.`, leftOutTitle: 'Proves que queden fora',
+        notSearched: 'La cerca no ho ha inclòs.', stepChanged: 'El pas s’ha canviat després de l’execució.', stepUnread: 'No s’ha pogut llegir la prova.',
+        unread: 'Algunes de les proves que canvien no s’han pogut carregar i encara no es poden anomenar.',
     },
     nothing: {
         title: 'Res en aquesta pàgina fa el mateix', body: 'Potser el control s’ha tret per error.',
