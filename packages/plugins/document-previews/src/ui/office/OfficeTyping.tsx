@@ -1,6 +1,7 @@
 import { useId, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react';
 import { Badge, Button } from '@happier-dev/plugin-ui';
 
+import { officePlaceKey } from '../../office/address.js';
 import type { OfficeConflictPlace, OfficeDraft, OfficeEditable, OfficeTyping, OfficeTypingState } from '../../office/typing/typing.js';
 import type { OfficeRect, OfficeTextLook } from '../../office/viewer/adapter.js';
 import { useDocumentPreviewCopy } from '../copy.js';
@@ -17,7 +18,7 @@ const outcome = { original: 'typing.nowOriginal', unknown: 'typing.nowUnknown' }
 
 function currentDraft(state: OfficeTypingState): OfficeDraft | undefined {
     const place = state.editing?.place;
-    return place ? state.drafts.find(draft => JSON.stringify(draft.place) === JSON.stringify(place)) : undefined;
+    return place ? state.drafts.find(draft => officePlaceKey(draft.place) === officePlaceKey(place)) : undefined;
 }
 
 /** Edit, and on a wide page Cancel and Save, at the end of the row above the file. */
@@ -195,7 +196,7 @@ export function OfficeTypingSeat({ typing, state, narrow, localControls }: Props
     const { editable } = state.editing;
     return <section className="office-typing-seat" data-testid="office-typing-seat">
         {line}
-        {editable?.ok ? <UnderThumb key={JSON.stringify(state.editing.place)} typing={typing} state={state} editable={editable} /> : null}
+        {editable?.ok ? <UnderThumb key={state.editing.place ? officePlaceKey(state.editing.place) : undefined} typing={typing} state={state} editable={editable} /> : null}
         {localControls ? <div className="office-typing-row"><CancelAndSave typing={typing} state={state} saving={phase.kind === 'saving'} /></div> : null}
     </section>;
 }
@@ -212,7 +213,7 @@ function WhichIsRight({ typing, places, by, noCopy }: Readonly<{ typing: OfficeT
         <div className="office-which-places">{places.map(({ draft, now }) => {
             const mine = words(draft.shown, copy('typing.youTyped'));
             const latest = words(now ?? copy('typing.gone'), by ? copy('typing.savedBy', { name: by }) : copy('typing.somebodySaved'));
-            return <div className="office-which" key={JSON.stringify(draft.place)}>
+            return <div className="office-which" key={officePlaceKey(draft.place)}>
                 {only ? null : <small>{draft.name ?? draft.label}</small>}
                 <div className="office-which-two" data-long={draft.place.format !== 'xlsx' || undefined}>
                     {only && now !== null ? <button type="button" data-testid="office-typing-mine" disabled={busy} onClick={run(typing.useMine)}>{mine}</button> : <div data-testid="office-typing-mine">{mine}</div>}

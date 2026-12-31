@@ -35,3 +35,12 @@ export const OfficeAddressSchema = object({
 export type OfficeSource = ReturnType<typeof OfficeSourceSchema.parse>;
 export type OfficePlace = ReturnType<typeof OfficePlaceSchema.parse>;
 export type OfficeAddress = ReturnType<typeof OfficeAddressSchema.parse>;
+
+/** Which place this is, whatever its words say by now. */
+export function officePlaceKey(place: OfficePlace): string {
+    switch (place.format) {
+        case 'xlsx': return JSON.stringify([place.format, place.sheet, place.range]);
+        case 'docx': return JSON.stringify([place.format, place.paragraph]);
+        case 'pptx': return JSON.stringify([place.format, place.slide, place.shapeId]);
+    }
+}

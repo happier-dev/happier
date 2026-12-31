@@ -7,7 +7,7 @@ import { useOfficeDocument, type OfficeDocumentOptions } from '../../office/page
 import { hasTypingSeat, useOfficeTypingState } from '../../office/typing/useOfficeTyping.js';
 import type { OfficeRect, OfficeSelection } from '../../office/viewer/adapter.js';
 import { DocumentPreviewContents } from '../DocumentPreview.js';
-import { OfficePlaceSchema } from '../../office/address.js';
+import { officePlaceKey, OfficePlaceSchema } from '../../office/address.js';
 import { useDocumentPreviewCopy } from '../copy.js';
 import { OfficeChangeCard } from './OfficeChangeCard.js';
 import { OfficeParagraphFrame } from './OfficeWord.js';
@@ -145,12 +145,13 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
     const localTyping = !hostedHead && typed && typing ? { state: typed, typing } : null;
     const editing = typed?.editing ?? null;
     const editable = editing?.editable;
+    const editingKey = editing?.place ? officePlaceKey(editing.place) : undefined;
     // On a phone everything is typed under the file: a cell drawn that small has letters too small to type in.
     const fieldInPlace = typed?.phase.kind === 'ready' && editable?.ok && !narrow
-        && pointed !== null && pointed.rects.length > 0 && JSON.stringify(pointed.place) === JSON.stringify(editing?.place);
-    // While editing, pressing another place opens that one.
+        && pointed !== null && pointed.rects.length > 0 && officePlaceKey(pointed.place) === editingKey;
+    // While editing, pressing another place opens that one. The place typed in stays open while its words change.
     useEffect(() => {
-        if (editing && typed?.phase.kind === 'ready' && pointed) void typing?.begin(pointed.place, officePlaceWords(copy, pointed.place, undefined, pointed.paragraph));
+        if (editing && typed?.phase.kind === 'ready' && pointed && officePlaceKey(pointed.place) !== editingKey) void typing?.begin(pointed.place, officePlaceWords(copy, pointed.place, undefined, pointed.paragraph));
         // Only a new selection moves the field; the state it leads to must not.
     }, [pointed, typeable?.editing != null]);
 
@@ -246,7 +247,7 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
                         void context.hostApi.writeClipboard(copyable).then(() => setMessage({ of: pointed, adding: false, status: copy('officePage.copied') }), () => undefined);
                     }} onDismiss={dismiss} />
             </div>
-            {typed && typing && pointed && fieldInPlace ? <OfficeTypingInPlace key={JSON.stringify(editing?.place)}
+            {typed && typing && pointed && fieldInPlace ? <OfficeTypingInPlace key={editingKey}
                 typing={typing} state={typed} rect={pointed.look?.rect ?? around(pointed.rects)} look={pointed.look} /> : null}
         </div>
         {viewer.status === 'failed' ? <div className="office-note"><ErrorState layout="line" kind="unavailable" accessibilitySemantics="status" testID="office-viewer-failed"

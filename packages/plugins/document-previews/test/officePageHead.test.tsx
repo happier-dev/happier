@@ -70,14 +70,16 @@ function fileFixture(find?: OfficeWorkbookFind, letter?: Letter, waiting?: Waiti
         onSelect(listener) { select = listener; return () => { select = undefined; }; },
         find,
         onParts: () => () => {}, showPart: async () => {}, goTo: async () => {}, mark: () => {}, dispose: () => {},
-        async read() { return { ok: true, input: 'text', typed: value, shown: value }; },
+        async read() { return { ok: true, input: letter ? 'lines' : 'text', typed: value, shown: value }; },
         async following() { return []; },
-        async edit(edit) { if (edit.kind === 'setCells') value = String(edit.cells[0]?.value); },
+        async edit(edit) { if (edit.kind === 'setCells') value = String(edit.cells[0]?.value); if (edit.kind === 'replaceText') value = edit.text; },
         async save() { return workbook(value); },
     });
     return {
         saveOpenableContent,
         select: () => act(async () => { select?.({ kind: 'cells', place, rects: [{ x: 20, y: 40, width: 90, height: 20 }] }); }),
+        /** The viewer names a pointed paragraph with the words it holds by now. */
+        selectParagraph: () => act(async () => { select?.({ kind: 'paragraph', place: { format: 'docx', paragraph: 0, text: value }, rects: [{ x: 20, y: 40, width: 90, height: 20 }] }); }),
         async open(head: Partial<RenderContext['hostApi']> = {}) {
             const container = document.body.appendChild(document.createElement('div'));
             const root = createRoot(container);
@@ -93,10 +95,10 @@ function fileFixture(find?: OfficeWorkbookFind, letter?: Letter, waiting?: Waiti
                 element,
                 press: (id: string) => act(async () => { element(id)!.click(); }),
                 async type(text: string, id = 'office-typing-field') {
-                    const field = element<HTMLInputElement>(id);
+                    const field = element<HTMLInputElement | HTMLTextAreaElement>(id);
                     expect(field).not.toBeNull();
                     await act(async () => {
-                        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, text);
+                        Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), 'value')!.set!.call(field, text);
                         field!.dispatchEvent(new Event('input', { bubbles: true }));
                     });
                 },
@@ -272,6 +274,26 @@ it("opens the pointed place for typing from a phone's bar", async () => {
     expect(page.element('office-type')?.textContent).toBe('');
     await page.press('office-type');
     await vi.waitFor(() => expect(page.element<HTMLInputElement>('office-typing-field')?.value).toBe('12'));
+});
+
+it.each(['wide', 'narrow'] as const)('leaves the field and its cursor alone while the paragraph it stands on changes (%s)', async width => {
+    pageIs(width);
+    const file = fileFixture(undefined, { bytes: workbook('Send us your order.'), makeTrackedCopy: undefined,
+        file: { source: { ...source, path: 'letter.docx' }, ref: { kind: 'workspaceFile', handle: 'opaque' }, format: 'docx' } });
+    const page = await file.open();
+    await page.press('office-edit');
+    await file.selectParagraph();
+    const field = await vi.waitFor(() => {
+        const element = page.element<HTMLTextAreaElement>('office-typing-field');
+        expect(element?.value).toBe('Send us your order.');
+        return element!;
+    });
+    await page.type('Send us your order. Bye');
+    // After a pause in typing the viewer names the paragraph anew, with its new words.
+    await file.selectParagraph();
+    expect(page.element('office-typing-field')).toBe(field);
+    await page.type('Send us your order. Bye now');
+    expect(field.value).toBe('Send us your order. Bye now');
 });
 
 it('keeps the local typing controls when the file host has no head methods', async () => {

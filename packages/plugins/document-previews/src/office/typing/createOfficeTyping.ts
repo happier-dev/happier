@@ -2,7 +2,7 @@ import { computeSha256HexDigest, encodeBase64 } from '@happier-dev/plugin-sdk/pr
 import type { OpenableContentRef, OpenableContentSaveRequest, OpenableContentSaveResult, PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 
 import { documentFailureCode, readDocumentBytes } from '../../preview.js';
-import type { OfficePlace } from '../address.js';
+import { officePlaceKey as keyOf, type OfficePlace } from '../address.js';
 import type { OfficeTypedEdit, OfficeTypingAdapter } from '../viewer/adapter.js';
 import { readCellInput } from './cellInput.js';
 import type { TypedWords } from './typedWords.js';
@@ -47,14 +47,6 @@ export type CreateOfficeTypingOptions = Edition & {
     /** Every change of the unsaved words; null when none are left. */
     onTyped?: (words: TypedWords | null, whenAnswered: (stored: boolean) => void) => void;
 };
-
-function keyOf(place: OfficePlace): string {
-    switch (place.format) {
-        case 'xlsx': return JSON.stringify([place.format, place.sheet, place.range]);
-        case 'docx': return JSON.stringify([place.format, place.paragraph]);
-        case 'pptx': return JSON.stringify([place.format, place.slide, place.shapeId]);
-    }
-}
 
 function editAt(place: OfficePlace, value: Entry['value']): OfficeTypedEdit {
     return place.format === 'xlsx'
