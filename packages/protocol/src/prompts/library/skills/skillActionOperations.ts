@@ -88,11 +88,13 @@ const text = (file: SkillFileInputV1) => new TextDecoder().decode(decodeBase64(f
 function skillMarkdown(files: readonly SkillFileInputV1[]): string {
   return readSkillBundleMarkdownV1(files) ?? fail('missing_required_entry');
 }
-function validateFiles(files: readonly SkillFileInputV1[], now: number): void {
+function validateFiles(files: readonly SkillFileInputV1[], now: number, storedMarkdown?: string): void {
   const result = validatePromptBundleBodyV1AgainstSchemaId({ bundleSchemaId: 'skills.skill_md_v1',
     body: { v: 1, entries: [...files], createdAtMs: now, updatedAtMs: now } });
   if (!result.ok) fail(result.errorCode);
-  if (!readSkillFrontmatterV1(skillMarkdown(files)).name) fail('invalid_skill_name');
+  // A Skill stored without a usable name stays editable under its title.
+  const unnamed = storedMarkdown !== undefined && !readSkillFrontmatterV1(storedMarkdown).name;
+  if (!unnamed && !readSkillFrontmatterV1(skillMarkdown(files)).name) fail('invalid_skill_name');
 }
 function outsideReferences(markdown: string, files: readonly SkillFileInputV1[]): { outsideReferences?: string[] } {
   const found = readSkillOutsideReferencesV1(markdown, files.map(file => file.path));
@@ -422,11 +424,15 @@ export function createSkillActionExecuteV1(port: SkillActionPortV1) {
   }
   async function update(opened: Awaited<ReturnType<typeof read>>, files: readonly SkillFileInputV1[], lock: SkillLockV1, signal?: AbortSignal, preserveBody = false) {
     const artifact = opened.artifact ?? fail(opened.lock.provenance.kind === 'first_party' ? 'first_party_read_only' : 'skill_read_only');
-    validateFiles(files, nowMs());
+    validateFiles(files, nowMs(), opened.content.skillMd);
     const store: PromptLibraryArtifactStore = { ...port.store, update: input => port.store.update({ ...input,
       ...(preserveBody && artifact.body !== null ? { body: artifact.body } : {}), header: { ...input.header, skillLock: lock } }) };
+    const { agentName } = opened.content;
+    const storedTitle = typeof artifact.header?.title === 'string' ? artifact.header.title : agentName;
+    // A title of its own, as released 0.2 kept it, survives an edit. Else it follows the name.
+    const title = storedTitle === agentName ? readSkillFrontmatterV1(skillMarkdown(files)).name ?? storedTitle : storedTitle;
     try { const result = await updatePromptBundleInLibrary({ store, request: { artifactId: artifact.id,
-      expectedRevision: artifact.revision, title: readSkillFrontmatterV1(skillMarkdown(files)).name!, entries: files }, nowMs, signal });
+      expectedRevision: artifact.revision, title, entries: files }, nowMs, signal });
       const unreadable = () => new SkillAcknowledgedFailureV1('updated_skill_unreadable', { skillIds: [artifact.id], incomplete: [] });
       let revision = result.revision;
       if (!revision) {
@@ -765,7 +771,7 @@ export function createSkillActionExecuteV1(port: SkillActionPortV1) {
           const input = inputs[actionId].parse(raw);
           const items = await Promise.all(input.skillIds.map(async id => {
             const opened = await read(id, signal);
-            return { name: opened.content.frontmatter.name, sourceFolderName: opened.lock.sourceFolderName,
+            return { name: opened.content.agentName, sourceFolderName: opened.lock.sourceFolderName,
               files: projectPromptBundleActionEntriesV1(opened.content.body.entries) };
           }));
           result = await exportSkillBundlesAsZipV1(items); break;

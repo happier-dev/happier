@@ -784,6 +784,16 @@ describe('runner skill resolution', () => {
       expect(await readFile(join(result.delivery!.skillsRoot, legacy.expectedName, 'SKILL.md'), 'utf8')).toBe(legacy.input.skillMarkdown);
     } finally { await app.close(); }
   });
+  it('gives an Agent a Skill that released 0.2 saved without a name, in a folder made from its title', async () => {
+    const f = await fixture();
+    const text = 'Write the notes.';
+    const unnamed = { ...bundle('library', 'unused'), header: { ...retained.header, title: 'Release notes / App' }, body: JSON.stringify({
+      ...retained.body, entries: [{ path: 'SKILL.md', contentKind: 'utf8', contentBase64: Buffer.from(text).toString('base64') }] }) };
+    const artifacts: SkillArtifactStore = { list: async () => ({ items: [unnamed], coverage: 'complete' }), read: async () => unnamed };
+    const result = await resolveRunnerSkills(f.input, { artifacts, ensureSessionDir: content => f.store.ensureSkillSessionDir(content) });
+    expect(result.delivery?.items).toEqual([expect.objectContaining({ skillId: 'library', name: 'release-notes-app' })]);
+    expect(await readFile(join(result.delivery!.skillsRoot, 'release-notes-app', 'SKILL.md'), 'utf8')).toBe(text);
+  });
   it.each(['body', 'base64', 'header'] as const)('keeps a malformed stored %s out of the shared name catalog while a valid neighbour remains deliverable', async fault => {
     const f = await fixture();
     const good = bundle('library', 'sample');

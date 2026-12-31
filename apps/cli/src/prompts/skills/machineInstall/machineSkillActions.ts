@@ -100,7 +100,7 @@ export function createMachineSkillActions(input: MachineSkillActionsInput) {
     if (!artifact || artifact.id !== skillId) return fail('not_found');
     const content = readSkillBundleContentV1(artifact);
     if (!content) return fail('skill_content_unavailable');
-    return { skillId, name: content.frontmatter.name, bundleBody: content.body, digest: content.digest };
+    return { skillId, name: content.agentName, bundleBody: content.body, digest: content.digest };
   }
   async function persist(read: ReceiptRead, upserts: readonly PromptExternalLinkEntryV1[], removals: readonly string[], signal?: AbortSignal): Promise<MachineSkillActionsRowOutcome> {
     if (upserts.length === 0 && removals.length === 0) return { status: 'unchanged' };
@@ -179,7 +179,7 @@ export function createMachineSkillActions(input: MachineSkillActionsInput) {
         const artifact = settled.value;
         if (!artifact || artifact.id !== skillId) continue;
         const content = readSkillBundleContentV1(artifact);
-        if (content) contents.push({ skillId, name: content.frontmatter.name, bundleBody: content.body, digest: content.digest });
+        if (content) contents.push({ skillId, name: content.agentName, bundleBody: content.body, digest: content.digest });
       }
     } else if (artifactIds.length > 0) {
       const openedArtifacts = await Promise.all(
@@ -291,7 +291,7 @@ export function createMachineSkillActions(input: MachineSkillActionsInput) {
           const artifact = settled.value;
           if (!artifact || artifact.id !== skillId) continue;
           const content = readSkillBundleContentV1(artifact);
-          if (content) skills.push({ skillId, name: content.frontmatter.name, bundleBody: content.body, digest: content.digest });
+          if (content) skills.push({ skillId, name: content.agentName, bundleBody: content.body, digest: content.digest });
         }
       }
       const skillsById = new Map(skills.map(skill => [skill.skillId, skill]));

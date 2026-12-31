@@ -24,13 +24,20 @@ describe('validatePromptBundleBodyV1AgainstSchemaId', () => {
     expect(content?.frontmatter).toMatchObject({ name: vector.expectedName, description: vector.expectedDescription });
     expect(content?.skillMd).toBe(vector.input.skillMarkdown);
   });
-  it('keeps semantic validation closed without a fallback for valid YAML, and refuses missing names under both readers', () => {
+  it.each([
+    ['no name line', 'Release notes', '---\ndescription: Useful\n---\nInstructions.', 'release-notes', 'Useful'],
+    ['no header at all', 'R\u00e9sum\u00e9 / CV', 'Instructions.', 'resume-cv', undefined],
+    ['a name with capitals and spaces', 'My Skill', '---\nname: My Skill\ndescription: Useful\n---\nInstructions.', 'my-skill', 'Useful'],
+    ['the prefilled name', 'Release notes', '---\nname: skill\ndescription: Useful\n---\nInstructions.', 'release-notes', 'Useful'],
+    ['a name that is no text', 'Sample', '---\nname: [sample]\n---\nInstructions.', 'sample', undefined],
+    ['a title outside a folder', '../../Escape', 'Instructions.', 'escape', undefined],
+    ['a title without Latin letters', '\u65e5\u672c\u8a9e', 'Instructions.', expect.stringMatching(/^skill-[0-9a-f]{8}$/), undefined],
+  ])('names a Skill saved by released 0.2 with %s by its document title', (_case, title, markdown, agentName, description) => {
     const vector = retainedFrontmatter.cases[0]!;
-    for (const frontmatter of ['name: [sample]', 'name: sample\nuser-invocable: "false"', 'description: [unclosed']) {
-      const body = { ...vector.body, entries: [{ ...vector.body.entries[0]!,
-        contentBase64: Buffer.from(`---\n${frontmatter}\n---\nInstructions.`, 'utf8').toString('base64') }] };
-      expect(readSkillBundleContentV1({ header: vector.header, body: JSON.stringify(body) })).toBeNull();
-    }
+    const body = JSON.stringify({ ...vector.body, entries: [{ ...vector.body.entries[0]!, contentBase64: Buffer.from(markdown, 'utf8').toString('base64') }] });
+    const content = readSkillBundleContentV1({ header: { ...vector.header, title }, body });
+    expect(content).toMatchObject({ skillMd: markdown, frontmatter: { name: title }, agentName });
+    expect(content?.frontmatter.description).toBe(description);
   });
   it('keeps predecessor relative paths readable without weakening current writes or stored containment', () => {
     const body = PromptBundleBodyV1Schema.parse(retained.body);

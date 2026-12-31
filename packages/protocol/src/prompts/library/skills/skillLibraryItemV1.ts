@@ -234,7 +234,9 @@ function readFrontmatter(markdown: string, stored: boolean): SkillFrontmatterV1 
     if (opened.document.contents !== null && !isMap(opened.document.contents)) return out;
     try { value = opened.document.toJS(); } catch { return out; }
   }
-  const decoded = SkillFrontmatterV1Schema.safeParse(value);
+  let decoded = SkillFrontmatterV1Schema.safeParse(value);
+  // A stored 0.2 name such as `My Skill` isn't usable, but its description and flags are.
+  if (!decoded.success && stored) decoded = SkillFrontmatterV1Schema.safeParse({ ...(value as object), name: undefined });
   if (!decoded.success) return out;
   if (decoded.data.name) out.name = decoded.data.name;
   if (decoded.data.description) out.description = decoded.data.description;

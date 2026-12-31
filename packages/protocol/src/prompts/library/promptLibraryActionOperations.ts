@@ -171,7 +171,7 @@ export async function readSkillInLibrary(params: Readonly<{
   const content = bundled ?? (artifact ? readSkillBundleContentV1(artifact) : null);
   if (!content || sessionItem && sessionItem.digest !== content.digest) return notFound;
   const { body, skillMd, frontmatter: { name } } = content;
-  if (sessionItem && sessionItem.name !== name) return notFound;
+  if (sessionItem && sessionItem.name !== content.agentName) return notFound;
   const file = request.file === undefined ? undefined : body.entries.find(entry => entry.path === request.file);
   if (request.file !== undefined && !file) return notFound;
   const lock: SkillLockV1 = bundled ? { provenance: bundled.provenance, updatePolicy: 'manual' } : readSkillLockV1(artifact?.header);

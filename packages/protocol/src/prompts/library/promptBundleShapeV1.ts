@@ -1,6 +1,6 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
-import { decodeBase64 } from '../../crypto/base64.js';
+import { decodeBase64, readPaddedBase64DecodedLength } from '../../crypto/base64.js';
 import { ArtifactRevisionV1Schema } from '../../artifacts/artifactRevisionV1.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 import { createPortablePathCollisionRegistry, isWindowsReservedPathSegment } from '../../filesystem/portablePathSegment.js';
@@ -56,10 +56,21 @@ export type PromptBundleBodyV1 = z.infer<typeof PromptBundleBodyV1Schema>;
 export type SkillBundleContentV1 = Readonly<{
   body: PromptBundleBodyV1; skillMd: string;
   frontmatter: ReturnType<typeof readStoredSkillFrontmatterV1> & Readonly<{ name: string }>;
+  /** The command and folder an Agent gets: the written name, else one made from the document's title. */
+  agentName: string;
   digest: string;
 }>;
 
 const utf8Decoder = new TextDecoder();
+
+/** Released 0.2 starts every new Skill with `name: skill`, whatever title the person gives it. */
+const RELEASED_PREFILLED_SKILL_NAME = 'skill';
+
+function skillAgentNameFromTitle(title: string, digest: string): string {
+  const name = title.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-').slice(0, 64).replace(/^-|-$/g, '');
+  return name || `skill-${digest.slice(-8)}`;
+}
 
 /** Validate an already schema-parsed bundle body against its schema id. */
 export function validatePromptBundleEntriesV1(
@@ -120,14 +131,20 @@ export function readSkillBundleMarkdownV1(entries: readonly PromptBundleEntryV1[
 export function readAdmittedSkillBundleContentV1(
   body: PromptBundleBodyV1,
   readFrontmatter: (skillMd: string) => ReturnType<typeof readStoredSkillFrontmatterV1> = readStoredSkillFrontmatterV1,
+  storedTitle?: string,
 ): SkillBundleContentV1 | null {
   if (!validatePromptBundleEntriesV1('skills.skill_md_v1', body, false).ok) return null;
   try {
     const skillMd = readSkillBundleMarkdownV1(body.entries);
     if (skillMd === null) return null;
     const frontmatter = readFrontmatter(skillMd);
-    return frontmatter.name ? { body, skillMd, frontmatter: { ...frontmatter, name: frontmatter.name },
-      digest: computePromptBundleDigestV1(body) } : null;
+    // Released 0.2 names a Skill by its document title and saves SKILL.md with any name or none.
+    const written = storedTitle && frontmatter.name === RELEASED_PREFILLED_SKILL_NAME ? undefined : frontmatter.name;
+    const name = written ?? storedTitle;
+    if (!name || !written && body.entries.some(entry => readPaddedBase64DecodedLength(entry.contentBase64) === null)) return null;
+    const digest = computePromptBundleDigestV1(body);
+    return { body, skillMd, frontmatter: { ...frontmatter, name }, digest,
+      agentName: written ?? skillAgentNameFromTitle(name, digest) };
   } catch { return null; }
 }
 
@@ -139,7 +156,7 @@ export function readSkillBundleContentV1(artifact: Readonly<{ header: unknown; b
   try { value = JSON.parse(artifact.body); } catch { return null; }
   const body = PromptBundleBodyV1Schema.safeParse(value);
   if (!body.success) return null;
-  return readAdmittedSkillBundleContentV1(body.data);
+  return readAdmittedSkillBundleContentV1(body.data, readStoredSkillFrontmatterV1, header.data.title);
 }
 
 /** Normalize an already-admitted retained body for current writes, preserving the raw read contract. */
