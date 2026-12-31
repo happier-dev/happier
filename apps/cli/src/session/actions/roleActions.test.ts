@@ -156,7 +156,7 @@ describe('role Action effects', () => {
         [currentRoleId]: { ...allow, roleId: currentRoleId }, [requestedRoleId]: { ...deny, roleId: requestedRoleId },
       } : {},
     } } };
-    let nativePolicy: 'allow' | 'deny' = 'allow';
+    let nativePolicy: 'allow' | 'ask' | 'deny' = 'allow';
     const queued: RegisteredSessionStateFieldMutationV1[] = [];
     const roleActionExecute = createRoleActionExecutor({ sessionId: 'session-1', readSessionMetadata: () => metadata, readRoleSources,
       prepareWorkspaceWritesPolicy: async policy => { nativePolicy = policy; return { ok: true }; },
@@ -326,7 +326,7 @@ describe('role Action effects', () => {
   });
   it('prepares native deny when the requested Role is tightened during final authority checking', async () => {
     let metadata = createTestMetadata();
-    let nativePolicy: 'allow' | 'deny' = 'allow';
+    let nativePolicy: 'allow' | 'ask' | 'deny' = 'allow';
     const execute = createRoleActionExecutor({ sessionId: 'session-1', readSessionMetadata: () => metadata,
       beforeSessionMutation: async () => {
         metadata = writeSessionRoleConfigurationV1ToMetadata(metadata, {
@@ -484,7 +484,7 @@ describe('role Action effects', () => {
     expect(queued).toEqual([]);
   });
   it('does not relax native policy before a user relaxation is durably accepted', async () => {
-    let nativePolicy: 'allow' | 'deny' = 'deny';
+    let nativePolicy: 'allow' | 'ask' | 'deny' = 'deny';
     const metadata: Metadata = { ...createTestMetadata(), work: { sessionRolesV1: { roleId: 'builder',
       overrides: { builder: { roleId: 'builder', workspaceWrites: 'deny' } }, sessionRoles: {}, notes: '' } } };
     const execute = createRoleActionExecutor({ sessionId: 'session-1', readSessionMetadata: () => metadata,
@@ -509,7 +509,7 @@ describe('role Action effects', () => {
   });
 
   it('does not relax native policy before a user current-role change is durably accepted', async () => {
-    let nativePolicy: 'allow' | 'deny' = 'deny';
+    let nativePolicy: 'allow' | 'ask' | 'deny' = 'deny';
     const execute = createRoleActionExecutor({ sessionId: 'session-1', readSessionMetadata: () => ({
       work: { sessionRolesV1: { roleId: 'orchestrator', overrides: {}, sessionRoles: {}, notes: '' } },
     }), prepareWorkspaceWritesPolicy: async (policy) => { nativePolicy = policy; return { ok: true }; },

@@ -128,7 +128,7 @@ describe('session role configuration RPC', () => {
     let tightenOnFinalRelationRead = false;
     let selectBuilderOnFinalRelationRead = false;
     let relationReadCount = 0;
-    let nativePolicy: 'allow' | 'deny' = 'allow';
+    let nativePolicy: 'allow' | 'ask' | 'deny' = 'allow';
     const handlers = new Map<string, RpcHandler>();
     registerSessionRoleConfigurationHandler({ rpcHandlerManager: { registerHandler: (method, handler) => { handlers.set(method, handler); } },
       sessionId: 'child', readSessionMetadata: () => target,
@@ -220,7 +220,7 @@ describe('session role configuration RPC', () => {
     expect(metadata).not.toMatchObject({ work: { sessionRolesV1: { notes: 'Forged copy' } } });
   });
   it('does not relax native policy before a remote user configuration is durably accepted', async () => {
-    let nativePolicy: 'allow' | 'deny' = 'deny';
+    let nativePolicy: 'allow' | 'ask' | 'deny' = 'deny';
     const metadata: Metadata = { ...createTestMetadata(), work: { sessionRolesV1: { roleId: 'builder',
       overrides: { builder: { roleId: 'builder', workspaceWrites: 'deny' } }, sessionRoles: {}, notes: '' } } };
     const handlers = new Map<string, RpcHandler>();

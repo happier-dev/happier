@@ -1020,7 +1020,7 @@ describe('Session RPC owner Home Settings custody', () => {
           expect(focused.requests).toEqual([]);
           expect(getActiveAccountSettingsSnapshot()).toBe(incumbent);
           expect(getActiveAccountSettingsSnapshotLifetimeToken()).toBe(lifetime);
-          let nativeWorkspaceWrites: 'allow' | 'deny' = 'allow';
+          let nativeWorkspaceWrites: 'allow' | 'ask' | 'deny' = 'allow';
           const runtimeSession = applyRunnerMcpSessionContext(parent, {
             prepareWorkspaceWritesPolicy: createWorkspaceWritesPolicyPreparation({
               // Native Agent configuration is the external boundary installed after Session RPC registration.
