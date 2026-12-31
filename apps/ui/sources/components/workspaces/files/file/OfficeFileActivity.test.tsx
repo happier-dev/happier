@@ -55,7 +55,7 @@ beforeEach(async () => {
     reducerState.localIds.set('sent-price', sent.id);
     const owner = { ...fixture.session.metadata!, workspaceId: checkout.id, flavor: 'claude' };
     fixture.storage.getState().applySessions([{ ...fixture.session, metadataLayoutVersion: 1, // As a Home sends it: where the Session works stands in its owner's part only.
-        metadata: projectSessionSharedMetadataV1({ metadata: owner }), ownerMetadataView: owner,
+        metadata: projectSessionSharedMetadataV1({ metadata: owner }) as unknown as typeof owner, ownerMetadataView: owner,
         thinking: true, thinkingAt: Date.now(), latestTurnStatus: 'in_progress', latestTurnId: 'turn',
         latestTurnAuthorityInput: { turnId: 'turn', localId: 'sent-price', observedAt: 4 } }]);
     fixture.storage.setState({ sessionMessages: { [fixture.session.id]: { messageIdsOldestFirst: [sent.id], messagesById: { [sent.id]: sent },
