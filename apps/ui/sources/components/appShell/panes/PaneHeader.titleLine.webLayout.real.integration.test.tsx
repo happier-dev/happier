@@ -95,5 +95,23 @@ describe(
         expect(Math.abs(centre(layout.rect('mark')) - centre(identity))).toBeLessThanOrEqual(1);
       },
     );
+
+    it('stands a large header\'s short crumb title level with the control before it', async () => {
+      const { PaneHeader } = await import('./PaneHeader');
+      host = document.createElement('div');
+      document.body.appendChild(host);
+      installWebLayoutBridge();
+      root = createRoot(host);
+      await act(async () => {
+        root!.render(
+          <View testID="column" style={{ width: 640 }}>
+            <PaneHeader testID="header" size="large" title="New task" titleTextStyle={{ fontSize: 13, lineHeight: 18 }}
+              leading={<View testID="mark" style={{ width: 120, height: 20 }} />} />
+          </View>,
+        );
+      });
+      const layout = await measureWebLayout(host, { viewport: { width: 640, height: 300 } });
+      expect(Math.abs(centre(layout.rect('header.title')) - centre(layout.rect('mark')))).toBeLessThanOrEqual(1);
+    });
   },
 );

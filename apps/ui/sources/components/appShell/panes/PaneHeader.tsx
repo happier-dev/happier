@@ -482,7 +482,8 @@ export const PaneHeader = React.memo(function PaneHeader(props: PaneHeaderProps)
                 </> : chipVisible ? <PaneMainRestoreChip /> : null}
                 {props.leading ? <View testID={`${testID}.mark`} style={[styles.largeMarkSlot, titleLine]}>{props.leading}</View> : null}
                 {/* A host that already names the thing (a breadcrumb ending on it) passes no title: the live line stands alone. */}
-                <View style={path === undefined ? styles.titleBlock : styles.pathTitle}>{titleRow}</View>
+                {/* As tall as the mark's slot, so a shorter title (a crumb) stands on the mark's centre too. */}
+                <View style={path === undefined ? [styles.titleBlock, hasTitle ? { minHeight: titleLine.height } : null] : styles.pathTitle}>{titleRow}</View>
             </View>
             {lineAlone ? lineView : null}
         </View>
