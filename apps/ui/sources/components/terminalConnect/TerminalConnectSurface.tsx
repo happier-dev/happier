@@ -59,6 +59,8 @@ export type TerminalConnectSurfaceState =
 export type TerminalConnectSurfaceProps = Readonly<{
     testID?: string;
     state: TerminalConnectSurfaceState;
+    /** Go to Home from a problem or an answer: what the sheet's Close does there. */
+    onHome?: () => void;
 }>;
 
 const stylesheet = StyleSheet.create((theme) => ({
@@ -113,7 +115,8 @@ const stylesheet = StyleSheet.create((theme) => ({
 
 /** The terminal's frame: the family's, with the machine at the end of the line and the route's step identity. */
 function TerminalConnectFrame(props: Omit<React.ComponentProps<typeof ConnectFamilyFrame>, 'end' | 'stepId' | 'testID'> & Readonly<{ testID?: string }>) {
-    const frame = <ConnectFamilyFrame {...props} end="machine" stepId="terminal-connect" testID={props.testID ?? 'terminal-connect-surface'} />;
+    // `onBack` is the sheet's Close. The signed-out step has its own ways on and no Back.
+    const frame = <ConnectFamilyFrame {...props} onBack={props.signedIn ? props.onBack : undefined} end="machine" stepId="terminal-connect" testID={props.testID ?? 'terminal-connect-surface'} />;
     return props.signedIn ? <TerminalConnectPage>{frame}</TerminalConnectPage> : frame;
 }
 
@@ -185,6 +188,7 @@ function TerminalConnectHow(props: Readonly<{
                 { name: home, says: t('terminal.howPlainHome') },
                 { name: machine, says: t('terminal.howPlainMachine') },
             ]}
+            onBack={() => { props.onBack(); return false; }}
             title={sealed ? t('terminal.howSealedTitle') : t('terminal.howPlainTitle')}
             subtitle={sealed ? t('terminal.howSealedBody') : t('terminal.plaintextStorageDescription')}
             footer={(
@@ -215,9 +219,12 @@ export function TerminalConnectSurface(props: TerminalConnectSurfaceProps) {
         ? `${t('terminal.linkNameHint')} `
         : '';
 
+    // Declining turns this sheet into its answer, so a pulled sheet comes back up with it.
+    const decline = (onReject: () => void | Promise<void>) => () => { void onReject(); return false as const; };
     if (props.state.kind === 'sign-in') {
         return <TerminalConnectFrame
             signedIn={signedIn}
+            onBack={decline(props.state.onReject)}
             testID={props.testID}
             phase="ready"
             title={props.state.machineName ? t('terminal.signInToConnectMachine', { machineName: props.state.machineName })
@@ -242,6 +249,7 @@ export function TerminalConnectSurface(props: TerminalConnectSurfaceProps) {
         return (
             <TerminalConnectFrame
                 signedIn={signedIn}
+                onBack={props.onHome}
                 testID={props.testID}
                 phase={phase}
                 // Signed in, the check is one quiet line under the picture (lab ask-0).
@@ -269,6 +277,7 @@ export function TerminalConnectSurface(props: TerminalConnectSurfaceProps) {
             signedIn
             testID={props.testID}
             phase={approval.isLoading ? 'running' : 'ready'}
+            onBack={approval.isLoading ? () => false : decline(approval.onReject)}
             title={approval.machineName ? t('terminal.connectNamedMachine', { machineName: approval.machineName })
                 : t('terminal.connectUnnamedTerminal')}
             subtitle={`${linkNameHint}${t('terminal.connectLead', { home })}`}

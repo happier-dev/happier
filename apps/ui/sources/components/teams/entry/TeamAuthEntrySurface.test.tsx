@@ -51,6 +51,7 @@ const home = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(home);
 installDisconnectedServerSocketBoundary();
 const { TeamAuthEntrySurface } = await import('./TeamAuthEntrySurface');
+const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 const { TokenStorage } = await import('@/auth/storage/tokenStorage');
 const { resolveServerCredentialAccountScope } = await import('@/sync/domains/scope/serverCredentialAccountScope');
 
@@ -683,6 +684,39 @@ describe('TeamAuthEntrySurface', () => {
         expect(screen.getTextContent()).toContain(t(body));
         expect(screen.findByTestId('team-auth-entry-unavailable-secondary-action')).not.toBeNull();
         expect(screen.findByTestId('team-auth-entry-unavailable-action')).toBeNull();
+    });
+
+    it.each([
+        { answer: 'an ended invitation', leave: 'team-auth-entry-unavailable-secondary-action', offline: false },
+        { answer: 'a Home that does not answer', leave: 'team-auth-entry-offline-secondary-action', offline: true },
+    ])('asks a signed-in person in the sheet over $answer, and leaves as the invitation does', async ({ leave, offline }) => {
+        routerReplaceSpy.mockClear();
+        endpointFetch.mockImplementation(async (path: string) => {
+            if (offline) throw new TypeError('Failed to fetch');
+            return new Response(JSON.stringify(path === PREVIEW_PATH
+                ? TeamInvitationPreviewResultV1Schema.parse({ outcome: 'unavailable', reason: 'expired' })
+                : AuthEntryProjectionV1Schema.parse({
+                    v: 1, state: 'unavailable', scope: { kind: 'invitation' },
+                    reason: 'invitation_unavailable', autoRedirect: null,
+                })), { status: 200 });
+        });
+        const leaveInvitation = vi.fn();
+        const screen = await renderScreen(
+            <InjectedAuthProvider credentials={{ token: createAccountTokenForTests('account-1', { currentAccount: true }) }}>
+                <TeamAuthEntrySurface invitation={{ token: 'F'.repeat(43) }} target={target}
+                    onSelectAction={() => {}} onAdmissionComplete={() => {}} onBack={leaveInvitation} />
+            </InjectedAuthProvider>,
+        );
+        await waitForTestId(screen, leave);
+
+        // The sheet's own Close and handle, no welcome page round it.
+        expect(screen.findByTestId('team-auth-entry-shell')).toBeNull();
+        expect(screen.findByTestId(leave.replace('-secondary-action', '-close'))).not.toBeNull();
+        expect(screen.findByTestId(leave.replace('-secondary-action', '-action')) !== null).toBe(offline);
+        await screen.pressByTestIdAsync(leave);
+
+        expect(leaveInvitation).toHaveBeenCalledOnce();
+        expect(routerReplaceSpy).not.toHaveBeenCalled();
     });
 
     it.each(['leave', 'Escape'] as const)('returns to Happier from a Team refusal using %s', async (input) => {

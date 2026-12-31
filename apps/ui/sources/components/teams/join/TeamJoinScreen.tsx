@@ -11,7 +11,8 @@ import {
 import { TeamAuthEntrySurface } from '@/components/teams/entry/TeamAuthEntrySurface';
 import type { TeamAuthEntrySelection } from '@/components/teams/entry/TeamAuthEntrySurface';
 import { UnauthenticatedRouteShell } from '@/components/onboarding/unauthShell';
-import { UnauthenticatedRouteStep, type AuthRouteStepAction } from '@/components/onboarding/ui/AuthRouteStepFrame';
+import { UNAUTH_LEAVE_TEST_ID } from '@/components/onboarding/unauthShell/stepBack';
+import type { AuthRouteStepAction } from '@/components/onboarding/ui/AuthRouteStepFrame';
 import { projectTeamAuthSelection } from '@/components/teams/entry/teamAuthAction';
 import { teamSignInReturnPath } from '@/components/teams/entry/teamSignInHome';
 import { HomeAuthenticationFlow } from '@/components/account/auth/HomeAuthenticationFlow';
@@ -23,7 +24,7 @@ import { areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForId
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { teamDetailPath, teamSetupPath } from '@/components/settings/teams/teamsRoutes';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { ConnectFamilyHead } from '@/components/connectFamily/ConnectFamilyHead';
+import { ConnectFamilyFrame } from '@/components/connectFamily/ConnectFamilyFrame';
 import { useLeaveConnectLink } from '@/components/connectFamily/useConnectFamilyGoHome';
 import { parseToken } from '@/utils/auth/parseToken';
 import { HomeCredentialUnreadableCard } from '@/components/sessions/access/UnboundSessionHomeScopeCard';
@@ -31,6 +32,8 @@ import { TeamJoinedContent } from './TeamJoinedContent';
 import { openAddHome } from '@/components/homes/add/openAddHome';
 import { createHomeCertificateRepairAction } from '@/components/homes/add/homeCertificateRepairAction';
 import { describeHomeCertificateFailure } from '@/components/homes/add/homeClientCertificatePresentation';
+
+const LEAVE_PROBLEM = { testID: UNAUTH_LEAVE_TEST_ID } as const;
 
 function accountIdFromToken(token: string): string | null {
     try {
@@ -40,7 +43,7 @@ function accountIdFromToken(token: string): string | null {
     }
 }
 
-/** A terminal answer about the link or its Home, read as one step of the Team join route under the family picture. */
+/** A terminal answer about the link or its Home: the connect family's problem, in the sheet signed in and as a step signed out. */
 function TeamJoinStateStep(props: Readonly<{
     stepId: string;
     testID: string;
@@ -51,9 +54,11 @@ function TeamJoinStateStep(props: Readonly<{
     secondary?: AuthRouteStepAction;
 }>) {
     return (
-        <UnauthenticatedRouteStep
+        <ConnectFamilyFrame
             shellTestID="team-join-shell"
-            planet="team"
+            end="team"
+            phase="problem"
+            problem
             stepId={props.stepId}
             testID={props.testID}
             title={props.title}
@@ -61,8 +66,7 @@ function TeamJoinStateStep(props: Readonly<{
             onBack={props.onBack}
             primary={props.primary}
             secondary={props.secondary}
-            mark={<ConnectFamilyHead end="team" phase="problem" />}
-            status
+            leave={props.primary ? undefined : LEAVE_PROBLEM}
         />
     );
 }

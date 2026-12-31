@@ -52,8 +52,7 @@ type RouteStepProps = Readonly<{
 
 /**
  * One standalone step in the welcome split's workflow pane: heading, purpose, body, then its
- * actions, with the shell's back chevron as the only way back. The signed-out standalone routes
- * and the Team invitation and sign-in routes (which keep the split in both auth states) compose
+ * actions, with the shell's back chevron as the only way back. The signed-out standalone routes compose
  * through this, so a terminal answer reads like every other step instead of a card or list.
  */
 export function UnauthenticatedRouteStep(props: Omit<RouteStepProps, 'title'> & Readonly<{

@@ -55,14 +55,14 @@ export function TerminalConnectRouteBody(props: Pick<Parameters<typeof useTermin
         const repair = connection.certificateRepair;
         if (state.kind === 'message' && repair) {
             const certificateProblem = describeHomeCertificateFailure(repair.failure.code);
-            return <TerminalConnectSurface testID={testID} state={{
+            return <TerminalConnectSurface testID={testID} onHome={goHome} state={{
                 ...state,
                 title: certificateProblem?.title ?? state.title,
                 description: `${repair.address}\n${certificateProblem?.body ?? state.description ?? ''}`,
                 action: createHomeCertificateRepairAction(repair, 'terminal-connect-use-client-certificate') ?? state.action,
             }} />;
         }
-        return <TerminalConnectSurface testID={testID} state={state} />;
+        return <TerminalConnectSurface testID={testID} onHome={goHome} state={state} />;
     }
 
     if (!admission || admission.kind !== 'ready') {

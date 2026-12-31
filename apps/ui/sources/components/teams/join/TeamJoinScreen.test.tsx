@@ -493,6 +493,21 @@ describe('TeamJoinScreen', () => {
         expect(routerDismissToSpy).toHaveBeenCalledWith('/');
     });
 
+    it('answers a broken invitation in the sheet when signed in, and leaves it the same way', async () => {
+        const rendered = await renderScreenBase(
+            <AuthProvider initialCredentials={{ token: createAccountTokenForTests('account-1', { currentAccount: true }) }}>
+                <TeamJoinScreen token="not-a-token" />
+            </AuthProvider>,
+        );
+        expect(rendered.findByTestId('team-join-shell')).toBeNull();
+        expect(rendered.findByTestId('team-join-invalid-close')).not.toBeNull();
+        expect(rendered.getTextContent()).toContain(t('teams.join.invalidTitle'));
+
+        await rendered.pressByTestIdAsync('unauth-shell-leave');
+
+        expect(routerDismissToSpy).toHaveBeenCalledWith('/');
+    });
+
     it('rejects a malformed bearer before it can reach any Home', async () => {
         const only = await addCapableHome('Only Home', 'https://only-home.example');
         await setActiveServerId(only, { scope: 'device' });
@@ -608,7 +623,7 @@ describe('TeamJoinScreen', () => {
         expect(rendered.getTextContent()).not.toContain(t('teams.join.usedTitle'));
         expect(rendered.findByTestId('team-auth-entry-unavailable-action')).toBeNull();
         await rendered.pressByTestIdAsync('team-auth-entry-unavailable-secondary-action');
-        expect(routerReplaceSpy).toHaveBeenCalledWith('/');
+        expect(routerDismissToSpy).toHaveBeenCalledWith('/');
     });
 
     it.each([

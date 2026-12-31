@@ -61,9 +61,8 @@ import { TeamJoinedCard, type OpenJoinedTeam } from '@/components/teams/join/Tea
 import { useTeamInvitationPreview, type TeamInvitationPreviewState } from '@/hooks/teams/useTeamInvitationPreview';
 import { useFeatureDecision } from '@/hooks/server/useFeatureDecision';
 import { resolveFeatureAvailabilityArm } from '@/hooks/server/resolveFeatureAvailabilityArm';
-import { ConnectFamilyHead } from '@/components/connectFamily/ConnectFamilyHead';
 import { ConnectFamilyFrame } from '@/components/connectFamily/ConnectFamilyFrame';
-import { UnauthenticatedRouteStep, type AuthRouteStepAction } from '@/components/onboarding/ui/AuthRouteStepFrame';
+import type { AuthRouteStepAction } from '@/components/onboarding/ui/AuthRouteStepFrame';
 import { TEAM_ENTRY_LOGO_SIZE, TeamEntryIdentity, type TeamEntryLogo } from '@/components/teams/entry/TeamEntryIdentity';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { FIRST_RUN_WORKFLOW_LAYER } from '@/components/ui/motion/stepMotion/StepMotionLayer';
@@ -1286,13 +1285,13 @@ export const TeamAuthEntrySurface = React.memo(function TeamAuthEntrySurface(pro
         // card offers.
         const testID = `team-auth-entry-${loadState.kind}`;
         return (
-            <UnauthenticatedRouteStep
+            <ConnectFamilyFrame
                 shellTestID="team-auth-entry-shell"
-                planet="team"
+                end="team"
+                phase="problem"
+                problem
                 stepId={`team-auth-entry:${loadState.kind}`}
                 testID={testID}
-                status
-                mark={<ConnectFamilyHead end="team" phase="problem" />}
                 title={named?.title ?? (updateRequired
                     ? t('teams.join.updateRequiredTitle')
                     : isOffline
@@ -1301,7 +1300,8 @@ export const TeamAuthEntrySurface = React.memo(function TeamAuthEntrySurface(pro
                             ? t('teams.unavailable.title')
                             : t('teams.errors.notFound'))}
                 subtitle={named?.body ?? undefined}
-                onBack={() => router.replace('/')}
+                // An invitation leaves as its question does; a Team's own entry page goes to the root.
+                onBack={invitation && props.onBack ? props.onBack : () => router.replace('/')}
                 primary={retryableTerminal ? { testID: `${testID}-action`, label: t('common.retry'), onPress: retry } : undefined}
                 leave={{ testID: `${testID}-secondary-action` }}
             />
@@ -1313,7 +1313,7 @@ export const TeamAuthEntrySurface = React.memo(function TeamAuthEntrySurface(pro
     return (
         <ConnectFamilyFrame
             end="team"
-            phase={completedAdmission ? 'joined' : 'ready'}
+            phase={completedAdmission ? 'joined' : joinAction?.loading ? 'running' : 'ready'}
             testID="team-auth-entry-frame"
             stepId={`team-auth-entry:${completedAdmission ? 'admission-complete' : loadState.kind}`}
             shellTestID="team-auth-entry-shell"

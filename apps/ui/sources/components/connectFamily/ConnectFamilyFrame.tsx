@@ -7,6 +7,7 @@ import {
 } from '@/components/onboarding/ui/AuthRouteStepFrame';
 import { PoliteAccessibilityStatus } from '@/components/ui/accessibility/PoliteAccessibilityStatus';
 import { FlowSurfaceActions } from '@/components/ui/flowSurface';
+import { t } from '@/text';
 
 import {
   ConnectFamilyHead,
@@ -43,8 +44,13 @@ export type ConnectFamilyFrameProps = Readonly<{
   secondary?: AuthRouteStepAction;
   /** A link or result that leads nowhere, announced: the step's problem signed out, the sheet's own question head signed in. */
   problem?: boolean;
-  /** Signed out: the step's Back. Signed in: the sheet's close. */
-  onBack?: () => void;
+  /** Signed out: the step's Back. Signed in: the sheet's close; `false` when the sheet goes on to its next step. */
+  onBack?: () => void | false;
+  /**
+   * A problem's own way out, which leaves as `onBack` does. Signed out: the step's "Back to Happier". Signed in: Go to
+   * Home, the sheet's one answer when there is nothing else to do and its quiet second otherwise.
+   */
+  leave?: Readonly<{ testID: string }>;
   /** Signed in: a footer of the question's own, in place of the primary and quiet pair. */
   footer?: React.ReactNode;
   /** Signed in: one step inside the question, and how its body scrolls (`ConnectFamilySheet`). */
@@ -76,6 +82,7 @@ export function ConnectFamilyFrame(props: ConnectFamilyFrameProps) {
         subtitle={props.subtitle}
         mark={<ConnectFamilyHead end={props.end} phase={props.phase} />}
         status={props.problem}
+        leave={props.leave}
         onBack={props.onBack}
         primary={props.primary}
         secondary={props.secondary}
@@ -84,13 +91,17 @@ export function ConnectFamilyFrame(props: ConnectFamilyFrameProps) {
       </UnauthenticatedRouteStep>
     );
   }
+  const goHome = props.problem && props.leave && props.onBack
+    ? { testID: props.leave.testID, label: t('terminal.goToHome'), onPress: props.onBack, iconName: null }
+    : undefined;
+  const primary = props.primary ?? goHome;
   const footer =
     props.footer ??
-    (props.primary ? (
+    (primary ? (
       <FlowSurfaceActions
         placement="sheet"
-        primary={props.primary}
-        secondary={props.secondary}
+        primary={primary}
+        secondary={props.secondary ?? (props.primary ? goHome : undefined)}
       />
     ) : undefined);
   // A problem is one more state of the sheet: its heading is the question head's title, the same title every state
