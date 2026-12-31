@@ -419,7 +419,7 @@ const OTHER_ADMITTED_MOUNT = Object.freeze({
     },
 });
 
-function surfaceContext(options: Readonly<{ contributesDetail?: boolean; tabbedDetail?: boolean; sourceSessionTab?: boolean; securityAlert?: boolean; localNavigation?: boolean;
+function surfaceContext(options: Readonly<{ contributesDetail?: boolean; tabbedDetail?: boolean; sourceSessionTab?: boolean; securityAlert?: boolean; localNavigation?: boolean; discussionTaskDetail?: boolean;
     sharedTaskEdit?: boolean;
     fixPullRequestState?: 'unprojected' | 'unreachable'; exactPullRequestState?: () => 'open' | 'merged' | 'closed';
     taskEdit?: boolean; sharedTask?: boolean; responsible?: boolean; taskGraph?: TaskGraphFixture }> = {}) {
@@ -429,8 +429,9 @@ function surfaceContext(options: Readonly<{ contributesDetail?: boolean; tabbedD
         ...(options.taskGraph === undefined ? {} : { accountScope: options.taskGraph.viewer }),
         mount: {
             kind: 'destination',
-            destination: { pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, localId: (options.taskEdit || (options.taskGraph && !options.exactPullRequestState)) ? 'tasks' : 'triage' },
+            destination: { pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, localId: options.discussionTaskDetail ? TRIAGE_DISCUSSION_TASK_DETAILS_LOCAL_ID_V1 : (options.taskEdit || (options.taskGraph && !options.exactPullRequestState)) ? 'tasks' : 'triage' },
             container: options.localNavigation ? 'detailsTab' : 'appPage',
+            ...(options.discussionTaskDetail && options.taskGraph ? { instanceKey: buildTriageEntryRouteSegmentV1(options.taskGraph.ref('old')) } : {}),
         },
         targetedContributions: {
             target: {
@@ -1054,6 +1055,8 @@ async function mountShell(
         contributesDetail?: boolean;
         resource?: boolean;
         localNavigation?: boolean;
+        discussionTaskDetail?: boolean;
+        onDiscussionPaneMenuSelect?: (id: string) => void;
         sourcePanelProbe?: boolean;
         subPath?: string;
         discussionTask?: ReturnType<TaskGraphFixture['ref']>;
@@ -1242,6 +1245,23 @@ async function mountShell(
                     ...(options.renderSessionQuestion === undefined ? {} : { renderSessionQuestion: options.renderSessionQuestion }),
                     ...(options.renderSessionPart === undefined ? {} : { renderSessionPart: options.renderSessionPart }),
                 };
+                if (options.discussionTaskDetail && options.hostedDetail) {
+                    const root = shown as unknown as React.ReactElement<React.PropsWithChildren>;
+                    const chrome = {
+                        showsTitle: false,
+                        renderPaneTabHeader: ({ title, actions }: { title: string; actions?: React.ReactNode }) => (
+                            <header aria-label="Task pane"><h2 role="heading" aria-level={2}>{title}</h2>{actions}</header>
+                        ),
+                        ...(options.onDiscussionPaneMenuSelect === undefined ? {} : { paneTabMenu: {
+                            items: [{ id: 'keep', label: 'Keep tab' }],
+                            onSelect: options.onDiscussionPaneMenuSelect,
+                        } }),
+                    };
+                    const content = Object.keys(own).length === 0 && options.parentMenu === undefined ? root.props.children : (
+                        <OwnPresentationHost {...own} {...(options.parentMenu === undefined ? {} : { parentMenu: options.parentMenu })}>{root.props.children}</OwnPresentationHost>
+                    );
+                    return React.cloneElement(root, undefined, <HappierPageChromeProvider chrome={chrome}>{content}</HappierPageChromeProvider>);
+                }
                 if (options.taskPageChrome) {
                     const root = shown as unknown as React.ReactElement<React.PropsWithChildren>;
                     return React.cloneElement(root, undefined, <HappierPageChromeProvider chrome={{ showsTitle: false, columnMaxWidthPx: 1100 }}>
@@ -6181,6 +6201,196 @@ it.each([['free', 'unstarted'], ['finished', 'completed']] as const)(
         await vi.waitFor(() => expect(openNewSession).toHaveBeenCalledTimes(1));
         expect(openNewSession.mock.calls[0][0].request.prompt).toBe('Look into this and tell me what you find.');
         expect(graph.readStored('old')).toEqual(before);
+    } finally { await graph.kit.dispose(); }
+});
+
+function mountDiscussionTask(graph: TaskGraphFixture, options: Pick<Parameters<typeof mountShell>[0],
+    'hostedDetail' | 'resource' | 'detailHost' | 'renderTaskPersonTop' | 'onDiscussionPaneMenuSelect'> = {}) {
+    const entryRef = graph.ref('old');
+    const sourceInstance = { source: INTERNAL_TASK_SOURCE_V1,
+        sourceInstanceId: INTERNAL_TASK_SOURCE_RECORD_V1.value.configured.instance.sourceInstanceId };
+    return mountShell({
+        ...options,
+        taskGraph: graph, sharedTask: true, accountData: true, noScannedEntries: true,
+        localNavigation: true, discussionTaskDetail: true,
+        ...(options.resource ? {} : { launchInput: buildTriageEntryDetailLaunchInput({ entryRef, sourceInstance }) as unknown as JsonValue }),
+        detailHost: {
+            ...options.detailHost,
+            executeAction: async request => {
+                if (request.action === 'discussion.get') {
+                    return { discussion: { title: 'Falling sales', capabilities: { postMessages: true } } };
+                }
+                if (options.resource && request.action === TRIAGE_RESOLVE_RESOURCE_ACTION_LOCAL_ID_V1) {
+                    return { kind: 'resolved', entryRef, sourceInstance, locator: testkitLocator() };
+                }
+                return options.detailHost?.executeAction?.(request);
+            },
+        },
+    });
+}
+
+function seedDiscussionTask(graph: TaskGraphFixture, fields: Partial<ReturnType<TaskGraphFixture['readStored']>> = {}) {
+    const { parentId: _parent, ...task } = graph.readStored('old');
+    graph.rows.get('todo.old')!.value = { ...task, discussion: { serverId: graph.viewer.serverId, discussionId: 'falling' }, ...fields };
+    return task.title;
+}
+
+const taskActionFoot = () => document.querySelector('[data-testid="triage-detail-footer"]');
+const taskActionRow = () => document.querySelector('[data-testid="triage-action-row-verbs"]');
+
+it('puts a linked Discussion Task launch actions in the head menu, including Ask and Open again', async () => {
+    const graph = await graphFixture();
+    const openNewSession = vi.fn<NonNullable<PluginUiTestkitHostHandlers['openNewSession']>>().mockResolvedValue(undefined);
+    const selectActionInput = vi.fn<NonNullable<PluginUiTestkitHostHandlers['selectActionInput']>>().mockResolvedValue({
+        kind: 'serverStartDraft', draft: {
+            executionTarget: { serverId: graph.viewer.serverId, machineId: 'machine-a' },
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.test.agent', localId: 'agent' } },
+            directory: { kind: 'path', path: '/workspace' },
+        },
+    });
+    try {
+        const title = seedDiscussionTask(graph, { state: 'completed', done: true, completedAt: 3 });
+        const transitions: (JsonValue | undefined)[] = [];
+        const page = await mountDiscussionTask(graph, {
+            detailHost: {
+                openNewSession, selectActionInput,
+                executeAction: async ({ action, input }) => {
+                    if (action === 'tasks.internal.transition') transitions.push(input);
+                    if (action === 'discussion.post') return { status: 'applied' };
+                    if (testkitTriageActionId(action) === TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1) {
+                        return graph.invoke(TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1, input);
+                    }
+                    return undefined;
+                },
+            },
+        });
+        await expect(page.findByRole('heading', { name: title })).resolves.toBeDefined();
+        await vi.waitFor(() => expect(document.body.textContent).toMatch(/From\s*Falling sales/));
+        expect(taskActionFoot()).toBeNull();
+        expect(taskActionRow()).toBeNull();
+        await expect(page.findByRole('button', { name: 'Change status, Done' })).resolves.toBeDefined();
+        const more = await page.findByRole('button', { name: 'More actions' });
+        await act(async () => { await page.press(more); });
+        const headMenuItems = await page.queryAllByRole('menuitem');
+        expect(headMenuItems[0]?.name?.split(' · ')[0]).toBe('Open again');
+        await expect(page.findByRole('menuitem', { name: 'Ask' })).resolves.toBeDefined();
+        await pressGraphChoice('Ask');
+        await vi.waitFor(() => expect(openNewSession).toHaveBeenCalledOnce());
+        expect(openNewSession.mock.calls[0]?.[0].request).toMatchObject({ creationReview: { body: { params: { action: 'Ask' } } } });
+        await act(async () => { await page.press(await page.findByRole('button', { name: 'More actions' })); });
+        await pressGraphChoice('Open again');
+        expect(graph.readStored('old').state).toBe('completed');
+        await writeWhatIsMissing(page);
+        await vi.waitFor(() => expect(graph.readStored('old')).toMatchObject({ state: 'unstarted', done: false }));
+        expect(transitions).toHaveLength(1);
+        await vi.waitFor(() => expect(taskActionFoot()?.querySelector('[aria-label="More actions"]')).toBeTruthy());
+        expect(await page.queryAllByRole('button', { name: 'More actions' })).toHaveLength(1);
+    } finally { await graph.kit.dispose(); }
+});
+
+it('keeps the foot for a linked Discussion Task addressed as a resource', async () => {
+    const graph = await graphFixture();
+    try {
+        const title = seedDiscussionTask(graph, { state: 'completed', done: true, completedAt: 3 });
+        const page = await mountDiscussionTask(graph, { resource: true });
+        await expect(page.findByRole('heading', { name: title })).resolves.toBeDefined();
+        await expect(page.findByRole('button', { name: 'Open again' })).resolves.toBeDefined();
+        expect(taskActionFoot()?.textContent).toContain('Open again');
+        expect(taskActionFoot()?.querySelector('[aria-label="More actions"]')).toBeTruthy();
+        expect(await page.queryAllByRole('button', { name: 'More actions' })).toHaveLength(1);
+    } finally { await graph.kit.dispose(); }
+});
+
+it.each([{ hostedDetail: false, layout: 'phone' }, { hostedDetail: true, layout: 'computer' }])(
+    'keeps Start in the existing action row for an unstarted Discussion Task on $layout', async ({ hostedDetail }) => {
+        const graph = await graphFixture();
+        try {
+            const title = seedDiscussionTask(graph, { state: 'unstarted', done: false });
+            const page = await mountDiscussionTask(graph, { hostedDetail });
+            await expect(page.findByRole('heading', { name: title })).resolves.toBeDefined();
+            await vi.waitFor(async () => {
+                expect((await page.queryAllByRole('button')).some(button => /^Start(?: with .+)?$/.test(button.name ?? ''))).toBe(true);
+            });
+            expect(taskActionFoot() !== null).toBe(!hostedDetail);
+            expect((hostedDetail ? taskActionRow() : taskActionFoot())?.querySelector('[aria-label="More actions"]')).toBeTruthy();
+            expect(await page.queryAllByRole('button', { name: 'More actions' })).toHaveLength(1);
+        } finally { await graph.kit.dispose(); }
+    },
+);
+
+it.each([{ hostedDetail: false, layout: 'phone' }, { hostedDetail: true, layout: 'computer' }])(
+    'keeps Take it in the foot of an asked Discussion Task on $layout', async ({ hostedDetail }) => {
+        const graph = await graphFixture();
+        // The App's question renders across the presentation host boundary.
+        function Question({ onFoot }: TaskPersonTopProps) {
+            React.useLayoutEffect(() => {
+                onFoot(<Button title="Take it" />);
+                return () => onFoot(null);
+            }, [onFoot]);
+            return null;
+        }
+        try {
+            const title = seedDiscussionTask(graph, { owner: graph.viewer.accountId,
+                ask: { to: graph.viewer.accountId, by: 'colleague', at: 2 } });
+            const page = await mountDiscussionTask(graph, { hostedDetail, renderTaskPersonTop: props => <Question {...props} /> });
+            await expect(page.findByRole('heading', { name: title })).resolves.toBeDefined();
+            await expect(page.findByRole('button', { name: 'Take it' })).resolves.toBeDefined();
+            expect(taskActionFoot()?.textContent).toBe('Take it');
+            expect(taskActionRow()?.querySelector('[aria-label="More actions"]')).toBeTruthy();
+            expect(await page.queryAllByRole('button', { name: 'More actions' })).toHaveLength(1);
+        } finally { await graph.kit.dispose(); }
+    },
+);
+
+it('uses the single head menu for a linked Discussion Task at computer width', async () => {
+    const graph = await graphFixture();
+    try {
+        const title = seedDiscussionTask(graph, { state: 'completed', done: true, completedAt: 3 });
+        const keepTab = vi.fn();
+        const page = await mountDiscussionTask(graph, { hostedDetail: true, onDiscussionPaneMenuSelect: keepTab });
+        await expect(page.findByRole('heading', { name: title })).resolves.toBeDefined();
+        const more = await page.findByRole('button', { name: 'More actions' });
+        expect(document.querySelector('header[aria-label="Task pane"] [aria-label="More actions"]')).not.toBeNull();
+        expect(taskActionFoot()).toBeNull();
+        expect(taskActionRow()).toBeNull();
+        await expect(page.findByRole('button', { name: 'Change status, Done' })).resolves.toBeDefined();
+        expect(await page.queryAllByRole('button', { name: 'More actions' })).toHaveLength(1);
+        await act(async () => { await page.press(more); });
+        await expect(page.findByRole('menuitem', { name: 'Ask' })).resolves.toBeDefined();
+        await expect(page.findByRole('menuitem', { name: 'Open again' })).resolves.toBeDefined();
+        await pressGraphChoice('Keep tab');
+        expect(keepTab).toHaveBeenCalledExactlyOnceWith('keep');
+    } finally { await graph.kit.dispose(); }
+});
+
+it('keeps the foot for an unlinked Task launch', async () => {
+    const graph = await graphFixture();
+    try {
+        const title = seedDiscussionTask(graph, { state: 'completed', done: true, completedAt: 3, discussion: undefined });
+        const page = await mountDiscussionTask(graph);
+        await expect(page.findByRole('heading', { name: title })).resolves.toBeDefined();
+        await expect(page.findByRole('button', { name: 'Open again' })).resolves.toBeDefined();
+        expect(taskActionFoot()?.textContent).toContain('Open again');
+    } finally { await graph.kit.dispose(); }
+});
+
+it('opens What’s missing from the head menu of a returned Discussion Task', async () => {
+    const graph = await graphFixture();
+    const openNewSession = vi.fn<NonNullable<PluginUiTestkitHostHandlers['openNewSession']>>().mockResolvedValue({
+        status: 'opened', requestId: 'open-again',
+    });
+    try {
+        const settledClaim = { attempt: { sessionId: 'session', runId: 'returned-run' }, expectedVersion: 0 };
+        const title = seedDiscussionTask(graph, { state: 'completed', done: true, settledClaim });
+        const page = await mountDiscussionTask(graph, { detailHost: { openNewSession } });
+        await expect(page.findByRole('heading', { name: title })).resolves.toBeDefined();
+        await pressGraphButton(page, 'More actions');
+        await pressGraphChoice('Open again');
+        expect(graph.readStored('old').state).toBe('completed');
+        await writeWhatIsMissing(page);
+        await vi.waitFor(() => expect(openNewSession).toHaveBeenCalledOnce());
+        expect(openNewSession.mock.calls[0]?.[0].request.prompt).toContain('The date is missing.');
+        expect(graph.readStored('old')).toMatchObject({ state: 'completed', done: true, settledClaim });
     } finally { await graph.kit.dispose(); }
 });
 

@@ -11,7 +11,7 @@ import { TRIAGE_RESOLVE_RESOURCE_ACTION_LOCAL_ID_V1, TriageResolveResourceAction
 import { useTriageMachineReadRecovery } from './detail/useTriageMachineReadRecovery.js';
 import { useTriagePostMutationRow } from './detail/useTriagePostMutationRow.js';
 import { renderTriageDetailHeaderV1, TriageDetailReadFailure, TriageDetailRegion } from './detail/region.js';
-import { TriagePaneMenuContext } from './header/entryActionControls.js';
+import { createTriageEntryActionHeadPlaceV1, TriageEntryActionHeadSlot, TriagePaneMenuContext } from './header/entryActionControls.js';
 import type { TriageTaskOriginFactV1 } from './detail/taskDiscussionLink.js';
 import { projectTriageDetailHeaderV1 } from './detail/header.js';
 import { readTriageSourceDescriptorV1 } from './detail/sourceSurface.js';
@@ -80,6 +80,10 @@ export function TriageEntryDetail({ launch, resource, resolutionFailure, retryRe
 }>): React.ReactElement {
   const host = usePluginHostApi();
   const context = useSurfaceContext();
+  const headActionPlace = React.useMemo(
+    () => resource === undefined ? createTriageEntryActionHeadPlaceV1() : null,
+    [resource === undefined],
+  );
   const scope = usePluginUiEphemeralSharedScope();
   const takeCreatedTaskStart = React.useCallback<NonNullable<TriageDetailRegionProps['takeCreatedTaskStart']>>(
     (entryRef, sourceInstanceId) => takeTriageCreatedTaskStart(scope, entryRef, sourceInstanceId), [scope]);
@@ -213,7 +217,10 @@ export function TriageEntryDetail({ launch, resource, resolutionFailure, retryRe
     header: projectTriageDetailHeaderV1({ row, lanes: EMPTY_LANES, connectionLabel: null, linkedSessions: [], linkedSessionsHasMore: false,
       sourceDescriptor: readTriageSourceDescriptorV1(context, row.entryRef.source, text), taskList: taskInventory.list, text }) });
   // Opened by its address, the entry is its own page: on a phone the pushed detail, its way back to PRs & Issues.
-  return <DetailPage title={band.title} leading={band.leading} actions={band.actions}
+  const detailActions = headActionPlace === null ? band.actions : <>
+    {band.actions}<TriageEntryActionHeadSlot place={headActionPlace} />
+  </>;
+  return <DetailPage title={band.title} leading={band.leading} actions={detailActions}
     {...(band.subtitle === undefined ? {} : { subtitle: band.subtitle, subtitleLeading: band.subtitleLeading })}
     pushedBelowWidthPx={paneMinimumWidths.minListWidth + paneMinimumWidths.minDetailWidth}
     backLabel={resource ? TRIAGE_DISPLAY_NAME : isInternalTaskReferenceV1(row.entryRef) ? text('plugins.triage.text.task', 'Task') : text('common.back', 'Back')}
@@ -226,6 +233,6 @@ export function TriageEntryDetail({ launch, resource, resolutionFailure, retryRe
         onAvailableSessionsChange: reportSessions, onLoadMore: () => execute({ kind: 'loadMore', section: 'linkedSessions' }) }}
       lanes={EMPTY_LANES} rows={[row]} connectionLabel={null} target={resolveTriageActionTargetV1({ selection })}
       actions={actions} onEditAction={editAction} originComposer={null} pin={pin}
-      takeCreatedTaskStart={takeCreatedTaskStart} /></TriagePaneMenuContext.Provider>}
+      takeCreatedTaskStart={takeCreatedTaskStart} headActionPlace={headActionPlace ?? undefined} /></TriagePaneMenuContext.Provider>}
   </DetailPage>;
 }

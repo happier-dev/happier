@@ -122,6 +122,34 @@ export type TriageEntryOverflowItemV1 = Readonly<{
   /** A row that is itself the source's own write, like a Status row. */
   | Readonly<{ action: PluginUiActionBinding<string> }>);
 
+export type TriageEntryActionHeadPlaceV1 = Readonly<{
+  publish(node: React.ReactNode): void;
+  read(): React.ReactNode;
+  subscribe(listener: () => void): () => void;
+}>;
+
+export function createTriageEntryActionHeadPlaceV1(): TriageEntryActionHeadPlaceV1 {
+  let node: React.ReactNode = null;
+  const listeners = new Set<() => void>();
+  return {
+    publish(next) {
+      if (next === node) return;
+      node = next;
+      listeners.forEach((listener) => listener());
+    },
+    read: () => node,
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  };
+}
+
+export function TriageEntryActionHeadSlot({ place }: Readonly<{ place: TriageEntryActionHeadPlaceV1 }>): React.ReactElement {
+  const node = React.useSyncExternalStore(place.subscribe, place.read, place.read);
+  return <>{node}</>;
+}
+
 export type TriageEntryActionControlsPropsV1 = Readonly<{
   /** Error detail supplies its exact reference; the existing task draft owns Where and creation. */
   taskDraft?: TriageTaskDraftV1;
@@ -186,6 +214,10 @@ export type TriageEntryActionControlsPropsV1 = Readonly<{
    * alone cannot fit. Everything else the row would hold (the source's write, Make task, the rest) is a row of that ⋯.
    */
   compact?: boolean;
+  /** Receives the existing More menu when this detail page hosts actions in its head. */
+  headActionPlace?: TriageEntryActionHeadPlaceV1;
+  /** Finished ordinary Task action placed first in the head More menu. */
+  headReopen?: TriageEntryOverflowItemV1;
   /**
    * What the entry is, leading the one action row: its state control (a task's Status button, lab t1 `dpa`), then its
    * properties as pills (polish-1130 §2). It is given the verbs and ends its flow's first line with them, so its pills
@@ -519,7 +551,8 @@ export function TriageEntryActionControls(
     ?? offered.find((action) => action !== primary && readTriageActionIntentV1(action) === 'ask') ?? null;
   // The pinned band's one rule (DESIGN-F 1115 g): the primary keeps its word. When the band cannot hold the primary,
   // Ask and ⋯ at their own widths, Ask yields into ⋯ (its first row); it comes back once the band has that width again.
-  const askYields = isWorked && asking !== null || compact && asking !== null && bandNeed !== null && bandRoom !== null && bandRoom < bandNeed;
+  const askYields = props.headActionPlace !== undefined
+    || isWorked && asking !== null || compact && asking !== null && bandNeed !== null && bandRoom !== null && bandRoom < bandNeed;
   const beside = askYields ? null : asking;
   const overflowActions = [
     ...(askYields && asking !== null ? [asking] : []),
@@ -550,12 +583,13 @@ export function TriageEntryActionControls(
     : props.startWithheld === true || agentRequest === null ? asking : agentRequest.action;
   // Make task is a rarer action than Ask, so it is always a row of ⋯. On a phone the source's write is one too; a
   // write with several methods keeps them as one group.
-  const write = compact ? props.sourceWrite : undefined;
+  const write = compact || props.headActionPlace !== undefined ? props.sourceWrite : undefined;
   const writeBlocked = write === undefined ? false
     : write.pending || write.reading === true || write.disabledReason !== null || (write.methods !== undefined && write.methods.length === 0);
   const writeMethods = write?.methods !== undefined && write.methods.length > 1 && !writeBlocked ? write.methods : null;
   const writeShown = write !== undefined && !triageSourceWriteReplacedByNativeStateV1(write);
-  const hasOverflow = overflowActions.length > 0 || investigateAction !== null || extraItems.length > 0 || mergeChoices !== null
+  const headReopen = props.headReopen;
+  const hasOverflow = headReopen !== undefined || overflowActions.length > 0 || investigateAction !== null || extraItems.length > 0 || mergeChoices !== null
     || props.taskDraft !== undefined || writeShown;
   // The reason a control cannot start sits with that control: under the row when a blocked action is in sight,
   // as the subtitle of its own menu row when it waits behind More, so the row never says "cannot" beside an action
@@ -680,6 +714,7 @@ export function TriageEntryActionControls(
     ...(item.disabled === true ? { disabled: true } : {}),
   });
   const menuItems = [
+    ...(headReopen === undefined ? [] : [extraMenuItem(headReopen)]),
     // Ask that left the band is the menu's first row: it is still the one quiet question beside the primary.
     ...(askYields && asking !== null ? [actionMenuItem(asking)] : []),
     ...(mergeChoices === null ? [] : mergeChoices.readinessItems),
@@ -743,7 +778,8 @@ export function TriageEntryActionControls(
       else press({ action, entryRef, sourceInstanceId });
       return;
     }
-    const extra = extraItems.find((item) => `${EXTRA_ITEM_PREFIX}${item.id}` === id);
+    const extra = headReopen !== undefined && `${EXTRA_ITEM_PREFIX}${headReopen.id}` === id
+      ? headReopen : extraItems.find((item) => `${EXTRA_ITEM_PREFIX}${item.id}` === id);
     if (extra !== undefined && 'onPress' in extra) extra.onPress();
   };
 
@@ -802,6 +838,12 @@ export function TriageEntryActionControls(
       ) : null}
     </>
   );
+  const headActionPlace = props.headActionPlace;
+  React.useLayoutEffect(() => {
+    if (headActionPlace === undefined) return undefined;
+    headActionPlace.publish(hasOverflow && !fieldOpen ? moreControl : null);
+    return () => headActionPlace.publish(null);
+  }, [fieldOpen, hasOverflow, headActionPlace, moreControl]);
   // The wide row is the house header order (UI refinements 2026-11-23 08:22Z): Ask, then the primary, and "…" anchored on
   // the trailing edge, at the same x on every page. The primary names its Agent from first paint (the surface context's
   // preferred Agent), so nothing moves when the catalog read lands. The pinned phone band keeps the primary first: there
@@ -828,7 +870,7 @@ export function TriageEntryActionControls(
   );
   return (
     <Stack gap="small">
-      <Row gap="small" align="center" wrap={!compact}>
+      {headActionPlace === undefined ? <Row gap="small" align="center" wrap={!compact}>
         {props.leading === undefined ? null : compact ? props.leading(null) : (
           // The entry's state and properties end their first line with the verbs, so the verbs keep its far end
           // however many pills there are and later pills wrap from the first pill's edge (round 2, decision 13).
@@ -845,7 +887,7 @@ export function TriageEntryActionControls(
             </Row>
           </Row>
         ) : props.leading === undefined ? verbs : null}
-      </Row>
+      </Row> : null}
       {visibleRefusal === null ? null : visibleRefusal.kind === 'severalTasks' ? (
         <TriageTaskChoicesNotice tasks={visibleRefusal.tasks} />
       ) : visibleRefusal.kind === 'missing' ? (

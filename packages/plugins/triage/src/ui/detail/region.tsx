@@ -104,8 +104,10 @@ import {
 import type { TriageListDisplayRowV1 } from '../marks/pinnedRows.js';
 import {
   TriageEntryActionControls,
+  TriageEntryActionHeadSlot,
   readTriageActionIntentV1,
   resolveTriageReviewPreparationV1,
+  type TriageEntryActionHeadPlaceV1,
   type TriageEntryActionRequestV1,
   type TriageEntryActionControlsPropsV1,
   type TriageReviewPreparationV1,
@@ -204,6 +206,8 @@ import type { TriageListWindowErrorV1 } from '../../projection/listWindowStore.j
 
 export type TriageDetailRegionProps = Readonly<{
   takeCreatedTaskStart?: TriageEntryActionControlsPropsV1['takeCreatedTaskStart'];
+  /** Head slot supplied only by an ordinary launch detail. */
+  headActionPlace?: TriageEntryActionHeadPlaceV1;
   /** Opening and subsequent exact reads belong to the shell's one read owner. */
   exactRead?: import('./postMutationReobservation.js').TriageExactEntryReadV1 | null;
   taskInventory?: TriageTaskInventory;
@@ -333,6 +337,7 @@ export type TriageDetailHeaderViewProps = Readonly<{
   /** The Collection's host band already renders identity, actions and Close. */
   headerHosted?: boolean;
   header: TriageDetailHeaderV1;
+  headActionPlace?: TriageEntryActionHeadPlaceV1;
   /** Where the entry stands, below its facts. */
   stands?: TriageWhereItStands;
   /** Retires linked-Session press state when the selected entry/connection changes. */
@@ -503,6 +508,8 @@ function TriageEntryScopedActionRegion(props: Readonly<{
   /** The entry's own state control leading the action row (a task's Status button). */
   /** The pinned phone band: one row, the rest in ⋯ (`TriageEntryActionControls.compact`). */
   compact?: boolean;
+  headActionPlace?: TriageEntryActionHeadPlaceV1;
+  headReopen?: NonNullable<TriageEntryActionControlsPropsV1['overflowItems']>[number];
   leading?: (verbs: React.ReactNode) => React.ReactNode;
   /** A task with no code repository: the seeded Fix reads Start (lab t1). */
   withoutRepository?: boolean;
@@ -945,6 +952,8 @@ function TriageEntryScopedActionRegion(props: Readonly<{
         {...(props.onEditAction === undefined ? {} : { onEditAction: props.onEditAction })}
         {...(props.leading === undefined ? {} : { leading: props.leading })}
         {...(props.compact === true ? { compact: true } : {})}
+        {...(props.headActionPlace === undefined ? {} : { headActionPlace: props.headActionPlace })}
+        {...(props.headReopen === undefined ? {} : { headReopen: props.headReopen })}
         {...(props.withoutRepository === true ? { withoutRepository: true } : {})}
         {...(props.sourcePrimaryWrite === undefined ? {} : { sourceWrite: props.sourcePrimaryWrite })}
         {...(props.sourceLabel === undefined || props.sourceLabel === null ? {} : { sourceLabel: props.sourceLabel })}
@@ -1266,6 +1275,7 @@ export function TriageDetailHeaderView(props: TriageDetailHeaderViewProps): Reac
   const controls = props.headerHosted ? null : (
     <Row gap="xsmall" align="center">
       {identity.actions}
+      {props.headActionPlace === undefined ? null : <TriageEntryActionHeadSlot place={props.headActionPlace} />}
       {props.onClose === undefined ? null : <IconButton icon={<Icon name="close" tone="secondary" />} accessibilityLabel={text('plugins.triage.surface.close', 'Close')} onPress={props.onClose} />}
     </Row>
   );
@@ -1919,8 +1929,6 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   // Somebody asked to take the Task answers at the foot, wide and phone; the other actions stay in the header then.
   const [personFoot, setPersonFoot] = React.useState<React.ReactNode | null>(null);
   const answering = personFoot !== null && tabSelection.value === 'overview' && !publishing;
-  const pinned = props.pushed === true && actionRegionAvailable && !answering;
-  const footed = answering || pinned;
   // A pushed phone detail on its Session tab gives the chat the page: the entry's facts step aside (the host band's
   // identity and the pinned actions stay), and return with any other tab.
   const sessionFocus = props.pushed === true && tabSelection.value === 'session';
@@ -1971,7 +1979,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
     linkedSessionIds,
     ...(takeAndDeliver === undefined ? {} : { takeAndDeliver }),
   };
-  const renderDetailBody = (task: TriageEditTaskPlacementV1, top: TriageTaskTopV1) => {
+  const renderDetailBody = (task: TriageEditTaskPlacementV1, top: TriageTaskTopV1, footed: boolean) => {
     const headInStory = props.pushed === true || topLeadsPage(top);
     // A task's whole-body source detail becomes the story's Notes chapter; any other source keeps its whole detail.
     // The story scrolls in the room the facts and the pinned actions leave, however tall those are: a source that keeps
@@ -2229,7 +2237,8 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
       )}
       </Stack>;
   };
-  const renderDetail = (actionRegion: React.ReactElement | null, task: TriageEditTaskPlacementV1, detailBody: React.ReactElement, top: TriageTaskTopV1) => {
+  const renderDetail = (actionRegion: React.ReactElement | null, task: TriageEditTaskPlacementV1, detailBody: React.ReactElement, top: TriageTaskTopV1,
+    pinned: boolean, headActionEnabled: boolean) => {
   // One open task takes the story's place: the task editor, or the source's own changes opened from the action row's ⋯
   // (publishing or changing at the source is one task, not a form stacked over the PR's tabs). A task's own story
   // holds its editor in the Notes chapter instead.
@@ -2259,6 +2268,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
       <TriageDetailHeaderView
         headerHosted={props.headerHosted}
         header={header}
+        headActionPlace={props.headActionPlace}
         origin={origin}
         stands={delivery.whereItStands}
         {...(selected === null ? {} : {
@@ -2278,9 +2288,8 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
       />
       {props.pushed === true ? null : top.card}
       {pinned || publishTask ? null : actionRegion}
-      {/* Without an action row (no workflow subject yet) the task's Status still leads its facts. */}
       {/* The task's Status keeps its own width at the start of the facts (lab t1 phone), never a bar. */}
-      {sessionFocus || (actionRegionShown && !pinned) || task.lead === null ? null : task.lead()}
+      {sessionFocus || (actionRegionShown && !pinned && !headActionEnabled) || task.lead === null ? null : task.lead()}
       {sessionFocus ? null : task.controls}
       {/* Without an action row there is no ⋯ to open the source's changes from: they stay under the facts. */}
       {sessionFocus || actionRegionShown ? null : sourceActions}
@@ -2311,7 +2320,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
     {task.linkedDiscussion === undefined ? null : <TriageTaskDiscussionOrigin discussion={task.linkedDiscussion} onChange={reportOrigin} />}
     <TriageJobNoticeSeat foot={answering && openTask === null ? <DetailsPaneFooter testID={TRIAGE_DETAIL_FOOTER_TEST_ID_V1}>{personFoot}</DetailsPaneFooter> : pinned && !publishTask ? <DetailsPaneFooter testID={TRIAGE_DETAIL_FOOTER_TEST_ID_V1}>{actionRegion}</DetailsPaneFooter> : null}>
     {/* The Collection's detail body owns the edge (given `detailHeader`); the footer below spans the detail. */}
-    <Stack gap="medium" style={footed && sessionFocus && openTask === null ? DETAIL_ABOVE_FOOT_STYLE_V1 : DETAIL_FILL_STYLE_V1}>
+    <Stack gap="medium" style={(answering || pinned) && sessionFocus && openTask === null ? DETAIL_ABOVE_FOOT_STYLE_V1 : DETAIL_FILL_STYLE_V1}>
       {headerInStory || headerInTask ? null : (
       <ScrollArea clipContentOverflow style={DETAIL_HEADER_SCROLL_STYLE_V1}>
       <Stack gap="small">{headerContents}</Stack>
@@ -2372,14 +2381,19 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
         agentName={returnedAgent?.displayName} assigneeName={taskPersonId === undefined || taskPersonId === context.accountScope?.accountId ? undefined : task.assigneeNames?.get(taskPersonId) ?? undefined}
         acceptedBy={taskAcceptedBy} mergeFailure={ownMerge === undefined ? null : mergeFailure}
         agentMark={returnedAgent?.brand === undefined ? null : <BrandMark pluginId={returnedAgent.brand.pluginId} size="small" externallyLabelled />}>{(top) => {
-      const detailBody = renderDetailBody(task, top);
+      const openedFromDiscussion = props.headActionPlace !== undefined && task.linkedDiscussion !== undefined;
+      const headActionEnabled = openedFromDiscussion && ordinaryTask && taskStart !== 'first' && !answering;
+      const reopen = task.reopen;
+      const askReopen = top.ask.reopen;
+      const pinned = props.pushed === true && actionRegionAvailable && !answering && !headActionEnabled;
+      const detailBody = renderDetailBody(task, top, answering || pinned);
       const inJobStart = (page: React.ReactNode) => (
         <TriageJobStartScope model={job.shown.model} sourceInstanceId={selected?.sourceInstanceId ?? ''} canStart={selected !== null && task.edit !== null}
           disabledReason={startDisabledReason} configuredActions={props.actions}
           settleDeletion={() => settleJobDeletion.current?.(undefined, { keepUnrelatedNotice: true })}
           refreshStartModel={job.refreshStartModel}>{page}</TriageJobStartScope>
       );
-      if (display === null || actionPresentation === null || selected === null) return inJobStart(renderDetail(null, task, detailBody, top));
+      if (display === null || actionPresentation === null || selected === null) return inJobStart(renderDetail(null, task, detailBody, top, pinned, headActionEnabled));
       const actionKey = deriveTriageDetailMountInstanceKey(row.entryRef, selected.sourceInstanceId);
       // Custody belongs to the selected entry, not the header/footer where its controls happen to be placed.
       // A key cannot retain a component moved between those parents during a resize.
@@ -2424,10 +2438,23 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
           jobLead={task.complete != null || startedStillReading || (isInternalTaskReferenceV1(row.entryRef) && terminalTask) ? null
             : job.shown.model !== null ? { model: job.shown.model, isPhase: job.path.length > 0 }
               : taskStart !== 'first' || (isInternalTaskReferenceV1(row.entryRef) && task.relations.subTasks !== null) ? null : undefined}
-          {...(task.reopen == null || task.relations.subTasks !== null ? {} : { leadAction: top.ask.reopen !== null ? <Button variant="secondary" size="small" icon={<Icon name="refresh" size="small" />}
-            title={text('plugins.triage.tasks.reopen', 'Open again')} disabled={task.reopen.disabled} onPress={top.ask.reopen.press} /> : <Action.Control
-            action={task.reopen.action} controller={task.reopen.controller} variant="secondary" size="small" icon="refresh"
-            title={text('plugins.triage.tasks.reopen', 'Open again')} disabled={task.reopen.disabled} /> })}
+          {...(headActionEnabled || reopen == null || task.relations.subTasks !== null ? {} : { leadAction: askReopen !== null ? <Button variant="secondary" size="small" icon={<Icon name="refresh" size="small" />}
+            title={text('plugins.triage.tasks.reopen', 'Open again')} disabled={reopen.disabled} onPress={askReopen.press} /> : <Action.Control
+            action={reopen.action} controller={reopen.controller} variant="secondary" size="small" icon="refresh"
+            title={text('plugins.triage.tasks.reopen', 'Open again')} disabled={reopen.disabled} /> })}
+          {...(headActionEnabled && reopen != null && task.relations.subTasks === null ? {
+            headReopen: {
+              id: 'reopen-task', icon: 'refresh' as const,
+              label: text('plugins.triage.tasks.reopen', 'Open again'), disabled: reopen.disabled,
+              ...(askReopen !== null ? { onPress: askReopen.press } : {
+                action: {
+                  action: reopen.action,
+                  prepare: (_id, options) => reopen.controller.prepare(options),
+                  onSettled: execution => reopen.controller.onSettled(execution),
+                },
+              }),
+            },
+          } : {})}
           startWithheld={taskStart === 'none'}
           sourceChangesOpen={sourceChangesOpen}
           actionsNavigation={actionsNavigation}
@@ -2437,8 +2464,9 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
           {...(props.exactRead?.taskFields?.body ? { taskNotes: props.exactRead.taskFields.body } : {})}
           {...(props.exactRead?.taskFields?.howTested ? { taskHowTested: props.exactRead.taskFields.howTested } : {})}
           {...(sourceActions === undefined ? {} : { sourceActions, sourceLabel: header.sourceLabel })}
-          {...(pinned || task.lead === null ? {} : { leading: task.lead })}
+          {...(pinned || headActionEnabled || task.lead === null ? {} : { leading: task.lead })}
           compact={pinned}
+          {...(headActionEnabled ? { headActionPlace: props.headActionPlace } : {})}
           withoutRepository={isTask && repository === undefined}
           {...(ordinaryTask ? { investigate: true as const } : {})}
           editTask={isTask && composition.kind === 'whole' && !ordinaryTask ? null : task.edit}
@@ -2457,7 +2485,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
           onAgentEntry={setAgentEntry}
           onReviewEntry={setManualReviewStart}
           {...(props.onEditAction === undefined ? {} : { onEditAction: props.onEditAction })}
-        >{(actionRegion) => renderDetail(actionRegion, task, detailBody, top)}</TriageEntryScopedActionRegion>
+        >{(actionRegion) => renderDetail(actionRegion, task, detailBody, top, pinned, headActionEnabled)}</TriageEntryScopedActionRegion>
       );
       }}</TriageTaskTopScope>;
     }}</TriageEditTaskScope>
