@@ -5126,7 +5126,9 @@ describe('Studio tools on a brand-new Work', () => {
         const frameId = Object.keys(work.frames)[0]!;
         let gone = true;
         const offline = new PluginError({ code: 'target_unavailable', effectAttempted: false });
-        const presentFailure = vi.fn(async () => 'The computer is offline.');
+        const refusedOpen = new PluginError({ code: 'forbidden', effectAttempted: false });
+        const openSideChat = vi.fn(async (_address: unknown) => {}).mockRejectedValueOnce(refusedOpen);
+        const presentFailure = vi.fn(async (error: unknown) => error === refusedOpen ? 'The Session is private.' : 'The computer is offline.');
         let offlineBeforeRead = false;
         const repairs: unknown[] = [];
         let releaseAfterRepair: (() => void) | undefined;
@@ -5160,7 +5162,7 @@ describe('Studio tools on a brand-new Work', () => {
         const onStatus = vi.fn<DesignEditorMountInput['onStatus']>();
         await act(async () => { detach = mountHostedDesignEditor({ element: host, executeAction: executeAction as never, signal: lifetime.signal, serverId: 'home', chrome: 'studio',
             selfAccountId: 'me', opened, reopen: async () => opened, onStatus, presentFailure,
-            hostApi: { readSession: async () => null, watchSession: async () => {}, publishCurrentUiContext() {}, openNewSession } as never }); });
+            hostApi: { readSession: async () => ({ workStatus: { bucket: 'working' } }), watchSession: async () => {}, publishCurrentUiContext() {}, openNewSession, openSideChat } as never }); });
         const settle = () => act(async () => { for (let turn = 0; turn < 8; turn++) await new Promise(resolve => setTimeout(resolve, 0)); });
         const press = async (name: string) => { await act(async () => [...host.querySelectorAll('button')].find(item => item.textContent?.trim() === name)!.click()); await settle(); };
         await settle();
@@ -5188,6 +5190,12 @@ describe('Studio tools on a brand-new Work', () => {
         await settle();
         expect(page.querySelector('[role=heading]')?.textContent).toBe('One thing is being repaired');
         expect(page.textContent).toContain('Being repaired');
+        await press('See it work');
+        expect(openSideChat).toHaveBeenLastCalledWith({ kind: 'existing', serverId: 'home', sessionId: 'make' }, { signal: expect.any(AbortSignal) });
+        expect(presentFailure).toHaveBeenLastCalledWith(refusedOpen, expect.any(AbortSignal));
+        expect(onStatus).toHaveBeenLastCalledWith('The Session is private.');
+        await press('See it work');
+        expect(openSideChat).toHaveBeenCalledTimes(2);
         expect([...page.querySelectorAll('button')].some(item => item.textContent === 'Repair')).toBe(false);
 
         // An older one has no Repair; what is drawn on it goes out with that older picture, to the Session that built it.
