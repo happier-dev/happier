@@ -1680,7 +1680,8 @@ from the installation's private key, the Home identity and the Session id
 key to the shared metadata, as `gitIdentityKeyV1: { v, publicKey }`. It keeps no
 private key and passes none on. Clients never write the field, and other writers
 keep it unchanged. Every start of the Session writes it again when it differs, so
-a move or a renewed installation replaces it.
+a move or a renewed installation replaces it. This inner seal uses X25519 only and is
+not post-quantum. The Session's own encryption still covers the message around it.
 
 The value holds its purpose, the Session, the sender's Account, the message id and
 the name. The daemon opens it while it admits the turn and compares it with that
