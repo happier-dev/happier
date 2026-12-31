@@ -16,7 +16,7 @@ import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workf
 import * as React from 'react';
 
 import { reviewDeferredActionInPlace } from '@/components/approvals/executeWithInPlaceApprovalReview';
-import { isTerminalWorkflowRunState } from '@/components/work/status/resolveWorkStatusTone';
+import { isTerminalWorkflowRunState, resolveWorkStatusTone } from '@/components/work/status/resolveWorkStatusTone';
 import { useMountedRef } from '@/hooks/ui/useMountedRef';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useWorkflowRun } from '@/sync/domains/state/storage';
@@ -240,7 +240,10 @@ export function useWorkflowLocatorRepair(params: Readonly<{
         const complete = held.identity === identity && held.checked === next && !nextExists;
         if (chosen === undefined) return complete && unopened === undefined ? { kind: 'unsearched' } : { kind: 'checking' };
         if (search === null) return { kind: 'checking' };
-        if (!searchOver) return { kind: 'looking', searchRunId: chosen };
+        // Invocation approvals have their own presentation. Use the Run lifecycle here.
+        if (!searchOver && resolveWorkStatusTone({ kind: 'workflow_run', facts: { state: search.state, word: '' } }).bucket !== 'idle') {
+            return { kind: 'looking', searchRunId: chosen };
+        }
         if (search.state !== 'succeeded') return { kind: 'search_stopped', searchRunId: chosen, errorCode: search.errorCode ?? null,
             agentTarget: answer?.agentTarget ?? null, machineId: search.machineId ?? null };
         if (findings === null) return { kind: 'checking' };

@@ -162,7 +162,7 @@ function createHome(options: Readonly<{ owner?: string; stops?: number; savedInl
         runs.set(id, { ...stored, run: createWorkflowRunSummaryFixture({ ...stored.run, revision: stored.run.revision + 1, ...change } as never) });
     };
     return {
-        starts, writes, reads, runs, saveDefinition, readDefinition,
+        starts, writes, reads, runs, saveDefinition, readDefinition, update,
         /** The Home can't be written to for this one test. */
         set refusesWriteTo(id: string | null) { refusedWrite = id; },
         async artifactRequest(target: URL, init?: RequestInit) {
@@ -513,6 +513,55 @@ it('names the Agent of a search that stopped for another reason, with nothing to
     await wake(searchId);
     await says(screen, 'searchStoppedBy');
     expect(screen.findByTestId(`${CARD}-sign-in`)).toBeNull();
+});
+
+it('shows a paused search as stopped and shows its result after the search resumes', async () => {
+    await connect(createHome({ stops: 1 }));
+    const screen = await openStep();
+    await says(screen, 'unsearched.title');
+    await screen.pressByTestIdAsync(`${CARD}-search`);
+    await says(screen, 'looking.title');
+
+    // A Session approval requests attention while the Run itself is still running.
+    home.update(searchId, { attentionRequired: true, invocationAttentionRequired: true });
+    await wake(searchId);
+    await says(screen, 'looking.title');
+    expect(screen.findByTestId(`${CARD}-search`)).toBeNull();
+
+    home.update(searchId, { state: 'paused', attentionRequired: false, invocationAttentionRequired: false });
+    await wake(searchId);
+    await says(screen, 'searchStoppedBy');
+
+    home.update(searchId, { state: 'running' });
+    await wake(searchId);
+    await says(screen, 'looking.title');
+    home.answerSearch(searchId, ['verified']);
+    await wake(searchId);
+    await says(screen, 'found.title Save view');
+});
+
+it('shows the cause of an interrupted search that needs attention and starts a fresh search on request', async () => {
+    await connect(createHome({ stops: 1 }));
+    const screen = await openStep();
+    await says(screen, 'unsearched.title');
+    await screen.pressByTestIdAsync(`${CARD}-search`);
+    await says(screen, 'looking.title');
+
+    home.update(searchId, { state: 'interrupted', errorCode: 'agent_signed_out',
+        attentionRequired: true, invocationAttentionRequired: true });
+    await wake(searchId);
+    await says(screen, 'searchStopped.title');
+    expect(said(screen, 'why')).toContain(describeAgentReadinessCause({ title: 'Codex', state: 'needsSignIn' }));
+    await screen.pressByTestIdAsync(`${CARD}-open-search`);
+    expect(JSON.stringify(routerSpy.push.mock.calls)).toContain(searchId);
+
+    await screen.pressByTestIdAsync(`${CARD}-search`);
+    await says(screen, 'looking.title');
+    const nextId = workflowLocatorRepairSearchRunIdV1(RED, searchId);
+    expect(home.starts.map((start) => start.runId)).toEqual([searchId, nextId]);
+    home.answerSearch(nextId, ['verified']);
+    await wake(nextId);
+    await says(screen, 'found.title Save view');
 });
 
 it('says the new Run is red when it did not pass', async () => {
