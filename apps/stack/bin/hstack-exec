@@ -258,7 +258,8 @@ run_scoped() { # memory-limit folders(newline separated) command...
     # The scope counts such kills; the shell in it reads the number.
     set -- systemd-run --user --scope --quiet --collect --expand-environment=no "--unit=$unit" --slice=happier-jobs.slice \
       --nice=10 -p CPUWeight=100 -p "MemoryMax=$limit" -p MemorySwapMax=0 -p TimeoutStopSec=5 -p OOMPolicy=continue -- bash -c '
-        "$@"; status=$?
+        # Match scripts/landed/check.mjs for the job only. Keep the shell that reports a kill at its original score.
+        ( [ "$(< /proc/self/oom_score_adj)" -ge 800 ] || echo 800 > /proc/self/oom_score_adj; exec "$@" ); status=$?
         grep -q "^oom_kill [1-9]" "/sys/fs/cgroup$(sed -n "s/^0:://p" /proc/self/cgroup)/memory.events" 2>/dev/null || exit "$status"
         echo "[hstack-exec] OUT OF MEMORY: this run may use '"$limit"' and the system killed a part of it. This is not a test result.'"$more"'" >&2
         exit 137' hstack-run "$@"

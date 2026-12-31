@@ -65,7 +65,7 @@ case "$*" in *loadavg*) echo 1 ;; *) PATH="\${PATH#*:}"; exec cut "$@" ;; esac
 `, { mode: 0o755 });
   // The outer worker owns its scratch. This checkout launches independent test runs.
   // NODE_OPTIONS: the test runner's own source loader doesn't know the packages of this small repository.
-  const { CI, NODE_OPTIONS, GOMEMLIMIT, HSTACK_RUNNING, HAPPIER_DEV_TARGET_EXECUTION, HAPPIER_STACK_TEST_ISOLATED_ROOT, ...env } = process.env;
+  const { CI, NODE_OPTIONS, GOMEMLIMIT, HSTACK_RUNNING, HAPPIER_DEV_TARGET_EXECUTION, HAPPIER_STACK_TEST_ISOLATED_ROOT, HAPPIER_E2E_SERVER_LIGHT_TEMPLATE_CACHE_DIR, ...env } = process.env;
   env.PATH = `${join(base, 'bin')}:${env.PATH}`;
   // In the real home are the marks of the runs that just started on this computer; they count as used memory.
   env.HOME = join(base, 'home');
@@ -625,6 +625,14 @@ test('a named test run of a branch with Vitest 3 still prints its results', asyn
   await reporter.onInit(vitest);
   assert.ok(vitest.reporters[1] instanceof DefaultReporter);
   assert.equal(vitest.reporters[1].vitest, vitest);
+});
+
+test('a worker job passes the landing runner OOM preference to its children', { skip }, t => {
+  const { run } = checkout(t);
+  const result = run('--worker', '--', 'sh', '-c', 'systemctl --user show-environment >/dev/null 2>&1 || exit 77; cat /proc/self/oom_score_adj');
+  if (result.status === 77) return t.skip('no systemd user scope');
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(Number(result.stdout) >= 800, result.stdout);
 });
 
 test('a run that lost a process to its memory limit says so instead of failing like a test', { skip }, t => {
