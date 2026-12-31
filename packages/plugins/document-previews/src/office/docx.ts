@@ -89,19 +89,19 @@ async function withWordReader<T>(context: PluginInvocationContext, path: string,
     }
 }
 
-function expectedParagraph(paragraphs: readonly RunParagraph[], place: Place): RunParagraph {
+function expectedParagraph(paragraphs: readonly RunParagraph[], place: Place, asItIsNow = false): RunParagraph {
     const target = paragraphs.find(paragraph => paragraph.ref === docxParagraphAt(place.paragraph).ref);
-    if (!target || target.text !== place.text) throw staleTarget();
+    if (!target || (!asItIsNow && target.text !== place.text)) throw staleTarget();
     return target;
 }
 
-export function inspectDocx(context: PluginInvocationContext, path: string, place: Place) {
+export function inspectDocx(context: PluginInvocationContext, path: string, place: Place, asItIsNow: boolean) {
     return withWordReader(context, path, async reader => {
         const offset = Math.max(0, place.paragraph - 1);
         const paragraphs = await reader.runs(offset, place.paragraph === 0 ? 2 : 3);
-        expectedParagraph(paragraphs, place);
+        const { text } = expectedParagraph(paragraphs, place, asItIsNow);
         const outline = await reader.outline();
-        return { outline, paragraphs: paragraphs.map(({ text }, index) => ({ paragraph: offset + index, text })) };
+        return { place: { ...place, text }, outline, paragraphs: paragraphs.map(({ text }, index) => ({ paragraph: offset + index, text })) };
     });
 }
 

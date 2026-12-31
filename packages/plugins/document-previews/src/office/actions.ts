@@ -2,6 +2,7 @@ import { OFFICE_ACTION_IDS } from './officeActionIds.js';
 import { betterOfficeDependencyId, betterOfficeWordReaderId } from './betterOffice.js';
 import { OfficeEditInputSchema, OfficeEditResultSchema, OfficeInspectInputSchema, OfficeInspectResultSchema } from './contracts.js';
 import { editOffice, inspectOffice } from './engine.js';
+import { withRefusalWords } from './refusal.js';
 
 export { OfficeChangeSchema, OfficeEditInputSchema, OfficeEditResultSchema, OfficeInspectInputSchema, OfficeInspectResultSchema } from './contracts.js';
 export type { OfficeChange, OfficeEditInput, OfficeEditResult, OfficeInspectInput, OfficeInspectResult } from './contracts.js';
@@ -44,7 +45,7 @@ export const officeActions = {
         hostAccess: [readAccess, stagedAccess, processAccess],
         inputSchema: OfficeInspectInputSchema,
         resultSchema: OfficeInspectResultSchema,
-        run: inspectOffice,
+        run: withRefusalWords(inspectOffice),
     },
     [OFFICE_ACTION_IDS.edit]: {
         ...defaults,
@@ -70,6 +71,6 @@ export const officeActions = {
         hostAccess: [writeAccess, stagedAccess, processAccess],
         inputSchema: OfficeEditInputSchema,
         resultSchema: OfficeEditResultSchema,
-        run: editOffice,
+        run: withRefusalWords(editOffice),
     },
 } as const;

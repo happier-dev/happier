@@ -6,7 +6,7 @@ import {
     defineProtocolString as string,
     defineProtocolUnion as union,
 } from '@happier-dev/plugin-sdk/protocol';
-import { OfficeAddressSchema, OfficeHashSchema, OfficePlaceSchema, OfficeSourceSchema } from './address.js';
+import { OfficeAddressSchema, OfficeHashSchema, OfficePlaceSchema, OfficeReadAddressSchema, OfficeSourceSchema } from './address.js';
 
 const closed = { policy: 'closed' } as const;
 const nonempty = string({ minLength: 1 });
@@ -33,7 +33,7 @@ export const OfficeChangeSchema = object({
 const trackedCopy = object({ changeId, afterSha256: OfficeHashSchema, hadPriorRevisions: union([literal(true), literal(false)]) }, closed);
 
 export const OfficeInspectInputSchema = union([
-    object({ address: OfficeAddressSchema }, closed),
+    object({ address: OfficeReadAddressSchema }, closed),
     object({ changeId }, closed),
     object({ changeId, copyPair: object({ afterSha256: OfficeHashSchema }, closed) }, closed),
     object({ source: OfficeSourceSchema, changeId: changeId.optional(), observedSha256: OfficeHashSchema.optional() }, closed),

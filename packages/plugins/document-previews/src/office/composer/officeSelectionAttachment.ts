@@ -61,7 +61,7 @@ async function resolveOfficeSelections(
                         `${ref}${name ? ` ${name}` : ''}: ${text ?? value ?? ''}${text !== undefined && value !== null && (text !== String(value) || typeof value === 'string' && value.trim() !== '' && !Number.isNaN(Number(value))) ? ` (stored value ${JSON.stringify(value)})` : ''}`.replace(/[\r\n]+/g, ' ')),
                     ...(omittedCellCount === undefined ? [] : [`There are ${omittedCellCount} more cells in this selection.`]),
                     `To change this place in the file, run the Action ${officeActionName('edit')} with this address. Give what each cell holds now as "was", so the person sees old and new: its stored value (quoted means text), or "=" and its formula when Inspect shows one.`,
-                    `To read more of the file, run the Action ${officeActionName('inspect')}. Look up an Action's input before the first call.`,
+                    `To read more of the file, run the Action ${officeActionName('inspect')}. Leave sha256 out of the address to read the place as it is now, for example after a change was refused or undone. Look up an Action's input before the first call.`,
                 ].join('\n'),
                 data: { address, outline: [...outline], cells: [...cells],
                     ...(omittedCellCount === undefined ? {} : { omittedCellCount }) },

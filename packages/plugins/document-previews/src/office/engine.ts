@@ -47,10 +47,13 @@ async function readFileVersion(checkout: Checkout, path: string): Promise<FileVe
 }
 
 async function readOpened(
-    checkout: Checkout, path: string, expectedHash: string, mismatchCode: 'hash_mismatch' | 'STALE_TARGET' = 'hash_mismatch',
+    checkout: Checkout, path: string, expectedHash: string | undefined, mismatchCode: 'hash_mismatch' | 'STALE_TARGET' = 'hash_mismatch',
+    message?: string,
 ): Promise<FileVersion> {
     const version = await readFileVersion(checkout, path);
-    if (version.sha256 !== expectedHash) throw new PluginError({ code: mismatchCode });
+    if (expectedHash !== undefined && version.sha256 !== expectedHash) {
+        throw new PluginError({ code: mismatchCode, ...(message ? { message } : {}) });
+    }
     return version;
 }
 
@@ -389,10 +392,14 @@ export async function inspectOffice(input: OfficeInspectInput, context: PluginIn
                 change = saved;
                 // The page supplies the digest of the bytes it is showing. Every write
                 // still checks its expected revision or hash at the owner.
-                if (!observed) return { kind: 'review', state: 'could_not_check', code: 'office_content_unavailable', change };
-                if (source.kind === 'artifact') return artifactReview(context, saved, source, observed, marker);
-                const trackedCopy = copyPointer(saved, observed);
-                return { kind: 'review', state: reviewState(change, observed), change, ...(trackedCopy ? { trackedCopy } : {}) };
+                if (source.kind === 'artifact') {
+                    if (!observed) return { kind: 'review', state: 'could_not_check', code: 'office_content_unavailable', change };
+                    return artifactReview(context, saved, source, observed, marker);
+                }
+                // An Agent asks without a digest. The file itself answers, so a change that was put back never reads as done.
+                const held = observed ?? (await readFileVersion(await admit(context, source, 'read'), source.path)).sha256;
+                const trackedCopy = copyPointer(saved, held);
+                return { kind: 'review', state: reviewState(change, held), change, ...(trackedCopy ? { trackedCopy } : {}) };
             }
             const saved = await readChange(join(base, input.changeId));
             if (saved.source.kind === 'artifact') {
@@ -420,21 +427,24 @@ export async function inspectOffice(input: OfficeInspectInput, context: PluginIn
         }
     }
 
-    const { address } = input;
-    const place = editablePlace(address.place);
-    const { source } = address;
+    const asked = input.address;
+    const place = editablePlace(asked.place);
+    const { source } = asked;
     if (source.kind === 'artifact' && place.format !== 'docx') throw new PluginError({ code: 'office_format_unsupported' });
     const opened = source.kind === 'artifact'
         ? await readWordArtifact(context, source.artifactId, source.revision)
-        : await readOpened(await admit(context, source, 'read'), source.path, address.sha256, place.format === 'docx' ? 'STALE_TARGET' : 'hash_mismatch');
-    if (source.kind === 'artifact' && sha256(opened.bytes) !== address.sha256) throw new PluginError({ code: 'STALE_TARGET' });
+        : await readOpened(await admit(context, source, 'read'), source.path, asked.sha256, place.format === 'docx' ? 'STALE_TARGET' : 'hash_mismatch',
+            'The file has changed since it was read. Leave sha256 out of the address to read it as it is now.');
+    const address = { ...asked, sha256: sha256(opened.bytes) };
+    if (asked.sha256 !== undefined && asked.sha256 !== address.sha256) throw new PluginError({ code: 'STALE_TARGET' });
     rejectPassword(opened.bytes);
     const directory = await stage(await requesterDirectory(context), context.signal);
     try {
         const path = join(directory, `before.${place.format}`);
         await writeFile(path, opened.bytes, { mode: 0o600 });
         if (place.format === 'docx') {
-            return { kind: 'inspected', address, ...await inspectDocx(context, path, place) };
+            const read = await inspectDocx(context, path, place, asked.sha256 === undefined);
+            return { kind: 'inspected', address: { ...address, place: read.place }, outline: read.outline, paragraphs: read.paragraphs };
         }
         const run = await acquireBetterOffice(context);
         const inspected = await inspectXlsx(run, path, place.sheet, place.range, opened.bytes, context.signal);

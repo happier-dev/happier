@@ -31,6 +31,10 @@ export const OfficeAddressSchema = object({
     place: OfficePlaceSchema,
     label: nonempty,
 }, closed);
+/** Without sha256 the place is read as it is now; the answer's address then names the hash that belongs to that content. */
+export const OfficeReadAddressSchema = object({
+    v: literal(1), source: OfficeSourceSchema, sha256: OfficeHashSchema.optional(), place: OfficePlaceSchema, label: nonempty,
+}, closed);
 
 export type OfficeSource = ReturnType<typeof OfficeSourceSchema.parse>;
 export type OfficePlace = ReturnType<typeof OfficePlaceSchema.parse>;

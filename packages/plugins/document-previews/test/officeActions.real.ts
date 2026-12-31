@@ -93,13 +93,15 @@ async function fixture(name: string, onCleanup: (callback: () => Promise<void>) 
         address: opened, changeId, operations,
     }, { requesterAccount, agentCaller: true, surface: 'agent', sessionId: 'agent-session' });
     const inspect = (opened = address) => kit.invokeAction(OFFICE_ACTION_IDS.inspect, { address: opened }, { requesterAccount, surface: 'ui' });
+    const { sha256: _, ...unread } = address;
+    const readNow = () => kit.invokeAction(OFFICE_ACTION_IDS.inspect, { address: unread }, { requesterAccount, surface: 'agent' });
     const review = (changeId: string, account = requesterAccount) =>
         kit.invokeAction(OFFICE_ACTION_IDS.inspect, { changeId }, { requesterAccount: account, surface: 'ui' });
-    const reopen = (observedSha256: string, account = requesterAccount) =>
-        kit.invokeAction(OFFICE_ACTION_IDS.inspect, { source, observedSha256 }, { requesterAccount: account, surface: 'ui' });
+    const reopen = (observedSha256?: string, account = requesterAccount) =>
+        kit.invokeAction(OFFICE_ACTION_IDS.inspect, { source, ...(observedSha256 ? { observedSha256 } : {}) }, { requesterAccount: account, surface: 'ui' });
     const follow = (changeId: string, kind: 'undo' | 'keep' | 'applyAgain', account = requesterAccount) =>
         kit.invokeAction(OFFICE_ACTION_IDS.edit, { changeId, operation: { kind } }, { requesterAccount: account, surface: 'ui' });
-    return { address, edit, inspect, review, reopen, follow, original, path, writes: () => writes, reads: () => reads, launches: () => launches,
+    return { address, edit, inspect, readNow, review, reopen, follow, original, path, writes: () => writes, reads: () => reads, launches: () => launches,
         loseReply: (point?: 'before' | 'after') => { reply = point; } };
 }
 
@@ -142,6 +144,14 @@ test('PRICE edits workbook bytes once with cross-sheet consequences, then Undo a
     expect(await book.follow(second, 'keep')).toEqual({ kind: 'kept' });
     expect(book.writes()).toBe(3);
     const kept = await readFile(book.path);
+    // Neither refusal names the new hash: only a read of the place gives it, together with what stands there.
+    const changedSince = 'The file has changed since it was read, so it stays as it is. Read it again first.';
+    await expect(book.inspect()).rejects.toMatchObject({ code: 'hash_mismatch',
+        message: 'The file has changed since it was read. Leave sha256 out of the address to read it as it is now.' });
+    await expect(book.edit()).rejects.toMatchObject({ code: 'hash_mismatch', message: changedSince });
+    expect(await book.readNow()).toMatchObject({ address: { sha256: sha256(kept) }, cells: expect.arrayContaining([
+        expect.objectContaining({ ref: 'B6', value: 19 }),
+    ]) });
     expect(await book.inspect({ ...book.address, sha256: sha256(kept) })).toMatchObject({ cells: expect.arrayContaining([
         expect.objectContaining({ ref: 'B6', value: 19 }),
     ]) });
@@ -296,14 +306,30 @@ test('pivot edits and locked, macro or password refusals preserve the file as re
         expect(await after.read(retained!, { remaining: retained!.size }, signal)).toEqual(original);
     }
     // Both encrypted spreadsheet and Word files carry the same encrypted OOXML wrapper.
-    for (const [name, code] of [
-        ['sheet-protected.xlsx', 'locked-target'], ['sheet-macro.xlsm', 'office_macros'], ['word-password.docx', 'office_password'],
+    for (const [name, code, message] of [
+        ['sheet-protected.xlsx', 'locked-target', 'This part of the file is protected, so the file stays as it was.'],
+        ['sheet-macro.xlsm', 'office_macros', 'This workbook has macros, so the file stays as it was.'],
+        ['word-password.docx', 'office_password', 'This file has a password, so it can’t be read or changed here.'],
     ] as const) {
         const book = await fixture(name, onTestFinished);
-        await expect(book.edit()).rejects.toMatchObject({ code });
+        await expect(book.edit()).rejects.toMatchObject({ code, message });
         expect(await readFile(book.path)).toEqual(book.original);
         expect(book.writes()).toBe(0);
     }
+    const putBack = await fixture('sheet-priced.xlsx', onTestFinished);
+    await putBack.edit();
+    expect(await putBack.reopen()).toMatchObject({ kind: 'review', state: 'prepared' });
+    await writeFile(putBack.path, putBack.original);
+    expect(await putBack.reopen()).toMatchObject({ kind: 'review', state: 'original' });
+    const somebodys = await readFile(new URL('sheet-plain.xlsx', samples));
+    await writeFile(putBack.path, somebodys);
+    const unread = await putBack.reopen();
+    expect(unread).toMatchObject({ kind: 'review', state: 'changed' });
+    expect(JSON.stringify(unread)).not.toContain(sha256(somebodys));
+    const renamed = await fixture('sheet-priced.xlsx', onTestFinished, 'Gone');
+    await expect(renamed.edit()).rejects.toMatchObject({ message: 'This place is no longer in the file, so the file stays as it was.' });
+    expect(await readFile(renamed.path)).toEqual(renamed.original);
+    expect(renamed.writes()).toBe(0);
 });
 
 test('a press by the present person answers the default confirmation, and an Agent or a saved Ask still asks', () => {

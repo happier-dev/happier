@@ -154,7 +154,7 @@ async function fixture(onCleanup: (callback: () => Promise<void>) => void, loses
     } as unknown as Partial<PluginServices>;
     const kit = await createPluginTestkit({ manifest, module: { activate }, services });
     onCleanup(() => kit.dispose());
-    const inspect = (edition: Omit<typeof address, 'source'> & { source: typeof source | typeof artifactSource | (Omit<typeof artifactSource, 'revision'> & { revision: string }) } = address) => kit.invokeAction(OFFICE_ACTION_IDS.inspect, { address: edition }, { requesterAccount, surface: 'ui' });
+    const inspect = (edition: Omit<typeof address, 'source' | 'sha256'> & { sha256?: string; source: typeof source | typeof artifactSource | (Omit<typeof artifactSource, 'revision'> & { revision: string }) } = address) => kit.invokeAction(OFFICE_ACTION_IDS.inspect, { address: edition }, { requesterAccount, surface: 'ui' });
     const edit = (edition: Parameters<typeof inspect>[0] = address, forAgent = true, changeId?: string) => kit.invokeAction(OFFICE_ACTION_IDS.edit, {
         address: edition, ...(changeId === undefined ? {} : { changeId }), operations: [{ kind: 'replaceText', place: edition.place, text: replacement }],
     }, { requesterAccount, agentCaller: forAgent, surface: forAgent ? 'agent' : 'ui', sessionId: 'word-agent' });
@@ -209,6 +209,10 @@ test('inspects neighboring root paragraphs and edits the selected duplicate thro
     expect(await file.follow(reapplied.change.changeId, { kind: 'keep' })).toEqual({ kind: 'kept' });
     expect(digest(file.opened())).toBe(digest(kept));
     await expect(file.inspect()).rejects.toMatchObject({ code: 'STALE_TARGET' });
+    const { sha256: _, ...unread } = file.address;
+    expect(await file.inspect(unread)).toMatchObject({
+        address: { sha256: digest(kept), place: { paragraph: 1, text: replacement } }, paragraphs: [{ text: originalText }, { text: replacement }, { text: '' }],
+    });
     expect(await file.inspect({ ...file.address, sha256: digest(kept), place: { ...file.address.place, text: replacement } }))
         .toMatchObject({ paragraphs: [{ paragraph: 0, text: originalText }, { paragraph: 1, text: replacement }, { paragraph: 2, text: '' }] });
     const id = reapplied.change.changeId;
@@ -301,7 +305,8 @@ test('edits the exact kept Word revision through the Artifact actions, and Undo 
     expect(await file.inspect(address)).toMatchObject({ kind: 'inspected', paragraphs: [
         { paragraph: 0, text: file.originalText }, { paragraph: 1, text: file.originalText }, { paragraph: 2, text: '' },
     ] });
-    await expect(file.edit({ ...address, sha256: '0'.repeat(64) })).rejects.toMatchObject({ code: 'STALE_TARGET' });
+    await expect(file.edit({ ...address, sha256: '0'.repeat(64) })).rejects.toMatchObject({
+        code: 'STALE_TARGET', message: 'The file has changed since it was read, so it stays as it is. Read it again first.' });
     expect(file.editions.size).toBe(1);
     const edited = await file.edit(address);
     if (edited.kind !== 'edited') throw new Error('Expected the edited revision');
