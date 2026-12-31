@@ -270,7 +270,7 @@ export class ScmStatusSync {
     // Source of the most recent project invalidation (a mutation refreshes even while suspended)
     private projectLastInvalidationSource = new Map<string, InvalidationSource>();
     // Page requests join the repository's existing refresh queue, including native invalidations.
-    private projectEntriesRequests = new Map<string, {
+    private workspaceEntriesRequests = new WeakMap<InvalidateSync, {
         request: NonNullable<ScmStatusSnapshotRequest['entriesPage']>;
         answered: boolean;
     }>();
@@ -292,7 +292,7 @@ export class ScmStatusSync {
         if (path && snapshot.entries.some(entry => entry.path === path)) return true;
         if (!snapshot.entriesPage || snapshot.entriesPage.nextCursor === null && !path) return true;
         const sync = this.getWorkspaceSync(scope);
-        const pending = this.projectEntriesRequests.get(projectKey);
+        const pending = this.workspaceEntriesRequests.get(sync);
         // Share the queued answer when another consumer requested the same page.
         if (pending) {
             await sync.awaitQueue();
@@ -300,10 +300,10 @@ export class ScmStatusSync {
             return path ? await this.loadWorkspaceEntries(scope, limit, path) : false;
         }
         const entries = { request: { limit, ...(path ? { path } : { cursor: snapshot.entriesPage.nextCursor! }) }, answered: false };
-        this.projectEntriesRequests.set(projectKey, entries);
+        this.workspaceEntriesRequests.set(sync, entries);
         sync.invalidateCoalesced({ rerunIfStarted: true });
         await sync.awaitQueue();
-        if (this.projectEntriesRequests.get(projectKey) === entries) this.projectEntriesRequests.delete(projectKey);
+        if (this.workspaceEntriesRequests.get(sync) === entries) this.workspaceEntriesRequests.delete(sync);
         return entries.answered;
     }
 
@@ -420,7 +420,7 @@ export class ScmStatusSync {
             let created!: InvalidateSync;
             created = new InvalidateSync(() => {
                 const key = this.getProjectKeyForSync(created) ?? projectKey;
-                return this.refreshWorkspace(scope, this.projectLastInvalidationSource.get(key) ?? 'unknown', key);
+                return this.refreshWorkspace(scope, this.projectLastInvalidationSource.get(key) ?? 'unknown', key, created);
             });
             sync = created;
             this.projectSyncMap.set(projectKey, sync);
@@ -428,7 +428,7 @@ export class ScmStatusSync {
         return sync;
     }
 
-    private async refreshWorkspace(scope: WorkspaceScopeBase, source: InvalidationSource, projectKey: string): Promise<void> {
+    private async refreshWorkspace(scope: WorkspaceScopeBase, source: InvalidationSource, projectKey: string, sync: InvalidateSync): Promise<void> {
         this.projectLastInvalidationSource.delete(projectKey);
         const state = storage.getState();
         if (source === 'unknown' && this.projectAutoRefreshSuspended.has(projectKey)) return;
@@ -439,7 +439,7 @@ export class ScmStatusSync {
         const requestedList = hasScmEntriesDemand({ kind: 'workspace', scope: demandScope }) || this.projectNeedsEntries(projectKey);
         const pageSize = this.projectEntriesPageSize(demandScope, projectKey);
         const previousPage = observed ? state.getWorkspaceScmSnapshot(scope) : null;
-        const pending = this.projectEntriesRequests.get(projectKey);
+        const pending = this.workspaceEntriesRequests.get(sync);
         const pendingPage = pending?.request;
         const requestedPage: ScmStatusSnapshotRequest['entriesPage'] = requestedList && pageSize !== undefined
             ? source === 'unknown' && pendingPage && previousPage?.entriesPage && (pendingPage.path || pendingPage.cursor === previousPage.entriesPage.nextCursor)
@@ -451,6 +451,7 @@ export class ScmStatusSync {
             probePath: !observed,
         };
         const recovering = source === 'workspace_recovery';
+        let carryFileLookup = false;
         if (recovering) projectManager.setWorkspaceScmRecoveryInFlight(scope, true);
         try {
             if (recovering && !scope.workspace) await clearSearchCacheForProject(this.getProjectSessions(projectKey), scope, 'recovery');
@@ -526,7 +527,7 @@ export class ScmStatusSync {
                 workspaces.map(scope => ({ scope, ...update, onlyIfMissing: update.onlyIfMissing
                     && state.getWorkspaceScmSnapshot(scope)?.repo.rootPath === snapshot.repo.rootPath })),
             );
-            if (pending && requestedPage === pendingPage && !snapshot.detail && this.projectEntriesRequests.get(projectKey) === pending) {
+            if (pending && requestedPage === pendingPage && !snapshot.detail && this.workspaceEntriesRequests.get(sync) === pending) {
                 pending.answered = true;
             }
             const previousSignature = this.projectSnapshotSignature.get(activeKey)
@@ -560,6 +561,10 @@ export class ScmStatusSync {
                 await clearSearchCacheForProject([...refs.values()], canonicalScope);
             }
             if (replaceWatch) this.autoRefresh.reconcile(activeKey, { reattachUnavailable: true });
+            // A head refresh can share the next cycle with a file lookup. Let the lookup
+            // merge into the freshly published page if that page still lacks the file.
+            carryFileLookup = Boolean(requestedPage && requestedPage !== pendingPage && pendingPage?.path
+                && snapshot.entriesPage?.nextCursor != null && !snapshot.entries.some(row => row.path === pendingPage.path));
         } catch (error) {
             const failure = scmFallbackError(error, { method: RPC_METHODS.SCM_STATUS_SNAPSHOT, request: {} });
             this.publishWorkspaceFailure(scope, activeKey, { ...failure, code: failure.errorCode, message: failure.error }, failure.actionErrorCode);
@@ -567,7 +572,10 @@ export class ScmStatusSync {
             reportScmStatusSyncError({ serverId: scope.serverId, error });
         } finally {
             if (recovering) projectManager.setWorkspaceScmRecoveryInFlight(scope, false);
-            if (pending && this.projectEntriesRequests.get(projectKey) === pending) this.projectEntriesRequests.delete(projectKey);
+            if (pending && this.workspaceEntriesRequests.get(sync) === pending) {
+                if (carryFileLookup) sync.invalidateCoalesced({ rerunIfStarted: true });
+                else this.workspaceEntriesRequests.delete(sync);
+            }
             this.autoRefresh.reconcile(projectKey);
             if (activeKey !== projectKey) this.autoRefresh.reconcile(activeKey);
         }
@@ -1005,6 +1013,7 @@ export class ScmStatusSync {
         if (sync) {
             sync.stop();
             this.projectSyncMap.delete(projectKey);
+            this.workspaceEntriesRequests.delete(sync);
         }
 
         this.projectAutoRefreshSuspended.delete(projectKey);
@@ -1015,7 +1024,6 @@ export class ScmStatusSync {
             if (key === projectKey) this.folderToProjectKey.delete(folderKey);
         }
         this.projectLastInvalidationSource.delete(projectKey);
-        this.projectEntriesRequests.delete(projectKey);
     }
 
     private getAnySessionForProject(projectKey: string, serverId?: string): string | null {
