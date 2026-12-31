@@ -639,7 +639,7 @@ describe('Artifact private provenance (real SQLite and HTTP)', () => {
         const headers = (accountId: string) => ({ 'x-test-user-id': accountId });
         await withAuthenticatedTestApp(artifactsRoutes, async app => {
             // Saved by a 0.2 App before the upgrade: a legacy key envelope and no private metadata key.
-            await db.artifact.create({ data: { id, accountId: owner.id, headerVersion: 1, bodyVersion: 1,
+            const original = await db.artifact.create({ data: { id, accountId: owner.id, headerVersion: 1, bodyVersion: 1,
                 header: privacyKit.decodeBase64(await encode({ title: 'Legacy' }, contentKey)),
                 body: privacyKit.decodeBase64(await encode({ body: 'Legacy' }, contentKey)),
                 dataEncryptionKey: privacyKit.decodeBase64(sealLegacyArtifactKey(contentKey, owner.content.publicKey)) } });
@@ -652,8 +652,9 @@ describe('Artifact private provenance (real SQLite and HTTP)', () => {
                     encryptedDataKey: await editorRecipient.seal(contentKey, 'artifact') }],
             } })).statusCode).toBe(200);
             const metadata = await encode({ v: 1, artifactId: id, bodyVersion: 2, provenance: { savedBy: { kind: 'agent', accountId: editor.id, sessionId: 'agent-session' } } }, privateKey);
-            const payload = { expectedBodyVersion: 1, body: await encode({ body: 'Agent save' }, contentKey), provenance: metadata, provenanceDataEncryptionKey: ownerWrap,
-                expectedOwnerContentPublicKeyFingerprint: ownerRecipient.fingerprint };
+            const payload = { expectedHeaderVersion: original.headerVersion, expectedBodyVersion: 1,
+                body: await encode({ body: 'Agent save' }, contentKey), provenance: metadata,
+                provenanceDataEncryptionKey: ownerWrap, expectedOwnerContentPublicKeyFingerprint: ownerRecipient.fingerprint };
             const updated = await app.inject({ method: 'POST', url: `/v1/artifacts/${id}`, headers: headers(editor.id), payload });
             expect(updated.statusCode, updated.body).toBe(200);
             const persistedHead = await db.artifact.findUniqueOrThrow({ where: { id } });
@@ -683,7 +684,8 @@ describe('Artifact private provenance (real SQLite and HTTP)', () => {
             } })).statusCode).toBe(200);
             const nextMetadata = await encode({ v: 1, artifactId: id, bodyVersion: 3,
                 provenance: { savedBy: { kind: 'agent', accountId: editor.id, sessionId: 'agent-session' } } }, privateKey);
-            const nextPayload = { expectedBodyVersion: 2, body: await encode({ body: 'Another agent save' }, contentKey), provenance: nextMetadata };
+            const nextPayload = { expectedHeaderVersion: persistedHead.headerVersion, expectedBodyVersion: 2,
+                body: await encode({ body: 'Another agent save' }, contentKey), provenance: nextMetadata };
             // A grant wrap is not the Artifact owner's persisted wrap.
             expect((await app.inject({ method: 'POST', url: `/v1/artifacts/${id}`, headers: headers(editor.id),
                 payload: { ...nextPayload, provenanceDataEncryptionKey: editorPrivateWrap,
@@ -863,7 +865,8 @@ describe('Artifact private provenance (real SQLite and HTTP)', () => {
             }
             expect((await app.inject({ method: 'GET', url: `/v1/artifacts/${id}`, headers: headers(stranger.id) })).statusCode).toBe(404);
             const strangerUpdate = await app.inject({ method: 'POST', url: `/v1/artifacts/${id}`, headers: headers(stranger.id), payload: {
-                body: await encode({ body: 'Unauthorized decision' }, contentKey), expectedBodyVersion: 2, provenance: private2,
+                body: await encode({ body: 'Unauthorized decision' }, contentKey),
+                expectedHeaderVersion: created.json().headerVersion, expectedBodyVersion: 2, provenance: private2,
             } });
             expect(strangerUpdate.statusCode, strangerUpdate.body).toBe(404);
             const stored = await db.artifact.findUniqueOrThrow({ where: { id } });

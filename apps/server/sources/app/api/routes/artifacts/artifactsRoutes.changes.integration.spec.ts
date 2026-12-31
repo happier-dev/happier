@@ -550,12 +550,12 @@ describe("artifactsRoutes (AccountChange integration)", () => {
                     const response = await app.inject({ method: 'POST', url: '/v1/artifacts',
                         headers: { 'x-test-user-id': account.id }, payload });
                     expect(response.statusCode, response.body).toBe(200);
-                    expect(response.json()).toMatchObject({ id, bodyVersion: 1 });
+                    expect(response.json()).toMatchObject({ id, headerVersion: 1, bodyVersion: 1 });
                 } else {
                     const callback = vi.fn();
                     await getSocketHandler(socket, 'artifact-create')(payload, callback);
                     expect(callback).toHaveBeenCalledWith(expect.objectContaining({ result: 'success',
-                        artifact: expect.objectContaining({ id, bodyVersion: 1 }) }));
+                        artifact: expect.objectContaining({ id, headerVersion: 1, bodyVersion: 1 }) }));
                 }
                 await assertArtifactChange(account.id, id, false, payload.kind);
                 const legacyEvents = () => emitUpdate.mock.calls.filter(([event]) =>
@@ -567,12 +567,12 @@ describe("artifactsRoutes (AccountChange integration)", () => {
                 // A body-only update must consume the admitted stored kind.
                 if (transport === 'http') {
                     const response = await app.inject({ method: 'POST', url: `/v1/artifacts/${id}`,
-                        headers: { 'x-test-user-id': account.id }, payload: { body, expectedBodyVersion: 1 } });
+                        headers: { 'x-test-user-id': account.id }, payload: { body, expectedHeaderVersion: 1, expectedBodyVersion: 1 } });
                     expect(response.statusCode, response.body).toBe(200);
                     expect(response.json()).toMatchObject({ success: true, bodyVersion: 2 });
                 } else {
                     const callback = vi.fn();
-                    await getSocketHandler(socket, 'artifact-update')({ artifactId: id,
+                    await getSocketHandler(socket, 'artifact-update')({ artifactId: id, expectedHeaderVersion: 1,
                         body: { data: body, expectedVersion: 1 } }, callback);
                     expect(callback).toHaveBeenCalledWith(expect.objectContaining({ result: 'success',
                         body: { data: body, version: 2 } }));

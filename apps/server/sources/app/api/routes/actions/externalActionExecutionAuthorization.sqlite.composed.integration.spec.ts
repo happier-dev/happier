@@ -2556,7 +2556,9 @@ describe("external Action execution authorization", () => {
             const content = { id: scope.contentArtifactId, kind: 'v1:other:deployment-receipt.v1',
                 header: await seal({ kind: 'deployment-receipt.v1', title: 'Team candidate' }),
                 body: await seal({ body: '{}' }), dataEncryptionKey: ownerEnvelope };
-            expect((await send('POST', '/v1/artifacts', content)).statusCode).toBe(200);
+            const created = await send('POST', '/v1/artifacts', content);
+            expect(created.statusCode, created.body).toBe(200);
+            const { headerVersion } = created.json();
             const path = `/v1/artifacts/${scope.contentArtifactId}`;
             // A deploy names its candidate when it is signed, so the Artifact route refuses what goes beyond it;
             // a Template learns its candidate from the Home and is refused before the route.
@@ -2606,7 +2608,7 @@ describe("external Action execution authorization", () => {
                 // cannot undo a key already delivered to that former reader.
                 await db.teamMembership.update({ where: { teamId_accountId: { teamId: team.id, accountId: recipient.id } },
                     data: { status: 'suspended' } });
-                expect((await send('POST', path, { body: await seal({ body: '{"prepared":true}' }), expectedBodyVersion: 1 })).statusCode).toBe(403);
+                expect((await send('POST', path, { body: await seal({ body: '{"prepared":true}' }), expectedHeaderVersion: headerVersion, expectedBodyVersion: 1 })).statusCode).toBe(403);
                 expect((await db.artifact.findUniqueOrThrow({ where: { id: scope.contentArtifactId } })).bodyVersion).toBe(1);
                 await db.teamMembership.update({ where: { teamId_accountId: { teamId: team.id, accountId: recipient.id } },
                     data: { status: 'active' } });
@@ -2618,7 +2620,7 @@ describe("external Action execution authorization", () => {
                     artifactId: scope.contentArtifactId, teamId: team.id,
                 } } });
             }
-            expect((await send('POST', path, { body: await seal({ body: '{"prepared":true}' }), expectedBodyVersion: 1 })).statusCode).toBe(200);
+            expect((await send('POST', path, { body: await seal({ body: '{"prepared":true}' }), expectedHeaderVersion: headerVersion, expectedBodyVersion: 1 })).statusCode).toBe(200);
             expect(await db.artifactGrant.findUnique({ where: { principalKind: 'team', artifactId_teamId: {
                 artifactId: scope.contentArtifactId, teamId: team.id,
             } } })).toMatchObject({ accessLevel: grant.accessLevel });

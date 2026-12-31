@@ -897,7 +897,7 @@ describe('Growth worker SQLite execution', () => {
             const requestArtifact = (headers = ownerHeaders) => app.inject({ method: 'GET', url: artifactUrl, headers });
             const first = await requestArtifact();
             expect(first.statusCode, first.body).toBe(200);
-            const { body, bodyVersion, dataEncryptionKey } = first.json();
+            const { body, headerVersion, bodyVersion, dataEncryptionKey } = first.json();
             const artifactKey = rotated ? await openEncryptedDataKeyEnvelopeV1({
                 envelope: decodeBase64(dataEncryptionKey), recipient: rotated.currentRecipient, purpose: 'artifact', kem: await loadXWingDraft11(),
             }) : null;
@@ -962,7 +962,7 @@ describe('Growth worker SQLite execution', () => {
             expect((await requestArtifact(otherHeaders)).statusCode).toBe(404);
             const edit = 'Reviewed takeaways for the next draft.';
             const edited = await app.inject({ method: 'POST', url: artifactUrl, headers: ownerHeaders,
-                payload: { expectedBodyVersion: bodyVersion, body: artifactKey
+                payload: { expectedHeaderVersion: headerVersion, expectedBodyVersion: bodyVersion, body: artifactKey
                     ? encodeBase64(await sealSessionDataKeyBundleV0({ body: edit }, artifactKey))
                     : encodePlainArtifactStoredContent({ body: edit }) },
             });

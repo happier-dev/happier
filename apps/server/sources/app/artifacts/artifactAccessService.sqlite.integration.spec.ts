@@ -666,7 +666,7 @@ describe("Artifact document grants (real SQLite)", () => {
         await withAuthenticatedTestApp(artifactsRoutes, async app => {
             const headers = { 'x-test-user-id': owner.id, ...protocolHeaders };
             const bodyOnly = await app.inject({ method: 'POST', url: `/v1/artifacts/${artifact.id}`, headers,
-                payload: { body: privacyKit.encodeBase64(body), expectedBodyVersion: 1 } });
+                payload: { body: privacyKit.encodeBase64(body), expectedHeaderVersion: artifact.headerVersion, expectedBodyVersion: 1 } });
             expect(bodyOnly.json()).toMatchObject({ success: true });
             expect(await db.artifact.findUniqueOrThrow({ where: { id: artifact.id } })).toMatchObject({ approvalState: 'open', approvalSessionId: 'session' });
             const next = { header: privacyKit.encodeBase64(header), expectedHeaderVersion: 1,
@@ -1814,7 +1814,8 @@ describe("Artifact document grants (real SQLite)", () => {
                 payload: { kind: 'skill', expectedHeaderVersion: 0, body: privacyKit.encodeBase64(body), expectedBodyVersion: 1 } });
             expect(staleHint.json()).toMatchObject({ success: false, error: 'version-mismatch' });
             const bodyOnly = await app.inject({ method: 'POST', url: `/v1/artifacts/${artifact.id}`, headers,
-                payload: { body: privacyKit.encodeBase64(await sealSessionDataKeyBundleV0({ body: 'Edited body' }, key)), expectedBodyVersion: 1 } });
+                payload: { body: privacyKit.encodeBase64(await sealSessionDataKeyBundleV0({ body: 'Edited body' }, key)),
+                    expectedHeaderVersion: artifact.headerVersion, expectedBodyVersion: 1 } });
             expect(bodyOnly.json()).toMatchObject({ success: true, bodyVersion: 2 });
             expect(await db.artifact.findUniqueOrThrow({ where: { id: artifact.id } })).toMatchObject({ kind: storedKind });
             const response = await app.inject({ method: 'POST', url: `/v1/artifacts/${artifact.id}`, headers,
