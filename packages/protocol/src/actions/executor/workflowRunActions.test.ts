@@ -3002,20 +3002,144 @@ describe('shared Account workflow run owner', () => {
     }
 
     if (opened.content.source.kind !== 'repo') throw new Error('missing_repository_source');
-    const scheduledSource = { ...opened.content, source: { ...opened.content.source,
-      versionApproval: { kind: 'schedule' as const, accountId: 'account-1' } } };
-    snapshots.set(runId, { ...original, acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
-      mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId }, acceptedSnapshot: scheduledSource,
-    })) });
-    const scheduledReplayId = '55555555-5555-4555-8555-555555555555';
-    await expect(replay(scheduledReplayId, personReplayContext)).resolves.toMatchObject({ admission: 'created' });
-    const scheduledReplay = snapshots.get(scheduledReplayId);
-    if (!scheduledReplay) throw new Error('missing_scheduled_replay');
-    const scheduledOpened = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
-      binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId: scheduledReplay.run.id },
-      envelope: parseWorkflowStoredContentEnvelopeV1(scheduledReplay.acceptedEnvelope!) });
-    expect(scheduledOpened).toMatchObject({ kind: 'available', content: { source: { versionApproval: { kind: 'start', accountId: 'account-1', inputNames: ['destination'] } } } });
+    for (const triggerAsks of [undefined, true] as const) {
+      const scheduledSource = { ...opened.content, source: { ...opened.content.source,
+        versionApproval: { kind: 'schedule' as const, accountId: 'account-1' } },
+        origin: { kind: 'direct' as const, ...(triggerAsks ? { triggerAsks } : {}) } };
+      snapshots.set(runId, { ...original, acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+        mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId }, acceptedSnapshot: scheduledSource,
+      })) });
+      const scheduledReplayId = triggerAsks ? '66666666-6666-4666-8666-666666666666' : '55555555-5555-4555-8555-555555555555';
+      await expect(replay(scheduledReplayId, personReplayContext)).resolves.toMatchObject({ admission: 'created' });
+      const scheduledReplay = snapshots.get(scheduledReplayId);
+      if (!scheduledReplay) throw new Error('missing_scheduled_replay');
+      const scheduledOpened = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+        binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId: scheduledReplay.run.id },
+        envelope: parseWorkflowStoredContentEnvelopeV1(scheduledReplay.acceptedEnvelope!) });
+      expect(scheduledOpened).toMatchObject({ kind: 'available', content: { source: { versionApproval: { kind: 'start', accountId: 'account-1',
+        ...(triggerAsks ? {} : { inputNames: ['destination'] }) } } } });
+      if (triggerAsks) expect(scheduledOpened).not.toHaveProperty('content.source.versionApproval.inputNames');
+    }
   });
+  it.each([
+    { person: false, value: 'original', expectInputApproval: false, retryReview: false },
+    { person: true, value: 'original', expectInputApproval: true, retryReview: false },
+    { person: true, value: 'changed', expectInputApproval: false, retryReview: false },
+    { person: true, value: 'original', expectInputApproval: true, retryReview: true },
+    { person: false, value: 'original', expectInputApproval: false, retryReview: true },
+  ])('inherits only admitted values on a failed repository test retry (%j)', async ({ person, value, expectInputApproval, retryReview }) => {
+    const base = runSnapshot();
+    const retryId = 'c91ccf20-9152-44d2-a9ea-019f5c509156';
+    const testId = 'c91ccf20-9152-44d2-a9ea-019f5c509157';
+    const project = { machineId: 'machine-a', directory: '/repo', workspaceRefId: 'checkout' };
+    const workflow = 'repo:.happier/workflows/suite.yaml';
+    const child = 'repo:.happier/workflows/test.yaml';
+    const digest = 'c'.repeat(64);
+    const inputs = [{ name: 'message', valueType: 'string', required: true }];
+    const suite = WorkflowDefinitionV1Schema.parse({ version: 1, purpose: 'suite', inputs, blocks: [
+      { kind: 'workflow', id: 'check-test', workflowRef: child, input: { message: { kind: 'input', name: 'message' } } },
+    ] });
+    const check = WorkflowDefinitionV1Schema.parse({ version: 1, purpose: 'test', inputs, blocks: [
+      { kind: 'action', id: 'check', actionId: 'machines.command.run', input: {
+        command: { kind: 'literal', value: 'cat; exit 7' }, stdin: { kind: 'input', name: 'message' },
+      } },
+    ] });
+    const rows = [
+      { id: 'c91ccf20-9152-44d2-a9ea-019f5c509158', blockId: '$root', blockKind: 'root' as const },
+      { id: testId, blockId: 'check-test', blockKind: 'workflow' as const },
+    ].map(({ id, blockId, blockKind }, position, all) => {
+      const index = WorkflowRunInvocationIndexV1Schema.parse({ id, runId,
+        parentRecordId: position === 0 ? null : all[0]!.id,
+        sequence: String(position), memberOrdinal: '0', attempt: '0', contentRevision: '0', lifecycle: 'failed',
+        createdAt: base.run.createdAt, updatedAt: base.run.updatedAt,
+      });
+      const envelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+        mode: 'plain', binding: { v: 1, purpose: 'invocation_progress', accountId: 'account-1', runId,
+          recordId: id, sequence: index.sequence, parentRecordId: index.parentRecordId, memberOrdinal: '0', attempt: '0' },
+        progress: { kind: 'happier.workflow-progress.v1', blockKind, invocationPath: { blockId, scope: [] },
+          logicalInvocationRecordId: id, attempt: '0' },
+      }));
+      return { index, envelope };
+    });
+    const stored = new Map<string, typeof base>();
+    let reviewRequired = true;
+    const owner = createWorkflowAccountRunActionOwner({
+      ...ownerDeps({ execute: async operation => {
+        if (operation.operation === 'get') {
+          const snapshot = stored.get(operation.runId);
+          if (snapshot) return snapshot;
+          throw Object.assign(new Error('missing'), { code: 'run_not_found' });
+        }
+        if (operation.operation === 'invocations.list' && operation.runId === runId) return {
+          invocations: rows.map(row => row.index), parentRevision: 0,
+          progressEnvelopesByInvocationId: Object.fromEntries(rows.map(row => [row.index.id, row.envelope])),
+        };
+        if (operation.operation === 'admit') {
+          const id = String(operation.runId);
+          const run = { ...base.run, id };
+          stored.set(id, { ...base, run, keyCensus: { ...base.keyCensus, runId: id },
+            acceptedEnvelope: String(operation.acceptedEnvelope) });
+          return { run, kind: 'created' };
+        }
+        throw new Error(`unexpected_storage_operation: ${operation.operation}`);
+      } }),
+      resolveLocalAuthenticatedStarter: async context => ({
+        requestRef: context.actionRequestId!, requester: { serverId: 'home', accountId: 'account-1' },
+      }),
+      resolveAgentStartContext: async () => ({ caller: { kind: 'session', sessionId: 'origin-1', starterDepth: 0, turnDepth: 0 },
+        baseline: { machineId: 'machine-a', directory: '/repo' }, roles: {}, callerPermissionCeiling: 'default',
+        ledSubtreeSessionIds: [], workDepthLimit: 4 }),
+      resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true,
+        readActionContract: async actionId => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(actionId)))) } }),
+      admitProjectWorkspace: async () => ({
+        ok: true, prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: { ...project, checkoutRootPath: '/repo' } } }),
+        openRepository: async () => ({ get: async ref => ({
+          workflow: ref, path: ref.slice(5), digest, consent: reviewRequired ? 'review_required' : 'trusted', yaml: 'authored',
+          document: { kind: 'happier.workflow', version: 1, definition: ref === workflow ? suite : check },
+        }) }),
+      }),
+    });
+    const start = async (id: string, context: ActionExecutorContext, request: object, mustAsk: boolean) => {
+      const actionId = 'workflow.run.start' as const;
+      const input = WorkflowRunStartRequestV1Schema.parse({ runId: id, source: { kind: 'repo', workflow }, ...request });
+      let prepared = await owner.prepareStartApproval({ actionId, input, context }, {});
+      if (mustAsk) {
+        expect(prepared).toMatchObject({ requiredByPolicy: true, deciderRequirement: 'person' });
+        const preview = prepared.approvalPreview;
+        const review = preview && typeof preview === 'object' && !Array.isArray(preview) ? preview.repositoryWorkflowReview : undefined;
+        context = { ...context, approvedActionReplay: { artifactId: 'approval', repositoryWorkflowReview: review },
+          presentUserApproval: { actionId, requestId: context.actionRequestId!, artifactId: 'approval',
+            inputDigest: computeActionInputApprovalDigestV1(actionId, input), decidingAccountId: 'account-1' } };
+        prepared = await owner.prepareStartApproval({ actionId, input, context }, {});
+      }
+      expect(await prepared.executeAdmittedAction!({ actionId, input, context,
+        execute: async () => { throw new Error('unexpected_generic_execution'); },
+      })).toMatchObject({ ok: true, result: { admission: 'created' } });
+    };
+    const host: ActionExecutorContext = { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
+      callerPermissionMode: 'default', serverId: 'home', actionRequestId: 'first',
+      externalActionTarget: { kind: 'machine', machineId: 'machine-a', project },
+      sessionAgentSpawnPolicyV1: SessionAgentSpawnPolicyV1StrictSchema.parse({}) };
+    await start(runId, person ? host : { ...host, surface: 'agent', authority: 'account_automation',
+      actionCaller: { kind: 'session', sessionId: 'origin-1', starterDepth: 0, turnDepth: 0 },
+      defaultSessionId: 'origin-1', defaultSessionMachineId: 'machine-a' }, { inputs: { message: 'original' } }, true);
+    const earlier = stored.get(runId)!;
+    stored.set(runId, { ...earlier, run: { ...earlier.run, state: 'failed', workflowCustodyState: 'settled' } });
+    reviewRequired = retryReview;
+    await start(retryId, { ...host, actionRequestId: 'retry' }, {
+      inputs: { message: value }, testSelection: { kind: 'failed_in_run', runId },
+    }, retryReview);
+    const retried = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+      binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId: retryId },
+      envelope: parseWorkflowStoredContentEnvelopeV1(stored.get(retryId)!.acceptedEnvelope!),
+    });
+    expect(retried).toMatchObject({ kind: 'available', content: { testSelection: { tests: [expect.anything()] },
+      source: { kind: 'repo', versionApproval: { kind: 'start', accountId: 'account-1' } },
+    } });
+    if (expectInputApproval) expect(retried).toHaveProperty('content.source.versionApproval.inputNames', ['message']);
+    else expect(retried).not.toHaveProperty('content.source.versionApproval.inputNames');
+  });
+
   describe('a Project file whose steps use something of the owner\'s Account', () => {
     const workflow = 'repo:.happier/workflows/shared.yaml';
     const step = (fields: string) => `kind: happier.workflow

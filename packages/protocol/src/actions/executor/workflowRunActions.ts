@@ -542,6 +542,20 @@ function readWorkflowReplayInputsV1(
       ? renameRunInReplayInput(value, replay.runId, newRunId) : value]));
 }
 
+function wasRepositoryInputApproved(
+  prior: Readonly<{ accountId: string; accepted: Pick<WorkflowRunAcceptedContentV1, 'source' | 'inputs' | 'origin'> }>,
+  accountId: string,
+  name: string,
+  value: JsonValue | undefined,
+): boolean {
+  const { source, inputs, origin } = prior.accepted;
+  const approval = source.kind === 'repo' ? source.versionApproval : undefined;
+  return prior.accountId === accountId && approval?.accountId === accountId
+    && (approval.kind === 'schedule' && !origin?.triggerAsks
+      || approval.kind === 'start' && approval.inputNames?.includes(name) === true)
+    && sameStrictJsonValue(inputs[name], value);
+}
+
 function readWorkflowOccurrenceReplayRoleOverridesV1(
   requested: WorkflowRunStartRequestV1['roleOverrides'],
   source: WorkflowRunAcceptedContentV1['roleOverrides'],
@@ -2724,12 +2738,12 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         readWorkflowDefinition: readMaterializedChild,
       } };
       if (requestSelection && replaySource) throw workflowError('invalid_input');
-      const testSelection = reviewedSources?.accepted.testSelection ?? replaySource?.accepted.testSelection ?? (requestSelection
+      const priorSuite = requestSelection?.kind === 'failed_in_run' && !reviewedSnapshot
+        ? await readPriorSuiteRetry(requestSelection.runId, source, projectTarget, args.context) : undefined;
+      const testSelection = reviewedSnapshot?.testSelection ?? replaySource?.accepted.testSelection ?? (requestSelection
         ? await resolveWorkflowRunTestSelectionV1({
           definition, request: requestSelection, ingressContext,
-          ...(requestSelection.kind === 'failed_in_run' ? {
-            priorFailures: await readPriorSuiteFailures(requestSelection.runId, source, projectTarget, args.context),
-          } : {}),
+          ...(priorSuite ? { priorFailures: priorSuite.failures } : {}),
           readDefinition: materialization.effects.readWorkflowDefinition!,
           matchesChangedPaths: (patterns, paths) => {
             if (!deps.matchesChangedPaths) throw workflowError('target_unavailable');
@@ -3104,7 +3118,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       }
       const repositoryDigests = reviewedFiles.length > 0
         ? Object.fromEntries(reviewedFiles.map(file => [file.workflow, file.digest])) : (reviewedSnapshot ?? replaySnapshot)?.repositoryDigests;
-      const snapshot = { ...materialized.snapshot, ...(repositoryDigests ? { repositoryDigests } : {}),
+      let snapshot = { ...materialized.snapshot, ...(repositoryDigests ? { repositoryDigests } : {}),
         ...(approvedSessionAsked ? { startedBy: 'agent' as const } : {}),
         ...(executionSeed ? { executionSeed } : {}),
         ...(openedSeed?.triggerEventValues === undefined ? {} : { triggerEventValues: openedSeed.triggerEventValues }) };
@@ -3119,6 +3133,14 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       if (rawSource.kind === 'repo' && rawSource.locatorRepairDigests
         && !matchesRepositoryDigests(snapshot, rawSource.locatorRepairDigests)) {
         throw workflowError('currentness_conflict');
+      }
+      if (priorSuite && input.inputs && directRepositoryStarter && snapshot.source.kind === 'repo') {
+        // The review carries only the earlier Run's admitted input names. Replay must not read it again.
+        const inputNames = Object.keys(input.inputs).filter(name =>
+          wasRepositoryInputApproved(priorSuite, accountId, name, snapshot.inputs[name]));
+        if (inputNames.length > 0) {
+          snapshot = { ...snapshot, source: { ...snapshot.source, versionApproval: { kind: 'start', accountId, inputNames } } };
+        }
       }
       const preparedRun = { kind: 'prepared' as const, snapshot,
         ...(repositoryVersionTrusted ? { repositoryVersionTrusted: true as const } : {}),
@@ -3156,7 +3178,12 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       const readsNamedRuns = rootBinding !== undefined && readsOnlyNamedContentV1(rootBinding);
       if (replaySource && !readsNamedRuns) await prepareRunRecipients(replayRequest!.runId, replaySource.enc,
         replaySource.snapshot.keyCensus, () => replaySource.accepted.visibleTeamId, context.signal);
+      const retryBasis = input.testSelection?.kind === 'failed_in_run' ? (reviewedSnapshot ?? snapshot) : undefined;
       let accepted = snapshot;
+      if (retryBasis && accepted.source.kind === 'repo' && accepted.source.versionApproval) {
+        const { versionApproval: _priorInputApproval, ...source } = accepted.source;
+        accepted = { ...accepted, source };
+      }
       const approvedByStarter = readApprovingAccountId(context, combined?.parent ?? args) === accountId;
       const origin = accepted.origin;
       if (accepted.source.kind === 'repo' && origin && (repositoryVersionTrusted || (reviewedSources && approvedByStarter))) {
@@ -3165,17 +3192,13 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           const isRepair = rawSource.kind === 'repo' && rawSource.locatorRepairDigests !== undefined;
           const authenticatedInputSource = accepted.startedBy !== 'agent'
             && origin.authenticatedStarterV1?.requester.accountId === accountId;
-          const priorApproval = replaySource?.accepted.source.kind === 'repo'
-            ? replaySource.accepted.source.versionApproval : undefined;
           const inputNames = accepted.authoredDefinition.inputs.filter(({ name, default: authoredDefault, defaultFrom }) => {
             if (isRepair || openedSeed) return false;
             if (replaySource) return authenticatedInputSource
-              && priorApproval?.accountId === accountId
-              && ((priorApproval.kind === 'start' && priorApproval.inputNames?.includes(name) === true)
-                || priorApproval.kind === 'schedule')
-              && sameStrictJsonValue(replaySource.accepted.inputs[name], accepted.inputs[name]);
+              && wasRepositoryInputApproved(replaySource, accountId, name, accepted.inputs[name]);
             if (input.inputs && Object.hasOwn(input.inputs, name)) {
-              return authenticatedInputSource && sameStrictJsonValue(input.inputs[name], accepted.inputs[name]);
+              return authenticatedInputSource && sameStrictJsonValue(input.inputs[name], accepted.inputs[name])
+                && (!retryBasis || wasRepositoryInputApproved({ accountId, accepted: retryBasis }, accountId, name, accepted.inputs[name]));
             }
             return !defaultFrom && authoredDefault !== undefined && sameStrictJsonValue(authoredDefault, accepted.inputs[name]);
           }).map(({ name }) => name);
@@ -3727,7 +3750,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     return invocationIds.map(id => rows.get(id)!);
   };
 
-  const readPriorSuiteFailures = async (
+  const readPriorSuiteRetry = async (
     runId: string,
     source: Parameters<typeof materializeWorkflowAcceptedSnapshotV1>[0]['context']['source'],
     project: NonNullable<WorkflowMachineTarget['project']>,
@@ -3760,7 +3783,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       const outcome = readWorkflowTestOutcomeV1([row]);
       if (outcome === 'failed' || outcome === 'not_set_up') failures.push({ test: path, workflowRef: authored.workflowRef });
     }
-    return failures;
+    return { failures, accountId: prior.accountId, accepted: prior.accepted };
   };
 
   const readInvocationGraph = async (
