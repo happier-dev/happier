@@ -31,6 +31,7 @@ import { readAgentSessionStopScope, readCurrentProjectedAgentCapabilities } from
 import { readObservedDaemonMergedProjectionCacheEntry } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
 import { getStorage, useStorage, useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
 import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
+import { areSnapshotProjectionsEquivalent } from '@/sync/domains/state/structuralSharing';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
@@ -184,24 +185,10 @@ export function useSessionWorkSources(): SessionWorkSources | null {
     return React.useContext(SessionWorkSourcesContext);
 }
 
-const EMPTY_SESSIONS: readonly (SessionPresentationRecord | undefined)[] = Object.freeze([]);
+const EMPTY_REPORT_SOURCES: readonly WorkReportSessionSource[] = Object.freeze([]);
 const EMPTY_WORKER_REPORTS: readonly (Message | undefined)[] = Object.freeze([]);
-const EMPTY_STRINGS: readonly (string | null)[] = Object.freeze([]);
 const EMPTY_SCOPE_KEYS: readonly string[] = Object.freeze([]);
 const EMPTY_STORAGE_SCOPE: StorageSubscriptionScope = Object.freeze({});
-
-function mapReportInputs<T>(inputs: readonly (SessionPresentationRecord | undefined)[], serverId: string | null,
-    project: (source: SessionRelationRecord) => T): T[] {
-    const result: T[] = [];
-    for (let index = 0; index < inputs.length; index += 2) {
-        const record = inputs[index];
-        if (!record) continue;
-        const base = inputs[index + 1];
-        result.push(project({ record, serverId: serverId ?? undefined,
-            baseSession: base && 'agentState' in base ? base : undefined }));
-    }
-    return result;
-}
 
 function normalizeId(value: string | null | undefined): string | null {
     const trimmed = value?.trim();
@@ -517,41 +504,18 @@ export function useSessionWorkSourcesOwner(params: Readonly<{
         [isSessionVisible, params.serverId, params.sessionId, relations]);
     const taskItems = usePresentedSessionTaskItems(params.accountScope, params.sessionId, reportIds, enabled, true);
     const pieceSources = React.useMemo(() => projectSessionWorkTaskPieces(taskItems), [taskItems]);
-    const reportSessionsScope = React.useMemo<StorageSubscriptionScope>(
-        () => (enabled && reportIds.length > 0
-            ? { sessions: reportIds, sessionListRowsByServerId: homeKeys, artifactListedOpenApprovals: true }
-            : EMPTY_STORAGE_SCOPE),
-        [enabled, homeKeys, reportIds],
-    );
-    const reportSessions = useStorage(useShallow((state) => (enabled && reportIds.length > 0) ? reportIds.flatMap(id => {
-        const input = readSessionRelationRecord(state.sessions, id, params.serverId, state.sessionListRowsByServerId);
-        if (!input) return [];
-        const record = readSessionPresentationRecord(input);
-        // An approval the Inbox lists is held beside the row, as the Sessions list reads it.
-        return ['agentState' in record || !params.serverId ? record
-            : projectSessionOpenApprovalRow(record, readSessionOpenApproval(state, { serverId: params.serverId, sessionId: id })),
-            'record' in input ? input.baseSession : undefined];
-    }) : EMPTY_SESSIONS), reportSessionsScope);
-    // Identity also depends on the named machine/workspace, not just the Session record. Only
-    // changed displayed facts invalidate Work; unrelated machine or settings updates stay local.
-    const reportContextsScope = React.useMemo<StorageSubscriptionScope>(() => {
-        if (!enabled || reportSessions.length === 0) return EMPTY_STORAGE_SCOPE;
-        if (effectiveHomeKeys.length === 0) return { sessions: reportIds };
+    const reportSourcesScope = React.useMemo<StorageSubscriptionScope>(() => {
+        if (!enabled || reportIds.length === 0) return EMPTY_STORAGE_SCOPE;
         return {
             sessions: reportIds,
+            artifactListedOpenApprovals: true,
             sessionListRowsByServerId: effectiveHomeKeys,
             sessionListIndexByServerId: effectiveHomeKeys,
             machineListByServerId: effectiveHomeKeys,
             machineListStatusByServerId: effectiveHomeKeys,
             ...(targetsActiveServer ? {} : { machines: EMPTY_SCOPE_KEYS }),
         };
-    }, [effectiveHomeKeys, enabled, reportIds, reportSessions.length, targetsActiveServer]);
-    const reportContexts = useStorage(useShallow(() => (!enabled || reportSessions.length === 0)
-        ? EMPTY_STRINGS
-        : mapReportInputs(reportSessions, params.serverId, input => {
-            const display = readSessionPresentationInputDisplay(input);
-            return getSessionWorkContextParts(display, display.serverId).locationLabel;
-        })), reportContextsScope);
+    }, [effectiveHomeKeys, enabled, reportIds, targetsActiveServer]);
     // The lead's own machine and the latest update each report sent it, read where the Work tab shows them.
     const leadSessionScope = React.useMemo<StorageSubscriptionScope>(() => {
         if (!enabled || !params.sessionId) return EMPTY_STORAGE_SCOPE;
@@ -597,21 +561,17 @@ export function useSessionWorkSourcesOwner(params: Readonly<{
         [enabled, params.sessionId],
     );
     const nativeTasksRead = taskItems?.items.nativeTasksRead;
-    const [workerUpdates, transcriptLoaded, guestTranscriptLoaded, savedWorkNoticeIds] = useStorage(useShallow((state) => {
+    const [workerUpdates, transcriptLoaded, guestTranscriptLoaded, savedWorkNotice] = useStorage(useShallow((state) => {
         const transcript = enabled && params.sessionId
             ? readStoredSessionTranscriptForAddress(state, normalizeSessionAddress(params.serverId, params.sessionId)) : null;
+        // The committed save notice is evidence of a saved job while the Task owner catches up.
+        const hasSavedWorkNotice = !!nativeTasksRead && operationAccountId !== null && transcript !== null
+            && hasSessionWorkEvent(transcript.messageIdsOldestFirst, transcript.messagesById,
+                event => event.kind === 'saved_as_tasks' && event.accountId === operationAccountId);
         return [transcript?.latestWorkerUpdates?.session,
             enabled && state.sessionMessages[params.sessionId]?.isLoaded === true, transcript?.isLoaded === true,
-            nativeTasksRead && operationAccountId !== null ? transcript?.messageIdsOldestFirst : undefined] as const;
+            hasSavedWorkNotice] as const;
     }), transcriptScope);
-    const savedWorkNotice = React.useMemo(() => {
-        if (!savedWorkNoticeIds || operationAccountId === null) return false;
-        const transcript = readStoredSessionTranscriptForAddress(
-            getStorage().getState(), normalizeSessionAddress(params.serverId, params.sessionId));
-        // The committed save notice is evidence of a saved job while the Task owner catches up.
-        return transcript !== null && hasSessionWorkEvent(savedWorkNoticeIds, transcript.messagesById,
-            event => event.kind === 'saved_as_tasks' && event.accountId === operationAccountId);
-    }, [operationAccountId, params.serverId, params.sessionId, savedWorkNoticeIds]);
     const workerReports = useStorage(useShallow((state) => {
         const messages = workerUpdates && readStoredSessionTranscriptForAddress(state, normalizeSessionAddress(params.serverId, params.sessionId))?.messagesById;
         return messages ? Object.values(workerUpdates).map(update => messages[update.messageId]) : EMPTY_WORKER_REPORTS;
@@ -642,16 +602,25 @@ export function useSessionWorkSourcesOwner(params: Readonly<{
         [managedRuns.runs, params.sessionId],
     );
 
-    const reportSources = React.useMemo(() => {
+    // Retain the selected Work facts across usage, sequence and metadata updates that don't change what Work shows.
+    const reportSources = useStorage((state): readonly WorkReportSessionSource[] => {
+        const serverId = params.serverId;
+        if (!enabled || !serverId || reportIds.length === 0) return EMPTY_REPORT_SOURCES;
         const nowMs = Date.now();
-        return mapReportInputs(reportSessions, params.serverId, input => {
-            const reportId = readSessionPresentationRecord(input).id;
-            return toWorkReportSessionSource(input, nowMs, {
-                leadLocation, workerUpdate: workerUpdates?.[reportId],
-                lastWord: lastWords.get(reportId), stopScopeLifetime: operationBinding,
-            });
+        return reportIds.flatMap(id => {
+            const input = readSessionRelationRecord(state.sessions, id, serverId, state.sessionListRowsByServerId);
+            if (!input) return [];
+            const record = readSessionPresentationRecord(input);
+            // An approval the Inbox lists is held beside the row, as the Sessions list reads it.
+            const report = 'agentState' in record ? record
+                : projectSessionOpenApprovalRow(record, readSessionOpenApproval(state, { serverId, sessionId: id }));
+            return [toWorkReportSessionSource({ record: report, serverId,
+                baseSession: 'record' in input ? input.baseSession : undefined }, nowMs, {
+                leadLocation, workerUpdate: workerUpdates?.[id],
+                lastWord: lastWords.get(id), stopScopeLifetime: operationBinding,
+            })];
         });
-    }, [lastWords, leadLocation, operationBinding, params.serverId, reportContexts, reportSessions, workerUpdates]);
+    }, reportSourcesScope, areSnapshotProjectionsEquivalent);
     const readFailureDiagnostic = useWorkReportFailureDiagnostics(reportSources, operationBinding, namedSessionsDemandActive);
 
     // One read for each computer that some Run waits for, however many wait.
@@ -740,9 +709,8 @@ export function useSessionWorkSourcesOwner(params: Readonly<{
     useWorkReportContentDemand(stoppedWithLead, effectiveServerId, namedSessionsDemandActive, true);
     const listeners = React.useMemo(() => new Set<() => void>(), [lifetime, operationBinding, params.sessionId]);
     React.useLayoutEffect(() => {
-        // Row access can change without altering the retained native projection.
         for (const listener of listeners) listener();
-    }, [guestTranscriptLoaded, listeners, managedRuns.phase, managedRuns.refreshFailed, projection, reportIds, reportSessions, transcriptLoaded]);
+    }, [guestTranscriptLoaded, listeners, managedRuns.phase, managedRuns.refreshFailed, projection, reportIds, transcriptLoaded]);
     React.useLayoutEffect(() => {
         if (!operationBinding?.isCurrent() || !lifetime?.isCurrent()
             || !areServerAccountScopesEqual(operationBinding.scope, lifetime.scope)) return;

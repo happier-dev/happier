@@ -213,7 +213,7 @@ describe('useSessionWorkSourcesOwner Home-scoped storage subscriptions (mounted 
         const leadB = makeSession('lead-b', 'srv_home_b', 'm-b-lead', 'Lead B', null);
         const reportB = makeSession('report-b', 'srv_home_b', 'm-b-report', 'Report B', 'lead-b');
 
-        storage.setState({ sessions: { [leadA.id]: leadA, [leadB.id]: leadB } });
+        storage.setState({ sessions: { [leadA.id]: leadA, [leadB.id]: leadB, [reportA.id]: reportA } });
         publishHomeSessionRows('srv_home_a', [leadA, reportA]);
         publishHomeSessionRows('srv_home_b', [leadB, reportB]);
 
@@ -245,6 +245,17 @@ describe('useSessionWorkSourcesOwner Home-scoped storage subscriptions (mounted 
             expect(latestWork?.projection.sessions).toHaveLength(1);
             expect(latestWork?.projection.sessions[0]?.open).toEqual({ kind: 'session', sessionId: 'report-a' });
             expect(latestWork?.projection.sessions[0]?.facts).toContain('Report Mac A');
+
+            // Exercise the hydrated helper's raw Session publication while its list and Work facts stay fixed.
+            commits = 0;
+            const beforeTicks = latestWork?.projection;
+            for (let seq = 1; seq <= 10; seq++) {
+                await act(async () => storage.setState(state => ({
+                    sessions: { ...state.sessions, [reportA.id]: { ...state.sessions[reportA.id]!, seq } },
+                })));
+            }
+            expect.soft(commits, 'Work commits across ten helper seq ticks').toBe(0);
+            expect.soft(latestWork?.projection).toBe(beforeTicks);
 
             // 1. Foreign-Home machine heartbeats, session-list row updates, and relation changes -> 0 deliveries & 0 commits
             deliveryCounter.reset();
