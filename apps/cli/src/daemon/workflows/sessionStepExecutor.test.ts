@@ -3236,11 +3236,16 @@ describe('workflow Session step executor', () => {
   });
 
   it.each([
-    { inputText: '/clear' },
-    { inputText: '/compact keep the decision' },
-    { inputText: '/model sonnet' },
-    { inputText: 'work', roleInstructions: 'Frozen workflow role' },
-  ])('queues Workflow chat input for $inputText', async ({ inputText, roleInstructions }) => {
+    { name: 'clear command', inputText: '/clear', result: { kind: 'text' } },
+    { name: 'compact command', inputText: '/compact keep the decision', result: { kind: 'text' } },
+    { name: 'model command', inputText: '/model sonnet', result: { kind: 'text' } },
+    { name: 'text with a Role', inputText: 'work', result: { kind: 'text' }, roleInstructions: 'Frozen workflow role', offersFiles: true },
+    { name: 'JSON with a Role', inputText: 'work', result: { kind: 'json', schema: { type: 'object' } }, roleInstructions: 'Frozen workflow role' },
+    { name: 'yes/no with a Role', inputText: 'work', result: { kind: 'text' }, decisionMode: { kind: 'yesno' }, roleInstructions: 'Frozen workflow role' },
+  ] as const)('queues Workflow chat input for $name', async (entry) => {
+    const { inputText, result } = entry;
+    const roleInstructions = 'roleInstructions' in entry ? entry.roleInstructions : undefined;
+    const decisionMode = 'decisionMode' in entry ? entry.decisionMode : undefined;
     const sent: { text: string; displayText?: string }[] = [];
     const execute = createWorkflowSessionStepExecutor({
       credentials: { token: 'token', encryption: null },
@@ -3253,7 +3258,7 @@ describe('workflow Session step executor', () => {
       },
     });
     await expect(execute({
-      runId: 'run-1', step: { kind: 'step', id: 'a', document: { text: inputText, references: [], attachments: [] }, input: [], result: { kind: 'text' } },
+      runId: 'run-1', step: { kind: 'step', id: 'a', document: { text: inputText, references: [], attachments: [] }, input: [], result, decisionMode },
       invocation: { kind: 'happier.workflow-progress.v1', blockKind: 'step', invocationPath: { blockId: 'a', scope: [] }, attempt: '0', logicalInvocationRecordId: 'inv-1' },
       input: { text: inputText, references: [], attachments: [], values: [] }, execution: {}, executionTarget: { kind: 'session' },
       authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
@@ -3261,13 +3266,19 @@ describe('workflow Session step executor', () => {
       beforeInputAdmission: async () => {}, onInputAccepted: async () => {},
     })).resolves.toEqual({ kind: 'completed', result: 'done' });
 
-    if (roleInstructions) {
-      expect(sent).toMatchObject([{
-        text: expect.stringContaining('"sessionId":"session-1"'),
-        displayText: `${roleInstructions}\n\n${inputText}`,
-      }]);
+    expect(sent).toHaveLength(1);
+    const [queued] = sent;
+    if (!roleInstructions) {
+      expect(queued.text).toBe(inputText);
+      return;
+    }
+    expect(queued.text).toContain(`${roleInstructions}\n\n${inputText}`);
+    if ('offersFiles' in entry) {
+      expect(queued.text).toContain('"kind":"workspace_file"');
+      expect(queued.displayText).toBe(`${roleInstructions}\n\n${inputText}`);
     } else {
-      expect(sent.map(({ text }) => text)).toEqual([inputText]);
+      expect(queued.text).toContain('Return only one strict JSON value');
+      expect(queued.text).not.toContain('"kind":"workspace_file"');
     }
   });
 

@@ -29,6 +29,7 @@ import { createEncryptedWorkflowRunKeyCensusFixture, createPlainWorkflowRunKeyCe
 import { createWorkflowAcceptedAuthorizationCurrentness } from './daemonRuntime';
 import { bindAutomationWorkflowInputs } from './input';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { createWorkflowStepReportSettlement } from './workflowStepReports';
 
 
 const runId = '11111111-1111-4111-8111-111111111111';
@@ -713,25 +714,64 @@ describe('durable review coordinator', () => {
     expect(storage.calls.slice(getIndex + 1).some((call) => call.operation === 'invocations.get' && call.invocationId === row.index.id)).toBe(true);
   });
 
-  it('uses row CAS to retain concurrently published value/source when committing an initial hold', async () => {
+  it('retains the person’s published draft when file keeping finishes and enters Review', async () => {
     const { store, storage } = await harness();
-    const intent = await store.ensureIntent({ blockKind: 'step', key: workflowInvocationKey({ runId, blockId: 'draft', scope: [], attempt: 0 }),
-      recordId: '33333333-3333-4333-8333-333333333333', runId, blockId: 'draft', memberOrdinal: '0',
-      path: { blockId: 'draft', scope: [] }, attempt: 0, acceptedAtMs: 1, lifecycle: 'running' });
-    const row = storage.rowById(intent.recordId)!;
-    const binding = { v: 1 as const, purpose: 'invocation_progress' as const, accountId, runId,
-      recordId: row.index.id, sequence: row.index.sequence, parentRecordId: row.index.parentRecordId,
-      memberOrdinal: row.index.memberOrdinal, attempt: row.index.attempt };
-    const opened = openWorkflowProgressStoredEnvelopeV1({ mode: 'plain', binding, envelope: parseWorkflowStoredContentEnvelopeV1(row.contentEnvelope) });
-    if (opened.kind !== 'available') throw new Error('fixture_unavailable');
-    await storage.execute({ operation: 'invocations.fact', runId, parentAttempt: 0,
-      invocationId: intent.recordId, invocationAttempt: '0', expectedLifecycle: 'running', expectedContentRevision: row.index.contentRevision,
-      lifecycle: 'running', contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({ mode: 'plain', binding,
-        progress: { ...opened.content, result: 'Published draft', review: { resultSource: { kind: 'published', by: 'agent' } } } })) });
-    const held = await store.commitFact({ key: intent.key, lifecycle: 'waiting_for_review', result: 'Terminal prose',
-      review: { resultSource: { kind: 'execution_input' } } });
-    expect(held).toMatchObject({ lifecycle: 'waiting_for_review', result: 'Published draft',
-      review: { resultSource: { kind: 'published', by: 'agent' } }, contentRevision: '3' });
+    const publishing = Promise.withResolvers<void>();
+    const finishKeeping = Promise.withResolvers<void>();
+    const settle = createWorkflowStepReportSettlement(async () => ({
+      publish: async () => {
+        publishing.resolve();
+        await finishKeeping.promise;
+        return { artifactId: 'kept-file', revision: { bodyVersion: 1 } };
+      },
+      recordReturn: async () => ({ ok: true }),
+    }));
+    const coordinator = createWorkflowCoordinator({
+      store, rootInvocationRecordId: rootId, resolveWorkspace: async () => ({ ok: true, workspace }),
+      settleStepResult: ({ step, result, invocation, execution, sessionId }) => settle({
+        step, result, runId, recordId: invocation.recordId, sessionId, directory: execution.workspace.directory,
+      }),
+      executeStep: async (params) => {
+        await params.beforeInputAdmission();
+        await params.onInputAccepted({ kind: 'session', sessionId: 'session', localInputId: 'terminal-input' });
+        return { kind: 'completed', result: JSON.stringify({
+          summary: 'Agent summary', deliverables: [{ kind: 'workspace_file', sessionId: 'session', path: 'report.md' }],
+        }) };
+      },
+    });
+    const running = coordinator.run({ runId, definition: { version: 1, inputs: [], defaults: { agentTarget: generationAgentTarget }, blocks: [step] },
+      inputs: {}, executionTarget: { kind: 'session' }, authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } } });
+
+    const open = (row: NonNullable<ReturnType<typeof storage.rowById>>) => {
+      const binding = { v: 1 as const, purpose: 'invocation_progress' as const, accountId, runId,
+        recordId: row.index.id, sequence: row.index.sequence, parentRecordId: row.index.parentRecordId,
+        memberOrdinal: row.index.memberOrdinal, attempt: row.index.attempt };
+      const opened = openWorkflowProgressStoredEnvelopeV1({ mode: 'plain', binding, envelope: parseWorkflowStoredContentEnvelopeV1(row.contentEnvelope) });
+      if (opened.kind !== 'available') throw new Error('Review progress unavailable');
+      return { binding, progress: opened.content };
+    };
+    const published = { result: 'The person’s edited draft', review: { resultSource: { kind: 'published', by: 'user' } } } as const;
+    let recordId: string;
+    try {
+      await Promise.race([publishing.promise, running.then(() => { throw new Error('Workflow exited before keeping the file'); })]);
+      const row = storage.rows().find(candidate => candidate.index.parentRecordId === rootId)!;
+      expect(row.index.lifecycle).toBe('running');
+      recordId = row.index.id;
+      const { binding, progress } = open(row);
+      // The Home publishes to the same row while the daemon is still keeping the file.
+      await storage.execute({ operation: 'invocations.fact', runId, parentAttempt: 0,
+        invocationId: recordId, invocationAttempt: row.index.attempt, expectedLifecycle: 'running', expectedContentRevision: row.index.contentRevision,
+        lifecycle: 'running', contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+          mode: 'plain', binding, progress: { ...progress, ...published },
+        })) });
+      expect(open(storage.rowById(recordId)!).progress).toMatchObject(published);
+    } finally {
+      finishKeeping.resolve();
+    }
+    await expect(running).resolves.toMatchObject({ state: 'waiting_for_review' });
+    const held = storage.rowById(recordId)!;
+    expect(held.index.lifecycle).toBe('waiting_for_review');
+    expect(open(held).progress).toMatchObject(published);
   });
 
   it('consumes a Generate intent through the existing durable replacement path and preserves the prior row', async () => {
