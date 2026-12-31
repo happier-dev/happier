@@ -1468,6 +1468,8 @@ export function createHappierMcpServer(
         }
         return formatHappierMcpToolFailure(result, toolSurface === 'voice' ? { actionId: requestedActionId } : undefined);
       } catch (error) {
+        // The Agent gets only the class of an unexpected failure, so its text and place stay in this computer's log.
+        logger.debug('[mcp] Built-in tool failed', { sessionId: client.sessionId, tool: registration.tool.name, error });
         return formatHappierMcpThrownToolFailure(error, actionRequestId);
       } finally {
         progress?.stop();
