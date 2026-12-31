@@ -10,16 +10,26 @@ import type { WorkflowCoordinatorStore } from './coordinator';
 import { isWorkflowJsonObject, type WorkflowJsonValue } from './input';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import type { StoredCredentials } from '@/persistence';
+import type { SessionWorkStateItemV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
 import { SessionWorkStateGetResponseV1Schema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 
-export function readWorkSuggestionObservation(value: unknown, itemId: string) {
+type WorkSuggestionObservation = Readonly<{ kind: 'incomplete' }> | Readonly<{ kind: 'empty' }> | Readonly<{
+  kind: 'blocked' | 'complete';
+  observedAtMs: number;
+  itemTitle: SessionWorkStateItemV1['title'];
+  sessionTitle: string | null;
+  reason: WorkSuggestionNoticeFactsV1['reason'];
+  fingerprint: string;
+}>;
+
+export function readWorkSuggestionObservation(value: unknown, itemId: string): WorkSuggestionObservation {
   const parsed = SessionWorkStateGetResponseV1Schema.safeParse(value);
   if (!parsed.success || !parsed.data.workState || parsed.data.workState.truncated
     || Object.keys(parsed.data.workState.sourceTruncations ?? {}).length > 0) {
-    return { kind: 'incomplete' } as const;
+    return { kind: 'incomplete' };
   }
   const item = parsed.data.workState.items.find(item => item.id === itemId);
-  if (item?.status !== 'blocked' && item?.status !== 'complete') return { kind: 'empty' } as const;
+  if (item?.status !== 'blocked' && item?.status !== 'complete') return { kind: 'empty' };
   const reason: WorkSuggestionNoticeFactsV1['reason'] = item.status === 'blocked'
     ? { kind: 'item_blocked', sinceMs: item.updatedAt, statusReason: item.statusReason ?? null }
     : { kind: 'item_completed', sinceMs: item.completedAt ?? item.updatedAt };

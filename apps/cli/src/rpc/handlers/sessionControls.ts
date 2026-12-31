@@ -24,7 +24,7 @@ import { SessionPendingInputInterruptAndRunRequestV1Schema, SessionPendingInputI
 import { SessionInputCancelExactTurnRequestV1Schema, SessionInputCancelExactTurnResultV1Schema, buildUnsupportedSessionInputCancelExactTurnResultV1 } from '@happier-dev/protocol/sessions/control/exactTurnCancellationV1';
 import type { SessionUsageLimitRecoveryResumePromptModeV1, SessionConnectedServiceAuthApplyGenerationRequestV1, SessionConnectedServiceAuthReadRuntimeIdentityRequestV1, ComposerContentHandleV1, SessionPendingMessageComposerAdmissionAcceptedRequestV1 } from '@happier-dev/protocol';
 import { readSessionTitleInMetadata } from '@happier-dev/protocol/sessions/metadata/sessionTitle';
-import { readDisplayableSessionWorkStateV1, type SessionWorkStateItemV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
+import { readSessionWorkStateV1FromMetadata, type SessionWorkStateItemV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
 import { isSessionGoalCompletionAlreadyAppliedV1, readSessionGoalMutationRefusalV1, readSessionWorkStatePrimaryGoalV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStatePrimary';
 import { isPendingUsageLimitRecoveryStatus, readSessionUsageLimitWaitFromMetadata, SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { SessionMediaMessageMetaV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMediaV1';
@@ -220,12 +220,8 @@ function malformedRuntimeControlResult(): Readonly<{ ok: false; errorCode: strin
   };
 }
 
-function readWorkStateFromMetadata(metadata: Metadata | null | undefined) {
-  return readDisplayableSessionWorkStateV1(metadata?.sessionWorkStateV1);
-}
-
 function readWorkState(getSessionMetadata?: (() => Metadata | null) | null) {
-  return readWorkStateFromMetadata(getSessionMetadata?.());
+  return readSessionWorkStateV1FromMetadata(getSessionMetadata?.());
 }
 
 function readRuntimeControlErrorResult(value: unknown) {
@@ -453,7 +449,7 @@ export function registerSessionControlHandlers(
     if (!parsed.success) return invalidInput();
     const metadata = opts.getSessionMetadata?.();
     const title = readSessionTitleInMetadata(metadata);
-    return { workState: readWorkStateFromMetadata(metadata), sessionTitle: title === opts.sessionId ? null : title };
+    return { workState: readSessionWorkStateV1FromMetadata(metadata), sessionTitle: title === opts.sessionId ? null : title };
   });
 
   rpc.registerHandler(SESSION_RPC_METHODS.SESSION_CLOUD_TRANSCRIPT_OBSERVE_V1, async (raw: unknown, context) => {

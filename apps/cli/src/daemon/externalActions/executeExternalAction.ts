@@ -2033,7 +2033,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
         const canContinueBeforeBirth = cause && !('kind' in cause)
           && cause.nativeErrorReason === SESSION_SPAWN_GUEST_RECONNECTED_WITHOUT_BIRTH
           && context.surface === 'cli' && context.authority === 'present_user'
-          && binding?.authentication.kind === 'account' && binding.accountId === binding.custodianAccountId
+          && binding && 'authentication' in binding && binding.authentication.kind === 'account' && binding.accountId === binding.custodianAccountId
           && projectPresentSessionSpawnFirstInputCreationTagV1(decodedInput, binding.requestId) !== undefined
           && readRecord(start.directory).kind === 'path' && !readRecord(start.sessionPlacement).configuredSandbox;
         if (!canContinueBeforeBirth) return observed ?? projectUnexpectedActionFailureV1(null, envelope.data.requestId);

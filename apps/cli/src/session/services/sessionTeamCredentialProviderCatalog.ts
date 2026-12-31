@@ -180,7 +180,7 @@ function projectTeamCredentialApplications(
     registry: Pick<ResolvedContributionRegistry, 'providersByContributionKey'>,
     agentTargetKey: string,
     requirements: AgentProviderRequirementsV1 | null | undefined,
-): TeamCredentialProviderApplicationV1[] {
+): TeamCredentialProviderApplicationQueryV1[] {
     const target = { agentTargetKey, acceptedProtocols: requirements?.acceptsProtocols ?? [] };
     return [
         ...projectAgentProviderBrokerApplications({ ...target, registry }),
