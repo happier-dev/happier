@@ -221,22 +221,30 @@ describe('Returned results from the Artifact browser inventory', () => {
         const serverId = storage.getState().settingsScope!.serverId;
         fixture.inventory = [document(10, { projectKey, returned: returnedToSession }),
             document(11, { projectKey, returned: returnedBySession }), document(12, { projectKey })];
-        const hook = await renderHook(() => useReturnedResults({ kind: 'project', projectKey, serverId }, { enabled: true }));
+        let renders = 0;
+        const hook = await renderHook(() => {
+            renders += 1;
+            return useReturnedResults({ kind: 'project', projectKey, serverId }, { enabled: true });
+        });
         try {
             await act(async () => { await fixture.settleInventory(); });
             const initial = hook.getCurrent().rows;
             expect(initial).toHaveLength(2);
+            const rendersAfterSettle = renders;
             await act(async () => {
                 const owner = storage.getState();
                 owner.updateArtifact({ ...owner.artifacts[artifactId(12)]!, bodyVersion: 2 });
             });
             expect(hook.getCurrent().rows).toBe(initial);
+            // Unrelated artifact update must not re-render consumers of useReturnedResults.
+            expect(renders).toBe(rendersAfterSettle);
             await act(async () => {
                 const owner = storage.getState();
                 owner.updateArtifact({ ...owner.artifacts[artifactId(10)]!, bodyVersion: 2 });
             });
             const current = hook.getCurrent().rows;
             expect(current).not.toBe(initial);
+            expect(renders).toBe(rendersAfterSettle + 1);
             expect(current[0]).toMatchObject({ returnedVersion: 1, latestVersion: 2 });
             expect(current[1]).toBe(initial[1]);
         } finally { await hook.unmount(); }
