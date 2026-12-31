@@ -1,11 +1,15 @@
 import * as React from 'react';
 import { View } from 'react-native';
 
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import { WorkflowTriggerSetV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+
+import { buildScriptCheckWrite } from '@/components/workflows/checks/scriptCheck';
 import { SessionGoalScriptReadingLine } from '@/components/sessions/workState/SessionGoalScriptConditions';
 import { CheckScriptItem } from '@/components/workflows/checks/CheckScriptRows';
 import { CheckSourceGroup } from '@/components/workflows/checks/CheckSourceRows';
 import { ScriptCheckSheet } from '@/components/workflows/checks/ScriptCheckSheet';
-import { AT_ONCE, buildCheckMessage, defaultCheckSchedule } from '@/components/workflows/checks/viewCheck';
+import { AT_ONCE, buildCheckMessage, defaultCheckSchedule, type ViewCheckValue } from '@/components/workflows/checks/viewCheck';
 import { VIEW_CHECK_SHEET } from '@/components/workflows/checks/ViewCheckSheet';
 import { CompactSearchField } from '@/components/ui/forms/CompactSearchField';
 import { Modal } from '@/modal';
@@ -17,9 +21,17 @@ import { t } from '@/text';
 const n = 'projects.deployments.monitoring.metric' as const;
 const KILN = { measure: 'Kiln temperature', unit: '°C', subject: 'kiln' };
 const SOURCE = { workspace: { serverId: 'specimen', workspaceId: 'shop', machineId: 'specimen', rootPath: '/shop' }, name: 'kiln', expectedReading: KILN };
-const SAVED = { set: { automationId: 'specimen', revision: 1, enabled: true, triggers: [{ id: 'specimen', enabled: true }] } as never,
-    check: { source: SOURCE, machineId: 'specimen', triggerId: 'specimen', value: { side: 'above', limit: 1300, care: AT_ONCE, when: defaultCheckSchedule('hour'),
-        title: '', message: buildCheckMessage(value => value, KILN.measure), sendTo: [] } } } satisfies React.ComponentProps<typeof ScriptCheckSheet>['existing'];
+const SCRIPT_VALUE = { side: 'above', limit: 1300, care: AT_ONCE, when: defaultCheckSchedule('hour'),
+    title: '', message: buildCheckMessage(value => value, KILN.measure), sendTo: [] } satisfies ViewCheckValue;
+const SCRIPT_WRITE = buildScriptCheckWrite(SOURCE, SCRIPT_VALUE, 'specimen');
+if (!SCRIPT_WRITE.ready) throw new Error('script_check_specimen_write_unavailable');
+const SCRIPT_TRIGGER_ID = AutomationTriggerIdSchema.parse('specimen');
+const SAVED = {
+    set: WorkflowTriggerSetV1Schema.parse({ automationId: 'specimen', revision: 1, enabled: true, health: 'available',
+        target: SCRIPT_WRITE.write.target, project: SCRIPT_WRITE.write.project,
+        triggers: [{ ...SCRIPT_WRITE.write.trigger, id: SCRIPT_TRIGGER_ID, revision: 1, createdAt: 0, updatedAt: 0, nextRunAt: null, triggerDefinitionEnvelope: null }] }),
+    check: { source: SOURCE, machineId: 'specimen', triggerId: SCRIPT_TRIGGER_ID, value: SCRIPT_VALUE },
+} satisfies React.ComponentProps<typeof ScriptCheckSheet>['existing'];
 const SCRIPTS = [{ name: 'kiln', last: 24 }, { name: 'shelf', last: null }];
 
 /** Dev-only: a number a project's script reports, chosen (`script-pick`, `-reading`, `-refused`, `-search`) and checked (`script`, `script-saved`). */

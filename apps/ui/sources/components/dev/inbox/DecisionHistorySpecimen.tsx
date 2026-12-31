@@ -136,9 +136,9 @@ export function DecisionHistorySpecimen(props: Readonly<{ state: DecisionHistory
         return <DecisionDetail key={row.key} row={row} asPage={asPage} corrections={held}
             outcomes={{ status: 'ready', items: OUTCOMES[row.key] ?? [] }}
             onSendCorrection={async (sent, draft) => {
-                const localId = `correction-${(corrections[sent.key]?.length ?? 0) + 1}`;
+                const localId = `correction-${(corrections[row.key]?.length ?? 0) + 1}`;
                 const put = (status: 'sending' | 'arrived') => setCorrections(current => ({ ...current,
-                    [sent.key]: [...(current[sent.key] ?? []).filter(entry => entry.localId !== localId), { localId, status, draft, at: Date.now() }] }));
+                    [row.key]: [...(current[row.key] ?? []).filter(entry => entry.localId !== localId), { localId, status, draft, at: Date.now() }] }));
                 put('sending');
                 setTimeout(() => put('arrived'), 2_500);
                 return { localId, status: 'sending' };

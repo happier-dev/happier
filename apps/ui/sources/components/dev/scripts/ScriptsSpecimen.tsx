@@ -394,11 +394,12 @@ const client = createProjectManifestActionClient({
 
 function controller(frame: string): ProjectScriptsController {
   const noop = async () => {};
+    const chooseEnvironmentBinding = async (_name: string) => true;
   return {
     accountId: 'specimen',
     operationLifetime: null,
     environmentBindings: { scope: null, bindings: undefined, available: false, status: 'unavailable',
-      pendingName: null, error: null, choose: noop, remove: noop },
+      pendingName: null, error: null, choose: chooseEnvironmentBinding, remove: chooseEnvironmentBinding },
     ready: true,
     client,
     add: noop,

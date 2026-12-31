@@ -92,7 +92,7 @@ export function WaysToHelpSpecimen({ scene }: Readonly<{ scene?: string }>) {
     </View></ScrollView>;
     if (scene === 'rows') return <ScrollView contentContainerStyle={styles.page}><View style={styles.pane}><ItemList><SidePaneInspectorSections>
         <ItemGroup title={t('sessionWork.automationsPane.suggestions')}><WaysToHelpRow onChoose={noop} /></ItemGroup>
-        <ItemGroup title={t('sessionWork.automationsPane.suggestions')}><WaysToHelpRow onChoose={noop} repeating={{ summary: formatTriggerSummary({ kind: 'schedule', schedule: { kind: 'cron', scheduleExpr: '0 8 * * 4', everyMs: null, timezone: 'Europe/Amsterdam' } }),
+        <ItemGroup title={t('sessionWork.automationsPane.suggestions')}><WaysToHelpRow onChoose={noop} repeating={{ summary: formatTriggerSummary({ kind: 'schedule', schedule: { kind: 'cron', scheduleExpr: '0 8 * * 4', everyMs: null } }),
             sources: joinList([SESSION, 'Sentry']), on: true, pending: false, timeZone: 'Europe/Amsterdam', nextAt: NEXT_THURSDAY, last: { at: NEXT_THURSDAY - 7 * 86_400_000, title: t('waysToHelp.nothing') }, onToggle: noop, onChange: noop }} /></ItemGroup>
     </SidePaneInspectorSections></ItemList></View></ScrollView>;
     return <ScrollView contentContainerStyle={styles.page}><View style={styles.row}>
