@@ -316,7 +316,8 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
       return {
         ok: false,
         // These strict refusals carry no lower-layer cause.
-        result: failure.code === 'update_required' || failure.code === 'session_team_credential_binding_rejected' ? failure
+        result: failure.code === 'update_required' || failure.code === 'session_team_credential_binding_rejected'
+          || failure.code === 'waiting_for_capacity' ? failure
           : { ...failure, failureCause },
       };
     }
