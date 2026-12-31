@@ -6,6 +6,7 @@ import { isProfileCompatibleWithAgent, type AIBackendProfile, type ProfileCompat
 import { t } from '@/text';
 import { type AgentId } from '@/agents/catalog/catalog';
 import { formatAgentLikeIdForDisplay } from '@/agents/catalog/formatAgentLikeIdForDisplay';
+import type { LaunchProfileV2 } from '@happier-dev/protocol/profiles/v2/schema';
 
 export interface ProfileListBackendEntry {
     backendTargetKey: string;
@@ -20,6 +21,30 @@ export interface ProfileListStrings {
     variableCount: (count: number) => string;
     /** Labels for the Agents currently enabled; an open Agent id may be absent. */
     agentLabelById: Readonly<Partial<Record<AgentId, string>>>;
+}
+
+export type ProfileStartTargetCatalog = Readonly<{
+    crewNamesById: ReadonlyMap<string, string>;
+    crewCatalogPending: boolean;
+    machineNamesById: Readonly<Record<string, string>>;
+    unavailableLabel: string;
+    loadingLabel: string;
+}>;
+
+/** Names the concrete Crew and fixed Machine a Preset starts with from their existing catalogs. */
+export function getProfileStartTargetTitle(
+    profile: Pick<LaunchProfileV2, 'startsAs' | 'placement'>,
+    catalog: ProfileStartTargetCatalog,
+): string | null {
+    const crewTitle = profile.startsAs?.kind === 'crew'
+        ? catalog.crewNamesById.get(profile.startsAs.crewId)
+            ?? (catalog.crewCatalogPending ? catalog.loadingLabel : catalog.unavailableLabel)
+        : null;
+    const placement = profile.placement;
+    const machineTitle = placement && typeof placement === 'object' && 'fixed' in placement
+        ? catalog.machineNamesById[placement.fixed.machineId] ?? catalog.unavailableLabel
+        : null;
+    return joinHappierFacts(crewTitle, machineTitle) || null;
 }
 
 export function getDefaultProfileListStrings(enabledAgentIds: readonly AgentId[]): ProfileListStrings {

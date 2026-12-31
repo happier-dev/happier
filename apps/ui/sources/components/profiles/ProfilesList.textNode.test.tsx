@@ -87,6 +87,7 @@ vi.mock('@/components/profiles/profileActions', () => ({
 
 vi.mock('@/components/profiles/profileListModel', () => ({
     getDefaultProfileListStrings: () => ({}),
+    getProfileStartTargetTitle: () => null,
     getProfileSubtitle: () => 'Subtitle',
     buildProfilesListGroups: () => profilesListState.groups,
 }));
