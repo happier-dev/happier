@@ -165,6 +165,7 @@ export type QualifiedPoolDetailViewProps = Readonly<{
     presentGatewayTarget?: PoolGatewaySectionProps['presentTarget'];
     onOpenGateway?: PoolGatewaySectionProps['onOpenGateway'];
     onOpenAccount?: (account: QualifiedConnectedAccountRef) => void;
+    onSignInAgain?: (account: QualifiedConnectedAccountRef) => void;
     sharedCandidates?: readonly QualifiedPoolSharedCandidate[];
     onOpenSharedAccount?: (teamCredential: QualifiedConnectedAccountPoolCredentialRef) => void;
     /** Latest failure reported by the mutation owner; a rejected change must not fail silently. */
@@ -902,7 +903,8 @@ export const QualifiedPoolDetailView = React.memo(function QualifiedPoolDetailVi
                             const memberUsage: PoolMemberUsage = !member.enabled
                                 ? { kind: 'off' }
                                 : isConnectedAccountSignedOut(memberState?.credentialStatus)
-                                    ? { kind: 'signedOut', account: 'ref' in member ? accounts.find(account => account.ref.accountId === member.ref.accountId) : undefined }
+                                    ? { kind: 'signedOut', account: 'ref' in member ? accounts.find(account => account.ref.accountId === member.ref.accountId) : undefined,
+                                        onSignInAgain: 'ref' in member && props.onSignInAgain ? () => props.onSignInAgain?.(member.ref) : undefined }
                                 : snapshot
                                     ? { kind: 'meters', meters: projectIndexMeters(memberState?.reportedMeters ?? [], now).slice(0, 2) }
                                     : quota?.loading ? { kind: 'loading' } : { kind: 'none' };

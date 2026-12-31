@@ -1,6 +1,12 @@
 import * as React from 'react';
 import { readSessionRuntimeIssueNativeAuthAgentId, runtimeFailureDiagnosticLocalId } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
-import { buildRuntimeAuthSignInRecoveredLocalId } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
+import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
+import {
+  buildRuntimeAuthRecoveryAttemptId,
+  buildRuntimeAuthRecoveryAttemptTransitionLocalId,
+  buildRuntimeAuthSignInRecoveredLocalId,
+  buildRuntimeAuthSignInReportId,
+} from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { readHostFollowInputMeta, type Message } from '@happier-dev/session-core/messages';
 import { isPersonWroteFollowInput } from '@/sync/domains/session/input/hostAuthoredInput';
 import { isWithdrawnAssistantRow } from '@/sync/domains/messages/isWithdrawnAssistantRow';
@@ -108,15 +114,21 @@ function createUsageLimitLineReader() {
 function createRuntimeIssueRowReader() {
   const questionsByRecoveryId = new Map<string, string>();
   const questionsByAccount = new Map<string, string>();
-  return (message: Message | undefined): Readonly<{ repeatKey: string | null; recoveredQuestion?: string }> => {
+  const reconnectNoticeIds = new Set<string>();
+  return (message: Message | undefined): Readonly<{ repeatKey: string | null; replacedRow?: string }> => {
+    // The failed message's own row already names this account and leads to its sign-in.
+    if (message?.kind === 'agent-event' && message.event.type === 'connected-service-runtime-auth-recovery'
+      && message.event.status === 'cancelled'
+      && message.event.reason === CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired
+      && message.localId && reconnectNoticeIds.has(message.localId)) return { repeatKey: null, replacedRow: message.id };
     if (message?.kind === 'agent-event' && message.event.type === 'connected-service-runtime-auth-recovery'
       && message.event.status === 'recovered' && message.event.reason === 'sign_in_recovery_succeeded') {
       const accountKey = message.event.profileId ? connectedAccountKey(message.event) : null;
       const exact = message.localId ? questionsByRecoveryId.get(message.localId) : undefined;
-      const recoveredQuestion = exact ?? (accountKey ? questionsByAccount.get(accountKey) : undefined);
+      const replacedRow = exact ?? (accountKey ? questionsByAccount.get(accountKey) : undefined);
       if (message.localId) questionsByRecoveryId.delete(message.localId);
       if (accountKey) questionsByAccount.delete(accountKey);
-      return { repeatKey: null, recoveredQuestion };
+      return { repeatKey: null, replacedRow };
     }
 
     const issue = readTextRuntimeIssue(message);
@@ -125,6 +137,9 @@ function createRuntimeIssueRowReader() {
     const accountKey = isSignIn && account?.profileId ? connectedAccountKey(account) : null;
     if (message && isSignIn) {
       if (message.localId) questionsByRecoveryId.set(buildRuntimeAuthSignInRecoveredLocalId(message.localId), message.id);
+      if (message.localId && account) reconnectNoticeIds.add(buildRuntimeAuthRecoveryAttemptTransitionLocalId({
+        attemptId: buildRuntimeAuthRecoveryAttemptId(buildRuntimeAuthSignInReportId(message.localId)), transition: 'terminal',
+      }));
       if (accountKey) questionsByAccount.set(accountKey, message.id);
     }
     return { repeatKey: readRuntimeIssueRepeatKey(message, issue, isSignIn, accountKey) };
@@ -166,8 +181,8 @@ function collectHiddenTranscriptRows(
       || isWorkflowRunNoticeRepresentedByStart(message, workflowRunStarts, messagesById)) {
       (hidden ??= new Set()).add(messageId);
     }
-    const { repeatKey: key, recoveredQuestion } = readRuntimeIssueRow(message);
-    if (recoveredQuestion !== undefined) (hidden ??= new Set()).add(recoveredQuestion);
+    const { repeatKey: key, replacedRow } = readRuntimeIssueRow(message);
+    if (replacedRow !== undefined) (hidden ??= new Set()).add(replacedRow);
     const spokenRepeat = readSpokenTurnRepeat(message);
     if (spokenRepeat !== null) (hidden ??= new Set()).add(spokenRepeat);
     if (key !== null && key === previousKey && previousId !== null) {
@@ -246,8 +261,8 @@ function resolveTranscriptVisibilityProjection(
       || isWorkflowRunNoticeRepresentedByStart(message, workflowRunStarts, messagesById)) {
       (hidden ??= new Set()).add(messageId);
     }
-    const { repeatKey: key, recoveredQuestion } = readRuntimeIssueRow(message);
-    if (recoveredQuestion !== undefined) (hidden ??= new Set()).add(recoveredQuestion);
+    const { repeatKey: key, replacedRow } = readRuntimeIssueRow(message);
+    if (replacedRow !== undefined) (hidden ??= new Set()).add(replacedRow);
     const spokenRepeat = readSpokenTurnRepeat(message);
     if (spokenRepeat !== null) (hidden ??= new Set()).add(spokenRepeat);
     if (key !== null && key === previousKey && previousId !== null) {

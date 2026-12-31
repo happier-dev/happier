@@ -45,7 +45,7 @@ import {
  * `useQualifiedConnectedAccountGroups`.
  */
 export const QualifiedPoolDetail = React.memo(function QualifiedPoolDetail(
-    props: Omit<QualifiedPoolDetailViewProps, 'poolSettings' | 'turnEndSwitchAgents' | 'memberQuotaByAccountId' | 'presentIdentity' | 'agentDefaults' | 'gatewayUsage' | 'presentGatewayTarget' | 'onOpenGateway' | 'onOpenAccount' | 'now' | 'onResetLabel' | 'onSetLabel' | 'sharedWithTeamsAdministration' | 'hasTeamShares'>,
+    props: Omit<QualifiedPoolDetailViewProps, 'poolSettings' | 'turnEndSwitchAgents' | 'memberQuotaByAccountId' | 'presentIdentity' | 'agentDefaults' | 'gatewayUsage' | 'presentGatewayTarget' | 'onOpenGateway' | 'onOpenAccount' | 'onSignInAgain' | 'now' | 'onResetLabel' | 'onSetLabel' | 'sharedWithTeamsAdministration' | 'hasTeamShares'>,
 ) {
     const router = useRouter();
     const scope = useActiveServerAccountScope();
@@ -156,6 +156,11 @@ export const QualifiedPoolDetail = React.memo(function QualifiedPoolDetail(
             presentGatewayTarget={presentGatewayTarget}
             onOpenGateway={openGateway}
             onOpenAccount={openAccount}
+            onSignInAgain={(account) => {
+                fireAndForget(presentConnectSheet({ scope, service, intent: 'reconnect', account }).then(result => {
+                    if (result.kind !== 'dismissed') setSettled(result);
+                }), { tag: 'QualifiedPoolDetail.reconnect' });
+            }}
             onResetLabel={resetLabel}
             onSetLabel={setLabel}
             legacyServiceId={getQualifiedConnectedServiceRegistryEntry(service)?.legacyServiceId ?? null}

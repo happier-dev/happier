@@ -47,7 +47,7 @@ import { formatTokenCount } from '@/utils/format/usageNumbers';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import type { TranscriptEventEmphasis } from './transcriptEventEmphasis';
 
-import { ConnectedAccountReconnect } from './ConnectedAccountReconnect';
+import { ConnectedAccountReconnectContent, useConnectedAccountReconnect } from './ConnectedAccountReconnect';
 import { buildConnectedServiceAccountSwitchMessage } from './connectedServiceAccountSwitchMessage';
 import { describeSessionStopMarker } from './sessionStopMarker';
 import { describeCapabilityNotice, type CapabilityNoticePresentation } from './capabilityNotice';
@@ -409,7 +409,21 @@ function isObservedOnlyConnectedServiceSwitchAttempt(
     return outcome === 'observed' || event.sessionAdoption === 'observed_only';
 }
 
-function formatRuntimeAuthRecoveryText(event: Extract<AgentEvent, { type: 'connected-service-runtime-auth-recovery' }>): string {
+type RuntimeAuthRecoveryEvent = Extract<AgentEvent, { type: 'connected-service-runtime-auth-recovery' }>;
+
+/** The account a recovery event asks to sign in again. */
+function readReconnectAccount(event: AgentEvent): Readonly<{ serviceId: string; accountId: string }> | null {
+    return event.type === 'connected-service-runtime-auth-recovery' && event.profileId
+        && resolveConnectedServiceUxDiagnosticPresentation(event.diagnostic)?.code
+            === CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired
+        ? { serviceId: event.serviceId, accountId: event.profileId } : null;
+}
+
+function isLentSignInEnd(event: RuntimeAuthRecoveryEvent): boolean {
+    return event.status === 'cancelled' && (event.reason === 'access_only_expired' || event.reason === 'provider_access_withdrawn');
+}
+
+function formatRuntimeAuthRecoveryText(event: RuntimeAuthRecoveryEvent, accountConnected: boolean): string {
     if (isExhaustedPoolRetryEvent(event)) {
         return formatExhaustedAccountPoolWait(event.nextRetryAtMs ?? null, Date.now());
     }
@@ -417,6 +431,7 @@ function formatRuntimeAuthRecoveryText(event: Extract<AgentEvent, { type: 'conne
         if (event.reason === 'access_only_expired') return t('message.connectedServiceRuntimeAuthRecoveryLentSignInExpired');
         if (event.reason === 'provider_access_withdrawn') return t('message.connectedServiceRuntimeAuthRecoveryLentSignInWithdrawn');
     }
+    if (accountConnected) return t('connectedServices.detail.profiles.connected');
     const diagnosticPresentation = resolveConnectedServiceUxDiagnosticPresentation(event.diagnostic);
     if (diagnosticPresentation) return t(diagnosticPresentation.statusKey);
     switch (event.status) {
@@ -580,10 +595,20 @@ type TranscriptEventRowProps = {
 };
 
 export const TranscriptEventRow = React.memo(function TranscriptEventRow(props: TranscriptEventRowProps) {
-    return props.event.type === 'connected-service-account-switch'
-        ? <ConnectedServiceAccountSwitchEventRow {...props} event={props.event} />
+    if (props.event.type === 'connected-service-account-switch') return <ConnectedServiceAccountSwitchEventRow {...props} event={props.event} />;
+    const account = props.sessionId ? readReconnectAccount(props.event) : null;
+    return account && props.sessionId
+        ? <ConnectedAccountReconnectEventRow {...props} sessionId={props.sessionId} account={account} />
         : <TranscriptEventRowContent {...props} />;
 });
+
+function ConnectedAccountReconnectEventRow({ account, ...props }: TranscriptEventRowProps & Readonly<{
+    sessionId: string;
+    account: NonNullable<ReturnType<typeof readReconnectAccount>>;
+}>) {
+    const reconnect = useConnectedAccountReconnect({ sessionId: props.sessionId, serverId: props.serverId, ...account });
+    return <TranscriptEventRowContent {...props} reconnect={reconnect} />;
+}
 
 type ConnectedServiceAccountSwitchEventRowProps = TranscriptEventRowProps & Readonly<{
     event: Extract<AgentEvent, { type: 'connected-service-account-switch' }>;
@@ -614,7 +639,10 @@ function OwnedConnectedServiceAccountSwitchEventRow(props: ConnectedServiceAccou
     })} />;
 }
 
-function TranscriptEventRowContent(props: TranscriptEventRowProps & Readonly<{ connectedServiceSwitchMessage?: string }>) {
+function TranscriptEventRowContent(props: TranscriptEventRowProps & Readonly<{
+    connectedServiceSwitchMessage?: string;
+    reconnect?: ReturnType<typeof useConnectedAccountReconnect>;
+}>) {
     usePreferredLanguage();
     const { theme } = useUnistyles();
     const deemphasized = props.emphasis === 'deemphasized';
@@ -628,7 +656,6 @@ function TranscriptEventRowContent(props: TranscriptEventRowProps & Readonly<{ c
     let testID: string | undefined;
     let capabilityNotice: CapabilityNoticePresentation | null = null;
     let openUrlAction: SessionOpenUrlActionV1 | null = null;
-    let reconnect: Readonly<{ serviceId: string; accountId: string }> | null = null;
     /** Background work nobody asked for: its glyph and words take tertiary ink. */
     let quiet = false;
     const stopRecord = readSessionStopTranscriptRecordV1(props.event);
@@ -829,7 +856,11 @@ function TranscriptEventRowContent(props: TranscriptEventRowProps & Readonly<{ c
         }
     } else if (props.event.type === 'connected-service-runtime-auth-recovery') {
         testID = 'transcript-event-connected-service-runtime-auth-recovery';
-        if (props.event.status === 'retry_scheduled') {
+        // A lent sign-in ends for this Session, whatever its account does later.
+        const accountConnected = props.reconnect?.connected === true && !isLentSignInEnd(props.event);
+        if (accountConnected) {
+            iconName = 'check-circle';
+        } else if (props.event.status === 'retry_scheduled') {
             iconName = 'clock';
         } else if (props.event.status === 'dead_lettered') {
             iconName = 'warning';
@@ -838,11 +869,7 @@ function TranscriptEventRowContent(props: TranscriptEventRowProps & Readonly<{ c
         } else {
             iconName = 'check-circle';
         }
-        text = formatRuntimeAuthRecoveryText(props.event);
-        if (props.event.profileId && resolveConnectedServiceUxDiagnosticPresentation(props.event.diagnostic)?.code
-            === CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired) {
-            reconnect = { serviceId: props.event.serviceId, accountId: props.event.profileId };
-        }
+        text = formatRuntimeAuthRecoveryText(props.event, accountConnected);
     } else if (props.event.type === 'connected-service-account-switch-deferral') {
         // O1: switch-deferral — policy
         testID = 'transcript-event-connected-service-account-switch-deferral';
@@ -902,7 +929,7 @@ function TranscriptEventRowContent(props: TranscriptEventRowProps & Readonly<{ c
                             {detailText}
                         </Text>
                     ) : null}
-                    {reconnect && props.sessionId ? <ConnectedAccountReconnect sessionId={props.sessionId} serverId={props.serverId} {...reconnect} /> : null}
+                    {props.reconnect ? <ConnectedAccountReconnectContent {...props.reconnect} /> : null}
                     {openUrlAction ? <TranscriptOpenUrlAction action={openUrlAction} /> : null}
                     {capabilityNotice && props.navigationEnabled !== false
                         ? capabilityNotice.projectSetupRepair && props.sessionId

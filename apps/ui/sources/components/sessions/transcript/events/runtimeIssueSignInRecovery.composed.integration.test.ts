@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { buildRuntimeAuthSignInReportId } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
+import { buildRuntimeAuthRecoveryAttemptId, buildRuntimeAuthSignInReportId } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol';
 import { createReducer, normalizeRawMessage, reducer } from '@happier-dev/session-core';
 import type { Message } from '@happier-dev/session-core/messages';
@@ -51,6 +51,21 @@ it('keeps failures from two accounts visible until their own sign-in is proved',
     const [work, personal] = before;
     expect(work?.meta?.runtimeIssueV1?.usageLimit?.connectedService).toEqual({ serviceId, profileId: null, groupId: null });
     expect.soft(visible(before)).toEqual([work!.id, personal!.id]);
+
+    // The reconnect notice about a refused message is that message's own row; one without such a row stays.
+    const notice = (diagnosticLocalId: string) => {
+        const localId = buildRuntimeAuthRecoveryAttemptTransitionLocalId({
+            attemptId: buildRuntimeAuthRecoveryAttemptId(buildRuntimeAuthSignInReportId(diagnosticLocalId)), transition: 'terminal' });
+        return normalizeRawMessage(localId, localId, 10, { role: 'agent', content: { type: 'event', id: localId, data: {
+            type: 'connected-service-runtime-auth-recovery', status: 'cancelled', terminal: true, serviceId, profileId: 'work',
+            reason: 'connected_service_credential_reconnect_required',
+        } } }, { seq: 10 })!;
+    };
+    const noticed = reducer(createReducer(), [...rows, notice(work!.localId!), notice('another-turn')], null).messages;
+    expect(noticed).toHaveLength(4);
+    const kept = noticed.find(row => row.localId === notice('another-turn').localId);
+    expect(visible(noticed)).toEqual([work!.id, personal!.id, kept!.id].map(id => noticed.find(row => row.id === id
+        || row.localId === before.find(old => old.id === id)?.localId)!.id));
 
     const scheduler = new RuntimeAuthRecoveryScheduler({ nowMs: () => 1_000, recover: async () => ({ status: 'not_classified' }) });
     try {

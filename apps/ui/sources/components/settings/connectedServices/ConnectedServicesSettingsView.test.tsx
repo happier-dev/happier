@@ -1131,6 +1131,32 @@ describe('ConnectedServicesSettingsView', () => {
         expect(connectedServicesModuleState.routerPushSpy).not.toHaveBeenCalled();
     });
 
+    it('opens the sign-in of a signed-out pool member from the pool page', async () => {
+        const { QualifiedPoolDetail } = await import('./pools/QualifiedPoolDetail');
+        const { ConnectedServiceAuthGroupPolicyV2Schema } = await import('@happier-dev/protocol/connect/connected-service-schemas');
+        const { ConnectedServicesAgentSignInView } = await import('./collection/ConnectedServicesAgentSignInView');
+        const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+        const ref = (accountId: string) => ({ service, accountId });
+        const mutations = { mutating: false, patch: vi.fn(), patchMember: vi.fn(), addMember: vi.fn(),
+            removeMember: vi.fn(), setActiveAccount: vi.fn(), delete: vi.fn() };
+        const screen = await renderScreen(<><ConnectedServicesAgentSignInView /><QualifiedPoolDetail serviceLabel="Codex" mutations={mutations}
+            accounts={[{ ref: ref('work'), displayName: 'Work', status: 'needs_reauth' }, { ref: ref('spare'), displayName: 'Spare', status: 'connected' }]}
+            group={{
+                ref: { service, groupId: 'primary' }, displayName: 'Work pool',
+                policy: ConnectedServiceAuthGroupPolicyV2Schema.parse({}), activeAccountId: 'work',
+                revision: { protocol: 'v4', incarnation: 'pool-fixture', generation: 1, runtimeStateRevision: 1 },
+                state: { status: 'ready' }, members: [
+                    { ref: ref('work'), priority: 100, enabled: true, state: {} }, { ref: ref('spare'), priority: 200, enabled: true, state: {} },
+                ],
+            }} /></>);
+        expect(screen.findByTestId('connected-services-pool-detail:member:spare:sign-in-again')).toBeNull();
+        await screen.pressByTestIdAsync('connected-services-pool-detail:member:work:sign-in-again');
+        expect(modalShowSpy).toHaveBeenCalledWith(expect.objectContaining({ props: expect.objectContaining({
+            request: expect.objectContaining({ intent: 'reconnect', account: ref('work') }),
+        }) }));
+        await act(async () => modalShowSpy.mock.calls.at(-1)?.[0].onRequestClose?.());
+    });
+
     it('offers an account connected for a Crew to the Crew\'s own Agent and saves it as that Agent\'s default', async () => {
         const { CrewSetupNeeds } = await import('@/components/settings/crews/CrewSetupNeeds');
         const { SetupNeedsV1Schema } = await import('@happier-dev/protocol/sessions/creation/setupNeedsV1');

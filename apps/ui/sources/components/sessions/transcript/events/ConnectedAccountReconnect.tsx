@@ -25,21 +25,23 @@ type Props = Readonly<{
 }>;
 
 /**
- * Under "Connected account needs reconnect": which account, and its sign-in while the account still needs it.
+ * Which account a Session needs signed in again, and its sign-in while the account still needs it.
  * The account is the Session owner's, so another reader gets neither: theirs with the same id is a different one.
  */
 export function ConnectedAccountReconnect(props: Props) {
-    const owned = useSessionSelector(props.sessionId, props.serverId,
-        session => session !== null && isSessionAccessOwner(session.access, session.accessLevel));
-    return owned ? <OwnedConnectedAccountReconnect {...props} /> : null;
+    const reconnect = useConnectedAccountReconnect(props);
+    return reconnect ? <ConnectedAccountReconnectContent {...reconnect} /> : null;
 }
 
-function OwnedConnectedAccountReconnect({ serverId, serviceId, accountId }: Props) {
+/** `connected` once the account is signed in again. */
+export function useConnectedAccountReconnect({ sessionId, serverId, serviceId, accountId }: Props) {
+    const owned = useSessionSelector(sessionId, serverId,
+        session => session !== null && isSessionAccessOwner(session.access, session.accessLevel));
     const account = React.useMemo(() => {
-        const key = resolveQualifiedConnectedAccountServiceKey(serviceId);
+        const key = owned ? resolveQualifiedConnectedAccountServiceKey(serviceId) : null;
         const service = key ? parseQualifiedPluginContributionKey(key) : null;
         return service ? { service, accountId } : null;
-    }, [accountId, serviceId]);
+    }, [accountId, owned, serviceId]);
     const targets = React.useMemo(() => account ? [{ key: 'account', target: { kind: 'account' as const, account } }] : [], [account]);
     const { presentationsByKey, serviceTitleByKey, accounts } = useProjectedQualifiedConnectedAccountTargetPresentations(serverId, targets);
     const { binding } = useServerCredentialAccountScopeBinding(serverId);
@@ -50,12 +52,14 @@ function OwnedConnectedAccountReconnect({ serverId, serviceId, accountId }: Prop
         && candidate.ref.service.pluginId === account.service.pluginId && candidate.ref.service.localId === account.service.localId);
     const needsSignIn = connectedAccountNeedsSignIn(known?.status);
     const signedOut = needsSignIn ? presentConnectedAccountSignedOut(known) : undefined;
-    return <ConnectedAccountReconnectContent
-        name={joinHappierFacts(presentation?.serviceFallback ? null : serviceTitleByKey.account, label, signedOut?.retired?.title)}
-        actionLabel={signedOut?.retired ? signedOut.action : undefined}
-        onReconnect={needsSignIn && binding ? () => {
+    return {
+        connected: known?.status === 'connected',
+        name: joinHappierFacts(presentation?.serviceFallback ? null : serviceTitleByKey.account, label, signedOut?.retired?.title),
+        actionLabel: signedOut?.retired ? signedOut.action : undefined,
+        onReconnect: needsSignIn && binding ? () => {
             if (binding.isCurrent()) void presentConnectSheet({ intent: 'reconnect', account, scope: binding.scope });
-        } : undefined} />;
+        } : undefined,
+    };
 }
 
 export function ConnectedAccountReconnectContent(props: Readonly<{ name: string | undefined; actionLabel?: string; onReconnect?: () => void }>) {

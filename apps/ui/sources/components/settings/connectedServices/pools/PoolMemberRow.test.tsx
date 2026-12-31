@@ -77,6 +77,37 @@ describe('Pool member row anatomy', () => {
     });
 });
 
+describe('Signed-out pool member', () => {
+    it.each([1440, 390])('signs in again from its line and from its menu, outside the row button (%i px page)', async (page) => {
+        await withPopoverWebGlobals(async () => {
+            const onSignInAgain = vi.fn();
+            const onOpen = vi.fn();
+            const screen = await renderScreen(<PoolMemberRow testID="member" title="Personal" identityLabel="me@example.com" active enabled note={null}
+                usage={{ kind: 'signedOut', onSignInAgain }} onMakeActive={null} onEnabledChange={() => {}} onOpen={onOpen}
+                actions={[{ id: 'remove', title: 'Remove member', icon: 'trash', onPress() {} }]} />);
+            const measure = screen.root.findAll((node) => typeof node.type === 'string' && typeof node.props.onLayout === 'function')[0];
+            act(() => measure.props.onLayout({ nativeEvent: { layout: { width: page === 1440 ? 740 : 340, height: 80, x: 0, y: 0 } } }));
+            const row = screen.findHostByTestId('member');
+            let ancestor = screen.findHostByTestId('member:sign-in-again')?.parent;
+            expect(ancestor).toBeTruthy();
+            while (ancestor) {
+                expect(ancestor).not.toBe(row);
+                ancestor = ancestor.parent;
+            }
+            await screen.pressByTestIdAsync('member:sign-in-again');
+            expect(onSignInAgain).toHaveBeenCalledTimes(1);
+            expect(onOpen).not.toHaveBeenCalled();
+            if (page === 1440) await screen.pressByTestIdAsync('member:actions-menu');
+            else act(() => row?.props.onContextMenu({ preventDefault() {} }));
+            const action = screen.root.findAll((node) => typeof node.type === 'string'
+                && node.props.testID !== 'member:sign-in-again' && /sign.?in.?again/i.test(String(node.props.accessibilityLabel ?? '')))[0];
+            expect(action).toBeTruthy();
+            await act(async () => action.props.onPress());
+            expect(onSignInAgain).toHaveBeenCalledTimes(2);
+        });
+    });
+});
+
 describe('Pool member compact actions', () => {
     it.each(['ios', 'android'] as const)('retains long press in a wide native phone layout (%s)', async (platform) => {
         platformState.os = platform;

@@ -734,7 +734,10 @@ describe('TranscriptEventRow', () => {
                     suggestedActions: ['reconnect_profile'],
                 },
             }} />);
-            expect(row.getTextContent()).toContain(t('connectedServices.diagnostics.status.connected_service_credential_reconnect_required'));
+            // Signed in again, the line no longer says that the account needs it.
+            expect(row.getTextContent().includes(t('connectedServices.diagnostics.status.connected_service_credential_reconnect_required')))
+                .toBe(status !== 'connected');
+            if (status === 'connected') expect(row.getTextContent()).toContain(t('connectedServices.detail.profiles.connected'));
             expect(row.getTextContent()).not.toContain('routing-id');
             expect(row.getTextContent().includes('Backup · backup@example.com')).toBe(named);
             const reconnect = row.findByTestId('transcript-event-reconnect-account');
