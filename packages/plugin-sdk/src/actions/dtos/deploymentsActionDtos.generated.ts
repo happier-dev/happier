@@ -1320,6 +1320,7 @@ export type DeploymentsActionInputById = {
             pageFiles?: ActionDtoShape_4d706ad1b266ea3c;
         };
         content?: ActionDtoShape_2843c899f706b959;
+        startsAtMs?: number | undefined;
         firstRoundDuration?: undefined | {
             enrollmentMs: number;
             readingDelayMs: number;

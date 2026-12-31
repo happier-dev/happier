@@ -4367,6 +4367,7 @@
 | `./sessions` | `composeSessionInputHandoffV1` | value | any |
 | `./sessions` | `composeSessionInputV1` | value | any |
 | `./sessions` | `deliverSessionInputV1` | value | any |
+| `./sessions` | `derivePluginSessionInputLocalIdV1` | value | any |
 | `./sessions` | `hasSessionInputContentV1` | value | any |
 | `./sessions` | `isChangeTitleToolNameAlias` | value | any |
 | `./sessions` | `isNonSteerablePromptPayload` | value | any |

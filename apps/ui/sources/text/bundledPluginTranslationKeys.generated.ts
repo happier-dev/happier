@@ -12360,6 +12360,17 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.origin.readFailed'
     | 'plugins.triage.tasks.origin.repair'
     | 'plugins.triage.tasks.origin.retry'
+    | 'plugins.triage.tasks.phaseCameBack.begun'
+    | 'plugins.triage.tasks.phaseCameBack.canStart'
+    | 'plugins.triage.tasks.phaseCameBack.done.one'
+    | 'plugins.triage.tasks.phaseCameBack.done.other'
+    | 'plugins.triage.tasks.phaseCameBack.doneOn.one'
+    | 'plugins.triage.tasks.phaseCameBack.doneOn.other'
+    | 'plugins.triage.tasks.phaseCameBack.edition'
+    | 'plugins.triage.tasks.phaseCameBack.settled'
+    | 'plugins.triage.tasks.phaseCameBack.tasks.one'
+    | 'plugins.triage.tasks.phaseCameBack.tasks.other'
+    | 'plugins.triage.tasks.phaseCameBack.tried'
     | 'plugins.triage.tasks.progress.blocked'
     | 'plugins.triage.tasks.progress.blockedBy'
     | 'plugins.triage.tasks.progress.blockerUnavailable'
@@ -25157,6 +25168,17 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.origin.readFailed",
   "plugins.triage.tasks.origin.repair",
   "plugins.triage.tasks.origin.retry",
+  "plugins.triage.tasks.phaseCameBack.begun",
+  "plugins.triage.tasks.phaseCameBack.canStart",
+  "plugins.triage.tasks.phaseCameBack.done.one",
+  "plugins.triage.tasks.phaseCameBack.done.other",
+  "plugins.triage.tasks.phaseCameBack.doneOn.one",
+  "plugins.triage.tasks.phaseCameBack.doneOn.other",
+  "plugins.triage.tasks.phaseCameBack.edition",
+  "plugins.triage.tasks.phaseCameBack.settled",
+  "plugins.triage.tasks.phaseCameBack.tasks.one",
+  "plugins.triage.tasks.phaseCameBack.tasks.other",
+  "plugins.triage.tasks.phaseCameBack.tried",
   "plugins.triage.tasks.progress.blocked",
   "plugins.triage.tasks.progress.blockedBy",
   "plugins.triage.tasks.progress.blockerUnavailable",
