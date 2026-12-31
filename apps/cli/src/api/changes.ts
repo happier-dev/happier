@@ -4,6 +4,7 @@ import { buildChangesReadRequest, ChangeEntrySchema, ChangesResponseSchema, Curs
 import type { ChangeEntry, ChangeKind, ChangesResponse, CursorGoneError } from '@happier-dev/protocol/changes';
 import axios from '@/api/client/credentialAxios';
 import { createAuthenticationHttpStatusError, createHttpStatusError, isAuthenticationStatus } from './client/httpStatusError';
+import { carryServerRetryAfter } from './client/classifyServerEndpointError';
 import { resolveServerHttpBaseUrl } from './client/serverHttpBaseUrl';
 
 const changesResponseReader = answerReader(ChangesResponseSchema);
@@ -47,7 +48,7 @@ export async function fetchChangesAccountId(opts: {
   }
 
   if (response.status < 200 || response.status >= 300) {
-    throw createHttpStatusError(response.status, `Failed to fetch account profile (${response.status})`);
+    throw carryServerRetryAfter(createHttpStatusError(response.status, `Failed to fetch account profile (${response.status})`), response);
   }
 
   const data = response.data as { id?: unknown };
@@ -100,7 +101,7 @@ export async function fetchChanges(opts: { token: string; after: number; limit?:
           error: createAuthenticationHttpStatusError(response.status, `Authentication failed while fetching changes (${response.status})`, response.data),
         };
       }
-      return { status: 'error', error: { status: response.status, body: response.data } };
+      return { status: 'error', error: carryServerRetryAfter({ status: response.status, body: response.data }, response) };
     }
 
     const parsed = changesResponseReader.safeParse(response.data);

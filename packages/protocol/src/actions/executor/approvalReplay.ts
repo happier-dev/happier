@@ -33,6 +33,11 @@ export function detachApprovedWorkFromDecider(context: ActionExecutorContext): A
       isSocketRpcCallerAbort(signal) || await verifyMachineAdmissionCurrent() } : {}) };
 }
 
+/** A host feed can retain work when a transport failure prevents confirming consumption. */
+export type ApprovalResultPublicationContext = ActionExecutorContext & Readonly<{
+  onUnconsumedFailure?: (error: unknown) => boolean;
+}>;
+
 type Replay = ReturnType<typeof createActionExecutor>['replayApprovedApprovalRequest'];
 
 function needsMachineResultPublication(request: ApprovalSessionResultRequest, machineId: string): boolean {
@@ -43,10 +48,10 @@ function needsMachineResultPublication(request: ApprovalSessionResultRequest, ma
 
 /** Admission and effect-entry facts for the existing canonical approval execution owner. */
 export function createApprovalReplay(deps: Pick<ActionExecutorDeps, 'approvalsGet' | 'approvalsUpdate' | 'targetActionApprovalReplay'> & Readonly<{
-  publishTargetApprovalResult(context: ActionExecutorContext): NonNullable<Parameters<NonNullable<ActionExecutorDeps['targetActionApprovalReplay']>>[0]['publishResult']>;
+  publishTargetApprovalResult(context: ApprovalResultPublicationContext): NonNullable<Parameters<NonNullable<ActionExecutorDeps['targetActionApprovalReplay']>>[0]['publishResult']>;
   resumeAutomaticApproval(artifactId: string, request: ApprovalRequest, context: ActionExecutorContext): Promise<ApprovalRequest | ActionExecuteFailure>;
   requireDiscussionDraftReviewAuthority(request: ApprovalRequest, context: ActionExecutorContext): Promise<ActionExecuteFailure | null>;
-  publishApprovalDecisionResult(artifactId: string, request: ApprovalRequest, context: ActionExecutorContext):
+  publishApprovalDecisionResult(artifactId: string, request: ApprovalRequest, context: ApprovalResultPublicationContext):
     Promise<ActionExecuteResult>;
   resolveBlockingDecisionIfClaimed(args: Readonly<{
     artifactId: string; request: ApprovalRequest; decision: 'approve';
@@ -73,12 +78,14 @@ export function createApprovalReplay(deps: Pick<ActionExecutorDeps, 'approvalsGe
         existingRaw = await deps.approvalsGet({ artifactId, serverId: null,
           ...(publishOnMachine !== undefined ? { requireAccountApprovalKey: true } : {}) });
       } catch (error) {
+        args.onUnconsumedFailure?.(error);
         return { ...approvalReadFailure(error), effectAttempted: false };
       }
       if (!existingRaw) return { ok: false, effectAttempted: false, errorCode: 'approval_not_found', error: 'approval_not_found' };
       const parsed = StoredApprovalRequestSchema.safeParse(existingRaw);
       const target = parsed.success ? null : TargetActionApprovalRequestV1Schema.safeParse(existingRaw);
-      const publicationContext: ActionExecutorContext = {
+      const publicationContext: ApprovalResultPublicationContext = {
+        ...(args.onUnconsumedFailure ? { onUnconsumedFailure: args.onUnconsumedFailure } : {}),
         ...(args.callerAuthority ? { authority: args.callerAuthority } : {}),
         ...(args.currentAccount ? { runtimeAccountId: args.currentAccount.accountId, serverId: args.currentAccount.serverId,
           serverIdentityId: args.currentAccount.serverIdentityId } : {}),
@@ -185,6 +192,7 @@ export function createApprovalReplay(deps: Pick<ActionExecutorDeps, 'approvalsGe
         exec: executed.exec, authority: args.callerAuthority,
       }), executed.delivery) : executed;
     } catch (error) {
+      args.onUnconsumedFailure?.(error);
       const normalized = normalizeActionExecutorThrownError(error);
       return { ok: false, ...normalized, ...(!effectMayHaveStarted ? { effectAttempted: false } : {}) };
     }

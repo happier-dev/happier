@@ -154,6 +154,7 @@ export function createCliMessageActionDeps(
       messageMeta,
       requestedAction,
       requireOwnBoundResultKey,
+      onUnconfirmedAdmissionError,
       actionCaller,
       authoredInput,
       idempotencyKey,
@@ -1010,6 +1011,7 @@ export function createCliMessageActionDeps(
         ? params.explicitMachineId ?? (context.externalActionTarget?.kind === 'machine' ? context.externalActionTarget.machineId : undefined)
         : undefined;
       const sendInput = (waitsAtHome?: true) => sendSessionMessage({
+        ...(onUnconfirmedAdmissionError ? { onUnconfirmedAdmissionError } : {}),
         ...(pinnedPendingMachineId ? { waitsAtHome: true, targetMachineId: pinnedPendingMachineId }
           : waitsAtHome ? { waitsAtHome } : {}),
         onResolvedSessionTarget: target => {

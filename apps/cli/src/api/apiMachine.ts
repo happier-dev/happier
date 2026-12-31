@@ -394,6 +394,7 @@ import {
 import { createAuthenticationHttpStatusError, isAuthenticationError, isAuthenticationStatus, readHttpStatus } from './client/httpStatusError';
 import { MachineKeyUnconfirmedError } from './machine/installedMachineKey';
 import { classifyServerEndpointError, type ServerEndpointErrorClassification } from './client/classifyServerEndpointError';
+import { readAxiosResponseErrorCode } from './client/readAxiosResponseErrorCode';
 import { serializeAxiosErrorForLog } from './client/serializeAxiosErrorForLog';
 import { handleRequestAuthenticationFailure } from '@/api/connection/requestSupervision/reportRequestOutcomeToSupervisor';
 import { runSupervisedRequest } from '@/api/connection/requestSupervision/runSupervisedRequest';
@@ -9147,6 +9148,7 @@ export class ApiMachineClient {
         const automationWorkIds = new Set<string>();
         const automationDefinitionIds = new Set<string>();
         let reason = opts.reason;
+        let passFailed = false;
         try {
             while (!this.projectionSchedulingClosed && this.isActiveTransportGeneration(transportGeneration)) {
                 signal.throwIfAborted();
@@ -9244,6 +9246,25 @@ export class ApiMachineClient {
                 }
 
                 const changes = result.response.changes;
+                const consumption: {
+                    refusal?: { cursor: number; cause: unknown };
+                    rateLimit?: { cause: unknown };
+                } = {};
+                const onApprovalRefusal = (error: unknown, cursor: number): boolean => {
+                    const failure = classifyServerEndpointError(error, {
+                        allowMessageHeuristics: false, allowRetryableHint: false,
+                    });
+                    const code = readAxiosResponseErrorCode(error) ?? asRecord(error)?.code;
+                    const rowAuthenticationFailure = code === 'team_authentication_unavailable'
+                        || code === 'session_access_authentication_unavailable';
+                    if (failure.statusCode !== 429 && !(failure.statusCode === 503 && !rowAuthenticationFailure)
+                        && failure.kind !== 'network' && failure.kind !== 'timeout') return false;
+                    if (failure.kind === 'rate_limited') consumption.rateLimit = { cause: error };
+                    if (!consumption.refusal || cursor < consumption.refusal.cursor) {
+                        consumption.refusal = { cursor, cause: error };
+                    }
+                    return true;
+                };
                 // A pushed page arrived in the Account wake that already refreshed presence.
                 if (!pushed && changes.some(change => change.kind === 'account' && isAccountDeliveryPresenceEntity(change.entityId))) {
                     void this.accountDeliveryPresence?.refresh();
@@ -9765,13 +9786,23 @@ export class ApiMachineClient {
                 const approvalReplay = approvalIngress?.executor.replayApprovedApprovalRequest;
                 const serverIdentityId = approvalReplay ? this.lifecycleDependencies.resolveCurrentServerIdentityId?.() : null;
                 if (approvalIngress && approvalReplay && serverIdentityId) {
-                    const approvalArtifactIds = new Set(changes.filter(change => change.kind === 'artifact'
-                        && artifactKindsMayIncludeKindV1(readArtifactKindsChangeHintV1(change.hint),
-                            Object.values(APPROVAL_ARTIFACT_KINDS_V1))).map(change => change.entityId));
-                    for (const artifactId of approvalArtifactIds) {
+                    for (const change of changes) {
+                        if (change.kind !== 'artifact' || !artifactKindsMayIncludeKindV1(readArtifactKindsChangeHintV1(change.hint),
+                            Object.values(APPROVAL_ARTIFACT_KINDS_V1))) continue;
                         signal.throwIfAborted();
-                        await approvalReplay({ artifactId, signal, publishRecordedResultForMachineId: this.machine.id,
-                            currentAccount: { accountId, serverId: approvalIngress.currentServerId, serverIdentityId } });
+                        let homeUnavailable = false;
+                        const replayed = await approvalReplay({ artifactId: change.entityId, signal,
+                            publishRecordedResultForMachineId: this.machine.id,
+                            currentAccount: { accountId, serverId: approvalIngress.currentServerId, serverIdentityId },
+                            onUnconsumedFailure: error => {
+                                const retain = onApprovalRefusal(error, change.cursor);
+                                if (retain) homeUnavailable = true;
+                                return retain;
+                            } });
+                        if (!replayed.ok && !homeUnavailable) {
+                            logger.warn('[API MACHINE] Approval change could not be replayed', { code: replayed.errorCode });
+                        }
+                        if (consumption.rateLimit) break;
                     }
                     signal.throwIfAborted();
                 }
@@ -9786,13 +9817,23 @@ export class ApiMachineClient {
                         signal.throwIfAborted();
                     }
                 }
-                const entities = projectAccountEntitiesInvalidationForHost({ t: 'account-change',
-                    entityIds: [...new Set(changes.map(change => change.entityId))],
-                    rows: { v: 1, after, page: result.response } });
-                if (entities) publishDaemonHostEvent(entities, () => this.projectionSchedulingClosed);
-                this.accountEncryptionCurrentness?.consumeOwnedFeedPage({ after, changes, nextCursor });
-                after = nextCursor;
-                consumedPage = true;
+                const { refusal } = consumption;
+                const prefix = refusal ? changes.filter(change => change.cursor < refusal.cursor) : changes;
+                const consumedThrough = refusal ? prefix.at(-1)?.cursor ?? after : nextCursor;
+                if (!refusal || consumedThrough > after) {
+                    const witness = result.response.sessionAccessWitness;
+                    const page = refusal ? { ...result.response, changes: prefix, nextCursor: consumedThrough, full: true,
+                        ...(witness ? { sessionAccessWitness: { ...witness, throughCursor: consumedThrough,
+                            entries: witness.entries.filter(entry => entry.cursor <= consumedThrough) } } : {}),
+                    } : result.response;
+                    const entities = projectAccountEntitiesInvalidationForHost({ t: 'account-change',
+                        entityIds: [...new Set(prefix.map(change => change.entityId))],
+                        rows: { v: 1, after, page } });
+                    if (entities) publishDaemonHostEvent(entities, () => this.projectionSchedulingClosed);
+                    this.accountEncryptionCurrentness?.consumeOwnedFeedPage({ after, changes: prefix, nextCursor: consumedThrough });
+                    after = consumedThrough;
+                    consumedPage = true;
+                }
                 for (const change of changes) {
                     if (change.kind === 'account' && change.entityId === residencyChangeEntityId) {
                         assignmentResidencyChanged = true;
@@ -9817,6 +9858,7 @@ export class ApiMachineClient {
                 }
                 if (opts.reason !== 'live' && workflowRunIds.length > 0) automationWorkNeedsCatchUp = true;
                 for (const runId of workflowRunIds) automationWorkRunIds.add(runId);
+                if (refusal) throw (consumption.rateLimit ?? refusal).cause;
                 if (connectedServicesPageDiagnostic) {
                     logger.debug('[API MACHINE] Connected service Account page', {
                         phase: 'settled', ...connectedServicesPageDiagnostic,
@@ -9832,21 +9874,32 @@ export class ApiMachineClient {
                 // Classify subsequent pages without repeating reconnect recovery.
                 reason = 'live';
             }
+        } catch (error) {
+            passFailed = true;
+            throw error;
         } finally {
             // Retain work demand before acknowledging a consumed prefix, even
             // when a later page fails. The incumbent feed retry owns refusal.
             if ((assignmentResidencyChanged || automationWorkNeedsCatchUp || automationWorkRunIds.size > 0 || automationWorkIds.size > 0)
                 && !signal.aborted && !this.projectionSchedulingClosed && this.isActiveTransportGeneration(transportGeneration)) {
-                await this.notifyAutomationWorkInvalidated(signal, automationWorkNeedsCatchUp ? { kind: 'catch-up' } : {
-                    kind: 'exact',
-                    runIds: [...automationWorkRunIds],
-                    automationIds: [...automationWorkIds],
-                    definitionIds: [...automationDefinitionIds],
-                    ...(assignmentResidencyChanged ? { assignmentResidencyChanged: true as const } : {}),
-                });
+                try {
+                    await this.notifyAutomationWorkInvalidated(signal, automationWorkNeedsCatchUp ? { kind: 'catch-up' } : {
+                        kind: 'exact',
+                        runIds: [...automationWorkRunIds],
+                        automationIds: [...automationWorkIds],
+                        definitionIds: [...automationDefinitionIds],
+                        ...(assignmentResidencyChanged ? { assignmentResidencyChanged: true as const } : {}),
+                    });
+                } catch (error) {
+                    if (!passFailed) throw error;
+                    // Keep the durable prefix behind undrained work and preserve the original refusal.
+                    logger.warn('[API MACHINE] Account automation work could not be retained after a page failure');
+                    after = persistedCursor;
+                    consumedPage = false;
+                }
             }
             // Publish once at the operation boundary, including on failure or
-            // cancellation, and never acknowledge a partially materialized page.
+            // cancellation, and never acknowledge past a refusal.
             // A crash before publication replays from the previous checkpoint.
             if (after !== persistedCursor) await writeAccountChangesCursor(accountId, after);
             signal.throwIfAborted();

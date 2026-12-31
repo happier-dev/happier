@@ -3404,6 +3404,8 @@ export type ActionExecutorDeps = Readonly<{
   ownsStagedSessionPictureUploadIds?: (ids: readonly string[]) => boolean;
   sessionSendMessage?: (args: Readonly<{
     context: ActionExecutorContext;
+    /** In-process evidence for a durable publisher before admission errors are projected. */
+    onUnconfirmedAdmissionError?: (error: unknown) => void;
     /** A guest's App-approved result requires the asking Session's sealed owner key binding. */
     requireOwnBoundResultKey?: true;
     /** Validated author intent retained for same-Action transport relays. */

@@ -71,6 +71,7 @@ import { isFollowDeliveryMutedV1 } from '@happier-dev/protocol/sessions/follow/s
 
 import { fetchEncryptedTranscriptPageAfterSeq } from '@/api/session/fetchEncryptedTranscriptWindow';
 import { readAxiosResponseErrorCode, readHttpAdmissionRejectionCode } from '@/api/client/readAxiosResponseErrorCode';
+import { isProvenPreDispatchConnectionFailure } from '@/api/client/classifyServerEndpointError';
 import type { prepareOriginalAccountPendingSessionResume } from '@/api/externalActionExecutionAuthorization';
 import { readSessionDeliveryMutedScopes } from '@/api/sessionDeliveryMuteTransport';
 import {
@@ -315,6 +316,7 @@ export type WaitForSessionInputResultParams = Readonly<{
 );
 
 type SendSessionMessageParams = Readonly<{
+  onUnconfirmedAdmissionError?: (error: unknown) => void;
   /** Verified host-only root proof; never read from authored message metadata. */
   callerInputAuthorization?: import('@happier-dev/protocol').ExternalActionExecutionAuthorizationV1;
   credentials: StoredCredentials;
@@ -2770,6 +2772,25 @@ export async function sendSessionMessage(
     }
   } catch (error) {
     const status = readHttpResponseStatus(error);
+    // The Pending route maps its failed admission transaction to this typed 503.
+    // A generic gateway 503 or a lost response after dispatch leaves custody unknown.
+    if (!machineAdmissionInvoked && params.onUnconfirmedAdmissionError
+      && (status === 429 || (status === 503 && readAxiosResponseErrorCode(error) === 'transaction-unavailable')
+        || isProvenPreDispatchConnectionFailure(error))) {
+      params.onUnconfirmedAdmissionError(error);
+      await namedModel?.undo();
+      return { ok: false, code: 'admission_rejected', effectAttempted: false };
+    }
+    // The Pending access check refused this Session before enqueue.
+    if (!machineAdmissionInvoked && error instanceof Error && 'code' in error
+      && error.code === 'session_access_authentication_unavailable') {
+      await namedModel?.undo();
+      return {
+        ok: false, code: 'admission_rejected', effectAttempted: false,
+        admissionResult: { status: 'rejected', code: 'session_input_unauthorized', effectAttempted: false,
+          failureCause: projectActionFailureCauseV1(error, 'session.message.pending_http_admission', { allowUnknownErrorCode: true }) },
+      };
+    }
     const admissionRejectionCode = status !== null && !machineAdmissionInvoked
       ? readProvenPreWriteHttpAdmissionRejectionCode(error, status)
       : null;

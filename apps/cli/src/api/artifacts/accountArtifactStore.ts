@@ -156,7 +156,7 @@ import type { HomeHubArtifactTransportV1 } from '@happier-dev/protocol/home';
 import type { CoordinationMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
 import { MemoryDecisionSourceErrorCodeV1Schema, type MemoryDecisionSourceErrorCodeV1 } from '@happier-dev/protocol/prompts/library/memoryActionsV1';
 import { requesterAccountEncryptionMode, type RequesterAccountAuthorizationHeaders } from '@/daemon/sessionEncryption/requesterAccountActionContext';
-import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
+import { carryServerRetryAfter, classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { createAuthenticationHttpStatusError, createHttpStatusError, HttpStatusError, NOT_AUTHENTICATED_MESSAGE, readHttpStatus, readServerRefusalCode } from '@/api/client/httpStatusError';
 import type { NonPersonAcceptanceActorV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import { classifyHomeDomainHttpMutationFailureV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
@@ -1075,11 +1075,12 @@ export function createAccountArtifactStore(params: Readonly<{
       if (waiting.success) throw new ArtifactEncryptionMaterialUnavailableError({ phase: 'artifacts.read', errorClass: 'Error',
         errorCode: ARTIFACT_ENCRYPTION_MATERIAL_UNAVAILABLE, httpStatus: response.status, nativeErrorReason: waiting.data.reason });
     }
-    if (response.data && typeof response.data === 'object' && Reflect.get(response.data, 'error') === 'artifact_content_unavailable') {
+    if (response.status !== 429 && response.status !== 503
+      && response.data && typeof response.data === 'object' && Reflect.get(response.data, 'error') === 'artifact_content_unavailable') {
       throw new ArtifactEncryptionMaterialUnavailableError();
     }
-    if (response.status < 200 || response.status >= 300) throw artifactReadHttpError(response.status, response.data,
-      authorizationHeaders ? config.headers : undefined);
+    if (response.status < 200 || response.status >= 300) throw carryServerRetryAfter(
+      artifactReadHttpError(response.status, response.data, authorizationHeaders ? config.headers : undefined), response);
     if (!response.data || typeof response.data !== 'object' || Reflect.get(response.data, 'id') !== artifactId) {
       throw Object.assign(new Error('artifact_read_invalid'), { code: 'artifact_read_invalid' });
     }

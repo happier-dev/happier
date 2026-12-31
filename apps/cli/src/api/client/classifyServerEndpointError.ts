@@ -24,6 +24,8 @@ type ServerEndpointErrorOptions = Readonly<{
   featureAbsentStatusCodes?: readonly number[];
   /** Disable prose matching when the caller also handles errors from local code. */
   allowMessageHeuristics?: boolean;
+  /** A retry suggestion does not establish a transport failure. */
+  allowRetryableHint?: boolean;
 }>;
 
 export const NETWORK_ERROR_CODES = [
@@ -104,11 +106,20 @@ function readRetryAfterMs(error: unknown): number | undefined {
   if (Number.isFinite(retryAfterMs) && retryAfterMs >= 0) return Math.floor(retryAfterMs);
   const retryAfter = readHeader(response?.headers, 'retry-after');
   const seconds = Number.parseFloat(retryAfter ?? '');
-  if (Number.isFinite(seconds) && seconds >= 0) return Math.floor(seconds * 1000);
+  if (Number.isFinite(seconds * 1000) && seconds >= 0) return Math.floor(seconds * 1000);
   if (!retryAfter) return undefined;
   const dateMs = Date.parse(retryAfter);
   if (!Number.isFinite(dateMs)) return undefined;
   return Math.max(0, dateMs - Date.now());
+}
+
+/** Carry the Home's delay without retaining response headers or request data. */
+export function carryServerRetryAfter<T extends object>(
+  error: T,
+  response: Readonly<{ headers: unknown }>,
+): T {
+  const retryAfterMs = readRetryAfterMs({ response });
+  return retryAfterMs === undefined ? error : Object.assign(error, { retryAfterMs });
 }
 
 function readErrorCode(error: unknown, depth = 0): string {
@@ -164,7 +175,8 @@ function isNetworkMessage(message: string): boolean {
 function readPreservedStatus(error: unknown): number | null {
   const status = readHttpStatus(error);
   if (status !== null) return status;
-  const topLevelStatus = asRecord(error)?.status;
+  const record = asRecord(error);
+  const topLevelStatus = record?.status ?? record?.httpStatus;
   return typeof topLevelStatus === 'number' && Number.isFinite(topLevelStatus)
     ? Math.trunc(topLevelStatus)
     : null;
@@ -260,7 +272,7 @@ function classifyServerEndpointErrorAtCause(
       return { kind: 'network', retryable: true, retryAfterMs: readRetryAfterMs(error) };
     }
   }
-  if (readRetryableHint(error)) {
+  if (options.allowRetryableHint !== false && readRetryableHint(error)) {
     return { kind: 'network', retryable: true, retryAfterMs: readRetryAfterMs(error) };
   }
 

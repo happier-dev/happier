@@ -1,4 +1,6 @@
 import { setTimeout, clearTimeout } from 'node:timers';
+import { armDeadlineTimer } from '@happier-dev/protocol/common/deadlineTimer';
+import { classifyServerEndpointError } from '../client/classifyServerEndpointError';
 type ProjectionWork = (signal: AbortSignal) => Promise<void>;
 
 export type ConnectedServicesProjectionRetryScheduler = Readonly<{
@@ -19,7 +21,7 @@ export function createConnectedServicesProjectionRetryScheduler(options: Readonl
   const maxDelayMs = Math.max(baseDelayMs, Math.trunc(options.maxDelayMs ?? 30_000));
   const setTimer = options.setTimer ?? ((callback, delayMs) => setTimeout(callback, delayMs));
   const clearTimer = options.clearTimer ?? ((timer) => clearTimeout(timer));
-  let timer: ReturnType<typeof setTimeout> | null = null;
+  let cancelTimer: (() => void) | null = null;
   let immediateRunQueued = false;
   let inFlight: Readonly<{
     epoch: number;
@@ -34,7 +36,7 @@ export function createConnectedServicesProjectionRetryScheduler(options: Readonl
   const idleWaiters = new Set<() => void>();
 
   const hasPendingWork = (): boolean => (
-    timer !== null || immediateRunQueued || inFlight !== null || latestWork !== null
+    cancelTimer !== null || immediateRunQueued || inFlight !== null || latestWork !== null
   );
 
   const resolveIdleWaiters = (): void => {
@@ -59,38 +61,47 @@ export function createConnectedServicesProjectionRetryScheduler(options: Readonl
     const currentRun = { epoch: capturedEpoch, controller, promise } as const;
     inFlight = currentRun;
 
+    let retryAfterMs = 0;
     void promise.then(() => {
       if (capturedEpoch === epoch) attempt = 0;
-    }).catch(() => {
+    }).catch(error => {
       if (capturedEpoch !== epoch || controller.signal.aborted) return;
+      retryAfterMs = classifyServerEndpointError(error, { allowMessageHeuristics: false }).retryAfterMs ?? 0;
       attempt += 1;
       if (!latestWork) latestWork = work;
       latestWorkRunsImmediately = false;
     }).finally(() => {
       if (inFlight === currentRun) inFlight = null;
-      arm();
+      arm(retryAfterMs);
       resolveIdleWaiters();
     });
   };
 
-  const arm = (): void => {
-    if (closed || timer || immediateRunQueued || inFlight || !latestWork) return;
+  const arm = (retryAfterMs = 0): void => {
+    if (closed || cancelTimer || immediateRunQueued || inFlight || !latestWork) return;
     if (latestWorkRunsImmediately && attempt === 0) {
       immediateRunQueued = true;
       queueMicrotask(runLatest);
       return;
     }
-    const delayMs = Math.min(maxDelayMs, baseDelayMs * (2 ** Math.min(attempt, 20)));
+    const backoffMs = Math.min(maxDelayMs, baseDelayMs * (2 ** Math.min(attempt, 20)));
+    const delayMs = Math.max(backoffMs, retryAfterMs);
     const capturedEpoch = epoch;
-    timer = setTimer(() => {
-      timer = null;
+    const onDeadline = () => {
+      cancelTimer = null;
       if (capturedEpoch !== epoch) {
         resolveIdleWaiters();
         return;
       }
       runLatest();
-    }, delayMs);
-    timer.unref?.();
+    };
+    if (options.setTimer) {
+      const timer = setTimer(onDeadline, delayMs);
+      timer.unref?.();
+      cancelTimer = () => clearTimer(timer);
+    } else {
+      cancelTimer = armDeadlineTimer(Date.now() + delayMs, onDeadline, { unref: true });
+    }
   };
 
   return Object.freeze({
@@ -102,8 +113,8 @@ export function createConnectedServicesProjectionRetryScheduler(options: Readonl
     },
     cancel(): void {
       epoch += 1;
-      if (timer) clearTimer(timer);
-      timer = null;
+      cancelTimer?.();
+      cancelTimer = null;
       immediateRunQueued = false;
       latestWork = null;
       latestWorkRunsImmediately = false;
@@ -114,8 +125,8 @@ export function createConnectedServicesProjectionRetryScheduler(options: Readonl
     close(): void {
       closed = true;
       epoch += 1;
-      if (timer) clearTimer(timer);
-      timer = null;
+      cancelTimer?.();
+      cancelTimer = null;
       immediateRunQueued = false;
       latestWork = null;
       latestWorkRunsImmediately = false;

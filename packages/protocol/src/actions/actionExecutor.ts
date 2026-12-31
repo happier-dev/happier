@@ -181,7 +181,7 @@ import { buildAcceptedReviewFindingsForVerifyV1,
   REVIEW_FINDINGS_VERIFY_AND_FIX_INSTRUCTIONS_V1, renderReviewFindingsForVerifyV1 } from '../reviews/reviewFindingsApplyInputV1.js';
 import { ReviewCommentGetResponseV1Schema } from '../reviews/comments/actions.js';
 import { APPROVAL_NOT_SUPPORTED_REASONS_V1, createActionExecuteFailureError, createApprovalNotSupportedFailureV1, isActionOutcomeUnknownErrorCodeV1, projectApprovalExecutionOutcomeUnknownV1, projectActionExecuteFailure, parseActionExecuteFailure, projectActionFailureCauseV1, withActionAutomationNoticesV1 } from './actionExecutionResult.js';
-import { createApprovalReplay, detachApprovedWorkFromDecider } from './executor/approvalReplay.js';
+import { createApprovalReplay, detachApprovedWorkFromDecider, type ApprovalResultPublicationContext } from './executor/approvalReplay.js';
 import { createBlockingApprovalDecisionResolver } from './executor/blockingApprovalDecision.js';
 import { approvalReadFailure as approvalContextUnavailable } from './executor/approvalRead.js';
 import { readApprovalReplayResult } from './executor/approvalResults.js';
@@ -1023,6 +1023,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     callerAuthority?: ActionRequiredAuthority;
     /** Installed Account feed only. Observe a finished result owing to this Machine's asking Session. */
     publishRecordedResultForMachineId?: string;
+    /** In-process feed acknowledgement. True keeps the recorded result owed. */
+    onUnconsumedFailure?: (error: unknown) => boolean;
     /** Current credential-bound host facts, never read from the approval or RPC operands.
      * Its Action settings are that same Account's current policy snapshot. */
     currentAccount?: Readonly<{ accountId: string; serverId: string; serverIdentityId: string; actionsSettings?: ActionsSettingsV1 }>;
@@ -2218,7 +2220,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
 
   /** The one publication of a finished request's result to the Session that asked, for built-in and plugin Actions. */
   async function deliverApprovalSessionResult(artifactId: string, request: ApprovalSessionResultRequest,
-    context: ActionExecutorContext, writeDelivery: (delivery: SessionInputAdmissionResultV1) => Promise<unknown> | undefined,
+    context: ApprovalResultPublicationContext, writeDelivery: (delivery: SessionInputAdmissionResultV1) => Promise<unknown> | undefined,
     afterDelivery?: (delivery: SessionInputAdmissionResultV1,
       send: (result: Readonly<Record<string, unknown>>, inputId: string) => Promise<unknown>) => void,
   ): Promise<ActionExecuteFailure | Readonly<{ delivery: SessionInputAdmissionResultV1 }> | null> {
@@ -2258,6 +2260,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     try {
       publication = await deps.approvalRequestOutcomePublication?.({ artifactId, request, context, recipient });
     } catch (error) {
+      if (context.onUnconsumedFailure?.(error)) return null;
       const failure = normalizeActionExecutorThrownError(error, 'approval.result.delivery');
       // The Home can also refuse an offline computer as a whole call, before it forwards anything.
       return await recordDelivery(isApprovalResultRouteUnavailableV1(failure.errorCode) || isMachineRequestReachabilityFailureV1(error)
@@ -2267,7 +2270,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     if (publication != null) {
       const outcome = readApprovalReplayResult(publication);
       // The origin publisher answers with its own decision result and receipt.
-      if (!outcome.ok) return await recordDelivery(projectApprovalResultDeliveryV1(outcome, localId));
+      if (!outcome.ok) {
+        if (context.onUnconsumedFailure?.(outcome.failureCause ?? outcome)) return null;
+        return await recordDelivery(projectApprovalResultDeliveryV1(outcome, localId));
+      }
       const delivered = SessionInputAdmissionResultV1Schema.safeParse(readRecord(outcome.result).delivery);
       if (delivered.success) return { delivery: delivered.data };
     }
@@ -2279,10 +2285,17 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     const sessionId = origin.caller.sessionId;
     // The result is owed to the requester: the deciding person leaving does not stop it.
     let destination = recipient;
+    let admissionUnconfirmed = false;
+    const onUnconfirmedAdmissionError = context.onUnconsumedFailure
+      ? (error: unknown) => {
+        if (context.onUnconsumedFailure?.(error)) admissionUnconfirmed = true;
+      }
+      : undefined;
     const send = (result: Readonly<Record<string, unknown>>, inputId: string) => {
       const message = buildApprovalSessionResultMessage(artifactId, request, result);
       return sessionSendMessage({
         ...(requireOwnBoundResultKey ? { requireOwnBoundResultKey: true } : {}),
+        ...(onUnconfirmedAdmissionError ? { onUnconfirmedAdmissionError } : {}),
         context: {
           surface: 'mcp', authority: 'account_automation', actionCaller: { kind: 'host' },
           runtimeAccountId: context.runtimeAccountId, serverId: context.serverId,
@@ -2314,16 +2327,20 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       try {
         return projectApprovalResultDeliveryV1(await send(result, localId), localId);
       } catch (error) {
+        onUnconfirmedAdmissionError?.(error);
         return projectThrownApprovalResultDeliveryV1(error, localId);
       }
     }
 
     let delivery = await sendResult();
+    // Pending's deterministic local ID can be replayed after lost custody confirmation.
+    if (admissionUnconfirmed) return null;
     // Pending's local ID belongs to one target. A proven pre-admission refusal allows the original Session to take it.
     if (destination && delivery.status === 'rejected' && delivery.effectAttempted === false
       && delivery.failureCause?.errorCode === 'execution_run_not_running') {
       destination = undefined;
       delivery = await sendResult();
+      if (admissionUnconfirmed) return null;
     }
     const receipt = await recordDelivery(delivery);
     afterDelivery?.(delivery, send);
@@ -2331,7 +2348,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
   }
 
   /** A plugin Action's decision owner holds the finished request and its writer; the publication stays this one. */
-  const publishTargetApprovalResult = (context: ActionExecutorContext): NonNullable<Parameters<NonNullable<ActionExecutorDeps['targetActionApprovalReplay']>>[0]['publishResult']> =>
+  const publishTargetApprovalResult = (context: ApprovalResultPublicationContext): NonNullable<Parameters<NonNullable<ActionExecutorDeps['targetActionApprovalReplay']>>[0]['publishResult']> =>
     async ({ artifactId, request, writeDelivery }) => {
       // A signed effect receiver answers the deciding Account, which publishes instead.
       if (context.externalActionExecutionAuthorization || !hasDeferredTargetApprovalSessionResult(request)
@@ -2346,7 +2363,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
    * the asking Session is answered as its own receipt and never replaces that record.
    */
   async function settleApprovalExecutionPublication(artifactId: string, request: ApprovalRequest,
-    context: ActionExecutorContext, replayAcknowledgement?: ActionExecuteResult,
+    context: ApprovalResultPublicationContext, replayAcknowledgement?: ActionExecuteResult,
   ): Promise<ActionExecuteFailure | Readonly<{ delivery: SessionInputAdmissionResultV1 }> | null> {
     if (isHistoricalPublishApprovalRequestV2(request)) {
       // A saved withdrawal has no execution outcome to publish for retired Publish.
@@ -3750,7 +3767,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     }
   }
 
-  async function publishApprovalDecisionResult(artifactId: string, request: ApprovalRequest, context: ActionExecutorContext) {
+  async function publishApprovalDecisionResult(artifactId: string, request: ApprovalRequest, context: ApprovalResultPublicationContext) {
     const settled = await settleApprovalExecutionPublication(artifactId, request, context);
     if (settled && 'ok' in settled) return settled;
     return withApprovalResultDeliveryV1(buildApprovalDecisionResult(request), settled?.delivery);

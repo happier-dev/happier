@@ -1071,10 +1071,12 @@ explicitly cleared record, takes precedence.
 In 0.3 development, `persistence.ts` owns the local Account changes-feed
 checkpoint in `changes-cursors.json` beneath the CLI home, keyed by server and
 Account. Cursor acknowledgements atomically replace that file only when progress
-changes; they do not rewrite `settings.json`. Machine catch-up advances its
-in-memory cursor per fully materialized page and checkpoints once at operation
-exit, including the last complete page on failure or cancellation. A crash before
-publication resumes from the previous checkpoint and replays those invalidations.
+changes and leave `settings.json` untouched. Machine catch-up advances its cursor
+through complete pages and checkpoints once at operation exit. If Home refuses
+reading an approval or publishing its result, the checkpoint can advance to the
+last row before the earliest such refusal. The existing reconnect scheduler retries from that row’s
+cursor and honors Retry-After. A crash before checkpoint publication replays
+changes from the previous checkpoint.
 Follower and requester recovery cursors stay in memory and do not advance the
 Machine checkpoint. Machine catch-up requests only its consumed change kinds
 through the shared server query owner, retaining Session/share transcript hints,
