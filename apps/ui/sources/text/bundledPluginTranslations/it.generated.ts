@@ -5654,6 +5654,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.documentPreviews.officePage.thePicture": "{slide}, l’immagine",
   "plugins.documentPreviews.officePage.undo": "Annulla",
   "plugins.documentPreviews.officePage.undoAll": "Annulla tutto",
+  "plugins.documentPreviews.officePage.undone": "Com'era prima",
   "plugins.documentPreviews.officePage.viewerSlow": "Il visualizzatore ha impiegato troppo tempo a caricarsi. Questa è una vista semplice.",
   "plugins.documentPreviews.officePage.was": "prima: {value}",
   "plugins.documentPreviews.officePage.wordsNotSaved": "Queste parole non sono ancora nel file.",

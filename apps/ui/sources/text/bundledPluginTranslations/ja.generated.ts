@@ -5654,6 +5654,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.documentPreviews.officePage.thePicture": "{slide}の画像",
   "plugins.documentPreviews.officePage.undo": "元に戻す",
   "plugins.documentPreviews.officePage.undoAll": "すべて元に戻す",
+  "plugins.documentPreviews.officePage.undone": "元に戻しました",
   "plugins.documentPreviews.officePage.viewerSlow": "ビューアの読み込みに時間がかかりすぎました。これは簡易表示です。",
   "plugins.documentPreviews.officePage.was": "変更前: {value}",
   "plugins.documentPreviews.officePage.wordsNotSaved": "この説明はまだファイルに入っていません。",

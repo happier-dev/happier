@@ -5654,6 +5654,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.documentPreviews.officePage.thePicture": "{slide}，圖片",
   "plugins.documentPreviews.officePage.undo": "復原",
   "plugins.documentPreviews.officePage.undoAll": "全部復原",
+  "plugins.documentPreviews.officePage.undone": "已恢復原樣",
   "plugins.documentPreviews.officePage.viewerSlow": "檢視器載入時間過長。這是簡易檢視。",
   "plugins.documentPreviews.officePage.was": "原為 {value}",
   "plugins.documentPreviews.officePage.wordsNotSaved": "這些文字還沒有寫入檔案。",

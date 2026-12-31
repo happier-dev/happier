@@ -5654,6 +5654,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.documentPreviews.officePage.thePicture": "{slide}, la imatge",
   "plugins.documentPreviews.officePage.undo": "Desfés",
   "plugins.documentPreviews.officePage.undoAll": "Desfés-ho tot",
+  "plugins.documentPreviews.officePage.undone": "Torna a ser com abans",
   "plugins.documentPreviews.officePage.viewerSlow": "El visualitzador ha trigat massa a carregar-se. Aquesta és una vista senzilla.",
   "plugins.documentPreviews.officePage.was": "abans: {value}",
   "plugins.documentPreviews.officePage.wordsNotSaved": "Aquestes paraules encara no són al fitxer.",
