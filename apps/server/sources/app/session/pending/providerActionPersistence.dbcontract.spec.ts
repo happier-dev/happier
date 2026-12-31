@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { Prisma } from "@prisma/client";
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
@@ -94,7 +95,7 @@ describe("SessionPendingMessage DB contract", () => {
             sessionId: session.id, authorAccountId: account.id,
             content: { t: "plain", v: { role: "user", content: { type: "text", text: "waiting" } } },
             requestedAction: { v: 1, kind: "enqueue" }, status: "queued", deliveryState: "blocked",
-        };
+        } satisfies Omit<Prisma.SessionPendingMessageCreateManyInput, "localId" | "position">;
         await db.sessionPendingMessage.createMany({
             data: [
                 {
