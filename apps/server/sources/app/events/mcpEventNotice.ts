@@ -14,7 +14,7 @@ export const MCP_EVENT_CALLBACK_ENDPOINT_ERROR = -32027;
 const id = z.string().min(1);
 const McpEventNoticeSchema = z.discriminatedUnion('name', [
     z.object({ name: z.literal('session.needs_you'), accountId: id, sessionId: id, turnId: id, requestId: id, occurredAt: z.number(),
-        /** An Agent may ask its next question under the same request ID in the same turn; only this tells them apart. */
+        /** Distinguishes questions or approvals that reuse a request ID in the same turn. */
         askedAt: z.number().optional(),
         /** Only for a question: the answer that names it can't reach a later one. */
         requestCreatedAt: z.number().optional() }).strict(),

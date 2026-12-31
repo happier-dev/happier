@@ -197,6 +197,8 @@ The content comes from one of your computers. When none that can
 open it is online, the event arrives without the content. In a
 `session.needs_you` event, the list of pending requests includes only the
 request that triggered it, if that request is still open when Home reads it.
+Separate requests in the same turn have distinct event IDs even if the Agent
+reuses a request ID.
 
 There is nothing to switch on in Happier: the assistant subscribes, and
 disconnecting it ends its events. Whether an assistant uses events depends on the

@@ -2,6 +2,7 @@ import { API_TOKEN_FULL_GRANT_V1, decodeBase64, encodePlainMachineStoredContent,
 import { SESSION_TRANSCRIPT_GET_ACTION_ID_V1 } from "@happier-dev/protocol/actions/actionIds";
 import { ExternalActionServerPrincipalV1Schema } from "@happier-dev/protocol/actions/externalActionApi";
 import type { ApiTokenGrantV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
+import type { SessionStatusResult } from "@happier-dev/protocol/sessions/control/contract";
 import { ACCOUNT_API_TOKENS_REVOKE_HTTP_PATH_V1 } from "@happier-dev/protocol/auth/accountApiTokens";
 import { randomBytes, randomUUID } from "node:crypto";
 
@@ -42,7 +43,7 @@ type Delivery = Readonly<{ headers: Record<string, string>; body: string; json: 
 
 /** The computer that can open the content, and the assistant's public address: the two network boundaries. */
 let computerOnline: boolean;
-let pendingRequests: Array<{ requestId: string; turnId: string; kind: "user_action"; tool: string; arguments: { question: string } }>;
+let pendingRequests: NonNullable<SessionStatusResult["pendingRequests"]>;
 let readTriggeringPendingRequest: ((input: unknown) => (typeof pendingRequests)[number] | undefined) | undefined;
 let beforeMachineRead: ((sessionId: string) => Promise<void>) | undefined;
 let readMachineTranscript: ((sessionId: string, input: unknown) =>
@@ -160,10 +161,15 @@ async function createSession(accountId: string) {
         return { id: messageId, text, truncated: false };
     };
     let agentStateVersion = 0;
-    return { id, turn, answer, ask: async (turnId: string, occurrence: object = {}) => expect(await updateSessionAgentState({ actorUserId: accountId, sessionId: id,
-        expectedVersion: agentStateVersion, agentStateCiphertext: JSON.stringify({ write: agentStateVersion++ }), pendingUserActionRequestCount: 1,
-        userActionRequiredOccurrences: [{ requestId: "ask", sourceTurnId: turnId, requestKind: "user_action", occurredAt: Date.now(), ...occurrence }],
-    })).toMatchObject({ ok: true }) };
+    const ask = async (turnId: string, occurrence: Record<string, unknown> = {}) => {
+        const isPermission = occurrence.requestKind === "permission";
+        expect(await updateSessionAgentState({ actorUserId: accountId, sessionId: id,
+            expectedVersion: agentStateVersion, agentStateCiphertext: JSON.stringify({ write: agentStateVersion++ }),
+            pendingPermissionRequestCount: isPermission ? 1 : 0, pendingUserActionRequestCount: isPermission ? 0 : 1,
+            userActionRequiredOccurrences: [{ requestId: "ask", sourceTurnId: turnId, requestKind: "user_action", occurredAt: Date.now(), ...occurrence }],
+        })).toMatchObject({ ok: true });
+    };
+    return { id, turn, answer, ask };
 }
 
 async function openStream(address: string, sessionId?: string, name = "session.finished", token = owner.token) {
@@ -313,6 +319,55 @@ describe("events a connected assistant subscribes to", () => {
                     .toEqual([["ask", 100], ["ask", 200], ["plan", undefined]]);
                 expect(new Set(events.map(({ eventId }) => eventId)).size).toBe(3);
                 expect(events.some(({ data }) => "askedAt" in data)).toBe(false);
+            }
+        } finally {
+            await stream.close();
+        }
+    });
+
+    it("delivers each permission once when the same turn reuses a request ID", async () => {
+        const session = await createSession(owner.accountId);
+        await owner.subscribe("session.needs_you", { sessionId: session.id });
+        const stream = await openStream(await app.listen({ port: 0, host: "127.0.0.1" }), session.id, "session.needs_you");
+        const notice = { requestId: "approve", requestKind: "permission", followEvent: { kind: "needs_you", type: "approval" } };
+        const first = { requestId: notice.requestId, turnId: "t1", kind: "permission" as const, tool: "Bash", arguments: { command: "pwd" } };
+        const second = { ...first, arguments: { command: "ls" } };
+        const showOpenPermission = (request: typeof first, occurredAt: number) => {
+            pendingRequests = [request];
+            readTriggeringPendingRequest = input => {
+                expect(input).toMatchObject({
+                    sessionId: session.id,
+                    pendingRequest: { requestId: request.requestId, turnId: request.turnId },
+                });
+                const selector = (input as { pendingRequest: { requestCreatedAt?: number } }).pendingRequest;
+                return selector.requestCreatedAt === occurredAt ? request : undefined;
+            };
+        };
+        const pushed = () => stream.messages.filter(({ method }) => method === "notifications/events/event").map(({ params }) => params);
+        try {
+            await session.turn("begin", "t1");
+            showOpenPermission(first, 100);
+            await session.ask("t1", { ...notice, occurredAt: 100 });
+            await vi.waitFor(() => {
+                expect(deliveries).toHaveLength(1);
+                expect(pushed()).toHaveLength(1);
+            });
+            await session.ask("t1", { ...notice, occurredAt: 100 });
+            showOpenPermission(second, 200);
+            await session.ask("t1", { ...notice, occurredAt: 200 });
+            await session.ask("t1", { ...notice, occurredAt: 200 });
+            await vi.waitFor(() => {
+                expect([deliveries.length, pushed().length]).toEqual([2, 2]);
+            });
+            await settle();
+            for (const events of [deliveries.map(({ json }) => json), pushed()]) {
+                expect(events).toHaveLength(2);
+                expect(new Set(events.map(({ eventId }) => eventId)).size).toBe(2);
+                expect(events.flatMap(({ data }) => data.status.pendingRequests)).toEqual([first, second]);
+                for (const { data } of events) {
+                    expect(data).not.toHaveProperty("askedAt");
+                    expect(data).not.toHaveProperty("requestCreatedAt");
+                }
             }
         } finally {
             await stream.close();
