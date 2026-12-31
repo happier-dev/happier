@@ -83,7 +83,7 @@ function findSummaryCharactersForBytes(targetBytes: number): number {
 
 function createHarness(
     samples: HostRuntimeLimitMeasurementSample[],
-    declarations = [{ id: 'tasks', itemKinds: ['task' as const] }],
+    declarations: Parameters<typeof createNativeAgentSessionWorkStateService>[0]['declarations'] = [{ id: 'tasks', itemKinds: ['task'] }],
 ) {
     let metadata: Metadata = {
         path: '/repo',
