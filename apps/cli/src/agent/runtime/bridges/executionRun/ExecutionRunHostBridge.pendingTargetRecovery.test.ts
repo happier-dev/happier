@@ -2627,19 +2627,18 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
       // The recovery itself; a Run that takes messages also connects at its start and again once recovered.
       if (boundedRecovery) expect(recoveryBindings, diagnostic).toHaveBeenCalledTimes(noTranscript ? 1 : 3);
       if (undecodable || noTranscript) {
-        expect(result, diagnostic).toMatchObject({ ok: true, result: undecodable
-          ? { status: 'failed', localId, code: 'session_input_turn_failed' }
-          : { status: 'replied', localId, outcome: { kind: 'terminal_no_result' } } });
+        const outcome = undecodable
+          ? { kind: 'answer', text: 'Provider returned non-structured text' }
+          : { kind: 'terminal_no_result' };
+        expect(result, diagnostic).toMatchObject({ ok: true, result: { status: 'replied', localId, outcome } });
         expect(pendingHome.readReply(localId)).toMatchObject({ status: 'available',
-          progress: { disposition: 'inline', acceptedTurnId: nativeTurnIds[1],
-            outcome: { kind: undecodable ? 'failed' : 'terminal_no_result' } } });
-        expect(manager.getPublic(recipient.runId), diagnostic).toMatchObject(undecodable
-          ? { status: 'failed', error: { code: 'invalid_output' }, inputTurns: { last: { state: 'failed', inputIds: [localId] } } }
-          : { status: 'succeeded', inputTurns: { last: { state: 'completed', inputIds: [localId] } } });
+          progress: { disposition: 'inline', acceptedTurnId: nativeTurnIds[1], outcome: { kind: outcome.kind } } });
+        expect(manager.getPublic(recipient.runId), diagnostic).toMatchObject({
+          status: 'succeeded', inputTurns: { last: { state: 'completed', inputIds: [localId] } },
+        });
         expect(pendingHome.readClaimCount(recipient.runId)).toBe(1);
         if (undecodable) {
-          expect(nativeInputs).toHaveLength(3);
-          expect(nativeTurnIds[2]).not.toBe(nativeTurnIds[1]);
+          expect(nativeInputs).toEqual([['initial-input'], [localId]]);
           expect(rows.filter(row => row.localId === localId)).toHaveLength(1);
         }
         if (noTranscript) expect([...publishedAnswers.values()].filter(answer => answer.sidechainId === sidechainId)).toHaveLength(0);

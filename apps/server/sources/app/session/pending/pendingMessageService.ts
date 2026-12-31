@@ -3069,6 +3069,15 @@ function readPlainMessageMeta(content: SessionStoredMessageContent): Record<stri
         : null;
 }
 
+function hasConflictingPendingRunRecipient(
+    content: SessionStoredMessageContent,
+    targetRunId: string,
+    mode: 'input' | 'stored' = 'input',
+): boolean {
+    const recipient = readParticipantRecipientRoutingIdentityV1(readPlainMessageMeta(content), mode);
+    return recipient !== null && (recipient.kind !== "execution_run" || recipient.runId !== targetRunId);
+}
+
 function isExactPlainRequestToAuthorityReplacement(params: Readonly<{
     requestContent: SessionStoredMessageContent;
     finalContent: SessionStoredMessageContent;
@@ -4061,8 +4070,7 @@ export async function settlePendingInputAdmission(params: Readonly<{
                     }))
             ) return { ok: false, error: "conflict" } as const;
             if (existing.targetExecutionRunId !== null) {
-                const recipient = finalContent.t === "plain" ? readParticipantRecipientRoutingIdentityV1(readPlainMessageMeta(finalContent)) : null;
-                if (finalContent.t === "plain" && (recipient?.kind !== "execution_run" || recipient.runId !== existing.targetExecutionRunId)) {
+                if (hasConflictingPendingRunRecipient(finalContent, existing.targetExecutionRunId)) {
                     return { ok: false, error: "conflict" } as const;
                 }
                 const equality = requestContent.t === "plain"
@@ -6045,12 +6053,10 @@ export async function resolveAcceptedPendingDelivery(params: {
                     if (committed.targetExecutionRunId !== targetExecutionRunId) {
                         return { ok: false, error: "transcript-conflict" } as const;
                     }
-                    if (targetExecutionRunId !== null) {
-                        const content = committed.content as PrismaJson.SessionMessageContent;
-                        const recipient = readParticipantRecipientRoutingIdentityV1(readPlainMessageMeta(content), 'stored');
-                        if (content.t === "plain" && (recipient?.kind !== "execution_run" || recipient.runId !== targetExecutionRunId)) {
-                            return { ok: false, error: "transcript-conflict" } as const;
-                        }
+                    if (targetExecutionRunId !== null && hasConflictingPendingRunRecipient(
+                        committed.content as PrismaJson.SessionMessageContent, targetExecutionRunId, 'stored',
+                    )) {
+                        return { ok: false, error: "transcript-conflict" } as const;
                     }
 
                     return {
@@ -6088,10 +6094,8 @@ export async function resolveAcceptedPendingDelivery(params: {
                         return { ok: false, error: "not-materialized" } as const;
                     }
                     const content = existing.content as PrismaJson.SessionPendingMessageContent;
-                    const recipient = readParticipantRecipientRoutingIdentityV1(readPlainMessageMeta(content), 'stored');
                     if (content.t === "plain" && (
-                        recipient?.kind !== "execution_run"
-                        || recipient.runId !== targetExecutionRunId
+                        hasConflictingPendingRunRecipient(content, targetExecutionRunId, 'stored')
                         || readSessionInputRequest(readPlainMessageMeta(content), 'stored') !== null
                     )) return { ok: false, error: "transcript-conflict" } as const;
                 }

@@ -9,6 +9,9 @@ import { eventRouter } from '@/app/events/eventRouter';
 import { publishAcceptedPendingSettlement, publishPendingInputAdmissionSettlement } from './publishPendingSettlement';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol';
 import { buildAttachmentMessageMeta, buildUploadedAttachment } from '@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1';
+import { buildReviewCommentsV1MessageMeta } from '@happier-dev/protocol/messages/structured/reviewCommentsInput';
+import { withParticipantRecipientV1 } from '@happier-dev/protocol/messages/structured/participantMessageV1';
+import { WORKER_UPDATE_META_KIND_V1 } from '@happier-dev/protocol/messages/structured/HappierMetaEnvelope';
 import { formatInlineReferenceTokenV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
 import { encodeSessionTeamCredentialSlotKeyV1 } from '@happier-dev/protocol/teams';
 import { createPlannedSessionTeamCredentialFixture } from '@/app/teams/credentials/sessionBinding.testkit';
@@ -142,6 +145,59 @@ describe('pending pipeline operations per turn event (real SQLite)', () => {
             emit.mockRestore();
         }
     });
+
+    it.each(['attachments.v1', 'review_comments.v1', WORKER_UPDATE_META_KIND_V1, 'another Run'] as const)(
+        'settles a plain Pending Run input using its row target (%s)', async kind => {
+            const { owner, machine, session } = await placedSession();
+            const binding = { accountId: owner.id, sessionId: session.id, machineId: machine.id };
+            const registered = await createSessionPublisherPresence().registerPublisher({
+                socket: createFakeSocket() as unknown as Socket, binding, completeActivitySnapshot: { state: 'idle', activeCount: 0 },
+            });
+            if (registered.status !== 'registered') throw new Error('Expected the placed publisher to be admitted');
+            const publisherAuthority = { ...binding, committedFence: registered.committedFence };
+            const targetExecutionRunId = `run-${randomUUID()}`;
+            const expectedSidechainId = randomUUID();
+            const localId = randomUUID();
+            const target = { actorUserId: owner.id, sessionId: session.id, targetExecutionRunId };
+            const claim = { ...target, publisherAuthority, expectedSidechainId };
+            const attachment = buildUploadedAttachment({
+                id: 'run-picture', name: 'Screenshot.png', mimeType: 'image/png',
+                path: 'uploads/Screenshot.png', sizeBytes: 42,
+                attachmentHandle: { v: 1, sessionId: session.id, id: 'picture-storage-handle' },
+            });
+            const meta = {
+                'attachments.v1': buildAttachmentMessageMeta([attachment]),
+                'review_comments.v1': buildReviewCommentsV1MessageMeta({ payload: { sessionId: session.id, comments: [] } }),
+                [WORKER_UPDATE_META_KIND_V1]: { happier: { kind: WORKER_UPDATE_META_KIND_V1, payload: { workerId: 'helper-run' } } },
+                'another Run': {},
+            }[kind];
+            const content = { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Run input' },
+                meta: withParticipantRecipientV1(meta, {
+                    kind: 'execution_run', runId: kind === 'another Run' ? `run-${randomUUID()}` : targetExecutionRunId,
+                }),
+            } } as const;
+
+            expect(await enqueuePendingMessage({ ...target, authentication, localId, messageRole: 'user',
+                requestedAction: { v: 1, kind: 'send_now' }, content })).toMatchObject({ ok: true, didWrite: true });
+            expect(await materializeNextPendingMessage({ ...claim, deliveryState: 'provider',
+                deliveryTiming: 'after_foreground_ready', foregroundState: 'ready' })).toMatchObject({
+                ok: true, didMaterialize: true, message: { localId },
+            });
+            const delivery = { kind: 'newTurn', turnId: randomUUID() } as const;
+            const settle = () => resolveAcceptedPendingDelivery({ ...claim, localId, acceptedTurn: delivery,
+                acceptedDelivery: { t: 'plain', v: { v: 1, acceptedAtMs: 1, delivery } },
+            });
+            if (kind === 'another Run') {
+                expect(await settle()).toEqual({ ok: false, error: 'transcript-conflict' });
+                expect(await db.sessionMessage.findUnique({ where: { sessionId_localId: { sessionId: session.id, localId } } })).toBeNull();
+                return;
+            }
+            const accepted = await settle();
+            expect(accepted).toMatchObject({ ok: true, didResolve: true, message: { localId, sidechainId: expectedSidechainId, content } });
+            if (!accepted.ok || !accepted.message) throw new Error('Expected settlement to publish the input');
+            expect(await settle()).toMatchObject({ ok: true, didResolve: false, message: { id: accepted.message.id } });
+        },
+    );
 
     /** Operations caused by `run`, attributed by async context (as the live per-context counter does), so a prior event's after-commit work is excluded. */
     async function operations<T>(run: () => Promise<T>): Promise<{ result: T; operations: string[] }> {
