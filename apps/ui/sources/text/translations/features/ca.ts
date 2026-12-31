@@ -13918,6 +13918,10 @@ const machineDetailPageTranslations = { ca: translated({
                 check: "Comprova abans",
                 alwaysKept: "Es conserva sempre",
             },
+            reasonsCounted: {
+                changed_files: ({ count }) => `${count} ${count === 1 ? 'fitxer modificat' : 'fitxers modificats'}`,
+                unpushed_commits: ({ count }) => `${count} ${count === 1 ? 'commit' : 'commits'} sense pujar`,
+            },
             reasons: {
                 main_checkout: "còpia principal",
                 in_use: "en ús",

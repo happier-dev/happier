@@ -1551,6 +1551,11 @@ export const english = {
             check: 'Check first',
             alwaysKept: 'Always kept',
         },
+        /** A reason with the number the machine counted ("Keep · 3 changed files"). */
+        reasonsCounted: {
+            changed_files: ({ count }: { count: number }) => `${count} changed ${count === 1 ? 'file' : 'files'}`,
+            unpushed_commits: ({ count }: { count: number }) => `${count} unpushed ${count === 1 ? 'commit' : 'commits'}`,
+        },
         reasons: {
             main_checkout: 'main checkout',
             in_use: 'in use',

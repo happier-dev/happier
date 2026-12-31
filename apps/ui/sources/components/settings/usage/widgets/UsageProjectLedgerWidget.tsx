@@ -341,7 +341,7 @@ function UsageProjectLedgerRows(props: UsageBodyProps) {
                 color={
                   outcome.outcome.pullRequest.state === 'merged'
                     ? usageSignatureAccent(appTheme)
-                    : undefined
+                    : readUsageWorkPullRequestState(outcome.outcome.pullRequest) === 'open' ? appTheme.colors.state.success.foreground : undefined
                 }
               />
             ))}

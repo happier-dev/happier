@@ -239,7 +239,7 @@ function SpecimenBody(props: Omit<React.ComponentProps<typeof AccountStorageBody
   return <AccountStorageBody {...rest} filter={filter} onFilter={setFilter} onMore={onMore ?? null} />;
 }
 
-/** A computer's Worktrees (lab `rs` W): [folder, branch, gigabytes, gigabytes freed, days unused, reason, its count]. */
+/** A computer's Worktrees (lab `rs` W): [folder, branch, gigabytes, gigabytes freed when that is less (else 0), days unused, reason, its count]. */
 const WORKTREES: readonly (readonly [string, string, number, number, number, StorageItemV1['reason']['code'], number?])[] = [
   ['', 'v0.3', 21.6, 0, 0, 'main_checkout'], ['issues-282-309-pi-contract', 'issues/282-pi-contract', 2.9, 2.4, 21, 'merged_clean'],
   ['pr-115-refactor-qa', 'pr-115-refactor', 2.4, 0, 0, 'in_use'], ['dev-post-snapshot', 'happier-bot/dev-post-snapshot', 2.1, 1.9, 35, 'merged_clean'],
@@ -253,7 +253,7 @@ function WorktreesSpecimen(props: Readonly<{ now: number }>) {
   const collect = useStorageCollect({ serverId: 'specimen', machineId: 'specimen-machine' });
   const rows = WORKTREES.map(([folder, branch, size, frees, days, code, count]): StorageItemV1 => ({ itemId: branch, kind: 'worktree', categoryId: 'worktrees',
     title: folder || 'dev', evidence: ['scm_registered_worktree'], path: `/Users/sam/dev/happier${folder && `/.dev/worktree/${folder}`}`, worktreeBranch: branch,
-    size: { allocatedBytes: size * 1000 * MB, freesBytes: frees * 1000 * MB, sharedBytes: 0, sharedExtentsUnmeasured: false, atLeast: false },
+    size: { allocatedBytes: size * 1000 * MB, freesBytes: (frees || size) * 1000 * MB, sharedBytes: 0, sharedExtentsUnmeasured: false, atLeast: false },
     lastUsedAt: props.now - days * DAY, verdict: CAN_GO.has(code) ? 'safe' : 'keep', reason: { code, ...(count ? { detail: code === 'open_pr' ? { number: count } : { count } } : {}) },
     collectable: CAN_GO.has(code) }));
   return <ItemList><WorktreeGroup repo={repositoryOf(rows[0]!.path)} rows={rows} bytes={44.1 * 1000 * MB} largest={rows[0]!.size.allocatedBytes} collect={collect}

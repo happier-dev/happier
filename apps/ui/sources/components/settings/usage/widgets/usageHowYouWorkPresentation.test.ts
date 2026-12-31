@@ -12,6 +12,7 @@ import {
   formatUsageDurationCompact,
   formatUsageDurationExact,
   formatUsageLookbackPeriod,
+  formatUsageOpenTime,
   formatUsageClockMinutes,
   presentUsageSchedulePoint,
   selectUsageLaterToday,
@@ -224,6 +225,16 @@ describe('Compact usage durations', () => {
     expect(formatUsageDurationCompact(18 * MIN)).toBe('18m');
     expect(formatUsageDurationCompact(40_000)).toBe('40s');
     expect(formatUsageDurationCompact(0)).toBe('0s');
+  });
+});
+
+describe('Pull request open time', () => {
+  it('reads in days once it reaches one, in hours and minutes before', () => {
+    const HOUR = 60 * MIN;
+    expect(formatUsageOpenTime(144 * HOUR)).toBe('6 days');
+    expect(formatUsageOpenTime(24 * HOUR)).toBe('1 day');
+    expect(formatUsageOpenTime(36 * HOUR)).toBe('1.5 days');
+    expect(formatUsageOpenTime(9 * HOUR + 36 * MIN)).toBe('9 h 36 min');
   });
 });
 

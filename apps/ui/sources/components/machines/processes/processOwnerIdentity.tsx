@@ -40,10 +40,12 @@ export function describeProcessTitle(
 /**
  * What a row also is beyond its title, so two "node" or "Test runner" rows stay tellable apart: the part that tells it
  * from its siblings first (its command as delivered, redacted on the machine, else its native name), then its role in
- * words when the title doesn't say it ("playwright-mcp · MCP server", "vitest run payments", "scripts/seed.js").
+ * words when the title doesn't say it ("playwright-mcp · MCP server", "vitest run payments", "scripts/seed.js"). A row
+ * that prints its command beside this (`printed`) already names the program with it.
  */
 export function describeProcessIdentity(
   row: Pick<ProcessRowV1, 'role' | 'name' | 'browserEngine' | 'displayName' | 'command'>,
+  printed?: string,
 ): string | null {
   if (row.browserEngine) return null;
   const title = describeProcessTitle(row);
@@ -52,7 +54,8 @@ export function describeProcessIdentity(
   const own = command && command !== row.name ? (title === row.name && command.startsWith(`${row.name} `)
     ? command.slice(row.name.length + 1) : command) : row.name;
   const role = row.role ? t(`machineProcesses.roles.${row.role}`) : null;
-  const parts = [own, role].filter((part): part is string => !!part && part !== title);
+  const printedProgram = printed?.trim().split(/\s/u)[0]?.replace(/^.*[\\/]/u, '');
+  const parts = [printedProgram === own ? null : own, role].filter((part): part is string => !!part && part !== title);
   return parts.length > 0 ? parts.join(' · ') : null;
 }
 

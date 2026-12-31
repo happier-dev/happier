@@ -8,7 +8,7 @@ import { t } from '@/text';
 import type { OwnerRowV1 } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
 
 import { processRow } from './testkit/processesAnswerFixture';
-import { describeEndedOwner, describeOwnerFallbackTitle, describeProcessListIdentity, useProcessOwnerStatus, useProcessOwnerTitles } from './processOwnerIdentity';
+import { describeEndedOwner, describeOwnerFallbackTitle, describeProcessIdentity, describeProcessListIdentity, useProcessOwnerStatus, useProcessOwnerTitles } from './processOwnerIdentity';
 
 function terminalOwner(members: OwnerRowV1['members']): OwnerRowV1 {
   return {
@@ -36,6 +36,17 @@ describe('describeOwnerFallbackTitle', () => {
     const guest = (displayName: string) => ({ ...terminalOwner([processRow('shell', 'terminal:t1', { name: 'zsh' })]), requester: { accountId: 'guest', displayName } });
     expect(describeOwnerFallbackTitle(guest('Bea'))).toBe('Terminal · zsh · Bea');
     expect(describeOwnerFallbackTitle(guest(''))).toBe('Terminal · zsh · another person');
+  });
+});
+
+describe('describeProcessIdentity', () => {
+  const row = { role: 'type_checker' as const, name: 'tsgo' };
+  it('leaves the program out where the row prints its command beside it, and keeps it where that names another', () => {
+    expect(describeProcessIdentity(row)).toBe('tsgo');
+    expect(describeProcessIdentity(row, 'tsgo --watch')).toBeNull();
+    expect(describeProcessIdentity(row, '/usr/local/bin/tsgo --watch')).toBeNull();
+    expect(describeProcessIdentity(row, 'C:\\tools\\tsgo --watch')).toBeNull();
+    expect(describeProcessIdentity(row, 'node build.js')).toBe('tsgo');
   });
 });
 

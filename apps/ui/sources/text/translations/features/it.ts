@@ -13926,6 +13926,10 @@ const machineDetailPageTranslations = { it: translated({
                 check: "Da controllare",
                 alwaysKept: "Sempre conservato",
             },
+            reasonsCounted: {
+                changed_files: ({ count }) => `${count} file ${count === 1 ? 'modificato' : 'modificati'}`,
+                unpushed_commits: ({ count }) => `${count} commit ${count === 1 ? 'non inviato' : 'non inviati'}`,
+            },
             reasons: {
                 main_checkout: "checkout principale",
                 in_use: "in uso",

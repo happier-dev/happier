@@ -31,7 +31,7 @@ export type RankedRowsProps = Readonly<{
 export function RankedRows(props: RankedRowsProps) {
   const text = useHappierDataTextStyles(props.theme);
   return <View accessibilityLabel={[props.label, props.basis].filter(Boolean).join(', ')}>
-    {props.basis ? <HappierText style={text.caption}>{props.basis}</HappierText> : null}
+    {props.basis ? <HappierText style={[text.caption, { marginBottom: props.theme.spacing.small }]}>{props.basis}</HappierText> : null}
     <HappierDataRows theme={props.theme} label={props.label} testID={props.testID}
       rowIds={props.rows.map(row => row.id)} proportionColors={props.rows.map(row => row.color ?? props.theme.colors.accent)} showProportionShares={false}
       proportionAppearance={props.barAppearance} proportionScale={props.barScale} valueFormatter={props.valueFormatter}

@@ -13873,6 +13873,10 @@ const machineDetailPageTranslations = { ja: translated({
                 check: "要確認",
                 alwaysKept: "常に保持",
             },
+            reasonsCounted: {
+                changed_files: ({ count }) => `変更されたファイル ${count} 件`,
+                unpushed_commits: ({ count }) => `未プッシュのコミット ${count} 件`,
+            },
             reasons: {
                 main_checkout: "メインのチェックアウト",
                 in_use: "使用中",

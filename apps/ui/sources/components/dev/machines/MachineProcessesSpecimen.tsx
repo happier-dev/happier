@@ -25,7 +25,7 @@ function createSpecimenAnswer(): MachineProcessesAnswerV1 {
   const at = Date.now();
   const series = (cpu: number, seed: number) => Array.from({ length: 40 }, (_, index) => ({ capturedAtMs: at - (40 - index) * 5_000,
     cpuPercent: Math.max(0, cpu * (1 + 0.6 * Math.sin((index + seed) / 2.3) + 0.3 * Math.sin((index * seed) / 5))), memoryBytes: GB }));
-  return { ...answer, capturedAtMs: at, history: Object.fromEntries(answer.owners.flatMap((owner, index) => [
+  return { ...answer, capturedAtMs: at, leftBehind: answer.leftBehind.map(row => ({ ...row, confirmedAtMs: at - 3 * 3_600_000 })), history: Object.fromEntries(answer.owners.flatMap((owner, index) => [
     [owner.rowId, series(owner.totals.cpuPercent ?? 0, index + 2)],
     ...owner.members.map((row, member) => [row.ref, series(row.cpuPercent ?? 0, member + 3)] as const),
   ])) };

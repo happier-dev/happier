@@ -684,7 +684,9 @@ describe('MachineProcessesTab', () => {
     await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-processes-row-p:vite')).not.toBeNull()); });
     const row = textOf(screen.findHostByTestId('machine-processes-row-p:vite:cell'));
     expect(row).toContain('Vite');
-    expect(row).toContain('node · Dev server');
+    expect(row).toContain('Dev server');
+    // The command beside it carries the native name, once (lab b2).
+    expect(row.split('node ')).toHaveLength(2);
     // A row with no display name keeps its role in words, and external wire rows still carry no command.
     expect(textOf(screen.findHostByTestId('machine-processes-row-p:tsgo:cell'))).toContain('Type checker');
   });

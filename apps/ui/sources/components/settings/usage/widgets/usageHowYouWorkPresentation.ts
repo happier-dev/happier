@@ -109,6 +109,12 @@ export function formatUsageLookbackPeriod(ms: number): string {
   return ms >= DAY_MS ? unit(Math.ceil(ms / DAY_MS), 'day') : unit(Math.max(1, Math.ceil(ms / HOUR_MS)), 'hour');
 }
 
+/** "6 days", "1.5 days": how long a pull request stayed open, in days once it reaches one; under a day, hours and minutes. */
+export function formatUsageOpenTime(ms: number): string {
+  return ms < DAY_MS ? formatUsageDuration(ms) : formatWithCachedNumberFormatter(ms / DAY_MS, getAppFormattingLocale(),
+    { style: 'unit', unit: 'day', unitDisplay: 'long', maximumFractionDigits: 1 });
+}
+
 /**
  * "3h 12m", "18m", "40s": the same measured duration at a width that never wraps inside a statistic cell, from
  * the platform's own narrow unit names for the reader's language. A measured nothing reads "0m", never blank.

@@ -13834,6 +13834,10 @@ const machineDetailPageTranslations = { 'zh-Hant': translated({
                 check: "請先檢查",
                 alwaysKept: "一律保留",
             },
+            reasonsCounted: {
+                changed_files: ({ count }) => `${count} 個已變更的檔案`,
+                unpushed_commits: ({ count }) => `${count} 個未推送的提交`,
+            },
             reasons: {
                 main_checkout: "主要簽出",
                 in_use: "正在使用",

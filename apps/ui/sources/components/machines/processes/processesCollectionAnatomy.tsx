@@ -31,7 +31,6 @@ import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
-import { formatExactChartTime } from '@/utils/datetime/formatMoment';
 import { useSessionDisplayTitles } from '@/utils/sessions/sessionDisplayTitle';
 import { formatRelativeTimeShort } from '@/utils/time/formatShortRelativeTime';
 
@@ -115,6 +114,8 @@ export type ProcessesAnatomyInput = Readonly<{
    * doing lead the row; CPU and Memory stand in their own columns, as in the wide table.
    */
   phoneTable?: boolean;
+  /** The words under a phone table's name take the lines they need; a wide row keeps them on its one line. */
+  wrapsWhere?: boolean;
   /** The same rows with nothing to act on (Overview's "Using the most", plan 60's tool body). */
   readOnly?: boolean;
   /** Rows leave through this wrapper (stop-and-ease); read-only callers omit it. */
@@ -342,9 +343,10 @@ const ProcessRowWhere = React.memo(function ProcessRowWhere(
       // The wide row prints the command in mono after it, so the identity leaves the command out there.
       const showsCommand = !!(item.row.driverLabel || item.row.command && !input.compact);
       const { command: _printed, ...uncommanded } = item.row;
-      const identity = describeProcessIdentity(showsCommand ? uncommanded : item.row);
+      const identity = describeProcessIdentity(showsCommand ? uncommanded : item.row,
+        showsCommand ? item.row.driverLabel ?? item.row.command : undefined);
       return (
-        <View style={styles.where}>
+        <View style={[styles.where, input.compact || input.wrapsWhere ? null : styles.oneLine]}>
           {item.hostedSessionCount ? <Text numberOfLines={1} style={styles.quiet}>
             {t('machineProcesses.owners.hostsSessions', { count: item.hostedSessionCount })}
           </Text> : null}
@@ -542,7 +544,8 @@ const ProcessSpark = React.memo(function ProcessSpark(
       series={series}
       variant="line"
       size="inline"
-      coordinateFormatter={formatExactChartTime}
+      // The row is itself the control: its trend is a picture, and the process's own page states every reading.
+      decorative
       fitLine
       width={SPARK_WIDTH_PX}
     />
@@ -653,7 +656,7 @@ export function useProcessesCollectionAnatomy(
   return React.useMemo((): CollectionAnatomy<ProcessesItem> => {
     const phoneTable = input.compact && input.phoneTable === true;
     // The phone's table says under the name what the wide table says after it.
-    const wideInput = phoneTable ? { ...input, compact: false } : input;
+    const wideInput = phoneTable ? { ...input, compact: false, wrapsWhere: true } : input;
     const title = (item: ProcessesItem) =>
       describeProcessesItemTitle(item, input.titles, input.measuredStage);
     const cpu = (item: ProcessesItem) => (
@@ -689,7 +692,8 @@ export function useProcessesCollectionAnatomy(
     const fields: CollectionField<ProcessesItem>[] = phoneTable
       ? [
           { key: 'cpu', title: t('machineProcesses.columns.cpu'), minWidth: 44, priority: 3, align: 'end', sortable: true, render: cpu },
-          { ...memoryField, minWidth: 58 },
+          // Room for the heading with its arrow ("Memory ↓").
+          { ...memoryField, minWidth: 68 },
         ]
       : input.compact
       ? [memoryField]
@@ -888,6 +892,9 @@ const styles = StyleSheet.create((theme) => ({
     columnGap: theme.space.s8,
     minWidth: 0,
     flexShrink: 1,
+  },
+  oneLine: {
+    flexWrap: 'nowrap',
   },
   quiet: {
     ...Typography.variant('meta'),

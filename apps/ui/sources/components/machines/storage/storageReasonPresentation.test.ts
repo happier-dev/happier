@@ -36,6 +36,14 @@ describe('storage evidence presentation', () => {
     });
 });
 
+describe('storage reasons', () => {
+    it.each(['changed_files', 'unpushed_commits'] as const)('says how many %s keep an item, and names them bare when the machine gave no number', code => {
+        expect(storageReasonLabel({ code, detail: { count: 3 } })).toBe(t(`machineStorage.reasonsCounted.${code}`, { count: 3 }));
+        expect(storageReasonLabel({ code, detail: { count: 3 } })).toContain('3');
+        expect(storageReasonLabel({ code })).toBe(t(`machineStorage.reasons.${code}`));
+    });
+});
+
 describe('storage losses', () => {
     it('names the files that changed after the review without filling the page', () => {
         const label = (count: number) => storageReasonLabel({ code: 'changed_since_review',

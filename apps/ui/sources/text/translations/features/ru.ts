@@ -13962,6 +13962,10 @@ const machineDetailPageTranslations = { ru: translated({
                 check: "Сначала проверьте",
                 alwaysKept: "Всегда сохраняется",
             },
+            reasonsCounted: {
+                changed_files: ({ count }) => `изменённые файлы: ${count}`,
+                unpushed_commits: ({ count }) => `неотправленные коммиты: ${count}`,
+            },
             reasons: {
                 main_checkout: "основная копия",
                 in_use: "используется",

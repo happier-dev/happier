@@ -53,9 +53,11 @@ const plan = (accountId: string, planLabel: string, windows: readonly Window[]) 
       const elapsed = 1 - window.hoursLeft / window.hours;
       const resetAtMs = nowMs + window.hoursLeft * HOUR;
       const start = resetAtMs - window.hours * HOUR;
+      const depletes = Math.round(start + window.hours * HOUR * elapsed / (window.usedPct / 100));
       return { meterId: window.meterId, value: { status: 'available', window: { recordId, meterId: window.meterId, resetAtMs,
         windowStartAtMs: start, windowDurationMs: window.hours * HOUR }, usedFraction: window.usedPct / 100, elapsedFraction: elapsed, evenPaceFraction: elapsed,
         pace: window.usedPct / 100 / elapsed, projectedResetUtilizationFraction: window.usedPct / 100 / elapsed, qualification: 'confirmed', sampleCount: 7,
+        depletesAtMs: depletes < resetAtMs ? depletes : null,
         empiricalRange: { min: window.usedPct / 110 / elapsed, max: window.usedPct / 90 / elapsed },
         observedCurve: [0.25, 0.5, 0.75, 1].map(part => ({ observedAtMs: Math.round(start + part * (nowMs - start)), usedFraction: part * window.usedPct / 100 })) } };
     }),
@@ -107,8 +109,8 @@ function PageViews() {
     const presentation = { size: half ? 'tall' as const : 'large' as const, footprint: { columns: 2 as const, columnSpan: half ? 1 as const : 2 as const, rowSpan: 2 as const,
       width: half ? 'half' as const : 'full' as const, height: 'regular' as const }, geometry: { width: phone ? 340 : half ? 480 : 1000, height: 480 } };
     return <View key={`${view}.${title}`} testID={`h.${view}.${title}`} style={phone || !half ? styles.whole : styles.half}>
-      <UsagePageCaptionHost layoutId={view} metric="cost" basisSaid costBasisKind={null}>
-        <WidgetFrame testID={`h.frame.${view}.${title}`} frameStyle="card" placement="board" mark="squares-four" title={title} widgetPresentation={presentation} pageSection
+      <UsagePageCaptionHost layoutId={view} metric="cost" basisSaid costBasisKind="estimated">
+        <WidgetFrame testID={`h.frame.${view}.${title}`} frameStyle="card" placement="board" bodyHeight="content" mark="squares-four" title={title} widgetPresentation={presentation} pageSection
           body={{ kind: 'content', children: <Body id={id} slice={slice as typeof empty} query={asked} serverId="harness" testID={`h.body.${view}.${title}`} model={model}
             {...(style === null ? {} : { presentation: { style } })} /> }} />
       </UsagePageCaptionHost></View>;

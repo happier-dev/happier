@@ -19,8 +19,8 @@ import {
 } from './usageBodyKit';
 import { useUsageWork, useUsageWorkSessionCommands, useUsageWorkSessionNavigation } from './useUsageWork';
 import { useUsageWidgetPageHasCoverageDetail } from './usageWidgetBatch';
-import { formatUsageDuration } from './usageHowYouWorkPresentation';
-import { partitionUsageWorkMoneyRows, readUsageWorkOutcomesPresentation, summarizeUsageWorkBought, usageWorkMergeDurationMs, type UsageWorkOutcomeRow } from './usageWorkPresentation';
+import { formatUsageOpenTime } from './usageHowYouWorkPresentation';
+import { partitionUsageWorkMoneyRows, readUsageWorkOutcomesPresentation, readUsageWorkPullRequestState, summarizeUsageWorkBought, usageWorkMergeDurationMs, type UsageWorkOutcomeRow } from './usageWorkPresentation';
 import {
   UsageWorkDisclosure,
   UsageWorkMarks,
@@ -42,7 +42,7 @@ import { usageEfficiencyStyles } from './usageBodyReadingRoom';
 /** Open to merged, from the host's own two timestamps; absent when either was not reported. */
 function mergedIn(row: UsageWorkOutcomeRow): string | null {
   const duration = usageWorkMergeDurationMs(row.outcome.pullRequest);
-  return duration === null ? null : t('usage.board.work.mergedIn', { duration: formatUsageDuration(duration) });
+  return duration === null ? null : t('usage.board.work.mergedIn', { duration: formatUsageOpenTime(duration) });
 }
 
 /** One body per widget: its Style own-input picks the encoding of the same question. */
@@ -235,7 +235,8 @@ function UsageOutcomesFacts(props: UsageBodyProps) {
                 <UsageWorkRowLead
                   expanded={disclosures.isOpen(row.key)}
                   icon="git-pull-request"
-                  color={row.outcome.pullRequest.state === 'merged' ? accent : undefined}
+                  color={row.outcome.pullRequest.state === 'merged' ? accent
+                    : readUsageWorkPullRequestState(row.outcome.pullRequest) === 'open' ? appTheme.colors.state.success.foreground : undefined}
                 />,
               ]),
             ),

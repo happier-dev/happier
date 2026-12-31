@@ -184,7 +184,6 @@ const styles = StyleSheet.create((theme) => ({
     },
     compactBottom: {
         gap: theme.space.s6,
-        paddingTop: theme.space.s6,
     },
     compactChip: {
         alignItems: 'flex-start',

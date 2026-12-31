@@ -13953,6 +13953,10 @@ const machineDetailPageTranslations = { pl: translated({
                 check: "Najpierw sprawdź",
                 alwaysKept: "Zawsze zachowywane",
             },
+            reasonsCounted: {
+                changed_files: ({ count }) => `zmienione pliki: ${count}`,
+                unpushed_commits: ({ count }) => `niewypchnięte commity: ${count}`,
+            },
             reasons: {
                 main_checkout: "główny checkout",
                 in_use: "w użyciu",

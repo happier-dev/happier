@@ -37,6 +37,7 @@ function answerWithFiveOwners() {
     rowId: `service:${id}`,
     owner: { kind: 'service' as const, serviceId: id },
     totals: { processCount: 1, memoryBytes, cpuPercent: 0.1 },
+    members: [],
   });
   return {
     ...base,
@@ -174,6 +175,10 @@ it('draws the CPU trend beside each owner from the one watched answer, and shows
   const trends = (key: string) => screen.findByTestId(`machine-processes-row-${key}`)!
     .findAll((node) => node.props.variant === 'line' && node.props.size === 'inline').length;
   expect(trends('o:session:refactor')).toBeGreaterThan(0);
+  // The row is the control: its trend offers none inside it.
+  const drawn = screen.findByTestId('machine-processes-row-o:session:refactor')!
+    .findAll((node) => node.props.variant === 'line' && node.props.size === 'inline')[0]!;
+  expect(drawn.findAll((node) => node.props.accessibilityRole === 'button' || node.props.role === 'button' || node.props.accessible === true)).toHaveLength(0);
   // A flat line says nothing.
   expect(trends('o:service:website')).toBe(0);
   expect(screen.getTextContent()).toContain('Memory ↓');
@@ -193,8 +198,8 @@ it('opens an owner in place onto its processes without leaving for Processes', a
     machineName="studio-laptop" sample={sample} cpuCapacityCores={18} processes={answer} processesStatus="ready" offline={false} tree={tree} onOpenProcesses={open} /></ItemList>);
   const screen = await mount(createProcessesAnswer());
   await measureMountedCollections(screen, { width: 1200 });
-  // One process is its owner; only what holds more opens.
-  expect(screen.findByTestId('machine-processes-row-o:service:website:branch')).toBeNull();
+  // One process opens too: every program has its chevron (lab b1).
+  expect(screen.findByTestId('machine-processes-row-o:service:website:branch')).not.toBeNull();
   expect(screen.findByTestId('machine-processes-row-p:tsgo')).toBeNull();
   await toggleRefactor(screen);
   expect(screen.findByTestId('machine-processes-row-p:tsgo')).not.toBeNull();

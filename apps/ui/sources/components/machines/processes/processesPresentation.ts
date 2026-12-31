@@ -320,7 +320,8 @@ function buildOwner(
       ? `p:${row.parentRowId}`
       : ownerKey;
   };
-  const members = owner.members.filter(
+  // An owner that opens in place (the Overview) opens onto its only process too (lab b1: every row has its chevron).
+  const members = input.openable && owner.members.length === 1 ? owner.members : owner.members.filter(
     (row) => row.rowId !== absorbedRoot?.rowId,
   );
   const children = new Map<string, ProcessRowV1[]>();
@@ -431,7 +432,7 @@ function buildOwner(
   };
   const opens = !input.ownersOnly || input.openable === true;
   if (opens) emit(ownerKey);
-  if (input.openable && owner.members.length === 0 && owner.totals.processCount > 1) {
+  if (input.openable && owner.members.length === 0 && owner.totals.processCount > 0) {
     descendants.push({ kind: 'fold', key: `f:${ownerKey}`, parentKey: ownerKey, group, count: owner.totals.processCount, reason: 'unread',
       cpuPercent: owner.totals.cpuPercent ?? null, memoryBytes: owner.totals.memoryBytes });
   }

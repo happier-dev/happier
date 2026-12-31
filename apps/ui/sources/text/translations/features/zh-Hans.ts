@@ -13813,6 +13813,10 @@ const machineDetailPageTranslations = { 'zh-Hans': translated({
                 check: "请先检查",
                 alwaysKept: "始终保留",
             },
+            reasonsCounted: {
+                changed_files: ({ count }) => `${count} 个已更改的文件`,
+                unpushed_commits: ({ count }) => `${count} 个未推送的提交`,
+            },
             reasons: {
                 main_checkout: "主检出",
                 in_use: "正在使用",

@@ -13813,6 +13813,10 @@ const machineDetailPageTranslations = { es: translated({
                 check: "Revisar antes",
                 alwaysKept: "Se conserva siempre",
             },
+            reasonsCounted: {
+                changed_files: ({ count }) => `${count} ${count === 1 ? 'archivo modificado' : 'archivos modificados'}`,
+                unpushed_commits: ({ count }) => `${count} ${count === 1 ? 'commit' : 'commits'} sin subir`,
+            },
             reasons: {
                 main_checkout: "copia principal",
                 in_use: "en uso",
