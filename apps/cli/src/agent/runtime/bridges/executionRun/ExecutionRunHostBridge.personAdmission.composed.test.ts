@@ -318,12 +318,12 @@ it('keeps the Session sign-in and the colleague starter when an attached Run reo
                 sessionId, intent: 'delegate', backendTarget: { kind: 'agent', identity: fixture.agentIdentity },
                 launchOrigin: { kind: 'session', sessionId, draftCorrelationId: 'colleague-start' },
                 retentionPolicy: 'resumable', runClass: 'long_lived',
-                ioMode: 'streaming',
+                ioMode: 'streaming', permissionMode: 'workspace_write',
             };
             for (const change of [{ connectedServices: bindings('owner-other-sign-in') },
                 { connectedServices: bindings('colleague-sign-in') },
                 { modelSelection: { providerConnectionId: 'other-provider', modelId: 'other-model',
-                    agentTargetKey: 'agent:test.c42.attribution/agent' } }, { permissionMode: 'yolo' }, { permissionMode: 'read_only' }]) {
+                    agentTargetKey: 'agent:test.c42.attribution/agent' } }, { permissionMode: 'yolo' }]) {
                 await expect(hosted.actions.execute(EXECUTION_RUN_START_ACTION_ID_V1, { ...input, ...change }, shared))
                     .resolves.toMatchObject({ ok: false, errorCode: 'execution_run_selection_mismatch' });
             }
@@ -368,6 +368,40 @@ it('keeps the Session sign-in and the colleague starter when an attached Run reo
             }
         } } satisfies Parameters<typeof withAdmittedSessionRun>[0];
     await withAdmittedSessionRun(sessionOptions);
+});
+
+it.each([
+    { sessionPermissionMode: 'yolo' as const, sentPermissionMode: 'workspace_write' as const, expectedPermissionMode: 'workspace_write' as const },
+    { sessionPermissionMode: 'yolo' as const, sentPermissionMode: 'read_only' as const, expectedPermissionMode: 'read_only' as const },
+    { sessionPermissionMode: 'read-only' as const, sentPermissionMode: 'workspace_write' as const, expectedPermissionMode: 'read_only' as const },
+    { sessionPermissionMode: 'default' as const, sentPermissionMode: 'workspace_write' as const, expectedPermissionMode: 'default' as const },
+    { sessionPermissionMode: 'safe-yolo' as const, sentPermissionMode: 'yolo' as const, expectedPermissionMode: null },
+] as const)('uses the narrower Session permission for a shared delegate start (%s)', { timeout: 75_000 }, async ({ sessionPermissionMode, sentPermissionMode, expectedPermissionMode }) => {
+    await withAdmittedSessionRun({ directOwner: true, resume: true, parentPermissionMode: sessionPermissionMode,
+        parentModel: { modelId: 'session-model' }, run: async fixture => {
+        const native = createNativeSessionBoundary();
+        fixture.nativeOpen.mockImplementation(native.open);
+        const { actions, bridge } = admittedRunActions(fixture);
+        const { sessionId } = fixture.session;
+        const started = await actions.execute(EXECUTION_RUN_START_ACTION_ID_V1, {
+            sessionId, intent: 'delegate', backendTarget: { kind: 'agent', identity: fixture.agentIdentity },
+            instructions: 'Use the Session permission.', permissionMode: sentPermissionMode,
+            retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming',
+        }, { surface: 'rpc', authority: 'present_user', admittedSessionRunStarter: {
+            sessionId, accountId: 'colleague', useSessionSelection: true,
+        } });
+        if (expectedPermissionMode === null) {
+            expect(started).toMatchObject({ ok: false, errorCode: 'execution_run_selection_mismatch' });
+            return;
+        }
+        if (!started.ok) throw new Error(JSON.stringify(started));
+        const { runId } = ExecutionRunStartResponseSchema.parse(started.result);
+        try {
+            expect(bridge.getPublic(runId)).toMatchObject({ permissionMode: expectedPermissionMode });
+        } finally {
+            await bridge.stop(runId);
+        }
+    } });
 });
 
 it('keeps the colleague’s caller authority and enforces the token grant on the inherited Run selection', { timeout: 75_000 }, async () => {

@@ -32,6 +32,8 @@ import { resolveAgentCliRuntimeSpecForLookupId } from '../../../../apps/cli/src/
 import { projectManagedProviderBrokerApplication } from '../../../../apps/cli/src/providers/broker/applicationProjection';
 import { writeExecutableShim } from '../../../../apps/cli/src/testkit/fs/executableShim';
 import { sessionExecutionRunGet } from '../../../../apps/ui/sources/sync/ops/sessionExecutionRuns';
+import { buildExecutionRunActionDraftInputForUi } from '../../../../apps/ui/sources/sync/domains/actions/buildExecutionRunActionDraftInputForUi';
+import { resolveRowlessExecutionRunStartOptions } from '../../../../apps/ui/sources/components/sessions/runs/launcher/resolveRowlessExecutionRunStartOptions';
 import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
 import { fetchJson } from '../../src/testkit/http';
 import { ensureProductionIrohNodeAddon, stageProductionIrohNodeAddonForConsumer } from '../../src/testkit/iroh/productionIrohNodeAddon';
@@ -259,12 +261,20 @@ it.each(['full', 'restricted'] as const)('uses the requester’s borrowed pool m
     expect(parentRequests.map(request => request.authorizationFingerprint)).toEqual([fingerprint(lenderKey)]);
 
     const launchOrigin = { kind: 'session', sessionId, draftCorrelationId: randomUUID() } as const;
+    const appDraft = buildExecutionRunActionDraftInputForUi({
+      actionId: 'subagents.delegate.start', sessionId, defaultBackendTarget: agentTarget, defaultBackendId: 'pi',
+      instructions: '', extra: { notifyParentOnCompletion: false },
+    });
+    const appStartOptions = resolveRowlessExecutionRunStartOptions({
+      choice: { backendTarget: agentTarget, targetKey: agentTargetKey, backendId: 'pi', agentId: 'pi',
+        title: 'Pi', disabled: false },
+      input: appDraft, conversation: { sessionId, text: childPrompt, localInputId: randomUUID() },
+    });
+    if (!appStartOptions.ok) throw new Error('App launcher draft unexpectedly refused');
     const startedRun = await execute('execution.run.start', {
-      sessionId, intent: 'delegate', backendTarget: agentTarget, permissionMode: 'read_only',
-      retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming', notifyParentOnCompletion: false,
-      display: { title: 'Run with borrowed model' }, launchOrigin,
+      ...appStartOptions.options, display: { title: 'Run with borrowed model' }, launchOrigin,
     }, { defaultSessionId: sessionId, executionRunTargetMachineId: machine.target.machineId,
-      executionRunLaunchOrigin: launchOrigin, actionRequestId: launchOrigin.draftCorrelationId });
+      executionRunLaunchOrigin: launchOrigin, actionRequestId: launchOrigin.draftCorrelationId, surface: 'appShell' });
     if (!startedRun.ok) throw new Error(`Attached Run start: ${JSON.stringify(startedRun)}`);
     const { runId } = ExecutionRunStartResponseSchema.parse(startedRun.result);
     const sentToRun = await compose(sessionId, childPrompt, undefined, { kind: 'execution_run', runId });

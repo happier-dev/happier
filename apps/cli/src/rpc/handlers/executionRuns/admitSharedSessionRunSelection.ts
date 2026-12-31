@@ -1,5 +1,6 @@
 import { ExecutionRunStartAdmissionRequestSchema } from '@happier-dev/protocol/execution/runs/startRequest';
-import { executionRunPermissionIntentV1, executionRunPermissionModeFromSessionModeV1 } from '@happier-dev/protocol/actions/executionRunActionPermissionMode';
+import { defaultExecutionRunPermissionMode, executionRunPermissionIntentV1, executionRunPermissionModeFromSessionModeV1 } from '@happier-dev/protocol/actions/executionRunActionPermissionMode';
+import { assertNonEscalatingPermissionMode } from '@happier-dev/protocol/actions/permissionPrivilege';
 import { withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
@@ -40,16 +41,19 @@ export function admitSharedSessionRunSelection(
   if (!request.success || (request.data.intent !== 'delegate' && request.data.intent !== 'agent')
     || Object.keys(input).some(field => !sharedStartFields.has(field))) return mismatch;
   const { backendTarget, modelId, modelSelection, teamCredentialModel, connectedServices, permissionMode } = request.data;
+  // A narrower mode is honoured. The delegate default stands for "no choice", so the Session's own mode bounds it.
+  const isWider = permission === 'inherit'
+    && !assertNonEscalatingPermissionMode({ requestedMode: permissionMode, callerMode: sessionPermission }).ok;
+  if (isWider && (request.data.intent !== 'delegate' || permissionMode !== defaultExecutionRunPermissionMode('delegate'))) return mismatch;
   if (backendTarget && !areExecutionRunBackendTargetsEqual(backendTarget, selection.backendTarget)
     || modelId !== undefined && modelId !== selection.modelId
     || modelSelection !== undefined && !sameStrictJsonValue(modelSelection, selection.modelSelection ?? null)
     || teamCredentialModel !== undefined && !sameStrictJsonValue(teamCredentialModel, selection.teamCredentialModel)
-    || connectedServices !== undefined && !sameStrictJsonValue(connectedServices, selection.connectedServices)
-    || permission === 'inherit' && permissionMode !== sessionPermission) return mismatch;
+    || connectedServices !== undefined && !sameStrictJsonValue(connectedServices, selection.connectedServices)) return mismatch;
   const ceiling = executionRunPermissionIntentV1(sessionPermission);
   const { modelId: _modelId, modelSelection: _modelSelection, teamCredentialModel: _teamCredentialModel,
     connectedServices: _connectedServices, ...start } = input;
   return { ok: true as const, ceiling, selection, launchOrigin: request.data.launchOrigin,
-    input: { ...start, backendTarget: selection.backendTarget, permissionMode },
+    input: { ...start, backendTarget: selection.backendTarget, permissionMode: isWider ? sessionPermission : permissionMode },
   };
 }
