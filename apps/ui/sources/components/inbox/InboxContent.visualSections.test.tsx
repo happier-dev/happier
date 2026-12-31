@@ -1252,6 +1252,25 @@ describe('InboxContent renders the canonical item model in three views (C1 L10, 
         expect(plain.findByTestId('inbox.item.discussion:server-a:disc-1:m-2.dismiss')).toBeNull();
     });
 
+    it('offers Triage only on the row of a community report', async () => {
+        const { InboxContent } = await import('./InboxContent');
+        const notices = (['report', 'other'] as const).map((id) => {
+            const artifact = createAccountNoticeArtifactFixture({ id: `notice-${id}`, createdAt: NOW - 60_000,
+                header: { type: 'update', page: undefined, title: `Notice ${id}`, body: 'Plain words',
+                    ...(id === 'report' ? { source: { kind: 'host', topic: 'community_index_report' }, communityIndexReportId: 'report-spam' } : {}) } });
+            return { artifact, header: AccountNoticeArtifactHeaderV1Schema.parse(artifact.rawHeader) };
+        });
+        const base = createModel({ needsYou: false });
+        const sessionPresentation = { ...base.sessionPresentation, readySessions: [], markAllReadTargets: [] };
+        const items = buildInboxItems({ workGroups: [], sessionPresentation: sessionPresentation as never,
+            workflowServerId: 'server-a', accountServerId: 'server-a', notices });
+        const model = { ...base, sessionPresentation, friendRequests: [], items, accountNotices: notices, openAccountNotices: notices } as InboxModel;
+        const screen = await renderScreen(<InboxContent model={model} view="updates" />, { wrapper: PagePresentation });
+        const triage = (id: string) => screen.findByTestId(`inbox.item.${items.find(row => row.source.id === `notice-${id}`)!.key}.triage`);
+        expect(triage('report')).not.toBeNull();
+        expect(triage('other')).toBeNull();
+    });
+
     it('lists Updates newest first: finished sessions, what stopped asking, and people', async () => {
         const { InboxContent } = await import('./InboxContent');
         const screen = await renderScreen(<InboxContent model={createModel()} view="updates" />, { wrapper: PagePresentation });

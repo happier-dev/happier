@@ -32,6 +32,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { UsageNoticeInboxRow } from '@/components/inbox/cards/UsageNoticeInboxRow';
 import { AccountNoticeRecoveryChoices } from '@/components/inbox/cards/AccountNoticeRecoveryChoices';
+import { CommunityReportTriageAction } from '@/components/inbox/cards/CommunityReportTriageAction';
 import { readAccountNoticeMetricCurve, type AccountNoticeArtifact } from '@/sync/domains/artifacts/usageNoticeArtifacts';
 import { MachineVitalsNoticeInboxRow, readMachineVitalsNotice } from '@/components/inbox/cards/MachineVitalsNoticeInboxRow';
 import { InboxReadySessionRow } from '@/components/inbox/InboxReadySessionRow';
@@ -85,7 +86,7 @@ import { InboxMachineCauseRow } from './sharedCause/InboxMachineCauseRow';
 import { InboxSessionRowMenu } from './workGroups/InboxSessionRowMenu';
 import { InboxWorkItemRow, presentInboxSessionStatus } from './workGroups/InboxWorkItemRow';
 import { buildInboxSessionContextLine } from './workGroups/inboxSessionContextLine';
-import { createInboxItemRoute, isFocusedInboxWorkItem, resolveInboxItemPageRoute, resolveInboxNoticeOwnPageRoute } from './inboxItemFocus';
+import { createInboxItemRoute, isFocusedInboxWorkItem, readInboxNoticeCommunityReportId, resolveInboxItemPageRoute, resolveInboxNoticeOwnPageRoute } from './inboxItemFocus';
 import { inboxNeedsYouSections } from './inboxItemSelection';
 import { inboxNeedsYouGroupOf, selectInboxItemsForView, type InboxItem, type InboxItemType, type InboxItemView, type InboxNeedsYouGroup } from './inboxItems';
 import { InboxEncryptionUpgradeRow } from './InboxEncryptionUpgradeRow';
@@ -234,6 +235,7 @@ const InboxItemRow = React.memo(function InboxItemRow(props: Readonly<{
         ? readAccountNoticeMetricCurve(noticeEntry.artifact, numberScope?.accountId) : undefined, [noticeEntry, numberScope?.accountId, numberNotice]);
     // On the page these two stand on their own card, with their answers under the row.
     const framed = Boolean(curve) || asWayCard;
+    const communityReportId = readInboxNoticeCommunityReportId(noticeEntry?.header);
     const confirmation = useMachineSignInConfirmation(item.machineSignIn, props.confirmMachineSignIn);
     const signIn = item.machineSignIn && props.confirmMachineSignIn ? (
         <MachineSignInAction confirmation={confirmation} onOpen={() => { void open(); }} testID={`inbox.item.${item.key}.confirm`} />
@@ -281,6 +283,9 @@ const InboxItemRow = React.memo(function InboxItemRow(props: Readonly<{
         ) : props.noticeEntry && props.noticeRecovery?.readRecoveryChoices(props.noticeEntry).length ? (
             <AccountNoticeRecoveryChoices entry={props.noticeEntry} recovery={props.noticeRecovery}
                 testID={`inbox.item.${item.key}.recovery`} />
+        ) : communityReportId !== null && item.source.serverId ? (
+            <CommunityReportTriageAction serverId={item.source.serverId} reportId={communityReportId}
+                onOpen={() => { void open(); }} testID={`inbox.item.${item.key}.triage`} />
         ) : undefined}
         onPress={onPress} />;
     if (way && noticeEntry && framed) return <InboxNumberCard>

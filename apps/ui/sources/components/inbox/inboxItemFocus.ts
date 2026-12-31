@@ -131,12 +131,16 @@ export function findInboxDeploymentNotice<T extends Readonly<{ header: AccountNo
         && (entry.header.recoveryChoices?.length ?? 0) > 0) ?? null;
 }
 
+/** The community report an operator's notice is about, or null for every other notice. */
+export function readInboxNoticeCommunityReportId(notice?: InboxNoticePageSource | null): string | null {
+    return notice?.kind === 'account_notice.v1' && notice.source.kind === 'host'
+        && notice.source.topic === 'community_index_report' ? notice.communityIndexReportId ?? null : null;
+}
+
 /** The page a notice points at (a plugin page, usage or a machine), or null when the notice is its own content. */
 export function resolveInboxNoticeOwnPageRoute(notice?: InboxNoticePageSource | null, serverId?: string): string | null {
-    if (notice?.kind === 'account_notice.v1' && notice.source.kind === 'host'
-        && notice.source.topic === 'community_index_report' && notice.communityIndexReportId && serverId) {
-        return homeAdministrationCommunityReportPath(serverId, notice.communityIndexReportId);
-    }
+    const communityReportId = readInboxNoticeCommunityReportId(notice);
+    if (communityReportId && serverId) return homeAdministrationCommunityReportPath(serverId, communityReportId);
     const source = notice?.kind === 'account_notice.v1' ? notice.source : undefined;
     if (source?.kind === 'host' && source.topic === 'task_ask') {
         return buildPluginAppPageRoutePath(buildTriageEntryPageV1({ source: INTERNAL_TASK_SOURCE_V1,

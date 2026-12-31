@@ -998,6 +998,29 @@ describe('HomeAdministrationCommunityReportsScreen', () => {
     expect(harness.requestsFor(RESTRICT_PATH)).toHaveLength(0);
   });
 
+  it('triages the exact report from its Inbox row, and opens the page once the report left the queue', async () => {
+    const home = await addHome();
+    await harness.setActionPolicy(home, 'session.authoring.open', 'ui', 'allowed');
+    const { CommunityReportTriageAction } = await import('@/components/inbox/cards/CommunityReportTriageAction');
+    const onOpen = vi.fn();
+    const screen = await renderScreen(<>
+      <CommunityReportTriageAction serverId={home} reportId="report-spam" onOpen={onOpen} testID="triage-open" />
+      <CommunityReportTriageAction serverId={home} reportId="report-dismissed" onOpen={onOpen} testID="triage-closed" />
+    </>);
+
+    await screen.pressByTestIdAsync('triage-closed');
+    await waitForHomeGovernance(() => expect(onOpen).toHaveBeenCalledOnce());
+    expect(routerPush).not.toHaveBeenCalled();
+
+    await screen.pressByTestIdAsync('triage-open');
+    await waitForHomeGovernance(() => expect(routerPush).toHaveBeenCalled());
+    const { params } = routerPush.mock.calls.at(-1)?.[0] as { params: Record<string, string> };
+    const draft = readNewSessionDraftFromRepository({ scope: { serverId: home, accountId: 'account-ari' }, draftId: params.draftId! });
+    expect(draft?.permissionMode).toBe('read-only');
+    expect(draft?.input).toContain('<report-identity>report-spam</report-identity>');
+    expect(onOpen).toHaveBeenCalledOnce();
+  });
+
   it('routes triage through the existing Session-authoring Action', async () => {
     const home = await addHome();
     await harness.setActionPolicy(home, 'session.authoring.open', 'ui', 'off');
