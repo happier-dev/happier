@@ -4,6 +4,7 @@ import { deserializeUsageCostUsd, usageMoneyToNumber } from '@happier-dev/protoc
 import type { UsageCoverageTotalBound } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import type { WorkflowRunsOnTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import type { AutomationTriggerId } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -17,12 +18,13 @@ import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/ac
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { readWorkflowScheduleSpendingUsage } from '@/sync/domains/workflows/workflowTriggerActions';
 import { t } from '@/text';
+import { admitInternalRouteHref } from '@/utils/path/routeUtils';
 
 import type { TriggerWhenValue } from './sessionTriggerForm';
 import { useComputerLimitRoute } from './useComputerLimitRoute';
 import { FieldSelect } from './TriggerPopover';
 
-export type ScheduleLimit = NonNullable<NonNullable<WorkflowTriggerSetV1['context']>['spendingLimits']>[string];
+export type ScheduleLimit = NonNullable<NonNullable<WorkflowTriggerSetV1['context']>['spendingLimits']>[AutomationTriggerId];
 
 export type ScheduleSpendingUsageSource = Readonly<{
     automationId: string;
@@ -87,8 +89,8 @@ function OpenScheduleSpendingUsage({
         };
     }, [lifetime, automationId, triggerId, basis, timeZoneOffsetMinutes]);
 
-    const words = state.status === 'loading' ? t('common.loading') : state.status === 'unavailable' ? t('stayInCharge.limitUsedUnread')
-        : describeMonthlySpendingUsed(state.used, state.bound, limit);
+    const words = state.status === 'ready' ? describeMonthlySpendingUsed(state.used, state.bound, limit)
+        : t(state.status === 'loading' ? 'common.loading' : 'stayInCharge.limitUsedUnread');
     // The longest answer holds the place, so nothing below moves when the read settles.
     const longest = [t('stayInCharge.limitUsedUnread'), t('stayInCharge.limitUsedUnknown'),
         describeMonthlySpendingUsed(Number(limit.amount), 'partial', limit)]
@@ -116,7 +118,7 @@ export function ScheduleSpendingLimit(props: Readonly<{
     const computerLimit = useComputerLimitRoute(props.placement);
     const computerTime = React.useMemo(() => [{ key: 'computer-time', icon: <Icon name="clock" size={18} color={theme.colors.text.secondary} />, short: '',
         title: t('stayInCharge.limitComputerTime'), body: t('stayInCharge.limitComputerTimeBody'),
-        ...(computerLimit ? { link: { label: t('stayInCharge.limitComputerLimit'), onPress: () => router.pushRetainingCurrent(computerLimit) } } : {}) }],
+        ...(computerLimit ? { link: { label: t('stayInCharge.limitComputerLimit'), onPress: () => router.pushRetainingCurrent(admitInternalRouteHref(computerLimit)) } } : {}) }],
     [computerLimit, router, theme]);
     if (!canLimitWhen(props.when)) return null;
     const words = limit ? describeMonthlySpendingLimit(limit) : null;

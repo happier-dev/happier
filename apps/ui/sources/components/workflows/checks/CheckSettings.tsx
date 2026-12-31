@@ -65,9 +65,10 @@ export function CheckSettings(props: CheckSettingsProps) {
 /** "Every day at 8:00 AM UTC · your Home looks". Who looks goes to the next line as a whole. */
 export function checkLooksText(when: CheckSchedule, home: boolean, computer: string | null): string | null {
     const trigger = buildTriggerDefinition({ when, enabled: true, sessionId: null });
-    return joinHappierFacts(trigger ? [
+    const schedule = trigger?.kind === 'schedule' ? trigger.schedule : null;
+    return joinHappierFacts(schedule ? [
         // A time stays in one piece: "9:00 AM UTC" never breaks inside.
-        formatTriggerSummary(trigger).replace(/(\d) /gu, '$1\u00a0'), ...(home && when.everyMs === undefined ? [when.timezone] : [])].join('\u00a0') : null,
+        formatTriggerSummary({ kind: 'schedule', schedule }).replace(/(\d) /gu, '$1\u00a0'), ...(home && when.everyMs === undefined ? [when.timezone] : [])].join('\u00a0') : null,
         home ? t('viewChecks.homeLooks').replaceAll(' ', '\u00a0') : computer ? t('viewChecks.computerLooks', { computer }) : null);
 }
 

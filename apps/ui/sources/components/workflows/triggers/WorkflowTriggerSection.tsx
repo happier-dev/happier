@@ -51,6 +51,7 @@ import {
     formatTriggerSetSentence,
     formatTriggerSummary,
     readNextScheduledRunRefreshAtMs,
+    type TriggerSummarySource,
 } from './formatTriggerSummary';
 import { useSessionLifecycleScopeNames } from './useSessionLifecycleScopeNames';
 import { readOfflineTriggerEventName } from './readOfflineTriggerEventName';
@@ -345,7 +346,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
         return seed && seed.automationId === props.set?.automationId && seed.expectedTriggerRevision === row.trigger.revision
             ? seed : undefined;
     };
-    const triggerWithFolderLabel = (row: WorkflowTriggerRowModel) => {
+    const triggerWithFolderLabel = (row: WorkflowTriggerRowModel): TriggerSummarySource => {
         const seed = folderSeedForRow(row);
         return seed && row.trigger.kind === 'pluginEvent'
             ? { ...row.trigger, displayLabel: seed.source.displayLabel } : row.trigger;

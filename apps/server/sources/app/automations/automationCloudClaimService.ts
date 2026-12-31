@@ -8,6 +8,7 @@ import { acquireWorkflowPublicationLocksInTx } from '@/app/workflows/acquireWork
 import { acquireAccountEncryptionTransitionFenceInTx } from '@/app/encryption/accountEncryptionTransition';
 import { acquireSessionManagerHomeFenceInTx } from '@/app/session/follow/sessionManagerFence';
 import { publishHomeWorkerWake } from '@/app/workers/homeWorkerWake';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { disableAutomationInTx } from './automationCrudService';
 import { admitHomeViewCheckCrossingsInTx, readHomeViewCheckTriggerCandidatesInTx } from './automationEventAdmissionService';
 import { homeViewCheckStartsSubjectKind } from './homeViewCheckTrigger';
@@ -945,7 +946,7 @@ export async function settleCloudAutomationRun(params: { runId: string; workerId
         const preparedVersionClose = await params.deploymentVersionClose?.prepare(tx);
         const check = run.cloudJobKind === 'data_view_run' && params.outcome.kind !== 'retry'
             && params.outcome.alertObservation && params.dataViewCrossings?.length && run.automationId && run.triggerId && run.causeTriggerRevision !== null
-            ? { automationId: run.automationId, triggerId: run.triggerId, triggerRevision: run.causeTriggerRevision,
+            ? { automationId: run.automationId, triggerId: AutomationTriggerIdSchema.parse(run.triggerId), triggerRevision: run.causeTriggerRevision,
                 crossings: params.dataViewCrossings }
             : null;
         const crossingCandidates = check ? await readHomeViewCheckTriggerCandidatesInTx(tx, run.accountId, check) : [];

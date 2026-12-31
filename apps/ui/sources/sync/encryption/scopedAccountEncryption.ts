@@ -40,7 +40,8 @@ export type SessionContentReader = Pick<Encryption,
     | 'decryptEncryptionKey' | 'decryptEncryptionKeys'
     | 'initializeSessions' | 'getSessionEncryption' | 'removeSessionEncryption'
     | 'getCurrentEncryptionGenerationScope' | 'isCurrentEncryptionGenerationScope'
-    | 'borrowAdmittedRotatedContentRoot' | 'beginSessionRecoveryHistoryRead' | 'createAccountContentHistoryReader'>;
+    | 'borrowAdmittedRotatedContentRoot' | 'beginSessionRecoveryHistoryRead' | 'createAccountContentHistoryReader'
+    | 'readAdmittedAccountResealHistory'>;
 
 type AccountEncryptionOwner = {
     serverId: string;

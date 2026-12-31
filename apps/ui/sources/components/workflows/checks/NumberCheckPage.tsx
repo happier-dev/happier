@@ -44,6 +44,7 @@ import { useActiveServerAccountScopeLifetime, useServerScopedMachineLabel } from
 import { t } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { useDeviceType } from '@/utils/platform/responsive';
+import { admitInternalRouteHref } from '@/utils/path/routeUtils';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 
 import { CheckMessageCurve } from './CheckLimitChart';
@@ -131,7 +132,7 @@ function SavedNumberCheck(props: Readonly<{ metric: MetricCheckRow; lifetime: Se
             channelOptions={channels.result?.kind === 'ready' ? channels.result.options : []}
             change={viewId ? { artifactId: viewId, lifetime, canApprove: readInstalledBrokerClient() !== null } : null}
             onOpenView={viewId ? () => router.push(artifactViewRoute(viewId, { serverId })) : null}
-            onOpenLook={route => router.push(route)} onOpenWorkflow={() => router.push(resolveTriggerEditorHref({ automationId, triggerId, serverId }))} />
+            onOpenLook={route => router.push(admitInternalRouteHref(route))} onOpenWorkflow={() => router.push(resolveTriggerEditorHref({ automationId, triggerId, serverId }))} />
     </MetricCheckActionsContext.Provider>;
 }
 

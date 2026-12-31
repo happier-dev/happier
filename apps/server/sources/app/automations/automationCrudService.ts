@@ -5248,10 +5248,11 @@ async function assertWorkflowTriggerContextTx(tx: Tx, params: Readonly<{
 }
 
 function isHostedDeploymentReceiptTrigger(
-    trigger: Parameters<typeof isCloudDeploymentReceiptTriggerV1>[0],
+    trigger: Extract<AutomationTriggerDefinitionInput, { kind: 'pluginEvent' }>,
     environment: { serverId: string; environmentId: string; previewRole?: string },
 ): boolean {
     if (environment.previewRole !== undefined) return false;
+    if (!('sourceConfig' in trigger) && !('triggerDefinitionEnvelope' in trigger)) return false;
     // Home uses its own receipt for the admitted Environment. The Account's private watcher definition can stay opaque.
     return 'triggerDefinitionEnvelope' in trigger
         ? isSuccessfulDeploymentReceiptEventV1(trigger)

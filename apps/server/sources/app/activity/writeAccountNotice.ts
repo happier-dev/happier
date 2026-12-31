@@ -18,7 +18,7 @@ import type { WorkflowCheckToldNoticeV1 } from '@happier-dev/protocol/workflows/
 import { deriveArtifactKindV1, encodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 
 import { resolveArtifactPublicationAdmissionIntent } from '@/app/artifacts/artifactAccessService';
-import { createArtifactTx } from '@/app/artifacts/artifactWriteService';
+import { createArtifactTx, type CreateArtifactResult } from '@/app/artifacts/artifactWriteService';
 import { acquireAccountChangePublicationLocksInTx } from '@/app/changes/markAccountChanged';
 import { readAccountSealRecipientInTx } from '@/app/encryption/accountRecipientEnvelopeReadiness';
 import { sealDataKeyForAccountRecipient } from '@/app/encryption/sealToAccountRecipient';
@@ -52,7 +52,7 @@ export async function writeAccountNoticeOnce(
 }
 
 function readRetainedPlainNoticePresentation(
-    artifact: Extract<Awaited<ReturnType<typeof createArtifactTx>>, { ok: true }>['artifact'],
+    artifact: Extract<CreateArtifactResult, { ok: true }>['artifact'],
     accountId: string,
 ): WorkflowCheckToldNoticeV1 | undefined {
     if (artifact.encryptionMode !== 'plain') return undefined;
