@@ -285,7 +285,7 @@ describe('DiscussionDetailsView visible read', () => {
         const session = createSessionFixture({ id: participantSessionId, serverId: address.serverId, metadata: { path: '/repo', host: 'anna', machineId: 'anna-computer' },
             access: createSessionAccessFixture(own ? 'owner' : 'edit'), ...(own ? {} : { owner: 'anna' }) });
         const machine = createMachineFixture({ id: 'anna-computer', isShared: true, accessClass,
-            access: { role: 'operator', custodian: { accountId: 'anna', profile: null }, resourceMode: 'e2ee', accessState: 'ready' } });
+            access: { role: 'use', custodian: { accountId: 'anna', displayName: '' }, resourceMode: 'e2ee', accessState: 'ready' } });
         getStorage().setState(state => ({ sessions: { [session.id]: session },
             machineListByServerId: { ...state.machineListByServerId, [address.serverId]: [machine] } }));
         const screen = await renderScreen(<DiscussionDetailsView target={target} active standaloneSurface />);

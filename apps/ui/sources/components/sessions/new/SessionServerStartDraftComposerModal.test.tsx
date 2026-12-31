@@ -621,8 +621,8 @@ describe('mounted Session server-start recipe composer', () => {
             connectedServiceSelections: [direct], sourcePresentation: { kind: 'connected_service', service } });
         const purpose = { consumer: identity, purpose: 'primary' };
         const features = createRootLayoutFeaturesResponse({ features: { sessions: { folders: { enabled: true } },
-            teams: { enabled: true, credentialResources: { enabled: true } } },
-            capabilities: { connectedServices: { qualifiedAccounts: { protocolVersion: 4 } } } });
+            teams: { enabled: true, credentialResources: { enabled: true, externalApi: { enabled: false } } } },
+            capabilities: { connectedServices: { qualifiedAccounts: { protocolVersion: 4 }, credentialDelete: { revisionGuard: false } } } });
         const colleagueMachine = createPlainSharedMachineRowFixture({ id: 'machine-1', custodianAccountId: 'colleague' });
         answerTeamAccount = (pathname, init) => pathname === '/v1/features' || pathname === '/v1/features/authenticated' ? Response.json(features)
             : encrypted && pathname === '/v1/account/encryption' ? Response.json({ mode: 'e2ee', updatedAt: 1 })

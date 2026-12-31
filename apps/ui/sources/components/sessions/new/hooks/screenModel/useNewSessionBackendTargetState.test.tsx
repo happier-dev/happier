@@ -291,7 +291,7 @@ describe('useNewSessionBackendTargetState', () => {
         const key = serverAccountScopedResourceKey(scope, 'machine-agents', machine.id);
         const hook = await renderHook(() => useNewSessionBackendTargetState({ entries: candidates, projectionPhase: 'ready',
             machineTarget: { machineId: machine.id, serverId: home.id, load: false } }));
-        const row = await renderHook(() => useDefaultRoleEngineEntry({ entries: candidates, ready: true, scope }));
+        const row = await renderHook(() => useDefaultRoleEngineEntry({ entries: roleCatalogEntriesFixture(candidates), ready: true, scope }));
         expect(hook.getCurrent().selectedCatalogAgentId).toBe('claude');
         await act(async () => machineAgentInventoryStore.publish(key, { status: 'ready', lastCheckedAt: 1,
             items: candidates.map(entry => MachineAgentInventoryItemSchema.parse({ agentId: entry.agentId, title: entry.title,
