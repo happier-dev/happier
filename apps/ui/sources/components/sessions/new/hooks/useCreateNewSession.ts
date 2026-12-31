@@ -337,6 +337,8 @@ export type HandleCreateSessionOptions = Readonly<{
     deferredIssueReviewerAttachments?: RawIngressStructuredInputV1['composerAttachments'];
     initialInputReviewComments?: SessionSpawnNewInitialInputV1['reviewComments'];
     homePictureDrafts?: HomeSessionPictureSubmission['drafts'];
+    /** Every picture this draft still holds, for the replay of a Start whose picture the text no longer shows. */
+    heldHomePictureDrafts?: HomeSessionPictureSubmission['drafts'];
     submittedComposerCurrentness?: import('@/sync/ops/sessionDrafts/sessionDraftRepository').SessionDraftCurrentness;
     deferredTemplateFirstMessage?: Pick<Parameters<typeof preserveCreatedSessionDraftAfterUnacceptedFirstTurn>[0],
         'mentions' | 'attachments' | 'reviewComments'> & Readonly<{ text: string; drafts: readonly AttachmentDraft[] }>;
@@ -2486,7 +2488,7 @@ export function useCreateNewSession(params: Readonly<{
                     const retainedPictures = retainedStart?.homePictureStart;
                     const selectedPictures = opts?.homePictureDrafts ?? [];
                     const pictureDrafts = retainedPictures
-                        ? retainedPictures.sourceIds.flatMap(id => selectedPictures.filter(draft => draft.id === id))
+                        ? retainedPictures.sourceIds.flatMap(id => (opts?.heldHomePictureDrafts ?? selectedPictures).filter(draft => draft.id === id))
                         : selectedPictures;
                     const hasInitialPictures = (retainedPictures?.sourceIds.length ?? pictureDrafts.length) > 0;
                     const priorPreparedStart = beforeFirstMessage ? retainedPictures?.privateStart : undefined;

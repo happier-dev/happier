@@ -98,13 +98,18 @@ export function preserveCreatedSessionDraftAfterUnacceptedFirstTurn(params: Read
     return true;
 }
 
+/** The Session receives the message's text without its chips, so its files stand as rows of their own there. */
+function withoutChip({ inline: _inline, ...draft }: AttachmentDraft): AttachmentDraft {
+    return draft;
+}
+
 export function preserveCreatedSessionPictureDrafts(params: Readonly<{
     scope: ServerAccountScope;
     sessionId: string;
     drafts: readonly AttachmentDraft[];
 }>): Promise<void> {
     const scope = resolveSessionAttachmentDraftScope({ ...params.scope, sessionId: params.sessionId });
-    return preserveAttachmentDraftsForKey(sessionAttachmentDraftKey(scope), params.drafts);
+    return preserveAttachmentDraftsForKey(sessionAttachmentDraftKey(scope), params.drafts.map(withoutChip));
 }
 
 export async function preserveRecoveredNewSessionFirstTurnDraft(params: Readonly<{
@@ -120,6 +125,7 @@ export async function preserveRecoveredNewSessionFirstTurnDraft(params: Readonly
     await moveAttachmentDraftsForKey(
         newSessionAttachmentDraftKey(resolveNewSessionDraftAttachmentFlowId(params.draftId), params.sourceScope),
         sessionAttachmentDraftKey(resolveSessionAttachmentDraftScope({ ...params.destinationScope, sessionId: params.sessionId })),
+        withoutChip,
     ).catch(error => captureExceptionIfEnabled(error, { tags: { area: 'new_session', action: 'move_created_session_files' } }));
 }
 

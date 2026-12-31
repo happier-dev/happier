@@ -201,12 +201,12 @@ export async function flushAttachmentDraftsForKey(key: string, retryFailedSave =
 }
 
 /** Same-owner occurrence rollover preserves hydrated sources and newer destination intake. */
-export function moveAttachmentDraftsForKey(fromKey: string, toKey: string): Promise<void> {
+export function moveAttachmentDraftsForKey(fromKey: string, toKey: string, project?: (draft: AttachmentDraft) => AttachmentDraft): Promise<void> {
     if (fromKey === toKey) return flushAttachmentDraftsForKey(toKey);
     const releaseSource = retainAttachmentDraftsForKey(fromKey);
     const source = entryFor(fromKey);
     const carried = flushAttachmentDraftsForKey(fromKey).then(() => source.drafts);
-    return preserveAttachmentDraftsForKey(toKey, carried).then(async () => {
+    return preserveAttachmentDraftsForKey(toKey, project ? carried.then(drafts => drafts.map(project)) : carried).then(async () => {
         // Retire only sources accepted by the durable destination.
         settleAttachmentDraftsForKey(fromKey, await carried);
     }).finally(releaseSource);

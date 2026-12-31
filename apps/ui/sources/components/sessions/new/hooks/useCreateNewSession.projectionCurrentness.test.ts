@@ -1684,6 +1684,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         const { readSessionAttachmentDrafts, clearSessionAttachmentDrafts, resolveSessionAttachmentDraftScope, sessionAttachmentDraftKey } =
             await import('@/components/sessions/attachments/sessionAttachmentDraftStore');
         const { resolveAttachmentSourceName } = await import('@/components/sessions/attachments/attachmentDraftPresentation');
+        const { selectComposerAttachmentDrafts } = await import('@/components/sessions/attachments/attachmentDraftModel');
         const { retainAttachmentDraftsForKey, flushAttachmentDraftsForKey } =
             await import('@/components/sessions/attachments/attachmentDraftMemoryStore');
         const scope = { serverId: runtime.serverId, accountId: 'account-a' };
@@ -1810,14 +1811,19 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             }
             const second = await reopen();
             try {
-                await vi.waitFor(() => expect(second.composer.getCurrent().agentInputAttachments.map(picture => picture.label))
-                    .toEqual(['first.png']));
+                // The replacement text no longer holds the first picture's chip, so the composer hides that picture.
+                // The lost Start still owns it and sends it again below.
+                await vi.waitFor(() => {
+                    expect(second.composer.getCurrent().attachmentDraftIds).toHaveLength(1);
+                    expect(second.composer.getCurrent().agentInputAttachments.map(picture => picture.label))
+                        .toEqual(edited ? [] : ['first.png']);
+                });
                 if (edited) {
                     await act(async () => second.composer.getCurrent().addPickedAttachments([
                         { kind: 'web', file: new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1])], 'next.png', { type: 'image/png' }) },
                     ]));
                     expect(second.composer.getCurrent().agentInputAttachments.map(picture => picture.label))
-                        .toEqual(['first.png', 'next.png']);
+                        .toEqual(['next.png']);
                 }
                 await act(async () => second.composer.getCurrent().handleSend());
                 await vi.waitFor(() => expect(starts).toHaveLength(2));
@@ -1829,7 +1835,8 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                     expect(readNewSessionDraftFromRepository({ scope, draftId })?.input ?? '')
                         .toEqual(edited ? expect.stringContaining(`${replacementPrompt} [next.png]`) : '');
                     expect(readOrdinaryNewSessionDraftId(scope)).toBe(edited ? draftId : null);
-                    expect(readSessionAttachmentDrafts(attachmentScope)
+                    // The Session's composer shows what the refused message carried: its text there has no chip.
+                    expect(selectComposerAttachmentDrafts(readSessionAttachmentDrafts(attachmentScope), [])
                         .map(draft => resolveAttachmentSourceName(draft.source))).toEqual(refused ? ['first.png'] : []);
                 });
             } finally { await second.close(); }

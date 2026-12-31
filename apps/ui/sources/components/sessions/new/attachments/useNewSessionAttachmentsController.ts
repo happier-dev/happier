@@ -428,6 +428,8 @@ export function useNewSessionAttachmentsController(params: Readonly<{
         const draftSnapshot = selectComposerAttachmentDrafts(loadedDrafts, composerSnapshot?.references);
         assertAttachmentDraftSourcesAvailable(draftSnapshot);
         const hasAttachments = attachmentsUploadsEnabled && draftSnapshot.length > 0;
+        // A replayed Start owns its first pictures even when the edited text no longer shows them.
+        const heldHomePictures = homePicturesAvailable ? loadedDrafts : [];
         // One freeze at Send for both launch targets. The ordinary Machine path
         // still settles while this owner is mounted and rebuilds from the live
         // drafts; the Temporary-computer path may settle after a remount, so it
@@ -497,16 +499,17 @@ export function useNewSessionAttachmentsController(params: Readonly<{
                         prepareText: (text) => formatReview(prepareAttachmentText(text)),
                     },
                     ...(homePicturesAvailable && hasAttachments ? { homePictureDrafts: draftSnapshot, ...initialTitle } : {}),
+                    ...(heldHomePictures.length > 0 ? { heldHomePictureDrafts: heldHomePictures } : {}),
                     ...(structuredInput ? { initialInputStructuredInput: structuredInput } : {}),
                     ...(reviewComments ? { initialInputReviewComments: reviewComments, ...initialTitle } : {}),
-                    ...(input.onAfterCreatedSettled || reviewComments || (homePicturesAvailable && hasAttachments) ? {
+                    ...(input.onAfterCreatedSettled || reviewComments || heldHomePictures.length > 0 ? {
                         onAfterCreatedSettled: (settlement: import('@/components/sessions/new/hooks/useCreateNewSession').NewSessionAfterCreatedSettlement) => {
                             const replayPictureIds = settlement.settledReplayPictureDraftIds;
                             if (!replayPictureIds && settlement.status === 'accepted' && reviewComments) clearReviewCommentsForFlow();
-                            if (homePicturesAvailable && hasAttachments
+                            if (heldHomePictures.length > 0
                                 && (settlement.status === 'accepted' || settlement.transferredPictureDrafts)) {
                                 clearDraftsForFlow(replayPictureIds
-                                    ? draftSnapshot.filter(draft => replayPictureIds.includes(draft.id))
+                                    ? heldHomePictures.filter(draft => replayPictureIds.includes(draft.id))
                                     : draftSnapshot);
                             }
                             input.onAfterCreatedSettled?.(settlement);
