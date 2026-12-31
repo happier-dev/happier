@@ -19,9 +19,13 @@ const place = { format: 'xlsx', sheet: 'Prices', range: 'B4' } as const;
 const workbook = (value: string) => new Uint8Array(Buffer.from(value, 'utf8'));
 const roots = new Map<ReturnType<typeof createRoot>, HTMLElement>();
 
+function pageIs(width: 'wide' | 'narrow') {
+    window.matchMedia = vi.fn((query: string) => ({ matches: width === 'narrow' || !query.includes('max-width'), addEventListener() {}, removeEventListener() {} }) as unknown as MediaQueryList);
+}
+
 beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-    window.matchMedia = vi.fn(() => ({ matches: true, addEventListener() {}, removeEventListener() {} }) as MediaQueryList);
+    pageIs('wide');
 });
 
 afterEach(async () => {
@@ -73,7 +77,7 @@ function fileFixture(find?: OfficeWorkbookFind, letter?: Letter, waiting?: Waiti
     });
     return {
         saveOpenableContent,
-        select: () => act(async () => { select?.({ kind: 'cells', place, rects: [] }); }),
+        select: () => act(async () => { select?.({ kind: 'cells', place, rects: [{ x: 20, y: 40, width: 90, height: 20 }] }); }),
         async open(head: Partial<RenderContext['hostApi']> = {}) {
             const container = document.body.appendChild(document.createElement('div'));
             const root = createRoot(container);
@@ -192,7 +196,32 @@ it('says so where somebody types when the device has no room for the newest word
     await vi.waitFor(() => expect(page.element('office-typing-changed')?.textContent).toContain(lost));
 });
 
+it("keeps Cancel and Save under the file on a narrow page, so the head has room for the file's name", async () => {
+    pageIs('narrow');
+    const file = fileFixture();
+    const setHead = vi.fn(async (_head: HostedFileHead | null) => {});
+    let receive: ((press: HostedFileHeadPress) => void) | undefined;
+    const page = await file.open({ setHead, onHeadPress: async listener => { receive = listener; return { dispose() {} }; } });
+    await vi.waitFor(() => expect(setHead).toHaveBeenLastCalledWith(expect.objectContaining({ mode: 'view', edit: true })));
+    await act(async () => { receive!({ press: 'edit' }); });
+    await file.select();
+    await page.type('19');
+    expect(setHead).toHaveBeenLastCalledWith({ mode: 'asks', unsaved: true });
+
+    await page.press('office-typing-save');
+    await vi.waitFor(() => expect(setHead).toHaveBeenLastCalledWith(expect.objectContaining({ mode: 'view', edit: true })));
+    expect(file.saveOpenableContent).toHaveBeenCalledTimes(1);
+
+    await act(async () => { receive!({ press: 'edit' }); });
+    await file.select();
+    await page.type('20');
+    await page.press('office-typing-cancel');
+    expect(setHead).toHaveBeenLastCalledWith(expect.objectContaining({ mode: 'view', edit: true }));
+    expect(file.saveOpenableContent).toHaveBeenCalledTimes(1);
+});
+
 it("opens the pointed place for typing from a phone's bar", async () => {
+    pageIs('narrow');
     const file = fileFixture();
     const page = await file.open({ setHead: async () => {}, onHeadPress: async () => ({ dispose() {} }) });
     await file.select();

@@ -538,7 +538,7 @@ export const FilePageHeader = React.memo(function FilePageHeader(props: FilePage
             <DetailsTabHeader
                 testID="file-details-header"
                 title={props.fileName ?? ''}
-                titleControl={hostedEditing && hosted.head.unsaved ? (title) => (
+                titleControl={hosted?.head.unsaved ? (title) => (
                     <>
                         {title}
                         <StatusPill testID="file-editor-status-pill" variant="neutral" hideDot label={t('files.editing.statusUnsaved')} />

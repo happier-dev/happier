@@ -1249,6 +1249,23 @@ describe('FilePageHeader', () => {
 });
 
 describe('hosted File header commands', () => {
+  it.each([
+    { mode: 'editing', inHead: true },
+    { mode: 'asks', inHead: false },
+  ] as const)('names unsaved words while the page is $mode', async ({ mode, inHead }) => {
+    const { FilePageHeader } = await import('./FilePageHeader');
+    const screen = await renderScreen(React.createElement(FilePageHeader as any, {
+      displayMode: 'file', onDisplayMode: () => {}, diffMode: 'pending', onDiffMode: () => {},
+      hasPendingDelta: false, hasIncludedDelta: false, scmWriteEnabled: false, includeExcludeEnabled: false,
+      virtualSelectionEnabled: false, isSelectedForCommit: false, lineSelectionEnabled: false,
+      selectedLineCount: 0, isApplyingStage: false, inFlightScmOperation: null, onStageFile: () => {},
+      onUnstageFile: () => {}, onApplySelectedLines: () => {}, onClearSelection: () => {},
+      fileName: 'Spring letter.docx', hostedHead: { head: { mode, unsaved: true }, press: () => {} },
+    }));
+    expect(screen.findByTestId('file-editor-status-pill')).toBeTruthy();
+    expect(Boolean(screen.findByTestId('file-details-save'))).toBe(inHead);
+  });
+
   it('places hosted file commands and notices after Download and before the connected editors', async () => {
     const { buildFilePageMenuActions } = await import('./FilePageHeader');
     const press = vi.fn();
