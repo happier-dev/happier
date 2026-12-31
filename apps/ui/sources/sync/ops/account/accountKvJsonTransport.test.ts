@@ -22,10 +22,15 @@ import { encodeBase64 } from '@/encryption/base64';
 import { ACCOUNT_SCOPED_BLOB_V2_PREFIX, ACCOUNT_SCOPED_RAW_KV_KIND_BYTE, readAccountScopedCiphertextKindByte } from '@happier-dev/protocol/crypto/accountScopedCipherEnvelope';
 import { legacyAccountKvVectors } from '../../../../../../packages/protocol/src/crypto/fixtures/accountKvLegacyV0';
 import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createRotatedRecoveryAccountFixture } from '@/dev/testkit/fixtures/rotatedRecoveryAccount';
 import { createAccountKvHttpFixture } from '@/dev/testkit/fixtures/accountKvHttpFixture';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { getVitestNodeBuiltin } from '@/dev/vitestNodeBuiltins';
-import { createSocketAccountEncryptionObservation } from '@/sync/api/account/apiAccountEncryptionMode';
+import {
+    createSocketAccountEncryptionObservation,
+    invalidateAccountEncryptionModeCache,
+    subscribeAccountEncryptionModeCacheInvalidation,
+} from '@/sync/api/account/apiAccountEncryptionMode';
 import { parseToken } from '@/utils/auth/parseToken';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { createOperationAccountCurrentnessSource } from '@/sync/runtime/orchestration/serverScopedRpc/fetchSessionByIdWithServerScope';
@@ -41,7 +46,6 @@ import {
 import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
-import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 
 installApprovalCommonModuleMocks();
 vi.mock('socket.io-client', async importOriginal =>
@@ -54,14 +58,19 @@ async function mountAccount(
     accountCredentials: AuthCredentials,
     fact: AccountEncryptionCurrentnessResponse = createAccountEncryptionCurrentnessFixtureForCredentials(accountCredentials),
     kvEndpoint?: string,
+    activation?: 'switch',
 ) {
     await connection?.dispose();
     connection = await restoreServerAccountForTest({
         serverUrl: 'https://account-kv.test', credentials: accountCredentials,
+        ...(activation ? { activation } : {}),
         ...(kvEndpoint ? { serverIdentityId: 'srv_01jbr9mpvxt8a3h4nq6y7k5w2z', additionalRequestOrigins: [kvEndpoint] } : {}),
         request: async (input, init) => {
             const url = new URL(String(input));
             if (url.origin === kvEndpoint) return await fetch(input, init);
+            if (kvEndpoint && url.pathname === '/v1/account/encryption/recovery/history') {
+                return await fetch(`${kvEndpoint}${url.pathname}`, init);
+            }
             return url.pathname === '/v1/account/encryption/currentness' ? Response.json(fact) : null;
         },
     });
@@ -94,7 +103,9 @@ describe('Account KV JSON transport', () => {
         };
     }
 
-    async function observedKvBoundary(accountCredentials: AuthCredentials, initial: AccountEncryptionCurrentnessResponse) {
+    async function observedKvBoundary(accountCredentials: AuthCredentials, initial: AccountEncryptionCurrentnessResponse, options: Readonly<{
+        historyResponse?: (body: Readonly<{ homeId: string; accountId: string }>) => Promise<unknown>;
+    }> = {}) {
         const kv = createAccountKvHttpFixture();
         const { createServer } = getVitestNodeBuiltin<typeof import('node:http')>('node:http');
         let fact = initial;
@@ -104,6 +115,19 @@ describe('Account KV JSON transport', () => {
                 currentnessReads++;
                 response.setHeader('Content-Type', 'application/json');
                 response.end(JSON.stringify(fact));
+                return;
+            }
+            if (request.url === '/v1/account/encryption/recovery/history' && options.historyResponse) {
+                void (async () => {
+                    const body = JSON.parse(await new Promise<string>(resolve => {
+                        let text = '';
+                        request.setEncoding('utf8');
+                        request.on('data', chunk => { text += chunk; });
+                        request.on('end', () => resolve(text));
+                    })) as { homeId: string; accountId: string };
+                    response.setHeader('Content-Type', 'application/json');
+                    response.end(JSON.stringify(await options.historyResponse!(body)));
+                })().catch(error => response.destroy(error instanceof Error ? error : undefined));
                 return;
             }
             void kv.handle(request, response).then(handled => {
@@ -347,24 +371,22 @@ describe('Account KV JSON transport', () => {
     async function currentRotatedKvBoundary() {
         const previousAccount = await encryptedAccount();
         const secret = new Uint8Array(32).fill(17);
-        const locator = new Uint8Array(32).fill(29);
-        const seed = deriveAccountXWingSeedV1(deriveAccountContentRootV2(secret));
-        const recipient = await createXWingDraft11Recipient(seed);
-        seed.fill(0);
-        recipient.secretKey.fill(0);
-        const signingKeyFingerprint = computeAccountEncryptionMigrateKeyFingerprintV1(locator);
-        const rotatedContentKeyFingerprint = computeAccountEncryptionMigrateKeyFingerprintV1(recipient.publicKey);
+        const rotation = await createRotatedRecoveryAccountFixture({ homeId: 'srv_01jbr9mpvxt8a3h4nq6y7k5w2z', accountId: 'Account-A',
+            previousSecret: previousAccount.secret, currentSecret: secret });
+        const { signingKeyFingerprint, rotatedContentKeyFingerprint } = rotation.currentness;
         const rotatedCredentials = {
             token: credentials.token,
             secret: encodeBase64(secret, 'base64url'),
-            recoveryLocator: encodeBase64(locator, 'base64url'),
+            recoveryLocator: rotation.recoveryLocator,
         };
         const fact = { ...previousAccount.currentness, signingKeyFingerprint, rotatedContentKeyFingerprint, accountScopedWriteV2At: 12 };
         const encryption = await createEncryptionFromAuthCredentials(rotatedCredentials, {
             signingKeyFingerprint, contentKeyFingerprint: rotatedContentKeyFingerprint,
             readHistory: { readContent: async () => { throw new Error('Current KV requires no predecessor custody'); } },
         });
-        const boundary = await observedKvBoundary(rotatedCredentials, fact);
+        const boundary = await observedKvBoundary(rotatedCredentials, fact, {
+            historyResponse: async () => rotation.historyResponse,
+        });
         return { rotatedCredentials, fact, signingKeyFingerprint, encryption, boundary };
     }
 
@@ -399,18 +421,52 @@ describe('Account KV JSON transport', () => {
             });
             await recordRequesterMachineNotice(transport.compareAndSet, { pending: true });
             expect(boundary.kv.read(rowKey)?.version).toBe(0);
-            await mountAccount(rotatedCredentials, fact, boundary.endpointUrl);
-            const accountLifetime = captureActiveServerAccountScopeLifetime();
-            if (!accountLifetime) throw new Error('Expected the mounted Account lifetime');
+            await mountAccount(rotatedCredentials, fact, boundary.endpointUrl, 'switch');
+            getSyncSingleton().encryption = encryption;
+            const observerCredentials = getSyncSingleton().getCredentials() ?? rotatedCredentials;
+            const accountLifetime = {
+                scope: { serverId: 'srv_01jbr9mpvxt8a3h4nq6y7k5w2z', accountId: 'Account-A' },
+                isCurrent: () => true,
+                isReleased: () => false,
+                onRetire: () => ({ dispose: () => {} }),
+            };
+            let borrowedCurrentnessReads = 0;
+            let observationAnnouncements = 0;
+            const disposeAnnouncementCount = subscribeAccountEncryptionModeCacheInvalidation(event => {
+                if (event.reason === 'transport-withdrawal') observationAnnouncements++;
+            }, accountLifetime.scope.serverId);
             const stop = observeRequesterMachineNotices({
-                serverId: accountLifetime.scope.serverId, serverIdentityId: 'notice-home', credentials: rotatedCredentials, request: boundary.request,
+                serverId: accountLifetime.scope.serverId, serverIdentityId: 'notice-home', credentials: observerCredentials, request: boundary.request,
                 accountLifetime,
                 resolveAccountEncryption: async () => { throw new Error('Startup reads the admitted Account KV'); },
+                readBorrowedAccountEncryptionCurrentness: async () => {
+                    borrowedCurrentnessReads++;
+                    if (borrowedCurrentnessReads <= 2) {
+                        throw Object.assign(new Error('Account encryption observation unavailable'), {
+                            code: 'account-encryption-currentness-unavailable', retryable: true,
+                        });
+                    }
+                    return fact;
+                },
             });
             try {
+                await expect.poll(() => readPresentationNotices().filter(notice => notice.key === noticeKey)).toHaveLength(0);
+                expect(borrowedCurrentnessReads).toBe(1);
+                const announceObservation = () => {
+                    invalidateAccountEncryptionModeCache({ serverId: accountLifetime.scope.serverId, reason: 'transport-withdrawal' });
+                };
+                announceObservation();
+                await vi.waitFor(() => expect(borrowedCurrentnessReads).toBe(2));
+                await expect.poll(() => readPresentationNotices().filter(notice => notice.key === noticeKey)).toHaveLength(0);
+                announceObservation();
+                await vi.waitFor(() => expect(borrowedCurrentnessReads).toBeGreaterThanOrEqual(3));
                 await vi.waitFor(() => expect(readPresentationNotices().filter(notice => notice.key === noticeKey)).toHaveLength(1));
+                expect(observationAnnouncements).toBeGreaterThanOrEqual(2);
+                expect(borrowedCurrentnessReads).toBeGreaterThanOrEqual(3);
+                expect(boundary.kv.readRequests().filter(request => request.path === '/v1/kv' && request.method === 'GET').length)
+                    .toBeLessThanOrEqual(observationAnnouncements);
                 await expect(transport.read()).resolves.toEqual({ value: true, version: 1 });
-            } finally { stop(); }
+            } finally { stop(); disposeAnnouncementCount(); }
         } finally {
             retirePresentationNotice(noticeKey);
             encryption.retireAccountMaterial();

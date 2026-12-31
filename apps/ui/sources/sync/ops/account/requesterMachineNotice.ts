@@ -21,6 +21,7 @@ import { t } from '@/text';
 import { keepHyphenatedNameTogether, readDisplayedMachineName } from '@/utils/sessions/machineDisplayNames';
 import { presentRequesterMachineNotice, requesterMachineNoticeTellsSignIn } from '@/components/machines/managed/requesterDisclosureNotice';
 import { kvList } from '@/sync/api/account/apiKv';
+import { subscribeAccountEncryptionModeCacheInvalidation } from '@/sync/api/account/apiAccountEncryptionMode';
 import { subscribeKvPrefixChanges } from '@/sync/engine/socket/kvUpdateDispatcher';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { createAccountKvJsonTransport, openUiAccountKvJsonRow, resolveUiAccountKvJsonReadContext } from './accountKvJsonTransport';
@@ -163,15 +164,22 @@ export function observeRequesterMachineNotices(account: NoticeAccount): () => vo
             if (!afterKey || items.length < REQUESTER_MACHINE_NOTICE_PAGE_LIMIT) return;
         }
     };
+    let caughtUp = false;
+    const run = (): void => {
+        void catchUp().then(() => { caughtUp = true; }, () => {});
+    };
+    const disposeObservationAnnouncement = subscribeAccountEncryptionModeCacheInvalidation(event => {
+        if (!caughtUp && event.reason === 'transport-withdrawal') run();
+    }, serverId);
     const dispose = subscribeKvPrefixChanges(REQUESTER_MACHINE_NOTICE_PREFIX, changes => {
         if (changes.some(({ key }) => key === null)) {
-            void catchUp().catch(() => {});
+            run();
             return;
         }
-        for (const { key } of changes) {
-            if (key !== null && !claimedKeys.has(key)) void transport(key).read().then(row => claim(key, row)).catch(() => {});
+        for (const { key } of changes) if (key !== null && !claimedKeys.has(key)) {
+            void transport(key).read().then(row => claim(key, row)).catch(() => { caughtUp = false; });
         }
     }, { credentials, shouldContinue });
-    void catchUp().catch(() => {});
-    return () => { stopped = true; dispose(); };
+    run();
+    return () => { stopped = true; disposeObservationAnnouncement(); dispose(); };
 }
