@@ -57,7 +57,7 @@ import { projectSessionSpawnNewRefusalFailureV1 } from '@happier-dev/protocol/se
 import type { SessionTeamCredentialBindingIntentListV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { REVIEW_ARTIFACT_KIND_V1, ReviewArtifactBodyV1Schema } from '@happier-dev/protocol/reviews/reviewArtifactV1';
-import { EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { encryptWithDataKey } from '@/api/encryption';
 import { DEPLOYMENT_RECEIPT_EVENT_REFS_V1 } from '@happier-dev/plugin-sdk/events';
@@ -423,7 +423,8 @@ async function createSignedFixtureInstallation(custodianAccountId: 'alice' | 'bo
   const { createXWingDraft11Recipient, loadXWingDraft11 } = await import('@happier-dev/protocol/crypto/xWingDraft11');
   const { census: { signedXWingRecipient, recipientEd25519Pk } } = await enrollPresetRecipient(homeIdentityId, custodianAccountId, signingSeed, randomBytes);
   if (!signedXWingRecipient || !recipientEd25519Pk) throw new Error('Expected the enrolled custodian');
-  const recipient = await createXWingDraft11Recipient(randomBytes(32));
+  const recipientXWingSeed = randomBytes(32);
+  const recipient = await createXWingDraft11Recipient(recipientXWingSeed);
   const installationId = 'alice-installation';
   const publicKey = ed25519.getPublicKey(new Uint8Array(32).fill(19));
   const installationPublicKey = encodeBase64(publicKey, 'base64url');
@@ -433,7 +434,7 @@ async function createSignedFixtureInstallation(custodianAccountId: 'alice' | 'bo
     payload: { v: 1, homeId: homeIdentityId, accountId: custodianAccountId, machineId: 'alice-machine', installationId,
       installationEd25519Pk: installationPublicKey, installationXWingPk: installationXWingPublicKey } });
   if (!installationBinding) throw new Error('Expected the direct installation binding');
-  return { opener: { recipient, kem: await loadXWingDraft11() },
+  return { recipientXWingSeed, opener: { recipient, kem: await loadXWingDraft11() },
     installation: { installationId, installationPublicKey, installationXWingPublicKey, installationBinding,
       installationXWingKeySignature: signMachineInstallationXWingKeyV1({ installationId, installationXWingPublicKey },
         new Uint8Array([...new Uint8Array(32).fill(19), ...publicKey])),
@@ -2765,6 +2766,8 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
   sessionsWithoutSignIn?: boolean;
   /** What the Home says this person may do there; null when it says nothing. */
   machineAccessClass?: 'full' | 'restricted' | null;
+  /** Home's structural index row for the requester's own Session-start rule. */
+  ownActionRule?: unknown;
   encryptedBirth?: Readonly<{
     beforeActionSelection?: readonly { automationId: string; triggerId: string; triggerRevision: number }[];
     installation: NonNullable<ExternalActionExecutionAuthorizationV1['installationRecipient']>;
@@ -2928,7 +2931,7 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
         encryptionMode: 'plain', metadata: JSON.stringify(createTestMetadata({ machineId: 'alice-machine' })), ...stopSession } });
     }
     if (request.url === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1) {
-      return respond(ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }));
+      return respond(ActionAutomationIndexV1Schema.parse({ v: 1, rows: options.ownActionRule ? [options.ownActionRule] : [] }));
     }
     const resourceMode = options.custodianAccountId === 'bob' ? mode : 'plain';
     // An own E2EE Machine carries the daemon's published key in content the requester's legacy secret opens.
@@ -2972,7 +2975,8 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
       return respond(await batch.json());
     }
     if (request.url === '/v1/features' || request.url === '/v1/features/authenticated') {
-      return respond(FeaturesResponseSchema.parse({ features: {}, capabilities: { serverIdentity: { serverIdentityId: homeIdentityId } } }));
+      return respond(FeaturesResponseSchema.parse({ features: options.ownActionRule ? { workflows: { enabled: true } } : {},
+        capabilities: { serverIdentity: { serverIdentityId: homeIdentityId } } }));
     }
     if (options.requesterSavedSecrets && request.url?.startsWith('/v1/account/saved-secrets/resources/materials')) {
       expect(request.headers.authorization).toBe(`Bearer ${token()}`);
@@ -3078,6 +3082,13 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
       if (options.passiveReadDelayMs) await new Promise(resolve => setTimeout(resolve, options.passiveReadDelayMs));
       return respond({ machine: !hostFacts && options.installedCustodianAccountId
         ? { ...machine, access: { ...machine.access, custodian: { accountId: options.installedCustodianAccountId, displayName: 'Replacement owner' } } } : machine });
+    }
+    if (request.method === 'GET' && request.url?.startsWith('/v1/machines/alice-machine/access')) {
+      return respond({ machineAccessClass: machine.accessClass, machineId: machine.id,
+        custodian: machine.access.custodian, access: { custodian: machine.access.custodian, role: machine.access.role,
+          resourceMode: machine.access.resourceMode, accessState: machine.access.accessState,
+          effectiveAccessClass: machine.accessClass, sessionStart: machine.access.sessionStart },
+        canManage: machine.access.role === 'manage', grants: [], ownDirectGrant: false, ownAccessSources: [] });
     }
     if (request.url === '/v1/machines/alice-controller') {
       if (options.controllerInventoryAbsent) { response.statusCode = 404; return respond({ error: 'not_found' }); }
@@ -5921,15 +5932,23 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     'saved default shared Pool on my Restricted Machine', 'saved default personal Pool on my Restricted Machine',
     'named account', 'saved default', 'saved default inside a Session', 'named account inside a Session', 'named Pool', 'empty Pool',
     'CLI Preset', 'CLI Preset with a removed Agent', 'named Preset', 'named Preset inside a Session', 'named Preset on a Restricted Machine',
+    'Workflow Preset on a Restricted Machine', 'Workflow Preset on a Full Machine', 'Workflow Preset on my Restricted Machine',
+    'Workflow Preset on a Restricted Machine with a plain Account', 'Workflow own rule on a Restricted Machine with a plain Account',
     'missing Provider', 'named Provider', 'named Provider inside a Session', 'named account and Pool with a Provider', 'unlendable account with a Provider', 'empty Pool with a Provider',
     'own Agent', 'own Agent with a key that computer’s owner shared', 'own Agent with somebody else’s key', 'own Agent that is gone', 'own Agent inside a Session', 'own Agent and named account inside a Session'] as const)(
-    'lends an encrypted Run only the sign-ins it uses (%s)', async variant => {
+    'carries the requester start content used by a Run (%s)', async variant => {
     const { sealConnectedAccountCatalogContentV1 } = await import('@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1');
     const { randomBytes } = await import('node:crypto');
     const { sealQualifiedConnectedAccountContentEnvelope } = await import('@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope');
     const { createProjectAccountRowCipherV1 } = await import('@happier-dev/protocol/projects/projectAccountRowCipherV1');
     const events: string[] = [];
-    const actionId = 'execution.run.start' as const;
+    const workflowPreset = variant.startsWith('Workflow Preset');
+    const plainRuleOnlyWorkflow = variant === 'Workflow own rule on a Restricted Machine with a plain Account';
+    const workflowStart = workflowPreset || plainRuleOnlyWorkflow;
+    const plainWorkflow = plainRuleOnlyWorkflow || variant === 'Workflow Preset on a Restricted Machine with a plain Account';
+    const fullWorkflow = variant === 'Workflow Preset on a Full Machine';
+    const workflowRunId = '3dd1f1f0-6d5a-4f0c-9d62-0f3f7a1c2b3d';
+    const actionId = workflowStart ? WORKFLOW_RUN_START_ACTION_ID_V1 : 'execution.run.start' as const;
     const secret = new Uint8Array(32).fill(23);
     const contentRoot = deriveAccountContentRootV2(secret);
     const sealing = { material: { type: 'contentRoot' as const, contentRoot }, randomBytes,
@@ -5979,7 +5998,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     const cliPreset = variant.startsWith('CLI Preset');
     const removedPresetAgent = variant === 'CLI Preset with a removed Agent';
     const namesPreset = cliPreset || variant.startsWith('named Preset');
-    const scoped = variant === 'named Preset on a Restricted Machine' || sharedPool || ownRestricted;
+    const scoped = variant === 'named Preset on a Restricted Machine' || workflowStart && !fullWorkflow || sharedPool || ownRestricted;
     const namesProvider = variant.endsWith(' Provider') || variant === 'named Provider inside a Session';
     const hasProvider = namesProvider && variant !== 'missing Provider';
     const providerId = 'pc_guest';
@@ -5998,9 +6017,9 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     const presetKey = formatSharedSavedSecretRefV1('guest-preset-key');
     const presetId = 'guest-run-preset';
     const launchProfile = ProfileRecordV1Schema.parse({ v: 1, id: presetId, enabled: true, promptStack: [],
-      secretBindings: cliPreset ? { RUN_TOKEN: presetKey } : {},
+      secretBindings: cliPreset || workflowPreset ? { RUN_TOKEN: presetKey } : {},
       definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id: presetId, name: 'Guest Run preset', createdAt: 1, updatedAt: 2,
-        ...(cliPreset ? { envVarRequirements: [{ name: 'RUN_TOKEN', kind: 'secret', required: true }] } : {}),
+        ...(cliPreset || workflowPreset ? { envVarRequirements: [{ name: 'RUN_TOKEN', kind: 'secret', required: true }] } : {}),
         ...(removedPresetAgent ? { connectedAccounts: [{
           purpose: { consumer: { pluginId: 'example.removed-agent', localId: 'removed' }, purpose: 'auth' },
           choice: { account: 'own' },
@@ -6015,7 +6034,30 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     const ownAgents = AcpCatalogRecordV1Schema.parse({ v: 1, definitions: ['mine', 'other'].map(id => ({ id, name: id, title: id,
       launch: { kind: 'command', command: `/guest/${id}` }, env: { MODE: { t: 'literal', v: 'quiet' },
         API_KEY: lender && id === 'mine' ? { t: 'savedSecret', secretId: sharedKey } : { t: 'literal', v: `${id}-key` } }, createdAt: 1, updatedAt: 1 })) });
-    const input = { ...(attached ? { sessionId: 'shared-session', ...(onDefault ? { childSelection: 'agentDefault' } : {}) } : { sessionId: null, cwd: '/tmp' }),
+    const input = workflowStart
+      ? {
+          runId: workflowRunId,
+          executionTarget: { kind: 'session' as const },
+          source: {
+            kind: 'inline' as const,
+            definition: {
+              version: 1 as const,
+              defaults: {},
+              blocks: [{
+                kind: 'action' as const,
+                id: 'start',
+                actionId: SESSION_SPAWN_NEW_ACTION_ID_V1,
+                input: {
+                  executionTarget: { kind: 'literal' as const, value: { serverId: homeIdentityId, machineId: 'alice-machine' } },
+                  directory: { kind: 'literal' as const, value: { kind: 'path' as const, path: '/tmp' } },
+                  ...(workflowPreset ? { profileId: { kind: 'literal' as const, value: presetId } } : {}),
+                  teamCredentialBindings: { kind: 'literal' as const, value: [] },
+                },
+              }],
+            },
+          },
+        }
+      : { ...(attached ? { sessionId: 'shared-session', ...(onDefault ? { childSelection: 'agentDefault' } : {}) } : { sessionId: null, cwd: '/tmp' }),
       intent: 'agent', backendTarget: variant.startsWith('own Agent')
         ? { kind: 'agent', identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' }, definitionId: variant === 'own Agent that is gone' ? 'gone' : 'mine' }
         : removedPresetAgent ? { kind: 'agent', identity: { pluginId: 'example.removed-agent', localId: 'removed' } }
@@ -6027,13 +6069,35 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       ...(both ? { connectedServices: namedWithPool } : unlendable ? { connectedServices: selection }
         : onDefault || namesPreset || namesProvider && !emptyWithProvider || variant.startsWith('own Agent') && !namesAccount ? {}
           : { connectedServices: namesAccount ? selection : pool }) };
-    const target = await home('e2ee', events, { originalOwnAction: actionId,
-      switchedRequesterInput: sharedPool ? expect.objectContaining({ intent: input.intent, instructions: input.instructions }) : input,
+    const workflowConfirmation = workflowStart
+      ? (await import('@happier-dev/protocol/workflows/actionsV1')).projectWorkflowRequesterConfirmationInputV1(
+        { actionId: WORKFLOW_RUN_START_ACTION_ID_V1, target: { kind: 'machine', machineId: 'alice-machine' }, requestId: 'request-1' }, input)
+      : undefined;
+    const ownActionRule = workflowStart ? (() => {
+      const binding = { v: 1 as const, automationId: 'own-start-rule', triggerId: 'before-session', triggerRevision: 1, triggerKind: 'action' as const };
+      const definition = { kind: 'action' as const, phase: 'before' as const, actionIds: [SESSION_SPAWN_NEW_ACTION_ID_V1], mode: 'notify' as const };
+      return { automationId: binding.automationId, triggerId: binding.triggerId, triggerRevision: binding.triggerRevision,
+        workflowId: 'own-start-workflow', workflowRevision: 1, ownerAccountId: 'bob', actionIds: definition.actionIds,
+        phase: definition.phase, mode: definition.mode,
+        ownDefinitionEnvelope: sealAutomationTriggerDefinitionStoredEnvelopeV1(plainWorkflow
+          ? { mode: 'plain', binding, definition }
+          : { mode: 'e2ee', ...sealing, binding, definition }) };
+    })() : undefined;
+    const credentials: StoredCredentials = { token: token(), credentialProvenance: 'stored_session',
+      encryption: plainWorkflow ? null : { type: 'legacy', secret } };
+    const sealCurrentness = workflowPreset && !plainWorkflow
+      ? await createAccountSealCurrentnessFixture(credentials, homeIdentityId) : undefined;
+    const target = await home(plainWorkflow ? 'plain' : 'e2ee', events, { originalOwnAction: actionId,
+      switchedRequesterInput: sharedPool && 'intent' in input
+        ? expect.objectContaining({ intent: input.intent, instructions: input.instructions }) : input,
       ...(ownRestricted ? { custodianAccountId: 'bob' as const } : {}),
       ...(sharedPool ? { teamPoolDiscovery: (value: unknown) => readSharedPoolDiscoveryFixture(value, service, withdrawnPool) } : {}),
       ...(scoped ? { machineAccessClass: 'restricted' as const, publishedMachineContent: true, sessionsWithoutSignIn: true,
-        scopedInstallation: { installation: { ...receiver.installation, accessClass: 'restricted' as const }, opener: receiver.opener } }
-        : { backgroundRunInstallation: receiver.installation }),
+        scopedInstallation: { installation: { ...receiver.installation, accessClass: 'restricted' as const }, opener: receiver.opener },
+        ...(workflowStart ? { workflowInstallation: { ...receiver.installation, accessClass: 'restricted' as const } } : {}) }
+        : { backgroundRunInstallation: receiver.installation,
+          ...(fullWorkflow ? { workflowInstallation: { ...receiver.installation, accessClass: 'full' as const } } : {}) }),
+      ...(ownActionRule ? { ownActionRule } : {}),
       ...(lender ? { requesterSavedSecrets: { resources: [{ resourceId: 'shared-key', encryptionMode: 'plain', recipientEnvelope: null,
         entry: { ref: sharedKey, source: 'shared_resource', relationship: 'recipient', ownerAccountId: lender, name: 'Shared', kind: 'token', revision: 1, materialStatus: 'ready',
           capabilities: { use: true, rename: false, rotate: false, manageAccess: false, delete: false } },
@@ -6044,13 +6108,15 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
         entry: { ref: providerKey, source: 'shared_resource', relationship: 'owner', ownerAccountId: 'bob', name: 'Provider key',
           kind: 'apiKey', revision: 1, materialStatus: 'ready', capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
         storedContent: { t: 'plain', v: { v: 1, name: 'Provider key', kind: 'apiKey', value: providerValue } } }] } } : {}),
-      ...(namesPreset ? { requesterSavedSecrets: { resources: [{ resourceId: 'guest-preset-key', encryptionMode: 'plain', recipientEnvelope: null,
+      ...(namesPreset || workflowPreset ? { requesterSavedSecrets: { resources: [{ resourceId: 'guest-preset-key', encryptionMode: 'plain', recipientEnvelope: null,
         entry: { ref: presetKey, source: 'shared_resource', relationship: 'owner', ownerAccountId: 'bob', name: 'Fixture key',
           kind: 'apiKey', revision: 1, materialStatus: 'ready', capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
         storedContent: { t: 'plain', v: { v: 1, name: 'Fixture key', kind: 'apiKey', value: 'fixture-preset-value' } } }] } } : {}),
       ...(attached ? { publishedMachineContent: true, sessionsWithoutSignIn: true } : {}),
-      switchedRequesterFingerprint: createLegacyAccountEncryptionCurrentnessFixture({ secret }).contentKeyFingerprint,
-      requesterSettingsCiphertext: sealAccountScopedBlobCiphertext({ kind: 'account_settings', ...sealing, payload: {} }),
+      ...(plainWorkflow ? { requesterPlainMemorySettings: { memoryUseInNewBots: false, memoryUseInNewSessions: false } }
+        : { switchedRequesterFingerprint: createLegacyAccountEncryptionCurrentnessFixture({ secret }).contentKeyFingerprint,
+          requesterSettingsCiphertext: sealAccountScopedBlobCiphertext({ kind: 'account_settings', ...sealing, payload: {} }) }),
+      sealCurrentness,
       onRequestPath: path => requestedPaths.push(path),
       restrictedProfile: { installationXWingPublicKey: receiver.installation.installationXWingPublicKey, observeGrants: async () => {},
         read: url => {
@@ -6095,7 +6161,6 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
           } }
           : undefined;
         } } });
-    const credentials: StoredCredentials = { token: token(), credentialProvenance: 'stored_session', encryption: { type: 'legacy', secret } };
     const externalActionTarget = { kind: 'machine', machineId: 'alice-machine' } as const;
     if (removedPresetAgent) {
       // The target Machine returns no Agent contribution. Preset preparation and refusal run in the real CLI.
@@ -6105,17 +6170,42 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       });
       onTestFinished(() => { projection.mockRestore(); });
     }
-    const serverId = configuration.activeServerId;
-    const invokesCli = cliPreset || ownRestricted || sharedPool && !withdrawnPool;
-    const result = invokesCli ? await createCliActionExecutorFromCredentials({
-      credentials, readCredentials: async () => credentials, serverId, serverIdentityId: homeIdentityId, serverApiUrl: target.url,
-    }).execute(actionId, input, { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
-      serverId, serverIdentityId: homeIdentityId, actionRequestId: 'request-1',
-      executionRunTargetMachineId: externalActionTarget.machineId, externalActionTarget })
-    : await dispatchOriginalAccountAction({
-      actionId, requestId: 'request-1', credentials, input, target: externalActionTarget,
-      serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId, authority: 'present_user',
-    });
+    const invokesCli = cliPreset || ownRestricted || sharedPool && !withdrawnPool || workflowStart;
+    const dispatch = async () => {
+      const serverId = configuration.activeServerId;
+      return invokesCli ? await createCliActionExecutorFromCredentials({
+        credentials, readCredentials: async () => credentials, serverId, serverIdentityId: homeIdentityId, serverApiUrl: target.url,
+      }).execute(actionId, input, { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
+        serverId, serverIdentityId: homeIdentityId, actionRequestId: 'request-1',
+        ...(workflowConfirmation ? { presentUserConfirmation: { actionId: WORKFLOW_RUN_START_ACTION_ID_V1, requestId: 'request-1', accountId: 'bob', serverId: homeIdentityId,
+          target: { kind: 'machine', machineId: 'alice-machine' }, inputDigest: workflowConfirmation.inputDigest } } : {}),
+        executionRunTargetMachineId: externalActionTarget.machineId, externalActionTarget })
+      : await dispatchOriginalAccountAction({
+        actionId, requestId: 'request-1', credentials, input, target: externalActionTarget,
+        serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId, authority: 'present_user',
+      });
+    };
+    const result = plainWorkflow ? await withConfiguredDaemonTestHome({ prefix: 'plain-workflow-start-',
+      env: { HAPPIER_ACTIVE_SERVER_ID: homeIdentityId, HAPPIER_SERVER_URL: target.url } }, async () => {
+      resetActiveAccountSettingsSnapshotForTests();
+      resetInMemoryAccountSettingsContextForTests();
+      onTestFinished(resetActiveAccountSettingsSnapshotForTests);
+      onTestFinished(resetInMemoryAccountSettingsContextForTests);
+      return await dispatch();
+    }) : await dispatch();
+    if (plainRuleOnlyWorkflow) {
+      expect(result).toMatchObject({ ok: false, errorCode: 'fixture_receipt' });
+      expect(events).toContain('dispatch');
+      const delivery = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
+      expect(delivery.executionAuthorization?.binding.actionId).toBe(WORKFLOW_RUN_START_ACTION_ID_V1);
+      return;
+    }
+    if (plainWorkflow) {
+      expect(result).toMatchObject({ ok: false, errorCode: 'requester_account_material_unavailable', effectAttempted: false,
+        error: 'Start this Workflow on your own computer to use its saved Presets.' });
+      expect(target.readReceived()).toBeUndefined();
+      return;
+    }
     if (removedPresetAgent) {
       expect(result).toMatchObject({ ok: false, errorCode: 'target_unavailable', effectAttempted: false,
         details: { reason: 'agent_contribution_unavailable', executionRunStart: { v: 1, runCreation: 'noRunCreated' } } });
@@ -6150,7 +6240,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       expect(requestedPaths.some(path => path?.startsWith('/v4/connect/qualified/')
         || path?.startsWith('/v1/account/entity-rows/connected-accounts/'))).toBe(false);
     }
-    expect(events).toContain('dispatch');
+    expect(events, JSON.stringify(result)).toContain('dispatch');
     const { envelope, executionAuthorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
     const address = { authorization: executionAuthorization, purpose: { kind: 'external_action' as const }, includeInvocation: true as const,
       machineId: 'alice-machine', installationId: 'alice-installation', serverIdentityId: homeIdentityId, installationXWing: installationXWingFixture(target.privateKey) };
@@ -6201,6 +6291,27 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       const selected = selectWorkflowStepProviderV1(opened?.runSignIns, model, { machineId: 'alice-machine', own: false });
       expect(selected?.ok && Object.values(selected.keys).includes(providerValue)).toBe(true);
       expect(JSON.stringify(target.readReceived()).includes(providerValue)).toBe(false);
+      return;
+    }
+    if (workflowPreset) {
+      const { openWorkflowStartEnvironmentsV1, selectRunStartEnvironmentV1 } = await import('@happier-dev/protocol/workflows/workflowRunSignInsV1');
+      const { readWorkflowRunLaunchProfileV1 } = await import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1');
+      const birth = scopedAccount?.restrictedWorkflowBirth?.birth ?? requesterAccount?.workflowRunBirth;
+      expect(readWorkflowRunLaunchProfileV1(birth, presetId)).toMatchObject({
+        id: presetId, extraEnvironmentVariables: [{ name: 'RUN_FIXTURE', value: 'guest-run-value' }],
+      });
+      const sealedContent = birth?.signIns?.startEnvironments;
+      if (typeof sealedContent !== 'string') throw new Error('Expected installation-sealed Workflow values');
+      const environments = await openWorkflowStartEnvironmentsV1({ sealedContent, recipientXWingSeed: receiver.recipientXWingSeed,
+        scope: { homeId: homeIdentityId, accountId: 'bob', runId: workflowRunId, installationId: 'alice-installation' } });
+      expect(selectRunStartEnvironmentV1(environments ?? undefined, { profileId: presetId })).toMatchObject({
+        values: { RUN_TOKEN: 'fixture-preset-value' },
+      });
+      expect(birth?.sessionStartRules).toEqual([{
+        automationId: 'own-start-rule', triggerId: 'before-session', triggerRevision: 1,
+        trigger: { kind: 'action', phase: 'before', actionIds: [SESSION_SPAWN_NEW_ACTION_ID_V1], mode: 'notify' },
+      }]);
+      expect(JSON.stringify(target.readReceived())).not.toContain('fixture-preset-value');
       return;
     }
     if (namesPreset) {

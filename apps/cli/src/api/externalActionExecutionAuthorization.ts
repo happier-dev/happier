@@ -1678,6 +1678,7 @@ export async function prepareOriginalAccountPendingSessionResume(input: Readonly
 async function readCliWorkflowChoices(input: Parameters<typeof readWorkflowRunApprovalProfileIdsV1>[0] & {
   machineId: string; custodianAccountId: string; serverHttpBaseUrl: string; credentials: StoredCredentials;
   accessClass: 'full' | 'restricted'; accountMode: 'plain' | 'e2ee'; plainGuest: boolean; isCurrent(): Promise<boolean>; signal?: AbortSignal;
+  carryRequesterLaunchChoices: boolean;
   originalLaunchChoices?: NonNullable<ReturnType<typeof openRunStartChoicesReceiptV1>>;
 }) {
   const { machineId, serverHttpBaseUrl, credentials, signal } = input;
@@ -1686,22 +1687,22 @@ async function readCliWorkflowChoices(input: Parameters<typeof readWorkflowRunAp
   const startEnvironments: RunStartEnvironmentV1[] = [];
   const launchProfiles = new Map<string, NonNullable<RunStartEnvironmentV1['launchProfile']>>();
   const launchChoices: RunStartChoiceV1[] = [];
-  if (input.accessClass === 'full') {
-    const selections = input.originalLaunchChoices?.filter(choice => 'selector' in choice)
-      ?? readWorkflowRunLaunchSelectionsV1(input).map(selector => ({ selector, sources: undefined }));
-    for (const { selector, sources } of selections) {
-      const prepared = await requester.prepareRunStartEnvironment({
-        launchProfileId: selector.profileId, secretReferenceOverlay: selector.secretReferenceOverlay,
-        ...('environmentVariables' in selector ? { environmentVariables: selector.environmentVariables } : {}),
-      }, sources);
-      if (!prepared) continue;
-      if (!prepared.ok) throw createActionExecuteFailureError(prepared);
-      const { values, launchProfile } = prepared.environment;
-      const selection = 'environmentVariableNames' in selector ? selector : projectRunStartEnvironmentSelectorV1(selector);
-      launchChoices.push({ selector: selection, sources: prepared.sources });
-      if (launchProfile) launchProfiles.set(launchProfile.id, launchProfile);
-      if (Object.keys(values).length) startEnvironments.push({ selection, values });
-    }
+  const selections = input.carryRequesterLaunchChoices
+    ? input.originalLaunchChoices?.filter(choice => 'selector' in choice)
+      ?? readWorkflowRunLaunchSelectionsV1(input).map(selector => ({ selector, sources: undefined }))
+    : [];
+  for (const { selector, sources } of selections) {
+    const prepared = await requester.prepareRunStartEnvironment({
+      launchProfileId: selector.profileId, secretReferenceOverlay: selector.secretReferenceOverlay,
+      ...('environmentVariables' in selector ? { environmentVariables: selector.environmentVariables } : {}),
+    }, sources);
+    if (!prepared) continue;
+    if (!prepared.ok) throw createActionExecuteFailureError(prepared);
+    const { values, launchProfile } = prepared.environment;
+    const selection = 'environmentVariableNames' in selector ? selector : projectRunStartEnvironmentSelectorV1(selector);
+    launchChoices.push({ selector: selection, sources: prepared.sources });
+    if (launchProfile) launchProfiles.set(launchProfile.id, launchProfile);
+    if (Object.keys(values).length) startEnvironments.push({ selection, values });
   }
   const choices = { ...input, launchProfiles: [...launchProfiles.values()] };
   const { roleIds } = readWorkflowRunSignInNeedsV1(choices);
@@ -2394,15 +2395,27 @@ async function prepareOriginalAccountAction(
       startRuns = restrictedWorkflow && foreign && mode.mode === 'e2ee' ? readWorkflowStartRunsV1(choices.request) : undefined;
       if (namedSessionIds.length) return { ...fail('requester_account_material_unavailable'),
         error: 'Start this Workflow from the App to use its named Sessions on this computer.' };
-      const sessionStartRules = fullGuestWorkflow ? await (async () => {
+      const launchRequest = { ...choices, request: choiceRequest };
+      const carryRequesterLaunchChoices = mode.mode === 'e2ee';
+      const plainGuest = foreign && mode.mode === 'plain';
+      const sessionStartRules = carryRequesterLaunchChoices ? await (async () => {
         const { readCliOwnActionRulesV1 } = await import('@/api/actionAutomations');
         return readCliOwnActionRulesV1({
           serverHttpBaseUrl: homeUrl, credentials: input.credentials, isCredentialCurrent: isCurrent,
         }, SESSION_SPAWN_NEW_ACTION_ID_V1, input.signal);
       })() : [];
-      workflowChoices = { ...await readCliWorkflowChoices({ ...choices, request: choiceRequest, originalLaunchChoices, machineId: machine.id,
+      if (plainGuest) {
+        const selections = readWorkflowRunLaunchSelectionsV1(launchRequest);
+        const omissions = [
+          ...(selections.some(selection => selection.profileId) ? ['saved Presets'] : []),
+          ...(selections.some(selection => selection.secretReferenceOverlay) ? ['saved variables'] : []),
+        ];
+        if (omissions.length) return { ...fail('requester_account_material_unavailable'),
+          error: `Start this Workflow on your own computer to use its ${omissions.join(' and ')}.` };
+      }
+      workflowChoices = { ...await readCliWorkflowChoices({ ...launchRequest, originalLaunchChoices, machineId: machine.id,
         credentials: input.credentials, serverHttpBaseUrl: homeUrl, custodianAccountId: machine.access.custodian.accountId,
-        accessClass: restrictedWorkflow ? 'restricted' : 'full', accountMode: mode.mode, plainGuest: foreign && mode.mode === 'plain',
+        accessClass: restrictedWorkflow ? 'restricted' : 'full', accountMode: mode.mode, plainGuest, carryRequesterLaunchChoices,
         isCurrent, signal: input.signal }),
         ...(sessionStartRules.length ? { sessionStartRules } : {}) };
     } catch (error) {
@@ -3240,20 +3253,24 @@ async function prepareOriginalAccountAction(
       const contentRoot = requesterStorage?.mode === 'e2ee' && 'contentRoot' in requesterStorage.material
         ? requesterStorage.material.contentRoot : undefined;
       if (!confirmation || !contentRoot || !startRecipient || !workflowChoices) return fail('requester_account_material_unavailable');
-      const { startEnvironments, launchChoices, launchProfiles, ...choices } = workflowChoices;
-      const birth = { ...createWorkflowRunBirthKeysV1({ contentRoot, dataKey: randomBytes(32),
-        homeId: root.serverIdentityId, runId: confirmation.runId, randomBytes }), ...choices };
+      const { startEnvironments, launchChoices, launchProfiles, launchFacts, roles, approvalProfiles,
+        sessionStartRules, signIns: lentSignIns } = workflowChoices;
+      const scope = { homeId: root.serverIdentityId, accountId: root.accountId, runId: confirmation.runId,
+        installationId: root.installationId };
+      const signIns = startEnvironments.length ? {
+        defaultsByAgentTargetKey: {}, accounts: [], ...lentSignIns,
+        startEnvironments: await sealWorkflowStartEnvironmentsV1({ environments: startEnvironments, scope,
+          recipientXWingPublicKey: startRecipient.installationXWing.publicKey, randomBytes }),
+      } : lentSignIns;
+      const materializedBirth = {
+        ...createWorkflowRunBirthKeysV1({ contentRoot, dataKey: randomBytes(32),
+          homeId: root.serverIdentityId, runId: confirmation.runId, randomBytes }),
+        launchFacts, approvalProfiles, ...(roles ? { roles } : {}), ...(sessionStartRules ? { sessionStartRules } : {}),
+        ...(signIns ? { signIns } : {}), ...(launchProfiles.length ? { launchProfiles } : {}),
+        ...(launchChoices.length ? { startChoicesReceipt: sealRunStartChoicesReceiptV1(contentRoot,
+          { ...root, runId: confirmation.runId }, launchChoices, randomBytes) } : {}) };
       if (fullGuestWorkflow) {
-        const scope = { homeId: root.serverIdentityId, accountId: root.accountId, runId: confirmation.runId,
-          installationId: root.installationId };
-        const signIns = startEnvironments.length ? {
-          defaultsByAgentTargetKey: {}, accounts: [], ...choices.signIns,
-          startEnvironments: await sealWorkflowStartEnvironmentsV1({ environments: startEnvironments, scope,
-            recipientXWingPublicKey: startRecipient.installationXWing.publicKey, randomBytes }),
-        } : choices.signIns;
-        workflowRunBirth = { ...birth, ...(signIns ? { signIns } : {}), ...(launchProfiles.length ? { launchProfiles } : {}),
-          ...(launchChoices.length ? { startChoicesReceipt: sealRunStartChoicesReceiptV1(contentRoot,
-            { ...root, runId: confirmation.runId }, launchChoices, randomBytes) } : {}) };
+        workflowRunBirth = materializedBirth;
       } else try {
         const { recipient } = await requireOwnAccountSelfBirthRoot({ credentials: input.credentials,
           currentness: await fetchAccountSealEncryptionCurrentness({ authorizationHeaders: headers,
@@ -3270,7 +3287,7 @@ async function prepareOriginalAccountAction(
           accountXWingPublicKey: encodeBase64(recipient.publicKey),
           accountXWingPublicKeyFingerprint: recipient.bindingFingerprint,
           ...(stepApprovalAccountMlDsa65Pk ? { stepApprovalAccountMlDsa65Pk } : {}),
-          birth,
+          birth: materializedBirth,
           ...(scopedWorkflowSources?.length ? { sources: scopedWorkflowSources } : {}),
           ...(replaySourceKey ? { replaySourceKey } : {}),
         };

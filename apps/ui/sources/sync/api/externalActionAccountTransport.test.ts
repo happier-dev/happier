@@ -8547,11 +8547,60 @@ it.each(['custodian', 'unrelated Account', 'encrypted occurrence replay'] as con
     homes.answer(serverId, actionPath, { body: {} });
     const discussionId = '7a7b8f43-55c8-4a7b-9f0c-6d2f7e1f4b10';
     const answersDiscussion = signer === 'custodian';
+    const presetId = 'guest-run-preset';
+    const presetValue = 'fixture-preset-value';
+    const startAction = (await import('@happier-dev/protocol/actions/actionIds')).SESSION_SPAWN_NEW_ACTION_ID_V1;
+    const rule = { kind: 'action' as const, phase: 'before' as const, actionIds: [startAction], mode: 'notify' as const };
+    const presetSource = answersDiscussion ? { kind: 'inline', definition: { version: 1, defaults: {}, blocks: [{
+        kind: 'action', id: 'start', actionId: startAction, input: {
+            executionTarget: { kind: 'literal', value: { serverId: homeId, machineId } },
+            directory: { kind: 'literal', value: { kind: 'path', path: '/tmp' } },
+            profileId: { kind: 'literal', value: presetId }, teamCredentialBindings: { kind: 'literal', value: [] },
+        },
+    }] } } : undefined;
+    if (presetSource) {
+        const { sealProfileRecordContentV1 } = await import('@happier-dev/protocol/profiles/profileRecordV1');
+        const { sealProfileTransferContentV1 } = await import('@happier-dev/protocol/profiles/profileTransferV1');
+        const { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } = await import('@happier-dev/protocol/automations/automationActionTriggerV1');
+        const { AutomationTriggerIdSchema } = await import('@happier-dev/protocol/automations/automationTriggerIdentity');
+        const { sealAutomationTriggerDefinitionStoredEnvelopeV1 } = await import('@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent');
+        const resourceId = 'guest-preset-key';
+        const ref = formatSharedSavedSecretRefV1(resourceId);
+        const sealing = { mode: 'e2ee' as const, randomBytes: getRandomBytes,
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+            material: { type: 'contentRoot' as const, contentRoot: deriveAccountContentRootV2(secret) } };
+        const profile = ProfileRecordV1Schema.parse({ v: 1, id: presetId, enabled: true, promptStack: [], secretBindings: { RUN_TOKEN: ref },
+            definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id: presetId, name: 'Guest Run preset', createdAt: 1, updatedAt: 2,
+                envVarRequirements: [{ name: 'RUN_TOKEN', kind: 'secret', required: true }],
+                extraEnvironmentVariables: [{ name: 'RUN_FIXTURE', value: 'guest-run-value' }] } },
+        });
+        homes.answer(serverId, `POST ${PROFILE_RECORD_READ_ROUTE_V1}`, { body: {
+            row: { status: 'present', revision: 4, content: sealProfileRecordContentV1({ ...sealing, record: profile }) },
+            transferControl: { status: 'present', revision: 1, content: sealProfileTransferContentV1({ ...sealing,
+                record: { v: 1, phase: 'active', sourceSettingsVersion: 0, migratedLogicalRevision: 0,
+                    inventory: [{ kind: 'account_row', id: presetId, revision: 4 }] } }) },
+        } });
+        homes.answer(serverId, 'GET /v1/account/saved-secrets/resources/materials', { body: { resources: [{
+            resourceId, encryptionMode: 'plain', recipientEnvelope: null,
+            storedContent: { t: 'plain', v: { v: 1, name: 'Fixture key', kind: 'apiKey', value: presetValue } },
+            entry: { ref, source: 'shared_resource', relationship: 'owner', ownerAccountId: captured.accountId,
+                name: 'Fixture key', kind: 'apiKey', revision: 1, materialStatus: 'ready',
+                capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
+        }] } });
+        const triggerId = AutomationTriggerIdSchema.parse('before-session');
+        homes.answer(serverId, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, { body: { v: 1, rows: [{
+            automationId: 'own-start-rule', triggerId, triggerRevision: 1, workflowId: 'own-start-workflow',
+            workflowRevision: 1, ownerAccountId: captured.accountId, actionIds: rule.actionIds, phase: rule.phase, mode: rule.mode,
+            ownDefinitionEnvelope: sealAutomationTriggerDefinitionStoredEnvelopeV1({ ...sealing,
+                binding: { v: 1, automationId: 'own-start-rule', triggerId, triggerRevision: 1, triggerKind: 'action' }, definition: rule }),
+        }] } });
+    }
 
     const result = await executeOriginalAccountActionTransport({ account: captured, accountMode: 'e2ee',
-        binding: root, authority: 'present_user', input: { runId, ...(answersDiscussion ? { origin: { kind: 'discussion',
+        binding: root, authority: 'present_user', input: { runId, ...(presetSource ? { executionTarget: { kind: 'session' } } : {}),
+            ...(answersDiscussion ? { origin: { kind: 'discussion',
             discussion: { serverId: homeId, discussionId }, addressingMessageId: 'question' },
-            inputs: { reviewRound: { reviewId: 'signed-review', roundOrdinal: 1 } } } : {}), source: { kind: 'inline',
+            inputs: { reviewRound: { reviewId: 'signed-review', roundOrdinal: 1 } } } : {}), source: presetSource ?? { kind: 'inline',
             ...(replay ? { sourceArtifactId: '5b0c0f7e-8f43-4a53-9f5f-0b2a7a4b8c11', replay: {
                 runId: replay.runId, intent: 'from_occurrence', fromOccurrencePath: { scope: [], blockId: 'check' },
                 sourceAttemptId: 'check-attempt',
@@ -8586,6 +8635,23 @@ it.each(['custodian', 'unrelated Account', 'encrypted occurrence replay'] as con
     expect(opened?.restrictedWorkflowBirth?.birth).toMatchObject({
         runDataKey: expect.any(String), dataEncryptionKey: expect.any(String), questionKey: expect.any(String),
     });
+    if (presetSource) {
+        const { readWorkflowRunLaunchProfileV1 } = await import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1');
+        const { openWorkflowStartEnvironmentsV1, selectRunStartEnvironmentV1 } = await import('@happier-dev/protocol/workflows/workflowRunSignInsV1');
+        const birth = opened?.restrictedWorkflowBirth?.birth;
+        expect(readWorkflowRunLaunchProfileV1(birth, presetId)).toMatchObject({
+            id: presetId, extraEnvironmentVariables: [{ name: 'RUN_FIXTURE', value: 'guest-run-value' }],
+        });
+        const sealedContent = birth?.signIns?.startEnvironments;
+        if (typeof sealedContent !== 'string') throw new Error('Expected installation-sealed Workflow values');
+        const environments = await openWorkflowStartEnvironmentsV1({ sealedContent,
+            recipientXWingSeed: installationXWingSeedFixture(installedEd.publicKey),
+            scope: { homeId, accountId: captured.accountId, runId, installationId },
+        });
+        expect(selectRunStartEnvironmentV1(environments ?? undefined, { profileId: presetId })).toMatchObject({ values: { RUN_TOKEN: presetValue } });
+        expect(birth?.sessionStartRules).toEqual([{ automationId: 'own-start-rule', triggerId: 'before-session', triggerRevision: 1, trigger: rule }]);
+        expect(JSON.stringify(executionAuthorization)).not.toContain(presetValue);
+    }
     if (replay) {
         if (!replay.runDataKey) throw new Error('Expected the encrypted replay fixture');
         expect(opened?.restrictedWorkflowBirth).toMatchObject({
