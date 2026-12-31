@@ -30,14 +30,14 @@ export async function runFailingTestWithRecorder(input: Readonly<{
     const directory = await mkdtemp(join(tmpdir(), 'happier-run-film-'));
     const path = join(directory, 'film.mp4');
     const storage = createWorkflowRunStorageClient(input);
-    let finishEncoding!: () => void;
-    const runSettled = new Promise<void>(resolve => { finishEncoding = resolve; });
+    let startUpload!: () => void;
+    // The test's result never waits for the upload, only for the finished recording.
+    const runSettled = new Promise<void>(resolve => { startUpload = resolve; });
     const recorder = createBrowserRecordingDaemonService({
         captureAdapters: [{
             captureKind: 'cdpScreencast',
             start: async () => ({ status: 'started' }),
             async stop() {
-                await runSettled;
                 await writeFile(path, input.bytes);
                 return { durationMs: 1000, byteSize: input.bytes.byteLength, frameCount: 12, fps: 12, mimeType: RECORDING_VIDEO_MIME_TYPE,
                     source: { kind: 'local-file', path, mimeType: RECORDING_VIDEO_MIME_TYPE }, cleanup: async () => { await rm(path); } };
@@ -89,7 +89,11 @@ export async function runFailingTestWithRecorder(input: Readonly<{
             resolveWorkspace: async () => ({ ok: true, workspace: { machineId: input.machineId, directory } }),
             publishTestFilm(params) {
                 publication = publishWorkflowTestFilm({ ...params, runId: input.runId, accountId: input.accountId,
-                    parentAttempt: 1, crypto: { mode: 'plain' }, writeFilm: storage.writeFilm });
+                    parentAttempt: 1, crypto: { mode: 'plain' },
+                    writeFilm: async (target, upload, bytes) => {
+                        if (upload.file) await runSettled;
+                        return storage.writeFilm(target, upload, bytes);
+                    } });
                 return publication;
             },
         });
@@ -109,11 +113,11 @@ export async function runFailingTestWithRecorder(input: Readonly<{
         };
         const result = await coordinator.run({ runId: input.runId, definition, inputs: {}, executionTarget: { kind: 'session' },
             authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } } });
-        finishEncoding();
+        startUpload();
         await publication;
         return { result, records: store.list() };
     } finally {
-        finishEncoding();
+        startUpload();
         await recorder.dispose();
         await rm(directory, { recursive: true, force: true });
     }

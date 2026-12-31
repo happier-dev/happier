@@ -193,8 +193,8 @@ it('stands at the end of a recording that stopped before the step, not at its st
 });
 
 it('grows into a big view that has the recording at the same moment, and gives it back on closing', async () => {
-  let shown!: { component: React.ComponentType<Record<string, unknown>>; props: Record<string, unknown>; onDismissRequest: (reason: 'shared') => boolean };
-  const show = vi.spyOn(Modal, 'show').mockImplementation(config => { shown = config as unknown as typeof shown; return 'big'; });
+  let shown!: Parameters<typeof Modal.show>[0];
+  const show = vi.spyOn(Modal, 'show').mockImplementation(config => { shown = config; return 'big'; });
   const hide = vi.spyOn(Modal, 'hide').mockImplementation(() => {});
   setReducedMotionPreferenceOverride(true);
   try {
@@ -221,7 +221,7 @@ it('grows into a big view that has the recording at the same moment, and gives i
     await act(async () => { inBig.props.onPress(); });
     expect(isSelected(screen, 'rename-2')).toBe(true);
     // Escape is the big view's own way back, never the page's.
-    expect(shown.onDismissRequest('shared')).toBe(false);
+    expect(shown.onDismissRequest?.('shared')).toBe(false);
     expect(report.onClose).not.toHaveBeenCalled();
     await vi.waitFor(() => expect(hide).toHaveBeenCalledWith('big'));
   } finally { show.mockRestore(); hide.mockRestore(); }

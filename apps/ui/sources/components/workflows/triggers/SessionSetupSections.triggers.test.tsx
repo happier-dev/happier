@@ -25,6 +25,7 @@ import {
   WorkflowRunAutomationSummariesRequestV1Schema,
   WorkflowRunAutomationSummariesResultV1Schema} from '@happier-dev/protocol/workflows/actionsV1';
 import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 
@@ -1364,7 +1365,10 @@ describe('the Session Info page Automations section', () => {
     }
     const savedInputs = () => {
       const recipe = rows[0]?.executionRecipe;
-      return recipe?.v === 2 && recipe.workflow.t === 'plain' ? recipe.workflow.v.inputs : undefined;
+      if (recipe?.v !== 2 || recipe.workflow.t !== 'plain') return undefined;
+      const workflow = recipe.workflow.v;
+      if (!isJsonObject(workflow)) return undefined;
+      return isJsonObject(workflow.inputs) ? workflow.inputs : undefined;
     };
     const flip = async (screen: Awaited<ReturnType<typeof renderScreen>>, next: boolean) => {
       await act(async () => { screen.findByTestId(TESTING)!.props.onValueChange(next); });

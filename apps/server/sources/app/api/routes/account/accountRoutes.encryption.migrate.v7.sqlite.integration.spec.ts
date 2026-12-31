@@ -124,6 +124,7 @@ import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { sealSessionOwnerDisplayEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionDisplayEnvelopesV1';
 
 import { openWorkflowInvocationFilmStoredEnvelopeV1, sealWorkflowInvocationFilmStoredEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+import type { WorkflowInvocationFilmV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { AccountEncryptionMigrateAutomationsInventoryResponseSchema } from '@happier-dev/protocol/account/encryptionMigrate';
 import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/run-cause';
@@ -1556,8 +1557,9 @@ describe("account encryption migration .7 SQLite matrix", () => {
             sha256: createHash("sha256").update(movie).digest("hex") };
         const path = workflowRunFileContentPath(accountId, runId, reference.blobId);
         const firstStorageKey = `workflow-runs/${reference.blobId}/${randomUUID()}`;
-        const film = kept ? { status: "kept", chapters: [], download: reference } as const :
-            { status: "dropped", reason: "passed" } as const;
+        const film: WorkflowInvocationFilmV1 = kept
+            ? { status: "kept", chapters: [], download: reference }
+            : { status: "dropped", reason: "passed" };
         if (kept) {
             const stored = preparePrivateBinaryContent(path, { t: "plain", v: movie.toString("base64") }).stored;
             await privateFiles.writePrivateFile(firstStorageKey, stored);

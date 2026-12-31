@@ -65,6 +65,7 @@ import { createWorkflowAccountRunActionOwner } from '@happier-dev/protocol/actio
 import { WorkflowRunListResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { projectTriageEntryAutomationSubjectV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
+import type { CreatePluginInstallationPublisherHeader } from '../../../../cli/src/plugins/installations/publisherProof';
 
 import { ACCOUNT_RECOVERY_HISTORY_PATH_V1, AccountRecoveryHistoryReadResponseV1Schema } from '@happier-dev/protocol/auth/accountRecoveryRotation';
 import { openAccountRecoveryHistoryV1 } from '@happier-dev/protocol/auth/recoveryHistoryV1';
@@ -1038,11 +1039,12 @@ describe("Workflow Run live Team access (real SQLite)", () => {
             if (authKind === 'composed') {
                 const { runFailingTestWithRecorder } = await import('../../../../cli/src/daemon/workflows/workflowRunFilm.testkit');
                 const serverHttpBaseUrl = await app.listen({ host: '127.0.0.1', port: 0 });
+                const createPublisherHeader: CreatePluginInstallationPublisherHeader = request => createSignedPluginInstallationPublisherHeader({
+                    ...request, keyPair, machineId: machine.id, installationId: machine.installationId!, nonce: crypto.randomUUID(),
+                });
                 const run = await runFailingTestWithRecorder({ serverHttpBaseUrl,
                     token: credential.authorization.slice('Bearer '.length), bytes, accountId: owner.id, runId,
-                    machineId: machine.id, createPublisherHeader: request => createSignedPluginInstallationPublisherHeader({
-                        ...request, keyPair, machineId: machine.id, installationId: machine.installationId!, nonce: crypto.randomUUID(),
-                    }),
+                    machineId: machine.id, createPublisherHeader,
                 });
                 expect(run.result).toMatchObject({ state: 'failed' });
                 expect(run.records).toEqual(expect.arrayContaining([
@@ -1066,7 +1068,7 @@ describe("Workflow Run live Team access (real SQLite)", () => {
             }
             const receipt = await app.inject({ method: 'POST', url: WORKFLOW_RUN_STORAGE_HTTP_PATH,
                 headers: await bearer(owner.id), payload: { operation: 'invocations.get', runId, invocationId } });
-            let downloadableId = fileId;
+            let downloadableId: string = fileId;
             if (authKind === 'composed') {
                 const envelope = parseWorkflowStoredContentEnvelopeV1(receipt.json().invocation.filmEnvelope);
                 if (!envelope) throw new Error('Film receipt missing');
