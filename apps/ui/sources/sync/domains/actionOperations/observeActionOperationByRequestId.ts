@@ -29,6 +29,8 @@ type RequestObservation = Readonly<{
     requesterScopedLookup?: true;
     /** Keep following an issued request after its exact lookup returns no operation. */
     waitForPublication?: boolean;
+    /** A successful exact miss on the initial recovery read or a reconnect read. */
+    onRecoveryMiss?: (signal: AbortSignal) => Promise<'settled' | 'observe'>;
     /** A domain may publish its own request change when the controller cannot push to this Account. */
     subscribeToPublication?: (wake: () => void) => () => void;
     operationId?: never;
@@ -48,6 +50,7 @@ export function observeActionOperation(input: OperationObservation & (
     return new Promise(resolve => {
         let finished = false;
         let reading = false;
+        let recoveryWake = Boolean(input.requestIdentity && input.onRecoveryMiss);
         let activeWaitOperationId: string | null = null;
         let changedWhileReading = false;
         let rereadAfterUnknown = false;
@@ -94,6 +97,14 @@ export function observeActionOperation(input: OperationObservation & (
                     if (retained && !isActionOperationTerminal(retained.state) && input.stopAt?.(retained)) {
                         finish(retained, retainedComplete);
                         return;
+                    }
+                    if (!retained && page.items.length === 0 && recoveryWake && input.onRecoveryMiss) {
+                        recoveryWake = false;
+                        if (await input.onRecoveryMiss(readController.signal) === 'settled') {
+                            finish(null);
+                            return;
+                        }
+                        if (finished) return;
                     }
                     // A missing operation leaves the outcome unknown. Discovery-only callers can present recovery now.
                     if (!retained && (page.items.length > 0 || input.waitForPublication === false)) {
@@ -178,7 +189,10 @@ export function observeActionOperation(input: OperationObservation & (
         if (finished) { releaseObservation(); return; }
         releases.push(releaseObservation);
         const wake = () => { void read(); };
-        releases.push(subscribeMachineRpcRecovery({ ...input, expectedAccountId: input.accountId }, wake));
+        releases.push(subscribeMachineRpcRecovery({ ...input, expectedAccountId: input.accountId }, () => {
+            recoveryWake = Boolean(input.requestIdentity && input.onRecoveryMiss);
+            wake();
+        }));
         const releasePublication = input.requestIdentity && input.subscribeToPublication?.(wake);
         if (releasePublication) {
             if (finished) releasePublication();

@@ -4,18 +4,20 @@ import { execFileSync } from 'node:child_process';
 import { delimiter, join } from 'node:path';
 import nacl from 'tweetnacl';
 import { expect, it, vi } from 'vitest';
-import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
+import { ActionIdSchema, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { resolveApprovalRequestApproveAdmission } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { normalizeActionsSettingsV1, setActionApprovalOverride } from '@happier-dev/protocol/actions/actionSettings';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { computeActionReviewDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
+import { bindPresentUserActionConfirmationV1 } from '@happier-dev/protocol/actions/executor/approvalReview';
+import { projectDeploymentReviewedCandidateV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
 import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecutionAuthorizationV1Schema,
     ExternalActionRequestEnvelopeV1Schema, parseExternalActionResponseEnvelopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER } from '@happier-dev/protocol/actions/externalActionHttpTransportV1';
 import { EnvironmentSecretLaunchAdmissionInputV1Schema, computeEnvironmentSecretLaunchAdmissionDigestV1 } from '@happier-dev/protocol/deployments/environmentSecretLaunchAdmissionV1';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
-import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { projectExternalActionRequesterInvocationV1, sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
 import { PluginConnectedAccountAuthenticationV2Schema } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { DeploymentEnvironmentCreateResultV1Schema, DeploymentEnvironmentGetResultV1Schema, DeploymentTargetLinkResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
@@ -58,11 +60,12 @@ import { stubUndiciFetch } from '@/testkit/http/stubUndiciFetch';
 import { captureSessionLaunchControlMetadata, createSessionMetadata } from '@/agent/runtime/createSessionMetadata';
 import { manifest as railwayManifest } from '../../../../packages/plugins/deploy-railway/src/manifest';
 import { PLUGIN_MANIFEST as railwayAccountManifest } from '../../../../packages/plugins/machine-railway/src/manifest';
-import { DEPLOYMENT_ROLLBACK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { manifest as vercelManifest } from '../../../../packages/plugins/deploy-vercel/src/manifest';
 import { PLUGIN_MANIFEST as vercelAccountManifest } from '../../../../packages/plugins/machine-vercel/src/manifest';
 import { registerQualifiedConnectedAccountCredentialRoutesV4 } from '../../../server/sources/app/api/routes/connect/qualifiedConnectedAccounts/registerQualifiedConnectedAccountCredentialRoutesV4';
+import { registerAutomationV3Routes } from '../../../server/sources/app/api/routes/automations/registerAutomationV3Routes';
 import { registerAutomationActionIndexRoutes } from '../../../server/sources/app/api/routes/automations/registerAutomationActionIndexRoutes';
 import { sessionRoutes } from '../../../server/sources/app/api/routes/session/sessionRoutes';
 import { auth } from '../../../server/sources/app/auth/auth';
@@ -88,7 +91,25 @@ it.skipIf(process.platform !== 'linux').each([
     ['own-server', 'deployments.environments.create', 'same'],
     ['own-server', 'deployments.templates.instantiate', 'distinct'],
     ['own-server', 'deployments.environments.create', 'distinct'],
-] as const)('reviews %s %s with a %s-Account requester', async (target, actionId, accountCase) => {
+] as const)('reviews %s %s with a %s-Account requester', (target, actionId, accountCase) =>
+    exerciseReviewParity(target, actionId, accountCase));
+
+it.skipIf(process.platform !== 'linux')('joins the same approved POST replay during and after Own Server Deploy',
+    () => exerciseReviewParity('own-server', DEPLOYMENT_DEPLOY_ACTION_ID_V1, 'distinct', true), 120_000);
+
+async function exerciseReviewParity(
+    target: 'own-server' | 'vercel' | 'railway',
+    actionId: ActionId,
+    accountCase: 'same' | 'distinct',
+    replayApprovedPost = false,
+) {
+    const replay = replayApprovedPost ? {
+        reachedTransition: Promise.withResolvers<void>(),
+        releaseTransition: Promise.withResolvers<void>(),
+        verified: Promise.withResolvers<void>(),
+        transitionHeld: false,
+        verifyingToken: undefined as string | undefined,
+    } : undefined;
     const railway = target === 'railway';
     const combined = actionId === 'deployments.templates.instantiate' || actionId === 'deployments.environments.create';
     const targetManifest = railway ? railwayManifest : vercelManifest;
@@ -108,6 +129,12 @@ it.skipIf(process.platform !== 'linux').each([
             app.resolveCurrentSessionMachine = async ({ accountId, sessionId }: { accountId: string; sessionId: string }) =>
                 accountId === actorAccountId && sessionId === activeSession?.id ? activeSession.machineId : null;
             app.addHook('preHandler', async request => {
+                if (replay && !replay.transitionHeld && request.method === 'POST'
+                    && request.routeOptions.url === '/v1/deployments/environments/:environmentId/deployments/:deploymentId/transitions') {
+                    replay.transitionHeld = true;
+                    replay.reachedTransition.resolve();
+                    await replay.releaseTransition.promise;
+                }
                 const authorization = signedRoot;
                 if (!combined || signedReview || !authorization || request.method !== 'POST'
                     || !request.routeOptions.url?.endsWith('/secret-launch-admission')
@@ -138,6 +165,11 @@ it.skipIf(process.platform !== 'linux').each([
             });
             app.addHook('onResponse', (request, reply, done) => {
                 const route = request.routeOptions.url;
+                if (replay?.verifyingToken && request.method === 'POST'
+                    && route === '/v1/actions/:actionId/execution-authorization/verify' && reply.statusCode === 200
+                    && request.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER] === replay.verifyingToken) {
+                    replay.verified.resolve();
+                }
                 const signIn = (request.headers.authorization ?? '').replace(/^Bearer /, '');
                 if (route && signIn && isOtherComputerSignIn(signIn))
                     machineSignInRequests.push({ method: request.method, route, status: reply.statusCode });
@@ -151,6 +183,7 @@ it.skipIf(process.platform !== 'linux').each([
             sessionRoutes(app);
             registerQualifiedConnectedAccountCredentialRoutesV4(app);
             registerAutomationActionIndexRoutes(app);
+            if (replay) registerAutomationV3Routes(app);
         },
         dbProvider: process.env.HAPPIER_DB_PROVIDER === 'postgres' ? 'postgres' : 'sqlite',
     });
@@ -488,6 +521,99 @@ it.skipIf(process.platform !== 'linux').each([
                     domainBindings: [{ templateDomainId: 'TELEMETRY', hostname: 'telemetry.example.test' }],
                     firstTargetLink: { machines: [{ machineId: home.machineId, installationId: home.installationId }] } };
         }
+        const machine = { kind: 'machine', machineId: home.machineId } as const;
+        const pressMountedDeployment = async (requestId: string) => {
+            // Use the mounted press's plain Home envelope and signed requester
+            // carrier. The real daemon builds the review the browser presents.
+            const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId, target: machine, input });
+            const mint = await post(bindExternalActionExecutionAuthorizationHttpPathV1(actionId), { v: 1, machineId: home.machineId, envelope });
+            expect(mint.status).toBe(200);
+            const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(await mint.json());
+            const context = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+                runtimeAccountId: actor.id, serverId: home.serverId, serverIdentityId: home.serverId,
+                actionRequestId: requestId, externalActionTarget: machine } as const;
+            const executionAuthorization = sealExternalActionRequesterAccountContextV1({ authorization,
+                credentials: await encodeRequesterCredentials(machineCredentials), purpose: { kind: 'external_action' },
+                ...installationRecipientFixture(home.keys), randomBytes: nacl.randomBytes,
+                invocation: { surface: context.surface, caller: context.actionCaller, authority: context.authority },
+            });
+            const response = await post(`/v1/actions/${actionId}`, { v: 1, machineId: home.machineId, envelope, executionAuthorization });
+            expect(response.status).toBe(200);
+            const openedPress = parseExternalActionResponseEnvelopeV1(await response.json());
+            if (openedPress?.requestId !== requestId || openedPress.actionId !== actionId) throw new Error('Unbound mounted press response');
+            return { envelope, authorization, context, press: openedPress.execution };
+        };
+
+        if (replay) {
+            const { envelope, authorization, context, press } = await pressMountedDeployment(randomUUID());
+            expect(press).toMatchObject({ ok: false, errorCode: 'action_interactive_review_required' });
+            if (press.ok) throw new Error('Mounted press omitted the review');
+            const { review, reviewDigest } = readRecord(press.details);
+            const reviewedDeploymentInput = readRecord(review).actionArgs;
+            const candidate = projectDeploymentReviewedCandidateV1(reviewedDeploymentInput);
+            if (!candidate || typeof reviewDigest !== 'string') throw new Error('Mounted press omitted the reviewed candidate');
+            const approvedRequestId = randomUUID();
+            const approvedEnvelope = ExternalActionRequestEnvelopeV1Schema.parse({ ...envelope, requestId: approvedRequestId });
+            const approvedMint = await post(bindExternalActionExecutionAuthorizationHttpPathV1(actionId), {
+                v: 1, machineId: home.machineId, envelope: approvedEnvelope,
+                deploymentReview: { candidate, originalAuthorizationToken: authorization.token },
+            });
+            const approvedMintBody = await approvedMint.json();
+            expect(approvedMint.status, JSON.stringify(approvedMintBody)).toBe(200);
+            const approvedAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse(approvedMintBody);
+            const confirmed = bindPresentUserActionConfirmationV1(actionId, input, { ...context, actionRequestId: approvedRequestId },
+                reviewDigest, reviewedDeploymentInput);
+            const invocation = projectExternalActionRequesterInvocationV1({ actionId, context: confirmed, target: machine,
+                account: { accountId: actor.id, serverId: home.serverId, serverIdentityId: home.serverId } });
+            if (!invocation?.presentUserConfirmation) throw new Error('The approved request omitted its confirmation');
+            const approvedPost = { v: 1, machineId: home.machineId, envelope: approvedEnvelope,
+                executionAuthorization: sealExternalActionRequesterAccountContextV1({ authorization: approvedAuthorization,
+                    credentials: await encodeRequesterCredentials(machineCredentials), purpose: { kind: 'external_action' },
+                    ...installationRecipientFixture(home.keys), randomBytes: nacl.randomBytes, invocation,
+                }),
+            };
+            const sendApprovedPost = async () => {
+                const response = await post(`/v1/actions/${actionId}`, approvedPost);
+                const body = await response.json();
+                expect(response.status, JSON.stringify(body)).toBe(200);
+                const opened = parseExternalActionResponseEnvelopeV1(body);
+                if (!opened) throw new Error('The approved POST returned an invalid response envelope');
+                return opened;
+            };
+            const receipts = () => db.deployment.findMany({ where: { environmentId: address.environmentId },
+                select: { id: true, requestKey: true, state: true } });
+
+            const first = sendApprovedPost();
+            let receiptId: string;
+            let during: ReturnType<typeof sendApprovedPost>;
+            try {
+                await Promise.race([replay.reachedTransition.promise, first.then(result => {
+                    throw new Error(`The first approved POST returned before the receipt transition: ${JSON.stringify(result)}`);
+                })]);
+                const running = await receipts();
+                expect(running).toEqual([{ id: expect.any(String), requestKey: input.requestKey, state: 'queued' }]);
+                receiptId = running[0].id;
+
+                // Verify the second request at the daemon's signed Home boundary while the first is still held.
+                replay.verifyingToken = approvedAuthorization.token;
+                during = sendApprovedPost();
+                await Promise.race([replay.verified.promise, during.then(result => {
+                    throw new Error(`The concurrent POST returned before its authorization was verified: ${JSON.stringify(result)}`);
+                })]);
+                expect(await receipts()).toEqual(running);
+            } finally {
+                replay.releaseTransition.resolve();
+            }
+
+            const [settled, concurrentReplay] = await Promise.all([first, during]);
+            expect(settled).toMatchObject({ requestId: approvedRequestId, actionId,
+                execution: { ok: true, result: { ok: true, environmentId: address.environmentId, deploymentId: receiptId, state: 'succeeded' } } });
+            expect(concurrentReplay).toEqual(settled);
+            expect(await sendApprovedPost()).toEqual(settled);
+            expect(await receipts()).toEqual([{ id: receiptId, requestKey: input.requestKey, state: 'succeeded' }]);
+            return;
+        }
+
         const agentId = `${REQUESTER_ACCOUNT_MCP_AGENT_PLUGIN.manifest.id}/reader`;
         const api = await runWithServerHttpBaseUrl(home.baseUrl, () => ApiClient.create(machineCredentials));
         const row = await runWithServerHttpBaseUrl(home.baseUrl, () => api.getOrCreateSession({
@@ -523,29 +649,12 @@ it.skipIf(process.platform !== 'linux').each([
         sessionBootstrap = requester.admitted;
         cleanup.push(() => requester.admitted.dispose());
         const requestId = randomUUID();
-        const machine = { kind: 'machine', machineId: home.machineId } as const;
         let mountedRole: ReturnType<typeof ExternalActionExecutionAuthorizationV1Schema.parse>['binding']['admittedMachineRole'];
         let press: NonNullable<ReturnType<typeof parseExternalActionResponseEnvelopeV1>>['execution'] | undefined;
         if (!combined) {
-            // Use the mounted press's plain Home envelope and signed requester
-            // carrier. The real daemon builds the review the browser presents.
-            const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId, target: machine, input });
-            const mint = await post(bindExternalActionExecutionAuthorizationHttpPathV1(actionId), { v: 1, machineId: home.machineId, envelope });
-            expect(mint.status).toBe(200);
-            const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(await mint.json());
-            const context = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
-                runtimeAccountId: actor.id, serverId: home.serverId, serverIdentityId: home.serverId,
-                actionRequestId: requestId, externalActionTarget: machine } as const;
-            const executionAuthorization = sealExternalActionRequesterAccountContextV1({ authorization,
-                credentials: await encodeRequesterCredentials(machineCredentials), purpose: { kind: 'external_action' },
-                ...installationRecipientFixture(home.keys), randomBytes: nacl.randomBytes,
-                invocation: { surface: context.surface, caller: context.actionCaller, authority: context.authority },
-            });
-            const response = await post(`/v1/actions/${actionId}`, { v: 1, machineId: home.machineId, envelope, executionAuthorization });
-            expect(response.status).toBe(200);
-            const openedPress = parseExternalActionResponseEnvelopeV1(await response.json());
-            if (openedPress?.requestId !== requestId || openedPress.actionId !== actionId) throw new Error('Unbound mounted press response');
-            press = openedPress.execution;
+            const mounted = await pressMountedDeployment(requestId);
+            const { authorization } = mounted;
+            press = mounted.press;
             mountedRole = authorization.binding.admittedMachineRole;
             if (!press.ok && press.errorCode === 'action_interactive_review_required') {
                 // Compare fresh preparations of the same invocation in this
@@ -679,4 +788,4 @@ it.skipIf(process.platform !== 'linux').each([
         try { for (const dispose of cleanup.reverse()) await dispose(); }
         finally { vi.unstubAllEnvs(); reloadConfiguration(); }
     }
-});
+}

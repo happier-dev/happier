@@ -223,7 +223,7 @@ import { isDeploymentDatabaseStatementWriteAdmissionV1, isDeploymentReadCarrierA
 import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_REVIEWED_CHILD_HEADER,
 } from '@happier-dev/protocol/actions/externalActionApi';
 
-import { DEPLOYMENT_BACKUP_HISTORY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_BACKUP_HISTORY_ACTION_ID_V1, DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { isDeploymentBackupNativeAdmissionV1, projectDeploymentNativeAdmissionV1,
     type DeploymentBackupNativeAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
 
@@ -284,7 +284,10 @@ export type UiActionSentRequest = {
         requestKey?: ExternalActionInvocationMaterialV2;
     }>;
 };
+export type ResendReviewedDeploy = (signal: AbortSignal) => Promise<ActionExecuteResult>;
+
 type DeploymentReviewTransport = Readonly<{
+    onLostReviewedDeployResponse?: (resend: ResendReviewedDeploy) => void;
     responseRecovery?: UiActionResponseRecovery;
     deploymentReview?: ExternalActionExecutionAuthorizationRequestV1['deploymentReview'];
     onDeploymentCandidateAuthorized?: (token: string) => void;
@@ -3439,6 +3442,16 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         credentialKey: resolveAuthCredentialsScopeKey(account.credentials),
     }) : undefined;
     const initial = await settleSync(await issue(account, params.signal, params.onTransportIssued));
+    if (params.onLostReviewedDeployResponse && binding.actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1
+        && params.deploymentReview && params.invocation?.presentUserConfirmation?.reviewDigest
+        && !initial.ok && initial.effectAttempted !== false && isActionOutcomeUnknownErrorCodeV1(initial.errorCode)) {
+        // Reuse the issued envelope, requester carrier and reviewed authorization as one packet.
+        params.onLostReviewedDeployResponse(async signal => {
+            account.assertCurrent();
+            signal.throwIfAborted();
+            return settleSync(await issue(account, signal));
+        });
+    }
     if (scopedStartRecovery && scopedStartLifetime && !initial.ok && initial.effectAttempted !== false
         && isActionOutcomeUnknownErrorCodeV1(initial.errorCode)) {
         if (!scopedStartLifetime.isCurrent()) return initial;
@@ -4134,6 +4147,7 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
         input: preparedSpawnInput ?? projectPortableActionHomeInput(foreignInput ? foreignInput.input : params.input, account), authority: params.authority,
         ...(workflowPlacement ? { workflowPlacement } : {}),
         ...(params.deploymentReview ? { deploymentReview: params.deploymentReview } : {}),
+        ...(params.onLostReviewedDeployResponse ? { onLostReviewedDeployResponse: params.onLostReviewedDeployResponse } : {}),
         ...(params.responseRecovery ? { responseRecovery: params.responseRecovery } : {}),
         ...(params.sentRequest ? { sentRequest: params.sentRequest } : {}),
         ...(params.recoverScopedSessionStart ? { recoverScopedSessionStart: params.recoverScopedSessionStart } : {}),

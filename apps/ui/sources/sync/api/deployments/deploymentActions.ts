@@ -44,7 +44,7 @@ import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/s
 import { getActionSpec, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
 import { admitPresentUserConfirmationV1 } from '@happier-dev/protocol/actions/executor/approvalReview';
 import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
-import { executeOriginalAccountMachineAction, projectPortableActionHomeInput } from '@/sync/api/externalActionAccountTransport';
+import { executeOriginalAccountMachineAction, projectPortableActionHomeInput, type ResendReviewedDeploy } from '@/sync/api/externalActionAccountTransport';
 import { SERVER_UNREACHABLE_ERROR_CODE } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { requestHomeDomain } from '@/sync/api/home/homeServerActionTransport';
@@ -229,10 +229,11 @@ function hasAcknowledgedTeardownOutcome(details: unknown): boolean {
     return accepted !== undefined && 'state' in accepted && accepted.state === 'outcome_unknown';
 }
 
-/** Recover this issued native request's retained result without replaying its effect. */
+/** Follow this issued native request to its owner's result. */
 export async function recoverUiDeploymentActionResult(params: Readonly<{
     account: LazyActionAccountContext; actionId: string; input: unknown; machineId: string;
     requestId: string; context: ActionExecutorContext; execution: ActionExecuteResult;
+    resendReviewedDeploy?: ResendReviewedDeploy;
 }>): Promise<ActionExecuteResult> {
     const { account, actionId, input, machineId, requestId, context, execution } = params;
     if (execution.ok || !isDeploymentActionIdV1(actionId)) return execution;
@@ -253,6 +254,8 @@ export async function recoverUiDeploymentActionResult(params: Readonly<{
     const wireInput = isRollout ? projectPortableActionHomeInput(input, account) : input;
     const rollout = isRollout ? DeploymentActionInputSchemasV1[actionId].safeParse(wireInput) : undefined;
     const environmentId = rollout?.success ? rollout.data.environmentId : undefined;
+    const { resendReviewedDeploy } = params;
+    let replayed: ActionExecuteResult | undefined;
     try {
         const operation = await withActionAccountRequestSignal(account, context.signal, signal => observeActionOperationByRequestId({
             serverId: account.serverId, accountId: account.accountId, machineId, signal,
@@ -260,6 +263,15 @@ export async function recoverUiDeploymentActionResult(params: Readonly<{
             // A lost reply can precede publication, and a Team controller can be outside the requester's direct RPC scope.
             ...(isRollout ? { requesterScopedLookup: true } : {}),
             waitForPublication: isRollout,
+            ...(resendReviewedDeploy ? {
+                onRecoveryMiss: async readSignal => {
+                    const answer = await resendReviewedDeploy(readSignal);
+                    if (!answer.ok && (isActionOutcomeUnknownErrorCodeV1(answer.errorCode)
+                        || answer.errorCode === SERVER_UNREACHABLE_ERROR_CODE)) return 'observe';
+                    replayed = answer;
+                    return 'settled';
+                },
+            } : {}),
             ...(environmentId === undefined ? {} : {
                 // A shared controller's operation snapshots belong to the controller Account.
                 // Home receipt completion wakes the requester's exact read without borrowing that scope.
@@ -269,7 +281,7 @@ export async function recoverUiDeploymentActionResult(params: Readonly<{
             }),
         }));
         account.assertCurrent();
-        if (!operation) return execution;
+        if (!operation) return replayed ?? execution;
         const terminal = readActionOperationTerminalResultV1(operation);
         if (!terminal) return execution;
         if (!terminal.ok) return terminal;

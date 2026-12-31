@@ -1827,8 +1827,10 @@ function deferActionPort<T>(create: () => T): () => T {
     const requestId = context.actionRequestId ?? randomUUID();
     const presentation = registerMachineSudoPrompt(accountContext, args.actionId, context, requestId);
     if (presentation) await presentation;
+    let resendReviewedDeploy: import('@/sync/api/externalActionAccountTransport').ResendReviewedDeploy | undefined;
     const issued = await executeOriginalAccountMachineAction({ account: accountContext,
       actionId: args.actionId, input: relayInput, machineId,
+      ...(args.deploymentReview ? { onLostReviewedDeployResponse: resend => { resendReviewedDeploy = resend; } } : {}),
       ...(recovery ? { responseRecovery: recovery } : {}),
       requestId,
       actionCaller: context.actionCaller,
@@ -1844,7 +1846,7 @@ function deferActionPort<T>(create: () => T): () => T {
       authority: context.authority, signal: context.signal,
       ...(context.onTransportIssued ? { onTransportIssued: context.onTransportIssued } : {}) });
     const execution = await recoverUiDeploymentActionResult({ account: accountContext, actionId: args.actionId, input: args.input,
-      machineId, requestId, context, execution: issued });
+      machineId, requestId, context, execution: issued, resendReviewedDeploy });
     if (recovery) return settleRecoveredRollback(execution);
     if (execution.ok && args.actionId === 'machines.agents.install.cancel') {
       const cancellation = DaemonAgentInstallCancelResponseSchema.safeParse(execution.result);

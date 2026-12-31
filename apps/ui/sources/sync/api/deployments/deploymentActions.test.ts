@@ -1,7 +1,7 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
-import { ACTION_OPERATION_RPC_METHODS_V2, ActionOperationSnapshotV1Schema } from '@happier-dev/protocol/actions/operations/v1';
+import { ACTION_OPERATION_RPC_METHODS_V2, ActionOperationListV2RequestSchema, ActionOperationSnapshotV1Schema } from '@happier-dev/protocol/actions/operations/v1';
 import { readDeploymentActionOperationRequestIdV1, DeploymentTargetLinkCreateIntentInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { Platform } from 'react-native';
@@ -2187,6 +2187,118 @@ it.each(['catalog Create', 'Deploy after reinstall'] as const)(
         } finally {
             controller.abort();
             await run;
+        }
+    });
+
+it.each(['lost before Home', 'admitted before publication', 'finished offline'] as const)(
+    'recovers the exact approved Deploy POST (%s)', async scenario => {
+        const writer = requireAccount();
+        const detail = createDeploymentEnvironmentDetailV1();
+        const machineId = detail.environment.controllerMachineId;
+        const actionId = 'deployments.deploy';
+        const actionPath = `/v1/actions/${actionId}`;
+        const mintPath = bindExternalActionExecutionAuthorizationHttpPathV1(actionId);
+        const input = { serverId: writer.serverIdentityId, environmentId: detail.environment.id, targetLinkId: 'target' };
+        const result = DeploymentActionOutputSchemasV1[actionId].parse({ ok: true, environmentId: detail.environment.id,
+            revision: 2, deploymentId: 'retained-deploy', deploymentRevision: 2, state: 'succeeded' });
+        homes.answer(serverId, `GET /v1/deployments/environments/${detail.environment.id}`, { body: {
+            ok: true, environment: detail.environment, targetLinks: detail.targetLinks.map(item => item.targetLink),
+        } });
+        const effect = vi.fn(() => result);
+        let admitted: ReturnType<typeof effect> | undefined;
+        let approvedRequestId: string | undefined;
+        const reviewDigest = 'R'.repeat(43);
+        await answerControllerAction(actionId, machineId, (_received, transport) => {
+            const publication = transport.authorization.binding.deploymentCandidatePublication;
+            if (!publication) throw new Error('Expected the Home deployment candidate');
+            if (publication.reviewed) {
+                expect(transport.invocation.presentUserConfirmation).toMatchObject({ actionId, reviewDigest, requestId: transport.requestId });
+                approvedRequestId = transport.requestId;
+                admitted ??= effect();
+                return admitted;
+            }
+            return { actionArgs: { ...input, ...content, contentArtifactId: publication.contentArtifactId },
+                preview: { summary: 'Deploy this revision' } };
+        }, response => response === result ? null : { errorCode: 'action_interactive_review_required', error: 'Review required',
+            effectAttempted: false, details: { review: response, reviewDigest } }, { id: detail.environment.projectSourceId, revision: 1 });
+        const { pushRuntimeFetchOverlay } = await import('@/utils/system/runtimeFetch');
+        const approvedPosts: string[] = [];
+        let confirmed = false;
+        const releaseFetch = pushRuntimeFetchOverlay(next => async (request, init) => {
+            if (!confirmed || new URL(String(request)).pathname !== actionPath) return next(request, init);
+            expect(typeof init?.body).toBe('string');
+            approvedPosts.push(String(init?.body));
+            if (approvedPosts.length === 1) {
+                if (scenario !== 'lost before Home') await next(request, init);
+                throw new TypeError('Failed to fetch');
+            }
+            if (scenario === 'lost before Home' && approvedPosts.length === 2) {
+                await next(request, init);
+                throw new TypeError('Failed to fetch');
+            }
+            return next(request, init);
+        });
+        const reads: string[] = [];
+        let reconnected = false;
+        let operationRequestId: string | undefined;
+        operationSocketBoundary = installDisconnectedServerSocketBoundary(socket => {
+            configureConnectedServerSocketBoundary(socket);
+            socket.emitWithAck = vi.fn<typeof socket.emitWithAck>(async (_event, request: SocketRpcRequestPayload) => {
+                reads.push(request.method);
+                if (request.method === `${machineId}:${ACTION_OPERATION_RPC_METHODS_V2.list}`) {
+                    const { requestIdentity } = ActionOperationListV2RequestSchema.parse(request.params);
+                    if (!requestIdentity) throw new Error('Expected the requester-scoped Deploy lookup');
+                    expect(requestIdentity.actionId).toBe(actionId);
+                    operationRequestId = requestIdentity.requestId;
+                    if (scenario !== 'admitted before publication' && !reconnected) throw new TypeError('Failed to fetch');
+                    const items = scenario === 'finished offline' ? [terminalOperation(requestIdentity.requestId)] : [];
+                    return { ok: true, result: { items, nextCursor: null } };
+                }
+                expect(request.method).toBe(`${machineId}:${ACTION_OPERATION_RPC_METHODS_V2.get}`);
+                if (!operationRequestId) throw new Error('Expected a requester-scoped lookup before the exact read');
+                return { ok: true, result: { kind: 'found', operation: terminalOperation(operationRequestId) } };
+            });
+        }, { serverUrl: writer.endpointUrl, token: writer.credentials.token });
+        const controller = new AbortController();
+        const confirm = vi.fn(async () => { confirmed = true; return true; });
+        const executor = (await import('@/sync/ops/actions/defaultActionExecutor')).createDefaultActionExecutor({ presentUserActionConfirmation: confirm });
+        const run = executor.execute(actionId, input, { ...uiHost, serverId, expectedAccountId: writer.accountId, signal: controller.signal });
+        let settled: Awaited<typeof run> | undefined;
+        void run.then(response => { settled = response; });
+        try {
+            if (scenario !== 'admitted before publication') {
+                await vi.waitFor(() => expect(reads).toContain(`${machineId}:${ACTION_OPERATION_RPC_METHODS_V2.list}`));
+                expect(approvedPosts).toHaveLength(1);
+                reconnected = true;
+                publishHomeAccountChange(serverId, undefined, { source: 'connected' });
+            }
+            if (scenario === 'lost before Home') {
+                await vi.waitFor(() => expect(effect).toHaveBeenCalledTimes(1));
+                const priorReads = reads.length;
+                publishHomeAccountChange(serverId, undefined, { deploymentReceiptCompletions: [{
+                    projectSourceId: detail.environment.projectSourceId, environmentId: input.environmentId, deploymentId: 'retained-deploy',
+                    completion: { revision: 2, state: 'succeeded', occurredAt: 4 },
+                }] });
+                await vi.waitFor(() => expect(reads.length).toBeGreaterThan(priorReads));
+                expect(approvedPosts).toHaveLength(2);
+                publishHomeAccountChange(serverId, undefined, { source: 'connected' });
+            }
+            await vi.waitFor(() => expect(settled).toMatchObject({ ok: true, result }));
+            expect(confirm).toHaveBeenCalledTimes(1);
+            expect(effect).toHaveBeenCalledTimes(1);
+            expect(approvedPosts).toHaveLength(scenario === 'finished offline' ? 1 : scenario === 'lost before Home' ? 3 : 2);
+            expect(new Set(approvedPosts).size).toBe(1);
+            expect(homes.requestsFor(mintPath)).toHaveLength(2);
+            expect(operationRequestId).toBe(approvedRequestId);
+        } finally {
+            controller.abort();
+            await run;
+            releaseFetch();
+        }
+        function terminalOperation(requestId: string) {
+            return ActionOperationSnapshotV1Schema.parse({ version: 1, operationId: 'wizard-operation', revision: 2, actionId, requestId,
+                state: 'succeeded', scope: { accountId: writer.accountId, machineId }, title: 'Deploy', createdAt: 1, startedAt: 1,
+                settledAt: 2, cancellation: 'supported', result });
         }
     });
 
