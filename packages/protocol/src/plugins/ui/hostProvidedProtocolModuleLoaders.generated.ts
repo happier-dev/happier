@@ -3942,6 +3942,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/workflows/workflowMachineCommandInputV1': () => require('@happier-dev/protocol/workflows/workflowMachineCommandInputV1'),
     '@happier-dev/protocol/workflows/workflowMetricAnomalyV1': () => require('@happier-dev/protocol/workflows/workflowMetricAnomalyV1'),
     '@happier-dev/protocol/workflows/workflowMetricSeriesV1': () => require('@happier-dev/protocol/workflows/workflowMetricSeriesV1'),
+    '@happier-dev/protocol/workflows/workflowNamedSessionIdsV1': () => require('@happier-dev/protocol/workflows/workflowNamedSessionIdsV1'),
     '@happier-dev/protocol/workflows/workflowOperationErrorCodeV1': () => require('@happier-dev/protocol/workflows/workflowOperationErrorCodeV1'),
     '@happier-dev/protocol/workflows/workflowPaidWorkActionV1': () => require('@happier-dev/protocol/workflows/workflowPaidWorkActionV1'),
     '@happier-dev/protocol/workflows/workflowPluginSourceContractV1': () => require('@happier-dev/protocol/workflows/workflowPluginSourceContractV1'),
