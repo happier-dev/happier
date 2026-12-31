@@ -42,7 +42,9 @@ function fixture(encryption: AdmittedAutomationAccountEncryptionV1) {
     resolveEncryption: async () => encryption, randomBytes: (length) => new Uint8Array(length).fill(1),
     newId: () => `id-${++nextId}`, resolveWorkflow: async () => ({ definition }),
     resolveSession: async () => ({ project: { machineId: 'machine-one', directory: '/repo' }, nativeGoalOwner: false }),
-    pullRequests: { listLinks: async () => linked ? [{ provider: 'github', ...pullRequest }] : [],
+    pullRequests: { listLinks: async () => linked ? [{
+      provider: 'github', ...pullRequest, url: `https://github.com/${pullRequest.repository}/pull/${pullRequest.number}`,
+    }] : [],
       attach: async () => { linked = true; }, removeTrigger: async () => undefined },
     automations: {
       list: async () => ({ automations: row ? [row] : [], nextCursor: null }), get: async () => row,
@@ -66,10 +68,15 @@ function fixture(encryption: AdmittedAutomationAccountEncryptionV1) {
         if (!row) throw new Error('Missing row');
         written = input;
         const current = row;
-        row = { ...current, enabled: input.enabled, templateVersion: current.templateVersion + 1, executionRecipe: input.executionRecipe ?? current.executionRecipe,
+        const updated: AutomationDefinitionDetail = { ...current, enabled: input.enabled, templateVersion: current.templateVersion + 1,
+          executionRecipe: input.executionRecipe ?? current.executionRecipe,
+          assignments: input.assignments.map(({ machineId, enabled = true, priority = 0 }) => ({
+            machineId, enabled, priority, updatedAt: 1,
+          })),
           triggers: input.triggers.map((item) => {
             if (item.kind !== 'existing') throw new Error('Unexpected new trigger');
-            const old = current.triggers.find((trigger) => trigger.id === item.triggerId)!;
+            const old = current.triggers.find((trigger) => trigger.id === item.triggerId);
+            if (!old || (old.kind !== 'prComment' && old.kind !== 'ciFailed')) throw new Error('Unexpected stored trigger');
             if (item.trigger !== undefined) {
               if (item.trigger.kind !== 'prComment' && item.trigger.kind !== 'ciFailed') throw new Error('Unexpected trigger');
               return AutomationTriggerDetailSchema.parse({ ...old, kind: item.trigger.kind, revision: old.revision + 1,
@@ -77,9 +84,8 @@ function fixture(encryption: AdmittedAutomationAccountEncryptionV1) {
                 triggerDefinitionEnvelope: JSON.stringify(storedEnvelope(current.id, old.id, old.revision + 1, item.trigger)) });
             }
             let envelope = item.triggerDefinitionEnvelope;
-            if (!envelope && item.enabled !== undefined && encryption.witness.mode === 'plain'
-              && (old.kind === 'prComment' || old.kind === 'ciFailed')) {
-              const binding = { v: 1 as const, automationId: row!.id, triggerId: AutomationTriggerIdSchema.parse(old.id),
+            if (!envelope && item.enabled !== undefined && encryption.witness.mode === 'plain') {
+              const binding = { v: 1 as const, automationId: current.id, triggerId: old.id,
                 triggerRevision: old.revision, triggerKind: old.kind };
               const opened = openAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'plain', binding,
                 envelope: JSON.parse(old.triggerDefinitionEnvelope) });
@@ -91,7 +97,8 @@ function fixture(encryption: AdmittedAutomationAccountEncryptionV1) {
               enabled: item.enabled ?? old.enabled,
               ...(envelope ? { triggerDefinitionEnvelope: JSON.stringify(envelope) } : {}) };
           }) };
-        return row;
+        row = updated;
+        return updated;
       },
     },
   };
@@ -123,21 +130,32 @@ describe('Account PR trigger private content', () => {
     const f = fixture(modes[0]!);
     const retained = new Set<string>();
     let machineId = 'machine-one';
+    const writeFailure = outcome === 'refused'
+      ? Object.assign(new Error('denied'), { response: { status: 403 } })
+      : new Error('lost_receipt');
     const host = createAccountWorkflowTriggerActions({ ...f.params,
       resolveSession: async () => ({ project: { machineId, directory: '/repo' }, nativeGoalOwner: false }),
       workflowRequesterCustody: {
         retain: async ({ scopeId, machineId }) => { retained.add(`${scopeId}/${machineId}`); },
         retire: async ({ scopeId, machineId }) => { retained.delete(`${scopeId}/${machineId}`); },
       },
-      automations: { ...f.params.automations, reconcile: async () => {
-        throw Object.assign(new Error('write_failed'), outcome === 'refused' ? { response: { status: 403 } } : {});
+      automations: { ...f.params.automations, reconcile: async (...args) => {
+        const [, input] = args;
+        const triggerId = f.row().triggers[0]?.id;
+        expect(input.assignments.map(assignment => assignment.machineId)).toEqual(['machine-two']);
+        expect(retained.has(`${triggerId}/machine-two`)).toBe(true);
+        if (outcome === 'unconfirmed') await f.params.automations.reconcile(...args);
+        throw writeFailure;
       } },
     });
     const added = await host.sessionAdd({ sessionId: 'session-one', target: { kind: 'inline', definition },
       trigger: { kind: 'prComment', enabled: true, pullRequest } });
     machineId = 'machine-two';
     await expect(host.update({ automationId: added.set.automationId, triggerId: added.triggerId!, expectedRevision: added.set.revision,
-      patch: { enabled: true } })).rejects.toBeDefined();
+      patch: { enabled: true, project: { machineId, directory: '/repo' } } })).rejects.toBe(writeFailure);
+    expect(f.row().assignments.map(assignment => assignment.machineId)).toEqual([
+      outcome === 'unconfirmed' ? 'machine-two' : 'machine-one',
+    ]);
     expect(retained.has(`${added.triggerId}/machine-one`)).toBe(true);
     expect(retained.has(`${added.triggerId}/machine-two`)).toBe(outcome === 'unconfirmed');
   });
