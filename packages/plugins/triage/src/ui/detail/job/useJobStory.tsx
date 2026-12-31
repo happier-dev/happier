@@ -1,12 +1,11 @@
 import * as React from 'react';
 import { BrandMark, RelationList, Stack, Text, usePluginHostApi, useSurfaceContext, type TaskStatusCategory } from '@happier-dev/plugin-ui';
-import { PIECE_GROUP_ORDER, type PieceGroup } from '@happier-dev/plugin-ui/components';
 import { renderTriageAssigneeFace, useTriageSelfAssigneeLabel } from '@happier-dev/triage-sources/ui';
 import type { TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 import type { TriageTaskRelationInJobV1 } from '../taskFields.js';
 import type { TriageDetailRefresh } from '../useTriagePostMutationRow.js';
 import { openTriageLinkedEntry } from '../../navigation/openLinkedEntry.js';
-import { buildTriageJobContext, phaseNeighbours, projectJobInventoryRemoval, type TriageJobModel, type TriageJobPiece, type TriageJobTask } from './jobModel.js';
+import { phaseNeighbours, type TriageJobModel, type TriageJobPiece, type TriageJobTask } from './jobModel.js';
 import type { TriageOwnTaskDeleteArrival } from '../../taskDraftHandoff.js';
 import { useArrivedTaskDeletion } from './useHeldTaskDeletion.js';
 import { useTriageJobEditing, type TriageJobEditing } from './JobEditing.js';
@@ -14,7 +13,7 @@ import { useTriageJobEdits } from './useTriageJobEdits.js';
 import { TriageJobSubTasks, TriageJobViewSwitch, type TriageJobFilterV1, type TriageJobViewV1 } from './JobSubTasks.js';
 import { TriageJobQuietRow } from './JobRows.js';
 import { TriageJobTop } from './JobTop.js';
-import type { TriageJobRead } from './useTriageJob.js';
+import { emptyPhaseModel, type TriageJobRead } from './useTriageJob.js';
 import { useTriageJobStartHere } from './JobStart.js';
 import { TRIAGE_JOB_GROUP_STATUS, triageJobPhaseTally, triageJobTaskStatus, useTriageJobWords, type TriageJobDoer } from './jobWords.js';
 
@@ -56,7 +55,7 @@ type StoryProps = Readonly<{
   /** Receives the menu entries of the opened Task; empty once it has none. */
   onMenu?: (items: readonly TriageJobMenuItem[]) => void;
   /** Receives what sends a deletion the page still holds back, for the page's own writes beside the job. */
-  settleDeletion?: React.RefObject<((nextDeleteTitle?: string) => Promise<unknown>) | undefined>;
+  settleDeletion?: React.RefObject<TriageJobEditing['settleDeletion'] | undefined>;
   prepareOwnAccept?: React.RefObject<TriageJobEditing['prepareOwnAccept'] | undefined> | undefined;
   refreshOwnYes?: TriageDetailRefresh | undefined;
   ownDelete?: TriageOwnTaskDeleteArrival | undefined;
@@ -69,24 +68,17 @@ type StoryProps = Readonly<{
  */
 export function TriageJobStory(props: StoryProps): React.ReactElement {
   const { read } = props;
-  const { key, parent, job, path } = read;
+  const { key, parent, job, path } = read.shown;
   const model = React.useMemo(() => {
-    const phase = read.model !== null ? undefined : parent?.phases.find(candidate => candidate.key === key);
-    return read.model ?? (phase === undefined || phase.task === null ? null : emptyPhaseModel(phase.task, parent!));
-  }, [key, parent, read.model]);
+    const phase = read.shown.model !== null ? undefined : parent?.phases.find(candidate => candidate.key === key);
+    return read.shown.model ?? (phase === undefined || phase.task === null ? null : emptyPhaseModel(phase.task, parent!));
+  }, [key, parent, read.shown.model]);
   const shown = model ?? job;
   const showStory = shown !== null && key !== null;
   const { ownDelete, entryRef } = props;
   useArrivedTaskDeletion(showStory ? undefined : ownDelete, entryRef, read, undefined);
   return shown === null || key === null ? <>{props.children(null)}</>
     : <JobStory {...props} shown={shown} model={model} around={parent} path={path} activity={read.activity} entryKey={key} />;
-}
-
-const NONE_REMOVED: readonly string[] = Object.freeze([]);
-
-function emptyPhaseModel(root: TriageJobTask, job: TriageJobModel): TriageJobModel {
-  return { root, phases: [], pieces: [], complete: job.complete,
-    counts: Object.fromEntries(PIECE_GROUP_ORDER.map(group => [group, 0])) as Record<PieceGroup, number> };
 }
 
 function JobStory(props: StoryProps & Readonly<{
@@ -127,17 +119,9 @@ function JobStory(props: StoryProps & Readonly<{
   const start = useTriageJobStartHere();
   const seeCanStart = React.useCallback(() => { setView('list'); setFilter('can_start'); }, []);
 
-  const { lastRead } = props.read;
-  // While Undo can still take a deletion back, the page shows the job without it; the Home still has it.
-  const [removed, setRemoved] = React.useState<readonly string[]>(NONE_REMOVED);
-  const projected = React.useMemo(() => lastRead === undefined || removed.length === 0 ? null
-    : buildTriageJobContext(projectJobInventoryRemoval(lastRead, removed), props.entryRef, { activity }),
-  [activity, lastRead, props.entryRef, removed]);
-  const model = projected === null ? props.model
-    : projected.model ?? (props.model === null ? null : emptyPhaseModel(props.model.root, props.model));
-  const shown = model ?? projected?.job ?? props.shown;
-  const around = projected?.parent ?? props.around;
-  const whole = around ?? projected?.job ?? props.read.job ?? shown;
+  const { lastRead, setRemoved } = props.read;
+  const { model, shown, around } = props;
+  const whole = around ?? props.read.shown.job ?? shown;
   const edits = useTriageJobEdits(model, sourceInstanceId, props.onApplied);
   const editing = useTriageJobEditing(edits, words, around ?? shown, {
     entryKey, lastRead, onApplied: props.onApplied, setRemoved, activity, ownYesJob: props.read.job, refreshOwnYes: props.refreshOwnYes,

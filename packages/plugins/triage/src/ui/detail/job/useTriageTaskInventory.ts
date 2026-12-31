@@ -22,8 +22,12 @@ export function useTriageTaskInventory(key: string | null, presented = true, onB
   }>>();
   const current = retained?.authority === authority ? retained : undefined;
   const active = visible && (key !== null || (carry && current !== undefined));
-  const refreshCurrent = useRef<() => Promise<void>>(undefined);
-  const retry = useCallback(() => { void refreshCurrent.current?.(); }, []);
+  const refreshCurrent = useRef<Readonly<{ authority: typeof authority; run: () => Promise<TaskList | undefined> }>>(undefined);
+  const refresh = useCallback(async () => {
+    const current = refreshCurrent.current;
+    return current !== undefined && current.authority === authority ? current.run() : undefined;
+  }, [authority]);
+  const retry = useCallback(() => { void refresh(); }, [refresh]);
   const refreshUnansweredEntry = useEffectEvent(() => onBroadChange?.());
   useEffect(() => {
     if (!active) return;
@@ -62,6 +66,7 @@ export function useTriageTaskInventory(key: string | null, presented = true, onB
       setRetained(prior => ({ authority, list: list ?? (prior?.authority === authority ? prior.list : undefined),
         pending: false, failed: failure !== null, firstReadFailure: initialFailure }));
       if (refreshRequested) { refreshRequested = false; void refresh(); }
+      return list;
     };
 
     if (watchChanges && data !== null) void data.watchAccountData({ kind: 'internalTasks' }, change => {
@@ -73,7 +78,7 @@ export function useTriageTaskInventory(key: string | null, presented = true, onB
         if (signal.aborted) watch.dispose();
         else subscription = watch;
       }).catch(() => { /* An unavailable push adapter leaves the admitted read usable. */ });
-    refreshCurrent.current = () => refresh(true);
+    refreshCurrent.current = { authority, run: () => refresh(true) };
     void refresh();
     return () => { refreshCurrent.current = undefined; controller.abort(); reading?.abort(); subscription?.dispose(); };
   }, [active, authority, data, host, watchChanges]);
@@ -82,8 +87,8 @@ export function useTriageTaskInventory(key: string | null, presented = true, onB
   const pending = active && (current?.pending ?? true);
   const failed = current?.failed === true;
   const firstReadFailure = current?.firstReadFailure;
-  return useMemo(() => ({ authority, list, pending, failed, firstReadFailure, retry }),
-    [authority, list, pending, failed, firstReadFailure, retry]);
+  return useMemo(() => ({ authority, list, pending, failed, firstReadFailure, retry, refresh }),
+    [authority, list, pending, failed, firstReadFailure, retry, refresh]);
 }
 
 export type TriageTaskInventory = ReturnType<typeof useTriageTaskInventory>;

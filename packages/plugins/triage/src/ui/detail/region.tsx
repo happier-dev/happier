@@ -2386,8 +2386,10 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
       disabled={detail?.kind !== 'ready'} reading={detail?.kind === 'reading'} onApplied={completePostMutation}>{(task) => {
       const detailBody = renderDetailBody(task);
       const inJobStart = (page: React.ReactNode) => (
-        <TriageJobStartScope model={job.model} sourceInstanceId={selected?.sourceInstanceId ?? ''} canStart={selected !== null && task.edit !== null}
-          disabledReason={startDisabledReason} configuredActions={props.actions}>{page}</TriageJobStartScope>
+        <TriageJobStartScope model={job.shown.model} sourceInstanceId={selected?.sourceInstanceId ?? ''} canStart={selected !== null && task.edit !== null}
+          disabledReason={startDisabledReason} configuredActions={props.actions}
+          settleDeletion={() => settleJobDeletion.current?.(undefined, { keepUnrelatedNotice: true })}
+          refreshStartModel={job.refreshStartModel}>{page}</TriageJobStartScope>
       );
       // A Task by itself, not a job or a part of one: its menu is the one the page's own head draws.
       const ordinaryTask = isTask && job.model === null && (!isInternalTaskReferenceV1(row.entryRef) || task.relations.subTasks === null);
@@ -2434,7 +2436,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
           {...(handover === undefined || task.edit === null || task.edit.disabled ? {} : { handover })}
           startDisabledReason={startDisabledReason}
           jobLead={task.complete != null || startedStillReading || (isInternalTaskReferenceV1(row.entryRef) && terminalTask) ? null
-            : job.model !== null ? { model: job.model, isPhase: job.path.length > 0 }
+            : job.shown.model !== null ? { model: job.shown.model, isPhase: job.path.length > 0 }
               : taskStart !== 'first' || (isInternalTaskReferenceV1(row.entryRef) && task.relations.subTasks !== null) ? null : undefined}
           {...(task.reopen == null || task.relations.subTasks !== null ? {} : { leadAction: <Action.Control
             action={task.reopen.action} controller={task.reopen.controller} variant="secondary" size="small" icon="refresh"

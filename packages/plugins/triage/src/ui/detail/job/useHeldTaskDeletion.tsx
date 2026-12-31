@@ -52,14 +52,14 @@ export function useHeldTaskDeletion({ entryKey, lastRead, onApplied, presented =
     pending.current = null;
     setNotice(null);
   }, []);
-  const settleDeletion = React.useCallback(async (nextDeleteTitle?: string) => {
+  const settleDeletion = React.useCallback(async (nextDeleteTitle?: string, options?: { keepUnrelatedNotice?: true }) => {
     const successor = nextDeleteTitle !== undefined;
     if (successor && waiting.current) {
       setNotice({ title: text('plugins.triage.tasks.job.stillThere', '“{name}” is still there', { name: nextDeleteTitle }), stopped: CHANGED });
       return false;
     }
     if (successor) waiting.current = true;
-    retireNotice();
+    if (pending.current !== null || options?.keepUnrelatedNotice !== true) retireNotice();
     try { await deleted.current; return true; }
     finally { if (successor) waiting.current = false; }
   }, [retireNotice, text]);

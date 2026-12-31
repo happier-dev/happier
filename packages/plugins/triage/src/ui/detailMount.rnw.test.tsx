@@ -98,7 +98,7 @@ import {
     TriageReobserveEntryResultV1Schema,
 } from '../actions/reobserveEntryProtocol.js';
 import { readTriageEntryDetail } from '../actions/readEntryDetail.js';
-import { createTestkitSourceSessionRelations, readTestkitSourceSessionLinks } from '../sessions/testkit/entrySessionTestkit.test-support.js';
+import { createTestkitSourceSessionRelations, readTestkitSourceSessionLinks, testkitTriageActionId } from '../sessions/testkit/entrySessionTestkit.test-support.js';
 import { listTriagePinnedEntries, setTriageEntryPinned } from '../actions/userMarks.js';
 import { reobserveTriageEntry } from '../actions/reobserveEntry.js';
 import { findConfiguredSourceInstanceRow, readExactConfiguredSourceInstanceRow } from '../corpus/configuration/administerConfiguredSourceInstance.js';
@@ -1081,7 +1081,7 @@ async function mountShell(
         accountData?: boolean;
         beforeSourceRosterQuery?: () => Promise<void>;
         watchAccountData?: PluginUiDataClient['watchAccountData'];
-        detailHost?: Pick<PluginUiTestkitHostHandlers, 'openSurface' | 'openNewSession' | 'presentActionFailure'> & {
+        detailHost?: Pick<PluginUiTestkitHostHandlers, 'openSurface' | 'openNewSession' | 'presentActionFailure' | 'selectActionInput'> & {
             executeAction?: (request: PluginUiTestkitExecuteActionInput) => Promise<JsonValue | undefined>;
         };
         pinnedEntryIds?: readonly string[];
@@ -1281,6 +1281,7 @@ async function mountShell(
                     runtime: 'waiting', operational: 'ready',
                     workStatus: { state: 'ready', bucket: 'idle', tone: 'neutral', attentionType: null, word: 'Ready' }, pendingPermissions: [],
                 })),
+                selectActionInput: options.detailHost?.selectActionInput,
                 presentActionFailure: options.detailHost?.presentActionFailure,
                 notify: async (notification) => { options.onNotification?.(notification); },
                 diagnostic: ({ data }) => { options.onDiagnostic?.(data); },
@@ -5504,6 +5505,7 @@ async function openGraphPage(taskGraph: TaskGraphFixture, id: string, options: {
     explicitOpen?: () => boolean;
     executeAction?: (request: PluginUiTestkitExecuteActionInput) => Promise<JsonValue | undefined>;
     presentActionFailure?: PluginUiTestkitHostHandlers['presentActionFailure'];
+    selectActionInput?: PluginUiTestkitHostHandlers['selectActionInput'];
     subPath?: string;
     scope?: ReturnType<typeof createTriageEphemeralSharedScopeFixture>;
     holdDelete?: true | (() => boolean | void);
@@ -5536,6 +5538,7 @@ async function openGraphPage(taskGraph: TaskGraphFixture, id: string, options: {
         onHarness: options.onHarness,
         detailHost: { executeAction: options.executeAction, presentActionFailure: options.presentActionFailure,
             ...(options.openNewSession === undefined ? {} : { openNewSession: options.openNewSession }),
+            selectActionInput: options.selectActionInput,
             ...(options.onOpenTaskGraphDestination === undefined ? {} : {
             openSurface: ({ subPath }) => { if (subPath !== undefined) options.onOpenTaskGraphDestination?.(subPath); },
         }) },
@@ -6433,6 +6436,101 @@ async function pressGraphMenu(shell: PluginUiTestkit, label: string) {
     await pressGraphButton(shell, 'More actions');
     await pressGraphChoice(label);
 }
+
+function graphStarts(graph: TaskGraphFixture, deletedId: string) {
+    const starts: Array<{ task: string; version: number | undefined; deletes: number }> = [];
+    const host = {
+        selectActionInput: async () => ({ kind: 'serverStartDraft', draft: {
+            executionTarget: { serverId: graph.viewer.serverId, machineId: 'machine-a' },
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.test.agent', localId: 'agent' } },
+            directory: { kind: 'path', path: '/workspace' },
+        } }),
+        executeAction: async ({ action, input }) => {
+            if (testkitTriageActionId(action) !== TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1) return undefined;
+            const { entryRef, take } = TriageStartEntrySessionInputV1Schema.parse(input);
+            starts.push({ task: entryRef.entryId, version: take && 'expectedVersion' in take ? take.expectedVersion : undefined,
+                deletes: deletedGraphRow(graph, deletedId).length });
+            return { v: 1, type: 'linked', sessionId: 'started', disposition: 'created', delivery: 'accepted', finalOpen: 'suppressed' };
+        },
+    } satisfies Pick<NonNullable<Parameters<typeof openGraphPage>[2]>, 'executeAction' | 'selectActionInput'>;
+    return { starts, host };
+}
+
+it.each(['start', 'undo', 'refused'] as const)('uses the visible phase Start count during held deletion (%s)', async decision => {
+    const graph = await graphFixture({ conflictOnDelete: false });
+    const deletion = delayGraphDeletion(graph, 'spare');
+    const { starts, host } = graphStarts(graph, 'spare');
+    try {
+        graph.rows.get('todo.other')!.value = { ...graph.readStored('other'), group: true };
+        graph.rows.get('todo.old')!.value = { ...graph.readStored('old'), group: true };
+        const task = { ...graph.readStored('destination'), parentId: 'old', createdBy: graph.viewer.accountId };
+        graph.rows.set('todo.keep', { value: { ...task, id: 'keep', title: 'Keep task' }, version: 3 });
+        graph.rows.set('todo.spare', { value: { ...task, id: 'spare', title: 'Spare task' }, version: 7 });
+        const page = await openGraphPage(graph, 'old', { holdDelete: true, ...host });
+        await page.findByRole('button', { name: 'Start 2 Tasks' });
+        await pressGraphButton(page, 'More for Spare task');
+        await pressGraphChoice('Delete');
+        await seesText('“Spare task” is deleted');
+        await page.findByRole('button', { name: 'Start 1 Task' });
+        expect(await page.queryByRole('button', { name: 'Start 2 Tasks' })).toBeUndefined();
+        if (decision === 'undo') {
+            await pressGraphButton(page, 'Undo');
+            await page.findByRole('button', { name: 'Start 2 Tasks' });
+            expect(deletedGraphRow(graph, 'spare')).toHaveLength(0);
+            expect(starts).toEqual([]);
+            return;
+        }
+
+        await pressGraphButton(page, 'Start 1 Task');
+        await vi.waitFor(() => expect(deletion.started).toHaveBeenCalledOnce());
+        expect(starts).toEqual([]);
+        if (decision === 'refused') {
+            graph.rows.get('todo.spare')!.version++;
+        }
+        await act(async () => { deletion.release(); });
+        if (decision === 'refused') {
+            await seesText('“Spare task” is still there');
+            expect(deletedGraphRow(graph, 'spare')).toHaveLength(0);
+        }
+        await vi.waitFor(() => expect(starts).toEqual([{ task: 'keep', version: 3, deletes: decision === 'refused' ? 0 : 1 }]));
+        if (decision === 'refused') {
+            await pressGraphButton(page, 'Start 2 Tasks');
+            await vi.waitFor(() => expect(starts).toHaveLength(3));
+            await seesText('“Spare task” is still there');
+        }
+    } finally { deletion.release(); await graph.kit.dispose(); }
+});
+
+it.each(['start', 'undo'] as const)('stops leading to a phase during held deletion (%s)', async decision => {
+    const graph = await graphFixture({ conflictOnDelete: false });
+    const deletion = delayGraphDeletion(graph, 'old');
+    const { starts, host } = graphStarts(graph, 'old');
+    try {
+        graph.rows.get('todo.other')!.value = { ...graph.readStored('other'), group: true };
+        graph.rows.get('todo.old')!.value = { ...graph.readStored('old'), group: true, createdBy: graph.viewer.accountId };
+        graph.rows.set('todo.child', { version: 2, value: {
+            ...graph.readStored('destination'), id: 'child', title: 'Phase task', parentId: 'old',
+        } });
+        const page = await openGraphPage(graph, 'other', { holdDelete: true, ...host });
+        await page.findByRole('button', { name: 'Start Existing task' });
+        await pressGraphButton(page, 'More for Existing task');
+        await pressGraphChoice('Delete');
+        await seesText('“Existing task” is deleted');
+        expect(await page.queryByRole('button', { name: 'Start Existing task' })).toBeUndefined();
+        if (decision === 'undo') {
+            await pressGraphButton(page, 'Undo');
+            await page.findByRole('button', { name: 'Start Existing task' });
+            return;
+        }
+
+        await pressGraphButton(page, 'Start 1 Task');
+        await vi.waitFor(() => expect(deletion.started).toHaveBeenCalledOnce());
+        expect(starts).toEqual([]);
+        await act(async () => { deletion.release(); });
+        await vi.waitFor(() => expect(starts).toEqual([{ task: 'child', version: 3, deletes: 1 }]));
+        expect(graph.readStored('child').parentId).toBe('other');
+    } finally { deletion.release(); await graph.kit.dispose(); }
+});
 
 it.each([false, true])('says after the pause that a separately shared grandchild can still be started (%s)', async shared => {
     const graph = await graphFixture({ taskGrants: id => shared && id === 'nested' ? [{

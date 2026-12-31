@@ -1,7 +1,7 @@
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
-import type { TaskAccessGrantRowV1 } from '@happier-dev/protocol/todos/taskResourceV1';
+import { TaskResourceDeleteRequestV1Schema, type TaskAccessGrantRowV1 } from '@happier-dev/protocol/todos/taskResourceV1';
 import type { TaskResourceClientOptionsV1 } from '@happier-dev/protocol/todos/taskResourceClientV1';
 import { createTodoItemV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import { parseTriageRouteSubPathV1 } from '../ui/navigation/location.js';
@@ -106,6 +106,14 @@ export async function graphFixture(options: { childOnly?: boolean; conflictOnDel
         ownerAccountId: scope.accountId, taskId: id, access: 'owner', grants: options.taskGrants?.(id) ?? [],
       } };
       if (method === 'DELETE') {
+        const { expectedVersion, changes } = TaskResourceDeleteRequestV1Schema.parse(body);
+        if (expectedVersion !== current.version || changes.some(change => rows.get(`todo.${change.taskId}`)?.version !== change.expectedVersion)) {
+          return { status: 409, body: { error: 'task_version_conflict' } };
+        }
+        for (const { taskId, expectedVersion, content } of changes) {
+          rows.set(`todo.${taskId}`, { version: expectedVersion + 1,
+            value: content.t === 'encrypted' ? unseal(content.c) : content.v });
+        }
         rows.delete(key);
         return { status: 200, body: { deleted: true } };
       }
