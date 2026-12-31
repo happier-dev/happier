@@ -981,7 +981,7 @@ export const WorkflowTriggerRunHistoryContent = React.memo(function WorkflowTrig
                                                 {excerpt.subject}
                                             </Text>
                                         ) : null}
-                                        {linkedRunId && folderArrival ? (
+                                        {open && linkedRunId && folderArrival ? (
                                             <DispositionEventContent automationId={entry.automationId} runId={linkedRunId}
                                                 accountLifetime={read.accountLifetime} folderArrival />
                                         ) : null}

@@ -1685,6 +1685,16 @@ it('says which file each arrival brought and opens it once across refreshes', as
 
   const screen = await renderScreen(<WorkflowTriggerRunHistory automationId="hourly" triggerId={triggerId} />);
   await waitForHomeGovernance(() => {
+    for (const { runId } of files) {
+      expect(screen.findByTestId(`session-work-trigger-history:hourly-disposition:arrival-${runId}-toggle`)).toBeTruthy();
+    }
+  });
+  await flushHookEffects({ cycles: 4 });
+  for (const { runId } of files) expect(automationRunDetailReads(detailRoute(runId))).toHaveLength(0);
+  for (const { runId } of files) {
+    await act(async () => screen.findByTestId(`session-work-trigger-history:hourly-disposition:arrival-${runId}-toggle`)!.props.onPress());
+  }
+  await waitForHomeGovernance(() => {
     expect(screen.getTextContent()).toContain('invoice-0415.pdf');
     expect(screen.getTextContent()).toContain('brochure-spring.pdf');
     expect(screen.getTextContent()).toContain(t('workflows.events.contentLocked'));
