@@ -4,7 +4,7 @@ import { pluginSourceCustodyV1Equal } from '@happier-dev/protocol/plugins/runtim
 import { decidePickedReviewToolWritesV1, resolveExecutionRunImplicitRoleIdV1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import { compileReviewTryItStep, isReviewTryItStep, withoutReviewTesterTargets, type ReviewDraftStep } from '@/components/reviews/start/reviewTryItDraft';
 import type { RoleRailItem } from '@/components/roles/rail/rolesRailTypes';
-import { parseAuthoredNumber } from '@/components/workflows/editor/WorkflowNumberField';
+import { parseAuthoredNumber } from '@/components/workflows/editor/parseAuthoredNumber';
 import { joinList } from '@/utils/text/joinList';
 import { readInitialDetachedReviewEngineRunSelectionV1 } from '@happier-dev/protocol/actions/executor/review/engineRunSelection';
 import { readBackgroundRunAgentTargetV1 } from '@happier-dev/protocol/execution/runs/runPrimitives';

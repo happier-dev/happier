@@ -38,7 +38,8 @@ import { WorkflowQuietAction } from './WorkflowStepInspector';
 import { WorkflowValuePicker } from './WorkflowValuePicker';
 import { WorkflowEventValueContext } from './WorkflowEventValueContext';
 import { WorkflowAnomalyBacktest } from './WorkflowAnomalyBacktest';
-import { parseAuthoredNumber, useWorkflowNumberText } from './WorkflowNumberField';
+import { parseAuthoredNumber } from './parseAuthoredNumber';
+import { useWorkflowNumberText } from './WorkflowNumberField';
 
 const GROUP_MODE_LABEL_KEYS = {
     all: 'workflows.condition.allOf',

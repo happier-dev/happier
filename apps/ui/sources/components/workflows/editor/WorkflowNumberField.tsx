@@ -6,6 +6,7 @@ import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Text, TextInput } from '@/components/ui/text/Text';
 import { t } from '@/text';
 
+import { parseAuthoredNumber } from './parseAuthoredNumber';
 import { workflowEditorStyles } from './workflowEditorStyles';
 
 /**
@@ -21,13 +22,6 @@ import { workflowEditorStyles } from './workflowEditorStyles';
  * the only constraint is the canonical schema's positive safe integer, echoed
  * inline so the repair is visible where it is typed.
  */
-
-/** Empty text is no value; anything else is the number the text means, `NaN` when it is not a numeral. */
-export function parseAuthoredNumber(text: string): number | undefined {
-    const trimmed = text.trim();
-    if (trimmed.length === 0) return undefined;
-    return Number(trimmed);
-}
 
 function formatAuthoredNumber(value: number | undefined): string {
     return value === undefined || Number.isNaN(value) ? '' : String(value);
