@@ -524,7 +524,8 @@ export async function openEncryptedSessionForWrite(params: Readonly<{
     if (ctx && accountEncryptionCurrentness) {
         try {
             const ownerFields = await refreshOwnSessionOwnerMetadata({
-                credentials, sessionId: rawSession.id, accountEncryptionCurrentness, rawSession, ctx, history, signal,
+                credentials, sessionId: rawSession.id, accountEncryptionCurrentness, rawSession,
+                cryptoContext: { mode: 'e2ee', ctx }, history, signal,
             });
             if (ownerFields) rawSession = { ...rawSession, ...ownerFields };
         } catch (error) {

@@ -818,15 +818,14 @@ export async function refreshOwnSessionOwnerMetadata(params: Readonly<{
   sessionId: string;
   accountEncryptionCurrentness: AccountEncryptionCurrentnessResponse;
   rawSession: LayoutAwareRawSession & Pick<SessionPresentationContentInput['rawSession'], 'effectiveAccess' | 'share'>;
-  ctx: SessionEncryptionContext;
+  cryptoContext: SessionStoredContentCryptoContext;
   history: ResourceDataKeyHistory;
   signal?: AbortSignal;
 }>): Promise<Pick<V2SessionRecord, 'metadata' | 'ownerMetadata' | 'metadataVersion' | 'agentState' | 'agentStateVersion' | 'displayProjectionV1'> | null> {
-  const { credentials, rawSession, accountEncryptionCurrentness, history } = params;
+  const { credentials, rawSession, accountEncryptionCurrentness, cryptoContext, history } = params;
   if (!hasRetiredSessionOwnerMetadata({ credentials, rawSession, accountEncryptionMode: accountEncryptionCurrentness.mode })) return null;
   const predecessorHistory = await history.read();
   if (!predecessorHistory) return null;
-  const cryptoContext: SessionStoredContentCryptoContext = { mode: 'e2ee', ctx: params.ctx };
   const updated = await updateSessionMetadataEnvelopeTupleWithRetry({
     token: credentials.token, sessionId: params.sessionId, predecessorHistory,
     authority: { kind: 'owner', credentials, accountEncryptionCurrentness },

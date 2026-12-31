@@ -14,7 +14,7 @@ import type { SessionModelSelection } from '@happier-dev/protocol/providers/sele
 import { openWorkflowStartEnvironmentsV1, readWorkflowStepAccountsV1, selectWorkflowStepProviderV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { readAuthoredSessionModelSelection } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
-import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
+import { readSessionOwnerMetadataViewFromOpenedContent } from '@/session/transport/encryption/sessionEncryptionContext';
 
 import { refreshWorkflowPoolSignIns } from '../connectedServices/sessionGrants/lendConnectedAccounts';
 import { WorkflowSessionCompositionError } from './workflowConversation';
@@ -174,7 +174,7 @@ export async function readHeldWorkflowStepSession(input: Readonly<{
 }
 
 /** A Session's private facts for these credentials: this computer's own record for an encrypted guest's Run, the Session's otherwise. */
-export async function readSessionOwnerMetadata(input: Parameters<typeof tryDecryptSessionOwnerMetadataView>[0] & Readonly<{
+export async function readSessionOwnerMetadata(input: Parameters<typeof readSessionOwnerMetadataViewFromOpenedContent>[0] & Readonly<{
   credentials: StoredCredentials;
   sessionId: string;
   creationKey?: string;
@@ -182,5 +182,5 @@ export async function readSessionOwnerMetadata(input: Parameters<typeof tryDecry
 }>): Promise<Record<string, unknown> | null> {
   return input.credentials.heldWorkflowRun
     ? (await readHeldWorkflowStepSession(input))?.metadata ?? null
-    : tryDecryptSessionOwnerMetadataView(input);
+    : await readSessionOwnerMetadataViewFromOpenedContent(input);
 }

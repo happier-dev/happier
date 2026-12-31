@@ -19,6 +19,15 @@ import { withHerdrApi } from '@/integrations/herdr/herdrApi.testkit';
 import * as herdrRuntimeBinary from '@/integrations/herdr/runtimeBinary';
 import type { CommandHandler } from '@/cli/commandRegistry';
 import { buildSessionMetadataEnvelopeCreateFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
+import { resolveExistingSessionAttachContext } from '@/daemon/sessionEncryption/resolveExistingSessionAttachContext';
+import { readSessionOwnerMetadata } from '@/daemon/workflows/heldWorkflowStepSession';
+import { activatePendingInactiveSession } from '@/daemon/sessions/activatePendingInactiveSession';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
+import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
+import { buildPendingSessionWakeBindingV1, withPendingSessionWakeProofV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { projectSessionWakeLaunchFromMetadata } from '@happier-dev/agents/session/controls/vendorResumePolicy';
+import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
+import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { listSessions } from '@/session/services/listSessions';
 import { createCurrentSessionProjectionRecordFixture, createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
 import { CLI_HOME_SELECTION_ENV_KEYS, createTwiceReplacedRecoveryAccount, startReplacedRecoveryHome } from '@/testkit/auth/rotatedRecoveryAccount';
@@ -104,6 +113,17 @@ async function signedInTerminal(dir: string, configure?: Parameters<typeof start
     home.state.sessions.set(input.id, input.sharedIn ? { ...recipientRow, share: sharedInGrant, effectiveAccess: { v: 1, level: 'view',
       sources: [], capabilities: projectSessionAccessCapabilitiesV1({ owner: false, grants: [sharedInGrant] }) } } : row);
   };
+  const storeFormerlyPlain = (id: string) => {
+    const fields = buildSessionMetadataEnvelopeCreateFields({ credentials: original, accountEncryptionMode: 'e2ee',
+      storedContentMode: 'plain', writePolicy, metadata: metadata(id, 'Originally plaintext'), agentState: null });
+    const row = createCurrentSessionProjectionRecordFixture({
+      ...createSessionNotificationContextFixture(id), encryptionMode: 'plain', active: false, dataEncryptionKey: null,
+      metadataLayoutVersion: fields.metadataLayoutVersion, metadata: fields.sharedMetadata.ciphertext,
+      ownerMetadata: fields.ownerMetadata, agentState: null,
+    });
+    home.state.sessions.set(id, row);
+    return row;
+  };
   const readReleasedLegacyRow = async () => {
     const id = 'released-legacy';
     home.state.sessions.set(id, createCurrentSessionProjectionRecordFixture({
@@ -153,10 +173,101 @@ async function signedInTerminal(dir: string, configure?: Parameters<typeof start
       resolveAgentHandlerFn: async () => handler, ...(attachDeps ? { attachDeps } : {}) });
     return launches.slice(before);
   });
-  return { home, credentials, original, dataKeys, store, readReleasedLegacyRow, storeMixedPage, list, pick, resume, launches };
+  return { home, credentials, original, dataKeys, store, storeFormerlyPlain, metadata, readReleasedLegacyRow, storeMixedPage, list, pick, resume, launches };
 }
 
 describe('Sessions written before two recovery-key replacements, listed, picked and resumed through the CLI', () => {
+  it('reads the private facts of a plaintext Session after Account recovery-key replacement', async () => {
+    await withTempDir('rotated-plain-resume-', async dir => {
+      const t = await signedInTerminal(dir);
+      const sessionId = 'originally-plain';
+      const rawSession = t.storeFormerlyPlain(sessionId);
+      const params = { credentials: t.credentials, rawSession, sessionId, accountEncryptionMode: 'e2ee' as const };
+      const privateFacts = { path: '/host/originally-plain', machineId, claudeSessionId: 'native-originally-plain' };
+
+      t.home.state.historyStatus = 404;
+      await expect.soft(readSessionOwnerMetadata(params)).rejects.toMatchObject({ code: 'account_kv_unavailable', status: 404 });
+      await expect.soft(resolveExistingSessionAttachContext({ ...params, token })).resolves.toMatchObject({
+        ok: false, reason: 'fetchFailed',
+      });
+
+      t.home.state.historyStatus = 200;
+      await expect.soft(readSessionOwnerMetadata(params)).resolves.toMatchObject(privateFacts);
+      await expect.soft(resolveExistingSessionAttachContext({ ...params, token })).resolves.toMatchObject({
+        ok: true, metadata: privateFacts,
+      });
+      expect.soft(await t.list(true)).toEqual({ value: [[sessionId, 'Originally plaintext']], historyReads: 1 });
+      expect(await t.resume(sessionId)).toMatchObject({
+        value: [{ args: expect.arrayContaining(['--existing-session', sessionId, '--resume', 'native-originally-plain']),
+          attach: { encryptionMode: 'plain' } }],
+      });
+    });
+  });
+
+  it('starts a stopped plaintext Session after its Account owner sends a signed message', async () => {
+    await withTempDir('rotated-plain-wake-', async dir => {
+      const t = await signedInTerminal(dir);
+      const sessionId = 'waiting-plain';
+      const localId = 'message-1';
+      const rawSession = t.storeFormerlyPlain(sessionId);
+      const admittedTarget = { homeId, accountId, sessionId, machineId,
+        installationId: (await readOrCreateInstallationIdentity()).installationId };
+      const record = { role: 'user', content: { type: 'text', text: 'Continue.' }, meta: {} };
+      const signed = withPendingSessionWakeProofV1(record, buildPendingSessionWakeBindingV1({
+        target: admittedTarget, localId, sessionKey: null,
+        launch: projectSessionWakeLaunchFromMetadata(t.metadata(sessionId, 'Originally plaintext')),
+      }), resolveAccountProofKeys(t.credentials));
+      t.home.state.pending.set(sessionId, [{ localId, messageRole: 'user', status: 'queued',
+        content: { t: 'plain', v: signed } }]);
+      t.home.state.sessions.set(sessionId, { ...rawSession, pendingCount: 1, pendingVersion: 1,
+        pendingActivationAuthorization: { requestId: localId, requestedAt: 1, status: 'waiting', admittedTarget } });
+      const spawnSessionForInternalResume = vi.fn(async () => {
+        const stored = t.home.state.sessions.get(sessionId)!;
+        expect(stored).toMatchObject({ encryptionMode: 'plain', dataEncryptionKey: null });
+        expect(tryDecryptSessionOwnerMetadataView({ credentials: t.credentials, rawSession: stored, accountEncryptionMode: 'e2ee' }))
+          .toMatchObject({ path: '/host/waiting-plain', machineId, claudeSessionId: 'native-waiting-plain' });
+        return { type: 'success' as const, sessionId };
+      });
+      await expect(activatePendingInactiveSession({ credentials: t.credentials, machineId, sessionId,
+        requestId: localId, pendingVersion: 1, spawnSessionForInternalResume,
+        resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: homeId, machineId }) }))
+        .resolves.toEqual({ status: 'activated' });
+    });
+  });
+
+  it('keeps recovery-history failures retryable in the original message and Session Open Actions', async () => {
+    await withTempDir('rotated-plain-actions-', async dir => {
+      const t = await signedInTerminal(dir);
+      const sessionId = 'cmaaaaaaaaaaaaaaaaaaaaaaa';
+      t.storeFormerlyPlain(sessionId);
+      const invokeMachine = vi.fn(async () => ({ type: 'success', sessionId }));
+      const deps = createCliActionDeps({
+        token, credentials: t.credentials, sessionId, mode: 'plain', ctx: null,
+        serverId: configuration.activeServerId, serverIdentityId: homeId, serverHttpBaseUrl: t.home.origin,
+        machineActionDirectTargetTransport: { machineId, invoke: invokeMachine },
+      });
+      const open = () => deps.sessionOpen({ sessionId, serverId: configuration.activeServerId }, {
+        surface: 'cli', authority: 'present_user',
+      });
+      const send = () => deps.sessionSendMessage({
+        sessionId, message: 'Continue the Session', callerSurface: 'mcp', actionCaller: { kind: 'host' },
+        context: { surface: 'mcp', authority: 'account_automation' },
+        requestedAction: { v: 1, kind: 'enqueue' }, messageMeta: {},
+        authoredInput: { sessionId, message: 'Continue the Session' },
+      });
+      t.home.state.historyStatus = 404;
+      await expect.soft(send()).rejects.toMatchObject({ code: 'account_kv_unavailable', status: 404 });
+      await expect.soft(open()).rejects.toMatchObject({ code: 'account_kv_unavailable', status: 404 });
+      expect(invokeMachine).not.toHaveBeenCalled();
+
+      t.home.state.historyStatus = 200;
+      await expect.soft(open()).resolves.toMatchObject({ ok: true, status: 'opened', sessionId });
+      expect(invokeMachine).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+        type: 'resume-session', sessionId, directory: `/host/${sessionId}`,
+      }), expect.anything());
+    });
+  });
+
   it('uses one exact read per selector and opens a prefix match once', async () => {
     await withTempDir('resume-selectors-', async dir => {
       const t = await signedInTerminal(dir);

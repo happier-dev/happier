@@ -133,7 +133,6 @@ export function getScopedSessionByIdEncryption(context: Readonly<{
     createAccountContentHistoryReader?: SessionByIdEncryption['createAccountContentHistoryReader'];
     borrowAdmittedRotatedContentRoot?: SessionByIdEncryption['borrowAdmittedRotatedContentRoot'];
     beginSessionRecoveryHistoryRead?: SessionByIdEncryption['beginSessionRecoveryHistoryRead'];
-    readAdmittedAccountResealHistory?: SessionByIdEncryption['readAdmittedAccountResealHistory'];
     initializeSessions: SessionByIdEncryption['initializeSessions'];
     getSessionEncryption: (sessionId: string) => unknown;
     removeSessionEncryption?: (sessionId: string) => void;
@@ -153,16 +152,13 @@ export function getScopedSessionByIdEncryption(context: Readonly<{
             copyCurrentAccountContentRoot: () => context.copyCurrentAccountContentRoot!(),
         } : {}),
         ...(context.createAccountContentHistoryReader ? {
-            createAccountContentHistoryReader: signal => context.createAccountContentHistoryReader!(signal),
+            createAccountContentHistoryReader: (signal, read) => context.createAccountContentHistoryReader!(signal, read),
         } : {}),
         ...(context.borrowAdmittedRotatedContentRoot ? {
             borrowAdmittedRotatedContentRoot: fingerprint => context.borrowAdmittedRotatedContentRoot!(fingerprint),
         } : {}),
         ...(context.beginSessionRecoveryHistoryRead ? {
             beginSessionRecoveryHistoryRead: () => context.beginSessionRecoveryHistoryRead!(),
-        } : {}),
-        ...(context.readAdmittedAccountResealHistory ? {
-            readAdmittedAccountResealHistory: (fingerprint, signal, read) => context.readAdmittedAccountResealHistory!(fingerprint, signal, read),
         } : {}),
         initializeSessions: (keys, options) => context.initializeSessions(keys, options),
         removeSessionEncryption: (sessionId) => context.removeSessionEncryption?.(sessionId),

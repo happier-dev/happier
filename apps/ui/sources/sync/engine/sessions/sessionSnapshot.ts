@@ -97,6 +97,7 @@ import { isUserFacingSession } from '@/sync/domains/session/listing/isUserFacing
 import { hasAuthoritativeSessionRouteData, isHydratedSessionCurrentForListState } from '@/sync/domains/session/hasAuthoritativeSessionRouteData';
 import { readStepSessionRunId } from '@/sync/domains/session/readStepSessionRunId';
 import { validateSessionDisplayProjectionV1 } from '@happier-dev/protocol/sessions';
+import { AccountEncryptionMaterialUnavailableError } from '@/sync/encryption/accountEncryptionMaterialUnavailable';
 import { createSessionListOwnerContentReader, createSessionDisplayCrypto } from '@/sync/encryption/sessionDisplayCrypto';
 import type { Encryption } from '@/sync/encryption/encryption';
 import { isSessionListRowVisible } from '@/sync/domains/session/sessionSurfaceVisibility';
@@ -134,7 +135,7 @@ type SessionDataKeyEnvelopeCache = Map<string, string>;
 export type SessionListEncryption = SessionDataKeyHydrationEncryption & {
     borrowAdmittedRotatedContentRoot?(fingerprint: string): Promise<Uint8Array | undefined>;
     beginSessionRecoveryHistoryRead?: Encryption['beginSessionRecoveryHistoryRead'];
-    readAdmittedAccountResealHistory?: Encryption['readAdmittedAccountResealHistory'];
+    createAccountContentHistoryReader?: Encryption['createAccountContentHistoryReader'];
     initializeSessions: (
         sessionKeys: Map<string, Uint8Array | null>,
         scope?: SessionEncryptionScopeInput,
@@ -1642,6 +1643,11 @@ async function fetchAndApplySessionsWithOwnerContent(
     let source: 'v2' | 'v1' = 'v2';
     let accountCurrentness: AccountEncryptionCurrentnessResponse | AccountEncryptionIdentity | undefined = params.accountCurrentness;
     ownerContentReader.setCurrentness(accountCurrentness);
+    // Keep an unreadable owner row in the list. The next list read can retry history.
+    const onOwnerHistoryUnavailable = (error: unknown) => {
+        if (!(error instanceof AccountEncryptionMaterialUnavailableError)) throw error;
+        return null;
+    };
     const prepareRetainedOwnerMetadata = async (rows: Iterable<SessionListRow>) => {
         if (!ownerContentReader.canReadHistory()) return;
         const reads = [];
@@ -1652,7 +1658,7 @@ async function fetchAndApplySessionsWithOwnerContent(
                 ?? params.getExistingSession?.(row.id)?.[SESSION_OWNER_METADATA_PROJECTION];
             if (previous?.canReuse?.({ credentials, accountCurrentness, accountMode: accountCurrentness?.mode,
                 ownerMetadataEnvelope: row.ownerMetadata })) continue;
-            reads.push(ownerContentReader.prepareAccountOwnerMetadata(row.ownerMetadata.c));
+            reads.push(ownerContentReader.prepareAccountOwnerMetadata(row.ownerMetadata.c).catch(onOwnerHistoryUnavailable));
         }
         await Promise.all(reads);
     };
@@ -2164,7 +2170,8 @@ async function fetchAndApplySessionsWithOwnerContent(
             : undefined;
         if (owner?.ok === false && owner.reason === 'invalid_ciphertext' && projection.owner?.t === 'encrypted'
             && ownerContentReader.canReadHistory()) {
-            owner = await ownerContentReader.openAccountOwnerDisplayFromHistory(projection.owner) ?? owner;
+            owner = await ownerContentReader.openAccountOwnerDisplayFromHistory(projection.owner).catch(onOwnerHistoryUnavailable)
+                ?? owner;
             if (!isDataKeyHydrationCurrent()) return buildFetchResult();
             if (!isSessionCurrent(row.id)) continue;
             previous = readPrevious();

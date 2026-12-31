@@ -49,7 +49,7 @@ import type { getExecutionRun } from '@/session/services/executionRuns';
 import type { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import { readProvenLimitedApiToken, readRequesterApiTokenExactSessionMaterial } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { ACCOUNT_KEY_NOT_HERE } from '@/api/encryption/resourceDataKey';
-import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
+import { readSessionOwnerMetadataViewFromOpenedContent } from '@/session/transport/encryption/sessionEncryptionContext';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
@@ -343,9 +343,12 @@ export function createCliMessageActionDeps(
         const transport = await resolveTransportForSession(sessionId, signal, undefined, context?.expectedSessionAddress);
         if (!transport.ok) return { ok: false, errorCode: transport.code, error: transport.code, effectAttempted: false };
         const { resolveSessionInputTargetMachineId, resolveProtectedSessionInputActionTarget } = await import('@/session/services/sessionInputAdmissionIdentity');
-        const machineId = resolveSessionInputTargetMachineId({ rawSession: transport.rawSession,
-          decryptedMetadata: tryDecryptSessionOwnerMetadataView({ credentials, rawSession: transport.rawSession,
-            accountEncryptionMode: transport.accountEncryptionCurrentness.mode }) });
+        const decryptedMetadata = await withProjectHome(() => readSessionOwnerMetadataViewFromOpenedContent({
+          credentials, rawSession: transport.rawSession, accountEncryptionMode: transport.accountEncryptionCurrentness.mode,
+          ctx: transport.ctx ?? undefined,
+        }));
+        signal?.throwIfAborted();
+        const machineId = resolveSessionInputTargetMachineId({ rawSession: transport.rawSession, decryptedMetadata });
         const selectedTarget = context?.externalActionTarget;
         if (!machineId || selectedTarget && (selectedTarget.kind === 'machine'
           ? selectedTarget.machineId !== machineId : selectedTarget.sessionId !== transport.sessionId)) {

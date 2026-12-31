@@ -23,7 +23,7 @@ import type { resolveSessionTransportContext } from '@/session/services/resolveS
 import { enqueueSessionOpenRequest, readSessionStartSignInHold, waitForRequestedSessionStart } from '@/session/services/enqueueSessionOpenRequest';
 import { isActionRefusedWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { readSessionStopHoldCauseV1, resolveSessionResumeControlIntent } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
-import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
+import { readSessionOwnerMetadataViewFromOpenedContent, tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import type { callSessionRpc, resolveSessionRpcContent } from '@/session/transport/rpc/sessionRpc';
 import { executionRunAuthorityCeiling } from '@/session/transport/rpc/machineRpc';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -83,6 +83,7 @@ export function createSessionRpcAuthority(
 export type CliSessionActionTransport = Readonly<{
   sessionRpcAuthority: (effectActionId: string, context?: ActionExecutorContext) => SessionRpcAuthority;
   readTransportSessionOwnerMetadata: (transport: ResolvedSessionTransport, context?: ActionExecutorContext) => ReturnType<typeof tryDecryptSessionOwnerMetadataView>;
+  readTransportSessionOwnerMetadataForResume: (transport: ResolvedSessionTransport, context?: ActionExecutorContext) => Promise<Record<string, unknown> | null>;
   readCurrentMachineControlIdentity: () => Promise<CurrentMachineControlIdentity>;
   resolveTransportForSession: (idOrPrefix: string, signal?: AbortSignal, caller?: Readonly<{ context: ActionExecutorContext; actionId: ActionId }>, expectedSessionAddress?: ActionExecutorContext['expectedSessionAddress']) => Promise<SessionActionTransportResolution>;
   resumeInactiveSessionTransport: (input: Readonly<{
@@ -97,6 +98,7 @@ export type CliSessionActionTransport = Readonly<{
     approvedNewDirectoryCreation?: boolean;
     resumeRequest?: SessionResumeRequestV1;
     admittedReplacement?: AdmittedResumeReplacement;
+    openedOwnerMetadata?: Record<string, unknown> | null;
   }>) => Promise<InactiveSessionResumeResult>;
   callSessionRpcForTransport: (transport: ResolvedSessionTransport, methodSuffix: string, request: unknown, signal?: AbortSignal, timeoutMs?: number | null, authority?: SessionRpcAuthority) => Promise<unknown>;
   readSessionActionRpcOrigin: (method: string, context: ActionExecutorContext) => SessionActionRpcOriginV1;
@@ -258,6 +260,16 @@ export function createCliSessionActionTransport(
     };
   };
 
+  const readResumeOwnerMetadata = async (transport: ResolvedSessionTransport, credentials: CliActionDepsParams['credentials'] | null) => {
+    if (transport.heldSessionOwnerMetadata !== undefined) return transport.heldSessionOwnerMetadata;
+    return credentials ? readSessionOwnerMetadataViewFromOpenedContent({
+      credentials, rawSession: transport.rawSession, accountEncryptionMode: transport.accountEncryptionCurrentness.mode,
+      ctx: transport.ctx ?? undefined,
+    }) : null;
+  };
+  const readTransportSessionOwnerMetadataForResume = (transport: ResolvedSessionTransport, context?: ActionExecutorContext) =>
+    withProjectHome(() => readResumeOwnerMetadata(transport, credentialsForRequester(context).credentials));
+
   const resumeInactiveSessionTransport = async (input: Readonly<{
     transport: ResolvedSessionTransport;
     localId: string;
@@ -270,6 +282,7 @@ export function createCliSessionActionTransport(
     approvedNewDirectoryCreation?: boolean;
     resumeRequest?: SessionResumeRequestV1;
     admittedReplacement?: AdmittedResumeReplacement;
+    openedOwnerMetadata?: Record<string, unknown> | null;
   }>): Promise<InactiveSessionResumeResult> => withProjectHome(async () => {
     if (input.transport.rawSession.active === true && !input.resumeRequest) {
       return { ok: true } as const;
@@ -297,7 +310,9 @@ export function createCliSessionActionTransport(
       const machineId = normalizeStringValue(input.transport.rawSession.computerMachineBinding?.machineId);
       return await waitForRequestedSessionStart({ ...request, ...(machineId ? { machineId, describeOffline: () => describeOffline(machineId) } : {}) });
     }
-    const metadata = readTransportSessionOwnerMetadata(input.transport, input.context) ?? {};
+    const metadata = (input.openedOwnerMetadata === undefined
+      ? await readResumeOwnerMetadata(input.transport, credentials) : input.openedOwnerMetadata) ?? {};
+    input.signal?.throwIfAborted();
     const selectedWorkspaceDirectory = input.effectActionId === 'session.open' && input.context?.authority === 'present_user'
       && input.resumeRequest?.attachMetadataIdentityPolicy === 'replace_with_runtime_identity'
       ? input.resumeRequest.directory : undefined;
@@ -614,5 +629,5 @@ export function createCliSessionActionTransport(
     if (transport.sessionId !== sessionId) return { ok: false, errorCode: 'session_not_found', error: 'session_not_found' };
     return await callSessionActionRpc(transport, method, request, context);
   };
-  return { sessionRpcAuthority: createSessionRpcAuthority(params), readTransportSessionOwnerMetadata, readCurrentMachineControlIdentity, resolveTransportForSession, resumeInactiveSessionTransport, callSessionRpcForTransport, readSessionActionRpcOrigin, callSessionActionRpc, dispatchSessionLifecycleHookEvent, callResolvedSessionRpc, callLiveSessionActionRpc };
+  return { sessionRpcAuthority: createSessionRpcAuthority(params), readTransportSessionOwnerMetadata, readTransportSessionOwnerMetadataForResume, readCurrentMachineControlIdentity, resolveTransportForSession, resumeInactiveSessionTransport, callSessionRpcForTransport, readSessionActionRpcOrigin, callSessionActionRpc, dispatchSessionLifecycleHookEvent, callResolvedSessionRpc, callLiveSessionActionRpc };
 }

@@ -7,7 +7,6 @@ import type { BackendTargetRefV1, SessionOwnerMetadataEnvelopeV1, SessionOwnerMe
 import type { V2SessionRecord } from '@happier-dev/protocol/sessions/control/contract';
 import type { SessionAttachFilePayload } from '@/agent/runtime/sessionAttachPayload';
 import type { ExternalSessionStorageStateV1 } from '@happier-dev/protocol/sessions/external/operationV1';
-import type { RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import type { AgentState, Metadata, OpenedSessionBirth } from '@/api/types';
 import type { StoredCredentials } from '@/persistence';
 import { encodeBase64 } from '@/api/encryption';
@@ -18,10 +17,10 @@ import { resolveVendorResumeIdForExistingSession } from '@/daemon/spawn/resolveV
 import {
   decryptStoredSessionPayload,
   openSessionEncryptionContextFromCredentials,
-  readSessionRowsPredecessorHistory,
+  readSealedSessionOwnerMetadataForRead,
+  readSessionOwnerMetadataWithHistory,
   resolveSessionStoredContentEncryptionMode,
   type SessionEncryptionContext,
-  tryDecryptSessionOwnerMetadata,
   tryOpenSealedSessionOwnerMetadata,
 } from '@/session/transport/encryption/sessionEncryptionContext';
 import { readSessionMetadataLayoutVersion, tryReadSessionMetadataRecordForLayout } from '@/session/metadata/sessionMetadataLayout';
@@ -269,9 +268,16 @@ export async function buildExistingSessionAttachContext(params: Readonly<{
   | Readonly<{ accountEncryptionMode: AccountEncryptionCurrentnessResponse['mode']; sessionCrypto?: never }>
   | Readonly<{ sessionCrypto: SessionEncryptionContext; accountEncryptionMode?: never }>
 )): Promise<ExistingSessionAttachContext | ExistingSessionAttachContextFailure> {
-  const openedSealedOwnerMetadata = params.rawSession.encryptionMode === 'plain'
-    && params.credentials && !params.openedBirth && !params.openedOwnerMetadata
-    ? tryOpenSealedSessionOwnerMetadata({ credentials: params.credentials, rawSession: params.rawSession })
+  const ownerRead = params.credentials && params.accountEncryptionMode ? {
+    credentials: params.credentials, rawSession: params.rawSession,
+    accountEncryptionMode: params.accountEncryptionMode, history: params.history,
+  } : null;
+  const readPlainOwner = params.rawSession.encryptionMode === 'plain'
+    && params.credentials && !params.openedBirth && !params.openedOwnerMetadata;
+  const openedSealedOwnerMetadata = readPlainOwner && params.credentials
+    ? ownerRead
+      ? await readSealedSessionOwnerMetadataForRead(ownerRead)
+      : tryOpenSealedSessionOwnerMetadata({ credentials: params.credentials, rawSession: params.rawSession })
     : null;
   const mode = resolveSessionStoredContentEncryptionMode(
     params.rawSession, params.admittedE2ee || Boolean(params.sessionCrypto ?? params.openedBirth?.crypto),
@@ -302,23 +308,12 @@ export async function buildExistingSessionAttachContext(params: Readonly<{
   const ownerMetadataEnvelope = parsedOwnerMetadataEnvelope?.success
     ? parsedOwnerMetadataEnvelope.data
     : null;
-  const readOwnerMetadata = (predecessorHistory?: RecoverySelectedResealHistory) =>
-    params.credentials && params.accountEncryptionMode && tryDecryptSessionOwnerMetadata({
-      credentials: params.credentials,
-      rawSession: params.rawSession,
-      accountEncryptionMode: params.accountEncryptionMode,
-      ...(predecessorHistory ? { predecessorHistory } : {}),
-    });
-  let ownerMetadata = metadataLayoutVersion === SESSION_METADATA_LAYOUT_VERSION_V1
-    ? (params.openedBirth ? params.openedBirth.ownerMetadata : params.openedOwnerMetadata ?? openedSealedOwnerMetadata ?? readOwnerMetadata())
+  const ownerMetadata = metadataLayoutVersion === SESSION_METADATA_LAYOUT_VERSION_V1
+    ? (params.openedBirth ? params.openedBirth.ownerMetadata
+      : params.openedOwnerMetadata ?? openedSealedOwnerMetadata
+        ?? (ownerRead && ownerMetadataEnvelope && metadataRecord && (!readPlainOwner || ownerMetadataEnvelope.t === 'plain')
+          ? await readSessionOwnerMetadataWithHistory(ownerRead) : null))
     : null;
-  // Current custody first: the history is read only for owner metadata it could not open.
-  if (!ownerMetadata && !params.openedBirth && params.history && ownerMetadataEnvelope && metadataRecord) {
-    const predecessorHistory = params.credentials && params.accountEncryptionMode ? await readSessionRowsPredecessorHistory({
-      credentials: params.credentials, accountEncryptionMode: params.accountEncryptionMode, rows: [params.rawSession],
-      history: params.history }) : undefined;
-    if (predecessorHistory) ownerMetadata = readOwnerMetadata(predecessorHistory);
-  }
   if (
     metadataLayoutVersion === SESSION_METADATA_LAYOUT_VERSION_V1
     && (!ownerMetadataEnvelope || (!ownerMetadata && !params.restrictedRuntimeAdmission) || !metadataRecord)

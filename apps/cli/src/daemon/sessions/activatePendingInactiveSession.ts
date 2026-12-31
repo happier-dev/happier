@@ -13,6 +13,8 @@ import { buildInactiveSessionResumeSpawnOptions } from '@/daemon/sessions/runtim
 import { PersistedProviderResumeBindingError } from '@/providers/lifecycle/readPersistedResumeSelection';
 import { buildProviderSpawnErrorResult } from '@/daemon/spawn/buildProviderSpawnErrorResult';
 import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionOptions, type SpawnSessionResult } from '@/session/shared/spawnSessionContract';
+import { withCliReadRecoveryHistory } from '@/api/client/accountKvJsonTransport';
+import { refreshOwnSessionOwnerMetadata } from '@/session/metadata/updateSessionMetadataWithRetry';
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import { hasRetiredSessionOwnerMetadata, openSessionForRead, openSessionMessageContent, SessionMessageContentError,
   tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
@@ -332,8 +334,17 @@ async function activateAtAdmittedHome(
       credentials: params.credentials, rawSession: finalSnapshot.finalRawSession, accountEncryptionMode: activationMode,
     }))) {
     // An own Session from before a recovery-key replacement: its write owner refreshes the envelopes for current custody.
-    await resolveSessionTransportContext({ reason: 'manual-recovery', credentials: params.credentials,
-      idOrPrefix: params.sessionId, exact: true, session: finalSnapshot.finalRawSession });
+    const { finalRawSession: rawSession, openedSession } = finalSnapshot;
+    const cryptoContext = openedSession?.crypto;
+    if (cryptoContext?.mode === 'plain') {
+      const accountEncryptionCurrentness = await fetchAccountEncryptionCurrentness(accountModeRead);
+      await withCliReadRecoveryHistory({ credentials: params.credentials, admittedCurrentness: accountEncryptionCurrentness,
+        signal: params.signal }, history => refreshOwnSessionOwnerMetadata({ credentials: params.credentials,
+        sessionId: params.sessionId, rawSession, accountEncryptionCurrentness, cryptoContext, history, signal: params.signal }));
+    } else {
+      await resolveSessionTransportContext({ reason: 'manual-recovery', credentials: params.credentials,
+        idOrPrefix: params.sessionId, exact: true, session: rawSession });
+    }
     if (!await isCurrent()) return { status: 'not-needed', reason: 'authorization-stale' };
     finalSnapshot = await readAuthorizedActivationSnapshot(activationMode);
   }

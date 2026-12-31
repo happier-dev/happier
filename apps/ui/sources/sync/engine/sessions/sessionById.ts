@@ -105,7 +105,6 @@ type SessionEncryption = {
 export type SessionByIdEncryption = {
   borrowAdmittedRotatedContentRoot?: Encryption['borrowAdmittedRotatedContentRoot'];
   beginSessionRecoveryHistoryRead?: Encryption['beginSessionRecoveryHistoryRead'];
-  readAdmittedAccountResealHistory?: Encryption['readAdmittedAccountResealHistory'];
   decryptEncryptionKey: Encryption['decryptEncryptionKey'];
   initializeSessions: (
     sessionKeys: Map<string, Uint8Array | null>,

@@ -1469,6 +1469,12 @@ owner record is indistinguishable from a genuine plaintext Session from 0.2, so 
 client accepts it as plain. This also applies to shared Sessions whose owner record
 the recipient cannot open.
 
+Sessions that stay plaintext after the Account enables encryption have no Session
+key. The App and CLI can open their Account-sealed owner metadata with verified
+Account recovery history after Replace key. If the Home cannot serve that history,
+the Session remains listed without the owner facts that need it. Reloading the
+list can fill in those facts once the Home serves history again.
+
 In unreleased 0.3, the unrestricted Account Sync socket receives an initial
 `update-account.encryptionCurrentness` snapshot after registering for committed
 Account updates. The observation borrows a snapshot already received before demand

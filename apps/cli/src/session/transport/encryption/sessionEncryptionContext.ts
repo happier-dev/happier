@@ -547,15 +547,42 @@ export async function readSessionOwnerMetadataWithHistory(
   params: SessionPresentationContentInput & Readonly<{ history?: ResourceDataKeyHistory }>,
 ): Promise<SessionOwnerMetadataV1 | null> {
   const envelope = parseSessionOwnerEnvelope(params.rawSession);
-  if (!envelope) return null;
-  const current = openParsedSessionOwnerMetadata(params, envelope);
+  return envelope ? readParsedSessionOwnerMetadataWithHistory(params, envelope) : null;
+}
+
+/** A plaintext report can carry a sealed record proving this Session was encrypted. */
+export async function readSealedSessionOwnerMetadataForRead(
+  params: SessionPresentationContentInput & Readonly<{ history?: ResourceDataKeyHistory }>,
+  openedCurrent?: SessionOwnerMetadataV1 | null,
+): Promise<SessionOwnerMetadataV1 | null> {
+  const envelope = parseSessionOwnerEnvelope(params.rawSession);
+  if (envelope?.t !== 'encrypted') return null;
+  // Current sealed metadata is mode evidence even when the expected owner-metadata mode is plain.
+  const current = openedCurrent === undefined ? tryOpenSealedSessionOwnerMetadata(params) : openedCurrent;
+  if (current) return current;
+  return readParsedSessionOwnerMetadataWithHistory(params, envelope, true);
+}
+
+async function readParsedSessionOwnerMetadataWithHistory(
+  params: SessionPresentationContentInput & Readonly<{ history?: ResourceDataKeyHistory }>,
+  envelope: SessionOwnerMetadataEnvelopeV1,
+  currentAlreadyTried = false,
+): Promise<SessionOwnerMetadataV1 | null> {
+  const current = currentAlreadyTried ? null : openParsedSessionOwnerMetadata(params, envelope);
   if (current || !ownsSealedOwnerMetadata(params)) return current?.ownerMetadata ?? null;
-  return await withSessionReadHistory(params.credentials, params.rawSession, params.history, async history => {
-    const predecessorHistory = await history?.read();
-    return predecessorHistory
-      ? openParsedSessionOwnerMetadata({ ...params, predecessorHistory }, envelope)?.ownerMetadata ?? null
-      : null;
-  });
+  return await withSessionReadHistory(params.credentials, params.rawSession, params.history, async history =>
+    openRetainedSessionOwnerMetadata(params, envelope, history));
+}
+
+async function openRetainedSessionOwnerMetadata(
+  params: SessionPresentationContentInput,
+  envelope: SessionOwnerMetadataEnvelopeV1,
+  history: ResourceDataKeyHistory | undefined,
+): Promise<SessionOwnerMetadataV1 | null> {
+  const predecessorHistory = await history?.read();
+  return predecessorHistory
+    ? openParsedSessionOwnerMetadata({ ...params, predecessorHistory }, envelope, true)?.ownerMetadata ?? null
+    : null;
 }
 
 /** Pass `ctx` when the caller already opened this Session's key. */
@@ -667,25 +694,26 @@ async function completeSessionOwnerMetadataView(params: SessionPresentationConte
   includeRawOwnerMetadata?: boolean;
 }>, views: ReturnType<typeof readOpenedSessionMetadataViews>) {
   let { rawOwnerMetadata, ownerMetadata } = views;
-  if (!rawOwnerMetadata && params.history && (views.base.kind === 'owner' || params.includeRawOwnerMetadata)
+  if (!rawOwnerMetadata && params.history && views.openedSealedOwnerMetadata === undefined
+    && (views.base.kind === 'owner' || params.includeRawOwnerMetadata)
     && ownsSealedOwnerMetadata(params) && views.ownerEnvelope) {
-    const predecessorHistory = await params.history.read();
-    if (predecessorHistory) {
-      rawOwnerMetadata = openParsedSessionOwnerMetadata({ ...params, predecessorHistory }, views.ownerEnvelope, true)?.ownerMetadata ?? null;
-      if (views.base.kind === 'owner') ownerMetadata = projectSessionOwnerViewOnto(views.base.sharedMetadata, rawOwnerMetadata);
-    }
+    rawOwnerMetadata = await openRetainedSessionOwnerMetadata(params, views.ownerEnvelope, params.history);
+    if (views.base.kind === 'owner') ownerMetadata = projectSessionOwnerViewOnto(views.base.sharedMetadata, rawOwnerMetadata);
   }
   return { ownerMetadata, rawOwnerMetadata };
 }
 
-/** A transcript already holds its Session key. Reuse it to project the owner view. */
+/** Read the owner view, reusing an already opened Session key when there is one. */
 export async function readSessionOwnerMetadataViewFromOpenedContent(params: SessionPresentationContentInput & Readonly<{
-  ctx: SessionEncryptionContext;
+  ctx?: SessionEncryptionContext;
   history?: ResourceDataKeyHistory;
 }>): Promise<Record<string, unknown> | null> {
-  const views = readOpenedSessionMetadataViews(params, { ctx: params.ctx });
-  return await withSessionReadHistory(params.credentials, params.rawSession, params.history, async history =>
-    (await completeSessionOwnerMetadataView({ ...params, history }, views)).ownerMetadata);
+  return await withSessionReadHistory(params.credentials, params.rawSession, params.history, async history => {
+    const sealedOwner = params.rawSession.encryptionMode === 'plain'
+      ? await readSealedSessionOwnerMetadataForRead({ ...params, history }) : undefined;
+    const views = readOpenedSessionMetadataViews(params, params.ctx && { ctx: params.ctx }, false, sealedOwner);
+    return (await completeSessionOwnerMetadataView({ ...params, history }, views)).ownerMetadata;
+  });
 }
 
 /**
@@ -712,8 +740,9 @@ export async function openSessionForRead(params: SessionPresentationContentInput
   rawOwnerMetadata: SessionOwnerMetadataV1 | null;
 }>> {
   return await withSessionReadHistory(params.credentials, params.rawSession, params.history, async history => {
-    const sealedOwner = params.rawSession.encryptionMode === 'plain' && params.openedSealedOwnerMetadata === undefined
-      ? tryOpenSealedSessionOwnerMetadata(params) : params.openedSealedOwnerMetadata;
+    const sealedOwner = params.rawSession.encryptionMode === 'plain'
+      ? await readSealedSessionOwnerMetadataForRead({ ...params, history }, params.openedSealedOwnerMetadata)
+      : params.openedSealedOwnerMetadata;
     const mode = readSessionMetadataMode(params, sealedOwner);
     const resolved = mode === 'e2ee'
       ? await openSessionEncryptionResolution(params.credentials, params.rawSession, undefined, history).catch(readRelinkAsUnopenableRow)

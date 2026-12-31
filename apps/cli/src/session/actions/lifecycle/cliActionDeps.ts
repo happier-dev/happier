@@ -30,7 +30,7 @@ type FamilyActionDeps = Pick<ActionExecutorDeps, 'sessionDelete' | 'sessionOpen'
 
 export function createCliSessionLifecycleActionDeps(
   params: CliActionDepsParams,
-  { callMachineAction, callResolvedSessionRpc, callSessionRpcForTransport, sessionRpcAuthority, normalizeStringValue, notSupported, readCurrentMachineControlIdentity, readTransportSessionOwnerMetadata, resolveServerRequestHeaders, resolveTransportForSession, resumeInactiveSessionTransport, sessionStop }: Readonly<{
+  { callMachineAction, callResolvedSessionRpc, callSessionRpcForTransport, sessionRpcAuthority, normalizeStringValue, notSupported, readCurrentMachineControlIdentity, readTransportSessionOwnerMetadata, readTransportSessionOwnerMetadataForResume, resolveServerRequestHeaders, resolveTransportForSession, resumeInactiveSessionTransport, sessionStop }: Readonly<{
     sessionRpcAuthority: CliSessionActionTransport['sessionRpcAuthority'];
 
     callMachineAction: CliMachineActionCall;
@@ -41,6 +41,7 @@ export function createCliSessionLifecycleActionDeps(
     notSupported: () => never;
     readCurrentMachineControlIdentity: () => Promise<CurrentMachineControlIdentity>;
     readTransportSessionOwnerMetadata: CliSessionActionTransport['readTransportSessionOwnerMetadata'];
+    readTransportSessionOwnerMetadataForResume: CliSessionActionTransport['readTransportSessionOwnerMetadataForResume'];
     resolveServerRequestHeaders: (context: ActionExecutorContext | undefined, effectActionId: string, request: Readonly<{ method: string; path: string; body?: unknown }>) => Readonly<Record<string, string>> | null;
     resolveTransportForSession: (idOrPrefix: string, signal?: AbortSignal, caller?: Readonly<{ context: ActionExecutorContext; actionId: ActionId }>, expectedSessionAddress?: ActionExecutorContext['expectedSessionAddress']) => Promise<ResolvedSessionTransport | Readonly<{
     ok: false;
@@ -124,10 +125,15 @@ export function createCliSessionLifecycleActionDeps(
       }
       const replacement = transport.rawSession.replacementContinuation;
       let admittedReplacement: AdmittedResumeReplacement | undefined;
+      let openedOwnerMetadata: Record<string, unknown> | null | undefined;
       // Pending Resume carries just the Session and request IDs. The same signed root admits its replacement.
       if (direct && (resumeRequest || (replacement && context?.externalActionExecutionAuthorization))) {
-        const machineId = normalizeStringValue(transport.rawSession.machineId)
-          ?? normalizeStringValue(readTransportSessionOwnerMetadata(transport, context)?.machineId);
+        let machineId = normalizeStringValue(transport.rawSession.machineId);
+        if (!machineId) {
+          openedOwnerMetadata = await readTransportSessionOwnerMetadataForResume(transport, context);
+          signal?.throwIfAborted();
+          machineId = normalizeStringValue(openedOwnerMetadata?.machineId);
+        }
         if (direct.machineId !== machineId) {
           const receivingContext: RpcActionExecutorContext | undefined = context;
           const verified = receivingContext?.verifiedExternalActionRequester?.authorization;
@@ -162,6 +168,7 @@ export function createCliSessionLifecycleActionDeps(
         ...(context ? { context } : {}),
         ...(resumeRequest ? { resumeRequest } : {}),
         ...(admittedReplacement ? { admittedReplacement, waitForReady: true } : {}),
+        ...(openedOwnerMetadata === undefined ? {} : { openedOwnerMetadata }),
         ...(approvedNewDirectoryCreation === true || resumeRequest?.approvedNewDirectoryCreation === true
           ? { approvedNewDirectoryCreation: true } : {}),
         ...(signal ? { signal } : {}),
