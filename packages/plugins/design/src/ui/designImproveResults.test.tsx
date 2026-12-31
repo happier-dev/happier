@@ -124,6 +124,8 @@ async function mountImprovement(listed: readonly Readonly<{ value: string; label
     onRestoreTurn?: Parameters<typeof mountDesignPanelWidget>[0]['onRestoreTurn'];
     prepareMix?: Parameters<typeof mountDesignPanelWidget>[0]['prepareMix'];
     openedWorks?: Map<number, ReturnType<typeof work>>;
+    onActivity?: Parameters<typeof mountDesignPanelWidget>[0]['onActivity'];
+    waitForPreview?: (revision: ReturnType<typeof pinned>['revision']) => Promise<void> | undefined;
     /** Round 2 fails with this typed cause after round 1 is rejected. */
     failedRound?: Readonly<{ code: string; message?: string; judge?: true }>;
     /** The Run waits for attention instead of finishing. */
@@ -219,6 +221,7 @@ async function mountImprovement(listed: readonly Readonly<{ value: string; label
             // An unfinished Run is followed through its live rows.
             ...(options.interrupted ? { observeInvocations: async (_runId, listener) => { listener(rows); return { dispose() {} }; } } : {}),
             async readCandidate(target) {
+                await options.waitForPreview?.(target.revision);
                 const retainedWork = options.openedWorks?.get(target.revision.bodyVersion);
                 if (retainedWork) {
                     return { artifactId: target.artifactId, revision: target.revision, title: 'Pricing hero', work: retainedWork };
@@ -231,6 +234,7 @@ async function mountImprovement(listed: readonly Readonly<{ value: string; label
             },
             onOpenInDetails: vi.fn(), onImplement, onPreviewDraft, onRefine, onBuildVersions: options.onBuildVersions,
             readDisplayedRevision: options.readDisplayedRevision,
+            onActivity: options.onActivity,
             onRestoreTurn: options.onRestoreTurn,
             prepareMix: options.prepareMix,
             ...(options.displayedRound ? { displayedRound: options.displayedRound } : {}),
@@ -292,6 +296,36 @@ it('builds only the selected saved improvement for a visitor test', async () => 
     })]);
     expect(saves).toHaveLength(0);
     expect(onImplement).not.toHaveBeenCalled();
+});
+
+it('builds the selected round when an earlier preview finishes first', async () => {
+    const earlier = { headerVersion: 10, bodyVersion: 10 };
+    const latest = { headerVersion: 11, bodyVersion: 11 };
+    const openedWorks = new Map([
+        [earlier.bodyVersion, work('Earlier edit', pinned('destination'))],
+        [latest.bodyVersion, work('Latest edit', pinned('destination'))],
+    ]);
+    const waiting = new Map([[earlier.bodyVersion, Promise.withResolvers<void>()], [latest.bodyVersion, Promise.withResolvers<void>()]]);
+    let active!: () => void;
+    let chosen: typeof earlier | undefined;
+    const panel = await mountImprovement([], {
+        laterBest: true,
+        openedWorks,
+        readDisplayedRevision: async (target, options) => ({
+            revision: options.round?.round === 2 ? chosen ?? target.revision : target.revision,
+        }),
+        onActivity: callback => { active = callback; return () => {}; },
+        waitForPreview: revision => waiting.get(revision.bodyVersion)?.promise,
+    });
+    await act(async () => panel.tabs()[2]!.click());
+    chosen = earlier;
+    await act(async () => active());
+    chosen = latest;
+    await act(async () => panel.button('Build this')!.click());
+    for (const preview of waiting.values()) await act(async () => preview.resolve());
+    expect(panel.onImplement).toHaveBeenCalledOnce();
+    expect(panel.onImplement.mock.calls[0]![0]).toMatchObject({ ref: { revision: latest }, round: { runId, round: 2 } });
+    expect(panel.onImplement.mock.calls[0]![0].opened.work.frames[frameId]!.layerTree.nodes.copy).toMatchObject({ text: 'Latest edit' });
 });
 
 it('shows a capture failure before the first round and keeps the original design', async () => {

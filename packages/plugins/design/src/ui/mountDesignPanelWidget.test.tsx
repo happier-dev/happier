@@ -748,6 +748,39 @@ describe('mounted Design panel result', () => {
         expect(panel.tab(1).getAttribute('aria-label')).toContain('Revised pricing');
     });
 
+    it.each(['older preview first', 'newer preview first'] as const)(
+        'builds the stored choice when the %s finishes', async order => {
+        const original = centered.revision;
+        const earlier = { headerVersion: original.headerVersion + 1, bodyVersion: original.bodyVersion + 1 };
+        const latest = { headerVersion: earlier.headerVersion + 1, bodyVersion: earlier.bodyVersion + 1 };
+        let chosen = original;
+        let active!: () => void;
+        const earlierPreview = Promise.withResolvers<void>();
+        const latestPreview = Promise.withResolvers<void>();
+        const read = vi.fn(async (ref: DesignPanelVariantRef) => {
+            if (ref.revision.bodyVersion === earlier.bodyVersion) await earlierPreview.promise;
+            if (ref.revision.bodyVersion === latest.bodyVersion) await latestPreview.promise;
+            return { artifactId: ref.artifactId, revision: ref.revision, title: `Pricing ${ref.revision.bodyVersion}`, work: createPricingHeroResult() };
+        });
+        const panel = await fixture(async () => get({ finished: true, output: { variants: [candidate(0, centered)] } }),
+            launchInput, read, undefined, {
+                readDisplayedRevision: async () => ({ revision: chosen }),
+                onActivity: callback => { active = callback; return () => {}; },
+            });
+        chosen = earlier;
+        await act(async () => active());
+        chosen = latest;
+        await act(async () => panel.button('Build this').click());
+        const releases = order === 'older preview first' ? [earlierPreview, latestPreview] : [latestPreview, earlierPreview];
+        for (const release of releases) await act(async () => release.resolve());
+
+        expect(panel.onImplement).toHaveBeenLastCalledWith(expect.objectContaining({ ref: { ...centered, revision: latest } }));
+        expect(panel.tab(1).getAttribute('aria-label')).toContain(`Pricing ${latest.bodyVersion}`);
+        chosen = original;
+        await act(async () => panel.button('Build this').click());
+        expect(panel.onImplement).toHaveBeenLastCalledWith(expect.objectContaining({ ref: centered }));
+    });
+
     it('renders retained raster images using a URL admitted by the hosted iframe CSP', async () => {
         const createObjectURL = vi.fn(() => 'blob:https://design.test/preview');
         vi.stubGlobal('URL', Object.assign(class extends URL {}, { createObjectURL, revokeObjectURL() {} }));
