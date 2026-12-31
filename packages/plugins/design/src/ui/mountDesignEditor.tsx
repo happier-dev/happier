@@ -4504,8 +4504,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   }
 
   async function adoptLayerWrite(frameId: string, result: unknown, allowLocked = false, draft?: LayerWriteDraft,
-    { replaying = draft?.replaying, cutoutNodeId = replaying?.entry.cutoutNodeId, agentTitle, observed }: Readonly<{
-      replaying?: LayerWriteOptions['replaying']; cutoutNodeId?: string; agentTitle?: string;
+    { replaying = draft?.replaying, cutoutNodeId = replaying?.entry.cutoutNodeId, agentTitle, observed, keepReopen }: Readonly<{
+      replaying?: LayerWriteOptions['replaying']; cutoutNodeId?: string; agentTitle?: string; keepReopen?: KeepSaveReopen;
       observed?: Readonly<{ restore?: RestoreStep; derived?: DesignLayerHistoryEntry }> }> = {}) {
     if (!isRecord(result) || typeof result.frameRevision !== 'number') throw new Error(say('plugins.design.ui.theSavedLayerEditCould', 'The saved layer edit could not be read.'));
     const { frameRevision } = result;
@@ -4538,14 +4538,20 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         if (!receipt || committed?.frames[frameId]?.frameRevision !== frameRevision) return false;
         repo.revision = receipt.hash;
       } else {
-        const current = await readRepoDesignEditor(input.executeAction, repo.ref, input.signal);
-        if (!root || input.signal.aborted) return false;
-        // Sibling files may have advanced while this saved frame and its shared inputs stayed the same.
-        const matches = current.work.frames[frameId]?.frameRevision === frameRevision
-          && matchesRepoSharedBasis(nextBasis, current.repoSaveBasis);
-        installRepoWork(current, matches ? frameId : undefined, matches ? nextBasis : undefined);
-        if (!matches) return false;
-        acceptRepoSave(repo.basis, result.workspaceFileWrite);
+        const checkout = repo;
+        const reopenSaved = async () => {
+          const current = await readRepoDesignEditor(input.executeAction, checkout.ref, input.signal);
+          if (!root || input.signal.aborted) return false;
+          // Sibling files may have advanced while this saved frame and its shared inputs stayed the same.
+          const matches = current.work.frames[frameId]?.frameRevision === frameRevision
+            && matchesRepoSharedBasis(nextBasis, current.repoSaveBasis);
+          installRepoWork(current, matches ? frameId : undefined, matches ? nextBasis : undefined);
+          if (!matches) return false;
+          acceptRepoSave(checkout.basis, result.workspaceFileWrite);
+          return finish();
+        };
+        keepReopen?.(async () => { await reopenSaved(); });
+        return reopenSaved();
       }
     } else if (draft && result.rebased === false) {
       const nextRevision = readRevision(result);
@@ -4632,7 +4638,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     const result = event.result;
     const frameRevision = event.result.frameRevision;
     if (!pluginJsonValuesEqual(ref, workRef) || typeof frameId !== 'string') return;
-    void enqueue(async snapshot => {
+    void enqueue(async (snapshot, _refuse, _retrying, keepReopen) => {
       const current = snapshot.frames[frameId]?.frameRevision;
       const previousAgentEdit = artifact && findAgentHistoryEntry(frameId, frameRevision);
       const derived = previousAgentEdit?.derivedAgentInverse ? previousAgentEdit : undefined;
@@ -4652,11 +4658,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         if (replaying && typeof mutationId === 'string' && result.rebased === false) layerHistory.confirmObservedReplay(mutationId);
         observed = { restore, derived };
       }
-      if (replaying) {
-        await adoptLayerWrite(frameId, result, allowLocked === true, undefined, { replaying, observed });
-        return;
-      }
-      await adoptLayerWrite(frameId, result, allowLocked === true, undefined, { observed, agentTitle: agentEditTitle(operations) });
+      await adoptLayerWrite(frameId, result, allowLocked === true, undefined, {
+        replaying, observed, keepReopen, agentTitle: replaying ? undefined : agentEditTitle(operations),
+      });
     });
   }
 
