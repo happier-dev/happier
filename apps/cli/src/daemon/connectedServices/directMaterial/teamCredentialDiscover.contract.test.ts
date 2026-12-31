@@ -6,8 +6,12 @@ import {
   TeamCredentialResourceDiscoveryPageV1Schema,
   type TeamCredentialResourceCatalogEntryV1,
 } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import { NO_TEAM_CAPABILITIES_V1 } from '@happier-dev/protocol/teams/capabilities';
 
-import { readSessionTeamCredentialResourceCatalog } from '@/session/services/sessionTeamCredentialCatalog';
+import {
+  readSessionTeamCredentialResourceCatalog,
+  readSpawnConnectedServicesTeamResources,
+} from '@/session/services/sessionTeamCredentialCatalog';
 
 const application = {
   agentTargetKey: 'agent:happier.agent.codex/codex',
@@ -26,6 +30,14 @@ const teamShare = {
 const accountShare = {
   ...teamShare, id: 'account-credential', teamId: null, sourceOwnerDisplayName: 'Credential owner',
 } satisfies TeamCredentialResourceCatalogEntryV1;
+const memberTeam = {
+  id: 'team', name: 'Team', description: null, logo: null, archivedAt: null, recovery: null,
+  viewerRole: 'member', capabilities: NO_TEAM_CAPABILITIES_V1, counts: null,
+  admission: { historyChoice: { admin: 'choice', member: 'choice', guest: 'hidden' } },
+  policy: { v: 1, sessionCreationPolicy: 'private_default', externalSharingPolicy: 'allowed',
+    defaultSessionHistoryAccess: 'from_membership', admissionMode: 'invite_only', authenticationPolicy: null },
+} as const;
+const secondMemberTeam = { ...memberTeam, id: 'team-b' } as const;
 
 it('binds one strict selected-set discover request for two applications and reads legacy replies', () => {
   const applications = [application, { ...application, endpointTemplateId: 'alternate' }];
@@ -51,6 +63,62 @@ it('resolves the selected Account share in one discover request without a Team c
     },
   })).resolves.toEqual([accountShare]);
   expect(reads).toEqual([{ teamIds: [], resourceIds: [accountShare.id], includeAccountShares: true, application }]);
+});
+
+it('keeps an unspecified single-Team scope on discovery so Account shares remain visible', async () => {
+  const reads: string[] = [];
+  await expect(readSessionTeamCredentialResourceCatalog({
+    applications: [application],
+    homeDomainAction: async request => {
+      reads.push(request.actionId);
+      if (request.actionId === 'teams.list') return { items: [memberTeam], nextCursor: null };
+      const input = TeamCredentialResourceDiscoverInputV1Schema.parse(request.input);
+      expect(input).toMatchObject({ teamIds: ['team'], includeAccountShares: true, application });
+      return { resources: [teamShare, accountShare], failures: [], nextCursor: null };
+    },
+  })).resolves.toEqual([teamShare, accountShare]);
+  expect(reads).toEqual(['teams.list', 'teams.credentials.entitled.list']);
+});
+
+it('does not request Account shares for named multi-Team spawn resources', async () => {
+  let requests = 0;
+  await expect(readSpawnConnectedServicesTeamResources({
+    teamIds: ['team-a', 'team-b'], application,
+    homeDomainAction: async request => {
+      requests += 1;
+      const input = TeamCredentialResourceDiscoverInputV1Schema.parse(request.input);
+      expect(input).toMatchObject({ teamIds: ['team-a', 'team-b'], application });
+      expect(input.includeAccountShares).toBeUndefined();
+      return { resources: [], failures: [], nextCursor: null };
+    },
+  })).resolves.toEqual([]);
+  expect(requests).toBe(1);
+});
+
+it('keeps zero-Team spawn discovery empty without contacting Home', async () => {
+  let requests = 0;
+  await expect(readSpawnConnectedServicesTeamResources({
+    teamIds: [], homeDomainAction: async () => {
+      requests += 1;
+      return { resources: [], failures: [], nextCursor: null };
+    },
+  })).resolves.toEqual([]);
+  expect(requests).toBe(0);
+});
+
+it.each([undefined, ['team-a', 'team-b'] as const])('keeps a singular resourceId exact for %s Team scope', async teamIds => {
+  let discoveryInput: unknown;
+  await expect(readSessionTeamCredentialResourceCatalog({
+    ...(teamIds ? { teamIds } : {}), applications: [application], resourceId: teamShare.id,
+    homeDomainAction: async request => {
+      if (request.actionId === 'teams.list') return { items: [memberTeam, secondMemberTeam], nextCursor: null };
+      discoveryInput = request.input;
+      return { resources: [], failures: [], nextCursor: null };
+    },
+  })).resolves.toEqual([]);
+  expect(TeamCredentialResourceDiscoverInputV1Schema.parse(discoveryInput)).toMatchObject({
+    resourceIds: [teamShare.id],
+  });
 });
 
 it('retries the same selected Team batch when an older Home rejects the Account opt-in', async () => {

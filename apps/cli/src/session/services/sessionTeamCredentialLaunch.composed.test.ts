@@ -661,37 +661,27 @@ describe('Session Team launch composition', () => {
     })).rejects.toBeInstanceOf(SessionTeamCredentialLaunchUnavailableError);
   });
 
-  it('starts independent Team catalog reads together and preserves Team and cursor order', async () => {
-    const firstStarted = Promise.withResolvers<void>();
-    const firstPage = Promise.withResolvers<void>();
-    const requests: Array<{ teamId: string; cursor: string | null }> = [];
+  it('uses one Home batch for an Account in 50 Teams and preserves Team order', async () => {
+    const teamIds = Array.from({ length: 50 }, (_, index) => `team-${index + 1}`);
+    const requests: Array<unknown> = [];
     const result = readSessionTeamCredentialResourceCatalog({
-      applications: [], teamIds: ['team-a', 'team-b'],
+      applications: [], teamIds,
       homeDomainAction: async request => {
-        const { teamId, cursor } = TeamCredentialResourceReadInputV1Schema.parse(request.input);
-        requests.push({ teamId, cursor: cursor ?? null });
-        if (teamId === 'team-a' && !cursor) {
-          firstStarted.resolve();
-          await firstPage.promise;
-        }
+        requests.push(request.input);
+        const input = TeamCredentialResourceDiscoverInputV1Schema.parse(request.input);
         return {
-          resources: [{ ...resource, teamId, id: `${teamId}-${cursor ? 'second' : 'first'}` }],
-          nextCursor: cursor ? null : `${teamId}-next`,
+          resources: input.teamIds.map(teamId => ({ ...resource, teamId, id: `${teamId}-resource` })),
+          nextCursor: null,
+          failures: [],
         };
       },
     });
-    try {
-      await firstStarted.promise;
-      expect([...requests]).toEqual([{ teamId: 'team-a', cursor: null }, { teamId: 'team-b', cursor: null }]);
-    } finally {
-      firstPage.resolve();
-      await result;
-    }
-    expect(await result).toMatchObject([
-      { teamId: 'team-a', id: 'team-a-first' }, { teamId: 'team-a', id: 'team-a-second' },
-      { teamId: 'team-b', id: 'team-b-first' }, { teamId: 'team-b', id: 'team-b-second' },
-    ]);
-    expect(requests).toHaveLength(4);
+
+    await expect(result).resolves.toMatchObject(
+      teamIds.map(teamId => ({ teamId, id: `${teamId}-resource` })),
+    );
+    expect(requests).toHaveLength(1);
+    expect(TeamCredentialResourceDiscoverInputV1Schema.parse(requests[0])).toMatchObject({ teamIds });
   });
 
   it('sends the exact application through the shared strict catalog transport and refuses failed reads', async () => {

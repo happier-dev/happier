@@ -100,44 +100,47 @@ export async function readSpawnConnectedServicesTeamResources(params: Readonly<{
   brokerModelId?: string;
   signal?: AbortSignal;
 }>): Promise<readonly TeamCredentialResourceCatalogEntryV1[]> {
-  const readTeam = async (teamId: string): Promise<TeamCredentialResourceCatalogEntryV1[]> => {
-    const resources: TeamCredentialResourceCatalogEntryV1[] = [];
-    let cursor: string | null = null;
-    let brokerModelId = params.brokerModelId;
-    do {
-      params.signal?.throwIfAborted();
-      const read = (): Promise<unknown> => readCatalogPage({ ...params, phase: 'resource_catalog', request: {
-        actionId: 'teams.credentials.entitled.list', input: { teamId, ...(cursor ? { cursor } : {}),
-          ...(params.resourceId ? { resourceId: params.resourceId } : {}),
-          ...(params.executionMachineId ? { executionMachineId: params.executionMachineId } : {}),
-          ...(params.sessionId ? { sessionId: params.sessionId } : {}),
-          ...(params.application ? { application: params.application } : {}),
-          ...(brokerModelId ? { brokerModelId } : {}) },
-        context: { surface: 'cli', ...(params.serverId ? { serverId: params.serverId } : {}) },
-        ...(params.signal ? { signal: params.signal } : {}),
-      }, ...(brokerModelId && !cursor ? { onUnsupported: () => {
-        brokerModelId = undefined;
-        return read();
-      } } : {}) });
-      const parsed = TeamCredentialResourceEntitledPageV1Schema.safeParse(await read());
-      if (!parsed.success) throw new SessionTeamCredentialLaunchUnavailableError('provider_rpc_response_invalid', 'resource_catalog');
-      resources.push(...parsed.data.resources);
-      cursor = parsed.data.nextCursor ?? null;
-    } while (cursor);
-    return resources;
-  };
-
-  // Start independent Teams together while preserving catalog and refusal order.
-  const reads = params.teamIds.map(teamId => readTeam(teamId).then(
-    resources => ({ ok: true as const, resources }),
-    (error: unknown) => ({ ok: false as const, error }),
-  ));
-  const resources: TeamCredentialResourceCatalogEntryV1[] = [];
-  for (const read of reads) {
-    const result = await read;
-    if (!result.ok) throw result.error;
-    resources.push(...result.resources);
+  if (params.teamIds.length === 0) return [];
+  if (params.teamIds.length !== 1) {
+    return readDiscoveredSessionTeamCredentialResources({
+      homeDomainAction: params.homeDomainAction,
+      teamIds: params.teamIds,
+      includeAccountShares: false,
+      applications: params.application ? [params.application] : [],
+      ...(params.resourceId ? { resourceIds: [params.resourceId] } : {}),
+      ...(params.executionMachineId ? { executionMachineId: params.executionMachineId } : {}),
+      ...(params.sessionId ? { sessionId: params.sessionId } : {}),
+      ...(params.brokerModelId && params.resourceId ? {
+        brokerModel: { resourceId: params.resourceId, modelId: params.brokerModelId },
+      } : {}),
+      ...(params.signal ? { signal: params.signal } : {}),
+    }, params.teamIds, params.resourceId ? [params.resourceId] : undefined);
   }
+
+  const teamId = params.teamIds[0]!;
+  const resources: TeamCredentialResourceCatalogEntryV1[] = [];
+  let cursor: string | null = null;
+  let brokerModelId = params.brokerModelId;
+  do {
+    params.signal?.throwIfAborted();
+    const read = (): Promise<unknown> => readCatalogPage({ ...params, phase: 'resource_catalog', request: {
+      actionId: 'teams.credentials.entitled.list', input: { teamId, ...(cursor ? { cursor } : {}),
+        ...(params.resourceId ? { resourceId: params.resourceId } : {}),
+        ...(params.executionMachineId ? { executionMachineId: params.executionMachineId } : {}),
+        ...(params.sessionId ? { sessionId: params.sessionId } : {}),
+        ...(params.application ? { application: params.application } : {}),
+        ...(brokerModelId ? { brokerModelId } : {}) },
+      context: { surface: 'cli', ...(params.serverId ? { serverId: params.serverId } : {}) },
+      ...(params.signal ? { signal: params.signal } : {}),
+    }, ...(brokerModelId && !cursor ? { onUnsupported: () => {
+      brokerModelId = undefined;
+      return read();
+    } } : {}) });
+    const parsed = TeamCredentialResourceEntitledPageV1Schema.safeParse(await read());
+    if (!parsed.success) throw new SessionTeamCredentialLaunchUnavailableError('provider_rpc_response_invalid', 'resource_catalog');
+    resources.push(...parsed.data.resources);
+    cursor = parsed.data.nextCursor ?? null;
+  } while (cursor);
   return resources;
 }
 
@@ -181,6 +184,7 @@ type CatalogInput = Readonly<{
   applications: readonly TeamCredentialProviderApplicationQueryV1[];
   executionMachineId?: string;
   signal?: AbortSignal;
+  includeAccountShares?: boolean;
 }> & Pick<TeamCredentialResourceDiscoverInputV1, 'brokerModel' | 'sessionId' | 'includeOwnBrokeredTeamShares'>;
 
 async function readDiscoveredSessionTeamCredentialResources(
@@ -188,8 +192,7 @@ async function readDiscoveredSessionTeamCredentialResources(
 ): Promise<readonly TeamCredentialResourceCatalogEntryV1[]> {
   const pages: TeamCredentialResourceCatalogEntryV1[][] = [];
   const selectedIds = resourceIds ? new Set(resourceIds) : null;
-  const legacyDiscovery = Symbol('legacy_team_discovery');
-  let includeAccountShares = !resourceIds || teamIds.length === 0;
+  let includeAccountShares = input.includeAccountShares ?? (!resourceIds || teamIds.length === 0);
   let includeOwnBrokeredTeamShares = input.includeOwnBrokeredTeamShares;
   let cursor: string | null = null;
   do {
@@ -211,13 +214,11 @@ async function readDiscoveredSessionTeamCredentialResources(
         includeOwnBrokeredTeamShares = undefined;
         return await read();
       }
-      if (!resourceIds) return legacyDiscovery;
       // Preserve the exact batch and its typed refusals on a Home predating this opt-in.
       includeAccountShares = false;
       return await read();
     } } : {}) });
     const raw = await read();
-    if (raw === legacyDiscovery) return await readSessionTeamCredentialApplicationPages({ ...input, teamIds });
     const parsed = TeamCredentialResourceDiscoveryPageV1Schema.safeParse(raw);
     if (!parsed.success || (input.applications.length > 1
       && (parsed.data.applicationPages?.length !== input.applications.length
@@ -275,11 +276,16 @@ export async function readSessionTeamCredentialResourceCatalog(input: CatalogInp
   const exactOffer = input.teamIds?.length === 1 && input.applications.length > 0 ? input.resourceId : undefined;
   const exactBatchId = input.applications.length > 1 ? exactOffer : undefined;
   const resourceIds = input.resourceIds?.length ? [...new Set(input.resourceIds)] : exactBatchId ? [exactBatchId] : undefined;
-  const resources = resourceIds
-    ? await readDiscoveredSessionTeamCredentialResources(input, input.teamIds ?? [], resourceIds)
-    : input.teamIds === undefined && !input.resourceId
-      ? await readDiscoveredSessionTeamCredentialResources(input, await readSessionMemberTeamIds(input))
-      : await readSessionTeamCredentialApplicationPages(input);
+  const teamIds = input.teamIds ?? (resourceIds ? [] : await readSessionMemberTeamIds(input));
+  const unspecifiedTeamScope = input.teamIds === undefined && !input.resourceId && !input.resourceIds?.length;
+  const exactResourceIds = input.resourceId && teamIds.length !== 1 ? [input.resourceId] : resourceIds;
+  const resources = unspecifiedTeamScope
+    ? await readDiscoveredSessionTeamCredentialResources({ ...input, includeAccountShares: true }, teamIds, exactResourceIds)
+    : exactResourceIds || teamIds.length !== 1
+      ? await readDiscoveredSessionTeamCredentialResources({
+        ...input, includeAccountShares: teamIds.length === 0,
+      }, teamIds, exactResourceIds)
+      : await readSessionTeamCredentialApplicationPages({ ...input, teamIds });
 
   // The merged catalog retains visible offers even when no application exposes a usable model.
   if (exactOffer && !input.resourceIds?.length && !resources.some(row => row.id === exactOffer)) {
