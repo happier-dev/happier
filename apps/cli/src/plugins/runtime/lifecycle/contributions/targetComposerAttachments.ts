@@ -85,8 +85,8 @@ type ComposerAttachmentDeclaration = Readonly<{
 
 type CompiledComposerAttachmentDeclaration = ComposerAttachmentDeclaration & Readonly<{
     typeLabel: string;
-    valueValidator: ReturnType<typeof compilePluginJsonSchema>;
-    preparedValueValidator: ReturnType<typeof compilePluginJsonSchema>;
+    getValueValidator(): ReturnType<typeof compilePluginJsonSchema>;
+    getPreparedValueValidator(): ReturnType<typeof compilePluginJsonSchema>;
 }>;
 
 function requiresDeclaredPhase(declaration: ComposerAttachmentDeclaration, phase: TargetComposerAttachmentPhase): boolean {
@@ -286,20 +286,35 @@ export function createTargetComposerAttachmentRegistry(params: Readonly<{
         if (declarationsByKey.has(key)) {
             throw duplicateRegistrationError(candidate.attachment);
         }
-        try {
-            declarationsByKey.set(key, Object.freeze({
-                ...candidate,
-                typeLabel: typeof candidate.title === 'string'
-                    ? candidate.title
-                    : candidate.title.fallback,
-                valueValidator: compilePluginJsonSchema(candidate.valueSchema),
-                preparedValueValidator: compilePluginJsonSchema(
-                    candidate.preparedValueSchema ?? candidate.valueSchema,
-                ),
-            }));
-        } catch {
+        const typeLabel = typeof candidate.title === 'string'
+            ? candidate.title
+            : candidate.title?.fallback;
+        if (typeof typeLabel !== 'string') {
             throw invalidDeclarationError(candidate.attachment);
         }
+        let compiledValueValidator: ReturnType<typeof compilePluginJsonSchema> | undefined;
+        let compiledPreparedValueValidator: ReturnType<typeof compilePluginJsonSchema> | undefined;
+        const compileDeclaredSchema = (schema: PluginJsonSchemaV2): ReturnType<typeof compilePluginJsonSchema> => {
+            try {
+                return compilePluginJsonSchema(schema);
+            } catch {
+                throw invalidDeclarationError(candidate.attachment);
+            }
+        };
+        const getValueValidator = (): ReturnType<typeof compilePluginJsonSchema> => (
+            compiledValueValidator ??= compileDeclaredSchema(candidate.valueSchema)
+        );
+        const getPreparedValueValidator = (): ReturnType<typeof compilePluginJsonSchema> => (
+            candidate.preparedValueSchema === undefined
+                ? getValueValidator()
+                : (compiledPreparedValueValidator ??= compileDeclaredSchema(candidate.preparedValueSchema))
+        );
+        declarationsByKey.set(key, Object.freeze({
+            ...candidate,
+            typeLabel,
+            getValueValidator,
+            getPreparedValueValidator,
+        }));
     }
 
     const attachmentRegistrationKeys = new Set<string>();
@@ -464,8 +479,8 @@ export function createTargetComposerAttachmentRegistry(params: Readonly<{
                 cardinalityOneAttachmentKeys.add(attachmentKey);
             }
             const validator = input.phase === 'draft'
-                ? declaration.valueValidator
-                : declaration.preparedValueValidator;
+                ? declaration.getValueValidator()
+                : declaration.getPreparedValueValidator();
             if (!isValidPluginJsonSchemaValue(validator, attachment.value)) {
                 throw invalidValueError(attachment.attachment);
             }

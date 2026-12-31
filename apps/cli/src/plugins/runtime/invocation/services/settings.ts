@@ -1188,19 +1188,27 @@ export function createStablePluginSettingsHost(params: Readonly<{
         declarationsByPluginId.set(declaration.pluginId, existing);
     }
     const modelsByPluginId = new Map<string, ReturnType<typeof createStablePluginSettingsModels>>();
-    for (const [pluginId, contributions] of declarationsByPluginId) {
-        modelsByPluginId.set(pluginId, createSettingsModelsForAdmittedDeclarations(pluginId, contributions));
-    }
+    const readModelsForPlugin = (
+        pluginId: string,
+    ): ReturnType<typeof createStablePluginSettingsModels> | undefined => {
+        const existing = modelsByPluginId.get(pluginId);
+        if (existing) return existing;
+        const contributions = declarationsByPluginId.get(pluginId);
+        if (!contributions) return undefined;
+        const created = createSettingsModelsForAdmittedDeclarations(pluginId, contributions);
+        modelsByPluginId.set(pluginId, created);
+        return created;
+    };
     const owner = createStablePluginSettingsOwner({
         recordStore: params.recordStore,
         broker: params.broker,
     });
     return Object.freeze({
         hasPlugin(pluginId) {
-            return modelsByPluginId.has(pluginId);
+            return declarationsByPluginId.has(pluginId);
         },
         bind(seed) {
-            const models = modelsByPluginId.get(seed.plugin.id);
+            const models = readModelsForPlugin(seed.plugin.id);
             if (!models) return null;
             return Object.freeze({
                 forScope(scopeRef: SettingsScopeRef): ScopedSettingsService {
