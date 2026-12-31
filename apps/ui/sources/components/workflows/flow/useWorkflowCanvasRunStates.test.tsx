@@ -183,7 +183,7 @@ describe('canvas run status', () => {
     await hook.unmount();
   });
 
-  it('places the recorded branches of an If inside an If and an If inside a loop', async () => {
+  it.each([2, 20])('opens only recorded branch decisions with %i unrelated steps', async unrelatedCount => {
     const code = (id: string): WorkflowBlock => ({ kind: 'code', id, code: 'return null;', input: [] });
     const nestedDefinition = createWorkflowDefinitionFixture({
       blocks: [{
@@ -202,7 +202,7 @@ describe('canvas run status', () => {
           when: { kind: 'compare', operator: 'eq', left: { kind: 'literal', value: true }, right: { kind: 'literal', value: true } },
           then: [code('loop-taken')], otherwise: [code('loop-untaken')],
         }],
-      }],
+      }, ...Array.from({ length: unrelatedCount }, (_, index) => code(`unrelated-${index}`))],
     });
     const run = createWorkflowRunSummaryFixture({
       id: 'run-1', ownerAccountId: 'canvas-owner', origin: { kind: 'direct' }, state: 'succeeded',
@@ -223,6 +223,9 @@ describe('canvas run status', () => {
       ['round', 'loop', '0', 'loop', 'repeat', [...loopScope]],
       ['loop-if', 'round', '0', 'if', 'in-loop', [...loopScope], 'then'],
       ['loop-code', 'loop-if', '0', 'code', 'loop-taken', [...loopScope]],
+      ...Array.from({ length: unrelatedCount }, (_, index) => [
+        `unrelated-${index}`, 'root', String(index + 2), 'code', `unrelated-${index}`,
+      ] as const),
     ];
     const rows = entries.map(([id, parentRecordId, memberOrdinal, blockKind, blockId, scope = [], selected], sequence) => {
       const index = createWorkflowInvocationIndexFixture({
@@ -244,22 +247,25 @@ describe('canvas run status', () => {
     });
     home.answer(serverId, route, {
       select: (raw) => {
-        const input = raw as { operation?: string; progressEnvelopes?: boolean };
+        const input = raw as { operation?: string; progressEnvelopes?: boolean; invocationId?: string; invocationIds?: string[] };
         if (input.operation === 'get') return { body: { run, keyCensus,
           acceptedEnvelope: snapshot.acceptedEnvelopesByRunId[run.id], checkpointEnvelope: null, resultEnvelope: null } };
         if (input.operation !== 'invocations.list') return { status: 404, body: { error: 'not_found' } };
-        return { body: { invocations: rows.map(({ index }) => index), parentRevision: run.revision,
+        const ids = input.invocationId === undefined ? input.invocationIds : [input.invocationId];
+        const selected = ids === undefined ? rows : rows.filter(({ index }) => ids.includes(index.id));
+        return { body: { invocations: selected.map(({ index }) => index), parentRevision: run.revision,
           ...(input.progressEnvelopes === true ? { keyCensus,
-            progressEnvelopesByInvocationId: Object.fromEntries(rows.map(({ index, envelope }) => [index.id, envelope])),
+            progressEnvelopesByInvocationId: Object.fromEntries(selected.map(({ index, envelope }) => [index.id, envelope])),
           } : {}),
         } };
       },
     });
 
     const hook = await renderHook(() => {
-      const { detail, history, lifetime, run: shownRun } = useWorkflowEditorRun(run.id, undefined, { canvasShown: true });
+      const { detail, history, lifetime, run: shownRun } = useWorkflowEditorRun(run.id);
       const states = useWorkflowCanvasRunStates({
-        runId: run.id, definition: detail?.definition ?? null, scope: lifetime?.scope,
+        runId: run.id, definition: detail?.definition ?? null, accountLifetime: lifetime ?? undefined,
+        retryAttempt: history.attempt, reportFailure: history.reportFailure,
       });
       return { detail, history, states, shownRun };
     });
@@ -282,6 +288,11 @@ describe('canvas run status', () => {
         expect(notTaken.has('inner-taken')).toBe(false);
         expect(notTaken.has('loop-taken')).toBe(false);
       });
+      const opened = home.requestsFor(route).flatMap(({ input }) => {
+        const read = input as { progressEnvelopes?: boolean; invocationId?: string; invocationIds?: string[] };
+        return read.progressEnvelopes ? read.invocationIds ?? [read.invocationId ?? 'all'] : [];
+      });
+      expect(opened.sort()).toEqual(['inner', 'loop-if', 'outer']);
       // A live update writes the Run's lean row; the opened detail stays as it was read.
       await act(async () => storage.getState().upsertWorkflowRuns([
         workflowRunRowFromSummary({ ...run, state: 'failed', revision: run.revision + 1 }),

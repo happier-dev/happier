@@ -629,6 +629,7 @@ export type WorkflowInvocationStructureInputs = Readonly<{
     /** Accepted definitions flatten selection; sidecars retain the original participant binding. */
     materializedLeaves?: readonly WorkflowMaterializedLeafV1[];
     invocations: readonly WorkflowRunInvocationIndexV1[];
+    onUnopenedBranch?: (invocation: WorkflowRunInvocationIndexV1) => void;
     /** Exact rows already opened through the authorized Action; authoritative when present. */
     progressByInvocationId?: ReadonlyMap<string, WorkflowProgressEnvelopeV1>;
     /** Exact opened tokens qualify additional private labels; stale retained content cannot disclose them. */
@@ -642,7 +643,7 @@ export type WorkflowInvocationStructureInputs = Readonly<{
 }>;
 
 type WorkflowInvocationStructureObservation = Pick<WorkflowInvocationStructureInputs,
-    'invocations' | 'progressByInvocationId' | 'invocationEvidenceById' | 'sessionDisplayLabelsById'>;
+    'invocations' | 'progressByInvocationId' | 'invocationEvidenceById' | 'sessionDisplayLabelsById' | 'onUnopenedBranch'>;
 
 type ItemFrameLabel = Readonly<{ scopeKey: string; label: string }>;
 
@@ -914,6 +915,10 @@ export function createWorkflowInvocationStructureProjector(context: Omit<Workflo
                 continue;
             }
             record(child.id, resolved);
+            if (resolved.children?.kind === 'conditionalBlocks'
+                && resolved.children.block.then.length > 0 && resolved.children.block.otherwise.length > 0) {
+                params.onUnopenedBranch?.(child);
+            }
             queue.push({ invocationId: child.id, children: resolved.children });
         }
     }

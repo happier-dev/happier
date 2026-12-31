@@ -150,6 +150,8 @@ type Props = Readonly<{
   runDefinition?: WorkflowDefinitionV1 | null;
   runFrozenChildren?: Readonly<Record<string, WorkflowDefinitionV1>> | undefined;
   runScope?: Parameters<typeof useWorkflowCanvasRunStates>[0]['scope'];
+  runAccountLifetime?: Parameters<typeof useWorkflowCanvasRunStates>[0]['accountLifetime'];
+  runHistory?: Pick<Parameters<typeof useWorkflowCanvasRunStates>[0], 'retryAttempt' | 'reportFailure'>;
   /** The editor's Account for entity carries; without it a step moves only through Move. */
   dragScope?: EntityDragScopeV1 | null;
   onCopyBlockYaml?: (block: WorkflowBlock) => void;
@@ -217,6 +219,8 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
     definition: props.runDefinition ?? null,
     frozenChildren: props.runFrozenChildren,
     scope: props.runScope,
+    accountLifetime: props.runAccountLifetime,
+    ...props.runHistory,
   });
   const [renaming, setRenaming] = React.useState<string | null>(null);
   // A step is held by its card and dragged; the connections it can go to are each one draft edit. The List

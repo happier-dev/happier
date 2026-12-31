@@ -1756,7 +1756,6 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     const inspectedRun = useWorkflowEditorRun(
         settingsPopoverShown || canvasShown || props.testRunId != null ? stepIoRunId : null,
         props.accountLifetime,
-        { canvasShown },
     );
     const testRunSelected = props.testRunId != null && props.testRunId === stepIoRunId;
     const [runBarHeight, setRunBarHeight] = React.useState(0);
@@ -2016,7 +2015,8 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
                 topInsetPx: runBarFloats ? runBarHeight : 0,
                 runDefinition,
                 runFrozenChildren: inspectedRun.detail?.acceptedContext?.frozenChildren,
-                runScope: inspectedRun.lifetime?.scope,
+                runAccountLifetime: inspectedRun.lifetime ?? undefined,
+                runHistory: { retryAttempt: inspectedRun.history.attempt, reportFailure: inspectedRun.history.reportFailure },
                 dragScope: props.sessionBindingScope ?? null,
             }} />
     ) : null;
