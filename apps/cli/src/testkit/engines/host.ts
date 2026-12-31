@@ -36,6 +36,7 @@ import { resolveReviewScmScope } from '@/agent/reviews/scope/resolve';
 import { createTestGitScmBackendRegistry } from '@/testkit/scm/gitScmBackendRegistry';
 import type { ExecutionRunHostRuntimeMessageHandler } from '@/agent/runtime/bridges/executionRun/executionRunHostRuntime';
 import { ExecutionRunHostBridge } from '@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge';
+import { readRetainedExecutionRunTranscript } from '@/daemon/executionRunRegistry';
 import type { StoredCredentials } from '@/persistence';
 import { createRpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { createSessionProviderInputConsumer } from '@/agent/runtime/session/input/sessionProviderInputConsumer';
@@ -1153,6 +1154,26 @@ export async function startRun(
         ...toolMaps, provider, body, source: options?.toolNormalizationSource, meta: options?.meta, localId: options?.localId,
       });
       written.push([provider, normalizedBody, options]);
+    },
+    onDetachedRunTranscriptChanged: async changedRunId => {
+      const retained = await readRetainedExecutionRunTranscript(changedRunId);
+      for (const row of retained?.messages ?? []) {
+        if (row.content.t !== 'plain' || !row.content.v || typeof row.content.v !== 'object') continue;
+        const envelope = row.content.v as { role?: unknown; content?: unknown; meta?: Record<string, unknown> };
+        if (envelope.role !== 'agent' || !envelope.content || typeof envelope.content !== 'object') continue;
+        const content = envelope.content as { type?: unknown; agentId?: unknown; data?: unknown };
+        if (content.type !== 'acp' || typeof content.agentId !== 'string' || !content.data || typeof content.data !== 'object') continue;
+        const localId = row.localId ?? row.id;
+        const body = content.data as Record<string, unknown>;
+        const sidechainId = host.getPublic(changedRunId)?.sidechainId;
+        const projectedBody = sidechainId && typeof body.sidechainId !== 'string'
+          ? { ...body, sidechainId }
+          : body;
+        const projected: unknown[] = [content.agentId, projectedBody, { localId, ...(envelope.meta ? { meta: envelope.meta } : {}) }];
+        const existing = written.findIndex(value => readEngineRowLocalId(value) === localId);
+        if (existing === -1) written.push(projected);
+        else written[existing] = projected;
+      }
     },
     ...(runOptions?.exposeDrafts ? { streamedTranscriptSession: {
       sendAgentMessageEphemeral: async (provider, body, opts) => {
