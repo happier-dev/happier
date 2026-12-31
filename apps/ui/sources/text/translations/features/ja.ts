@@ -17271,7 +17271,7 @@ const ja: ReviewWalkthroughTranslations = {
         glanceBlockersFound: ({ count }) => `ブロッカー${count}件`,
         doubleCheckVerified: ({ verified, total }) => `再確認で${total}件中${verified}件を確認`,
         reviewerVerified: ({ verified, total }) => verified === total ? `${verified}件を確認` : `${total}件中${verified}件を確認`,
-        appCheckFact: ({ failed, blocked, notRun, passed }) => `アプリの確認：${[failed > 0 && `失敗 ${failed}件`, blocked > 0 && `ブロック ${blocked}件`, notRun > 0 && `未実行 ${notRun}件`, passed > 0 && `成功 ${passed}件`].filter(Boolean).join('、')}`,
+        appCheckFact: ({ results }) => `アプリの確認：${results.join('、')}`,
         roundSteps: ({ count }) => `${count}ステップ`,
         glanceNoFindings: '修正するものはありません',
         findingsEmpty: 'このラウンドには指摘がありません',

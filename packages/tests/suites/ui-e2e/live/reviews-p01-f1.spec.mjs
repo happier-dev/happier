@@ -67,11 +67,11 @@ await replayReviewJourney('P01-F1', async fixture => {
     await open(page, path);
     await openNewRound(page);
     await visible(page, 'review-new-round:start').click();
-    await expect(visible(page, 'review-detail:round:2')).toBeVisible();
+    await expect(visible(page, 'review-detail:rounds')).toContainText('Round 2');
     const runId = await followReviewRoundWorkflow(page);
     await page.goBack({ waitUntil: 'domcontentloaded' });
     await page.waitForURL(url => url.pathname === `/artifacts/${reviewId}`);
-    await expect(visible(page, 'review-detail:round:2')).toBeVisible();
+    await expect(visible(page, 'review-detail:rounds')).toContainText('Round 2');
     return runId;
   });
   const during = (await action('review.get', { reviewId })).review;
@@ -88,9 +88,10 @@ await replayReviewJourney('P01-F1', async fixture => {
   assert.equal(turns.codex.length, 2);
   await browser('cold reopen of both persisted rounds', async page => {
     await open(page, path);
-    await expect(visible(page, 'review-detail:round:2')).toBeVisible();
+    await expect(visible(page, 'review-detail:rounds')).toContainText('Round 2');
+    await visible(page, 'review-detail:rounds').click();
     await visible(page, 'review-detail:round:1').click();
-    await expect(visible(page, 'review-detail:round:1')).toBeVisible();
+    await expect(visible(page, 'review-detail:rounds')).toContainText('Round 1');
   });
 }, { setupAgent: async fixture => {
   const { writeFakeCodexAppServerScript } = await fromRepo('packages/tests/src/testkit/codexAppServerRemoteHarness.ts');

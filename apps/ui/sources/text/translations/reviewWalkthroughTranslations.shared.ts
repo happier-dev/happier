@@ -365,7 +365,7 @@ export type ReviewWalkthroughTranslations = {
         /** What one checker found true of the findings it answered. */
         reviewerVerified: (params: Readonly<{ verified: number; total: number }>) => string;
         /** How a tester's expectations ended ("App check: 1 failed, 3 passed"); an outcome with no expectation says nothing. */
-        appCheckFact: (params: Readonly<{ failed: number; blocked: number; notRun: number; passed: number }>) => string;
+        appCheckFact: (params: Readonly<{ results: readonly string[] }>) => string;
         roundSteps: (params: Count) => string;
         glanceNoFindings: string;
         glancePartialNoFindings: string;
@@ -891,7 +891,7 @@ export const en: ReviewWalkthroughTranslations = {
         glanceBlockersFound: ({ count }) => count === 1 ? '1 blocker found' : `${count} blockers found`,
         doubleCheckVerified: ({ verified, total }) => `Verified ${verified} of ${total} by the double-check`,
         reviewerVerified: ({ verified, total }) => verified === total ? `Verified ${verified}` : `Verified ${verified} of ${total}`,
-        appCheckFact: ({ failed, blocked, notRun, passed }) => `App check: ${[failed > 0 && `${failed} failed`, blocked > 0 && `${blocked} blocked`, notRun > 0 && `${notRun} not run`, passed > 0 && `${passed} passed`].filter(Boolean).join(', ')}`,
+        appCheckFact: ({ results }) => `App check: ${results.join(', ')}`,
         roundSteps: ({ count }) => count === 1 ? '1 step' : `${count} steps`,
         glanceNoFindings: 'Nothing to fix',
         glancePartialNoFindings: 'Didn’t finish · no findings yet',

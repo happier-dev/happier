@@ -4,8 +4,9 @@ import { afterEach, expect, it, vi } from 'vitest';
 import type { ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import type { ReviewHumanStateV1 } from '@happier-dev/protocol/reviews/reviewHumanV1';
 import { standardCleanup } from '@/dev/testkit';
+import { chooseReviewRound } from '@/dev/testkit/harness/chooseReviewRound';
 import { buildReviewCommentFixture, storePlainReviewCommentFixture } from '@/dev/testkit/fixtures/reviewComments';
-import { buildReviewTryItReportFixture } from '@/dev/testkit/fixtures/reviewTryIt';
+import { buildReviewTryItReportFixture, buildReviewTryItRetriedFixture } from '@/dev/testkit/fixtures/reviewTryIt';
 import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { createSessionFilesViewFixture, installSessionFilesViewBoundaries, prepareSessionFilesViewTestkit } from '@/components/sessions/files/views/sessionFilesViewTestkit';
@@ -88,7 +89,7 @@ it('says the undecided blockers first and lets Submit review lead while the verd
     await screen.pressByTestIdAsync('review-detail:overview:round.header');
     expect(screen.getTextContent()).toContain(SUMMARY);
     expect(view().primaryAction?.title).toBe(t('reviewWalkthrough.detail.submitReview'));
-    expect(view().meta.map((fact: { text: string }) => fact.text.replaceAll('\u00a0', ' '))).toEqual(['Pull request', 'a41c9e2', 'Round 1 · 2 steps']);
+    expect(view().meta.map((fact: { text: string }) => fact.text.replaceAll('\u00a0', ' '))).toEqual(['Pull request', 'a41c9e2', 'Round 1', '2 steps']);
   } finally { await screen.unmount(); }
 });
 
@@ -191,6 +192,37 @@ it('counts how the App check ended on the facts line, without outcomes no expect
     await vi.waitFor(() => expect(view().glance?.facts).toHaveLength(1));
     expect(view().glance?.facts[0]).toMatch(/^App check: \d+ failed, \d+ passed$/);
     expect(view().glance?.facts[0]).not.toContain(' 0 ');
+  } finally { await screen.unmount(); }
+});
+
+it('speaks about the opened round, counts what it tried apart from what it kept, and leads to the other rounds', async () => {
+  const reviewId = 'head-round-choice';
+  const plain = (value: string) => value.replaceAll('\u00a0', ' ');
+  const tried = (tryIt: unknown, reviewedHead: string) => ({ reviewerIds: [REVIEWER], tryItReviewerIds: [REVIEWER], reviewedHead: reviewedHead.padEnd(40, '0'),
+    reviewerOutcomes: [{ reviewerId: REVIEWER, outcome: 'completed', startedAt: 1, finishedAt: 2, tryIt }] });
+  const { screen, view } = await open({ reviewId, needsDecision: 1, rounds: [
+    tried(buildReviewTryItReportFixture({}), '9c1e4b2'), tried(buildReviewTryItRetriedFixture({ reviewId, reviewerId: REVIEWER }), 'a5c09e2'),
+  ], comments: [finding(reviewId, 'one', '1', {})] });
+  const facts = () => view().meta.map((fact: { text: string }) => plain(fact.text));
+  const checked = (needle: string) => view().glance?.facts.map(plain).filter((fact: string) => fact.startsWith(needle));
+  try {
+    await vi.waitFor(() => expect(checked('App check')).toEqual(['App check: 1 passed this round, 3 passed in round 1']));
+    expect(facts()).toEqual(['Pull request', 'a5c09e2', 'Round 2']);
+    await vi.waitFor(() => expect(view().roundChoices.map((choice: { line: string }) => plain(choice.line))).toEqual([
+      '9c1e4b2 · App check: 1 failed, 3 passed · 1 finding', 'a5c09e2 · App check: 1 passed this round, 3 passed in round 1']));
+    expect(screen.findHostByTestId('review-detail:round:1')).toBeNull();
+    await chooseReviewRound(screen, 1);
+    await vi.waitFor(() => expect(checked('App check')).toEqual(['App check: 1 failed, 3 passed']));
+    expect(facts()).toEqual(['Pull request', '9c1e4b2', 'Round 1']);
+    expect(screen.findHostByTestId('review-detail:rounds')).not.toBeNull();
+  } finally { await screen.unmount(); }
+});
+
+it('names a single round as a plain fact, with nothing to choose', async () => {
+  const { screen, view } = await open({ reviewId: 'head-one-round', needsDecision: 0, comments: [] });
+  try {
+    expect(view().meta.map((fact: { key: string }) => fact.key)).toContain('round');
+    expect(screen.findHostByTestId('review-detail:rounds')).toBeNull();
   } finally { await screen.unmount(); }
 });
 

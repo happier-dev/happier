@@ -17232,7 +17232,7 @@ const zhHant: ReviewWalkthroughTranslations = {
         glanceBlockersFound: ({ count }) => `發現 ${count} 個阻斷問題`,
         doubleCheckVerified: ({ verified, total }) => `複查確認 ${verified}/${total} 項`,
         reviewerVerified: ({ verified, total }) => verified === total ? `已確認 ${verified} 項` : `已確認 ${verified}/${total} 項`,
-        appCheckFact: ({ failed, blocked, notRun, passed }) => `應用程式檢查：${[failed > 0 && `${failed} 項失敗`, blocked > 0 && `${blocked} 項受阻`, notRun > 0 && `${notRun} 項未執行`, passed > 0 && `${passed} 項通過`].filter(Boolean).join('，')}`,
+        appCheckFact: ({ results }) => `應用程式檢查：${results.join('，')}`,
         roundSteps: ({ count }) => `${count} 個步驟`,
         glanceNoFindings: '無需修正',
         findingsEmpty: '本輪沒有發現',

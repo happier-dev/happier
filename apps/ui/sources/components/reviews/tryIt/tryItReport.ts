@@ -137,13 +137,27 @@ export function countTryIt(expectations: readonly TryItExpectation[]): Readonly<
   return counts;
 }
 
+export type TryItCount = Readonly<{ verdict: ReviewTryItVerdictV1; carriedRound: number | null; count: number }>;
+
+/** The report's own groups as numbers: each round's results counted once over every target, in the report's order. */
+export function countTryItGroups(expectations: readonly TryItExpectation[]): readonly TryItCount[] {
+  const rounds = new Map<number | null, TryItExpectation[]>();
+  for (const group of groupTryItExpectations(expectations)) {
+    rounds.set(group.carriedRound, [...(rounds.get(group.carriedRound) ?? []), ...group.expectations]);
+  }
+  return [...rounds].flatMap(([carriedRound, items]) => {
+    const counts = countTryIt(items);
+    return TRY_IT_VERDICT_ORDER.flatMap(verdict => counts[verdict] > 0 ? [{ verdict, carriedRound, count: counts[verdict] }] : []);
+  });
+}
+
 /** How many of a round's expectations nobody could check, over all its testers. */
 export function countBlockedTryIt(outcomes: readonly Pick<ReviewRoundReviewerOutcomeV1, 'reviewerId' | 'tryIt'>[]): number {
   return countTryIt(projectTryItExpectations(testersOf(outcomes))).could_not_do;
 }
 
 /** A round's testers, for what their results alone say. */
-function testersOf(outcomes: TryItEarlierRound['outcomes']): readonly TryItTester[] {
+export function testersOf(outcomes: TryItEarlierRound['outcomes']): readonly TryItTester[] {
   return outcomes.flatMap(({ reviewerId, tryIt }): TryItTester[] =>
     tryIt ? [{ rowId: reviewerId, name: reviewerId, agentId: null, model: null, finishedAt: null, report: tryIt }] : []);
 }

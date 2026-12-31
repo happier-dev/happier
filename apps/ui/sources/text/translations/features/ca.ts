@@ -17318,7 +17318,7 @@ const ca: ReviewWalkthroughTranslations = {
         glanceBlockersFound: ({ count }) => count === 1 ? '1 bloquejant trobat' : `${count} bloquejants trobats`,
         doubleCheckVerified: ({ verified, total }) => `${verified} de ${total} verificades a la segona revisió`,
         reviewerVerified: ({ verified, total }) => verified === total ? `Verificades ${verified}` : `Verificades ${verified} de ${total}`,
-        appCheckFact: ({ failed, blocked, notRun, passed }) => `Prova de l’app: ${[failed > 0 && `${failed} fallades`, blocked > 0 && `${blocked} bloquejades`, notRun > 0 && `${notRun} sense provar`, passed > 0 && `${passed} superades`].filter(Boolean).join(', ')}`,
+        appCheckFact: ({ results }) => `Prova de l’app: ${results.join(', ')}`,
         roundSteps: ({ count }) => count === 1 ? '1 pas' : `${count} passos`,
         glanceNoFindings: 'Res a corregir',
         findingsEmpty: 'Cap troballa en aquesta ronda',

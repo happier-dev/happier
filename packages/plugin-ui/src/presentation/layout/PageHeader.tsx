@@ -34,6 +34,8 @@ export type HappierPageHeaderMetaFact = Readonly<{
   tone?: 'attention' | 'danger';
   /** The fact is an address, path or id: drawn in the mono face. */
   mono?: boolean;
+  /** The fact is a choice: the caller's own control stands in its place on the line, no taller than the line's text. */
+  control?: ReactNode;
   /**
    * The fact is still being read: a quiet bar as wide as `text` (a representative value, such as a role's name) holds
    * its place, so the facts after it stand where they will stand when it arrives.
@@ -810,7 +812,7 @@ function PageHeaderMetaLine(props: Readonly<{
         // across lines, so a line never ends on a lone "·" after half a fact.
         <View key={fact.key} testID={fact.testID}
           onLayout={props.facts.length > 1 ? measureFact(fact.key) : undefined} style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0, maxWidth: '100%' }}>
-          {fact.pending === true ? (
+          {fact.control !== undefined ? fact.control : fact.pending === true ? (
             <View aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={{ position: 'relative', flexDirection: 'row', alignItems: 'center', gap: 6 }}>
               {glyphed ? fact.icon : null}
               <View style={{ opacity: 0 }}>

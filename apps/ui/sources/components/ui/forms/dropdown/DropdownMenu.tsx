@@ -65,6 +65,8 @@ export type DropdownMenuItem = Readonly<{
     id: string;
     testID?: string;
     title: string;
+    /** Quiet words after a name on its own line ("Round 1 · 2:20 PM"): the name leads in medium weight. */
+    titleNote?: string;
     subtitle?: string;
     /** Matched after the title and the description, never drawn (an Action's id). */
     searchText?: string;
@@ -791,6 +793,8 @@ function DropdownMenuOpenPopover(hostProps: DropdownMenuLevelProps & Readonly<{
             id: item.id,
             testID: item.testID,
             title: item.title,
+            ...(item.titleNote ? { titleNode: <><Text emphasis="medium">{item.title}</Text>
+                <Text style={{ color: theme.colors.text.secondary }}>{` · ${item.titleNote}`}</Text></> } : {}),
             subtitle: item.subtitle,
             ...(item.searchText !== undefined ? { searchText: item.searchText } : {}),
             ...(item.subtitleLines !== undefined ? { rowSubtitleLines: item.subtitleLines } : {}),

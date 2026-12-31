@@ -122,7 +122,7 @@ it.each([
   }
 });
 
-it('keeps every round name on one line and inside the page on a phone', async () => {
+it('keeps the facts line as tall as before when its round becomes a choice, inside the page on a phone', async () => {
   host = document.createElement('div');
   document.body.appendChild(host);
   root = createRoot(host);
@@ -132,7 +132,8 @@ it('keeps every round name on one line and inside the page on a phone', async ()
     const rounds = Array.from({ length: count }, (_, index) => ({ ordinal: index + 1, state: 'completed' as const,
       groups: [{ id: 'agents', title: 'Agents', status: 'done' as const, participants: [] }] }));
     await act(async () => root!.render(<View style={viewport}>
-      <ReviewDetailView title="Private access" meta={[]} menu={[]} glance={null} rounds={rounds} selectedRound={count}
+      <ReviewDetailView title="Private access" meta={[{ key: 'commit', text: 'a5c09e2', mono: true }, { key: 'round', text: `Round ${count}` }]} menu={[]}
+        glance={null} rounds={rounds} roundChoices={rounds.map(({ ordinal }) => ({ ordinal, at: null, line: '' }))} selectedRound={count}
         onSelectRound={() => {}} tabs={[{ id: 'findings' }]} activeTab="findings" onSelectTab={() => {}}>
         <View />
       </ReviewDetailView>
@@ -140,12 +141,13 @@ it('keeps every round name on one line and inside the page on a phone', async ()
     return await measureWebLayout(host!, { viewport, settle: replay => act(replay) });
   };
   try {
-    const oneLine = (await measureRounds(2)).rect('review-detail:round:1').height;
+    const only = (await measureRounds(1)).rect('review-detail:header').height;
     const many = await measureRounds(6);
-    for (let ordinal = 1; ordinal <= 6; ordinal += 1) {
-      expect(many.rect(`review-detail:round:${ordinal}`).height).toBe(oneLine);
-    }
-    expect(many.rect('review-detail:round').right).toBeLessThanOrEqual(viewport.width);
+    expect(many.rect('review-detail:header').height).toBe(only);
+    const [header, picker] = [many.rect('review-detail:header'), many.rect('review-detail:rounds')];
+    expect(picker.right).toBeLessThanOrEqual(viewport.width);
+    // It stands on the facts line, not over the reviewers below.
+    expect((picker.top + picker.bottom) / 2).toBeLessThan(header.bottom);
   } finally {
     dimensions.mockRestore();
   }

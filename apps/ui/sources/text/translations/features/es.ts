@@ -17217,7 +17217,7 @@ const es: ReviewWalkthroughTranslations = {
         glanceBlockersFound: ({ count }) => count === 1 ? '1 bloqueante encontrado' : `${count} bloqueantes encontrados`,
         doubleCheckVerified: ({ verified, total }) => `${verified} de ${total} verificados en la segunda revisión`,
         reviewerVerified: ({ verified, total }) => verified === total ? `Verificados ${verified}` : `Verificados ${verified} de ${total}`,
-        appCheckFact: ({ failed, blocked, notRun, passed }) => `Prueba de la app: ${[failed > 0 && `${failed} con fallos`, blocked > 0 && `${blocked} bloqueadas`, notRun > 0 && `${notRun} sin probar`, passed > 0 && `${passed} superadas`].filter(Boolean).join(', ')}`,
+        appCheckFact: ({ results }) => `Prueba de la app: ${results.join(', ')}`,
         roundSteps: ({ count }) => count === 1 ? '1 paso' : `${count} pasos`,
         glanceNoFindings: 'Nada que corregir',
         findingsEmpty: 'No hay hallazgos en esta ronda',

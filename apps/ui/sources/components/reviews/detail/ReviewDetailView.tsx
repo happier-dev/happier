@@ -44,6 +44,7 @@ import { ITEM_SUBTITLE_TEXT_METRICS } from '@/components/ui/lists/itemDensityMet
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 
+import { ReviewRoundPicker, type ReviewRoundChoice } from './ReviewRoundPicker';
 import type { ReviewDetailRoundFindingChecks } from './reviewRoundFindingChecks';
 
 export type ReviewDetailTabId = 'findings' | 'qa' | 'changes' | 'walkthrough' | 'runs' | 'activity';
@@ -132,6 +133,8 @@ export type ReviewDetailViewProps = Readonly<{
   /** One line under the glance when part of the round failed or the Home is offline (with its retry). */
   notice?: React.ReactNode;
   rounds: readonly ReviewDetailRound[];
+  /** With more than one, the header's `round` fact becomes the way to the others. */
+  roundChoices?: readonly ReviewRoundChoice[];
   selectedRound: number;
   onSelectRound: (ordinal: number) => void;
   /** The Submit your review panel, when it is open (it replaces the header primary while open). */
@@ -196,6 +199,7 @@ export function ReviewDetailView(
     <ItemList testID={props.testID ?? 'review-detail'} pageColumn="wide"
       onLayout={props.activeTab === 'changes' ? forwardChangesLayout : undefined}>
       <ReviewDetailHeader title={props.title} subjectIcon={props.subjectIcon} meta={props.meta} primaryAction={props.primaryAction}
+        roundChoices={props.roundChoices} selectedRound={props.selectedRound} onSelectRound={props.onSelectRound}
         menu={props.menu} selection={props.headerSelection} submitting={Boolean(props.submit)} pending={props.detailPending} />
       <PageContentColumn style={styles.column}>
         {props.glance || props.detailPending || showsQuality || props.notice ? (
@@ -213,8 +217,6 @@ export function ReviewDetailView(
         {round && round.groups.length > 0 ? (
           <ReviewDetailRoundSection
             round={round}
-            rounds={props.rounds}
-            onSelectRound={props.onSelectRound}
             peopleEditor={props.editor}
           />
         ) : null}
@@ -264,6 +266,9 @@ function ReviewDetailHeader(props: Readonly<{
   title: string;
   subjectIcon: ReviewDetailViewProps['subjectIcon'];
   meta: ReviewDetailViewProps['meta'];
+  roundChoices: ReviewDetailViewProps['roundChoices'];
+  selectedRound: number;
+  onSelectRound: ReviewDetailViewProps['onSelectRound'];
   primaryAction: ReviewDetailViewProps['primaryAction'];
   menu: ReviewDetailViewProps['menu'];
   selection: ReviewDetailViewProps['headerSelection'];
@@ -277,7 +282,10 @@ function ReviewDetailHeader(props: Readonly<{
   const primaryAction = selectedHeader ? selectedHeader.primaryAction : props.primaryAction;
   const menu = selectedHeader?.menu ?? props.menu;
   // The subject's glyph leads the facts line (lab 10-4), so a phone's bar can name the Review.
-  const meta = props.subjectIcon && props.meta[0] ? [{ ...props.meta[0], icon: props.subjectIcon }, ...props.meta.slice(1)] : props.meta;
+  const named = props.subjectIcon && props.meta[0] ? [{ ...props.meta[0], icon: props.subjectIcon }, ...props.meta.slice(1)] : props.meta;
+  const choices = props.roundChoices;
+  const meta = choices && choices.length > 1 ? named.map(fact => fact.key !== 'round' ? fact : { ...fact,
+    control: <ReviewRoundPicker choices={choices} selectedRound={props.selectedRound} onSelectRound={props.onSelectRound} /> }) : named;
   return <><RouteBarTitle title={props.title} /><PageHeader title={props.title} meta={meta} reserveNarrowMetaLines={2}
     pagePrimaryAction={props.submitting ? undefined : primaryAction
       ?? (props.pending ? { title: t('reviewWalkthrough.detail.submitReview'), pending: true } : undefined)}
@@ -394,39 +402,18 @@ const GROUP_STATUS_ICON: Record<ReviewDetailRoundGroup['status'], IconName> = {
 };
 
 /**
- * The round: one page section (untitled for a single round, a round picker in its title once there are several), one row per group
+ * The round: one untitled page section (the header's facts name the round and hold the way to the others), one row per group
  * of reviewers naming each participant with its own mark and what it did in this round.
  */
 function ReviewDetailRoundSection(props: Readonly<{
     round: ReviewDetailRound;
-    rounds: readonly ReviewDetailRound[];
-    onSelectRound: (ordinal: number) => void;
     peopleEditor?: React.ReactNode;
 }>) {
     const { theme } = useUnistyles();
-    const roundTabs = React.useMemo((): readonly SegmentedTab<string>[] => props.rounds.map(item => ({
-        id: String(item.ordinal), label: t('reviewWalkthrough.detail.round', { round: item.ordinal }),
-        testID: `review-detail:round:${item.ordinal}`,
-    })), [props.rounds]);
-    const onSelect = props.onSelectRound;
-    const select = React.useCallback((id: string) => onSelect(Number(id)), [onSelect]);
-    const title = props.rounds.length > 1 ? (
-        <SegmentedTabBar<string>
-            role="radiogroup"
-            tabs={roundTabs}
-            activeTabId={String(props.round.ordinal)}
-            onSelectTab={select}
-            segmentSizing="content"
-            overflow="scroll"
-            testIDPrefix="review-detail:rounds"
-            accessibilityLabel={t('reviewWalkthrough.detail.rounds')}
-        />
-    // A single round is already named by the header's facts ("Round 1"); its section needs a title only to pick a round.
-    ) : undefined;
     return (
-        // Untitled, a single round stands with the verdict above it: its leading space is the page column's gap,
+        // Untitled, the round stands with the verdict above it: its leading space is the page column's gap,
         // not a section's (J5 N4, lab verdict → steps).
-        <ItemGroup testID="review-detail:round" title={title} header={title ? undefined : 'none'}>
+        <ItemGroup testID="review-detail:round" header="none">
             {props.round.groups.flatMap(group => {
                 const editor = group.id === 'people' ? props.peopleEditor ?? null : null;
                 const row = <Item

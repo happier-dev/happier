@@ -7,7 +7,7 @@ import { presentSessionStartupFailureCause } from '@/components/sessions/present
 import { t } from '@/text';
 import { reviewStateLabel } from '../list/reviewStateLabel';
 import { REVIEW_CREW_WORDS, reviewRoundCrew, type ReviewRoundCrew } from '../reviewRoundReviewers';
-import { countBlockedTryIt, type countTryIt } from '../tryIt/tryItReport';
+import { countBlockedTryIt } from '../tryIt/tryItReport';
 import type { ReviewDetailGlance } from './ReviewDetailView';
 
 /**
@@ -15,12 +15,12 @@ import type { ReviewDetailGlance } from './ReviewDetailView';
  * only when its owner recorded it. Nothing known leaves the line to the round's own summary.
  */
 export function reviewHeadFacts(known: Readonly<{ doubleCheck: Readonly<{ verified: number; total: number }> | null;
-  appCheck: ReturnType<typeof countTryIt> | null }>): readonly string[] {
+  /** `tryItFact` of the opened round. */
+  appCheck: string | null }>): readonly string[] {
   const { doubleCheck, appCheck } = known;
   return [
     ...(doubleCheck ? [t('reviewWalkthrough.detail.doubleCheckVerified', doubleCheck)] : []),
-    ...(appCheck && appCheck.total > 0 ? [t('reviewWalkthrough.detail.appCheckFact', { failed: appCheck.failed,
-      blocked: appCheck.could_not_do, notRun: appCheck.not_run, passed: appCheck.passed })] : []),
+    ...(appCheck ? [appCheck] : []),
   ];
 }
 

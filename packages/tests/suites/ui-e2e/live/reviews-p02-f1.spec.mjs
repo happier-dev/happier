@@ -23,7 +23,10 @@ await replayReviewJourney('P02-F1', async fixture => {
 
   async function followWorkflow(page, ordinal, runId, selectRound = true) {
     await open(page, path);
-    if (selectRound) await visible(page, `review-detail:round:${ordinal}`).click();
+    if (selectRound) {
+      await visible(page, 'review-detail:rounds').click();
+      await visible(page, `review-detail:round:${ordinal}`).click();
+    }
     await visible(page, 'review-detail:tab:runs').click();
     await visible(page, 'review-detail:runs:workflow').click();
     await page.waitForURL(url => url.pathname === `/workflows/runs/${runId}`);
@@ -36,7 +39,7 @@ await replayReviewJourney('P02-F1', async fixture => {
     await page.waitForURL(url => url.pathname === path);
     await openNewRound(page);
     await visible(page, 'review-new-round:start').click();
-    await expect(visible(page, 'review-detail:round:2')).toBeVisible();
+    await expect(visible(page, 'review-detail:rounds')).toContainText('Round 2');
     const [cancel] = await Promise.all([
       page.waitForResponse(response => {
         const url = new URL(response.url());

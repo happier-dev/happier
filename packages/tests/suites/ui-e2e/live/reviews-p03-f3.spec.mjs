@@ -68,11 +68,11 @@ await replayReviewJourney('P03-F3', async owner => {
     await open(page, path);
     await openNewRound(page);
     await visible(page, 'review-new-round:start').click();
-    await expect(visible(page, 'review-detail:round:2')).toBeVisible();
+    await expect(visible(page, 'review-detail:rounds')).toContainText('Round 2');
     const runId = await followReviewRoundWorkflow(page);
     await page.goBack({ waitUntil: 'domcontentloaded' });
     await page.waitForURL(url => url.pathname === `/artifacts/${reviewId}`);
-    await expect(visible(page, 'review-detail:round:2')).toBeVisible();
+    await expect(visible(page, 'review-detail:rounds')).toContainText('Round 2');
     return runId;
   });
   const secondRead = (await action('review.get', { reviewId })).review;
@@ -106,7 +106,7 @@ await replayReviewJourney('P03-F3', async owner => {
   }
   await named.browser('the named person cold opens the same second round', async page => {
     await open(page, path);
-    await expect(visible(page, 'review-detail:round:2')).toBeVisible();
+    await expect(visible(page, 'review-detail:rounds')).toContainText('Round 2');
     await expect(page.getByText('Second comparison needs validation', { exact: true }).last()).toBeVisible();
   });
   const outsider = await owner.createAccount('ungranted-reader');

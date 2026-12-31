@@ -109,9 +109,13 @@ import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { useSessionRunControlAccess } from '@/components/sessions/shell/sessionViewStableSession';
 import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { useReviewNewRound } from './useReviewNewRound';
+import type { ReviewRoundChoice } from './ReviewRoundPicker';
+import { projectTryItExpectations, testersOf } from '../tryIt/tryItReport';
+import { tryItFact } from '../tryIt/tryItWords';
 import { projectReviewGlance, reviewHeadFacts, type ReviewRoundCounts } from './reviewGlance';
 import { reviewSubjectFact, reviewSubjectIcon } from '../list/reviewSubjectLabel';
 import { reviewStateLabel } from '../list/reviewStateLabel';
+import { projectReviewFindingRoots } from '../finding/reviewFindingRoots';
 import { useOpenExecutionRunDetails } from '@/components/sessions/runs/useOpenExecutionRunDetails';
 import { Item } from '@/components/ui/lists/Item';
 import { BareSectionContent } from '@/components/ui/lists/BareSectionContent';
@@ -970,9 +974,9 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   }), round) : null, [commentById, comments.cursor, comments.status, findings.rows, round]);
   const verified = doubleCheck?.verified, checkedTotal = doubleCheck?.total;
   // Built from the numbers, so rows that come back unchanged leave the glance as it was.
-  const headFacts = React.useMemo(() => reviewHeadFacts({ appCheck: tryIt.counts,
+  const headFacts = React.useMemo(() => reviewHeadFacts({ appCheck: tryIt.fact,
     doubleCheck: verified === undefined || checkedTotal === undefined ? null : { verified, total: checkedTotal } }),
-  [checkedTotal, tryIt.counts, verified]);
+  [checkedTotal, tryIt.fact, verified]);
   // The reviewers' overview paragraphs close the Findings tab, below the findings and what the reviewers assumed.
   // A sole reviewer whose overview is the round's summary already said it under the verdict, unless the checks speak there.
   const saidUnderVerdict = questionRuns.members.length === 1 && headFacts.length === 0 ? round?.summary?.trim() : undefined;
@@ -1249,16 +1253,34 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     return [
       // What it read: a branch Review by its refs ("04996b5 vs main", U8 R5 L1), a PR or repository by its subject word.
       ...(subjectFact ? [{ key: 'subject', ...subjectFact }] : []),
+      ...(sizeText ? [{ key: 'size', text: sizeText }] : []),
       // The commit it read, unless the refs above already name it.
       ...(commit && !subjectFact?.text.includes(commit) ? [{ key: 'commit', text: commit, mono: true }] : []),
-      ...(round ? [{ key: 'round', text: joinHappierFacts(t('reviewWalkthrough.detail.round', { round: round.ordinal }),
-        steps > 1 ? t('reviewWalkthrough.detail.roundSteps', { count: steps }) : null, sizeText) }] : []),
+      // The round is its own fact, because it is also the way to the others.
+      { key: 'round', text: t('reviewWalkthrough.detail.round', { round: selectedRound }) },
+      ...(steps > 1 ? [{ key: 'steps', text: t('reviewWalkthrough.detail.roundSteps', { count: steps }) }] : []),
       ...(requesterByline === null ? [] : [{ key: 'requester', text: requesterByline }]),
       // Who it reaches, once it reaches anyone (the Artifact audience owner's words); a private Review says nothing.
       ...(audience?.shared ? [{ key: 'audience', icon: 'users' as const, text: audience.team
         ? t('artifacts.browser.facts.sharedWithTeam', { team: audience.team }) : t('artifacts.browser.facts.shared') }] : []),
     ];
-  }, [audience?.shared, audience?.team, projectedRounds, record, requesterByline, review, round]);
+  }, [audience?.shared, audience?.team, projectedRounds, record, requesterByline, review, round, selectedRound]);
+  // What each round would open on: the code it ran on, how its App check ended, and the findings it was the first to have.
+  const roundChoices = React.useMemo((): readonly ReviewRoundChoice[] => {
+    if (!record || record.rounds.length < 2) return [];
+    const allRead = comments.status === 'loaded' && !comments.cursor;
+    let known = 0;
+    return record.rounds.map(item => {
+      const upToHere = allRead ? projectReviewFindingRoots(record.reviewId, comments.comments, item.ordinal).roots.length : 0;
+      const found = upToHere - known;
+      known = upToHere;
+      return { ordinal: item.ordinal, at: item.finishedAt ?? item.startedAt, line: joinHappierFacts(
+        item.state === 'completed' ? null : reviewStateLabel(item.state),
+        item.reviewedHead ? formatCodeCommitShortOid(item.reviewedHead) : null,
+        tryItFact(projectTryItExpectations(testersOf(item.reviewerOutcomes ?? []))),
+        found > 0 ? t('reviewWalkthrough.detail.findingsCount', { count: found }) : null) };
+    });
+  }, [comments.comments, comments.cursor, comments.status, record]);
   const openReviewRun = useOpenReviewRun(scope);
   const waitingReviewer = round?.state === 'running'
     ? selectedRoundProjection?.reviewers.find(reviewer => reviewRoundReviewerWaitingLabel(reviewer) !== null) : undefined;
@@ -1788,6 +1810,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
       qualityUnavailableReason={roundQuality.unavailableReason}
       qualityReviewers={qualityReviewers}
       rounds={shownRounds}
+      roundChoices={roundChoices}
       selectedRound={selectedRound}
       onSelectRound={ordinal => { void viewCommands.invoke('review.detail.round', { ordinal }); }}
       submit={submitDraft ? (

@@ -23,6 +23,7 @@ import { projectReviewImproveGlance, reviewImproveLeftWork, type ReviewImproveSt
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { FindingSuggestionReasons } from '@/components/reviews/detail/FindingSuggestionReasons';
 import { reviewHeadFacts } from '@/components/reviews/detail/reviewGlance';
+import { reviewStateLabel } from '@/components/reviews/list/reviewStateLabel';
 import { ReviewFindingsList } from '@/components/reviews/detail/ReviewFindingsList';
 import { reviewFindingFacts, type ReviewFindingCheckerVerdict } from '@/components/reviews/detail/reviewFindingFacts';
 import { formatReviewFindingLocation } from '@/components/sessions/reviews/findings/reviewFindingPresentation';
@@ -560,8 +561,9 @@ export function ReviewDetailSpecimen(
         ...(head === 'head-document' ? [] : [{ key: 'commit', text: '4f2a91c', mono: true }]),
         {
           key: 'round',
-          text: `${t('reviewWalkthrough.detail.round', { round: rounds.at(-1)!.ordinal })} · ${t('reviewWalkthrough.detail.roundSteps', { count: 2 })}`,
+          text: t('reviewWalkthrough.detail.round', { round: selectedRound }),
         },
+        { key: 'steps', text: t('reviewWalkthrough.detail.roundSteps', { count: 2 }) },
       ]}
       primaryAction={
         improve === 'working' || head === 'head-running' ? { title: head ? t('workflows.transcriptCard.stopReviewing') : t('common.stop'), icon: 'stop', presentation: 'secondary', onPress: () => undefined }
@@ -624,6 +626,7 @@ export function ReviewDetailSpecimen(
         )
       }
       rounds={rounds}
+      roundChoices={rounds.map(round => ({ ordinal: round.ordinal, at: null, line: reviewStateLabel(round.state) }))}
       selectedRound={selectedRound}
       onSelectRound={setSelectedRound}
       submit={

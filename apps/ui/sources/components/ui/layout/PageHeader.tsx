@@ -50,6 +50,8 @@ export type PageHeaderMetaFact = Readonly<{
     mark?: React.ReactNode;
     /** The fact is an address, path or id: drawn in the mono face. */
     mono?: boolean;
+    /** The fact is a choice: its own control stands in its place (a Review's rounds). */
+    control?: React.ReactNode;
     /** Still being read: a quiet bar as wide as `text` (a representative value) holds its place (`HappierPageHeader`). */
     pending?: boolean;
     testID?: string;
@@ -227,6 +229,7 @@ function usePageHeaderMeta(facts: readonly PageHeaderMetaFact[] | undefined) {
         key: fact.key,
         text: fact.text,
         ...(fact.mono ? { mono: true } : {}),
+        ...(fact.control === undefined ? {} : { control: fact.control }),
         ...(fact.pending ? { pending: true } : {}),
         ...(fact.testID === undefined ? {} : { testID: fact.testID }),
         ...(fact.onPress === undefined ? {} : { onPress: fact.onPress }),

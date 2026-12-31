@@ -18,6 +18,7 @@ import { deriveReviewContinuationRunIdV1 } from '@happier-dev/protocol/workflows
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
 import { createDeferred } from '@/dev/testkit';
+import { chooseReviewRound } from '@/dev/testkit/harness/chooseReviewRound';
 import { buildReviewCommentFixture, storePlainReviewCommentFixture } from '@/dev/testkit/fixtures/reviewComments';
 import { createWorkflowDefinitionFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
@@ -397,8 +398,8 @@ it.each(['existing Session', 'plain New Session'] as const)('sends only the find
     const page = await openFixReview({ roundCount: 2 });
     const { screen } = page;
     try {
-        await waitForHomeGovernance(() => expect(screen.findHostByTestId('review-detail:round:1')).not.toBeNull());
-        await screen.pressByTestIdAsync('review-detail:round:1');
+        await waitForHomeGovernance(() => expect(screen.findHostByTestId('review-detail:rounds')).not.toBeNull());
+        await chooseReviewRound(screen, 1);
         await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('runPage.review.implementFixes', { count: 1 })));
         await act(async () => screen.pressByTestId(fixPrimary));
         const targetId = destination === 'existing Session' ? `transcript-send-to-session-option-${page.target.id}` : fixNewSession;
@@ -1388,11 +1389,11 @@ it('keeps continuation and dismissal off an earlier round', async () => {
     const page = await openImproveReview('limit-earlier-round', { [IMPROVE_RUN]: { state: 'succeeded', outcome: LIMIT } }, 'starter', [], true, 3);
     try {
         await waitForHomeGovernance(() => expect(page.screen.findHostByTestId('review-detail:leave-open')).not.toBeNull());
-        await page.screen.pressByTestIdAsync('review-detail:round:1');
+        await chooseReviewRound(page.screen, 1);
         expect(page.screen.findHostByTestId('review-detail:limit')).toBeNull();
         expect(page.screen.findHostByTestId('review-detail:leave-open')).toBeNull();
         expect(page.screen.findHostByTestId('review-detail:another-round')).toBeNull();
-        await page.screen.pressByTestIdAsync('review-detail:round:3');
+        await chooseReviewRound(page.screen, 3);
         await waitForHomeGovernance(() => expect(page.screen.findHostByTestId('review-detail:leave-open')).not.toBeNull());
     } finally { await page.close(); }
 });

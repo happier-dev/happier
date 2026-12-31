@@ -4,6 +4,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { createDeferred, flushHookEffects, renderHook, renderScreen } from '@/dev/testkit';
+import { chooseReviewRound } from '@/dev/testkit/harness/chooseReviewRound';
 import { serveActionHomes, type ServedHomeRequest } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createArtifactStoreBoundary, createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -1049,7 +1050,7 @@ describe('Artifact composed view reads', () => {
             expect(screen.getTextContent()).not.toContain('The original round is ready to merge.');
             expect(screen.tree.root.findByProps({ testID: 'review-detail:header' }).props.pagePrimaryAction?.title)
                 .toBe('reviewWalkthrough.detail.submitReview');
-            await screen.pressByTestIdAsync('review-detail:round:1');
+            await chooseReviewRound(screen, 1);
             await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('The original round is ready to merge.'));
             await waitForHomeGovernance(() => expect(screen.findHostByTestId('review-detail:group:people')).not.toBeNull());
             expect(screen.getTextContent()).toContain('reviewWalkthrough.detail.you');
@@ -1058,7 +1059,7 @@ describe('Artifact composed view reads', () => {
             expect(screen.getTextContent()).not.toContain('reviewWalkthrough.detail.optional');
             expect(screen.tree.root.findByProps({ testID: 'review-detail:header' }).props.pagePrimaryAction?.title)
                 .not.toBe('reviewWalkthrough.detail.submitReview');
-            await screen.pressByTestIdAsync('review-detail:round:3');
+            await chooseReviewRound(screen, 3);
             expect(screen.getTextContent()).toContain('reviewWalkthrough.detail.waitingForYou');
             expect(screen.getTextContent()).not.toContain('reviewWalkthrough.detail.verdictApproved');
             expect(screen.getTextContent()).not.toContain('The original round is ready to merge.');

@@ -17361,7 +17361,7 @@ const ru: ReviewWalkthroughTranslations = {
         glanceBlockersFound: ({ count }) => count === 1 ? '1 блокер' : `Блокеров: ${count}`,
         doubleCheckVerified: ({ verified, total }) => `Подтверждено повторной проверкой: ${verified} из ${total}`,
         reviewerVerified: ({ verified, total }) => verified === total ? `Подтверждено: ${verified}` : `Подтверждено: ${verified} из ${total}`,
-        appCheckFact: ({ failed, blocked, notRun, passed }) => `Проверка приложения: ${[failed > 0 && `не выполнено ${failed}`, blocked > 0 && `заблокировано ${blocked}`, notRun > 0 && `не опробовано ${notRun}`, passed > 0 && `выполнено ${passed}`].filter(Boolean).join(', ')}`,
+        appCheckFact: ({ results }) => `Проверка приложения (${results.join('; ')})`,
         roundSteps: ({ count }) => count === 1 ? '1 шаг' : `Шагов: ${count}`,
         glanceNoFindings: 'Нечего исправлять',
         findingsEmpty: 'В этом раунде замечаний нет',

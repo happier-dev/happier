@@ -21,18 +21,13 @@ import { useTryItRecordingMedia } from './ReviewTryItPlayer';
 import { groupTryItExpectations, readTryItMoment, sameTryItStep, tryItDisagrees, tryItKeyStep, type TryItBefore, type TryItEarlierRound, type TryItExpectation, type TryItIdle,
   type TryItMoment, type TryItResult } from './tryItReport';
 import { TryItVerdictGlyph, tryItVerdictInk } from './tryItVerdict';
+import { TRY_IT_GROUP_KEYS, tryItGroupTitle } from './tryItWords';
 
 /** Lab `q-tw`: a picture of the moment beside its expectation. */
 const PICTURE = { width: 64, height: 40 } as const;
 const GLYPH_COLUMN = 18;
 const HISTORY_GLYPH = 13;
 
-const GROUP_KEYS = {
-  failed: 'reviewWalkthrough.detail.tryIt.groupFailed',
-  could_not_do: 'reviewWalkthrough.detail.tryIt.groupBlocked',
-  not_run: 'reviewWalkthrough.detail.tryIt.groupNotRun',
-  passed: 'reviewWalkthrough.detail.tryIt.groupPassed',
-} as const satisfies Record<ReviewTryItVerdictV1, string>;
 const SAW_KEYS = {
   failed: 'reviewWalkthrough.detail.tryIt.sawFail',
   could_not_do: 'reviewWalkthrough.detail.tryIt.sawBlocked',
@@ -142,7 +137,7 @@ export const ReviewTryItOutline = React.memo(function ReviewTryItOutline(props: 
     {groups.map(({ carriedRound, expectations: group, key, verdict }) => {
       const carried = carriedRound === null ? null : { round: carriedRound, from: rounds?.earlier.find(round => round.ordinal === carriedRound) ?? null };
       return <View key={key} style={styles.group} testID={`review-try-it:group:${key}`}>
-        <Text variant="meta" emphasis="medium" accessibilityRole="header" style={styles.groupTitle}>{groupTitle(verdict, group.length, carriedRound, keepsEarlier)}</Text>
+        <Text variant="meta" emphasis="medium" accessibilityRole="header" style={styles.groupTitle}>{tryItGroupTitle(verdict, group.length, carriedRound, keepsEarlier)}</Text>
         {group.map(expectation => {
           const open = expectation.key === openKey;
           const picture = pictureOf(expectation.key);
@@ -159,13 +154,6 @@ export const ReviewTryItOutline = React.memo(function ReviewTryItOutline(props: 
   </View>;
 });
 
-/** A round that keeps earlier results says of each group which round it is from. */
-function groupTitle(verdict: ReviewTryItVerdictV1, count: number, carriedRound: number | null, keepsEarlier: boolean): string {
-  const group = t(GROUP_KEYS[verdict], { count });
-  return carriedRound !== null ? t('reviewWalkthrough.detail.tryIt.groupInRound', { group, round: carriedRound })
-    : keepsEarlier ? t('reviewWalkthrough.detail.tryIt.groupThisRound', { group }) : group;
-}
-
 export function tryItExpectationTitle(expectation: Pick<TryItExpectation, 'title' | 'row'>): string {
   return joinHappierFacts(expectation.title, expectation.row);
 }
@@ -181,8 +169,8 @@ const ExpectationRow = React.memo(function ExpectationRow(props: Readonly<{
   const history = before && round !== undefined && !(before.verdict === 'passed' && expectation.verdict === 'passed') ? before : null;
   const rowStyle = useRowStyle();
   return <HappierPressable testID={`review-try-it:expectation:${expectation.scenarioId}`} expanded={open}
-    accessibilityLabel={joinHappierFacts(tryItExpectationTitle(expectation), groupTitle(expectation.verdict, 1, carried?.round ?? null, false),
-      history ? t('reviewWalkthrough.detail.tryIt.beforeInRound', { result: t(GROUP_KEYS[history.verdict], { count: 1 }), round: history.round }) : undefined)}
+    accessibilityLabel={joinHappierFacts(tryItExpectationTitle(expectation), tryItGroupTitle(expectation.verdict, 1, carried?.round ?? null, false),
+      history ? t('reviewWalkthrough.detail.tryIt.beforeInRound', { result: t(TRY_IT_GROUP_KEYS[history.verdict], { count: 1 }), round: history.round }) : undefined)}
     onPress={() => props.onPress(expectation.key)} style={state => [rowStyle(state, false), styles.expectation, open ? styles.expectationOpen : null, stacked ? styles.touchRow : null]}>
     <View style={styles.glyph}><TryItVerdictGlyph verdict={expectation.verdict} /></View>
     <View style={styles.words}>

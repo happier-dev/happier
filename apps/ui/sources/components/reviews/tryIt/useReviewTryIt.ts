@@ -9,6 +9,7 @@ import { retainKeyedRows } from '@/sync/domains/state/structuralSharing';
 import type { ReviewRoundReviewer } from '../reviewRoundReviewers';
 import type { TryItFinding, TryItTester } from './tryItReport';
 import { countTryIt, projectTryItExpectations } from './tryItReport';
+import { tryItFact } from './tryItWords';
 
 /** The tried steps a finding is proven by. */
 export function readFindingTryItSteps(comment: Pick<ReviewCommentV1, 'evidence'> | undefined): readonly ReviewTryItStepRefV1[] {
@@ -45,6 +46,10 @@ export function useReviewTryIt(input: Readonly<{
     return steps.length === 0 ? [] : [{ rowId: row.rowId, title: row.finding.title, decision: row.decisionEditable === false ? null : row.decision,
       decidable: row.decidable, steps }];
   }), finding => finding.rowId), [commentById, rows, testers]);
-  const counts = React.useMemo(() => testers.length === 0 ? null : countTryIt(projectTryItExpectations(testers)), [testers]);
-  return { testers, findings, counts, needsPerson: counts ? counts.failed + counts.could_not_do : 0 };
+  const { fact, needsPerson } = React.useMemo(() => {
+    const expectations = projectTryItExpectations(testers);
+    const counts = countTryIt(expectations);
+    return { fact: tryItFact(expectations), needsPerson: counts.failed + counts.could_not_do };
+  }, [testers]);
+  return { testers, findings, fact, needsPerson };
 }

@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { standardCleanup } from '@/dev/testkit';
+import { chooseReviewRound } from '@/dev/testkit/harness/chooseReviewRound';
 import { t } from '@/text';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { REVIEW_COMMENT_SUGGESTION_REASONS_EXTENSION_V1, type ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
@@ -465,9 +466,9 @@ it('keeps an earlier fix checked only on the saved Review version that was confi
   try {
     await vi.waitFor(() => expect(screen.getTextContent()).toContain(notFound));
     expect(screen.getTextContent()).not.toContain(fixedChecked);
-    await screen.pressByTestIdAsync('review-detail:round:1');
+    await chooseReviewRound(screen, 1);
     await vi.waitFor(() => expect(screen.getTextContent()).toContain(fixedChecked));
-    await screen.pressByTestIdAsync('review-detail:round:2');
+    await chooseReviewRound(screen, 2);
     await vi.waitFor(() => expect(screen.getTextContent()).toContain(notFound));
     expect(screen.getTextContent()).not.toContain(fixedChecked);
   } finally { await screen.unmount(); }

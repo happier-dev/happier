@@ -17211,7 +17211,7 @@ const zhHans: ReviewWalkthroughTranslations = {
         glanceBlockersFound: ({ count }) => `发现 ${count} 个阻断问题`,
         doubleCheckVerified: ({ verified, total }) => `复核确认 ${verified}/${total} 项`,
         reviewerVerified: ({ verified, total }) => verified === total ? `已确认 ${verified} 项` : `已确认 ${verified}/${total} 项`,
-        appCheckFact: ({ failed, blocked, notRun, passed }) => `应用检查：${[failed > 0 && `${failed} 项失败`, blocked > 0 && `${blocked} 项受阻`, notRun > 0 && `${notRun} 项未运行`, passed > 0 && `${passed} 项通过`].filter(Boolean).join('，')}`,
+        appCheckFact: ({ results }) => `应用检查：${results.join('，')}`,
         roundSteps: ({ count }) => `${count} 个步骤`,
         glanceNoFindings: '无需修复',
         findingsEmpty: '本轮没有发现',
