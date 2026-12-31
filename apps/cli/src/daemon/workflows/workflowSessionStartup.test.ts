@@ -20,6 +20,7 @@ import { ConnectedAccountCatalogRowReadResponseV1Schema } from '@happier-dev/pro
 import { HomeSessionDefaultsProjectionV1Schema } from '@happier-dev/protocol/home/governance/projection';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { PROMPT_LIBRARY_ROWS_ROUTE_V1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
+import { SessionCreationKeyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { SessionCreationTargetPreparationRequestV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationTargetPreparationV1';
 import {
   ActionOperationGetV1ResponseSchema,
@@ -990,7 +991,7 @@ describe('remote Workflow Session startup receipts', () => {
     input: {
       executionTarget: { serverId: 'stable-home', machineId: 'second-computer' },
       directory: { kind: 'path' as const, path: '/work/repo' },
-      creationKey: 'workflow:run:invocation',
+      creationKey: SessionCreationKeyV1Schema.parse('workflow:run:invocation'),
     },
     context: { surface: 'agent' as const, authority: 'account_automation' as const, executionRunWorkflowRunId: 'run' },
   };

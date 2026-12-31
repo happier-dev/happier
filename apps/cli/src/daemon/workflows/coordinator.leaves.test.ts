@@ -7,6 +7,7 @@ import { createActionExecutor, type ActionExecutorDeps } from '@happier-dev/prot
 import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ActionIdSchema, ActionSessionAddressV1Schema, AutomationRunCauseSchema, createWorkflowAccountRunActionOwner, DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, ExecutionRunResultContractV1Schema, ResolvedRoleV1Schema, withExecutionRunStartFailureDetails, type WorkflowAccountRunActionDeps } from '@happier-dev/protocol';
+import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { createInMemoryReviewRecordPortV1 } from '../../../../../packages/protocol/src/reviews/reviewArtifactV1.testkit';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends';
@@ -1616,7 +1617,10 @@ describe('workflow Action leaves', () => {
           documents, managed: {}, routingFor: candidate => candidate === key ? { key, target: agentTarget } : undefined,
         });
         if (!projected.ok) throw new Error(projected.refusal.code);
-        return { input: projected.input, defaults: { context: {}, authoredChoices: {}, startProvenance: projected.provenance } };
+        const { executionTarget } = projected.input;
+        if (!executionTarget) throw new Error('Expected the projected Session execution target');
+        return { input: { ...projected.input, executionTarget },
+          defaults: { context: {}, authoredChoices: {}, startProvenance: projected.provenance } };
       },
       sessionSpawnNew: async args => {
         born.push(args);
@@ -1682,7 +1686,8 @@ describe('workflow Action leaves', () => {
 
   it('requires an exact child Run ID before a Workflow start Action can reach an approval under Ask', async () => {
     const leaf: WorkflowActionLeafV1 = { kind: 'action', id: 'start-child', actionId: WORKFLOW_RUN_START_ACTION_ID_V1,
-      input: { source: { kind: 'literal', value: { kind: 'inline', definition: definition([goal]) } } } };
+      input: { source: { kind: 'literal',
+        value: projectNativeJsonValueForTransport({ kind: 'inline', definition: definition([goal]) }) } } };
     const executor = createTestActionExecutor({});
     const store = createInMemoryWorkflowCoordinatorStore();
     const prepare = vi.spyOn(executor, 'prepare');

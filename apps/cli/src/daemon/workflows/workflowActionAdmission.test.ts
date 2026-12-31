@@ -345,9 +345,7 @@ describe('accepted Workflow Action approval replay', () => {
       readActionsSettings: () => accountSettingsParse({ actionsSettingsV1: { v: 1,
         actions: { [actionId]: { approvalRequiredSurfaces: ['agent'] } },
       } }).actionsSettingsV1,
-      readApprovalProfile: id => bindApprovalProfileV1([{
-        id: profile.id, profile, access: 'owner', revision: { headerVersion: 1, bodyVersion: 1 },
-      }], id),
+      readApprovalProfile: id => bindApprovalProfileV1([{ id: profile.id, profile }], id),
       approvalsCreate: async ({ request }) => {
         asks.push(ApprovalRequestV2Schema.parse(request));
         return { artifactId: 'owned-ask' };
