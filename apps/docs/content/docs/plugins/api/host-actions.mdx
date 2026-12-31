@@ -32085,7 +32085,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 **Input guidance**
 
-- `surface` (json, required): Widget surface — Qualified target with serverId, accountId and owner. Public profile layouts and presets use owner:&#123;kind:"corePage",pageId:"public-profile",area:"main",layoutId&#125;. For a named area layout, include owner.layoutId; discover layouts with widgets.area.layout.list. Public profile layout edits stay private until reviewed Publish or Apply.
+- `surface` (json, required): Widget surface — Qualified target with serverId, accountId and owner. Public profile layouts and presets use owner:&#123;kind:"corePage",pageId:"public-profile",area:"main",layoutId&#125;. For a named area layout, include owner.layoutId; discover layouts with widgets.area.layout.list. Without owner.layoutId, a page is its first view. Public profile layout edits stay private until reviewed Publish or Apply.
 - `layoutId` (text, required): New layout id — New named-layout identity within the qualified area owner.
 - `name` (text, required): Name
 - `fromSurface` (json): Copy from layout — Optional qualified area surface to copy. Omit to create an empty layout.
@@ -32103,7 +32103,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 **Input guidance**
 
-- `surface` (json, required): Widget surface — Qualified target with serverId, accountId and owner. Public profile layouts and presets use owner:&#123;kind:"corePage",pageId:"public-profile",area:"main",layoutId&#125;. For a named area layout, include owner.layoutId; discover layouts with widgets.area.layout.list. Public profile layout edits stay private until reviewed Publish or Apply.
+- `surface` (json, required): Widget surface — Qualified target with serverId, accountId and owner. Public profile layouts and presets use owner:&#123;kind:"corePage",pageId:"public-profile",area:"main",layoutId&#125;. For a named area layout, include owner.layoutId; discover layouts with widgets.area.layout.list. Without owner.layoutId, a page is its first view. Public profile layout edits stay private until reviewed Publish or Apply.
 - `expectedRevision` (json, required): Current layout revision — Use the exact revision returned by the current layout read, or null for a missing layout. Intervening edits refuse the change.
 - `clientId` (text): Client id
 
@@ -32119,7 +32119,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 **Input guidance**
 
-- `surface` (json, required): Widget surface — Qualified target with serverId, accountId and owner. Public profile layouts and presets use owner:&#123;kind:"corePage",pageId:"public-profile",area:"main",layoutId&#125;. For a named area layout, include owner.layoutId; discover layouts with widgets.area.layout.list. Public profile layout edits stay private until reviewed Publish or Apply.
+- `surface` (json, required): Widget surface — Qualified target with serverId, accountId and owner. Public profile layouts and presets use owner:&#123;kind:"corePage",pageId:"public-profile",area:"main",layoutId&#125;. For a named area layout, include owner.layoutId; discover layouts with widgets.area.layout.list. Without owner.layoutId, a page is its first view. Public profile layout edits stay private until reviewed Publish or Apply.
 - `clientId` (text): Client id
 
 ## `widgets.area.layout.rename`
@@ -32134,7 +32134,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 **Input guidance**
 
-- `surface` (json, required): Widget surface — Qualified target with serverId, accountId and owner. Public profile layouts and presets use owner:&#123;kind:"corePage",pageId:"public-profile",area:"main",layoutId&#125;. For a named area layout, include owner.layoutId; discover layouts with widgets.area.layout.list. Public profile layout edits stay private until reviewed Publish or Apply.
+- `surface` (json, required): Widget surface — Qualified target with serverId, accountId and owner. Public profile layouts and presets use owner:&#123;kind:"corePage",pageId:"public-profile",area:"main",layoutId&#125;. For a named area layout, include owner.layoutId; discover layouts with widgets.area.layout.list. Without owner.layoutId, a page is its first view. Public profile layout edits stay private until reviewed Publish or Apply.
 - `expectedRevision` (json, required): Current layout revision — Use the exact revision returned by the current layout read, or null for a missing layout. Intervening edits refuse the change.
 - `name` (text, required): Name
 - `clientId` (text): Client id
@@ -32151,7 +32151,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 **Input guidance**
 
-- `surface` (json, required): Widget surface — Qualified target with serverId, accountId and owner. Public profile layouts and presets use owner:&#123;kind:"corePage",pageId:"public-profile",area:"main",layoutId&#125;. For a named area layout, include owner.layoutId; discover layouts with widgets.area.layout.list. Public profile layout edits stay private until reviewed Publish or Apply.
+- `surface` (json, required): Widget surface — Qualified target with serverId, accountId and owner. Public profile layouts and presets use owner:&#123;kind:"corePage",pageId:"public-profile",area:"main",layoutId&#125;. For a named area layout, include owner.layoutId; discover layouts with widgets.area.layout.list. Without owner.layoutId, a page is its first view. Public profile layout edits stay private until reviewed Publish or Apply.
 - `expectedRevision` (json, required): Current layout revision — Use the exact revision returned by the current layout read, or null for a missing layout. Intervening edits refuse the change.
 - `position` (json, required): Layout position — Current sibling anchorId with placement before or after. A null anchor selects the start or end.
 - `clientId` (text): Client id
@@ -32168,7 +32168,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 **Input guidance**
 
-- `surface` (json, required): Widget surface — Qualified target with serverId, accountId and owner. Public profile layouts and presets use owner:&#123;kind:"corePage",pageId:"public-profile",area:"main",layoutId&#125;. For a named area layout, include owner.layoutId; discover layouts with widgets.area.layout.list. Public profile layout edits stay private until reviewed Publish or Apply.
+- `surface` (json, required): Widget surface — Qualified target with serverId, accountId and owner. Public profile layouts and presets use owner:&#123;kind:"corePage",pageId:"public-profile",area:"main",layoutId&#125;. For a named area layout, include owner.layoutId; discover layouts with widgets.area.layout.list. Without owner.layoutId, a page is its first view. Public profile layout edits stay private until reviewed Publish or Apply.
 - `expectedRevision` (json, required): Current layout revision — Use the exact revision returned by the current layout read, or null for a missing layout. Intervening edits refuse the change.
 - `clientId` (text): Client id
 
@@ -32184,7 +32184,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 **Input guidance**
 
-- `surface` (json, required): Widget surface — Qualified target with serverId, accountId and owner. Public profile layouts and presets use owner:&#123;kind:"corePage",pageId:"public-profile",area:"main",layoutId&#125;. For a named area layout, include owner.layoutId; discover layouts with widgets.area.layout.list. Public profile layout edits stay private until reviewed Publish or Apply.
+- `surface` (json, required): Widget surface — Qualified target with serverId, accountId and owner. Public profile layouts and presets use owner:&#123;kind:"corePage",pageId:"public-profile",area:"main",layoutId&#125;. For a named area layout, include owner.layoutId; discover layouts with widgets.area.layout.list. Without owner.layoutId, a page is its first view. Public profile layout edits stay private until reviewed Publish or Apply.
 - `clientId` (text): Client id
 
 ## `widgets.area.layout.undo`
@@ -32214,7 +32214,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 **Input guidance**
 
-- `surface` (json, required): Widget surface — Qualified target with serverId, accountId and owner. Public profile layouts and presets use owner:&#123;kind:"corePage",pageId:"public-profile",area:"main",layoutId&#125;. For a named area layout, include owner.layoutId; discover layouts with widgets.area.layout.list. Public profile layout edits stay private until reviewed Publish or Apply.
+- `surface` (json, required): Widget surface — Qualified target with serverId, accountId and owner. Public profile layouts and presets use owner:&#123;kind:"corePage",pageId:"public-profile",area:"main",layoutId&#125;. For a named area layout, include owner.layoutId; discover layouts with widgets.area.layout.list. Without owner.layoutId, a page is its first view. Public profile layout edits stay private until reviewed Publish or Apply.
 - `boundSession` (select): Widget Session — Optional Home-qualified Session supplying widget discovery context. Selecting it grants no access.
 - `clientId` (text): Client id
 
@@ -32434,7 +32434,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 **Input guidance**
 
-- `surface` (json, required): Widget surface — Qualified target with serverId, accountId and owner. Public profile layouts and presets use owner:&#123;kind:"corePage",pageId:"public-profile",area:"main",layoutId&#125;. For a named area layout, include owner.layoutId; discover layouts with widgets.area.layout.list. Public profile layout edits stay private until reviewed Publish or Apply.
+- `surface` (json, required): Widget surface — Qualified target with serverId, accountId and owner. Public profile layouts and presets use owner:&#123;kind:"corePage",pageId:"public-profile",area:"main",layoutId&#125;. For a named area layout, include owner.layoutId; discover layouts with widgets.area.layout.list. Without owner.layoutId, a page is its first view. Public profile layout edits stay private until reviewed Publish or Apply.
 - `group` (json, required): Configured group copy — Complete group with fresh group and child ids, child widgets, width, frame and divider options.
 - `toIndex` (integer): Insertion index — Zero-based widget position in the current view.
 - `expectedPages` (json): Reviewed pages — Leave out: filled in with what each referenced saved widget asks for, so that a change after the review is refused.
@@ -32452,7 +32452,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 **Input guidance**
 
-- `surface` (json, required): Widget surface — Qualified target with serverId, accountId and owner. Public profile layouts and presets use owner:&#123;kind:"corePage",pageId:"public-profile",area:"main",layoutId&#125;. For a named area layout, include owner.layoutId; discover layouts with widgets.area.layout.list. Public profile layout edits stay private until reviewed Publish or Apply.
+- `surface` (json, required): Widget surface — Qualified target with serverId, accountId and owner. Public profile layouts and presets use owner:&#123;kind:"corePage",pageId:"public-profile",area:"main",layoutId&#125;. For a named area layout, include owner.layoutId; discover layouts with widgets.area.layout.list. Without owner.layoutId, a page is its first view. Public profile layout edits stay private until reviewed Publish or Apply.
 - `groupId` (text, required): Group id — New group id, unique among all layout items and children.
 - `instanceIds` (text_list, required): Widgets to group — Existing widget ids from widgets.item.list. Groups cannot nest.
 - `width` (select): Group width — The selected width must fit every child widget.
@@ -32520,7 +32520,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 **Input guidance**
 
-- `surface` (json, required): Widget surface — Qualified target with serverId, accountId and owner. Public profile layouts and presets use owner:&#123;kind:"corePage",pageId:"public-profile",area:"main",layoutId&#125;. For a named area layout, include owner.layoutId; discover layouts with widgets.area.layout.list. Public profile layout edits stay private until reviewed Publish or Apply.
+- `surface` (json, required): Widget surface — Qualified target with serverId, accountId and owner. Public profile layouts and presets use owner:&#123;kind:"corePage",pageId:"public-profile",area:"main",layoutId&#125;. For a named area layout, include owner.layoutId; discover layouts with widgets.area.layout.list. Without owner.layoutId, a page is its first view. Public profile layout edits stay private until reviewed Publish or Apply.
 - `instance` (json, required): Configured widget — Complete v1 instance with a unique id, definition reference and bindings. A value binding must satisfy the widget’s inputSchema from widgets.catalog.list; use a picked Session, Machine or checkout exactly as action_options_resolve returns it (consumer widget, fieldPath = the input path).
 - `area` (select): Project area — For Project layouts, choose the main area or aside in the same document.
 - `size` (select): Widget size — Choose a size declared by this widget and supported by the target surface; inspect widgets.catalog.list for available sizes.
@@ -32622,7 +32622,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 **Input guidance**
 
-- `surface` (json, required): Widget surface — Qualified target with serverId, accountId and owner. Public profile layouts and presets use owner:&#123;kind:"corePage",pageId:"public-profile",area:"main",layoutId&#125;. For a named area layout, include owner.layoutId; discover layouts with widgets.area.layout.list. Public profile layout edits stay private until reviewed Publish or Apply.
+- `surface` (json, required): Widget surface — Qualified target with serverId, accountId and owner. Public profile layouts and presets use owner:&#123;kind:"corePage",pageId:"public-profile",area:"main",layoutId&#125;. For a named area layout, include owner.layoutId; discover layouts with widgets.area.layout.list. Without owner.layoutId, a page is its first view. Public profile layout edits stay private until reviewed Publish or Apply.
 - `clientId` (text): Client id
 
 ## `widgets.item.move`
@@ -32735,7 +32735,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 **Input guidance**
 
-- `surface` (json, required): Widget surface — Qualified target with serverId, accountId and owner. Public profile layouts and presets use owner:&#123;kind:"corePage",pageId:"public-profile",area:"main",layoutId&#125;. For a named area layout, include owner.layoutId; discover layouts with widgets.area.layout.list. Public profile layout edits stay private until reviewed Publish or Apply.
+- `surface` (json, required): Widget surface — Qualified target with serverId, accountId and owner. Public profile layouts and presets use owner:&#123;kind:"corePage",pageId:"public-profile",area:"main",layoutId&#125;. For a named area layout, include owner.layoutId; discover layouts with widgets.area.layout.list. Without owner.layoutId, a page is its first view. Public profile layout edits stay private until reviewed Publish or Apply.
 - `sessionId` (text): Target Session id — Optional assertion; must match the Session Board surface owner.
 - `itemId` (text, required): Snapshot item id
 - `title` (text, required): Snapshot title

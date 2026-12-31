@@ -6345,9 +6345,6 @@ export type ActionDtoShape_161b168fca33680d = [
         phase: 'detecting' | 'running';
     }
 ][0];
-export type ActionDtoShape_161bc15f6c348c8e = [
-    undefined | ActionDtoShape_1dc131c2a8646d57
-][0];
 export type ActionDtoShape_162a174013328acd = [
     {
         kind: 'project';
@@ -28603,6 +28600,9 @@ export type ActionDtoShape_695e8bdb554b6b18 = [
         v: ActionDtoShape_e914feb3ca85c660;
     }
 ][0];
+export type ActionDtoShape_69607cada91eef32 = [
+    undefined | ActionDtoShape_f84bd5bd34ae0fdb | ActionDtoShape_9fd1002b0f393d55 | ActionDtoShape_1dc131c2a8646d57
+][0];
 export type ActionDtoShape_6965be8d32e3c611 = [
     {
         actionId: 'deployments.publish';
@@ -42922,6 +42922,15 @@ export type ActionDtoShape_9fd07942147c65ab = [
     {
         kind: 'managedNative';
         nativeCause: ActionDtoShape_b468c7878109d8c9;
+    }
+][0];
+export type ActionDtoShape_9fd1002b0f393d55 = [
+    {
+        status: 'unavailable';
+        failure: ActionDtoShape_2aaf97781d2cdb34;
+        source: 'automation' | 'bot' | 'crew-row' | 'default' | 'group' | 'home' | 'member' | 'parent' | 'personal-project' | 'policy' | 'preset' | 'project' | 'request' | 'role' | 'step' | 'team' | 'workflow';
+        lock: ActionDtoShape_e00411986598abda;
+        groupConflict: boolean;
     }
 ][0];
 export type ActionDtoShape_9fe00420c75fad17 = [
@@ -66223,6 +66232,14 @@ export type ActionDtoShape_f84935f6a5ea6d47 = [
     {
         pluginId: string;
         secretId: string;
+    }
+][0];
+export type ActionDtoShape_f84bd5bd34ae0fdb = [
+    {
+        status: 'repair_required';
+        source: 'automation' | 'bot' | 'crew-row' | 'default' | 'group' | 'home' | 'member' | 'parent' | 'personal-project' | 'policy' | 'preset' | 'project' | 'request' | 'role' | 'step' | 'team' | 'workflow';
+        lock: ActionDtoShape_e00411986598abda;
+        groupConflict: boolean;
     }
 ][0];
 export type ActionDtoShape_f84bfc2d5eb63898 = [
