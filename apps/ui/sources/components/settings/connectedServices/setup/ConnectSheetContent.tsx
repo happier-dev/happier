@@ -394,7 +394,8 @@ function ConnectAccountSheetLeaf(
   const showingLoading = !model.unavailableReason && model.loading;
   useConnectSheetHeading(props, {
     title,
-    subtitle: target.kind === 'reconnect' ? repairLine : model.retiredAccount ? presentConnectedAccountSignedOut(model.retiredAccount).retired?.next : props.request.reason ?? purpose,
+    subtitle: target.kind === 'reconnect' ? repairLine
+      : (model.retiredAccount ? presentConnectedAccountSignedOut(model.retiredAccount).retired?.next : undefined) ?? props.request.reason ?? purpose,
     leading: selectedEntry ? (
       <ConnectedServiceMark
         legacyServiceId={selectedEntry.legacyServiceId}
