@@ -125,10 +125,12 @@ details; this list is the overview.
   a personal Project, and list readers nobody chose. It can't change the Project or Team named
   in a Review later. See [Encryption for sharing](encryption-sharing.md).
 - For encrypted Accounts, the Home can tell which Run a Review was started from.
-- **The Home keeps wait metadata for Usage.** For a recorded Turn, the request
+- **The Home keeps metadata about time spent waiting for a person.** For a recorded Turn, the request
   identifier, whether it was an approval or a question, and the request and
   decision times are stored in clear metadata. Only the Session owner can
-  retrieve that history through Usage. Commands, arguments, questions and
+  retrieve that history through Usage. The Home also uses those times to report
+  the completed Turn's worked duration to the Session owner in the Transcript.
+  Commands, arguments, questions and
   answers follow the Session's encryption mode.
 - **The Home decides when a saved Workflow starts.**
   The Home also says which trigger started it, just as it supplies the time.

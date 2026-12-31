@@ -33,6 +33,7 @@ export type TranscriptTurnEndFact = Readonly<{
   /** The turn's host died mid-answer; `endSeq` is then its last prompt, the latest row known to be its own. */
   cutOff?: SessionRuntimeIssueV1;
   durationMs: number;
+  startedAtMs: number;
   endedAtMs: number;
 }>;
 
@@ -133,8 +134,8 @@ export function projectTranscriptTurnEnds(
           ? 'stopped'
           : turn.status === 'failed' ? (failedWithUsageLimit(turn) && !isAgentsAtOnceLimitIssue(turn.lastRuntimeIssue) ? 'limited' : 'failed') : null;
     if (!outcome || typeof turn.terminalAt !== 'number') continue;
-    const durationMs = turn.terminalAt - turn.startedAt;
-    if (!Number.isFinite(durationMs) || durationMs < 0) continue;
+    const elapsedMs = turn.terminalAt - turn.startedAt;
+    if (!Number.isFinite(elapsedMs) || elapsedMs < 0) continue;
     const anchors = turn.transcriptAnchors;
     const finalAssistantSeq = readSeq(anchors?.finalAssistantMessageSeq);
     const issue = turn.lastRuntimeIssue;
@@ -158,7 +159,8 @@ export function projectTranscriptTurnEnds(
       nextTurnStartSeq: null,
       outcome,
       ...(cutOff ? { cutOff } : {}),
-      durationMs,
+      durationMs: outcome === 'worked' ? turn.workedDurationMs ?? elapsedMs : elapsedMs,
+      startedAtMs: turn.startedAt,
       endedAtMs: turn.terminalAt,
     };
     facts.push(fact);
@@ -259,7 +261,7 @@ function lastRowsOfTurnsByTime(
   for (const fact of [...turnEnds].sort((left, right) => left.endedAtMs - right.endedAtMs)) {
     const after = previousEndedAtMs;
     const ofTurn = (row: (typeof rows)[number] | undefined) => row !== undefined
-      && (row.at >= fact.endedAtMs - fact.durationMs || (row.prompt && row.at > after));
+      && (row.at >= fact.startedAtMs || (row.prompt && row.at > after));
     let row = findLast(rows, ({ at }) => at <= fact.endedAtMs);
     if (fact.outcome !== 'worked') {
       while (row?.prompt && ofTurn(rows[rows.indexOf(row) - 1])) row = rows[rows.indexOf(row) - 1];
@@ -285,7 +287,7 @@ function stopRecordsToldByLine(
     while (unfinished[nearest + 1] && Math.abs(unfinished[nearest + 1]!.endedAtMs - at) <= Math.abs(unfinished[nearest]!.endedAtMs - at)) nearest += 1;
     const turn = unfinished[nearest];
     // A record from before the turn began belongs to a turn the Home never recorded.
-    if (turn && at >= turn.endedAtMs - turn.durationMs && lines.has(turn.turnId)) told.add(index);
+    if (turn && at >= turn.startedAtMs && lines.has(turn.turnId)) told.add(index);
   }
   return told;
 }

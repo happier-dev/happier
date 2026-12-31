@@ -314,6 +314,7 @@ type PostgresSessionDetailTurnJson = Readonly<{
     terminalAt: string | null;
     lastRuntimeIssueJson: string | null;
     transcriptAnchorsJson: string | null;
+    usageWaitsJson: string | null;
     rollbackState: string | null;
     rollbackReason: string | null;
     agentRollbackOrdinal: number | null;
@@ -673,6 +674,7 @@ LEFT JOIN LATERAL (
         'terminalAt', CAST(st."terminalAt" AS TEXT),
         'lastRuntimeIssueJson', st."lastRuntimeIssueJson",
         'transcriptAnchorsJson', st."transcriptAnchorsJson",
+        'usageWaitsJson', st."usageWaitsJson",
         'rollbackState', st."rollbackState",
         'rollbackReason', st."rollbackReason",
         'agentRollbackOrdinal', st."agentRollbackOrdinal",
@@ -872,6 +874,7 @@ function hydratePostgresTurnRow(raw: PostgresSessionDetailTurnJson): SessionTurn
         terminalAt: raw.terminalAt === null ? null : BigInt(raw.terminalAt),
         lastRuntimeIssueJson: raw.lastRuntimeIssueJson,
         transcriptAnchorsJson: raw.transcriptAnchorsJson,
+        usageWaitsJson: raw.usageWaitsJson,
         rollbackState: raw.rollbackState,
         rollbackReason: raw.rollbackReason,
         agentRollbackOrdinal: raw.agentRollbackOrdinal,

@@ -54,6 +54,7 @@ const SESSION_TURN_READ_SELECT = {
     terminalAt: true,
     lastRuntimeIssueJson: true,
     transcriptAnchorsJson: true,
+    usageWaitsJson: true,
     rollbackState: true,
     rollbackReason: true,
     agentRollbackOrdinal: true,
@@ -69,11 +70,9 @@ async function readTurnRowsInTx(tx: Tx, input: Readonly<{
     recentCommittedTurns?: number;
     turnIds?: readonly string[];
     exactTurns?: readonly { sessionId: string; turnId: string }[];
-    includeUsageWaits?: boolean;
 }>) {
     const allowedIds = input.sessionIds.filter(id => input.access.decisions.get(id)?.status === 'allowed');
-    const select = input.includeUsageWaits ? { ...SESSION_TURN_READ_SELECT, usageWaitsJson: true as const }
-        : SESSION_TURN_READ_SELECT;
+    const select = SESSION_TURN_READ_SELECT;
     const readTurns = (remaining?: number, cursor?: { sessionId: string; turnId: string }) => tx.sessionTurn.findMany({
         where: { sessionId: { in: allowedIds }, ...(remaining === undefined ? {} : { status: { not: 'in_progress' } }) },
         orderBy: remaining === undefined ? [{ updatedAt: 'asc' }, { createdAt: 'asc' }]
@@ -82,7 +81,7 @@ async function readTurnRowsInTx(tx: Tx, input: Readonly<{
         ...(cursor ? { cursor: { sessionId_turnId: cursor }, skip: 1 } : {}),
         select,
     });
-    const turns: (Awaited<ReturnType<typeof readTurns>>[number] & { usageWaitsJson?: string | null })[] = [];
+    const turns: Awaited<ReturnType<typeof readTurns>> = [];
     if (allowedIds.length) {
         if (input.exactTurns !== undefined) {
             const exact = input.exactTurns.filter(({ sessionId }) => input.access.decisions.get(sessionId)?.status === 'allowed');
@@ -231,8 +230,7 @@ export async function readSessionTurnsBatch(input: TurnsInput & (
                     });
                 }
                 return { access, bySession: await readTurnRowsInTx(tx, { access, sessionIds: batch,
-                    recentCommittedTurns: input.recentCommittedTurns, turnIds: input.turnIds,
-                    includeUsageWaits: batch.some(id => input.usageWaitSessionIds?.has(id)) }) };
+                    recentCommittedTurns: input.recentCommittedTurns, turnIds: input.turnIds }) };
             }, { singleStatementRead });
             for (const [id, result] of projectTurns(batch, access, canReadConnectedAccountReferences, bySession, input.recentCommittedTurns, input.usageWaitSessionIds)) results.set(id, result);
         } catch (reason) {

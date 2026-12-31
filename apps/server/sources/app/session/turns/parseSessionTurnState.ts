@@ -3,6 +3,7 @@ import { PrimaryTurnStatusV1Schema, sanitizeSessionRuntimeIssueV1, type SessionR
 import { SESSION_HOST_LOST_TURN_ISSUE_CODE, SessionTurnFactsV1Schema, type SessionTurnFactsV1, SessionTurnMutationActionV1Schema, SessionTurnMutationDecisionV1Schema, SessionTurnRollbackStateV1Schema, SessionTurnTranscriptAnchorsV1Schema, SessionTurnUsageWaitsV1Schema, SessionTurnWorkflowInvocationV1Schema, type SessionTurnMutationReceiptV1, type SessionTurnTranscriptAnchorsV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { SessionTurnAuthorityInputV1Schema, type SessionTurnAuthorityInputV1, type SessionTurnV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 import { AutomationSessionLifecycleFactsSchema, type AutomationSessionLifecycleFacts } from '@happier-dev/protocol/automations/automationSessionLifecycle';
+import { mergeUsageWorkIntervalSegments } from '@happier-dev/protocol/usage/usageWorkIntervals';
 
 type StoredBigInt = bigint | number | null | undefined;
 
@@ -20,6 +21,7 @@ export type SessionTurnStoredRow = Readonly<{
     terminalAt?: StoredBigInt;
     lastRuntimeIssueJson?: string | null;
     transcriptAnchorsJson?: string | null;
+    usageWaitsJson?: string | null;
     /**
      * Private query projection used by the canonical external transcript
      * reader to locate a turn without parsing every SessionTurn row.
@@ -74,6 +76,20 @@ export function parseStoredSessionTurnUsageWaits(value: string) {
     return parsed.success ? parsed.data : undefined;
 }
 
+function readWorkedDurationMs(startedAt: number, terminalAt: number, waitsJson: string): number | undefined {
+    const waits = parseStoredSessionTurnUsageWaits(waitsJson)?.flatMap(({ requestedAt, decidedAt }) => {
+        // A missing decision may also mean the request was canceled, with no known end to its wait.
+        if (decidedAt === null) return [];
+        const startMs = Math.max(startedAt, requestedAt);
+        const endMs = Math.min(terminalAt, decidedAt);
+        return startMs < endMs ? [{ startMs, endMs }] : [];
+    });
+    if (!waits?.length) return undefined;
+    const waitDurationMs = mergeUsageWorkIntervalSegments(waits)
+        .reduce((total, { startMs, endMs }) => total + (endMs - startMs), 0);
+    return terminalAt - startedAt - waitDurationMs;
+}
+
 export function parseStoredSessionTurnTranscriptAnchors(value: string | null | undefined): SessionTurnTranscriptAnchorsV1 | undefined {
     const parsed = SessionTurnTranscriptAnchorsV1Schema.safeParse(parseJsonObject(value));
     return parsed.success ? parsed.data : undefined;
@@ -119,6 +135,9 @@ export function parseStoredSessionTurn(row: SessionTurnStoredRow, isOwner = true
     if (!status.success || startedAt === null || updatedAt === null) return null;
 
     const terminalAt = readStoredNumber(row.terminalAt);
+    const workedDurationMs = isOwner && status.data === 'completed' && terminalAt !== null && row.usageWaitsJson
+        ? readWorkedDurationMs(startedAt, terminalAt, row.usageWaitsJson)
+        : undefined;
     const rollbackUpdatedAt = readStoredNumber(row.rollbackUpdatedAt);
     const rollbackState = SessionTurnRollbackStateV1Schema.safeParse(row.rollbackState);
     const storedAnchors = parseStoredSessionTurnTranscriptAnchors(row.transcriptAnchorsJson);
@@ -140,6 +159,7 @@ export function parseStoredSessionTurn(row: SessionTurnStoredRow, isOwner = true
         startedAt,
         updatedAt,
         ...(terminalAt !== null ? { terminalAt } : {}),
+        ...(workedDurationMs !== undefined ? { workedDurationMs } : {}),
         ...(row.lastRuntimeIssueJson !== undefined ? { lastRuntimeIssue } : {}),
         ...(storedAnchors ? { transcriptAnchors } : {}),
         ...(rollbackState.success && rollbackUpdatedAt !== null

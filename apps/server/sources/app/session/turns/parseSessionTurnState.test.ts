@@ -6,6 +6,18 @@ import {
 } from "./parseSessionTurnState";
 
 describe("parseSessionTurnState", () => {
+    it("excludes two answered waits from worked time without counting their overlap twice", () => {
+        const row = { turnId: 'turn-with-waits', status: 'completed', startedAt: 100, updatedAt: 600, terminalAt: 600,
+            usageWaitsJson: JSON.stringify([
+                { requestId: 'question', kind: 'user_action', requestedAt: 210, decidedAt: 470 },
+                { requestId: 'approval', kind: 'permission', requestedAt: 90, decidedAt: 220 },
+                { requestId: 'cancelled', kind: 'permission', requestedAt: 480, decidedAt: null },
+            ]) };
+        expect(parseStoredSessionTurn(row)).toMatchObject({ workedDurationMs: 130 });
+        expect(parseStoredSessionTurn(row)).not.toHaveProperty('usageWaits');
+        expect(parseStoredSessionTurn(row, false)).not.toHaveProperty('workedDurationMs');
+    });
+
     it.each(["user", "agent_session", "host", "workflow"] as const)("projects persisted %s turn facts through the strict reader", (initiator) => {
         const facts = { initiator, workDepth: 3,
             ...(initiator === "workflow" ? { workflowInvocation: { runId: "run-1", invocationRecordId: "step-1" } } : {}) };
