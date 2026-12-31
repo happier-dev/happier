@@ -288,12 +288,20 @@ function isHeldByListName(lead: SelectedWorkStopLead, item: WorkItem | undefined
 const readHelpers = (targets: readonly WorkGoOnTarget[]) => Promise.allSettled(targets.map(target =>
     sync.ensureSessionVisibleForMessageRoute(target.sessionId, { serverId: target.serverId, hydrateMessages: false })));
 
-function readStoppedTarget(record: WorkStopRecord, lead: SelectedWorkStopLead, item: WorkItem | undefined): WorkGoOnTarget | null {
+function readStoppedTarget(
+    record: WorkStopRecord,
+    lead: SelectedWorkStopLead,
+    item: WorkItem | undefined,
+    current?: ReturnType<typeof readWorkSession>,
+): WorkGoOnTarget | null {
     const target = record.target;
-    return record.status !== 'pending' && record.leadSessionId === lead.sessionId && target.kind === 'session'
-        && item?.status.state === 'stopped' && item.open.kind === 'session'
-        && target.sessionId === item.open.sessionId && target.serverId === lead.serverId
-        && target.expectedAccountId === lead.expectedAccountId ? { ...target, kind: 'session' } : null;
+    if (record.status === 'pending' || record.leadSessionId !== lead.sessionId || target.kind !== 'session'
+        || item?.status.state !== 'stopped' || item.open.kind !== 'session'
+        || target.sessionId !== item.open.sessionId || target.serverId !== lead.serverId
+        || target.expectedAccountId !== lead.expectedAccountId) return null;
+    const latestTurnId = (current === undefined ? readWorkSession(lead, item) : current)?.latestTurnId;
+    if (record.stopTurnId && latestTurnId && record.stopTurnId !== latestTurnId) return null;
+    return target;
 }
 
 function readFailedHelper(lead: SelectedWorkStopLead, item: WorkItem | undefined, resumeCapabilityOptions: ResumeCapabilityOptions | undefined) {
@@ -554,7 +562,14 @@ export function WorkStopsProvider(props: React.PropsWithChildren<Readonly<{
         && !hasWorkingHelper(rows, new Set([leadKey]))
         ? [...new Set([...stoppedTogether, ...standing])] : stoppedTogether;
     const retryable = (keys: readonly string[]) => retrySelectedWorkStopTargets(
-        keys.flatMap(key => latest.current.get(key) ?? []), target => readCurrent(target.key),
+        keys.flatMap(key => latest.current.get(key) ?? []),
+        target => {
+            const current = readCurrent(target.key);
+            if (current?.kind !== 'session') return current;
+            const session = lead && readWorkSession(lead, currentRows.current.get(target.key));
+            const stopTurnId = latest.current.get(target.key)?.stopTurnId;
+            return session && (session.latestTurnId ?? undefined) === stopTurnId ? current : null;
+        },
     );
     const stoppedHelpers = lead ? [...records.values()].flatMap(record => {
         const key = record.target.key;
@@ -580,9 +595,9 @@ export function WorkStopsProvider(props: React.PropsWithChildren<Readonly<{
             const local = latest.current.get(key);
             const record = local ?? readStoredStop(lead, item);
             if (!record || isGoingOn(latestGoOn.current.get(key))) return [];
-            const target = readStoppedTarget(record, lead, item);
-            if (!target) return [];
             const session = readWorkSession(lead, item);
+            const target = readStoppedTarget(record, lead, item, session);
+            if (!target) return [];
             return [{ record, target, local, unread: !session || session.metadataProjection === 'displayOnly' }];
         });
         if (selected.length === 0) return [];
@@ -613,8 +628,7 @@ export function WorkStopsProvider(props: React.PropsWithChildren<Readonly<{
                 const stoppedAt = projectPersonExplicitStopAtMs(hold);
                 const cannotResume: WorkGoOnOutcome = { target, status: 'refused', code: 'resume_failed',
                     reason: t('session.participants.bulk.reasonCannotResume') };
-                if (!current || !readStoppedTarget(record, lead, item)
-                    || (record.stopTurnId && current.latestTurnId && record.stopTurnId !== current.latestTurnId)
+                if (!current || !readStoppedTarget(record, lead, item, current)
                     || (!local ? stoppedAt !== record.atMs : hold !== null && stoppedAt === undefined)) {
                     return settle(cannotResume);
                 }

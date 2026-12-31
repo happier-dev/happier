@@ -1,5 +1,7 @@
 import '../../../../../ui/sources/dev/vitestSetup';
 import { mkdtemp, rm } from 'node:fs/promises';
+import { createElement, type ComponentProps } from 'react';
+import { act } from 'react-test-renderer';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:http';
@@ -17,8 +19,9 @@ import { callSocketRpc } from '@happier-dev/sync-client';
 import type { Socket } from 'socket.io-client';
 import axios from 'axios';
 import tweetnacl from 'tweetnacl';
-import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '../../../../../ui/sources/dev/testkit/harness/homeGovernanceHarness';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '../../../../../ui/sources/dev/testkit/harness/homeGovernanceHarness';
 import { standardCleanup } from '../../../../../ui/sources/dev/testkit/cleanup/standardCleanup';
+import { renderScreen } from '../../../../../ui/sources/dev/testkit/render/renderScreen';
 import { registerKillSessionHandler } from '@/rpc/handlers/killSession';
 import { requestExplicitRunnerStop } from '@/agent/runtime/session/loop/runnerRuntimeDisposal';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
@@ -48,10 +51,10 @@ const uiExecutorPath = '../../../../../ui/sources/sync/ops/actions/defaultAction
 const { createDefaultActionExecutor }: { createDefaultActionExecutor(): {
     execute(actionId: ActionId, input: unknown, context?: ActionExecutorContext): Promise<ActionExecuteResult>;
 } } = await import(uiExecutorPath);
-const workStopPath = '../../../../../ui/sources/components/sessions/work/selectedWorkStop';
+const workStopsPath = '../../../../../ui/sources/components/sessions/work/workStops';
 const storagePath = '../../../../../ui/sources/sync/domains/state/storage';
 const fixturesPath = '../../../../../ui/sources/dev/testkit/fixtures/sessionFixtures';
-const { executeSelectedWorkStop, retrySelectedWorkStopTargets } = await import(workStopPath);
+const { WorkStopsProvider, useWorkStops } = await import(workStopsPath) as typeof import('../../../../../ui/sources/components/sessions/work/workStops');
 const { storage } = await import(storagePath);
 const { createSessionFixture, createPlainSessionByIdResponseFixture } = await import(fixturesPath);
 const { io } = await vi.importActual<typeof import('socket.io-client')>('socket.io-client');
@@ -241,34 +244,73 @@ describe('detached Run Stop through the UI Action and registered Machine RPC', (
             const request = ExternalActionRequestEnvelopeV1Schema.parse(input);
             expect(request.input).toMatchObject({ sessionId });
             expect(await runner.invokeLocal(RPC_METHODS.KILL_SESSION, {})).toEqual({ status: 'requested' });
-            // The Home's action transport loses the first runner response.
-            const execution = cancelledTurns.length === 1
+            // The Home loses both replies for turn A, including the retry.
+            const execution = activeTurn === 'A'
                 ? { ok: false, errorCode: RPC_ERROR_CODES.OUTCOME_UNKNOWN, error: 'Lost Stop reply', effectAttempted: true }
                 : { ok: true, result: { success: false, code: 'session_stop_requested', recovery: 'wait_for_inactive' } };
             return { body: { v: 1, actionId: SESSION_STOP_ACTION_ID_V1, requestId: request.requestId, execution } };
         } });
+        const initialStorage = storage.getState();
+        onTestFinished(() => { storage.setState(initialStorage, true); });
         storage.setState({ sessions: { [sessionId]: session } });
         const scope = { serverId, expectedAccountId: actorAccountId };
         const sessionTarget = { ...scope, kind: 'session' as const, key: sessionId, sessionId };
         const runTarget = { ...scope, kind: 'background_run' as const, key: run.runId, sessionId: null, runId: run.runId, machineId: 'machine' };
-        loseRunReply = true;
-        const first = await executeSelectedWorkStop({ targets: [sessionTarget, runTarget] });
-        expect(first.outcomes).toMatchObject([{ status: 'unconfirmed' }, { status: 'unconfirmed' }]);
-        expect(cancelledTurns).toEqual(['A']);
-        expect(managers.at(-1)?.get(run.runId)?.status).toBe('cancelled');
+        const keys = [sessionTarget.key, runTarget.key];
+        const workingRow = {
+            title: 'Working', agentId: null, facts: [], parentKey: null, level: 0, progress: null,
+            status: { state: 'thinking', bucket: 'working', tone: 'neutral', attentionType: null, word: 'Working' },
+        } as const;
+        const rows: ComponentProps<typeof WorkStopsProvider>['rows'] = new Map([
+            [sessionTarget.key, { ...workingRow, key: sessionTarget.key, kind: 'session',
+                open: { kind: 'session', sessionId },
+                changeAddress: { leadSessionId: sessionId, expectedAccountId: actorAccountId, target: { serverId, sessionId } },
+                stopAddress: { leadSessionId: sessionId, target: sessionTarget } }],
+            [runTarget.key, { ...workingRow, key: runTarget.key, kind: 'background_run',
+                open: { kind: 'agent_activity', entryId: run.runId, runId: run.runId, subagentId: null },
+                stopAddress: { leadSessionId: sessionId, target: runTarget } }],
+        ]);
+        let controls!: ReturnType<typeof useWorkStops>;
+        function ControlsProbe() {
+            controls = useWorkStops();
+            return null;
+        }
+        const screen = await renderScreen(createElement(WorkStopsProvider, {
+            sessionId, rows,
+            binding: { scope: { serverId, accountId: actorAccountId }, isCurrent: () => true, onRetire: () => ({ dispose() {} }) },
+        }, createElement(ControlsProbe)));
+        try {
+            loseRunReply = true;
+            await act(async () => controls.stop([sessionTarget, runTarget]));
+            await waitForHomeGovernance(() => expect([...controls.records.values()]).toMatchObject([
+                { status: 'unconfirmed', stopTurnId: 'A' }, { status: 'unconfirmed' },
+            ]));
+            expect(cancelledTurns).toEqual(['A']);
+            expect(managers.at(-1)?.get(run.runId)?.status).toBe('cancelled');
 
-        // The Agent's next turn has started before Work gets its updated row.
-        activeTurn = 'B';
-        loseRunReply = false;
-        const current = new Map([sessionTarget, runTarget].map(target => [target.key, target] as const));
-        const targets = retrySelectedWorkStopTargets(first.outcomes, (target: { key: string }) => current.get(target.key));
-        const retry = await executeSelectedWorkStop({ targets });
-        expect.soft(cancelledTurns).toEqual(['A']);
-        expect.soft(retry.outcomes).toMatchObject([{ status: 'done', target: { runId: run.runId } }]);
+            loseRunReply = false;
+            await act(async () => controls.retry(keys));
+            await waitForHomeGovernance(() => expect(controls.records.get(runTarget.key)).toMatchObject({
+                status: 'done', target: { runId: run.runId },
+            }));
+            expect(cancelledTurns).toEqual(['A', 'A']);
+            await waitForHomeGovernance(() => expect(controls.records.get(sessionTarget.key)).toMatchObject({
+                status: 'unconfirmed', stopTurnId: 'A',
+            }));
 
-        storage.setState({ sessions: { [sessionId]: { ...session, latestTurnId: 'B' } } });
-        await executeSelectedWorkStop({ targets: [sessionTarget] });
-        expect.soft(cancelledTurns).toEqual(['A', 'B']);
+            await act(async () => {
+                activeTurn = 'B';
+                storage.getState().applySessions([{ ...session, latestTurnId: activeTurn, latestTurnStatusObservedAt: Date.now() }]);
+            });
+            expect(controls.retryable(keys)).toEqual([]);
+            await act(async () => controls.retry(keys));
+            expect(cancelledTurns).toEqual(['A', 'A']);
+
+            await act(async () => controls.stop([sessionTarget]));
+            await waitForHomeGovernance(() => expect(cancelledTurns).toEqual(['A', 'A', 'B']));
+        } finally {
+            await screen.unmount();
+        }
         expect(await executor.execute('execution.run.stop', { sessionId: null, runId: run.runId }, context))
             .toEqual({ ok: true, result: { ok: true, status: 'cancelled', outcome: 'already_finished' } });
         const observed = await get();

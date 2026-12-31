@@ -2156,6 +2156,9 @@ describe('Work selected controls', () => {
                         await stopRelease.promise;
                         return reply({ ok: false, errorCode: 'outcome_unknown', error: 'The reply did not arrive', effectAttempted: true });
                     }
+                    if (stops.filter(id => id === sessionId).length === 2) {
+                        return reply({ ok: false, errorCode: 'outcome_unknown', error: 'The retry reply did not arrive', effectAttempted: true });
+                    }
                     return reply({ ok: false, errorCode: 'permission_denied', error: 'Stop access was withdrawn' });
                 }
                 return reply({ ok: true, result: { sessionId, stopped: true } });
@@ -2190,9 +2193,12 @@ describe('Work selected controls', () => {
             await act(async () => stopRelease.resolve());
             await waitForHomeGovernance(() => expect(controls.records.get(keys[1])?.status).toBe('unconfirmed'));
             expect(readWorkStopView(rows.find(row => row.key === keys[1])!, controls.records.get(keys[1]))?.kind).toBe('no_answer');
-            expect(controls.retryable(keys)).toEqual([]);
+            expect(controls.retryable(keys)).toEqual([stopTarget(keys[1])]);
             await act(async () => controls.retry(keys));
-            expect(stops.filter(id => id === 'beta')).toHaveLength(1);
+            await waitForHomeGovernance(() => {
+                expect(stops.filter(id => id === 'beta')).toHaveLength(2);
+                expect(controls.records.get(keys[1])?.status).toBe('unconfirmed');
+            });
             await act(async () => {
                 beta = { ...beta, ...workingTurn(), latestTurnId: 'beta-B' };
                 apply();
@@ -2201,6 +2207,9 @@ describe('Work selected controls', () => {
                 status: 'unconfirmed', stopTurnId: 'beta-A',
             }));
             expect(readWorkStopView(rows.find(row => row.key === keys[1])!, controls.records.get(keys[1]))?.kind).toBe('no_answer');
+            expect(controls.retryable(keys)).toEqual([]);
+            await act(async () => controls.retry(keys));
+            expect(stops.filter(id => id === 'beta')).toHaveLength(2);
             const currentBeta = stopTarget(keys[1]);
             if (!currentBeta) throw new Error('Missing Stop for the current helper');
             await act(async () => controls.stop([currentBeta]));

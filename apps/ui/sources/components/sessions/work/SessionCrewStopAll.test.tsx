@@ -315,6 +315,34 @@ it('names on the message field the one that never answered, and asks only that o
     expect(stopped().map(([, id]) => id)).toEqual(['writer']);
 });
 
+it('keeps the message-field note but offers no retry once a newer turn is known', async () => {
+    boundary.stop.mockImplementation(async (_action: string, id: string) => {
+        if (id === 'writer') throw new Error('connection lost');
+        return { success: true };
+    });
+    const crew = await renderCrew([
+        { id: 'builder', bucket: 'working', session: RESUMABLE },
+        { id: 'writer', bucket: 'working', session: {
+            ...RESUMABLE, latestTurnId: 'A', latestTurnStatus: 'in_progress',
+            metadata: { ...RESUMABLE.metadata!, summary: { text: 'Writer', updatedAt: 1 } },
+        } },
+    ], RESUMABLE);
+    await crew.press();
+    await crew.end(['lead', 'builder']);
+    const note = t('stepIn.someSilent', { stopped: 2, names: 'Writer', count: 1 });
+    expect(crew.screen.getTextContent()).toContain(note);
+
+    await act(async () => {
+        const state = storage.getState();
+        state.applySessions([{ ...state.sessions.writer!, latestTurnId: 'B', latestTurnStatusObservedAt: Date.now() }]);
+    });
+    await crew.end(['lead', 'builder']);
+
+    expect(crew.screen.getTextContent()).toContain(note);
+    expect(crew.screen.findHostByTestId('session-work-standstill-again')).toBeNull();
+    expect(crew.screen.findHostByTestId('session-work-stop-again:writer')).toBeNull();
+});
+
 const heldBy = (managerSessionId?: string): Partial<Session> => ({ metadata: { ...RESUMABLE.metadata!, sessionExplicitStopV1: {
     v: 1, cause: 'explicit_stop', requestId: 'stop', requestedAtMs: 1_700_000_000_000, ...(managerSessionId ? { managerSessionId } : {}) } } });
 
