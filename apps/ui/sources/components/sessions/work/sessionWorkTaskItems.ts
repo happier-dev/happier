@@ -22,7 +22,8 @@ export type SavedTaskHandoverSelection = TaskResourceAddressV1 & Readonly<{ expe
 const EMPTY_HANDOVER_SELECTIONS: readonly SavedTaskHandoverSelection[] = Object.freeze([]);
 const NO_PRESENCE_SUBSCRIPTION = () => () => {};
 
-export type SessionTaskLink = Readonly<{ key: string; title: string; href: string }>;
+/** `works`: this Session holds the Task or brought it back, itself and not through a background Run. */
+export type SessionTaskLink = Readonly<{ key: string; title: string; href: string; works?: true }>;
 export const NO_SESSION_TASK_LINKS: readonly SessionTaskLink[] = Object.freeze([]);
 
 export type PresentedSessionTaskItems = Readonly<{
@@ -71,7 +72,7 @@ export function readWorkItemTaskHref(pluginId: string, page: NonNullable<PluginW
     return buildPluginAppPageRoutePath({ pluginId, localId: page.pageId, subPath: page.subPath });
 }
 
-function projectSessionTaskLinks(items: BoardTaskItems, sessionId: string, serverId: string): readonly SessionTaskLink[] {
+export function projectSessionTaskLinks(items: BoardTaskItems, sessionId: string, serverId: string): readonly SessionTaskLink[] {
     if (items.linkedRefs.length === 0) return NO_SESSION_TASK_LINKS;
     return items.linkedRefs.flatMap((ref): SessionTaskLink[] => {
         if (ref.kind !== 'task') return [];
@@ -79,7 +80,9 @@ function projectSessionTaskLinks(items: BoardTaskItems, sessionId: string, serve
         const item = items.items.get(key);
         if (!item?.page || !item.linkedSessions.some(link => link.sessionId === sessionId
             && areServerProfileIdentifiersEquivalent(link.serverId, serverId))) return [];
-        return [{ key, title: item.title, href: readWorkItemTaskHref(ref.pluginId, item.page) }];
+        const worker = item.task?.claim ?? item.task?.returnedBy;
+        const works = worker?.sessionId === sessionId && worker.runId === undefined;
+        return [{ key, title: item.title, href: readWorkItemTaskHref(ref.pluginId, item.page), ...(works ? { works } : {}) }];
     });
 }
 
