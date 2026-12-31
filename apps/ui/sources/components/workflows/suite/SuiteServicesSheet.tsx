@@ -155,7 +155,9 @@ function NewService(props: SuiteSheetTarget & Readonly<{ onDone: () => void }>):
         const service: BrowserRequestServiceV1 = { id: randomUUID(), name: name.trim(), origins: [/^https?:\/\//iu.test(typed) ? typed : `https://${typed}`], mode: 'passThrough' };
         const { services } = readSuiteStartingState(draft);
         if (typed === '' || !BrowserRequestRulesV1Schema.safeParse({ v: 1, services: [service] }).success) return setError(t('workflowSuites.start.addressInvalid'));
-        if (!BrowserRequestRulesV1Schema.safeParse({ v: 1, services: [...services, service] }).success) return setError(t('workflowSuites.start.addressTaken'));
+        // What the app itself gets for a service (`launch`) is no part of the rules for its address.
+        const rules = services.map(({ launch: _launch, ...rule }) => rule);
+        if (!BrowserRequestRulesV1Schema.safeParse({ v: 1, services: [...rules, service] }).success) return setError(t('workflowSuites.start.addressTaken'));
         props.onChange(setSuiteOutsideServices(draft, [...services, service]));
         props.onDone();
     };

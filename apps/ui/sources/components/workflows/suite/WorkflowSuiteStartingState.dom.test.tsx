@@ -1081,6 +1081,23 @@ const given = () => trySetSuiteOutsideServices(suite(setup(APP, outside([PAY, MA
     { ...PAY, launch: { mode: 'test', variable: 'PAY_KEY', secret: { ref: 'pay-sandbox' } } },
     { ...MAIL, mode: 'block', launch: { mode: 'caught', variable: 'SMTP_URL', serviceId: INBOX } }]).draft;
 
+it('adds a service beside one in test mode and one whose mail is caught, and refuses only an address that is taken', async () => {
+    const store = await open(given());
+    await press('start-services');
+    await press('start-services-sheet-add');
+    await type('start-services-sheet-new-name', 'Rates');
+    await type('start-services-sheet-new-address', PAY.origins[0]!);
+    await press('start-services-sheet-new-add');
+    expect(find('start-services-sheet-new')).not.toBeNull();
+    expect(readSuiteStartingState(store.get()).services).toHaveLength(2);
+    await type('start-services-sheet-new-address', 'rates.example');
+    await press('start-services-sheet-new-add');
+    await gone('start-services-sheet-new');
+    expect(readSuiteStartingState(await reopen(store.get())).services).toMatchObject([
+        { id: PAY.id, launch: { mode: 'test' } }, { id: MAIL.id, launch: { mode: 'caught' } },
+        { name: 'Rates', origins: ['https://rates.example'], mode: 'passThrough' }]);
+});
+
 it('says when the key or the mail service a suite was given is no longer there', async () => {
     await open(given(), { sources: sources({ readSavedSecrets: async () => [], readProjectServices: async () => [] }) });
     await press('start-services');
