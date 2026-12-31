@@ -1119,6 +1119,41 @@ describe('workflow editor declared bindings', () => {
         expect(onChangeBlock).not.toHaveBeenCalled();
     });
 
+    it('reads unlimited fix rounds as words, takes a number, and goes back to no limit when emptied', async () => {
+        const noLimit = getActionSpec(REVIEW_START_ACTION_ID_V1).inputSchema.parse({
+            reviewers: [{ kind: 'engine', engineId: 'reviewer' }], instructions: 'Review', then: 'improve', automaticFixRounds: Number.MAX_SAFE_INTEGER - 1,
+        }) as { automaticFixRounds: number };
+        const start: WorkflowActionLeafV1 = { kind: 'action', id: 'review', actionId: REVIEW_START_ACTION_ID_V1, input: {
+            then: { kind: 'literal', value: 'improve' },
+            automaticFixRounds: { kind: 'literal', value: noLimit.automaticFixRounds },
+        } };
+        let stored = start;
+        function Form({ editable }: Readonly<{ editable: boolean }>) {
+            const [block, setBlock] = React.useState(start);
+            stored = block;
+            return <harness.WorkflowActionBlockEditor block={block} draft={buildWorkflowEditorDraftFromDefinition({ draftId: 'review', name: 'Review',
+                definition: createWorkflowDefinitionFixture({ blocks: [block] }) })} editable={editable} selected ordinal={1} total={1} actions={[]}
+                onSelect={() => {}} onChangeBlock={next => setBlock(next as WorkflowActionLeafV1)} testIDPrefix="editor" />;
+        }
+        const id = 'editor-action-review-field-automaticFixRounds-literal';
+        const screen = await renderScreen(<Form editable />);
+        const field = () => screen.findByTestId(id)!.props;
+        expect(field()).toMatchObject({ value: '', placeholder: 'No limit' });
+        expect(stored).toBe(start);
+
+        await act(async () => screen.changeTextByTestId(id, '2'));
+        expect(stored.input.automaticFixRounds).toEqual({ kind: 'literal', value: 2 });
+        expect(field().value).toBe('2');
+
+        await act(async () => screen.changeTextByTestId(id, ''));
+        expect(stored.input.automaticFixRounds).toEqual(start.input.automaticFixRounds);
+        expect(field()).toMatchObject({ value: '', placeholder: 'No limit' });
+
+        const reader = await renderScreen(<Form editable={false} />);
+        expect(reader.getTextContent()).toContain('No limit');
+        expect(JSON.stringify(reader.tree.toJSON())).not.toContain(String(noLimit.automaticFixRounds));
+    });
+
     it('edits the selected Review profile option in the literal reviewer binding', async () => {
         const profileId = 'example.review/scan';
         const custody = { kind: 'managed', immutableGenerationId: 'generation', installSource: 'archive' };

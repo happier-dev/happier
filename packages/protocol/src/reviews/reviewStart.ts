@@ -404,6 +404,9 @@ export function hasConflictingReviewScope(input: Readonly<Record<string, unknown
       || (Array.isArray(input.selectedFiles) && input.selectedFiles.length > 0));
 }
 
+/** "No limit" for `automaticFixRounds`. The loop's safe-integer count includes the initial Review. */
+export const REVIEW_IMPROVE_MAX_FIX_ROUNDS_V1 = Number.MAX_SAFE_INTEGER - 1;
+
 export const ReviewStartInputFieldsSchema = lazyZodSchema(() => z.looseObject({
     inlineThreshold: z.optional(ReviewFindingSeveritySchema),
     roleId: z.optional(z.string().check(z.trim(), z.minLength(1))),

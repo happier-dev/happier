@@ -14,7 +14,7 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { describeEditedReviewApplyChild, ReviewFindingsApplyInputV1Schema, ReviewFindingsApplyResultV1Schema } from '../../reviews/reviewApplyV1.js';
 import { reviewStartCompletion, reviewWalkthroughCompletion } from './executionRunCompletion.js';
-import { ReviewEngineIdSchema, ReviewStartInputFieldsSchema, ReviewStartInputSchema } from '../../reviews/reviewStart.js';
+import { REVIEW_IMPROVE_MAX_FIX_ROUNDS_V1, ReviewEngineIdSchema, ReviewStartInputFieldsSchema, ReviewStartInputSchema } from '../../reviews/reviewStart.js';
 import { ReviewEngineProfileSelectionSchema, ReviewEngineScopeSchema } from '../../reviews/reviewEngines.js';
 import { ReviewWalkthroughInputSchema, ReviewExplainFindingsInputSchema } from '../../reviews/reviewNarration.js';
 import { StrictJsonValueSchema } from '../../json/strictJsonValue.js';
@@ -365,6 +365,15 @@ function createReviewActionSpecs(): readonly [
           widget: 'text',
           visibleWhen: { op: 'eq', path: 'base.kind', value: 'commit' },
           requiredWhen: { op: 'eq', path: 'base.kind', value: 'commit' },
+        },
+        // Declared so that the rounds below keep standing under the choice they belong to.
+        {
+          path: 'then', title: 'Then', widget: 'select',
+          options: ReviewStartInputFieldsSchema.shape.then._zod.def.innerType.options.map(value => ({ value, label: value })),
+        },
+        {
+          path: 'automaticFixRounds', title: 'Automatic fix rounds', widget: 'integer',
+          emptyValue: { value: REVIEW_IMPROVE_MAX_FIX_ROUNDS_V1, label: 'No limit' },
         },
       ],
     },

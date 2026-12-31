@@ -91,12 +91,13 @@ export function resolveActionFieldPresentationForInput(
     );
 }
 
-/** A declared choice reads by the same options as its picker; unavailable choices never become raw identifiers. */
+/** A number that stands for an empty field reads as its words. A declared choice reads by the same options as its picker; unavailable choices never become raw identifiers. */
 export function formatActionInputFieldChoice(
     field: ActionInputFieldHint,
     value: unknown,
     resolveOptions: ResolveSessionActionFieldOptions,
 ): string | null {
+    if (field.emptyValue !== undefined && value === field.emptyValue.value) return field.emptyValue.label;
     if (field.widget !== 'select' && field.widget !== 'multiselect') return null;
     const selection = readActionInputSelectionForPresentation(field, value);
     const values = field.widget === 'multiselect' && Array.isArray(selection) ? selection

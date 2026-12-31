@@ -260,6 +260,14 @@ describe('approval field presentation', () => {
     }
   });
   it.each([
+    [Number.MAX_SAFE_INTEGER - 1, 'No limit'],
+    [2, '2'],
+  ])('reads %d fix rounds of a Review as %s', (automaticFixRounds, value) => {
+    const { rows } = describeApprovalActionFields({ actionId: 'review.start', actionArgs: {
+      reviewers: [{ kind: 'engine', engineId: 'codex' }], instructions: 'Review', then: 'improve', automaticFixRounds } });
+    expect(rows).toContainEqual(expect.objectContaining({ path: 'automaticFixRounds', value }));
+  });
+  it.each([
     ['machines.managed.power.set', 'now', 'stop', 'Stop'],
     ['machines.managed.delete', 'after-idle', 'delete', 'Delete'],
   ] as const)('carries declared option label keys into %s review without rewriting its operands', (actionId, when, intent, label) => {

@@ -37,6 +37,7 @@ const BUILTIN_LABEL_KEYS = {
   'Broker placement': 'teams.credentials.detail.brokerLabel',
   'Usage limits': 'teams.credentials.limits.title',
   'Automatic fix rounds': 'workflows.builtins.reviewAndConverge.inputs.automaticFixRounds',
+  'No limit': 'planSurface.noLimit',
   'Your delivery default': 'workflows.triggers.then.deliveryDefault',
   'Allow one-time Home rendering': 'workflows.bi.digestDisclosure',
   Period: 'usage.board.page.periodLabel',
@@ -530,6 +531,7 @@ export function localizeBuiltinInputHints(hints: InputHints): InputHints {
       ...field,
       title: localizeBuiltinInputFieldTitle(field.title),
       ...(field.unsetLabel === undefined ? {} : { unsetLabel: localized(BUILTIN_LABEL_KEYS, field.unsetLabel) }),
+      ...(field.emptyValue === undefined ? {} : { emptyValue: { ...field.emptyValue, label: localized(BUILTIN_LABEL_KEYS, field.emptyValue.label) } }),
       ...(field.placeholder !== undefined && field.placeholder === `All ${field.title.toLowerCase()}`
         ? { placeholder: t('usage.board.page.filterAllOf', { what: localized(BUILTIN_LABEL_KEYS, field.title).toLocaleLowerCase() }) }
         : {}),

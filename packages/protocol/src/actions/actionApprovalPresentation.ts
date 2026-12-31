@@ -1503,10 +1503,13 @@ function describeUndeclaredContributedInput(value: unknown, localId: string, pat
 
 function readApprovalSelectedOptions(field: ActionInputFieldHint, values: readonly unknown[],
   localize?: ApprovalPresentationContext['localizeFieldChoice']): readonly Pick<ActionInputOption, 'label' | 'labelKey'>[] | undefined {
-  const localizeOption = (option: ActionInputOption): Pick<ActionInputOption, 'label' | 'labelKey'> => {
+  const localizeOption = (option: Pick<ActionInputOption, 'label' | 'labelKey'>): Pick<ActionInputOption, 'label' | 'labelKey'> => {
     const label = option.labelKey ? undefined : localize?.(option.label);
     return label && label !== option.label ? { label } : option;
   };
+  if (field.emptyValue && values.length === 1 && values[0] === field.emptyValue.value) {
+    return [localizeOption(field.emptyValue)];
+  }
   if (field.widget === 'select' && values.length === 1) {
     const option = field.options?.find(candidate => candidate.value === values[0]);
     return option ? [localizeOption(option)] : undefined;
