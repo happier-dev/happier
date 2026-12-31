@@ -3255,6 +3255,68 @@ describe('captured Account Action response decoding', () => {
         expect(homes.requestsFor(actionPath).at(-1)?.input).toMatchObject({ envelope: { input: { connectedServices: ownCodex.selection } } });
     });
 
+    it('opens a Team’s directly shared model for a plain Account’s Session on another person’s Restricted Machine', async () => {
+        if (!account) throw new Error('Expected captured Account');
+        const guest = account;
+        const { computeTeamCredentialSourceMemberKeyV1 } = await import('@happier-dev/protocol/teams/credentials/directMaterialV1');
+        homes.answer(serverId, '/v2/account/settings', { body: { version: 7, content: { t: 'plain', v: {} } } });
+        const target = { machineId: 'machine-1', installationId: 'installation-1' };
+        const sessionId = 'plain-team-model-session';
+        const custodian = { accountId: 'custodian', displayName: 'Custodian' };
+        const homeId = binding.serverIdentityId;
+        const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
+        const xWing = await createXWingDraft11Recipient(new Uint8Array(32).fill(74));
+        homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
+            body: await createMachineReadBatchResponseFixture(body, id => id === target.machineId ? {
+                ...createPlainMachineRowFixture({ id, accountId: custodian.accountId }), accessClass: 'restricted',
+                installationId: target.installationId, installationPublicKey: encodeBase64(installation.publicKey),
+                access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready', sessionStart: 'scoped' },
+            } : null).json(),
+        }) });
+        const actionPath = '/v1/actions/session.spawn_new';
+        homes.answer(serverId, `${actionPath}/execution-authorization`, { select: body => {
+            const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            return { body: { v: 1, token: 'home-spawn-proof', installationRecipient: { installationId: target.installationId, accessClass: 'restricted',
+                installationPublicKey: encodeBase64(installation.publicKey, 'base64url'), installationXWingPublicKey: encodeBase64(xWing.publicKey, 'base64url') },
+            binding: { ...binding, ...target, actionId: 'session.spawn_new', requestId: envelope.requestId, target: envelope.target,
+                custodianAccountId: custodian.accountId, accountEncryptionMode: 'plain', machineRuntimeDemand: 'required', restrictedTarget: true,
+                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } } };
+        } });
+        homes.answer(serverId, actionPath, { select: body => ({ body: { v: 1, actionId: 'session.spawn_new',
+            requestId: ExternalActionExecutionAuthorizationRequestV1Schema.parse(body).envelope.requestId, execution: { ok: true,
+                result: { type: 'pending', outcome: 'accepted', retryWithSameCreationKey: true, sessionId } } } }) });
+        homes.answer(serverId, `POST /v1/access-keys/${sessionId}/${target.machineId}`, { body: { success: true } });
+        const payload = { v: 1 as const, domain: 'happier.team-credential-direct-material' as const, homeServerIdentityId: homeId, teamId: 'team',
+            resourceId: 'team-resource', resourceRevision: 5, recipientAccountId: binding.accountId,
+            sourceMember: { kind: 'connected_account' as const, service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, connectedAccountId: 'team-account' },
+            sourceVersion: 'source-version', material: { kind: 'qualified_connected_account' as const,
+                credential: { v: 1 as const, values: { accessToken: 'team-value' } }, configuration: null, authenticationModeId: 'chatgpt' } };
+        homes.answer(serverId, 'POST /v2/teams/team/credential-resources/team-resource/direct-material', { body: { status: 'ready', recipientMode: 'plain',
+            stored: { t: 'plain', v: payload }, expected: { homeServerIdentityId: homeId, teamId: 'team', resourceId: 'team-resource', resourceRevision: 5,
+                recipientAccountId: binding.accountId, sourceMemberKey: computeTeamCredentialSourceMemberKeyV1(payload.sourceMember), sourceVersion: 'source-version' } } });
+        const grantPath = `/v1/sessions/${sessionId}/machine-secret-grants`;
+        homes.answer(serverId, `POST ${grantPath}`, { body: { ok: true, grants: [] } });
+
+        await expect(executeOriginalAccountMachineAction({
+            account: guest, actionId: 'session.spawn_new', requestId: 'plain-team-model', authority: 'present_user', machineId: target.machineId,
+            input: projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse({
+                creationKey: 'plain-team-model', executionTarget: { serverId, machineId: target.machineId },
+                directory: { kind: 'path', path: '/tmp' }, permissionMode: 'default',
+                agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+                modelSelection: { v: 2, updatedAt: 1, ref: { source: 'team_resource', teamId: 'team', resourceId: 'team-resource',
+                    expectedResourceRevision: 5, deliveryMode: 'direct', agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'team-model' } },
+            })),
+        })).resolves.toMatchObject({ ok: true, result: { sessionId } });
+
+        const sent = homes.requestsFor(grantPath).map(({ input }) => SessionSecretGrantRequestV1Schema.parse(input));
+        expect(sent.map(({ operation }) => operation)).toEqual(['pick', 'set']);
+        const grants = sent[1]?.operation === 'set' ? sent[1].grants : [];
+        expect(grants.map(({ credential }) => credential)).toEqual([
+            { kind: 'teamCredential', teamId: 'team', resourceId: 'team-resource', resourceRevision: 5 }]);
+        await expect(openMachineSessionSecretGrantV1({ sessionCipher: null, issuer: { homeId, accountId: binding.accountId }, grant: grants[0]!,
+            ...target, sessionId, installationXWingSeed: new Uint8Array(32).fill(74) })).resolves.toEqual({ kind: 'teamCredential', payload });
+    });
+
     it.each([
         { accountScopedWriteV2At: null, saved: 'allowed' },
         { accountScopedWriteV2At: 1, saved: 'allowed' },
