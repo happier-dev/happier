@@ -17,7 +17,7 @@ export const SentenceMenu = React.memo(function SentenceMenu({ testID, label, va
     label: string;
     value: string;
     items: readonly DropdownMenuItem[];
-    selectedId: string;
+    selectedId?: string;
     onSelect: (id: string) => void;
     search?: boolean;
     searchPlaceholder?: string;

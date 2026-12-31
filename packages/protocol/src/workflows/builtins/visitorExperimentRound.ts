@@ -207,7 +207,9 @@ function visitorRound(): WorkflowBlock[] {
     }, exists(result('visitor-register'))),
     action('visitor-switch', 'Start the visitor round', DEPLOYMENT_VERSION_START_ACTION_ID_V1,
       { ...versionScope, ...pick('visitor-start', 'start', ['expectedRevision', 'ruleId',
-        'shares', 'newVisitorsUntilMs', 'resultOnMs', 'endsAtMs', 'counted']) }, ok('visitor-start')),
+        'shares', 'newVisitorsUntilMs', 'resultOnMs', 'endsAtMs', 'counted']),
+        participation: optional(result('visitor-start', ['start', 'participation'])),
+        groupIds: optional(result('visitor-start', ['start', 'groupIds'])) }, ok('visitor-start')),
     list('visitor-running-list', exists(result('visitor-switch'))),
     phase('visitor-view', 'Record the visitor round', {
       list: result('visitor-running-list'), started: result('visitor-switch'), ideas: result('visitor-site-previews', ['ideas']),

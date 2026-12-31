@@ -58,10 +58,11 @@ function ChangeSharesSheet({ change, version, reading, actions, onOpenApproval, 
     const fresh = people === 0 || plan.dates === null;
     const { busy, note, run } = useVersionEffect(environmentName);
     const save = async () => {
-        const ruleId = serving.test?.ruleId;
+        const { ruleId, participation, groupIds } = serving.test ?? {};
         const result = await run('shares', () => actions.start({ environmentId, key, expectedRevision: revision,
             shares: choices.map((choice, index) => ({ versionId: choice.id, percent: shares[index]! })),
             newVisitorsUntilMs: plan.dates?.newVisitorsUntilMs ?? null, resultOnMs: plan.dates?.resultOnMs ?? null, ...(ruleId ? { ruleId } : {}),
+            ...(participation === undefined ? {} : { participation }), ...(groupIds === undefined ? {} : { groupIds }),
             ...(plan.counted ? { counted: { kind: 'hosted', plan: plan.counted, privateDraft: privateTestDraft(change, version, version.pageAddress) } } : {}) }));
         if (result?.status !== 'done') return;
         publishPresentationNotice({ key: 'visitorVersions.shares', severity: 'info', message: t(fresh ? 'visitorVersions.sharesSaved' : 'visitorVersions.changeSharesHint') });

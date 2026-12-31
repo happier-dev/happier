@@ -7,6 +7,7 @@ import {
     DeploymentVersionListResultV1Schema,
     DeploymentVersionValueV1Schema,
     DeploymentVersionStartResultV1Schema,
+    DeploymentVersionTestScopeV1Schema,
     resolveDeploymentVersionTestRuleV1,
     DeploymentVersionWriteResultV1Schema,
 } from '../deployments/deploymentVersionsV1.js';
@@ -30,6 +31,7 @@ import {
 const name = z.string().check(z.minLength(1));
 export const WorkflowVisitorAddressInputV1Schema = z.strictObject({
     kind: z.literal('visitors'), serverId: name, environmentId: name, key: name, ruleId: z.optional(name),
+    ...DeploymentVersionTestScopeV1Schema.shape,
 });
 const address = WorkflowVisitorAddressInputV1Schema;
 const timing = z.strictObject({ roundDays: z.number(), readingAfterDays: z.number(), endsAtMs: z.number() });

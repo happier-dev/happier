@@ -12,7 +12,7 @@ const plan: TestPlan = {
     goal: { event: 'purchase', title: 'Completed order', condition: { key: 'paid', value: true, title: 'Paid' }, count: 'once', withinDays: 2 },
     also: [{ event: 'signup', title: 'Created account' }],
     limits: [{ id: 'errors', title: 'Failed payment', kind: 'errors', event: 'payment_failed', allowed: 2 }],
-    participation: 100, groupId: null, smallest: 5, startsAtMs: null, weeks: 4, decides: 'numbers',
+    participation: 100, smallest: 5, startsAtMs: null, weeks: 4, decides: 'numbers',
 };
 const traffic: TestTraffic = { visitorsPerWeek: 1000, goalRate: 3, keepsDays: 90 };
 

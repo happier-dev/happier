@@ -43,8 +43,8 @@ export type TestPlan = Readonly<{
     limits: readonly TestLimitPlan[];
     /** Of 100 visitors, those the test is for. */
     participation: number;
-    /** Only one group of people; null is everybody. */
-    groupId: string | null;
+    /** Groups included in the test. An omitted list includes everybody. */
+    groupIds?: readonly string[];
     /** The smallest difference to find, as visitors of 100 who reach the goal with a new version. */
     smallest: number;
     startsAtMs: number | null;
@@ -120,7 +120,14 @@ export function initialTestPlan(numbers: TestStartNumbers): TestPlan | null {
     return {
         goal: { event: event.name, title: event.title, condition: null, count: 'once', withinDays: 7 },
         also: numbers.events.slice(1, 3).map(({ name, title }) => ({ event: name, title })),
-        limits: numbers.limitChoices, participation: 100, groupId: null, smallest: 0, startsAtMs: null, weeks: null, decides: 'person',
+        limits: numbers.limitChoices, participation: 100, smallest: 0, startsAtMs: null, weeks: null, decides: 'person',
+    };
+}
+
+export function testPlanScope(plan: Pick<TestPlan, 'participation' | 'groupIds'>) {
+    return {
+        ...(plan.participation < 100 ? { participation: plan.participation } : {}),
+        ...(plan.groupIds?.length ? { groupIds: [...plan.groupIds] } : {}),
     };
 }
 

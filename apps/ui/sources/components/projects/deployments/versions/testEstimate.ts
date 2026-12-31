@@ -20,7 +20,7 @@ export function areTestSharesValid(shares: readonly number[]): boolean {
 export function estimateTestEnrollment(plan: TestPlan, shares: readonly number[], traffic: TestTraffic) {
     const baseline = traffic.goalRate;
     const activeShares = shares.filter(share => share > 0);
-    if (plan.goal.count !== 'once' || baseline === null || !Number.isFinite(baseline)
+    if (plan.groupIds?.length || plan.goal.count !== 'once' || baseline === null || !Number.isFinite(baseline)
         || baseline < 0 || !Number.isFinite(plan.smallest) || plan.smallest <= baseline || plan.smallest > 100
         || !Number.isFinite(plan.participation) || plan.participation <= 0 || plan.participation > 100
         || !Number.isFinite(traffic.visitorsPerWeek) || traffic.visitorsPerWeek <= 0

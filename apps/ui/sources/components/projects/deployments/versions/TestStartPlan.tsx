@@ -80,8 +80,10 @@ export const TestStartPlan = React.memo(function TestStartPlan({ plan, numbers, 
     const inTest = choices.filter((choice) => !taken.has(choice.id));
     const labelOf = (choice: DeploymentVersionChoiceView) => choice.original ? t('visitorVersions.today') : [versionLetter(choices.indexOf(choice)), versionName(choice)].filter(Boolean).join('. ');
     const even = Math.max(...shares) - Math.min(...shares) <= 1;
-    const group = numbers.groups.find((candidate) => candidate.id === plan.groupId);
-    const who = [group?.name ?? t('visitorVersions.everybody'), plan.participation < 100 ? t('visitorVersions.ofHundred', { count: plan.participation }) : null,
+    const group = plan.groupIds?.length
+        ? joinList(plan.groupIds.map(id => numbers.groups.find(candidate => candidate.id === id)?.name ?? id))
+        : t('visitorVersions.everybody');
+    const who = [group, plan.participation < 100 ? t('visitorVersions.ofHundred', { count: plan.participation }) : null,
         t(even ? 'visitorVersions.spreadEven' : 'visitorVersions.spreadUneven')].filter(Boolean).join(', ');
     const nearer = [...numbers.events].sort((a, b) => b.perWeek - a.perWeek).find((candidate) => candidate.name !== plan.goal.event && candidate.perWeek > (event?.perWeek ?? 0) * 1.5);
     const shorter = [
@@ -127,8 +129,8 @@ export const TestStartPlan = React.memo(function TestStartPlan({ plan, numbers, 
             <View>
                 <StartLine {...line('who')} title={t('visitorVersions.lineWho')} value={who}>
                     <SentenceLine size="body" text={(marks) => t('visitorVersions.whoSentence', { who: marks.who!, part: marks.part! })} slots={{
-                        who: <SentenceMenu size="body" testID="visitor-start.group" label={t('visitorVersions.lineWho')} value={group?.name ?? t('visitorVersions.everybody')} selectedId={plan.groupId ?? ''}
-                            items={[{ id: '', title: t('visitorVersions.everybody') }, ...numbers.groups.map(({ id, name }) => ({ id, title: name }))]} onSelect={(id) => onChange({ ...plan, groupId: id || null })} />,
+                        who: <SentenceMenu size="body" testID="visitor-start.group" label={t('visitorVersions.lineWho')} value={group} selectedId={plan.groupIds?.length === 1 ? plan.groupIds[0] : plan.groupIds?.length ? undefined : ''}
+                            items={[{ id: '', title: t('visitorVersions.everybody') }, ...numbers.groups.map(({ id, name }) => ({ id, title: name }))]} onSelect={(id) => onChange({ ...plan, groupIds: id ? [id] : undefined })} />,
                         part: <SentenceMenu size="body" testID="visitor-start.part" label={t('visitorVersions.lineWho')} value={plan.participation === 100 ? t('visitorVersions.allOfThem') : t('visitorVersions.ofHundred', { count: plan.participation })} selectedId={String(plan.participation)}
                             items={PARTS.map((part) => ({ id: String(part), title: part === 100 ? t('visitorVersions.allOfThem') : t('visitorVersions.ofHundred', { count: part }) }))} onSelect={(id) => onChange({ ...plan, participation: Number(id) })} />,
                     }} />

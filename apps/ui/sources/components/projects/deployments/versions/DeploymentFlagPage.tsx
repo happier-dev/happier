@@ -45,7 +45,7 @@ export function DeploymentFlagPage({ lifetime, projectSourceId, demand, counted,
     const choices = useDeploymentAudienceChoices(lifetime, { environmentId, revision });
     const history = useDeploymentVersionHistory(lifetime, { environmentId, key, revision });
     const guards = version.supportsStepGuards === true && !shown;
-    const read = useDeploymentTestStartNumbers(lifetime, { projectSourceId, environmentId }, guards && counted ? version : null, demand);
+    const read = useDeploymentTestStartNumbers(lifetime, { projectSourceId, environmentId }, guards && counted ? version : null, demand, undefined, choices.status === 'ready' ? choices.groups : null);
     const numbers = read.status === 'ready' ? read.numbers : read.status === 'loading' ? undefined : null;
     const us = useFlagUs(lifetime, projectSourceId, visible);
     const [code, setCode] = React.useState<readonly FlagCodeLine[] | null>(null);

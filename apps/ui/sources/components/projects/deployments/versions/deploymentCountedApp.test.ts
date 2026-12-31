@@ -50,7 +50,7 @@ describe('counted Start and its frozen reading at the App front door', () => {
         const now = 1766831400000;
         const prepared = prepareDeploymentTestStart({
             goal: { title: 'Private purchase title', event: 'purchase', condition: null, count: 'often', withinDays: 2 },
-            also: [], limits: [], participation: 100, groupId: null, smallest: 0, startsAtMs: null, weeks: 2, decides: 'person',
+            also: [], limits: [], participation: 100, smallest: 0, startsAtMs: null, weeks: 2, decides: 'person',
         }, shares, null, now)!;
         const startPath = deploymentVersionWriteHttpPathV1(DEPLOYMENT_VERSION_START_ACTION_ID_V1).replace(':environmentId', environmentId);
         const split = { testId: 't', round: 2, allocationRevision: 2 };

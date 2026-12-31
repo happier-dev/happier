@@ -1,9 +1,9 @@
 import type { VersionComparisonInputV1 } from '@happier-dev/database-protocol';
-import { deploymentVersionCountedMeasureIdV1 as measureId, deploymentVersionCountedMeasureUnitV1 as measureUnit, type DeploymentVersionDraftV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
+import { deploymentVersionCountedMeasureIdV1 as measureId, deploymentVersionCountedMeasureUnitV1 as measureUnit, type DeploymentVersionDraftV1, type DeploymentVersionTestScopeV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import type { VersionComparisonOperandsV1 } from '@happier-dev/protocol/deployments/telemetryAnalyticsV1';
 
 import { areTestSharesValid, estimateTestEnrollment } from './testEstimate';
-import { TEST_DAY_MS, testPlanDates, type TestDates, type TestLimitPlan, type TestPlan, type TestTraffic } from './testPlan';
+import { TEST_DAY_MS, testPlanDates, testPlanScope, type TestDates, type TestLimitPlan, type TestPlan, type TestTraffic } from './testPlan';
 import type { DeploymentChangeView, DeploymentVersionView } from './deploymentVersionViews';
 import type { DeploymentTestReading } from './testReading';
 
@@ -11,11 +11,9 @@ type Measure = VersionComparisonInputV1['goal'];
 type Limit = VersionComparisonInputV1['limits'][number];
 type Share = Readonly<{ versionId: string; percent: number }>;
 
-export type PreparedTestStart = Readonly<{
+export type PreparedTestStart = Readonly<DeploymentVersionTestScopeV1 & {
     dates: TestDates;
     decision: 'manual' | 'automatic';
-    participation: number;
-    groupId: string | null;
     comparison: VersionComparisonOperandsV1;
     measures: DeploymentTestReading['measures'];
 }>;
@@ -83,6 +81,6 @@ export function prepareDeploymentTestStart(
     }));
     return {
         dates, decision: plan.decides === 'numbers' ? 'automatic' : 'manual',
-        participation: plan.participation, groupId: plan.groupId, comparison: { versions, goal, furtherGoals, limits }, measures,
+        ...testPlanScope(plan), comparison: { versions, goal, furtherGoals, limits }, measures,
     };
 }

@@ -35,6 +35,7 @@ import { prepareCurrentE2eeAccountApiTokenLabel, preparePlainAccountApiTokenLabe
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { scopedVisitorStartInput } from '../../../../../packages/protocol/src/testing/deploymentTestScopeFixtureV1';
 import { repository } from './hostedDeploymentTargetRead.testFixture';
 import { listDeploymentVersionsInTx } from './deploymentVersionService';
 import { DEPLOYMENT_VERSION_ORIGIN_UNVERIFIED_REASON_V1 } from '@happier-dev/protocol/deployments/deploymentVersionRefusalsV1';
@@ -53,6 +54,142 @@ describe('Deployment wording versions through the Home', () => {
             env: { HAPPIER_SERVER_IDENTITY_ID: serverId, AUTH_REQUIRED_LOGIN_PROVIDERS: '' } });
     }, 180_000);
     afterAll(async () => { if (sqlite) await sqlite.close(); });
+
+    it('serves the admitted test scope through reweight, Stop, Keep, and another round', async () => {
+        await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
+            const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+            const source = await inTx(tx => createProjectSourceInTx(tx, owner.id, {
+                serverId, requestKey: randomUUID(), name: 'Trade checkout', audience: [], repository,
+            }));
+            if (!source.ok) throw new Error('Expected a Project Source');
+            const { environmentId, key, shares, newVisitorsUntilMs, resultOnMs } = scopedVisitorStartInput;
+            await db.deploymentEnvironment.create({ data: { id: environmentId, projectSourceId: source.source.id,
+                createdByAccountId: owner.id, protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
+                contentHeaderVersion: 0, contentBodyVersion: 0 } });
+            const groups = [{ id: 'trade', name: 'Trade customers' }];
+            await db.deploymentVersionAudienceGroup.create({ data: { environmentId, id: 'trade', name: 'Trade customers' } });
+            const token = await createAccountTokenForTests(owner.id, { kind: 'account', authority: 'present_user' });
+            let revision: number | null = null;
+            const send = async (id: DeploymentVersionWriteActionIdV1, input: object = {}, scope: object = {}) => {
+                const bound = bindHomeDomainActionHttpRequestV1(id, { serverId, environmentId, key, expectedRevision: revision, ...input });
+                return app.inject({ method: 'POST', url: bound.path, headers: { authorization: `Bearer ${token}` },
+                    payload: { ...(bound.body as object), ...scope } });
+            };
+            const write = async (id: DeploymentVersionWriteActionIdV1, input: object = {}, scope: object = {}) => {
+                const response = await send(id, input, scope);
+                expect(response.statusCode, response.body).toBe(200);
+                revision = DeploymentVersionWriteResultV1Schema.parse(response.json()).revision;
+            };
+            const read = async () => {
+                const row = await db.deploymentVersion.findUniqueOrThrow({ where: { environmentId_key: { environmentId, key } } });
+                return { key, revision: row.revision, serving: DeploymentVersionServingV1Schema.parse(row.serving) };
+            };
+            const rules = [{ id: 'rollout', kind: 'share', percent: 50, versionId: 'a', off: false },
+                { id: 'original', kind: 'everyone', versionId: 'original', off: false }];
+            const publication = { originalVersionId: 'original', allowedOrigins: [], rules,
+                versions: ['original', 'a', 'c'].map(id => ({ id, value: { kind: 'text', text: id } })) };
+            await write(DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, { serving: publication });
+
+            const timing = { newVisitorsUntilMs, resultOnMs };
+            const start = (scope?: object, weights = shares) => write(DEPLOYMENT_VERSION_START_ACTION_ID_V1,
+                { ruleId: 'original', shares: weights, ...timing }, scope);
+            const stop = () => write(DEPLOYMENT_VERSION_STOP_ACTION_ID_V1);
+            const keep = (versionId: string) => write(DEPLOYMENT_VERSION_KEEP_ACTION_ID_V1, { versionId });
+            const before = await read();
+            const visits = Array.from({ length: 1_000 }, (_, i) => ({ path: '/', consent: 'allowed' as const, visitorId: `trade-${i}`, pins: [] }));
+            const decide = (row: Awaited<ReturnType<typeof read>>, visitor: DeploymentVersionAnswerInputV1, member = false) =>
+                decideDeploymentVersionV1(row, visitor, Date.now(), { groups: member ? groups : [] })!;
+
+            expect(revision).toBe(scopedVisitorStartInput.expectedRevision);
+            const { participation, groupIds, ...startInput } = scopedVisitorStartInput;
+            await write(DEPLOYMENT_VERSION_START_ACTION_ID_V1, startInput, { participation, groupIds });
+            const restricted = await read();
+            expect(restricted.serving.test).toMatchObject({ ruleId: 'original', shares, participation: 10, groupIds: ['trade'] });
+            const answers = visits.map(visit => decide(restricted, visit, true));
+            const assigned = answers.flatMap((answer, index) => answer.assignment ? [index] : []);
+            expect(assigned.length).toBeGreaterThan(65);
+            expect(assigned.length).toBeLessThan(140);
+            const inside = visits[assigned[0]!]!;
+            const pin = answers[assigned[0]!]!.assignment!;
+            const outside = visits.find(visit => !decide(restricted, visit, true).assignment && decide(before, visit).versionId === 'a')!;
+            const appToken = (await auth.createApiToken({
+                accountId: owner.id, tokenId: randomUUID(), label: await preparePlainAccountApiTokenLabel(owner.id, 'Flag answers'),
+                grant: buildApiTokenDeploymentVersionAnswerGrantV1(environmentId),
+            })).token;
+            const answer = async (visitor: DeploymentVersionAnswerInputV1, member = false) => {
+                const response = await app.inject({ method: 'POST', url: `/v1/deployments/environments/${environmentId}/versions/answer`,
+                    headers: member ? { authorization: `Bearer ${appToken}` } : {},
+                    payload: member ? { ...visitor, audience: { groups } } : visitor });
+                expect(response.statusCode, response.body).toBe(200);
+                return DeploymentVersionAnswerV1Schema.parse(response.json()).versions.find(item => item.key === key)!;
+            };
+            expect(await answer(inside)).toMatchObject({ versionId: decide(before, inside).versionId });
+            expect(await answer(inside)).not.toHaveProperty('assignment');
+            for (let visit = 0; visit < 2; visit += 1) {
+                expect((await answer({ ...inside, pins: [pin] }, true)).assignment).toEqual(pin);
+                const served = await answer({ ...outside, pins: [pin] }, true);
+                expect(served.versionId).toBe('a');
+                expect(served).not.toHaveProperty('assignment');
+            }
+            const reweighted = [{ versionId: 'original', percent: 45 }, { versionId: 'a', percent: 55 }];
+            for (const scope of [{ participation: 20 }, { groupIds: ['others'] }]) {
+                const refused = await send(DEPLOYMENT_VERSION_START_ACTION_ID_V1, { ruleId: 'original', shares: reweighted, ...timing }, scope);
+                expect(refused.statusCode, refused.body).toBe(400);
+            }
+            await start(undefined, reweighted);
+            const changed = await read();
+            expect(changed.serving.test).toMatchObject({ participation: 10, groupIds: ['trade'] });
+            expect(visits.flatMap((visit, index) => decide(changed, visit, true).assignment ? [index] : [])).toEqual(assigned);
+            expect(decide(changed, { ...inside, pins: [pin] }, true).retainedPin).toEqual(pin);
+            expect((await answer({ ...inside, pins: [pin] }, true)).versionId).toBe(pin.versionId);
+            const stillOutside = await answer({ ...outside, pins: [pin] }, true);
+            expect(stillOutside.versionId).toBe('a');
+            expect(stillOutside).not.toHaveProperty('assignment');
+            await stop();
+            expect((await read()).serving.rules).toEqual(before.serving.rules);
+
+            await start();
+            const everyone = await read();
+            expect(everyone.serving.test).toMatchObject({ ruleId: 'original', shares });
+            expect(everyone.serving.test).not.toHaveProperty('participation');
+            expect(everyone.serving.test).not.toHaveProperty('groupIds');
+            expect(visits.every(visit => decide(everyone, visit).assignment)).toBe(true);
+            await stop();
+
+            await start({ groupIds: ['trade'] });
+            const groupOnly = await read();
+            expect(groupOnly.serving.test).toMatchObject({ ruleId: 'original', shares, groupIds: ['trade'] });
+            expect(groupOnly.serving.test).not.toHaveProperty('participation');
+            expect((await answer(inside, true)).assignment).toBeDefined();
+            expect(await answer(inside)).not.toHaveProperty('assignment');
+            await stop();
+
+            await start({ participation: 10 });
+            expect((await read()).serving.test).toMatchObject({ ruleId: 'original', shares, participation: 10 });
+            const ordinaryOriginal = visits.find(visit => decide(before, visit).versionId === 'original')!;
+            await keep('a');
+            const kept = await read();
+            expect((await answer(ordinaryOriginal)).versionId).toBe('a');
+            expect(kept.serving.rules).toEqual([
+                { ...rules[0], kept: true }, { ...rules[1], versionId: 'a', kept: true },
+            ]);
+            const afterKeepShares = [{ versionId: 'a', percent: 50 }, { versionId: 'c', percent: 50 }];
+            await start(undefined, afterKeepShares);
+            await stop();
+            expect((await answer(ordinaryOriginal)).versionId).toBe('a');
+
+            await start({ groupIds: ['trade'] }, afterKeepShares);
+            await keep('c');
+            const groupKept = await read();
+            expect((await answer(ordinaryOriginal, true)).versionId).toBe('c');
+            expect((await answer(ordinaryOriginal)).versionId).toBe('a');
+            expect(groupKept.serving.rules.find(rule => rule.kind === 'group')).toMatchObject({ groupIds: ['trade'], kept: true });
+            await start(undefined, afterKeepShares);
+            expect((await read()).serving.test?.fallbackVersionId).toBe('a');
+            await stop();
+            expect((await answer(ordinaryOriginal)).versionId).toBe('a');
+        }, { authentication: 'real' });
+    });
 
     it('counts an existing flag share in the test and restores the same visitors on Stop', async () => {
         await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {

@@ -58,8 +58,11 @@ export function turnOffDeploymentVersionServing(
     serving: DeploymentVersionServingV1, nowMs: number, scope: 'tested' | 'all',
 ): DeploymentVersionServingV1 {
     const active = activeDeploymentVersionTest(serving.test);
-    const rules = serving.rules.map(rule => scope === 'all' || !active || rule.id === active.ruleId || rule.id === active.continuedShareRuleId
-        ? { ...rule, off: true } : rule);
+    const rules = serving.rules.map(rule => {
+        if (scope !== 'all' && active && rule.id !== active.ruleId && rule.id !== active.continuedShareRuleId) return rule;
+        const { kept: _kept, ...ordinary } = rule;
+        return { ...ordinary, off: true };
+    });
     return stopDeploymentVersionTest({ ...serving, rules }, nowMs);
 }
 

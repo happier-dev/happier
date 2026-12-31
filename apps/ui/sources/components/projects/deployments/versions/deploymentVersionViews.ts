@@ -1,4 +1,4 @@
-import type { DeploymentVersionDraftV1, DeploymentVersionHistoryKindV1, DeploymentVersionOriginBindingV1, DeploymentVersionPageEventV1, DeploymentVersionRuleV1, DeploymentVersionStepGuardReadingV1, DeploymentVersionStepHistoryKindV1, DeploymentVersionStepsInputV1, DeploymentVersionStartPublicationV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
+import type { DeploymentVersionDraftV1, DeploymentVersionHistoryKindV1, DeploymentVersionOriginBindingV1, DeploymentVersionPageEventV1, DeploymentVersionRuleV1, DeploymentVersionStepGuardReadingV1, DeploymentVersionStepHistoryKindV1, DeploymentVersionStepsInputV1, DeploymentVersionStartPublicationV1, DeploymentVersionTestScopeV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import type { DeploymentArtifactReadFailureV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import type { PreparedTestStart } from './testStartComparison';
 import type { DeploymentVersionAudienceView, DeploymentVersionDraftView, DeploymentVersionValueView } from '@happier-dev/deployments';
@@ -24,6 +24,7 @@ export type DeploymentVersionHistoryView = Readonly<{
     /** What made the step go back by itself. */
     guardReading?: DeploymentVersionStepGuardReadingV1;
     audience: DeploymentVersionAudienceView | null;
+    testScope?: DeploymentVersionTestScopeV1;
 }>;
 
 export type CountedStartFilterRefusal = Readonly<{
@@ -62,11 +63,11 @@ export type DeploymentVersionActions = Readonly<{
         allowedOrigins?: readonly string[]; originDomains?: readonly DeploymentVersionOriginBindingV1[] }>): Promise<DeploymentVersionEffectResult>;
     /** Private words only; nothing visitors get changes. */
     saveDraft(input: Readonly<{ environmentId: string; key: string; expectedRevision: number; draft: Pick<DeploymentVersionDraftView, 'title' | 'sentence' | 'choices' | 'links'> }>): Promise<DeploymentVersionEffectResult>;
-    start(input: Readonly<{ environmentId: string; key: string; expectedRevision: number;
+    start(input: Readonly<DeploymentVersionTestScopeV1 & { environmentId: string; key: string; expectedRevision: number;
         shares: readonly Readonly<{ versionId: string; percent: number }>[]; newVisitorsUntilMs: number | null; resultOnMs: number | null; ruleId?: string;
         publication?: DeploymentVersionStartPublicationV1;
         privateDraft?: DeploymentVersionDraftV1;
-        counted?: Readonly<{ kind: 'hosted'; plan: Pick<PreparedTestStart, 'decision' | 'comparison'> & Partial<Pick<PreparedTestStart, 'measures'>>;
+        counted?: Readonly<{ kind: 'hosted'; plan: Pick<PreparedTestStart, 'decision' | 'comparison'> & Partial<Pick<PreparedTestStart, 'measures' | 'participation' | 'groupIds'>>;
             privateDraft: DeploymentVersionDraftV1 | DeploymentArtifactReadFailureV1 }> }>): Promise<DeploymentVersionEffectResult>;
     /** Lets nobody new into a running test, or lets them in again; its dates stay. */
     pause(input: Readonly<{ environmentId: string; key: string; expectedRevision: number; enrollmentPaused: boolean }>): Promise<DeploymentVersionEffectResult>;

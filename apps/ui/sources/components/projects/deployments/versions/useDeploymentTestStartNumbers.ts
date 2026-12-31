@@ -5,6 +5,7 @@ import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 } from '@happier-dev/plugin-sd
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
 import { telemetryCaptureFailureCode } from '../telemetryCaptureReads';
+import { useDeploymentAudienceChoices } from './useDeploymentVersionPrivateReads';
 import { useDeploymentChangesRead } from '../useDeploymentReads';
 import type { DeploymentVersionView } from './deploymentVersionViews';
 import { deploymentVersionEvents } from './projectDeploymentEvents';
@@ -14,8 +15,10 @@ import { loadDeploymentTestTraffic } from './testTraffic';
 import { isDenied } from './useDeploymentEvents';
 import { useDeploymentTestComparisonSource, type DeploymentTestReadingAddress } from './useDeploymentTestReading';
 
+const NO_GROUPS: TestStartNumbers['groups'] = [];
+
 export function useDeploymentTestStartNumbers(lifetime: ServerAccountScopeLifetime | null, address: DeploymentTestReadingAddress,
-    version: DeploymentVersionView | null, demand: DeploymentReadDemandV1, pageAddressOverride?: string): TestStartRead {
+    version: DeploymentVersionView | null, demand: DeploymentReadDemandV1, pageAddressOverride?: string, suppliedGroups?: TestStartNumbers['groups'] | null): TestStartRead {
     const { environmentId } = address;
     const selected = environmentId && version?.environmentId === environmentId ? version : null;
     const pageAddress = pageAddressOverride ?? selected?.pageAddress;
@@ -25,6 +28,9 @@ export function useDeploymentTestStartNumbers(lifetime: ServerAccountScopeLifeti
     const [catalog, setCatalog] = React.useState<Readonly<{ source: typeof reads; events: readonly TestEventChoice[]; failure?: string }> | null>(null);
     const [attempt, setAttempt] = React.useState(0);
     const visible = isDeploymentReadDemandActiveV1(demand);
+    const choices = useDeploymentAudienceChoices(suppliedGroups === undefined && selected && visible && kind === 'hosted' ? lifetime : null,
+        { environmentId, revision: selected?.revision ?? 0 });
+    const groups = (suppliedGroups === undefined && choices.status === 'ready' ? choices.groups : suppliedGroups) ?? NO_GROUPS;
     React.useEffect(() => {
         if (!selected || kind !== 'hosted' || !reads || !visible) return;
         const request = new AbortController();
@@ -84,6 +90,6 @@ export function useDeploymentTestStartNumbers(lifetime: ServerAccountScopeLifeti
         const overlapping = pageAddress ? changeItems?.flatMap(change => change.title && change.key !== selected.key
             && change.environments.some(candidate => candidate.environmentId === environmentId && candidate.pageAddress === pageAddress
                 && (candidate.test?.state === 'running' || candidate.test?.state === 'lastVisitors')) ? [change.title] : []).join(', ') || null : null;
-        return { status: 'ready', numbers: { events, announced, limitChoices: [], groups: [], overlapping, loadTraffic, estimate: estimateTest, sizingUnavailable: testSizingUnavailable } };
-    }, [selected, reads, kind, placement.status, placementFailure, retry, catalog, pageAddress, changeItems, environmentId, loadTraffic]);
+        return { status: 'ready', numbers: { events, announced, limitChoices: [], groups, overlapping, loadTraffic, estimate: estimateTest, sizingUnavailable: testSizingUnavailable } };
+    }, [selected, reads, kind, placement.status, placementFailure, retry, catalog, pageAddress, changeItems, environmentId, loadTraffic, groups]);
 }

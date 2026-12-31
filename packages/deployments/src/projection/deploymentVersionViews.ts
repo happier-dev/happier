@@ -64,6 +64,9 @@ export type DeploymentVersionTestView = Readonly<{
     countedClosePending?: true;
     countedCloseRefusal?: DeploymentVersionCountedCloseRefusalV1;
     countedCloseUnavailable?: true;
+    participation?: number;
+    groupIds?: readonly string[];
+    groups?: DeploymentVersionAudienceView['groups'];
     /** Adds up to 100. */
     shares: readonly Readonly<{ versionId: string; percent: number }>[];
 }>;

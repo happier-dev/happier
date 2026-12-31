@@ -5,6 +5,7 @@ import {
     deploymentVersionStartAllocationRevisionV1,
     resolveDeploymentVersionTestRuleV1,
     type DeploymentVersionCountedCloseRefusalV1,
+    type DeploymentVersionTestScopeV1,
     type DeploymentVersionValueV1,
     type DeploymentVersionCountedResultV1,
     type DeploymentVersionReadableItemV1,
@@ -12,7 +13,7 @@ import {
 } from '../deployments/deploymentVersionsV1.js';
 import type { VersionComparisonOperandsV1 } from '../deployments/telemetryAnalyticsV1.js';
 
-export type WorkflowVisitorAddressV1 = Readonly<{
+export type WorkflowVisitorAddressV1 = Readonly<DeploymentVersionTestScopeV1 & {
     kind: 'visitors';
     serverId: string;
     environmentId: string;
@@ -96,6 +97,7 @@ export function prepareWorkflowVisitorStartV1(input: Readonly<{
     const scope = deploymentVersionAddress(address);
     const allocation = [baselineVersionId, ...versions].map((versionId, index) => ({ versionId, percent: shares[index]! }));
     const { newVisitorsUntilMs, resultOnMs, endsAtMs } = timing;
+    const { participation, groupIds } = address;
     const start = DeploymentVersionStartInputV1Schema.safeParse({
         ...scope,
         expectedRevision: saved.revision,
@@ -104,6 +106,8 @@ export function prepareWorkflowVisitorStartV1(input: Readonly<{
         resultOnMs,
         endsAtMs,
         shares: allocation,
+        ...(participation === undefined ? {} : { participation }),
+        ...(groupIds === undefined ? {} : { groupIds }),
         counted: {
             kind: 'hosted', decision: winner === 'person' ? 'manual' : 'automatic',
             comparison: { ...comparison, versions: allocation.map(({ versionId, percent }) =>
@@ -119,7 +123,7 @@ export function prepareWorkflowVisitorStartV1(input: Readonly<{
     } as const;
 }
 
-export type WorkflowVisitorSplitV1 = Omit<WorkflowVisitorAddressV1, 'kind' | 'ruleId'> & Readonly<{
+export type WorkflowVisitorSplitV1 = Pick<WorkflowVisitorAddressV1, 'serverId' | 'environmentId' | 'key'> & Readonly<{
     testId: string;
     round: number;
     allocationRevision: number;

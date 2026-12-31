@@ -148,6 +148,23 @@ it.each([
         .toMatchObject({ versionId: 'b', reason: 'test' });
 });
 
+it.each([
+    { limits: 'one group', scope: { groupIds: ['trade'] } },
+    { limits: 'a share', scope: { participation: 10 } },
+])('leaves a visitor without consent on the live version when the test is only for $limits, also after its end', ({ scope }) => {
+    const row = { key: 'headline', revision: 3, serving: {
+        originalVersionId: 'original', allowedOrigins: [],
+        versions: ['original', 'live'].map(id => ({ id, value: { kind: 'text' as const, text: id } })),
+        rules: [{ id: 'all', kind: 'everyone' as const, versionId: 'live', off: false }],
+        test: { id: 'test', ruleId: 'all', round: 1, allocationRevision: 3, state: 'running' as const, startedAtMs: 0, endedAtMs: null, keptVersionId: null,
+            newVisitorsUntilMs: 10, resultOnMs: 20, endsAtMs: 30, ...scope,
+            shares: [{ versionId: 'original', percent: 50 }, { versionId: 'live', percent: 50 }] },
+    } };
+    for (const nowMs of [5, 20, 30]) {
+        expect(decideDeploymentVersionV1(row, { path: '/', consent: 'refused', pins: [] }, nowMs)?.versionId).toBe('live');
+    }
+});
+
 it('resolves a fallback only for the kept, on version of the tested rule', () => {
     const serving: DeploymentVersionServingV1 = {
         versions: ['a', 'b', 'c'].map(id => ({ id, value: { kind: 'text', text: id } })),

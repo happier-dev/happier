@@ -27,13 +27,14 @@ export const DeploymentVersionValueV1Schema = z.discriminatedUnion('kind', [
 ]);
 export type DeploymentVersionValueV1 = z.infer<typeof DeploymentVersionValueV1Schema>;
 
-const ruleFields = { id: identifier, versionId: identifier, off: z.boolean() };
+const groupIds = z.array(storedText).min(1);
+const ruleFields = { id: identifier, versionId: identifier, off: z.boolean(), kept: z.literal(true).optional() };
 export const DeploymentVersionRuleV1Schema = z.discriminatedUnion('kind', [
     z.object({ ...ruleFields, kind: z.literal('team') }).strict(),
     z.object({ ...ruleFields, kind: z.literal('everyone') }).strict(),
     z.object({ ...ruleFields, kind: z.literal('share'), percent }).strict(),
     z.object({ ...ruleFields, kind: z.literal('person'), personIds: z.array(identifier).min(1) }).strict(),
-    z.object({ ...ruleFields, kind: z.literal('group'), groupIds: z.array(storedText).min(1) }).strict(),
+    z.object({ ...ruleFields, kind: z.literal('group'), groupIds }).strict(),
 ]);
 export type DeploymentVersionRuleV1 = z.infer<typeof DeploymentVersionRuleV1Schema>;
 
@@ -48,7 +49,14 @@ const testTiming = { newVisitorsUntilMs: time.nullable(), resultOnMs: time.nulla
 export function deploymentVersionOuterEndIsValidV1(resultOnMs: number | null, endsAtMs: number | undefined): boolean {
     return endsAtMs === undefined || (resultOnMs !== null && endsAtMs >= resultOnMs);
 }
+export const DeploymentVersionTestScopeV1Schema = z.strictObject({
+    participation: z.number().int().min(1).max(99).optional(),
+    groupIds: groupIds.optional(),
+});
+export type DeploymentVersionTestScopeV1 = z.infer<typeof DeploymentVersionTestScopeV1Schema>;
+
 export const DeploymentVersionTestV1Schema = z.object({
+    ...DeploymentVersionTestScopeV1Schema.shape,
     id: identifier, ruleId: identifier, shares, allocationRevision: revision, round: revision,
     startedAtMs: time, ...testTiming, state: z.enum(['running', 'stopped', 'kept', 'finished']),
     enrollmentPaused: z.literal(true).optional(),
@@ -88,10 +96,9 @@ export function resolveDeploymentVersionTestFallbackV1(
 ): string {
     const rule = serving.rules.find(rule => rule.id === ruleId);
     const test = serving.test;
-    if (rule && !rule.off && rule.versionId !== serving.originalVersionId && test?.ruleId === ruleId
-        && ((test.state === 'kept' && test.keptVersionId === rule.versionId) || test.fallbackVersionId === rule.versionId)) {
-        return rule.versionId;
-    }
+    if (rule && !rule.off && (rule.kept || (rule.versionId !== serving.originalVersionId && test?.ruleId === ruleId
+        && ((test.state === 'kept' && !test.groupIds && test.keptVersionId === rule.versionId)
+            || test.fallbackVersionId === rule.versionId)))) return rule.versionId;
     return serving.originalVersionId;
 }
 
@@ -287,7 +294,7 @@ export const DeploymentVersionCountedResultsV1Schema = z.array(z.strictObject({
 }));
 export type DeploymentVersionCountedResultV1 = z.infer<typeof DeploymentVersionCountedResultsV1Schema>[number];
 export const DeploymentVersionStartInputV1Schema = z.object({
-    ...writeFields, shares, ...testTiming, ruleId: identifier.optional(), counted: startCountedPlan.optional(),
+    ...writeFields, shares, ...testTiming, ...DeploymentVersionTestScopeV1Schema.shape, ruleId: identifier.optional(), counted: startCountedPlan.optional(),
     publication: startPublication.optional(),
     content: contentRef.optional(),
 }).strict().refine(({ resultOnMs, endsAtMs }) => deploymentVersionOuterEndIsValidV1(resultOnMs, endsAtMs))
@@ -450,6 +457,7 @@ export const DeploymentVersionReadableItemV1Schema = z.object({
     countedClosePending: z.literal(true).optional(),
     countedCloseUnavailable: z.literal(true).optional(),
     countedCloseRefusal: DeploymentVersionCountedCloseRefusalV1Schema.optional(),
+    testGroups: z.array(audienceGroup).optional(),
 }).strict();
 export type DeploymentVersionReadableItemV1 = z.infer<typeof DeploymentVersionReadableItemV1Schema>;
 
@@ -510,7 +518,13 @@ export function decideDeploymentVersionV1(
     const { key, revision: rowRevision, serving } = row;
     const { test: storedTest, originalVersionId } = serving;
     const visitorId = !audience?.team && visitor.consent === 'allowed' ? visitor.visitorId : undefined;
-    const test = storedTest?.state === 'running' || storedTest?.state === 'finished' ? storedTest : undefined;
+    let test = storedTest?.state === 'running' || storedTest?.state === 'finished' ? storedTest : undefined;
+    const groupIds = test?.groupIds;
+    // Whoever the test isn't for gets what they would without it, also after its end.
+    if (test && ((groupIds && !audience?.groups.some(group => groupIds.includes(group.id)))
+        || (test.participation !== undefined && (visitorId === undefined || draw([key, 'takesPart', test.id, visitorId]) >= test.participation)))) {
+        test = undefined;
+    }
     const continuedShareRuleId = visitorId === undefined ? undefined : test?.continuedShareRuleId;
     function selected(versionId: string, reason: DeploymentVersionDecisionReasonV1, groupName: string | null = null,
         assignment?: DeploymentVersionAssignmentV1, retainedPin?: DeploymentVersionPinV1) {
@@ -631,7 +645,8 @@ export const DeploymentVersionHistoryResultV1Schema = z.object({
     items: z.array(z.object({ id: identifier, atMs: time, byName: z.string().nullable(),
         kind: DeploymentVersionHistoryKindV1Schema, audience: DeploymentVersionAudienceViewV1Schema.nullable(),
         stepKind: DeploymentVersionStepHistoryKindV1Schema.optional(),
-        guardReading: DeploymentVersionStepGuardReadingV1Schema.optional() }).strict()),
+        guardReading: DeploymentVersionStepGuardReadingV1Schema.optional(),
+        testScope: DeploymentVersionTestScopeV1Schema.optional() }).strict()),
 }).strict();
 
 export const DEPLOYMENT_VERSION_ONLY_US_OPEN_HTTP_PATH_V1 = '/v1/deployments/environments/:environmentId/versions/only-us/open';

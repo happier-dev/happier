@@ -455,7 +455,7 @@ describe('the Deployment Changes Home read', () => {
                         const shares = choices.map(({ id }) => ({ versionId: id, percent: 50 }));
                         const prepared = prepareDeploymentTestStart({
                             goal: { title: 'Purchases', event: 'purchase', condition: null, count: 'often', withinDays: 2 },
-                            also: [], limits: [], participation: 100, groupId: null, smallest: 0, startsAtMs: null, weeks: 2, decides: 'person',
+                            also: [], limits: [], participation: 100, smallest: 0, startsAtMs: null, weeks: 2, decides: 'person',
                         }, shares, null, 1766831400000)!;
                         const change = read.items[0]!;
                         const version = change.environments[0]!;

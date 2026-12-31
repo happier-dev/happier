@@ -78,8 +78,9 @@ describe('starting a published visitor round', () => {
         const saved = { environmentId: 'site', key: 'signup', revision: 13 };
         const timing = planWorkflowVisitorTimingV1({ roundDays: 2, readingAfterDays: 1, endsAtMs: 4 * day }, day);
         if (!timing.ok) throw new Error(timing.reason);
+        const scope = winner === 'person' ? { participation: 10, groupIds: ['trade'] } : {};
         const plan = prepareWorkflowVisitorStartV1({
-            address, saved, timing, winner, ruleId: 'ordinary', baselineVersionId: 'original',
+            address: { ...address, ...scope }, saved, timing, winner, ruleId: 'ordinary', baselineVersionId: 'original',
             versions: ['r1-a', 'r1-b'], shares: [50, 25, 25],
             comparison: {
                 goal: { id: 'goal', unit: 'rate', direction: 'higher', kind: 'rate', windowMs: day,
@@ -90,7 +91,7 @@ describe('starting a published visitor round', () => {
         expect(plan.ok).toBe(true);
         if (!plan.ok) throw new Error(plan.reason);
         expect(DeploymentVersionStartInputV1Schema.parse(plan.start)).toMatchObject({
-            expectedRevision: 13, newVisitorsUntilMs: 3 * day, resultOnMs: 4 * day, endsAtMs: 4 * day,
+            expectedRevision: 13, newVisitorsUntilMs: 3 * day, resultOnMs: 4 * day, endsAtMs: 4 * day, ...scope,
             shares: [
                 { versionId: 'original', percent: 50 },
                 { versionId: 'r1-a', percent: 25 },
@@ -98,6 +99,10 @@ describe('starting a published visitor round', () => {
             ],
             counted: { kind: 'hosted', decision: winner === 'person' ? 'manual' : 'automatic' },
         });
+        if (winner === 'results') {
+            expect(plan.start).not.toHaveProperty('participation');
+            expect(plan.start).not.toHaveProperty('groupIds');
+        }
         expect(DeploymentVersionStopInputV1Schema.parse(plan.stop)).toEqual({
             serverId: 'home', environmentId: 'site', key: 'signup', expectedRevision: 13, allocationRevision: 14,
         });

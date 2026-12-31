@@ -6,9 +6,16 @@ import { DEPLOYMENT_VERSION_KEEP_ACTION_ID_V1, DEPLOYMENT_VERSION_STOP_ACTION_ID
 
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
 import type { CustomModalChromeConfig } from '@/modal/types';
+import { addSealingAccountHomeForTests } from '@/dev/testkit/harness/accountResourceRecipient';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { encodeBase64 } from '@/encryption/base64';
+import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { createUnvisitedReading, createVisitorChanges, createVisitorReading, createVisitorStartNumbers, createVisitorTest, createVisitorTestDates, createVisitorVersion, createVisitorVersionActions, UNSEEN_PAGES, VISITOR_VERSIONS_NOW } from '@/dev/testkit/fixtures/visitorVersionsFixtures';
 
+import { scopedVisitorStartInput, scopedVisitorStartNow } from '../../../../../../../packages/protocol/src/testing/deploymentTestScopeFixtureV1';
+
 import { setShare } from './ShareBoard';
+import { estimateTest } from './testEstimate';
 import { testDayWords, testDaysRun, versionNow } from './testNow';
 import type { DeploymentVersionActions, DeploymentVersionDraftView, DeploymentVersionView } from './deploymentVersionViews';
 import type { TestComparison } from './testReading';
@@ -24,7 +31,7 @@ vi.mock('@/components/ui/popover/Popover', async (importOriginal) =>
 const modal = await vi.hoisted(async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ renderCustomModals: true }));
 vi.mock('@/modal', () => modal.module);
 // The Home answers here; everything up to the Action it is asked for is real.
-const home = vi.hoisted(() => ({ execute: vi.fn(async (..._: unknown[]) => ({ ok: true, result: { environmentId: 'env-production', key: 'basket-button', revision: 2 } })) }));
+const home = vi.hoisted(() => ({ execute: vi.fn(async (..._: unknown[]): Promise<unknown> => ({ ok: true, result: { environmentId: 'env-production', key: 'basket-button', revision: 2 } })) }));
 vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', () => ({ createFrontDoorActionExecute: () => home.execute, createFrontDoorUiActionExecutor: () => home.execute }));
 vi.mock('../useDeploymentProject', async (importOriginal) => ({
     ...await importOriginal<typeof import('../useDeploymentProject')>(),
@@ -559,6 +566,67 @@ describe('a test with visitors', () => {
             shares: [{ versionId: 'original', percent: 50 }, { versionId: 'a', percent: 50 }], newVisitorsUntilMs: expect.any(Number), resultOnMs: expect.any(Number) });
     });
 
+    it('sends the chosen visitor scope to the Home and carries it into the by-hand Start', async () => {
+        const { serverId: serverIdentityId, environmentId, shares } = scopedVisitorStartInput;
+        const accountId = 'owner';
+        const projectSourceId = 'project';
+        const homes = createHomeGovernanceHarness();
+        installHomeGovernanceBoundaries(homes);
+        const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+        const { serverId } = await addSealingAccountHomeForTests(homes, {
+            name: 'Scope Home', serverUrl: 'https://scope-start.test', serverIdentityId, accountId,
+            credentials: { token, secret: encodeBase64(new Uint8Array(32).fill(11), 'base64url') },
+        });
+        homes.answer(serverId, `/v1/deployments/environments/${environmentId}`, { body: { ok: true, targetLinks: [],
+            environment: createDeploymentEnvironmentHeaderV1({ id: environmentId, serverId: serverIdentityId, projectSourceId,
+                owner: { kind: 'account', accountId } }) } });
+        const accountLifetime = { isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+        home.execute.mockImplementationOnce(async () => ({ ok: true, result: { ok: true, canManage: true,
+            source: { id: 'project', revision: 1, name: 'Trade checkout', owner: { kind: 'account', accountId: 'owner' },
+                audience: [], createdByAccountId: 'owner' } } }))
+            .mockImplementationOnce(async () => ({ ok: false, error: 'counted_filter_requires_plaintext', errorCode: 'counted_filter_requires_plaintext' }));
+        const { createDeploymentVersionActions } = await import('./deploymentVersionActionDispatch');
+        const dispatched = createDeploymentVersionActions({ ...accountLifetime, scope: { serverId: serverIdentityId, accountId } }, projectSourceId);
+        const actions = { start: vi.fn(dispatched.start) };
+        const filter = { key: 'tier', value: 'priority', title: 'Priority tier' };
+        const fixture = createVisitorStartNumbers();
+        const numbers = { ...fixture, limitChoices: [], estimate: estimateTest,
+            events: fixture.events.slice(0, 1).map(event => ({ ...event, conditions: [filter] })),
+            loadTraffic: async () => ({ visitorsPerWeek: 7400, goalRate: 3, keepsDays: 180 }),
+        };
+        const sheet = await renderScreen(<modal.module.ModalProvider><></></modal.module.ModalProvider>);
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(scopedVisitorStartNow);
+        try {
+            await act(async () => { void openTestStart({ change, version: createVisitorVersion(), actions, counted: true, numbers, shares }); });
+            clock.mockRestore();
+            await sheet.pressByTestIdAsync('visitor-start.who.open');
+            await choose(sheet, 'visitor-start.part', 'dropdown-option-10');
+            await choose(sheet, 'visitor-start.group', 'dropdown-option-trade');
+            await sheet.pressByTestIdAsync('visitor-start.length.open');
+            await choose(sheet, 'visitor-start.weeks', 'dropdown-option-2');
+            // A filtered test can be retried by hand if the Home refuses to count it.
+            await choose(sheet, 'visitor-start.condition', 'dropdown-option-tier_priority');
+            await vi.waitFor(() => expect(sheet.findByTestId('visitor-start.start')?.props.disabled).toBe(false));
+            await sheet.pressByTestIdAsync('visitor-start.start');
+            const started = await actions.start.mock.results[0]?.value;
+            const counted = home.execute.mock.calls.find(([id]) => id === 'deployment.version.start')?.[1];
+            expect(started, JSON.stringify(started)).toMatchObject({ status: 'refused', reason: 'countedFilterRequiresPlaintext' });
+            expect(counted).toMatchObject(scopedVisitorStartInput);
+            expect(DeploymentVersionStartInputV1Schema.parse(counted).counted?.comparison.versions.map(row => row.needed)).toEqual([null, null]);
+            await vi.waitFor(() => expect(sheet.findByTestId('visitor-start.filter.byHand')).not.toBeNull());
+            await sheet.pressByTestIdAsync('visitor-start.filter.byHand');
+            await vi.waitFor(() => expect(sheet.findByTestId('visitor-start.start')?.props.disabled).toBe(false));
+            await sheet.pressByTestIdAsync('visitor-start.start');
+            expect(home.execute.mock.lastCall?.slice(0, 2)).toEqual(['deployment.version.start', scopedVisitorStartInput]);
+        } finally {
+            clock.mockRestore();
+            homes.reset();
+            home.execute.mockReset();
+            home.execute.mockImplementation(async () => ({ ok: true, result: { environmentId: 'env-production', key: 'basket-button', revision: 2 } }));
+            await sheet.unmount();
+        }
+    });
+
     it.each([
         { control: 'keep.c', action: DEPLOYMENT_VERSION_KEEP_ACTION_ID_V1, target: 'c' },
         { control: 'stay', action: DEPLOYMENT_VERSION_KEEP_ACTION_ID_V1, target: 'b' },
@@ -596,13 +664,15 @@ describe('a test with visitors', () => {
         const failure = { ok: false as const, error: 'counted_filter_requires_plaintext', errorCode: 'counted_filter_requires_plaintext' };
         const start = vi.fn<DeploymentVersionActions['start']>(async () => ({ status: 'done' }));
         start.mockImplementationOnce(async () => settleDeploymentVersionActionResult(failure, async () => {}));
-        const numbers = createVisitorStartNumbers();
         const filter = { key: 'tier', value: 'priority', title: 'Priority tier' };
+        const fixture = createVisitorStartNumbers();
+        const numbers = { ...fixture, events: fixture.events.map(event => ({ ...event, conditions: [filter] })) };
         const sheet = await renderScreen(<modal.module.ModalProvider><></></modal.module.ModalProvider>);
         try {
             await act(async () => { void openTestStart({ change, version: { ...four, test: null }, actions: { start }, counted: true, numbers }); });
             const startPlan = () => sheet.tree.findAllByType(TestStartPlan)[0]!.props as React.ComponentProps<typeof TestStartPlan>;
-            await act(async () => { const { plan, onChange } = startPlan(); onChange({ ...plan, weeks: 2, goal: { ...plan.goal, condition: filter } }); });
+            await act(async () => { const { plan, onChange } = startPlan(); onChange({ ...plan, weeks: 2 }); });
+            await choose(sheet, 'visitor-start.condition', 'dropdown-option-tier_priority');
             const pressStart = async () => {
                 await vi.waitFor(() => expect(sheet.findByTestId('visitor-start.start')?.props.disabled).toBe(false));
                 await sheet.pressByTestIdAsync('visitor-start.start');
@@ -610,7 +680,7 @@ describe('a test with visitors', () => {
             await pressStart();
             expect(start).toHaveBeenCalledTimes(1);
             expect(start.mock.calls[0]?.[0].counted?.plan.comparison.goal.step).toMatchObject({ propertyFilter: { key: filter.key, value: filter.value } });
-            expect(startPlan().filterRecovery?.refusal.failure).toEqual(failure);
+            await vi.waitFor(() => expect(startPlan().filterRecovery?.refusal.failure).toEqual(failure));
             expect(sheet.findByTestId('visitor-start.start')?.props.disabled).toBe(true);
             await act(async () => { startPlan().filterRecovery?.[recover](); });
             expect(start).toHaveBeenCalledTimes(1);

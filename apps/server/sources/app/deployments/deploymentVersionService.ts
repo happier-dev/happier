@@ -10,7 +10,8 @@ import {
     ARTIFACT_PLAIN_DATA_KEY_MARKER, DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1,
     DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_VERSION_ARTIFACT_KIND_V1,
     DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1, encodePlainArtifactStoredContent,
-    decideDeploymentVersionV1, deploymentVersionOriginalRuleV1, deploymentVersionTargetsExistV1, DeploymentVersionServingV1Schema, sameStrictJsonValue,
+    decideDeploymentVersionV1, deploymentVersionOriginalRuleV1, deploymentVersionTargetsExistV1, DeploymentVersionServingV1Schema,
+    DeploymentVersionTestScopeV1Schema, sameStrictJsonValue,
     type DeploymentVersionAudienceFactsV1, type DeploymentVersionExplanationInputV1Schema,
     type DeploymentVersionAnswerInputV1, type DeploymentVersionAnswerV1, type DeploymentVersionListResultV1Schema, type DeploymentVersionServingV1,
     type DeploymentVersionKeepInputV1Schema, type DeploymentVersionListInputV1Schema, type DeploymentVersionSaveInputV1Schema,
@@ -175,22 +176,25 @@ function changeOrdinaryServing(
     restore?: { ruleId: string; nowMs: number },
 ) {
     const test = current?.test ?? null;
+    const rulesWithKept = new Map(current?.rules.filter(rule => rule.kept && !rule.off).map(rule => [rule.id, rule.versionId] as const));
+    const rules = publication.rules.map(({ kept: _submitted, ...rule }) => !rule.off && rulesWithKept.get(rule.id) === rule.versionId
+        ? { ...rule, kept: true as const } : rule);
     const running = activeDeploymentVersionTest(test);
     const otherRules = (rules: DeploymentVersionServingV1['rules']) => rules.filter(rule => rule.id !== restore?.ruleId);
-    const restoresAlone = restore && current && sameStrictJsonValue(otherRules(current.rules), otherRules(publication.rules));
+    const restoresAlone = restore && current && sameStrictJsonValue(otherRules(current.rules), otherRules(rules));
     if (running && current) {
         const protectedVersions = new Set([current.originalVersionId, ...running.shares.map(share => share.versionId)]);
         const testedRule = current.rules.find(rule => rule.id === running.ruleId);
         if (testedRule && !testedRule.off) protectedVersions.add(testedRule.versionId);
         const proposedValues = new Map(publication.versions.map(version => [version.id, version.value]));
         if (current.originalVersionId !== publication.originalVersionId ||
-            (!restoresAlone && !sameStrictJsonValue(current.rules, publication.rules)) ||
+            (!restoresAlone && !sameStrictJsonValue(current.rules, rules)) ||
             current.versions.some(({ id, value }) => protectedVersions.has(id) && !sameStrictJsonValue(value, proposedValues.get(id)))) {
             return { ...deploymentFailure('deployment_conflict'), errorCode: 'deployment_conflict' as const,
                 details: { reason: DEPLOYMENT_VERSION_TEST_RUNNING_REASON_V1 } };
         }
     }
-    const { originalVersionId, rules } = publication;
+    const { originalVersionId } = publication;
     const proposed: DeploymentVersionServingV1 = {
         ...publication,
         // The first publication needs a rule that Start can select while everyone still sees the original.
@@ -209,6 +213,10 @@ function changeOrdinaryServing(
     return deploymentFailure('deployment_invalid');
 }
 
+function sameGroupIds(a: readonly string[], b: readonly string[] | undefined): boolean {
+    return b !== undefined && a.every(id => b.includes(id)) && b.every(id => a.includes(id));
+}
+
 function applyChange(change: Exclude<DeploymentVersionChange, { kind: 'save' | 'setAudience' }>,
     serving: DeploymentVersionServingV1, nowMs: number, lastRound: number,
     running: VersionTest | undefined, reweights: boolean): DeploymentVersionServingV1 | null {
@@ -216,8 +224,9 @@ function applyChange(change: Exclude<DeploymentVersionChange, { kind: 'save' | '
     switch (change.kind) {
         case 'start': {
             const { shares, newVisitorsUntilMs, resultOnMs } = change.input;
+            const { participation, groupIds } = running ?? change.input;
             const endsAtMs = change.input.endsAtMs ?? running?.endsAtMs;
-            if (running && (!reweights || (change.input.ruleId !== undefined && change.input.ruleId !== running.ruleId))) return null;
+            if (running && !reweights) return null;
             if (running && deploymentVersionEnrollmentClosedV1(running, nowMs)) return null;
             const ruleId = resolveDeploymentVersionTestRuleV1(serving, running?.ruleId ?? change.input.ruleId)?.ruleId;
             if (!ruleId || !deploymentVersionOuterEndIsValidV1(resultOnMs, endsAtMs) || (newVisitorsUntilMs !== null && newVisitorsUntilMs <= nowMs) ||
@@ -230,6 +239,8 @@ function applyChange(change: Exclude<DeploymentVersionChange, { kind: 'save' | '
                 allocationRevision: deploymentVersionStartAllocationRevisionV1(change.input.expectedRevision), ruleId, shares, startedAtMs: nowMs,
                 newVisitorsUntilMs, resultOnMs, state: 'running', endedAtMs: null, keptVersionId: null,
                 ...(endsAtMs === undefined ? {} : { endsAtMs }),
+                ...(participation === undefined ? {} : { participation }),
+                ...(groupIds === undefined ? {} : { groupIds }),
                 ...(continuedShare ? { continuedShareRuleId: continuedShare.id } : {}),
                 ...(fallbackVersionId === serving.originalVersionId ? {} : { fallbackVersionId }),
                 startOperandsDigest: startOperandsDigest(change.input),
@@ -247,7 +258,8 @@ function applyChange(change: Exclude<DeploymentVersionChange, { kind: 'save' | '
         case 'stop': {
             const active = activeDeploymentVersionTest(test);
             if (!active) return null;
-            return active.fallbackVersionId !== undefined || active.continuedShareRuleId !== undefined
+            return active.participation !== undefined || active.groupIds !== undefined
+                || active.fallbackVersionId !== undefined || active.continuedShareRuleId !== undefined
                 ? stopDeploymentVersionTest(serving, nowMs)
                 : turnOffDeploymentVersionServing(serving, nowMs, 'tested');
         }
@@ -262,9 +274,17 @@ function keepDeploymentVersion(serving: DeploymentVersionServingV1, versionId: s
     const test = serving.test;
     if ((test?.state !== 'running' && test?.state !== 'finished') || !test.shares.some(share => share.versionId === versionId)) return null;
     const { enrollmentPaused: _previousPause, continuedShareRuleId, ...settled } = test;
-    return { ...serving, rules: serving.rules.map(rule => rule.id === test.ruleId || rule.id === continuedShareRuleId
-        ? { ...rule, versionId, off: false } : rule),
-        test: { ...settled, state: 'kept', endedAtMs: nowMs, keptVersionId: versionId } };
+    const kept = { versionId, off: false, kept: true as const };
+    const { groupIds } = test;
+    const groupRule = groupIds && serving.rules.find(rule => rule.kind === 'group' && sameGroupIds(groupIds, rule.groupIds));
+    const rules = serving.rules.map(rule => (groupIds ? rule.id === groupRule?.id : rule.id === test.ruleId || rule.id === continuedShareRuleId)
+        ? { ...rule, ...kept } : rule);
+    if (groupIds && !groupRule) {
+        const before = rules.findIndex(rule => rule.kind === 'everyone'
+            || (rule.kind === 'group' && rule.groupIds.some(id => groupIds.includes(id))));
+        rules.splice(before === -1 ? rules.length : before, 0, { id: randomUUID(), kind: 'group', groupIds, ...kept });
+    }
+    return { ...serving, rules, test: { ...settled, state: 'kept', endedAtMs: nowMs, keptVersionId: versionId } };
 }
 
 type CountedRoundReading = Awaited<ReturnType<ReturnType<typeof createHostedAnalyticsService>['readAdmittedVersionComparison']>>;
@@ -359,6 +379,17 @@ export async function changeDeploymentVersionInTx(tx: Tx, actor: string, authent
     const pastReading = previousTest?.endsAtMs !== undefined && deploymentVersionReadingReachedV1(previousTest, nowMs);
     const running = previousTest?.state === 'running' && !pastReading ? previousTest : undefined;
     const pendingReading = change.kind === 'start' && previousTest?.state === 'running' && pastReading ? active : undefined;
+    if (change.kind === 'start') {
+        const { ruleId, participation, groupIds } = change.input;
+        if (running) {
+            if ((ruleId !== undefined && ruleId !== running.ruleId)
+                || (participation !== undefined && participation !== running.participation)
+                || (groupIds !== undefined && !sameGroupIds(groupIds, running.groupIds))) return deploymentFailure('deployment_invalid');
+        } else if (groupIds) {
+            const known = new Set((await readDeploymentVersionAudienceChoices(tx, environmentId)).map(group => group.id));
+            if (groupIds.some(id => !known.has(id))) return deploymentFailure('deployment_invalid');
+        }
+    }
     const reweights = change.kind === 'start' && !!running && !sameStrictJsonValue(change.input.shares, running.shares);
     const readHistory = () => previous?.countedResults == null
         ? [] : DeploymentVersionCountedResultsV1Schema.parse(previous.countedResults);
@@ -621,6 +652,10 @@ const guardedHistory = z.strictObject({
     audience: DeploymentVersionAudienceViewV1Schema,
     guardReading: DeploymentVersionStepGuardReadingV1Schema,
 });
+const scopedTestHistory = z.strictObject({
+    audience: DeploymentVersionAudienceViewV1Schema.optional(),
+    testScope: DeploymentVersionTestScopeV1Schema,
+});
 
 async function writeVersionHistoryInTx(tx: Tx, { environmentId, versionId, revision, actor, nowMs, serving, kind, guardReading }: {
     environmentId: string; versionId: string; revision: number; actor: string;
@@ -633,9 +668,15 @@ async function writeVersionHistoryInTx(tx: Tx, { environmentId, versionId, revis
             ? new Map((await readDeploymentVersionAudienceChoices(tx, environmentId)).map(group => [group.id, group.name]))
             : new Map()).audience
         : undefined;
+    const { participation, groupIds } = serving.test ?? {};
+    const testScope = (kind === 'started' || kind === 'stopped' || kind === 'kept' || kind === 'paused' || kind === 'resumed')
+        && (participation !== undefined || groupIds !== undefined) ? {
+            ...(participation === undefined ? {} : { participation }), ...(groupIds === undefined ? {} : { groupIds }),
+        } : undefined;
     await tx.deploymentVersionHistory.create({ data: {
         versionId, revision, actorAccountId: actor, createdAt: new Date(nowMs), kind,
-        audience: guardReading ? { audience: audience!, guardReading } : audience,
+        audience: guardReading ? { audience: audience!, guardReading } : testScope
+            ? { ...(audience ? { audience } : {}), testScope } : audience,
     } });
 }
 
@@ -663,9 +704,11 @@ export async function readDeploymentVersionHistoryInTx(tx: Tx, environmentId: st
         const stepKind = DeploymentVersionStepHistoryKindV1Schema.safeParse(row.kind).data;
         const kind = DeploymentVersionHistoryKindV1Schema.safeParse(stepKind ? 'audience' : row.kind);
         const guarded = stepKind === 'stepGuardRestored' ? guardedHistory.parse(row.audience) : undefined;
-        const audience = DeploymentVersionAudienceViewV1Schema.safeParse(guarded?.audience ?? row.audience);
+        const scoped = scopedTestHistory.safeParse(row.audience).data;
+        const audience = DeploymentVersionAudienceViewV1Schema.safeParse(guarded?.audience ?? scoped?.audience ?? row.audience);
         return { id: row.id, atMs: row.createdAt.getTime(), byName: row.actor ? resolveAccountDisplayLabelV1(row.actor) : null,
             kind: kind.success ? kind.data : 'other' as const, audience: audience.success ? audience.data : null,
+            ...(scoped ? { testScope: scoped.testScope } : {}),
             ...((input.includeSteps || input.includeStepGuards) && stepKind ? {
                 stepKind: guarded && !input.includeStepGuards ? 'stepRestored' as const : stepKind,
                 ...(guarded && input.includeStepGuards ? { guardReading: guarded.guardReading } : {}),
@@ -687,8 +730,7 @@ function moveVersionDates(input: z.infer<typeof DeploymentVersionStartInputV1Sch
     test: VersionTest, active: HostedCountedPlan | undefined, nowMs: number): DeploymentVersionServingV1 | null {
     const { newVisitorsUntilMs, resultOnMs, counted } = input;
     const endsAtMs = input.endsAtMs ?? test.endsAtMs;
-    if ((input.ruleId !== undefined && input.ruleId !== test.ruleId)
-        || (resultOnMs !== null && resultOnMs <= nowMs)
+    if ((resultOnMs !== null && resultOnMs <= nowMs)
         || (newVisitorsUntilMs !== null && resultOnMs !== null && newVisitorsUntilMs > resultOnMs)
         || !deploymentVersionOuterEndIsValidV1(resultOnMs, endsAtMs)
         || (newVisitorsUntilMs !== test.newVisitorsUntilMs && (deploymentVersionEnrollmentClosedV1(test, nowMs)
@@ -1062,6 +1104,11 @@ export async function listDeploymentVersionsInTx(tx: Tx, actor: string, authenti
         };
         const published = serving.data;
         const visibleTest = published?.test && projectDeploymentVersionTest(published.test);
+        const namesByGroup = groupNames.get(environment.id) ?? new Map<string, string>();
+        const testGroups = visibleTest?.groupIds?.flatMap(id => {
+            const name = namesByGroup.get(id);
+            return name === undefined ? [] : [{ id, name }];
+        });
         const steps = (input.includeSteps || input.includeStepGuards) && published && row.steps !== null
             ? projectDeploymentVersionSteps(DeploymentVersionStoredStepsV1Schema.parse(row.steps), published, input.includeStepGuards) : undefined;
         const item: DeploymentVersionReadableItemV1 = {
@@ -1080,7 +1127,8 @@ export async function listDeploymentVersionsInTx(tx: Tx, actor: string, authenti
             latestPublication: latest ? { revision: latest.revision, accountId: latest.actorAccountId, publishedAtMs: latest.createdAt.getTime() } : null,
             changedByName: row.history[0]?.actor ? resolveAccountDisplayLabelV1(row.history[0].actor) : null,
             keptOnPurpose: row.keptOnPurpose,
-            ...(serving.success ? projectDeploymentVersionAudiencesV1(serving.data, groupNames.get(environment.id) ?? new Map()) : {}),
+            ...(serving.success ? projectDeploymentVersionAudiencesV1(serving.data, namesByGroup) : {}),
+            ...(testGroups ? { testGroups } : {}),
         };
         return item;
     });
