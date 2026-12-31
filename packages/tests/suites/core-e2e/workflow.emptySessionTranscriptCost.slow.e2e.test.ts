@@ -2,7 +2,6 @@ import { randomUUID } from 'node:crypto';
 import { expect, it } from 'vitest';
 import { connectUiPersonActionClient } from '@happier-tests/ui-action-client';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
-import { readRequestOrigin, REQUEST_ORIGIN_HEADER } from '@happier-dev/protocol/telemetryRequestOrigin';
 import { WorkflowRunStartResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 
 import { startFinJourneyFixture } from '../../src/testkit/finJourney';
@@ -26,22 +25,19 @@ it('does not probe empty Session transcripts during daemon enrollment and a manu
     const baseUrl = fixture.actionServerApiUrl;
     const { token, accountSigningSeed: secret } = account.auth;
     const seedSession = await prepareRetainedEncryptedSession(baseUrl, account.credentials);
-    const createRetainedSession = () => seedSession({ path: '/retained', host: 'fixture' });
     const emptyPaths = new Set<string>();
-    for (let index = 0; index < 38; index += 1) {
-      const { sessionId } = await createRetainedSession();
-      emptyPaths.add(`/v1/sessions/${sessionId}/messages`);
-    }
-    // The later change is a positive control for the same daemon consumer.
-    const { sessionId: controlId, dataKey: controlKey } = await createRetainedSession();
-    await postEncryptedSessionMessage({
-      baseUrl, token, sessionId: controlId, secret: controlKey, encryptionVariant: 'dataKey',
-      localId: 'control-event', messageRole: 'event',
-      payload: { role: 'agent', content: { type: 'text', text: 'Control event' } },
+    const createRetainedSession = (machineId: string) => seedSession({ path: '/retained', host: 'fixture', machineId });
+    const machine = await fixture.enrollDaemon(account, {
+      env: flags,
+      recoverMachineContentRoot: true,
+      async beforeDaemonStart(machineId) {
+        for (let index = 0; index < 38; index += 1) {
+          const { sessionId } = await createRetainedSession(machineId);
+          emptyPaths.add(`/v1/sessions/${sessionId}/messages`);
+        }
+      },
     });
-
     const proxy = fixture.requestProxy!;
-    const machine = await fixture.enrollDaemon(account, { env: flags });
     const ui = await connectUiPersonActionClient({ serverUrl: baseUrl, accountSecret: secret });
     try {
       await waitFor(() => ui.isAccountReady() && ui.isMachineActive(machine.target.machineId));
@@ -66,15 +62,24 @@ it('does not probe empty Session transcripts during daemon enrollment and a manu
       expect(await act('workflow.run.wait', { runId, conditions: ['terminal'] }))
         .toMatchObject({ observation: 'terminal', run: { state: 'succeeded' } });
 
-      const isDaemonGet = (entry: ReturnType<typeof proxy.entries>[number]) =>
-        entry.method === 'GET' && readRequestOrigin(entry.headers[REQUEST_ORIGIN_HEADER])?.process === 'daemon';
+      // Only the daemon and its Memory worker consume these transcripts. Refresh all
+      // local Sessions and wait for a real read of the nonempty control.
+      const { sessionId: controlId, dataKey: controlKey } = await createRetainedSession(machine.target.machineId);
+      await postEncryptedSessionMessage({
+        baseUrl, token, sessionId: controlId, secret: controlKey, encryptionVariant: 'dataKey',
+        localId: 'control-message', messageRole: 'user',
+        payload: { role: 'user', content: { type: 'text', text: 'Control message' } },
+      });
+      await act('memory.ensure_up_to_date', { machineId: machine.target.machineId });
+      // Address the control directly as well: under new_only, a recent inventory
+      // page can end at the enablement boundary before a just-created Session arrives.
+      await act('memory.ensure_up_to_date', { machineId: machine.target.machineId, sessionId: controlId });
+      const reads = () => proxy.entries().filter(entry => entry.method === 'GET');
       const controlPath = `/v1/sessions/${controlId}/messages`;
-      await waitFor(() => proxy.entries().some(entry => isDaemonGet(entry)
-        && entry.path.split('?')[0] === controlPath && entry.statusCode === 200));
-      const entries = proxy.entries().filter(isDaemonGet);
-      const controlReads = entries.filter(entry => entry.path.split('?')[0] === controlPath);
-      expect(controlReads).toHaveLength(1);
-      expect(entries.filter(entry => emptyPaths.has(entry.path.split('?')[0]!)).length).toBe(0);
+      const controlReads = () => reads().filter(entry => entry.path.split('?')[0] === controlPath && entry.statusCode === 200);
+      await waitFor(() => controlReads().length > 0, { context: 'Memory refresh reads the nonempty control transcript' });
+      expect(controlReads().length).toBeGreaterThanOrEqual(1);
+      expect(reads().filter(entry => emptyPaths.has(entry.path.split('?')[0]!)).length).toBe(0);
     } finally {
       await ui.close();
     }

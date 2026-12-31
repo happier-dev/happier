@@ -103,7 +103,7 @@ export async function syncDeepIndexForSessionsOnce(params: Readonly<{
   now: () => number;
   fetchDecryptedTranscriptPageAfterSeq: (args: Readonly<{ sessionId: string; afterSeq: number; limit: number; signal?: AbortSignal }>) => Promise<MemoryDecryptedTranscriptRow[] | DeepTranscriptPage>;
   fetchRecentIndexableItems?: (sessionId: string, signal?: AbortSignal) => Promise<MemoryIndexableTranscriptItem[]>;
-  observedSnapshotSeqBySessionId?: ReadonlyMap<string, number>;
+  observedSnapshotSeqBySessionId?: ReadonlyMap<string, number | undefined>;
   embeddings?: MemoryDocumentEmbeddingsProvider;
   signal?: AbortSignal;
 }>): Promise<ReadonlySet<string>> {
@@ -167,9 +167,13 @@ export async function syncDeepIndexForSessionsOnce(params: Readonly<{
       completedSessionIds.add(sessionId);
       continue;
     }
+    const provenEmpty = observedSeq === 0 && afterSeq === 0 && cursors.lastObservedSeq === 0
+      && params.settings.forceSnapshot !== true;
     try {
       if (needsBoundedSnapshot && params.fetchRecentIndexableItems) {
-        snapshotItems = await params.fetchRecentIndexableItems(sessionId, params.signal);
+        snapshotItems = provenEmpty ? [] : await params.fetchRecentIndexableItems(sessionId, params.signal);
+        exhausted = true;
+      } else if (provenEmpty) {
         exhausted = true;
       } else {
         const page = await params.fetchDecryptedTranscriptPageAfterSeq({

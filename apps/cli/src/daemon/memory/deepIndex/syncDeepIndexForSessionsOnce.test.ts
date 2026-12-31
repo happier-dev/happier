@@ -14,6 +14,41 @@ function userItem(sessionId: string, seq: number, createdAtMs: number, text: str
 }
 
 describe('syncDeepIndexForSessionsOnce', () => {
+  it('only skips a proven-empty first snapshot and indexes the first message on the next pass', async () => {
+    const dir = await mkdtemp(join(os.tmpdir(), 'happier-memory-deep-empty-snapshot-'));
+    const tier1 = openSummaryShardIndexDb({ dbPath: join(dir, 'memory.sqlite') });
+    const deep = openDeepIndexDb({ dbPath: join(dir, 'deep.sqlite') });
+    try {
+      tier1.init();
+      deep.init();
+      const seq = new Map([['empty', 0]]);
+      const reads: string[] = [];
+      const sync = (sessionIds: string[]) => syncDeepIndexForSessionsOnce({
+        sessionIds, tier1, deep, now: () => 10_000,
+        settings: { enabled: true, indexMode: 'deep', backfillPolicy: 'new_only', coveragePolicy: { type: 'full' },
+          deep: { maxChunkChars: 8000, maxChunkMessages: 20, minChunkMessages: 1,
+            includeAssistantAcpMessage: true, failureBackoffBaseMs: 0, failureBackoffMaxMs: 0 } },
+        observedSnapshotSeqBySessionId: seq,
+        fetchDecryptedTranscriptPageAfterSeq: async () => { throw new Error('Expected the bounded snapshot'); },
+        fetchRecentIndexableItems: async sessionId => {
+          reads.push(sessionId);
+          if (sessionId === 'empty' && seq.get(sessionId) === 0) return [];
+          return [userItem(sessionId, 1, 2000, sessionId === 'empty' ? 'first amber message' : 'retained cobalt message')];
+        },
+      });
+      expect(await sync(['empty', 'unknown'])).toEqual(new Set(['empty', 'unknown']));
+      expect.soft(reads).toEqual(['unknown']);
+      expect(tier1.getMemorySessionIndexStatus('empty')).toBe('empty');
+      expect(deep.search({ query: 'cobalt', scope: { type: 'global' }, maxResults: 10 })).toHaveLength(1);
+
+      seq.set('empty', 1);
+      expect(await sync(['empty'])).toEqual(new Set(['empty']));
+      expect.soft(reads).toEqual(['unknown', 'empty']);
+      expect(tier1.getMemorySessionIndexStatus('empty')).toBe('indexed');
+      expect(deep.search({ query: 'amber', scope: { type: 'global' }, maxResults: 10 })).toHaveLength(1);
+    } finally { deep.close(); tier1.close(); await rm(dir, { recursive: true, force: true }); }
+  });
+
   it('records an exhausted incremental inventory sequence separately from the transcript frontier', async () => {
     const dir = await mkdtemp(join(os.tmpdir(), 'happier-memory-deep-observed-'));
     const tier1 = openSummaryShardIndexDb({ dbPath: join(dir, 'memory.sqlite') });

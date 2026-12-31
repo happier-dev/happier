@@ -97,6 +97,7 @@ export async function startFinJourneyFixture(params: Readonly<{
       prepareHome?: (homeDir: string) => Promise<void>;
       credentialMode?: Parameters<typeof seedCliAuthForTestAccount>[0]['mode'];
       recoverMachineContentRoot?: true;
+      beforeDaemonStart?: (machineId: string) => Promise<void>;
     }> = {}) {
       const directory = join(params.testDir, account.name);
       const homeDir = join(directory, 'home');
@@ -129,6 +130,7 @@ export async function startFinJourneyFixture(params: Readonly<{
           observeProducerStatus: path => requestProxy?.entries().filter(entry => entry.method === 'POST' && entry.path === path).at(-1)?.statusCode ?? undefined,
         });
       })();
+      await options.beforeDaemonStart?.(enrollment.machineId);
       const daemon = await startTestDaemon({ testDir: directory, happyHomeDir: homeDir,
         requireMachineControlReady: true, env: {
         ...process.env, CI: '1', HAPPIER_VARIANT: 'dev', HAPPIER_DISABLE_CAFFEINATE: '1',

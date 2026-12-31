@@ -1455,7 +1455,7 @@ describe('Memory process placement composition', () => {
   it('starts a fresh child without rereading an unchanged full Session snapshot', async () => {
     const { createSessionRecordFixture, createCompactSessionListRowFixture, createAccountEncryptionCurrentnessFixture } = await import('@/testkit/backends/sessionFixtures');
     const { createTestMetadata } = await import('@/testkit/backends/sessionMetadata');
-    const session = createSessionRecordFixture({ id: 'unchanged-retained', seq: 1, createdAt: 1, updatedAt: 2,
+    let session = createSessionRecordFixture({ id: 'unchanged-retained', seq: 0, createdAt: 1, updatedAt: 2,
       encryptionMode: 'plain', metadata: JSON.stringify(createTestMetadata({ machineId: 'machine_1' })) });
     let transcriptReads = 0;
     await serveSessionDocuments(() => [session]);
@@ -1468,7 +1468,7 @@ describe('Memory process placement composition', () => {
       if (request.pathname === `/v1/sessions/${session.id}/messages`) {
         transcriptReads += 1;
         return { status: 200, data: {
-          messages: Number(request.searchParams.get('afterSeq')) === 0
+          messages: session.seq > 0 && Number(request.searchParams.get('afterSeq')) === 0
             ? [{ id: 'retained-row', seq: 1, createdAt: 1000, updatedAt: 1000, messageRole: 'user',
               content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'unchanged retained snapshot marker' } } } }]
             : [],
@@ -1491,6 +1491,9 @@ describe('Memory process placement composition', () => {
         return { sources: [], configuredSourceKeys: [], changes: [] };
       },
     }, { enabled: true, indexMode: 'deep', backfillPolicy: 'all_history', coveragePolicy: { type: 'full' } });
+    await connection.inventory();
+    expect(transcriptReads).toBe(0);
+    session = { ...session, seq: 1 };
     await connection.inventory();
     const initialReads = transcriptReads;
     await expireChildGrace();

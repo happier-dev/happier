@@ -486,7 +486,8 @@ export async function createMemoryIndexer(params: Readonly<{
       candidateCursor = externalOffset !== null ? candidateSessionIds.length + externalOffset
         : Math.max(0, nextSessionId ? candidateSessionIds.indexOf(nextSessionId) : 0);
       for (const [sessionId, seq] of refresh.observedSeqBySessionId) {
-        candidateObservedSeqBySessionId.set(sessionId, seq);
+        if (seq === undefined) candidateObservedSeqBySessionId.delete(sessionId);
+        else candidateObservedSeqBySessionId.set(sessionId, seq);
       }
       for (const sessionId of refresh.allowInitialBackfillSessionIds) {
         candidateAllowInitialBackfillSessionIds.add(sessionId);
@@ -494,7 +495,8 @@ export async function createMemoryIndexer(params: Readonly<{
     } else {
       candidateAllowInitialBackfillSessionIds.clear();
       for (const [sessionId, seq] of refresh.observedSeqBySessionId) {
-        candidateObservedSeqBySessionId.set(sessionId, seq);
+        if (seq === undefined) candidateObservedSeqBySessionId.delete(sessionId);
+        else candidateObservedSeqBySessionId.set(sessionId, seq);
       }
       for (const sessionId of refresh.sessionIds) {
         inventorySeenSessionIds.add(sessionId);
@@ -746,7 +748,7 @@ export async function createMemoryIndexer(params: Readonly<{
     sessionIds: readonly string[],
     options?: Readonly<{
       allowInitialBackfillWhenUninitializedSessionIds?: readonly string[];
-      initialCursorSeqBySessionId?: ReadonlyMap<string, number>;
+      initialCursorSeqBySessionId?: ReadonlyMap<string, number | undefined>;
       forceSnapshotSessionIds?: readonly string[];
       signal?: AbortSignal;
     }>,
@@ -805,7 +807,7 @@ export async function createMemoryIndexer(params: Readonly<{
   };
 
   const syncDeepForSessions = async (sessionIds: readonly string[], signal?: AbortSignal, forceSnapshot = false,
-    observedSnapshotSeqBySessionId?: ReadonlyMap<string, number>,
+    observedSnapshotSeqBySessionId?: ReadonlyMap<string, number | undefined>,
     transcriptHandoffs?: ReadonlyMap<string, Pick<MemorySessionInventoryObservation, 'committedRows' | 'indexableAppendUnchangedAfterSeq'>>): Promise<ReadonlySet<string>> => {
     if (stopped || !settings.enabled || settings.indexMode !== 'deep' || !tier1 || !deep || sessionIds.length === 0) return new Set();
 
@@ -861,7 +863,7 @@ export async function createMemoryIndexer(params: Readonly<{
   const syncEligibleSessions = async (input: Readonly<{
     sessionIds: readonly string[];
     indexingSessionIds: Set<string>;
-    observedSeqBySessionId: ReadonlyMap<string, number>;
+    observedSeqBySessionId: ReadonlyMap<string, number | undefined>;
     transcriptHandoffs?: ReadonlyMap<string, Pick<MemorySessionInventoryObservation, 'committedRows' | 'indexableAppendUnchangedAfterSeq'>>;
     allowInitialBackfillSessionIds: readonly string[];
     forcePolicySnapshot?: boolean;
@@ -875,13 +877,12 @@ export async function createMemoryIndexer(params: Readonly<{
     const nowMs = Date.now();
     for (const sessionId of input.sessionIds) {
       if (settings.backfillPolicy === 'new_only' && !allowInitialBackfill.has(sessionId)) {
-        const observedSeq = input.observedSeqBySessionId.get(sessionId);
-        if (typeof observedSeq !== 'number' || !Number.isFinite(observedSeq)) continue;
+        const initialSeq = input.observedSeqBySessionId.get(sessionId) ?? 0;
         tier1.trySeedSessionCursorsIfMissing({
           sessionId,
           nowMs,
-          lastHintedSeq: Math.max(0, Math.trunc(observedSeq)),
-          lastDeepIndexedSeq: Math.max(0, Math.trunc(observedSeq)),
+          lastHintedSeq: initialSeq,
+          lastDeepIndexedSeq: initialSeq,
         });
       } else {
         // Establish the tier-1 retained identity before any deep chunk write.
@@ -1027,7 +1028,7 @@ export async function createMemoryIndexer(params: Readonly<{
 
   const runTrackedSyncEligibleSessions = (input: Readonly<{
     sessionIds: readonly string[];
-    observedSeqBySessionId: ReadonlyMap<string, number>;
+    observedSeqBySessionId: ReadonlyMap<string, number | undefined>;
     allowInitialBackfillSessionIds: readonly string[];
     forcePolicySnapshot?: boolean;
     signal?: AbortSignal;
@@ -1262,7 +1263,7 @@ export async function createMemoryIndexer(params: Readonly<{
     signal?: AbortSignal,
     indexingSessionIds?: Set<string>,
   ): Promise<void> => {
-    const observedSeqBySessionId = new Map<string, number>();
+    const observedSeqBySessionId = new Map<string, number | undefined>();
     const transcriptHandoffs = new Map<string, Pick<MemorySessionInventoryObservation, 'committedRows' | 'indexableAppendUnchangedAfterSeq'>>();
     const allowInitialBackfillSessionIds: string[] = [];
     const excludedSessionIds: string[] = [];
@@ -1278,8 +1279,9 @@ export async function createMemoryIndexer(params: Readonly<{
         candidateSessionIds.push(sessionId);
         updateSessionPublication(sessionId, { candidate: true });
       }
-      candidateObservedSeqBySessionId.set(sessionId, eligibility.observedSeq);
-      updateSessionPublication(sessionId, { observedSeq: eligibility.observedSeq });
+      if (eligibility.observedSeq === undefined) candidateObservedSeqBySessionId.delete(sessionId);
+      else candidateObservedSeqBySessionId.set(sessionId, eligibility.observedSeq);
+      updateSessionPublication(sessionId, { observedSeq: eligibility.observedSeq ?? null });
       attemptedSessionFrontiers.delete(sessionId);
       observedSeqBySessionId.set(sessionId, eligibility.observedSeq);
       if (committedRows?.length || indexableAppendUnchangedAfterSeq !== undefined) {

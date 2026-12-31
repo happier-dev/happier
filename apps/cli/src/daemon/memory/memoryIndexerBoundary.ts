@@ -53,7 +53,7 @@ export type MemoryIndexerSnapshot = Readonly<{
 export type MemoryIndexerPublication = Pick<MemoryIndexerSnapshot, 'settings' | 'embeddings' | 'worker'>
   & Partial<Omit<MemoryIndexerSnapshot, 'settings' | 'embeddings' | 'worker'>>
   & Readonly<{
-    sessionUpdates?: readonly Readonly<{ sessionId: string; candidate?: boolean; observedSeq?: number; edited?: boolean }>[];
+    sessionUpdates?: readonly Readonly<{ sessionId: string; candidate?: boolean; observedSeq?: number | null; edited?: boolean }>[];
     removedSessionIds?: readonly string[];
   }>;
 
@@ -76,7 +76,8 @@ export function applyMemoryIndexerPublication(previous: MemoryIndexerSnapshot, p
       ? new Set(next.editedSessionIds.filter(id => !removed.has(id))) : null;
     for (const update of sessionUpdates ?? []) {
       if (update.candidate) candidates?.add(update.sessionId);
-      if (update.observedSeq !== undefined) observed?.set(update.sessionId, update.observedSeq);
+      if (update.observedSeq === null) observed?.delete(update.sessionId);
+      else if (update.observedSeq !== undefined) observed?.set(update.sessionId, update.observedSeq);
       if (update.edited === true) edited?.add(update.sessionId);
       else if (update.edited === false) edited?.delete(update.sessionId);
     }

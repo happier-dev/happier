@@ -223,7 +223,7 @@ export type MemoryInventoryRefresh = Readonly<{
   mode: 'snapshot' | 'append';
   sessionIds: readonly string[];
   allowInitialBackfillSessionIds: readonly string[];
-  observedSeqBySessionId: ReadonlyMap<string, number>;
+  observedSeqBySessionId: ReadonlyMap<string, number | undefined>;
   state: MemoryInventoryState;
 }>;
 
@@ -243,9 +243,9 @@ function readSessionId(row: RawSessionListRow): string {
   return typeof raw === 'string' ? raw.trim() : '';
 }
 
-function readObservedSeq(row: RawSessionListRow): number {
+function readObservedSeq(row: RawSessionListRow): number | undefined {
   const raw = (row as { seq?: unknown }).seq;
-  return typeof raw === 'number' && Number.isFinite(raw) ? Math.max(0, Math.trunc(raw)) : 0;
+  return typeof raw === 'number' && Number.isSafeInteger(raw) && raw >= 0 ? raw : undefined;
 }
 
 function readCreatedAtMs(row: RawSessionListRow): number {
@@ -270,7 +270,7 @@ function readMeaningfulActivityAtMs(row: RawSessionListRow): number {
 
 export type MemoryInventorySessionEligibility = Readonly<{
   sessionId: string;
-  observedSeq: number;
+  observedSeq: number | undefined;
   allowInitialBackfill: boolean;
 }>;
 
@@ -334,7 +334,7 @@ export async function refreshMemoryInventoryOnce(params: Readonly<{
 
   const sessionIds: string[] = [];
   const allowInitialBackfillSessionIds: string[] = [];
-  const observedSeqBySessionId = new Map<string, number>();
+  const observedSeqBySessionId = new Map<string, number | undefined>();
   const emitted = new Set<string>();
   const nextState: Record<MemoryInventoryScope, MemoryInventoryScopeCursorV1> = {
     active: params.state.active,
