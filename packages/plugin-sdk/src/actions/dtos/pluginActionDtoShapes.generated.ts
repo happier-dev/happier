@@ -12586,9 +12586,6 @@ export type ActionDtoShape_2fa42166e72b7fb1 = [
         name: string;
     }[]
 ][0];
-export type ActionDtoShape_2fa7a4c0b7fd7846 = [
-    Record<string, ActionDtoShape_ade1c52fb456ed7a> | undefined
-][0];
 export type ActionDtoShape_2faf72e2140233ff = [
     undefined | ActionDtoShape_39da6a6f6727f2b1[]
 ][0];
@@ -28506,6 +28503,9 @@ export type ActionDtoShape_69226d889f4f1ef9 = [
         resetsNever?: true | undefined;
         rawScope?: string | undefined;
     }
+][0];
+export type ActionDtoShape_69253519f8b3c76e = [
+    Record<string, ActionDtoShape_ee335295ef3a9a5e> | undefined
 ][0];
 export type ActionDtoShape_6925c0687352d3bb = [
     undefined | ActionDtoShape_4bab0c71a6bc0674
@@ -47079,19 +47079,6 @@ export type ActionDtoShape_addfbceceeaecceb = [
         currency: string;
     }
 ][0];
-export type ActionDtoShape_ade1c52fb456ed7a = [
-    {
-        conditionFingerprint: string;
-        signal: 'active' | 'recovered';
-        lastDeliveredAt: null | number;
-        lastObservedPeriodTo: number;
-        reaction?: ActionDtoShape_4ecf1e6f4d36e24c;
-        consecutiveFailures?: number | undefined;
-        severeNotified?: true | undefined;
-        missingUpdatesSince?: number | undefined;
-        reachedDestinations?: ActionDtoShape_f7ad4561ec45e952;
-    }
-][0];
 export type ActionDtoShape_ade6fc410bb08f3c = [
     undefined | ActionDtoShape_2c70750182f12496
 ][0];
@@ -63957,6 +63944,20 @@ export type ActionDtoShape_ee2581a7cb8a10eb = [
 ][0];
 export type ActionDtoShape_ee2a9f5750a91d24 = [
     ActionDtoShape_d3f12dfe1f073032 | ActionDtoShape_71f21cc6a5b59fae | ActionDtoShape_2dd7fe3c5498ca1d
+][0];
+export type ActionDtoShape_ee335295ef3a9a5e = [
+    {
+        conditionFingerprint: string;
+        signal: 'active' | 'recovered';
+        lastDeliveredAt: null | number;
+        lastObservedPeriodTo: number;
+        reaction?: ActionDtoShape_4ecf1e6f4d36e24c;
+        consecutiveFailures?: number | undefined;
+        severeNotified?: true | undefined;
+        unavailableSince?: number | undefined;
+        missingUpdatesSince?: number | undefined;
+        reachedDestinations?: ActionDtoShape_f7ad4561ec45e952;
+    }
 ][0];
 export type ActionDtoShape_ee35e0cc99bde877 = [
     undefined | ActionDtoShape_6bb62665c7f1a070

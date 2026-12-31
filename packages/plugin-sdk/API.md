@@ -3634,8 +3634,11 @@
 | `./resources` | `ANALYTICS_VIEW_ARTIFACT_KIND_V1` | value | any |
 | `./resources` | `ANALYTICS_VIEW_DOCUMENT_ID` | value | any |
 | `./resources` | `ANALYTICS_VIEW_WIDGET_ID` | value | any |
+| `./resources` | `APP_FEATURE_PAGE_FOLDER` | value | any |
 | `./resources` | `ARTIFACT_LIST_PAGE_MAX_ITEMS_V1` | value | any |
 | `./resources` | `ASSET_PACK_ARTIFACT_KIND_V1` | value | any |
+| `./resources` | `AppFeaturePageV1` | type | any |
+| `./resources` | `AppFeaturePageV1Schema` | value | any |
 | `./resources` | `ArtifactAccessActionOutputSchemasV1` | value | any |
 | `./resources` | `ArtifactActionInputSchemasV1` | value | any |
 | `./resources` | `ArtifactActionOutputSchemasV1` | value | any |
@@ -3717,6 +3720,7 @@
 | `./resources` | `hasResourceAccessLevelV1` | value | any |
 | `./resources` | `isPluginTranscriptActivityContentTypeV1` | value | any |
 | `./resources` | `openZipEntriesV1` | value | any |
+| `./resources` | `parseAppFeaturePageV1` | value | any |
 | `./resources` | `projectArtifactFolderTreeV1` | value | any |
 | `./resources` | `readArtifactHistoryAuthorV1` | value | any |
 | `./resources` | `readArtifactRevisionDisplayAuthorV1` | value | any |
