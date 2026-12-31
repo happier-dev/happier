@@ -7,11 +7,13 @@ import { EVERYBODY, said } from '../../shared/said.js';
 
 /** What stays, the warmest first, since a narrower screen shows only the first four, five or six of each line. Alike in length within a line, so lines hang close. */
 const LINES = [['haselmond', 'k394happier', 'commute', 'lantictac', 'theo', 'romain', 'hq'], ['brophion', 'justgood', 'tether', 'switching', 'will', 'jacob', 'onthego'], ['serge', 'tinker', 'hazem', 'minakoto', 'beyond', 'theoAgain', 'camping']];
+/** Whom a phone shows first: only one card of a line fits there. */
+const PHONE = 'theo';
 const OTHERS = EVERYBODY.filter((who) => !LINES.flat().includes(who)).map((who, i) => [hash(i, 17), who]).sort((a, b) => a[0] - b[0]).map((x) => x[1]);
 const rope = (sag) => `<svg viewBox="0 0 100 10" preserveAspectRatio="none" aria-hidden="true"><path d="M0 1Q50 ${sag} 100 1" fill="none" stroke="var(--rope)" stroke-width="2.500" vector-effect="non-scaling-stroke"/></svg>`;
 
 export const html = ({ id, more }) => `<div class="mo" aria-hidden="true"></div>${head({ id, more, h2: 'We called it Happier<br>for a&nbsp;reason.', p: 'We want builders, developers, engineers and dreamers to be happier. Every kind word like these truly warms our&nbsp;hearts.' })}
-  <div class="wl">${LINES.map((cards, i) => `<div class="ln ln--${i}">${rope([16, 13, 15][i])}<ul>${cards.map((who) => said(who, { tag: 'li' })).join('')}</ul></div>`).join('\n    ')}</div>
+  <div class="wl">${LINES.map((cards, i) => `<div class="ln ln--${i}">${rope([16, 13, 15][i])}<ul>${cards.map((who) => said(who, { tag: 'li', cls: who === PHONE ? 'ph1' : '' })).join('')}</ul></div>`).join('\n    ')}</div>
   <div class="wl__up" aria-hidden="true"></div>
   <div class="wl__do"><button type="button" class="wl__en" aria-pressed="false">Read them all in English</button></div>`;
 
