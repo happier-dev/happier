@@ -11459,6 +11459,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.detail.agent.permission": "需要你的许可",
   "plugins.triage.surface.detail.agent.reading": "正在读取代理的工作",
   "plugins.triage.surface.detail.agent.ready": "已完成",
+  "plugins.triage.surface.detail.agent.returned": "可以查看了",
   "plugins.triage.surface.detail.agent.seeAll": "查看全部",
   "plugins.triage.surface.detail.agent.start": "开始会话",
   "plugins.triage.surface.detail.agent.tookOn": "你已在 Happier 中接手。在 {source} 中还没有人负责。",

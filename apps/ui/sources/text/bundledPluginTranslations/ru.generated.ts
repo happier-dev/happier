@@ -11459,6 +11459,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.detail.agent.permission": "Нужно ваше разрешение",
   "plugins.triage.surface.detail.agent.reading": "Читаем работу агента",
   "plugins.triage.surface.detail.agent.ready": "Завершено",
+  "plugins.triage.surface.detail.agent.returned": "Готово, можно посмотреть",
   "plugins.triage.surface.detail.agent.seeAll": "Показать все",
   "plugins.triage.surface.detail.agent.start": "Начать сессию",
   "plugins.triage.surface.detail.agent.tookOn": "Вы взяли это в Happier. В {source} этим никто не занят.",

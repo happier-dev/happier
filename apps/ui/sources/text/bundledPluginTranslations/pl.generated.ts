@@ -11459,6 +11459,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.detail.agent.permission": "Potrzebuje twojej zgody",
   "plugins.triage.surface.detail.agent.reading": "Odczytywanie pracy agenta",
   "plugins.triage.surface.detail.agent.ready": "Zakończono",
+  "plugins.triage.surface.detail.agent.returned": "Gotowe, możesz obejrzeć",
   "plugins.triage.surface.detail.agent.seeAll": "Zobacz wszystkie",
   "plugins.triage.surface.detail.agent.start": "Rozpocznij sesję",
   "plugins.triage.surface.detail.agent.tookOn": "Zajmujesz się tym w Happier. W {source} nikt tego nie ma.",

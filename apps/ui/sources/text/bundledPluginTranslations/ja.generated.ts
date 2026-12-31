@@ -11459,6 +11459,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.detail.agent.permission": "許可が必要です",
   "plugins.triage.surface.detail.agent.reading": "エージェントの作業を読み込み中",
   "plugins.triage.surface.detail.agent.ready": "完了",
+  "plugins.triage.surface.detail.agent.returned": "確認できます",
   "plugins.triage.surface.detail.agent.seeAll": "すべて表示",
   "plugins.triage.surface.detail.agent.start": "セッションを開始",
   "plugins.triage.surface.detail.agent.tookOn": "Happier であなたが引き受けました。{source} では担当者がいません。",
