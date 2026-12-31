@@ -708,7 +708,7 @@ describe('admitted background Task transport', () => {
 });
 
 describe('real custom Provider Run recovery', () => {
-    it.each([false, true])('starts a native-model connected Run through the pinned daemon preparation (structured selection: %s)', async structured => {
+    it.each([false, true])('materializes a native-model Run’s Connected Service without pinned Provider preparation (structured selection: %s)', async structured => {
         const test = await createRecoveryFixture(true);
         const bindings = { v: 2 as const, bindingsByServiceId: {
             'happier.agent.claude/claude-subscription': { source: 'connected' as const, selection: 'profile' as const, profileId: 'synthetic-profile' },
@@ -731,7 +731,7 @@ describe('real custom Provider Run recovery', () => {
                 permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response' });
             await test.bridge.waitForTerminal(started.runId);
             expect(test.bridge.getPublic(started.runId)?.error?.code).not.toBe('PLUGIN_DAEMON_RUNTIME_UNAVAILABLE');
-            expect(test.requests, JSON.stringify(test.bridge.getLatestToolResult(started.runId))).toContainEqual(expect.objectContaining({ runId: started.runId, connectedServices: bindings }));
+            expect(test.requests).toHaveLength(0);
             expect(materialize).toHaveBeenCalled();
             expect(test.bridge.getPublic(started.runId)).toMatchObject({ status: 'succeeded' });
             expect(test.nativeRequests).toHaveLength(1);
