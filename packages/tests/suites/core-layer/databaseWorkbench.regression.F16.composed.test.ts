@@ -3,7 +3,7 @@ import { createServer, request as requestHttp } from 'node:http';
 import { readdir, readFile } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { DeploymentActionOutputSchemasV1, DeploymentEnvironmentCreateResultV1Schema } from '@happier-dev/protocol';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -61,16 +61,25 @@ function parseComparison(value: unknown, context: string) {
 
 // P7 §10: falsify the existing unattended consent path separately, before
 // interpreting any failure in the complete deployment journey below.
-it('P7-F16 an approved scheduled Run adds one once trigger to its own saved Workflow', async () => {
-  const fixture = await startDatabaseWorkbenchFixture({ testDir: run.testDir('dbw-regression-f16'),
-    serverEnv: { HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1', HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1' } });
-  try {
-    const owner = await fixture.createAccount('regression-owner');
+describe('P7-F16 scheduled Workflow consent', () => {
+  let fixture: Awaited<ReturnType<typeof startDatabaseWorkbenchFixture>>;
+  let owner: Awaited<ReturnType<typeof fixture.createAccount>>;
+  let project: { machineId: string; directory: string };
+
+  beforeAll(async () => {
+    fixture = await startDatabaseWorkbenchFixture({ testDir: run.testDir('dbw-regression-f16'),
+      serverEnv: { HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1', HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1' } });
+    owner = await fixture.createAccount('regression-owner');
     await fixture.claimHomeOwner(owner);
     const machine = await fixture.enrollDaemon(owner, { env: {
       HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1', HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1',
     } });
-    const project = { machineId: machine.target.machineId, directory: machine.workspaceDir };
+    project = { machineId: machine.target.machineId, directory: machine.workspaceDir };
+  });
+
+  afterAll(async () => { await fixture?.stop(); });
+
+  it('an approved scheduled Run adds one once trigger to its own saved Workflow', async () => {
     const armed = await owner.execute(WORKFLOW_TRIGGER_ADD_ACTION_ID, {
       target: { kind: 'inline', definition: { version: 1, blocks: [
         { kind: 'action', id: 'control', actionId: 'workflow.starters.list', input: {} },
@@ -129,7 +138,7 @@ it('P7-F16 an approved scheduled Run adds one once trigger to its own saved Work
     expect(sets[0]?.automationId).toBe(schedule.set.automationId);
     expect(sets[0]?.triggers.filter(trigger => trigger.kind === 'schedule'
       && trigger.schedule.kind === 'once' && trigger.schedule.scheduledAt === scheduledAt)).toHaveLength(1);
-  } finally { await fixture.stop(); }
+  });
 });
 
 // Docker and the coding vendor executable are the only substituted boundaries.
