@@ -1326,6 +1326,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/dataViews/brokerDataViewDeliveryPinV1': () => require('@happier-dev/protocol/dataViews/brokerDataViewDeliveryPinV1'),
     '@happier-dev/protocol/dataViews/brokerDataViewDeliveryReadingV1': () => require('@happier-dev/protocol/dataViews/brokerDataViewDeliveryReadingV1'),
     '@happier-dev/protocol/dataViews/brokerDataViewDeliveryV1': () => require('@happier-dev/protocol/dataViews/brokerDataViewDeliveryV1'),
+    '@happier-dev/protocol/dataViews/homeViewCheckV1': () => require('@happier-dev/protocol/dataViews/homeViewCheckV1'),
     '@happier-dev/protocol/dataViews/hostedDataViewActionIdsV1': () => require('@happier-dev/protocol/dataViews/hostedDataViewActionIdsV1'),
     '@happier-dev/protocol/dataViews/hostedDataViewActionsV1': () => require('@happier-dev/protocol/dataViews/hostedDataViewActionsV1'),
     '@happier-dev/protocol/dataViews/privateBrokerDataViewV1': () => require('@happier-dev/protocol/dataViews/privateBrokerDataViewV1'),
