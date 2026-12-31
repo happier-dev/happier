@@ -5,7 +5,7 @@ import { randomUUID } from '@/platform/randomUUID';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { ExecutionRunStartFailureDetailsV1Schema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import type { UiActionSentRequest } from '@/sync/api/externalActionAccountTransport';
-import { readActionExecutionFailureRecord } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { isFailureToReachHome, readActionExecutionFailureRecord } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { MANAGED_POWER_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { wakeUiManagedMachineForRunLaunch } from '@/sync/ops/actions/managedMachineWakePreparation';
@@ -268,7 +268,9 @@ export function useExecutionRunLaunchContext(sessionId: string | null, serverId:
                 const runCreation = details.success ? details.data.executionRunStart.runCreation : undefined;
                 const unconfirmed = runCreation !== 'noRunCreated'
                     && (isActionOutcomeUnknownErrorCodeV1(failure?.errorCode) || runCreation === 'outcomeUnknown');
-                unconfirmedStart.current = unconfirmed ? { owner, input: identity, request } : null;
+                if (unconfirmed) unconfirmedStart.current = { owner, input: identity, request };
+                // Only the Home's own answer to this request settles it. A press that never got there, or one for another start, leaves it.
+                else if (previous?.request === request && !isFailureToReachHome(parseActionExecuteFailure(failure))) unconfirmedStart.current = null;
             }
             return result;
         }, signal);

@@ -60,6 +60,7 @@ import type { RoleOverrideRecordV1 } from '@happier-dev/protocol/prompts/roles/r
 import type { NativeComposerInputHandle } from '@/components/ui/forms/nativeComposerInput';
 import { DestinationInstanceContext } from '@/components/appShell/workspace/destinationInstanceContext';
 
+import { ServerReachabilityOfflineError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { changeTextTestInstance, collectNodeText, createDeferred, createMachineFixture, createSessionFixture, flattenTestStyle, renderScreen, standardCleanup } from '@/dev/testkit';
 import { SheetDismissProvider } from '@/modal/components/card/sheetDragDismiss';
 import { withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
@@ -287,6 +288,9 @@ let answerReviewStart: (input: ReviewStartInput, requestId: string | undefined) 
 let loseReviewStartAcknowledgement = false;
 let refuseReviewStartBeforeDispatch = false;
 let homeUnreachable = false;
+let homeOffline = false;
+let stopHomeChecks: (() => void) | undefined;
+let breakReviewStartReply = false;
 let reviewReply: Promise<void> | undefined;
 /** Every crew row start the app relayed to the Session's Machine, which alone reads the row's Setup. */
 let relayedCrewStarts: Array<Record<string, unknown>>;
@@ -504,6 +508,12 @@ async function send(text = 'Inspect this', waitForCompletion = true) {
     await settle();
     if (waitForCompletion) await waitFor(() => expect(screen.findByTestId('execution-run-conversation-phase')).toBeNull());
 }
+/** A real network cut: the connection records that its Home is gone and its checks get no answer, so a press is refused before anything is sent. */
+async function cutHomeOff() {
+    homeOffline = true;
+    await act(async () => getStorage().getState().setEndpointConnectivity({ status: 'offline', reason: null, attempt: 0,
+        nextRetryAt: null, lastConnectedAt: null, lastDisconnectedAt: null, lastErrorMessage: null }));
+}
 /** Why Start waits, on the line under the box. */
 function startFoot() {
     return screen.findHostByTestId('execution-run-start-foot')?.findAll(node => typeof node.type === 'string')
@@ -624,6 +634,8 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         loseReviewStartAcknowledgement = false;
         refuseReviewStartBeforeDispatch = false;
         homeUnreachable = false;
+        homeOffline = false;
+        breakReviewStartReply = false;
         reviewReply = undefined;
         relayedCrewStarts = [];
         crewStartRefusal = null;
@@ -807,6 +819,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
                 accountId: 'account_1', currentAccount: true }],
             route: createSessionReadBatchHttpBoundary(async (request) => {
                 if (homeUnreachable) throw new TypeError('Failed to fetch');
+                if (homeOffline) throw new ServerReachabilityOfflineError('server_unreachable');
                 const followedRun = runFollowHttp?.(request);
                 if (followedRun) return followedRun;
                 if (teamModelsEnabled && request.path === '/v1/teams/list') return Response.json({ items: [teamSummaryFixture({ id: teamModel.teamId, name: 'Engineering' })], nextCursor: null });
@@ -845,6 +858,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
                     headers: request.headers, signal: request.signal,
                     ...(request.body !== undefined ? { body: JSON.stringify(request.body) } : {}) });
                 if (reviewResponse && request.path === '/v1/actions/review.start') await reviewReply;
+                if (reviewResponse && breakReviewStartReply && request.path === '/v1/actions/review.start') throw new TypeError('Failed to fetch');
                 if (reviewResponse && loseReviewStartAcknowledgement && request.path === '/v1/actions/review.start') {
                     return Response.json(ExternalActionHttpErrorSchema.parse({ error: 'invalid_request', code: 'action_outcome_unknown',
                         requestId: record(request.body).requestId, diagnostic: { reason: 'daemon_acknowledgement_lost' } }), { status: 502 });
@@ -979,6 +993,12 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         serverId = home.homes.home!.id;
         const credentials = await TokenStorage.getCredentialsForServerUrl(home.homes.home!.serverUrl);
         if (!credentials) throw new Error('Fixture credentials unavailable');
+        // The fixture answers this check itself; a Home that is away doesn't.
+        const { pushRuntimeFetchOverlay } = await import('@/utils/system/runtimeFetch');
+        stopHomeChecks = pushRuntimeFetchOverlay(next => async (url, init) => {
+            if (homeOffline && new URL(String(url)).pathname === '/v1/auth/ping') throw new TypeError('Failed to fetch');
+            return next(url, init);
+        });
         await restoreConnectionToActiveServer(credentials);
         const session = createSessionFixture({ id: 'session_1', serverId, active: true, pendingVersion: 3,
             metadata: { path: '/repo', host: 'tester.local', homeDir: '/Users/tester', machineId: 'machine_1', flavor: 'claude' } });
@@ -992,7 +1012,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         await publishMachineInventoryForTest({ serverId, accountId: 'account_1' }, [machine]);
         await ensureSessionDraftRepositoryHydrated({ serverId, accountId: 'account_1' });
     });
-    afterEach(async () => { await disconnectActiveServerConnection(); await standardCleanup(); await home?.dispose(); restorePopoverGlobals?.(); });
+    afterEach(async () => { await disconnectActiveServerConnection(); await standardCleanup(); stopHomeChecks?.(); await home?.dispose(); restorePopoverGlobals?.(); });
 
     it('saves the mounted Review as an editable Hunt through the agent Action executor without starting it', async () => {
         const reviewers = [
@@ -4344,7 +4364,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         await waitFor(() => expect(opened).toHaveBeenCalledWith('run_1', undefined, { title: 'Explain this race' }));
         expect(emittedStarts[0]).toMatchObject({ display: { title: 'Explain this race' } });
     });
-    it('starts a detached conversation again with its kept request, from the button beside the sentence', async () => {
+    it.each(['', ', after a press while the Home was away'])('starts a detached conversation again with its kept request, from the button beside the sentence%s', async away => {
         startResults.push(uncertain(), started('run_already_admitted'));
         const onRunStarted = vi.fn();
         await mount({ sessionId: null, workspace: { machineId: 'machine_1', cwd: '/repo' }, onRunStarted,
@@ -4356,6 +4376,14 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         expect(said).toContain('sessionDrafts.executionRunStart.unconfirmed');
         expect(said).toContain('sessionDrafts.executionRunStart.startAgain');
         expect(said).not.toContain('sessionDrafts.startAnother');
+        if (away) {
+            await cutHomeOff();
+            await screen.pressByTestIdAsync('execution-run-conversation-start-again');
+            await settle();
+            expect(detachedStartRequestIds).toHaveLength(1);
+            expect(onRunStarted).not.toHaveBeenCalled();
+            homeOffline = false;
+        }
         await screen.pressByTestIdAsync('execution-run-conversation-start-again');
         await waitFor(() => expect(onRunStarted).toHaveBeenCalledWith('run_already_admitted', undefined, expect.anything()));
         const [first, second] = detachedStartRequestIds;
@@ -5881,6 +5909,8 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         ['workspace', 'single', 'unchanged'], ['workspace', 'workflow', 'unchanged'],
         ['session', 'single', 'changed'], ['session', 'single', 'refused'],
         ['session', 'single', 'preparation interrupted'], ['session', 'single', 'effect not attempted'],
+        ['session', 'single', 'pressed again offline'], ['workspace', 'single', 'pressed again offline'],
+        ['session', 'single', 'broken off after sending'], ['session', 'single', 'another one refused'],
     ] as const)('replays a %s %s Review only after an unconfirmed, %s Start', async (owner, shape, next) => {
         const admittedReviews = new Map<string, { receipt: unknown; reviewId: string }>();
         const requestIds: string[] = [];
@@ -5890,13 +5920,15 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             if (next === 'refused' && requestIds.length === 1) {
                 return { ok: false, errorCode: 'permission_denied', error: 'permission_denied', effectAttempted: false };
             }
+            if (next === 'another one refused' && requestId !== requestIds[0]) return noRun();
             const existing = admittedReviews.get(requestId);
             if (existing) return existing.receipt;
             const receipt = acceptedReviewStart(request);
             admittedReviews.set(requestId, { receipt, reviewId: acceptedReviewRound().reviewId });
             return receipt;
         };
-        loseReviewStartAcknowledgement = next !== 'refused';
+        breakReviewStartReply = next === 'broken off after sending';
+        loseReviewStartAcknowledgement = next !== 'refused' && !breakReviewStartReply;
         await mount({ intent: 'review', ...(owner === 'workspace'
             ? { sessionId: null, workspace: { machineId: 'machine_1', cwd: '/repo' } } : {}) });
         await reviewers(shape === 'workflow' ? ['claude', 'codex'] : ['claude']);
@@ -5904,6 +5936,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         expect(requestIds).toHaveLength(1);
         expect(reviewRouterPush).not.toHaveBeenCalled();
         loseReviewStartAcknowledgement = false;
+        breakReviewStartReply = false;
         const reviewPosts = () => home.requests.filter(request => request.path === '/v1/actions/review.start');
         if (next === 'preparation interrupted') {
             const setSessionActive = async (active: boolean) => {
@@ -5933,6 +5966,20 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             expect(requestIds).toHaveLength(1);
             expect(reviewRouterPush).not.toHaveBeenCalled();
             refuseReviewStartBeforeDispatch = false;
+        }
+        if (next === 'pressed again offline') {
+            await cutHomeOff();
+            await send('Inspect the change');
+            expect(screen.getTextContent()).toContain(t('settingsPlugins.targetSelection.unreachableThisHome'));
+            expect(requestIds).toHaveLength(1);
+            expect(reviewRouterPush).not.toHaveBeenCalled();
+            homeOffline = false;
+        }
+        if (next === 'another one refused') {
+            await send('Inspect something else');
+            expect(requestIds).toHaveLength(2);
+            expect(requestIds[1]).not.toBe(requestIds[0]);
+            requestIds.splice(1);
         }
         await send(next === 'changed' ? 'Inspect the revised change' : 'Inspect the change');
         expect(requestIds).toHaveLength(2);
