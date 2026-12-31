@@ -2149,6 +2149,10 @@ function terminalIngressObligationValue(input: Readonly<{
     ...obligationWithoutDueAt } = input.obligation;
   const { prFixExhausted: _exhausted, prEventActors: _actors, userActionAnswerRequestId: _request,
     resumeWitness: _resumeWitness, carryForward, ...payload } = input.obligation.payload;
+  // Keep the accepted conversation's display name for private answer review.
+  const observed = payload.normalizedIngress?.kind === 'fullText' ? payload.normalizedIngress.observation : undefined;
+  const conversationName = input.disposition === 'admitted' && payload.sessionInput && observed
+    ? readConversationBindingEndpointName(observed.endpoint) : null;
   return {
     ...obligationWithoutDueAt,
     ...(input.obligation.payload.sessionInput === undefined ? {} : {
@@ -2160,6 +2164,9 @@ function terminalIngressObligationValue(input: Readonly<{
     payload: {
       ...payload,
       target: settledIngressTarget(payload.target, input.nonAdmission !== undefined),
+      ...(conversationName === null ? {} : { observationShell: {
+        ...payload.observationShell, endpoint: { ...payload.observationShell.endpoint, label: conversationName },
+      } }),
       normalizedIngress: null, eventCandidate: null,
       ...(carryForward !== undefined && input.nonAdmission?.reason === 'targetUnavailable' ? { carryForward } : {}),
       approvalTurnId: null,
@@ -5985,6 +5992,7 @@ type SessionInputReplyRelation = Readonly<{
   row: StateRow;
   value: IngressObligationRecord;
   replyContext: ConversationDeliveryReplyContextV1;
+  conversationName: string | null;
 }>;
 
 /** Separate destinations only while an input is still awaiting a reply. */
@@ -6059,6 +6067,9 @@ export async function readConversationSessionInputReplyRelations(input: Readonly
       if (matched.length === 0) continue;
       const content = obligation.value.payload;
       const shell = retainedIngressShell(content);
+      const displayEndpoint = content.normalizedIngress?.kind === 'fullText'
+        ? content.normalizedIngress.observation.endpoint : content.observationShell.endpoint;
+      const conversationName = readConversationBindingEndpointName(displayEndpoint);
       const replyContext = { replyToMessageId: shell.message.id,
         ...(shell.endpoint.kind === 'thread' ? { threadId: shell.endpoint.id } : {}) };
       for (const localId of matched) {
@@ -6066,7 +6077,7 @@ export async function readConversationSessionInputReplyRelations(input: Readonly
         if (prior !== undefined && !pluginJsonValuesEqual(prior.replyContext, replyContext)) {
           throw pluginError('channels_session_reply_input_conflict', 'An accepted Session input has contradictory external message relations.');
         }
-        byLocalId.set(localId, { ...obligation, localId, replyContext });
+        byLocalId.set(localId, { ...obligation, localId, replyContext, conversationName });
       }
     }
     // Admission keys each ordinary or /new Session input by its sole

@@ -3668,6 +3668,7 @@ export type ActionExecutorDeps = Readonly<{
     context: ActionExecutorContext;
     sessionId: string;
     messageId?: string;
+    localId?: string;
     projection?: 'externalShareableV1';
     callerPluginId?: string;
     limit?: number;

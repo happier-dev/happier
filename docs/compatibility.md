@@ -19242,7 +19242,10 @@ uses this single boundary for binding creation, rotation, `/new` and gap recover
 so an older unsettled turn cannot block attachment. Ordinary continuation reads
 retain publication barriers. Matching Channels and Machine hosts are required;
 older hosts refuse the cursor as `invalid_cursor`. No persisted format, server
-route, envelope, runtime ABI or wire epoch changes.
+route, envelope, runtime ABI or wire epoch changes. The same closed Action also
+accepts an exact `localId` with no pagination selectors. The Machine discloses
+only the calling plugin's own committed, machine-admitted inbound user input,
+independent of Turn settlement, using the existing Home lookup.
 
 The unreleased 0.3 `sessions.spawn.connected_services.list` input adds optional
 `includeDefaults: false` for explicit CLI authentication discovery. Omitting it

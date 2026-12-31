@@ -153,6 +153,7 @@ export async function createCliChannelsJourney(input: {
   const sessions = new Map<string, ReturnType<typeof V2SessionByIdResponseSchema.parse>['session']>();
   const rows: Parameters<typeof projectExternalShareableTranscriptPage>[0]['rows'][number][] = [];
   const rowSessions = new Map<unknown, string>();
+  const inputAdmissionReceipts = new Map<unknown, { v: 1; issuer: 'authenticatedMachine' }>();
   const turns: SessionTurnV1[] = [];
   const admissions: Array<SessionPendingEnqueueByMachineRequestV1 | SessionPendingExecutionRunEnqueueByMachineRequestV2> = [];
   const creations = new Map<string, string>();
@@ -232,7 +233,9 @@ export async function createCliChannelsJourney(input: {
       const message = sessionRows.find(row => row.localId === localId);
       if (!message) throw new axios.AxiosError('Message not found', 'ERR_BAD_REQUEST', undefined, undefined,
         { status: 404, statusText: 'Not Found', headers: {}, config: { headers: new axios.AxiosHeaders() }, data: { error: 'Message not found' } });
-      return { status: 200, data: { message: { ...message, updatedAt: message.createdAt } } };
+      return { status: 200, data: { message: {
+        ...message, updatedAt: message.createdAt, inputAdmissionReceipt: inputAdmissionReceipts.get(message.id),
+      } } };
     }
     if (messages.pathname.endsWith('/messages')) {
       const afterSeq = Number(messages.searchParams.get('afterSeq') ?? 0);
@@ -332,7 +335,7 @@ export async function createCliChannelsJourney(input: {
       const body = record(openSessionStoredContent({ ...crypto, content: request.content }));
       const meta = record(body.meta);
       const protectedRequest = SessionInputRequestV1Schema.parse(meta.happierInputRequestV1);
-      const receipt = { v: 1, issuer: 'authenticatedMachine' };
+      const receipt = { v: 1, issuer: 'authenticatedMachine' } as const;
       const authority = settleSessionInputRequestV1({ request: protectedRequest, currentSessionPermissionCeiling: 'read-only', inputAdmissionReceipt: receipt });
       const provenance = settleSessionMessageProvenanceV1({ request: protectedRequest,
         requestedProvenance: SessionMessageProvenanceV1Schema.parse(meta.happierProvenanceV1), inputAdmissionReceipt: receipt });
@@ -340,6 +343,7 @@ export async function createCliChannelsJourney(input: {
         messageRole: 'user', sidechainId: null, externalShareableActor: 'machine',
         content: sealMessage({ ...body, meta: { ...withSessionInputAuthorityV1(meta, authority), happierProvenanceV1: provenance } }) });
       rowSessions.set(rows.at(-1)!.id, request.sessionId);
+      inputAdmissionReceipts.set(rows.at(-1)!.id, receipt);
       if (input.loseAdmissionResponseFor !== undefined && record(body.content).text === input.loseAdmissionResponseFor) {
         return { status: 'outcomeUnknown', localId: request.localId, code: 'session_input_action_execution_failed' };
       }
@@ -576,7 +580,7 @@ export async function createCliChannelsJourney(input: {
     if (!reference || 'ok' in reference) throw new Error('Expected the receiving Session Action profile');
     return { ...context, ...reference };
   }
-  return { ...core, pending, delivered, admissions, sessions, inventory, creations, spawnRequests, transcriptPages, diagnostics, answer, answerQueuedInputs, validateWrites, rpcRequests, readReceivingActionContext,
+  return { ...core, actions, pending, delivered, admissions, sessions, inventory, creations, spawnRequests, transcriptPages, diagnostics, answer, answerQueuedInputs, validateWrites, rpcRequests, readReceivingActionContext,
     pollWithSignal: (signal: AbortSignal) => core.kit.invokeAction('journey/poll', {}, {
       surface: 'plugin', signal, services: channelsTargetedContributionServices(core.kit, [definition.manifest]),
     }),

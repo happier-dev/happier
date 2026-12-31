@@ -309,6 +309,24 @@ function deriveExternalHistoryOrigin(params: Readonly<{
   });
 }
 
+/** An exact read may show the caller its own committed inbound input before that Turn settles. */
+export function projectOwnExternalTranscriptInputV1(params: Readonly<{
+  sessionId: string;
+  row: ProjectableTranscriptRow & Readonly<{ inputAdmissionReceipt?: unknown }>;
+  callerPluginId: string;
+}>): Extract<ExternalShareableTranscriptItemV1, { kind: 'userText' }> | null {
+  if (params.row.messageRole !== 'user') return null;
+  const item = deriveUserFact({
+    ...params,
+    row: {
+      ...params.row,
+      externalShareableActor: deriveExternalShareableActorFromAdmissionReceiptV1(params.row.inputAdmissionReceipt, 'stored'),
+    },
+  });
+  return item?.origin.producer === 'pluginSession' && item.origin.actor === 'machine'
+    && item.origin.sourceAuthority?.mediatorPluginId === params.callerPluginId ? item : null;
+}
+
 function deriveUserFact(params: Readonly<{
   sessionId: string;
   row: ProjectableTranscriptRow;

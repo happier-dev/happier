@@ -40,7 +40,6 @@ import { resolveConversationReplyEndpoint } from './bindingEndpoints.js';
 import { readCurrentConversationProviderDisplayName } from './providerContributions.js';
 import { CHANNEL_DELIVERIES_COLLECTION, CHANNEL_STATE_COLLECTION, CHANNEL_STATE_FIELD, CHANNEL_STATE_RECORD_KIND } from './collections.js';
 import { readConversationSessionInputReplyRelations } from './ingress.js';
-import { EXTERNAL_SHAREABLE_TRANSCRIPT_PAGE_LIMIT } from './sessionProjection.js';
 import { admitConversationOutwardDeliveryReady, createConversationOutwardDeliveryCollectionStore } from './outwardDelivery.js';
 import { requireChannelsAccountStorage } from './requiredAccountStorage.js';
 
@@ -72,16 +71,17 @@ function bindingUnavailable(): PluginError {
   });
 }
 
-async function readSessionQuestion(context: PluginInvocationContext, sessionId: string, replyToLocalId: string | undefined, fallback: string | null) {
-  if (fallback !== null || replyToLocalId === undefined) return fallback;
+async function readSessionQuestion(context: PluginInvocationContext, sessionId: string, localId: string | undefined) {
+  if (localId === undefined) return null;
   try {
     const page = await context.services.actions.execute('session.transcript.get', {
-      sessionId, projection: 'externalShareableV1', cursor: 'tail', limit: EXTERNAL_SHAREABLE_TRANSCRIPT_PAGE_LIMIT,
+      sessionId, projection: 'externalShareableV1', localId,
     }, { signal: context.signal, refuseOnApprovalRequired: true });
     if (isPluginActionApprovalRequestCreated(page) || page.sessionId !== sessionId || page.projection !== 'externalShareableV1') return null;
-    const item = page.items.find(candidate => candidate.kind === 'userText' && candidate.localId === replyToLocalId);
-    return item?.text.trim().replace(/\s+/g, ' ') || null;
+    const item = page.items.find(candidate => candidate.kind === 'userText' && candidate.localId === localId);
+    return item?.text.trim() || null;
   } catch {
+    context.signal.throwIfAborted();
     return null;
   }
 }
@@ -98,7 +98,7 @@ export async function prepareSessionAnswerForInvocation(
   context: PluginInvocationContext,
 ) {
   const request = SendChannelAnswerInputV1Schema.parse(input);
-  const prepared = await prepareSessionAnswerRoute(request, context);
+  const prepared = await prepareSessionAnswerRoute(request, context, { includeQuestion: true });
   return { ...prepared, preview: { ...prepared.preview, text: request.text } };
 }
 
@@ -116,6 +116,7 @@ export function readSessionAnswerRouteForInvocation(_input: unknown, context: Pl
 async function prepareSessionAnswerRoute(
   request: ReturnType<typeof ReadChannelAnswerRouteInputV1Schema.parse>,
   context: PluginInvocationContext,
+  options?: Readonly<{ includeQuestion: true }>,
 ) {
   const { sessionId, requesterAccount } = requireAnswerSession(context);
   const state = requireChannelsAccountStorage(context).collection(CHANNEL_STATE_COLLECTION);
@@ -160,10 +161,8 @@ async function prepareSessionAnswerRoute(
   });
   const replyContext = relation?.replyContext;
   const endpoint = resolveConversationReplyEndpoint(binding.endpoint, replyContext);
-  const relationQuestion = relation?.value.payload.normalizedIngress?.kind === 'fullText'
-    ? relation.value.payload.normalizedIngress.observation.message.text.trim().replace(/\s+/g, ' ') || null
-    : null;
-  const question = await readSessionQuestion(context, sessionId, replyToLocalId, relationQuestion);
+  const customerInput = relation?.value.payload.sessionInput;
+  const question = options?.includeQuestion ? await readSessionQuestion(context, sessionId, customerInput?.localId) : null;
   const names = readConversationConnectionSenderNames(connection, requesterAccount.displayName);
   // Only the private answer review can fall back to the principal's identifier.
   const { payload } = connectionRow.value;
@@ -178,7 +177,7 @@ async function prepareSessionAnswerRoute(
   const facts = { question, channel: connection.providerPluginId.replace(/^happier\.channel\./, '') || null };
   const answer = {
     from: { accountName, ownerName: names.ownerName ?? null },
-    to: { conversationName: endpoint.label?.trim() || endpoint.id },
+    to: { conversationName: relation?.conversationName ?? readConversationBindingEndpointName(endpoint) },
     facts,
   };
   return {

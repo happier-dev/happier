@@ -144,8 +144,8 @@ describe('registered Channels composed journeys through real CLI Session admissi
   });
 
   it.each([
-    ['plain', 'parent', 'thread-1'],
-    ['e2ee', 'parent', 'thread-1'],
+    ['plain', 'parent', 'Furniture lead'],
+    ['e2ee', 'parent', 'Furniture lead'],
     ['plain', 'thread', 'Furniture lead'],
   ] as const)('edits, sends and changes consent for a customer’s reply (%s, linked %s)', async (accountMode, linkedDestination, conversationName) => {
     const sessionId = 'session-journey-1';
@@ -158,7 +158,7 @@ describe('registered Channels composed journeys through real CLI Session admissi
     const createUnavailableServices = createUnavailablePluginServicesFactory();
     const runtime = createExternalActionRuntime('session', action.pluginId, undefined, undefined, undefined, undefined, {
       resolveHostBinding: createTargetActionHostBindingResolver(),
-      createServices: (seed, binding) => ({ ...createUnavailableServices(seed, binding), storage: fixture.storage }),
+      createServices: (seed, binding) => ({ ...createUnavailableServices(seed, binding), storage: fixture.storage, actions: fixture.actions }),
     }, 'writesRemote', undefined, { localId: action.localId, declaredAction, registeredAction, hostAccess: parsedManifest.hostAccess?.required });
     const readRouteDeclaration = parsedManifest.contributes.actions.find(action => action.id === READ_CHANNEL_ANSWER_ROUTE_ACTION_ID);
     const readRouteRegistration = fixture.kit.registration('actions', READ_CHANNEL_ANSWER_ROUTE_ACTION_ID);
@@ -260,6 +260,11 @@ describe('registered Channels composed journeys through real CLI Session admissi
         sessionId, content: { t: accountMode === 'e2ee' ? 'encrypted' : 'plain' },
       });
       if (!admission?.localId) throw new Error('Missing accepted Session input');
+      if (id === 'customer-1') {
+        fixture.pending.push(observation('later-customer', 'Can I change my address?', true));
+        await fixture.poll();
+        expect(fixture.admissions.at(-1)?.localId).not.toBe(admission.localId);
+      }
       return executor.execute('action.invoke', {
         action, input: { text, replyToLocalId: admission.localId },
       }, { ...agent, actionRequestId: id });
@@ -277,7 +282,8 @@ describe('registered Channels composed journeys through real CLI Session admissi
       expect(requested, JSON.stringify(requested)).toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'answer-approval-1' } });
       expect(await read('answer-approval-1')).toMatchObject({
         approvalPreparation: { preview: {
-          from: { accountName: 'Parcel support' }, to: { conversationName }, text: 'Your parcel arrives Friday.',
+          from: { accountName: 'Parcel support' }, to: { conversationName },
+          question: 'When will my parcel arrive?', text: 'Your parcel arrives Friday.',
         } },
       });
       fixture.answer('An ordinary final answer cannot escape review.');
@@ -302,7 +308,7 @@ describe('registered Channels composed journeys through real CLI Session admissi
 
       const sessionConsentScope = (await read('answer-approval-1'))?.approvalPreparation?.sessionConsentScope;
       if (!sessionConsentScope) throw new Error('The review did not retain an exact consent scope');
-      const replyToLocalId = fixture.admissions.at(-1)?.localId;
+      const replyToLocalId = fixture.admissions[0]?.localId;
       if (!replyToLocalId) throw new Error('Missing accepted Session input');
       const profileRead = vi.spyOn(credentialAxios, 'get').mockResolvedValueOnce({
         status: 200, data: { id: 'account-1', name: 'Parker' },

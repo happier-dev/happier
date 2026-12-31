@@ -25,6 +25,7 @@ export const LegacySessionReadIncludeMetaSchema = z.optional(z.boolean()).check(
 
 export const SessionTranscriptGetInputShape = {
   sessionId: z.string().check(z.minLength(1)),
+  localId: z.optional(z.string().check(z.minLength(1))),
   messageId: z.optional(z.string().check(z.minLength(1))),
   projection: z.optional(SessionTranscriptGetExternalShareableProjectionSchema),
   limit: z.optional(z.number().check(z.int(), z.minimum(1), z.maximum(SESSION_TRANSCRIPT_GET_MAX_LIMIT))),
@@ -44,35 +45,40 @@ export const SessionTranscriptGetInputShape = {
 };
 
 export function isSessionTranscriptSelectionValid(value: Readonly<{
-  messageId?: string; cursor?: string | null; direction?: string; limit?: number; projection?: string;
+  messageId?: string; localId?: string; cursor?: string | null; direction?: string; limit?: number; projection?: string;
 }>): boolean {
-  return value.messageId === undefined || (value.cursor === undefined && value.direction === undefined
-    && value.limit === undefined && value.projection === undefined);
+  const hasPagination = value.cursor !== undefined || value.direction !== undefined || value.limit !== undefined;
+  if (value.localId !== undefined) {
+    return value.projection === 'externalShareableV1' && value.messageId === undefined && !hasPagination;
+  }
+  return value.messageId === undefined || (!hasPagination && value.projection === undefined);
 }
-export const exactTranscriptSelectionMessage = 'messageId cannot be combined with cursor, direction, limit or projection';
+export const exactTranscriptSelectionMessage = 'Exact transcript selection cannot be combined with pagination or another selector';
 
 /** Closed semantic transcript input exposed to PAT/API/SDK callers. */
 export const SessionTranscriptGetPublicInputSchema = lazyZodSchema(() => z.omit(z.strictObject(SessionTranscriptGetInputShape),
-  { projection: true }).check(z.refine(isSessionTranscriptSelectionValid, { message: exactTranscriptSelectionMessage })));
+  { projection: true, localId: true }).check(z.refine(isSessionTranscriptSelectionValid, { message: exactTranscriptSelectionMessage })));
 
 /**
  * Exact public input for the closed external-shareable transcript projection.
  * `cursor: 'tail'` acquires a no-history continuation at the committed Session
  * sequence, with no items. Subsequent reads use the returned opaque cursor.
+ * `localId` selects only the calling plugin's accepted inbound input, with no continuation.
  */
 export const SessionTranscriptGetExternalShareableInputV1Schema = lazyZodSchema(() => z.strictObject({
   sessionId: SessionTranscriptGetInputShape.sessionId,
   projection: SessionTranscriptGetExternalShareableProjectionSchema,
+  localId: SessionTranscriptGetInputShape.localId,
   limit: SessionTranscriptGetInputShape.limit,
   cursor: SessionTranscriptGetInputShape.cursor,
-}));
+}).check(z.refine(isSessionTranscriptSelectionValid, { message: exactTranscriptSelectionMessage })));
 export type SessionTranscriptGetExternalShareableInputV1 = z.infer<
   typeof SessionTranscriptGetExternalShareableInputV1Schema
 >;
 
 const checkExternalShareableProjection = z.superRefine((value: { projection?: string }, context) => {
   if (value.projection !== 'externalShareableV1') return;
-  const allowedKeys = new Set(['sessionId', 'projection', 'cursor', 'limit']);
+  const allowedKeys = new Set(['sessionId', 'projection', 'localId', 'cursor', 'limit']);
   for (const key of Object.keys(value)) {
     if (allowedKeys.has(key)) continue;
     context.addIssue({
