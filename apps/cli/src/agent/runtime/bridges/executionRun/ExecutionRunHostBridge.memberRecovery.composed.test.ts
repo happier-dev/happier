@@ -289,6 +289,7 @@ it.each([
         const agentCall = { authority: 'account_automation' as const, surface: 'agent' as const, runtimeAccountId, serverId: requester.serverId,
           actionCaller: { kind: 'session' as const, sessionId: fixture.session.sessionId, starterDepth: 0, turnDepth: 0 },
           actionRequestAttributionV1: roundRequest };
+        const detachedCall = { surface: 'rpc' as const, authority: 'present_user' as const, runtimeAccountId: requester.accountId };
         const startRound = async () => {
           if (sessionRpc && sessionId) {
             const answer = await sessionRpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_ACTION, {
@@ -331,7 +332,7 @@ it.each([
           }) : actions.executionRunAction!(sessionId, request, {
             requesterWorkAttributionV1: requester,
             ...(sessionId ? { ...agentCall, runtimeAccountContext: agentCall }
-              : { authority: 'present_user' as const, surface: 'rpc' as const }),
+              : { ...detachedCall, runtimeAccountContext: detachedCall }),
           });
         };
         const executeRound = () => ambientAccountId ? runWithScmAccountScope(ambientAccountId, startRound) : startRound();
