@@ -58,12 +58,15 @@ export function ExperimentRunPage(props: Readonly<{
     onPause?: () => void;
     onResume?: () => void;
     onStop?: () => void;
+    /** What the Run waits for before it can go on, in the words of its own page. */
+    hold?: string;
 }>) {
-    const { run, accountLifetime, title, maxTries, spending, originalCommittedRevision, inputs, onMeasure, onAnotherRound, canAnswer, startStatus, project, onOpenSession, onOpenCommit, onOpenReviewHref, onOpenExperiments, steps, stepsUnderTitle, ...page } = props;
+    const { run, accountLifetime, title, maxTries, spending, originalCommittedRevision, inputs, onMeasure, onAnotherRound, canAnswer, startStatus, project, onOpenSession, onOpenCommit, onOpenReviewHref, onOpenExperiments, steps, stepsUnderTitle, hold, ...page } = props;
     const { view: read, experiment, failure } = useExperimentRunView({ run, accountLifetime, title, maxTries, spending, originalCommittedRevision });
     const movedFrom = readExperimentRunMovedFrom(inputs);
     // Another computer has a note of its own that says why the kept version couldn't be measured there.
-    const view = read !== null && movedFrom === null && read.moved?.reason !== undefined ? { ...read, endReason: read.endReason ?? read.moved.reason } : read;
+    const reasoned = read !== null && movedFrom === null && read.moved?.reason !== undefined ? { ...read, endReason: read.endReason ?? read.moved.reason } : read;
+    const view = reasoned !== null && hold !== undefined ? { ...reasoned, hold } : reasoned;
     const question = useExperimentAnswer({ experiment, accountLifetime, canAnswer });
     const workspaceRefs = useWorkspaceRefs();
     // An experiment that an Agent started names only the folder; that folder's Project holds the list it belongs to.

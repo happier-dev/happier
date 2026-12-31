@@ -56,11 +56,14 @@ export const experiments = {
   compareTally: ({ count, best }: Readonly<{ count: number; best: string | null }>) => count === 0 ? "Nothing has been measured yet."
     : count === 1 ? best === null ? "One version, and it isn’t better than today." : `“${best}” is better than today.`
     : best === null ? `${word(count)} versions, and none is better than today.` : `${word(count)} versions. “${best}” is the best.`,
+  /** One was better than today and still missed what was asked, or nobody could decide it. */
+  compareTallyNotKept: ({ count }: Readonly<{ count: number }>) => count === 1 ? "One version, and it wasn’t kept." : `${word(count)} versions, and none was kept.`,
   compareBest: "The best one",
   compareNotBest: "Not the best one",
   compareBestBody: ({ change }: Readonly<{ change: string }>) => `${change} against today.`,
   compareEnd: ({ name }: Named) => `“${name}” is the best one`,
   compareEndNone: "None is better than today",
+  compareEndNotKept: "None was kept",
   chosenOne: "The one you chose",
   notChosen: "Not chosen",
   chosenTally: ({ name }: Named) => `You chose “${name}”.`,
@@ -87,6 +90,7 @@ export const experiments = {
   brokeBody: ({ change }: Readonly<{ change: string }>) => `${change}, but it broke something that must stay.`,
   brokeBodyPlain: "It broke something that must stay.",
   brokeName: ({ name }: Named) => `Broke: ${name}`,
+  notGoodEnough: ({ target }: Readonly<{ target: string }>) => `It isn’t ${target} yet`,
   mustStay: "What must stay",
   notChecked: "Not checked",
   lookYourself: "Look at it yourself.",

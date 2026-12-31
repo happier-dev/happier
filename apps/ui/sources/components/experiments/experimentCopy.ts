@@ -1,6 +1,6 @@
 import { t } from '@/text';
 import { readExperimentAim, readExperimentAimTimes, type ExperimentStartDraft, type ExperimentStartSubject } from './experimentStartDraft';
-import { readExperimentBestValue, type ExperimentCurrentTry, type ExperimentEnd, type ExperimentTry, type ExperimentView } from './experimentView';
+import { hasUnkeptBetterVersion, readExperimentBestValue, type ExperimentCurrentTry, type ExperimentEnd, type ExperimentTry, type ExperimentView } from './experimentView';
 import type { ExperimentReadingProblem } from './experimentViewFromRun';
 
 type Kind = Pick<ExperimentView, 'compared' | 'chosen'>;
@@ -81,7 +81,7 @@ export function describeExperimentHeadline(view: ExperimentView): Readonly<{ sen
         sentence: before === null || best === null ? t('experiments.headlineMeasuring')
             : best !== before ? t(view.end ? 'experiments.headlineBetter' : 'experiments.headlineBetterSoFar', { now: measure.formatBare(best), before: measure.formatSpelled(before) })
             : view.end ? t('experiments.headlineStays', { value: measure.formatSpelled(before) }) : t('experiments.headlineSame', { value: measure.formatSpelled(before) }),
-        tally: view.chosen && bestName !== null ? t('experiments.chosenTally', { name: bestName }) : view.compared ? t('experiments.compareTally', { count: view.tries.length, best: bestName })
+        tally: view.chosen && bestName !== null ? t('experiments.chosenTally', { name: bestName }) : hasUnkeptBetterVersion(view) ? t('experiments.compareTallyNotKept', { count: view.tries.length }) : view.compared ? t('experiments.compareTally', { count: view.tries.length, best: bestName })
             // A try without a number of its own neither helped nor failed to.
             : view.tries.length > 0 && view.tries.every((item) => item.outcome === 'unmeasured') ? t('experiments.tallyNotMeasured')
             : view.tries.length > 0 && view.tries.every((item) => item.outcome === 'unmeasured' || item.outcome === 'unresolved') ? t('experiments.rounds.tallyUnresolved')

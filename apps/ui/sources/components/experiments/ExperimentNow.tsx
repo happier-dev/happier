@@ -9,7 +9,7 @@ import { t } from '@/text';
 
 import { capitalizeExperimentWords, describeExperimentConfirmation, describeExperimentEnd, describeExperimentStage } from './experimentCopy';
 import { ExperimentQuestion } from './ExperimentQuestion';
-import type { ExperimentView } from './experimentView';
+import { hasUnkeptBetterVersion, isExperimentStartUnmeasured, type ExperimentView } from './experimentView';
 import type { ExperimentAnswering } from './useExperimentAnswer';
 
 /** What happens now: the running try, the question after one, the pause, or why it ended. */
@@ -37,15 +37,16 @@ export function ExperimentNow(props: Readonly<{ view: ExperimentView; beside?: b
         const again = view.confirmed === null ? null : describeExperimentConfirmation(view.confirmed, view.confirmedByOwnCheck === true);
         if (view.compared && end !== 'stopped' && end !== 'failed') {
             return <NowLine icon={<Icon name={best && view.confirmed !== 'not_known' ? 'check-circle' : 'minus-circle'} size={ICON_SIZE.sm} color={best && view.confirmed !== 'not_known' ? theme.colors.state.success.foreground : theme.colors.text.secondary} />}
-                title={best ? view.chosen ? t('experiments.chosenTally', { name: best.name }) : t('experiments.compareEnd', { name: best.name }) : t('experiments.compareEndNone')} line={best ? again ?? undefined : t('experiments.endStays')} />;
+                title={best ? view.chosen ? t('experiments.chosenTally', { name: best.name }) : t('experiments.compareEnd', { name: best.name }) : t(hasUnkeptBetterVersion(view) ? 'experiments.compareEndNotKept' : 'experiments.compareEndNone')} line={best ? again ?? undefined : t('experiments.endStays')} />;
         }
         const sure = end === 'reached' && view.confirmed !== 'not_known';
         return (
             <NowLine icon={<Icon name={sure ? 'check-circle' : 'minus-circle'} size={ICON_SIZE.sm} color={sure ? theme.colors.state.success.foreground : theme.colors.text.secondary} />}
-                title={sure && view.measure.target !== null ? capitalizeExperimentWords(view.measure.formatTarget(view.measure.target)) : describeExperimentEnd(end)}
+                title={sure && view.measure.target !== null ? capitalizeExperimentWords(view.measure.formatTarget(view.measure.target)) : view.endReason !== undefined && isExperimentStartUnmeasured(view) ? t('experiments.moved.unmeasured') : describeExperimentEnd(end)}
                 line={best && best.value !== null ? view.confirmed === 'held' && view.confirmedByOwnCheck !== true ? t('experiments.endHeldTwice', { value: view.measure.format(best.value), name: best.name }) : [t('experiments.endBest', { value: view.measure.format(best.value), name: best.name }), ...(again === null ? [] : [again])].join(' ') : view.endReason ?? t('experiments.endStays')} />
         );
     }
+    if (view.hold !== undefined) return <NowLine testID="experiment-hold" icon={<Icon name="clock" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />} title={view.hold} beside={props.beside} />;
     const asked = view.tries.find((item) => item.id === view.asksAfterId);
     if (asked) return <ExperimentQuestion answering={null} problem={null} {...props.question} view={view} item={asked} />;
     const current = view.current ?? readConfirming(view) ?? readNext(view);
@@ -78,9 +79,9 @@ function readNext(view: ExperimentView) {
     return last && !view.compared ? { name: t('experiments.tryNumber', { count: last.order + 1 }), order: last.order + 1, stage: 'queued' as const, readingsDone: 0, readingsTotal: 1 } : null;
 }
 
-function NowLine(props: Readonly<{ icon: React.ReactNode; title: string; line?: string; beside?: boolean; children?: React.ReactNode }>) {
+function NowLine(props: Readonly<{ icon: React.ReactNode; title: string; line?: string; beside?: boolean; children?: React.ReactNode; testID?: string }>) {
     return (
-        <View style={styles.now}>
+        <View testID={props.testID} style={styles.now}>
             <View style={styles.nowMark}>{props.icon}</View>
             <View style={styles.nowWords}>
                 <Text variant="label" emphasis="semiBold" numberOfLines={2}>{props.title}</Text>

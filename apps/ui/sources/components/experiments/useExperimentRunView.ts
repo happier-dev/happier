@@ -41,7 +41,7 @@ export function useExperimentRunView(input: Readonly<{
     const view = React.useMemo(() => experiment === null ? null : readExperimentView(experiment, {
         title, maxTries, paused, ...(spending ? { spending } : {}),
         tryName: (count) => t('experiments.tryNumber', { count }), versionName: (count, revision) => [t('experiments.versionNumber', { count }), revision?.slice(0, 7)].filter(Boolean).join(' · '),
-        unanswered: t('experiments.endNotKnown'), brokeName: (name) => t('experiments.brokeName', { name }), unresolvedName: (name) => t('experiments.rounds.unresolvedName', { name }), target: (comparator, value) => `${t(`experiments.comparators.${comparator}`)} ${value}`,
+        unanswered: t('experiments.endNotKnown'), brokeName: (name) => t('experiments.brokeName', { name }), notGoodEnough: (target) => t('experiments.notGoodEnough', { target }), unresolvedName: (name) => t('experiments.rounds.unresolvedName', { name }), target: (comparator, value) => `${t(`experiments.comparators.${comparator}`)} ${value}`,
         describeUsage, describeUnmeasured, describeReadingProblem: describeExperimentReadingProblem, nothingToCompare: t('experiments.nothingToCompare'),
     }, originalCommittedRevision), [experiment, maxTries, originalCommittedRevision, paused, spending, title]);
     return { view, experiment, failure };

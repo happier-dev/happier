@@ -2416,6 +2416,26 @@ describe('WorkflowRunScreen', () => {
         }
     });
 
+    it.each([
+        ['running', 'running', (machine: string) => t('workflows.run.machineUnavailable', { machine })],
+        ['stopped', 'cancel_requested', (machine: string) => t('workflows.run.stopWhenMachineReconnects', { machine })],
+    ] as const)('says on the page of a %s experiment that its computer is away', async (_, lifecycle, words) => {
+        const run = createWorkflowRunSummaryFixture({ state: 'running', origin: { kind: 'direct' }, machineId: 'machine-1' });
+        const step = createWorkflowInvocationIndexFixture({ runId: run.id, lifecycle });
+        const screen = await renderRunScreen({ run, invocations: [step], definition: { ...DEFINITION, starterOrigin: IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN } });
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId('experiment-page')).not.toBeNull());
+            const line = () => screen.findByTestId('experiment-hold');
+            expect(line() === null).toBe(lifecycle === 'running');
+            await act(async () => recordMachineRequestFailed({ serverId: servedHomeId, accountId: 'account-a', machineId: 'machine-1' }));
+            await vi.waitFor(() => expect(line()).not.toBeNull());
+            const machine = getStorage().getState().machines['machine-1']!;
+            expect(screen.getTextContent()).toContain(words(machine.metadata!.displayName ?? machine.metadata!.host));
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('names an experiment and offers its Stop once while its steps are shown', async () => {
         const run = createWorkflowRunSummaryFixture({ state: 'running', origin: { kind: 'direct' }, availability: { cancel: true, pause: false } });
         const screen = await renderRunScreen({ run, definition: { ...DEFINITION, starterOrigin: IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN } });

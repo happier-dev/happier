@@ -80,6 +80,13 @@ const SCENES: Readonly<Record<string, ExperimentView>> = {
     get moved_same() { return this.moved; },
     get moved_start() { return { ...this.moved!, moved: { value: 2.6, sameAsToday: true } }; },
     moved_unmeasured: { ...base, tries: [], bestId: null, current: null, end: 'failed', moved: { value: null, reason: t('workflows.problem.committedRevisionUnavailable'), sameAsToday: false } },
+    start_unmeasured: { ...base, tries: [], bestId: null, current: null, end: 'failed', endReason: t('experiments.readingProblems.failed', { wrote: null }), moved: { value: null, sameAsToday: false } },
+    compared_none: { ...base, title: 'Which way to load the product page', compared: true, maxTries: null, current: null, end: 'nothing_better', spending: '€0.84 of €6', bestId: null, tries: [
+        { ...pictures, id: 'try-1', order: 1, baseId: null, outcome: 'worse', improved: true, reason: t('experiments.notGoodEnough', { target: 'under 2 s' }), readings: [around(3.4, 'before'), around(3, 'with')] },
+        { ...ready, id: 'try-2', order: 2, baseId: null, value: 1.9, outcome: 'unresolved', improved: true, begunDifferently: false, reason: t('experiments.rounds.unresolvedName', { name: 'Paying with a card works' }), readings: [around(3.4, 'before'), around(1.9, 'with')], mustStay: [{ id: 'pay', name: 'Paying with a card works', state: 'unknown' }] },
+    ] },
+    get away() { return { ...this.running!, current: null, hold: t('workflows.run.machineUnavailable', { machine: 'Shop computer' }) }; },
+    get stopping() { return { ...this.asking!, hold: t('workflows.run.stopWhenMachineReconnects', { machine: 'Shop computer' }) }; },
     get source() { return { ...this.compared!, tries: this.compared!.tries.map((item) => ({ ...item, id: `compare-trials:${item.order}` })), bestId: 'compare-trials:2' }; },
     get reviewing() { return this.ended; },
     get reviewed() { return this.ended; },
@@ -113,7 +120,7 @@ const SOURCE_EXPERIMENT: ExperimentRun = {
     })),
 };
 
-/** Dev-only: the page of one experiment. `?scene=running|asking|unresolved|limit|ended|fell|first|nothing|measuring|compared|compared_reviews|reviewing|reviewed|source|moved|moved_same|moved_start|moved_unmeasured`, `?view=path|list`, `?open=try-3`, `?paused=1`. */
+/** Dev-only: the page of one experiment. `?scene=running|asking|unresolved|limit|ended|fell|first|nothing|measuring|compared|compared_reviews|reviewing|reviewed|source|moved|moved_same|moved_start|moved_unmeasured|start_unmeasured|compared_none|away|stopping`, `?view=path|list`, `?open=try-3`, `?paused=1`. */
 export function ExperimentPageSpecimen(props: Readonly<{ scene?: string; view?: string; open?: string; paused?: boolean; names?: readonly string[] }>) {
     const scene = SCENES[props.scene ?? 'running'] ?? SCENES.running!;
     const view = React.useMemo((): ExperimentView => {
@@ -127,7 +134,7 @@ export function ExperimentPageSpecimen(props: Readonly<{ scene?: string; view?: 
     return (
         <ExperimentPage view={view} tryEvidence={accountLifetime ? { experiment: SOURCE_EXPERIMENT, accountLifetime } : undefined} steps={<View />} onOpenExperiments={() => {}} onBack={() => {}} initialOpenId={props.open}
             messageField={<ExperimentMessageBox value={words} onChangeText={setWords} placeholder={ended ? t('experiments.sayAfter') : t('experiments.sayNext')} agentId="claude" onSend={() => setWords('')} />} onOpenSession={() => {}}
-            note={view.moved ? <ExperimentMovedNote view={view} before={ROUND_BEFORE[props.scene ?? ''] ?? null} /> : undefined}
+            note={view.moved && view.endReason === undefined ? <ExperimentMovedNote view={view} before={ROUND_BEFORE[props.scene ?? ''] ?? null} /> : undefined}
             question={{ onAnswer: setAnswer, answering: answer, problem: null }} more={{ tries: scene.maxTries ?? 12, time: describeExperimentTime(8), onStart: () => {} }}
             reviewByTry={EXPERIMENT_REVIEWS[props.scene ?? '']} onOpenReviewHref={() => {}} onKeep={() => {}} onReview={() => {}} onMeasureAgain={() => {}} onKeepVersion={() => {}} onKeepAnyway={() => {}} onSeeChange={() => {}} onTryDifferently={() => {}} onDontTryAgain={() => {}}
             initialView={props.view === 'list' ? 'list' : 'path' satisfies ExperimentPageView}

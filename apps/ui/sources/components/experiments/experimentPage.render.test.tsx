@@ -87,6 +87,33 @@ describe('the page of one experiment', () => {
         expect(await text('ended')).not.toContain('Go on with');
     });
 
+    it('goes on again after what was kept could not be measured, and says that instead of a failure', async () => {
+        const { ExperimentPageSpecimen } = await import('@/components/dev/experiments/ExperimentPageSpecimen');
+        const page = async (scene: string) => (await renderScreen(<AppPaneProvider><ExperimentPageSpecimen scene={scene} /></AppPaneProvider>));
+        const screen = await page('start_unmeasured');
+        expect(screen.getTextContent()).toContain(t('experiments.moved.unmeasured'));
+        expect(screen.getTextContent()).not.toContain(t('experiments.endFailed'));
+        expect(screen.findByTestId('experiment-more')).not.toBeNull();
+        // The note about the other computer already says it there.
+        const elsewhere = (await page('moved_unmeasured')).getTextContent();
+        expect(elsewhere.split(t('experiments.moved.unmeasured'))).toHaveLength(2);
+    });
+
+    it('never says that nothing was better where a better version could not be kept', async () => {
+        const { ExperimentPageSpecimen } = await import('@/components/dev/experiments/ExperimentPageSpecimen');
+        const text = (await renderScreen(<AppPaneProvider><ExperimentPageSpecimen scene="compared_none" /></AppPaneProvider>)).getTextContent();
+        expect(text).toContain(t('experiments.compareEndNotKept'));
+        expect(text).toContain(t('experiments.compareTallyNotKept', { count: 2 }));
+        expect(text).not.toContain(t('experiments.compareEndNone'));
+    });
+
+    it('asks nothing any more once the Run waits to stop', async () => {
+        const { ExperimentPageSpecimen } = await import('@/components/dev/experiments/ExperimentPageSpecimen');
+        const screen = await renderScreen(<AppPaneProvider><ExperimentPageSpecimen scene="stopping" /></AppPaneProvider>);
+        expect(screen.getTextContent()).toContain(t('workflows.run.stopWhenMachineReconnects', { machine: 'Shop computer' }));
+        expect(screen.findAllByTestId('experiment-continue')).toHaveLength(0);
+    });
+
     it('names the best version and what measuring it again said', async () => {
         const { ExperimentPageSpecimen } = await import('@/components/dev/experiments/ExperimentPageSpecimen');
         const text = (await renderScreen(<AppPaneProvider><ExperimentPageSpecimen scene="ended" /></AppPaneProvider>)).getTextContent();

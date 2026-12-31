@@ -24,7 +24,7 @@ import { ExperimentTryList } from './ExperimentTryList';
 import type { ExperimentAnswering } from './useExperimentAnswer';
 import type { ExperimentReviewByTry, ExperimentReviewHref } from './useExperimentReviews';
 import type { ExperimentTryEvidenceContext } from './useExperimentTryDetail';
-import { listExperimentOpenIds, readExperimentBestValue, resolveExperimentOpenId, type ExperimentEnd, type ExperimentView } from './experimentView';
+import { isExperimentStartUnmeasured, listExperimentOpenIds, readExperimentBestValue, resolveExperimentOpenId, type ExperimentEnd, type ExperimentView } from './experimentView';
 
 /** A phone's page has its own bar: the route's bar above it would be a second Back. */
 const OWN_BAR = Object.freeze({ headerShown: false });
@@ -122,7 +122,7 @@ export function ExperimentPage(props: Readonly<{
 
     const best = readExperimentBestValue(view);
     const keptAnyway = view.tries.some((item) => item.id === view.bestId && item.outcome === 'not_confirmed');
-    const more = props.more && view.end !== null && MORE_ENDS.has(view.end) && !view.compared && view.confirmed !== 'did_not_hold' && view.before.problem === undefined ? props.more : null;
+    const more = props.more && view.end !== null && (MORE_ENDS.has(view.end) || isExperimentStartUnmeasured(view)) && !view.compared && view.confirmed !== 'did_not_hold' && view.before.problem === undefined ? props.more : null;
     // Two ways on share the width of a phone.
     const grow = !beside && more ? styles.grow : undefined;
     /** A Review that is there stands in place of asking for one. */
@@ -161,7 +161,7 @@ export function ExperimentPage(props: Readonly<{
             <Text variant="body" style={[styles.quiet, styles.limitWords]}>{t('experiments.rounds.moreLimit', { count: more.tries, time: more.time })}</Text>
         </View>
     ) : null;
-    const asking = view.asksAfterId !== undefined && view.end === null;
+    const asking = view.asksAfterId !== undefined && view.end === null && view.hold === undefined;
 
     if (!beside) {
         if (openId !== null && header) {

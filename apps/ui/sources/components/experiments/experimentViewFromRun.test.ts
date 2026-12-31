@@ -32,7 +32,7 @@ const revisions = ['a', 'b', 'c', 'd', 'e', 'f'].map((char) => char.repeat(40));
 
 const labels: ExperimentViewLabels = {
     title: 'Checkout experiment', maxTries: 6, paused: false, tryName: (order) => `Try ${order}`,
-    versionName: (order) => `Version ${order}`, brokeName: (name) => `Broke: ${name}`, unresolvedName: (name) => `Nobody knows: ${name}`, unanswered: 'No answer',
+    versionName: (order) => `Version ${order}`, brokeName: (name) => `Broke: ${name}`, notGoodEnough: (target) => `Not yet: ${target}`, unresolvedName: (name) => `Nobody knows: ${name}`, unanswered: 'No answer',
     target: (comparator, value) => `${comparator} ${value}`,
     describeUsage: () => null, describeUnmeasured: ({ reason }) => reason?.code,
     describeReadingProblem: (problem) => JSON.stringify(problem), nothingToCompare: 'Nothing to compare with',
@@ -420,13 +420,13 @@ describe('experiment Run page evidence', () => {
             { label: 'with', value: 1.8, values: [1.81, 1.84] },
             ...(again === null ? [] : [{ label: 'again', value: again, values }]),
         ]);
-        expect(view.tries[1]?.reason).toBe(status === 'not_known' ? 'No answer' : status === 'did_not_hold' ? 'Broke: Checkout latency' : undefined);
+        expect(view.tries[1]?.reason).toBe(status === 'not_known' ? 'No answer' : status === 'did_not_hold' ? 'Not yet: lt 2 s' : undefined);
         expect(view.reached).toBe(status === 'held');
     });
 
     it.each([
         { again: 1.9, confirmed: 'held', reached: true, outcome: 'kept', reason: undefined },
-        { again: 3.9, confirmed: 'did_not_hold', reached: false, outcome: 'not_confirmed', reason: 'Broke: Checkout latency' },
+        { again: 3.9, confirmed: 'did_not_hold', reached: false, outcome: 'not_confirmed', reason: 'Not yet: lt 2 s' },
     ] as const)('reopens the slower version the person kept when confirmation is $confirmed', async ({ again, confirmed, reached, outcome, reason }) => {
         const view = await compare(speed, [3.4, 1.9, 1.8], again, revisions[1]);
         expect(view).toMatchObject({ bestId: 'compare-trials:1', chosen: true, confirmed, reached });
@@ -449,7 +449,7 @@ describe('experiment Run page evidence', () => {
     it('can reopen Today as the explicitly kept version even when its confirmation fails', async () => {
         const view = await compare(speed, [3.4, 1.9, 1.8], 3.6, revisions[0]);
         expect(view).toMatchObject({ bestId: 'compare-trials:0', chosen: true, confirmed: 'did_not_hold', reached: false });
-        expect(view.tries[0]).toMatchObject({ name: 'Today', outcome: 'not_confirmed', value: 3.4, reason: 'Broke: Checkout latency' });
+        expect(view.tries[0]).toMatchObject({ name: 'Today', outcome: 'not_confirmed', value: 3.4, reason: 'Not yet: lt 2 s' });
         expect(view.tries[0]?.readings.at(-1)).toEqual({ label: 'again', value: 3.6, values: [3.6] });
     });
 
@@ -491,7 +491,10 @@ describe('experiment Run page evidence', () => {
             comparator: 'gte', target: '10', unit: 'checkouts/s' } as const;
         const faster = await compare(throughput, [5, 6, 9]);
         expect(faster).toMatchObject({ bestId: null, reached: false, measure: { lowerIsBetter: false } });
-        expect(faster.tries.at(-1)).toMatchObject({ name: 'Rebuilt', value: 9, outcome: 'worse' });
+        expect(faster.tries.at(-1)).toMatchObject({ name: 'Rebuilt', value: 9, outcome: 'worse', reason: `Not yet: ${faster.measure.formatTarget(10)}` });
+        // It was better than today, and what was asked is more.
+        expect(describeExperimentHeadline(faster).tally).toBe(t('experiments.compareTallyNotKept', { count: 2 }));
+        expect(describeExperimentHeadline(equalOrSlower).tally).toBe(t('experiments.compareTally', { count: 2, best: null }));
         const qualifies = await compare(throughput, [5, 6, 11], 12);
         expect(qualifies).toMatchObject({ bestId: 'compare-trials:2', reached: true, confirmed: 'held' });
         expect(qualifies.tries.at(-1)).toMatchObject({ name: 'Rebuilt', value: 11, outcome: 'kept' });
@@ -544,6 +547,20 @@ describe('experiment Run page evidence', () => {
         expect(run.view('running').triesOver).toBeUndefined();
         run.loop({ kind: 'stop_condition', arm: 0 });
         expect(run.view('running')).toMatchObject({ end: null, confirmed: null, triesOver: true, bestId: 'trials:0' });
+    });
+
+    it('shows no try as running once the experiment is over', async () => {
+        const run = improve();
+        const scope = run.frame(0, 'running');
+        await run.admit(scope);
+        run.row('build', scope, { blockKind: 'step', result: { idea: 'Try a cache', change: 'Cache rates', lesson: 'Profile' } });
+        run.row('measure', [...scope, at('repeat-measure', 0)], {}, 'running');
+        expect(run.view('running').current).toMatchObject({ name: 'Try a cache' });
+        for (const state of ['cancelled', 'interrupted'] as const) {
+            const over = run.view(state);
+            expect(over.current, state).toBeNull();
+            expect(over.tries.map(({ name, outcome }) => [name, outcome]), state).toEqual([['Try a cache', 'unmeasured']]);
+        }
     });
 
     it('keeps measuring the second of five readings until the evaluator opens', async () => {

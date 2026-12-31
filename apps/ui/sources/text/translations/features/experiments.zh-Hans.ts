@@ -48,11 +48,13 @@ export const experiments: ExperimentsCopy = {
   compareTally: ({ count, best }) => count === 0 ? "还没有测量。"
     : count === 1 ? best === null ? "只有一个版本，不比今天好。" : `“${best}”比今天好。`
     : best === null ? `${count} 个版本，没有一个比今天好。` : `${count} 个版本，“${best}”最好。`,
+  compareTallyNotKept: ({ count }) => count === 1 ? "只有一个版本，没有保留。" : `${count} 个版本，没有保留任何一个。`,
   compareBest: "最好",
   compareNotBest: "不是最好",
   compareBestBody: ({ change }) => `与今天相比 ${change}。`,
   compareEnd: ({ name }) => `“${name}”最好`,
   compareEndNone: "没有一个比今天好",
+  compareEndNotKept: "没有保留任何一个",
   chosenOne: "你选的",
   notChosen: "未选",
   chosenTally: ({ name }) => `你选了“${name}”。`,
@@ -79,6 +81,7 @@ export const experiments: ExperimentsCopy = {
   brokeBody: ({ change }) => `${change}，但弄坏了必须保留的东西。`,
   brokeBodyPlain: "弄坏了必须保留的东西。",
   brokeName: ({ name }) => `已损坏：${name}`,
+  notGoodEnough: ({ target }) => `还没到：${target}`,
   mustStay: "必须保留的",
   notChecked: "未检查",
   lookYourself: "请自己看一下。",

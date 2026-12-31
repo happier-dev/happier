@@ -48,11 +48,13 @@ export const experiments: ExperimentsCopy = {
   compareTally: ({ count, best }) => count === 0 ? "まだ何も測定していません。"
     : count === 1 ? best === null ? "1バージョンだけで、今日より良くありません。" : `「${best}」は今日より良いです。`
     : best === null ? `${count}バージョンのうち、今日より良いものはありません。` : `${count}バージョンのうち、「${best}」が最良です。`,
+  compareTallyNotKept: ({ count }) => count === 1 ? "1バージョンだけで、残していません。" : `${count}バージョンのうち、残したものはありません。`,
   compareBest: "最良",
   compareNotBest: "最良ではない",
   compareBestBody: ({ change }) => `今日と比べて${change}。`,
   compareEnd: ({ name }) => `「${name}」が最良です`,
   compareEndNone: "今日より良いものはありません",
+  compareEndNotKept: "残したものはありません",
   chosenOne: "選んだもの",
   notChosen: "選んでいません",
   chosenTally: ({ name }) => `「${name}」を選びました。`,
@@ -79,6 +81,7 @@ export const experiments: ExperimentsCopy = {
   brokeBody: ({ change }) => `${change}でしたが、守るべきものが壊れました。`,
   brokeBodyPlain: "守るべきものが壊れました。",
   brokeName: ({ name }) => `壊れたもの：${name}`,
+  notGoodEnough: ({ target }) => `まだ届いていません：${target}`,
   mustStay: "守るべきこと",
   notChecked: "未確認",
   lookYourself: "自分で確かめてください。",

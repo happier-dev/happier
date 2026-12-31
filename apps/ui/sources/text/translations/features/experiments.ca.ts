@@ -51,11 +51,13 @@ export const experiments: ExperimentsCopy = {
   compareTally: ({ count, best }) => count === 0 ? "Encara no s’ha mesurat res."
     : count === 1 ? best === null ? "Una versió, i no és millor que la d’avui." : `«${best}» és millor que la d’avui.`
     : best === null ? `${count} versions, i cap no és millor que la d’avui.` : `${count} versions. «${best}» és la millor.`,
+  compareTallyNotKept: ({ count }) => count === 1 ? "Una versió, i no s’ha conservat." : `${count} versions, i cap no s’ha conservat.`,
   compareBest: "La millor",
   compareNotBest: "No és la millor",
   compareBestBody: ({ change }) => `${change} respecte d’avui.`,
   compareEnd: ({ name }) => `«${name}» és la millor`,
   compareEndNone: "Cap no és millor que la d’avui",
+  compareEndNotKept: "Cap no s’ha conservat",
   chosenOne: "La que has triat",
   notChosen: "No triada",
   chosenTally: ({ name }) => `Has triat «${name}».`,
@@ -82,6 +84,7 @@ export const experiments: ExperimentsCopy = {
   brokeBody: ({ change }) => `${change}, però ha trencat una cosa que ha de continuar igual.`,
   brokeBodyPlain: "Ha trencat una cosa que ha de continuar igual.",
   brokeName: ({ name }) => `Trencat: ${name}`,
+  notGoodEnough: ({ target }) => `Encara no: ${target}`,
   mustStay: "El que ha de continuar igual",
   notChecked: "Sense comprovar",
   lookYourself: "Mira-ho tu.",

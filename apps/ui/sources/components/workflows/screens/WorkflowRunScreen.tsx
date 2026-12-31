@@ -11,6 +11,7 @@ import { readWorkflowRunOwnComputerHours, useWorkflowRunComputerStart, useWorkfl
 import { readWorkflowRunAgainOnNewComputer } from '../presentation/workflowRunComputer';
 import { useManagedMachineInventory } from '@/components/settings/machines/managed/useManagedMachineInventory';
 import { resolveManagedMachineWorkStatus } from '@/components/work/status/resolveWorkStatusTone';
+import { presentWorkflowRunMachineWait } from '@/components/work/status/workflowWorkStatusFacts';
 import { View, type ColorValue } from 'react-native';
 import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import { useDestinationInstanceKey, useDestinationParams, useDestinationRouter, useDestinationVisibility } from '@/components/appShell/workspace/DestinationInstanceHost';
@@ -116,7 +117,7 @@ import {
     type WorkflowRecoveryContinuation,
     type WorkflowRecoveryChoiceHandlers,
 } from '../run/workflowRunDetailPresentation';
-import { isTerminalWorkflowRunState, isWorkflowRunStopPending } from '../presentation/workflowLifecyclePresentation';
+import { describeWorkflowRunState, isTerminalWorkflowRunState, isWorkflowRunStopPending } from '../presentation/workflowLifecyclePresentation';
 import { createWorkflowInvocationStructureProjector, projectUnconfirmedWorkflowWaitReview, projectWorkflowInvocationStructure, resolveWorkflowInvocationBlockContext } from '../run/workflowInvocationStructure';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { hasWorkflowInvocationRequest } from '../run/workflowPermissionRequests';
@@ -3266,6 +3267,11 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     // An experiment is a Run of its starter: its own page stands before the Run's steps, in a whole window.
     const experiment = visibleDefinition?.starterOrigin === IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN
         && requestedInvocationId === null && props.embedded !== true && accountLifetime !== null ? accountLifetime : null;
+    // The Run's own page says these three beside its steps; the page of the experiment says them where it says what happens now.
+    const experimentHold = isTerminalWorkflowRunState(summary.state) ? undefined
+        : isWorkflowRunStopPending({ ...summary, cancelRequested }) ? describeWorkflowRunState(summary, { cancelRequested, machineReachable: runMachineReachable, machineName: runMachineName, machineStatus: runMachineStatus }).label
+        : presentWorkflowRunMachineWait(summary.state, { reachable: runMachineReachable, name: runMachineName, start: computerStart }, summary.startWaitReason)
+            ?? (summary.state === 'running' && runMachineReachable === false && runMachineName ? t('workflows.run.machineUnavailable', { machine: runMachineName }) : undefined);
     const maxTries = Number(visibleAcceptedContext?.inputs?.maxTries);
     return (
         <View
@@ -3274,6 +3280,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
         >
             <WorkflowAccountLifetimeProvider value={accountLifetime}>{experiment === null ? runPage : <ExperimentRunPage
                 run={summary} initialOpenId={firstParam(params.try) ?? undefined} accountLifetime={experiment} title={runTitle.title} steps={runPage} stepsUnderTitle={React.cloneElement(runPage, { underTitle: true })}
+                hold={experimentHold}
                 maxTries={visibleAcceptedContext?.inputs?.mode === 'keep_trying' && Number.isInteger(maxTries) && maxTries > 0 ? maxTries : null}
                 spending={visibleUsageLabel ?? undefined}
                 inputs={visibleAcceptedContext?.inputs ?? {}} startStatus={runAgainStatus} canAnswer={canStop}

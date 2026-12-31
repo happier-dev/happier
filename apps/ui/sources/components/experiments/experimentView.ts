@@ -99,6 +99,8 @@ export type ExperimentView = Readonly<{
     end: ExperimentEnd | null;
     /** Why it had to end early, where the Run says so. */
     endReason?: string;
+    /** What the Run itself waits for before anything here can go on: its computer, or the Stop that was asked for. */
+    hold?: string;
     /** This try is settled, and the next one waits until the person says how it goes on. */
     asksAfterId?: string;
     /** No further try starts; what is left is measuring the best version again. */
@@ -139,4 +141,14 @@ export function resolveExperimentOpenId(view: ExperimentView): string {
 
 export function listExperimentOpenIds(view: ExperimentView): readonly string[] {
     return [EXPERIMENT_BEFORE_ID, ...view.tries.map((item) => item.id), ...(view.current ? [view.current.id] : [])];
+}
+
+/** Versions side by side of which one was better than today, and none was kept: it misses what was asked, or nobody could decide it. */
+export function hasUnkeptBetterVersion(view: Pick<ExperimentView, 'compared' | 'bestId' | 'tries'>): boolean {
+    return view.compared === true && view.bestId === null && view.tries.some((item) => item.improved === true);
+}
+
+/** It ended before its first try, because what the round before kept couldn't be measured. */
+export function isExperimentStartUnmeasured(view: Pick<ExperimentView, 'moved' | 'end'>): boolean {
+    return view.end === 'failed' && view.moved?.value === null;
 }

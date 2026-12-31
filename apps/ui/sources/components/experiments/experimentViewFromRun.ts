@@ -57,6 +57,7 @@ export type ExperimentViewLabels = Readonly<{
     versionName: (order: number, revision: string | undefined) => string;
     /** Says that this no longer works, by the name the person gave it. */
     brokeName: (name: string) => string;
+    notGoodEnough: (target: string) => string;
     /** Says that nobody could tell whether this still works, by the name the person gave it. */
     unresolvedName: (name: string) => string;
     /** Says that the best one was measured again and nobody knows whether it holds. */
@@ -246,6 +247,8 @@ export function readExperimentView(run: ExperimentRun, labels: ExperimentViewLab
     const attempts = compared ? run.attempts.filter((attempt) => attempt !== today
         || attempt === best || (attempt.revision !== undefined && confirmationReadings.has(attempt.revision))) : run.attempts;
     let hadGain = false;
+    // Nothing of a Run that is over still runs, also where its computer has yet to confirm the stop.
+    const goesOn = !isTerminalAutomationRunStateV3(run.state) && (run.state !== 'interrupted' || labels.paused);
     for (const [position, attempt] of attempts.entries()) {
         const id = readExperimentAttemptId(attempt);
         const order = position + 1;
@@ -285,7 +288,7 @@ export function readExperimentView(run: ExperimentRun, labels: ExperimentViewLab
         // Its result is known before the question about it is asked, and stays so while the next try gets ready.
         const asked = attempt.question?.lifecycle === 'waiting_for_review' || attempt.question?.lifecycle === 'completed';
         if (attempt.question?.lifecycle === 'waiting_for_review') asksAfterId = id;
-        if (!asked && (attempt.state === 'queued' || attempt.state === 'running' || attempt.state === 'waiting')) {
+        if (goesOn && !asked && (attempt.state === 'queued' || attempt.state === 'running' || attempt.state === 'waiting')) {
             current = { ...shared, stage: readStage(attempt), readingsDone: measured.length, readingsTotal: Math.max(admitted?.repeats ?? 1, measured.length) };
             continue;
         }
@@ -312,12 +315,14 @@ export function readExperimentView(run: ExperimentRun, labels: ExperimentViewLab
         const unmet = (didNotHold || attempt === keptAttempt || compared)
             // The best one is not broken by being short of the aim: its number says that.
             ? conditions.find((condition) => (condition.id !== primary?.id || !(kept && !compared) || didNotHold) && conditionStatus(condition.id)?.status === 'not_met') : undefined;
+        // The number that counts breaks nothing by falling short: it isn't there yet.
+        const missed = unmet !== undefined && unmet.id === primary?.id && !unmet.mustStay ? toNumber(primary.target) : null;
         const cost = labels.describeUsage(attempt);
         const reason = outcome === 'unmeasured' ? problem(measured.length ? undefined : readReadingProblem(attempt.readings, attempt.measurement, primary, conditions), attempt.measurement) ?? labels.describeUnmeasured(attempt)
             ?? (beforeProblem && measured.length ? labels.nothingToCompare : undefined)
             : outcome === 'broke' && firstBroke ? labels.brokeName(firstBroke.name)
                 : outcome === 'unresolved' ? (candidate ? undefined : labels.describeUnmeasured(attempt)) ?? (firstUnknown ? labels.unresolvedName(firstUnknown.name) : undefined)
-                : unanswered ? labels.unanswered : unmet ? labels.brokeName(unmet.name) : undefined;
+                : unanswered ? labels.unanswered : unmet ? missed !== null ? labels.notGoodEnough(measure.formatTarget(missed)) : labels.brokeName(unmet.name) : undefined;
         values.set(id, { values: measured, value });
         tries.push({
             ...shared, value: outcome === 'unmeasured' ? null : outcome === 'not_confirmed' && !kept ? againValue ?? value : value, outcome,
