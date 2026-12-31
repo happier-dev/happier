@@ -533,7 +533,7 @@ describe('/projects/results', () => {
     function holdReviews(reviews: readonly HeldReview[]) {
         const asked: ReviewListRequestV1[] = [];
         const newest = [...reviews].sort((left, right) => (right.updatedAt ?? 2) - (left.updatedAt ?? 2));
-        answer = (url, init) => {
+        answer = async (url, init) => {
             if (url.pathname !== '/v1/reviews/list' || !init?.body) return null;
             const query = ReviewListHttpBodyV1Schema.parse(JSON.parse(String(init.body)));
             asked.push(query);
@@ -698,7 +698,7 @@ describe('/projects/results', () => {
 
     it('keeps the results when the Reviews could not be read, and reads them again on Retry', async () => {
         fixture.inventory = [document(1, 'Letter')];
-        answer = url => url.pathname === '/v1/reviews/list' ? Response.json({ error: 'internal' }, { status: 500 }) : null;
+        answer = async url => url.pathname === '/v1/reviews/list' ? Response.json({ error: 'internal' }, { status: 500 }) : null;
         const page = await openPage({ serverId: serverId(), sessionId });
         await vi.waitFor(() => expect(page.findHostByTestId('results:stale')).not.toBeNull());
         expect(page.findHostByTestId(row(1))).not.toBeNull();
