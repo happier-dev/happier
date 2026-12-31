@@ -351,7 +351,9 @@ export function registerWorkflowRunStorageRoutes(
                     if (body.expectedRevision !== undefined && body.resolution !== undefined) {
                         return await commitWorkflowInvocationFact({ ...fact, expectedRevision: body.expectedRevision, resolution: body.resolution }, prepareLifecyclePools);
                     }
-                    if (body.parentAttempt === undefined || body.resolution === "root_list_progress") throw new WorkflowRunServiceError("invalid_input");
+                    if (body.parentAttempt === undefined || (body.resolution !== undefined && body.resolution !== "observed_terminal_execution")) {
+                        throw new WorkflowRunServiceError("invalid_input");
+                    }
                     return await commitWorkflowInvocationFact({ ...fact, parentAttempt: body.parentAttempt,
                         ...(body.resolution ? { resolution: body.resolution } : {}),
                         ...(body.frontier ? { frontier: body.frontier } : {}),
