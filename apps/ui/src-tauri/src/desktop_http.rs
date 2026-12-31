@@ -110,6 +110,7 @@ type RequestKey = (String, u64);
 /// A request between its fetch invoke and the end of its body. Dropping `cancel` (by removing the
 /// entry) is the cancellation signal for whichever phase is running.
 struct InFlight {
+    window: String,
     _cancel: oneshot::Sender<()>,
     pending_body: Option<(reqwest::Response, oneshot::Receiver<()>)>,
 }
@@ -279,9 +280,22 @@ impl DesktopHttp {
         self.requests.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    #[cfg(test)]
     pub(crate) async fn fetch(
         &self,
         key: RequestKey,
+        origin: Option<&str>,
+        config: ClientConfig,
+        certificate: Option<(&HomeCertificates, &str)>,
+    ) -> Result<Vec<u8>, String> {
+        let window = key.0.clone();
+        self.fetch_for_window(key, window, origin, config, certificate).await
+    }
+
+    pub(crate) async fn fetch_for_window(
+        &self,
+        key: RequestKey,
+        window: String,
         origin: Option<&str>,
         config: ClientConfig,
         certificate: Option<(&HomeCertificates, &str)>,
@@ -293,7 +307,7 @@ impl DesktopHttp {
         let method = Method::from_bytes(method.as_bytes()).map_err(|error| error.to_string())?;
         let mut headers = request_headers(headers, &method, data.is_some(), origin)?;
         let (cancel, mut cancelled) = oneshot::channel();
-        self.requests().insert(key.clone(), InFlight { _cancel: cancel, pending_body: None });
+        self.requests().insert(key.clone(), InFlight { window, _cancel: cancel, pending_body: None });
 
         let exchange = async {
             let (client, dial_url) = if let Some((certificates, handle)) = certificate {
@@ -375,6 +389,12 @@ impl DesktopHttp {
     pub(crate) fn cancel(&self, key: &RequestKey) {
         self.requests().remove(key);
     }
+
+    /// Ends every in-flight fetch and opened unread body belonging to a destroyed window,
+    /// leaving other windows' requests and the shared HTTP client pools untouched.
+    pub(crate) fn close_window(&self, window: &str) {
+        self.requests().retain(|_, entry| entry.window != window);
+    }
 }
 
 fn request_key<R: Runtime>(webview: &Webview<R>, request_id: u64) -> RequestKey {
@@ -407,7 +427,15 @@ pub async fn desktop_http_fetch<R: Runtime>(
     // Same Origin the renderer's own document has, as a browser fetch would send.
     let origin = resolve_request_origin(request.headers(), || webview.url().ok());
     let certificate = certificate_lease.as_deref().map(|lease| (certificates.inner(), lease));
-    let frame = http.fetch(request_key(&webview, request_id), origin.as_deref(), config, certificate).await?;
+    let frame = http
+        .fetch_for_window(
+            request_key(&webview, request_id),
+            webview.window().label().to_owned(),
+            origin.as_deref(),
+            config,
+            certificate,
+        )
+        .await?;
     Ok(Response::new(frame))
 }
 
@@ -907,6 +935,122 @@ mod tests {
         assert!(body.is_empty());
         assert!(http.requests().is_empty());
         server.join().expect("server");
+    }
+
+    #[test]
+    fn close_window_retires_in_flight_and_unread_bodies_for_closed_window_only() {
+        use std::io::Read as _;
+        use std::net::TcpListener;
+        use std::sync::{Arc, Condvar};
+
+        // Hold an in-flight fetch open until the test confirms window-a's close cancels it.
+        let slow_listener = TcpListener::bind("127.0.0.1:0").expect("bind slow");
+        let slow_url = format!("http://{}/slow", slow_listener.local_addr().expect("addr"));
+        let release_slow = Arc::new((Mutex::new(false), Condvar::new()));
+        let release_slow_server = Arc::clone(&release_slow);
+        let accepted = Arc::new((Mutex::new(false), Condvar::new()));
+        let accepted_server = Arc::clone(&accepted);
+        let slow_server = std::thread::spawn(move || {
+            let (mut stream, _) = slow_listener.accept().expect("accept slow");
+            let mut buf = [0u8; 256];
+            let _ = stream.read(&mut buf);
+            {
+                let (lock, cv) = &*accepted_server;
+                *lock.lock().expect("accepted") = true;
+                cv.notify_all();
+            }
+            let (lock, cv) = &*release_slow_server;
+            let mut done = lock.lock().expect("release");
+            while !*done {
+                done = cv.wait(done).expect("wait");
+            }
+        });
+
+        let (unread_url, unread_server) =
+            serve_once(b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n3\r\nabc\r\n".to_vec());
+        let (other_url, other_server) =
+            serve_once(b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n4\r\nkeep\r\n0\r\n\r\n".to_vec());
+        let (pool_url, pool_server) =
+            serve_once(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok".to_vec());
+
+        let http = Arc::new(DesktopHttp::default());
+        // Exercise distinct webview vs parent window labels (matching HomeCertificates/HomeCertificateSockets).
+        let key_a_unread: RequestKey = ("child-webview-a".into(), 1);
+        let key_a_inflight: RequestKey = ("child-webview-a".into(), 2);
+        let key_b_streamed: RequestKey = ("child-webview-b".into(), 1);
+
+        // Window A opens a streamed body and never reads it.
+        tauri::async_runtime::block_on(http.fetch_for_window(
+            key_a_unread.clone(),
+            "window-a".into(),
+            None,
+            config(&unread_url),
+            None,
+        ))
+        .expect("window-a unread fetch");
+        // Window B opens a streamed body that must survive Window A closing.
+        tauri::async_runtime::block_on(http.fetch_for_window(
+            key_b_streamed.clone(),
+            "window-b".into(),
+            None,
+            config(&other_url),
+            None,
+        ))
+        .expect("window-b streamed fetch");
+
+        // Window A starts an in-flight fetch on a background task.
+        let http_inflight = Arc::clone(&http);
+        let inflight_url = slow_url.clone();
+        let inflight_key = key_a_inflight.clone();
+        let inflight_task = tauri::async_runtime::spawn(async move {
+            http_inflight
+                .fetch_for_window(inflight_key, "window-a".into(), None, config(&inflight_url), None)
+                .await
+        });
+        {
+            let (lock, cv) = &*accepted;
+            let mut ready = lock.lock().expect("accepted wait");
+            while !*ready {
+                ready = cv.wait(ready).expect("wait accepted");
+            }
+        }
+
+        // Destroy Window A: both its unread body and in-flight fetch must be retired.
+        http.close_window("window-a");
+
+        let inflight_outcome = tauri::async_runtime::block_on(inflight_task).expect("join inflight");
+        assert_eq!(inflight_outcome.unwrap_err(), CANCELLED);
+        assert!(tauri::async_runtime::block_on(http.read_body(key_a_unread, |_| Ok(()))).is_err());
+
+        // Window B's opened body remains readable and untouched.
+        let messages = Mutex::new(Vec::<Vec<u8>>::new());
+        tauri::async_runtime::block_on(http.read_body(key_b_streamed, |msg| {
+            messages.lock().expect("messages").push(msg);
+            Ok(())
+        }))
+        .expect("window-b body survives window-a close");
+        let messages = messages.into_inner().expect("messages");
+        assert_eq!(messages.last(), Some(&vec![CHUNK_END]));
+        let bytes: Vec<u8> = messages[..messages.len() - 1]
+            .iter()
+            .flat_map(|m| m[..m.len() - 1].to_vec())
+            .collect();
+        assert_eq!(bytes, b"keep");
+
+        // Shared client pools remain alive for subsequent requests on Window B.
+        let (_, body) = read_full_response(&http, ("window-b".into(), 2), config(&pool_url));
+        assert_eq!(body, b"ok");
+        assert!(http.requests().is_empty());
+
+        {
+            let (lock, cv) = &*release_slow;
+            *lock.lock().expect("release") = true;
+            cv.notify_all();
+        }
+        slow_server.join().expect("slow server");
+        unread_server.join().expect("unread server");
+        other_server.join().expect("other server");
+        pool_server.join().expect("pool server");
     }
 
 }

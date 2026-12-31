@@ -309,6 +309,7 @@ impl FakeWebViewLog {
 
 #[derive(Clone)]
 struct FakeWebViewHost {
+    window_label: String,
     history_error: Arc<Mutex<Option<String>>>,
     current_url_override: Arc<Mutex<Option<String>>>,
     log: FakeWebViewLog,
@@ -330,6 +331,7 @@ struct FakeWebViewHost {
 impl FakeWebViewHost {
     fn new(devtools_supported: bool) -> Self {
         Self {
+            window_label: "main".to_string(),
             history_error: Arc::new(Mutex::new(None)),
             current_url_override: Arc::new(Mutex::new(None)),
             log: FakeWebViewLog::new(),
@@ -381,6 +383,11 @@ impl FakeWebViewHost {
         sink.record_message(message.to_string());
     }
 
+    fn with_window_label(mut self, window_label: &str) -> Self {
+        self.window_label = window_label.to_string();
+        self
+    }
+
     fn with_capture_hook(on_capture: impl Fn() + Send + Sync + 'static) -> Self {
         Self {
             on_capture: Some(Arc::new(on_capture)),
@@ -418,6 +425,10 @@ impl FakeWebViewHost {
 }
 
 impl DesktopBrowserWebViewHost for FakeWebViewHost {
+    fn owner_window_label(&self) -> &str {
+        &self.window_label
+    }
+
     fn create_webview(
         &self,
         view_id: &str,
@@ -3335,4 +3346,65 @@ fn encode_rgba_png_produces_valid_png_with_fast_compression() {
     let png = super::encode_rgba_png(4, 4, &rgba).expect("png encode succeeds");
     assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
     assert_eq!((u32::from_be_bytes(png[16..20].try_into().unwrap()), u32::from_be_bytes(png[20..24].try_into().unwrap())), (4, 4));
+}
+
+#[test]
+fn close_window_disposes_only_destroyed_window_views_and_native_handles() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let host_a = FakeWebViewHost::new(false).with_window_label("window-a");
+    let host_b = FakeWebViewHost::new(false).with_window_label("window-b");
+    let state = DesktopBrowserState::for_test(
+        available_test_availability(),
+        dir.path().to_path_buf(),
+        Box::new(host_a.clone()),
+    );
+
+    assert!(
+        state
+            .open_view_with_host(open_request("view_a_private", "prof_a", "https://example.com/a"), &host_a)
+            .ok,
+        "window-a private-profile view should open"
+    );
+    assert!(
+        state
+            .open_view_with_host(open_request("view_a_shared", "prof_shared", "https://example.com/a2"), &host_a)
+            .ok,
+        "window-a shared-profile view should open"
+    );
+    assert!(
+        state
+            .open_view_with_host(open_request("view_b_shared", "prof_shared", "https://example.com/b"), &host_b)
+            .ok,
+        "window-b shared-profile view should open"
+    );
+    assert_eq!(state.view_count(), 3);
+    assert_eq!(state.profile_count(), 2);
+
+    let key_a_private = super::view_key("browser_session_1", "view_a_private");
+    let key_a_shared = super::view_key("browser_session_1", "view_a_shared");
+    let key_b_shared = super::view_key("browser_session_1", "view_b_shared");
+    assert!(super::native_capture_source(&key_a_private).is_ok());
+    assert!(super::native_capture_source(&key_a_shared).is_ok());
+    assert!(super::native_capture_source(&key_b_shared).is_ok());
+
+    state.close_window("window-a");
+
+    // Window A's views, private profile, and native handles are disposed; shared profile survives for Window B.
+    assert_eq!(state.view_count(), 1);
+    assert_eq!(state.profile_count(), 1);
+    assert!(super::native_capture_source(&key_a_private).is_err());
+    assert!(super::native_capture_source(&key_a_shared).is_err());
+    assert!(!state.read_view_page_info(view_request("view_a_private")).ok);
+    assert!(!state.read_view_page_info(view_request("view_a_shared")).ok);
+
+    // Window B's view and native handle stay alive and operational.
+    assert!(super::native_capture_source(&key_b_shared).is_ok());
+    assert!(state.read_view_page_info(view_request("view_b_shared")).ok);
+    assert!(state.navigate_view(navigate_request("view_b_shared", "https://example.com/b2")).ok);
+
+    // Clean up thread-local native handle for window-b.
+    state.close_window("window-b");
+    assert_eq!(state.view_count(), 0);
+    assert_eq!(state.profile_count(), 0);
+    assert!(super::native_capture_source(&key_b_shared).is_err());
 }

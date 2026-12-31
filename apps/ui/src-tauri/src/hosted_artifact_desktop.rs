@@ -319,6 +319,7 @@ struct RegisteredArtifact {
 #[derive(Clone, Debug)]
 struct HostedArtifactView {
     token: String,
+    owner_window_label: String,
 }
 
 #[derive(Default)]
@@ -3097,9 +3098,8 @@ fn replace_native_view(view_id: String, view: WryHostedArtifactView) {
 
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 fn remove_native_view(view_id: &str) {
-    NATIVE_HOSTED_ARTIFACT_VIEWS.with(|views| {
-        views.borrow_mut().remove(view_id);
-    });
+    let removed = NATIVE_HOSTED_ARTIFACT_VIEWS.with(|views| views.borrow_mut().remove(view_id));
+    drop(removed);
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
@@ -3453,6 +3453,7 @@ pub fn desktop_hosted_artifact_open_view<R: Runtime>(
             request.view_id.clone(),
             HostedArtifactView {
                 token: request.token.clone(),
+                owner_window_label: window.label().to_owned(),
             },
         );
         // Keep registration/view metadata and the native child installation in
@@ -3628,6 +3629,32 @@ pub fn desktop_hosted_artifact_close_view(
     }
 }
 
+impl DesktopHostedArtifactState {
+    /// Retires every hosted Artifact child view owned by a destroyed window, releasing the
+    /// registration write lock before tearing down native WebViews (matching `unregister` and
+    /// `close_view` so custom-protocol readers cannot AB-BA deadlock during WebView drop).
+    pub(crate) fn close_window(&self, window_label: &str) {
+        let view_ids: Vec<String> = {
+            let Ok(mut inner) = self.inner.write() else {
+                return;
+            };
+            let view_ids: Vec<String> = inner
+                .views
+                .iter()
+                .filter(|(_, view)| view.owner_window_label == window_label)
+                .map(|(view_id, _)| view_id.clone())
+                .collect();
+            for view_id in &view_ids {
+                inner.views.remove(view_id);
+            }
+            view_ids
+        };
+        for view_id in &view_ids {
+            remove_native_view(view_id);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3681,6 +3708,7 @@ mod tests {
             "view-retry".to_owned(),
             HostedArtifactView {
                 token: token.to_owned(),
+                owner_window_label: "main".to_owned(),
             },
         );
 
@@ -5399,6 +5427,7 @@ mod tests {
                 "v1".to_string(),
                 HostedArtifactView {
                     token: "hpat_rw".to_string(),
+                    owner_window_label: "main".to_string(),
                 },
             );
         }
@@ -5538,6 +5567,35 @@ mod tests {
         assert_eq!(classify_inbound_host_api_ipc("123"), InboundHostApiIpc::FatalBridgeInvalid);
         assert_eq!(classify_inbound_host_api_ipc(r#"{"a":1} trailing"#), InboundHostApiIpc::FatalBridgeInvalid);
         assert_eq!(classify_inbound_host_api_ipc(r#"{"a":}"#), InboundHostApiIpc::FatalBridgeInvalid);
+    }
+
+    #[test]
+    fn close_window_retires_only_destroyed_window_hosted_views_preserving_other_windows() {
+        let state = DesktopHostedArtifactState::default();
+        {
+            let mut inner = state.inner.write().unwrap();
+            inner.views.insert(
+                "view-a".to_owned(),
+                HostedArtifactView {
+                    token: "hpat_a".to_owned(),
+                    owner_window_label: "window-a".to_owned(),
+                },
+            );
+            inner.views.insert(
+                "view-b".to_owned(),
+                HostedArtifactView {
+                    token: "hpat_b".to_owned(),
+                    owner_window_label: "window-b".to_owned(),
+                },
+            );
+        }
+
+        state.close_window("window-a");
+
+        let inner = state.inner.read().unwrap();
+        assert!(!inner.views.contains_key("view-a"), "destroyed window view must be retired");
+        assert!(inner.views.contains_key("view-b"), "other window view must stay active");
+        assert_eq!(inner.views.get("view-b").unwrap().token, "hpat_b");
     }
 
 }
