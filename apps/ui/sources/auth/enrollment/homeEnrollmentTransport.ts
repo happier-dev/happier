@@ -12,6 +12,7 @@ import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { normalizeAccountDirectoryEndpoint } from '@/sync/domains/accountDirectory/accountDirectoryEndpoint';
 import { isSelectedHomeConnectionAddress } from '@/sync/domains/server/homeAddressSelection';
 import { buildHomeConnectionDescriptorForProfile, getSavedHomeConnectionAddress, getSavedHomeConnectionSnapshot, getServerProfileById, resolveLinkOnlyHomeDescriptor, resolveServerProfileForPortableIdentity } from '@/sync/domains/server/serverProfiles';
+import { isLoopbackServerUrl } from '@/sync/domains/server/url/serverUrlClassification';
 import { createServerFetchAtEndpoint, type ServerResponseRequest } from '@/sync/http/client';
 import { HomeCarrierAuthenticationRefusal, ServerScopedTransportUnavailableError, type HomeCarrier } from '@/sync/runtime/homeCarrier';
 import { acquireEligibleHomeCarrier, readHomeApplicationCarrierEligibility, type HomeCarrierAcquisitionInput } from '@/sync/runtime/homeCarrierPolicy';
@@ -325,11 +326,17 @@ export async function acquireHomeAuthenticationTransport(
     // A Home known only from a link is reached where the link leads, never at the address it merely claims.
     const saved = 'canonicalServerUrl' in target ? getServerProfileById(target.serverIdentityId) : null;
     const linked = saved && resolveLinkOnlyHomeDescriptor(saved);
-    const savedAddress = 'canonicalServerUrl' in target && !linked ? target.savedAddress : undefined;
-    let address = 'runtimeOrigin' in target ? target.runtimeOrigin : transport?.runtimeOrigin || savedAddress;
     const normalizeEndpoint = certificateScope === 'accountService'
         ? normalizeAccountDirectoryEndpoint : approvedApplicationOrigin;
     const canonicalEndpoint = 'canonicalServerUrl' in target ? normalizeEndpoint(target.canonicalServerUrl) : null;
+    // A connection of this device to an HTTPS Home can end at a local listener. Its address says nothing about the
+    // Home and can outlive it, so the Home is reached anew, with its identity checked, and never at that address.
+    const localListener = !('runtimeOrigin' in target) && !!canonicalEndpoint && !!transport?.runtimeOrigin
+        && isLoopbackServerUrl(transport.runtimeOrigin) && isHomeApplicationTransportDowngrade(canonicalEndpoint, transport.runtimeOrigin)
+        && (!saved || !isSelectedHomeConnectionAddress(saved, transport.runtimeOrigin));
+    const suppliedAddress = localListener ? undefined : transport?.runtimeOrigin;
+    const savedAddress = 'canonicalServerUrl' in target && !linked && !localListener ? target.savedAddress : undefined;
+    let address = 'runtimeOrigin' in target ? target.runtimeOrigin : suppliedAddress || savedAddress;
     let checkedOrigin: string | undefined;
     if ('canonicalServerUrl' in target && !address) {
         const profile = resolveServerProfileForPortableIdentity(target.serverIdentityId);
@@ -380,7 +387,8 @@ export async function acquireHomeAuthenticationTransport(
             signal?.throwIfAborted();
             checkedOrigin = acquired.runtimeOrigin;
         }
-        address = checkedOrigin ?? getSavedHomeConnectionAddress(target, target.fallbackAddress);
+        address = checkedOrigin ?? getSavedHomeConnectionAddress(target,
+            target.fallbackAddress ?? (localListener && !linked ? target.savedAddress : undefined));
     }
     if (!address || !normalizeEndpoint(address)) {
         throw new ServerScopedTransportUnavailableError();
@@ -397,7 +405,7 @@ export async function acquireHomeAuthenticationTransport(
     });
     return {
         transport: {
-            ...('runtimeOrigin' in target || transport?.runtimeOrigin || savedAddress || checkedOrigin || address !== target.canonicalServerUrl ? { runtimeOrigin: address } : {}),
+            ...('runtimeOrigin' in target || suppliedAddress || savedAddress || localListener || checkedOrigin || address !== target.canonicalServerUrl ? { runtimeOrigin: address } : {}),
             ...(certificateEndpoint ? { certificateEndpoint } : {}),
         },
         close: certificateEndpoint?.endpoint.release ?? (async () => {}),

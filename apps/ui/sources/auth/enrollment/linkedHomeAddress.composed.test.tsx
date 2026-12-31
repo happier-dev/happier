@@ -15,11 +15,12 @@ import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { AuthProvider, getCurrentAuth } from '@/auth/context/AuthContext';
 import { executeHomeAuthentication } from '@/auth/flows/executeHomeAuthentication';
 import { resolveHomeAuthenticationTarget } from '@/auth/flows/resolveHomeAuthenticationTarget';
+import { acquireHomeAuthenticationTransport } from '@/auth/enrollment/homeEnrollmentTransport';
 import { withHomeAuthenticationTransport } from '@/auth/flows/withHomeAuthenticationTransport';
 import { HappyError } from '@/utils/errors/errors';
 import { readStorageScopeFromEnv, scopedStorageId } from '@/utils/system/storageScope';
 import { primeServerFeaturesSnapshot, probeServerFeaturesAtUrl, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
-import { adoptHomeProfile, consumeWebServerUrlOverrideFromLocation, getAccountServiceEndpointSnapshot, getServerProfileById, readWebServerEntry, resolveHomeCarrierDescriptor, resolveLinkOnlyHomeDescriptor, resolveServerProfileForPortableIdentity, setActiveServerId, setServerProfileIdentityForUrl, upsertServerProfile, type ServerProfile } from '@/sync/domains/server/serverProfiles';
+import { adoptHomeProfile, captureActiveServerRuntimeTarget, consumeWebServerUrlOverrideFromLocation, getAccountServiceEndpointSnapshot, getServerProfileById, publishActiveServerRuntimeOrigin, readWebServerEntry, resolveHomeCarrierDescriptor, resolveLinkOnlyHomeDescriptor, resolveServerProfileForPortableIdentity, setActiveServerId, setServerProfileIdentityForUrl, upsertServerProfile, type ServerProfile } from '@/sync/domains/server/serverProfiles';
 import { getIrohHomeTunnelRuntime, disposeIrohHomeTunnelRuntime } from '@/sync/runtime/nativeIrohTunnels/runtime';
 import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
@@ -627,6 +628,44 @@ it.each(['success', 'typed failure'] as const)('preserves %s when a Home transpo
     } finally {
         reported.mockRestore();
     }
+});
+
+describe('a local address left from an earlier connection to an HTTPS Home', () => {
+    const LEFT = 'http://127.0.0.1:43999';
+
+    it('does not stop a recovery key entered again after signing out, and never receives the proof', async () => {
+        vi.stubGlobal('isTauri', true);
+        const endpointId = 'a'.repeat(64);
+        const direct = 'http://127.0.0.1:43123';
+        getIrohHomeTunnelRuntime({ native: {
+            ensureHomeTunnel: async () => ({ homeServerIdentityId: IDENTITY, homeEndpointId: endpointId, leaseId: IDENTITY,
+                runtimeOrigin: direct, carrier: 'iroh', observedPath: 'relay', startedAtMs: 1 }),
+            releaseHomeTunnel: async () => {},
+        } });
+        answerAsHome(TRUSTED);
+        await save({ ...descriptorOf({ claimed: TRUSTED, leadsTo: TRUSTED }), endpoints: [{ kind: 'iroh', endpointId }] } as never, true);
+        expect(publishActiveServerRuntimeOrigin({ target: captureActiveServerRuntimeTarget(), leaseId: 'app-connection',
+            runtimeOrigin: LEFT, carrier: 'iroh' })).toBe(true);
+        asked = [];
+        vi.mocked(Modal.confirm).mockClear();
+        await mount(<SecretKeyLoginForm />);
+        await fill('restore-manual-secret-input', KEY);
+        await screen!.pressByTestIdAsync('restore-manual-submit');
+        await sent('/v1/auth');
+        expect([...new Set(askedFor('/v1/auth'))]).toEqual([direct]);
+        expect(origins()).not.toContain(LEFT);
+        expect(vi.mocked(Modal.confirm).mock.calls.map(([title]) => title)).not.toContain(t('errors.homeAddressMismatchTitle'));
+    });
+
+    it.each([
+        ['its own address', undefined, TRUSTED],
+        ['the address a link leads to', OTHER, OTHER],
+    ] as const)('is replaced by %s for a Home this device has not saved', async (_name, savedAddress, reached) => {
+        const { transport, close } = await acquireHomeAuthenticationTransport({ serverIdentityId: 'srv_not_saved', canonicalServerUrl: TRUSTED,
+            ...(savedAddress ? { savedAddress } : {}), certificateScope: 'home' }, { runtimeOrigin: LEFT });
+        expect(transport.runtimeOrigin).toBe(reached);
+        await close();
+    });
 });
 
 describe('a sign-in service joined from a mail link that names no address', () => {
