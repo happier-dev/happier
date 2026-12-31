@@ -1,5 +1,5 @@
-import { EXECUTION_RUN_START_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { ExecutionRunStartResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { EXECUTION_RUN_START_ACTION_ID_V1, EXECUTION_RUN_WAIT_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ExecutionRunStartResponseSchema, ExecutionRunWaitResultSchema, type ExecutionRunWaitResult } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { SessionMessageRefV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageRefV1';
@@ -12,6 +12,14 @@ type Turn = Pick<AgentInvocationTurnAdmissionWitness, 'turnId' | 'signal'>;
 
 const messageKey = (ref: SessionMessageRefV1) => JSON.stringify([ref.session.serverId, ref.session.sessionId, ref.messageId]);
 const runKey = (runId: string, terminalOccurrenceId: string) => JSON.stringify([runId, terminalOccurrenceId]);
+
+function readWaitedRunKey(wait: ExecutionRunWaitResult | undefined, runId: unknown, requireReport: boolean): string | undefined {
+  if (!wait?.ok || 'disposition' in wait || wait.status !== 'succeeded') return undefined;
+  const { run, terminalOccurrenceId, latestToolResult } = wait.result;
+  if (run.runId !== runId || !terminalOccurrenceId) return undefined;
+  if (requireReport && (latestToolResult == null || latestToolResult === '' || readRecord(latestToolResult).truncated === true)) return undefined;
+  return runKey(run.runId, terminalOccurrenceId);
+}
 
 export type ReturnedFollowAnswers = ReturnType<typeof createReturnedFollowAnswers>;
 
@@ -26,7 +34,8 @@ export function createReturnedFollowAnswers() {
           const [actionId, input, context] = args;
           const waitsForMessage = actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 && readRecord(input).reply === 'wait';
           const waitsForRun = actionId === EXECUTION_RUN_START_ACTION_ID_V1 && readRecord(input).waitForCompletion === true;
-          const turn = waitsForMessage || waitsForRun ? readTurn() : null;
+          const standaloneWait = actionId === EXECUTION_RUN_WAIT_ACTION_ID_V1;
+          const turn = waitsForMessage || waitsForRun || standaloneWait ? readTurn() : null;
           const signal = turn ? readSignal() : undefined;
           const result = await executor.execute(...args);
           if (!turn || !result.ok || turn.signal?.aborted || context.signal?.aborted || signal?.aborted
@@ -37,13 +46,12 @@ export function createReturnedFollowAnswers() {
             const parsed = SessionMessageSendResultV1Schema.safeParse(result.result);
             if (parsed.success && parsed.data.status === 'replied' && parsed.data.outcome.kind === 'answer'
               && 'messageRef' in parsed.data.outcome) key = messageKey(parsed.data.outcome.messageRef);
+          } else if (standaloneWait) {
+            const parsed = ExecutionRunWaitResultSchema.safeParse(result.result);
+            if (parsed.success) key = readWaitedRunKey(parsed.data, readRecord(input).runId, true);
           } else {
             const parsed = ExecutionRunStartResponseSchema.safeParse(result.result);
-            const wait = parsed.success ? parsed.data.wait : undefined;
-            if (parsed.success && wait?.ok && !('disposition' in wait) && wait.status === 'succeeded'
-              && wait.result.terminalOccurrenceId && wait.result.run.runId === parsed.data.runId) {
-              key = runKey(parsed.data.runId, wait.result.terminalOccurrenceId);
-            }
+            if (parsed.success) key = readWaitedRunKey(parsed.data.wait, parsed.data.runId, false);
           }
           if (key !== undefined) {
             const keys = pending.get(turn.turnId) ?? new Set<string>();

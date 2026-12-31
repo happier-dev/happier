@@ -87,7 +87,8 @@ async function fixture(status: 'completed' | 'failed' | 'cancelled' | 'running' 
     delivery: SessionFollowInputV1Schema.parse({ v: 1, delivery: 'wake',
       original: { sourceSessionId: workerId, sourceTurn: terminalTurn }, event: resolveSessionFollowTurnEventV1(terminalTurn) }) } : null;
   const followDeliveries = admission ? [{ ...admission, userMessageSeq: 1 }] : [];
-  let followedRun: { delivery: ReturnType<typeof SessionFollowInputV1Schema.parse>; update: ReturnType<typeof composeExecutionRunWorkerUpdateV1> } | undefined;
+  const followedRuns: Array<{ localInputId: string; delivery: ReturnType<typeof SessionFollowInputV1Schema.parse>;
+    update: ReturnType<typeof composeExecutionRunWorkerUpdateV1> }> = [];
   const workspaceMetadata = workspace ? createTestMetadata({ path: workspace, host: 'host', machineId: 'worker-machine' }) : undefined;
   const metadata = workspaceMetadata ?? { path: '/worker', host: 'host' };
   const row = createSessionRecordFixture({ id: workerId, seq: 1, encryptionMode,
@@ -212,8 +213,10 @@ async function fixture(status: 'completed' | 'failed' | 'cancelled' | 'running' 
       followObserveRequests.push(request);
       return { ok: true, v: 1, sessionId: 'lead',
         publisherGeneration: acknowledgementState.publisherGeneration, currentSourceSessionIds: [workerId],
-        observations: followedRun ? [{ kind: 'admitted_run_input', destinationSessionId: 'lead', localInputId: 'run-follow-input',
-          delivery: followedRun.delivery, effectiveDelivery: 'wake', workerUpdate: followedRun.update }]
+        observations: followedRuns.length ? followedRuns.map(({ localInputId, delivery, update }) => ({
+          kind: 'admitted_run_input', destinationSessionId: 'lead', localInputId, delivery,
+          effectiveDelivery: 'wake', workerUpdate: update,
+        }))
           : observations.filter(entry => !isSessionFollowFrontierEqualV1(entry.delivered, entry.observed))
           .map(entry => admission ? { kind: 'admitted_input', ...admission,
             sourceSessionId: workerId, destinationSessionId: 'lead', effectiveDelivery: admission.delivery.delivery,
@@ -287,8 +290,9 @@ async function fixture(status: 'completed' | 'failed' | 'cancelled' | 'running' 
   const answers = createReturnedFollowAnswers();
   const makeReconciler = (returnedFollowAnswers = answers) => {
     const reconcile = createSessionFollowContextReconciler({ session, hydrateObservation, returnedFollowAnswers, maxFollowContextUtf8Bytes: 8192 });
-    return (options: Parameters<typeof reconcile>[0]) => reconcile({ ...options, followDeliveries: followedRun
-      ? [{ delivery: followedRun.delivery, localInputId: 'run-follow-input', userMessageSeq: 1 }] : followDeliveries });
+    return (options: Parameters<typeof reconcile>[0]) => reconcile({ ...options, followDeliveries: followedRuns.length
+      ? followedRuns.map(({ delivery, localInputId }, index) => ({ delivery, localInputId, userMessageSeq: index + 1 }))
+      : followDeliveries });
   };
   return { observation, observations, admission, followDeliveries, acknowledgements, acknowledgementState, row, messages, leadMessages, session, makeReconciler,
     artifactWrites,
@@ -299,11 +303,14 @@ async function fixture(status: 'completed' | 'failed' | 'cancelled' | 'running' 
       resolvedSessionTarget: { ok: true, sessionId: workerId, rawSession: row, accountEncryptionCurrentness: null,
         ...(encryptionMode === 'e2ee' ? { mode: 'e2ee', ctx } as const : { mode: 'plain', ctx: null } as const) },
     })),
-    followRun: (state: Pick<Parameters<typeof composeExecutionRunWorkerUpdateV1>[0], 'runId' | 'status'>, terminalEventId: string) => {
+    followRun: (state: Pick<Parameters<typeof composeExecutionRunWorkerUpdateV1>[0], 'runId' | 'status'>, terminalEventId: string, localInputId = 'run-follow-input') => {
       const occurrence = resolveExecutionRunFollowOccurrenceV1({ sessionId: 'lead', runId: state.runId,
         status: state.status, terminalEventId });
-      followedRun = { delivery: SessionFollowInputV1Schema.parse({ v: 1, ...occurrence, delivery: 'wake' }),
+      const entry = { localInputId, delivery: SessionFollowInputV1Schema.parse({ v: 1, ...occurrence, delivery: 'wake' }),
         update: composeExecutionRunWorkerUpdateV1({ sessionId: 'lead', runId: state.runId, status: state.status, canInspect: false }) };
+      const index = followedRuns.findIndex(run => run.localInputId === localInputId);
+      if (index === -1) followedRuns.push(entry);
+      else followedRuns[index] = entry;
     },
     commitEvent: (event: Parameters<ApiSessionClient['enqueueSessionEventCommitted']>[0]) => getWorkerSession().enqueueSessionEventCommitted(event),
     postViaRpc: (report: unknown, callerSessionId?: string, actionRequestId?: string) => getWorkerSession().rpcHandlerManager.invokeLocal('session.update.post', report, {
@@ -530,40 +537,70 @@ describe('session WorkerUpdate producer through Follow', () => {
     expect((await reconcile())?.workerUpdates).toHaveLength(1);
   });
 
-  it('retires a waited Run completion only after its exact result is returned to the Agent', async () => {
+  it.each([
+    { title: 'start and wait in one call', action: 'start', withdrawn: true },
+    { title: 'start and wait in separate calls', action: 'wait', withdrawn: true, secondRun: true },
+    { title: 'a wait followed by an interrupted lead turn', action: 'wait', interrupted: true },
+    { title: 'a wait whose deadline precedes completion', action: 'wait', timeout: true },
+    { title: 'a failed Run', action: 'wait', failed: true },
+    { title: 'a truncated report', action: 'wait', truncated: true },
+    { title: 'no wait', action: 'none' },
+  ] as const)('reconciles the exact Run completion after $title', async row => {
     const f = await fixture('completed');
+    const status = 'failed' in row ? 'failed' : 'succeeded';
     const run = { runId: 'run-1', callId: 'run-call', sidechainId: 'run-call', sessionId: 'lead', depth: 0,
       intent: 'delegate', backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, backendId: 'claude', instructions: '',
       permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
-      status: 'succeeded', startedAtMs: 1, finishedAtMs: 2, notifyParentOnCompletion: true,
-      terminalOccurrenceId: 'run-completion', latestToolResult: { summary: 'The result' } } satisfies ExecutionRunState;
-    const result = await projectExecutionRunGetResponse(run, {}, { projectPublicState: projectExecutionRunPublicState,
-      projectReviewFindings: async () => null });
+      status, startedAtMs: 1, finishedAtMs: 2, notifyParentOnCompletion: true,
+      terminalOccurrenceId: 'run-completion', latestToolResult: { summary: 'The result', ...('truncated' in row ? { truncated: true } : {}) },
+    } satisfies ExecutionRunState;
+    const projectResult = () => projectExecutionRunGetResponse(run, {},
+      { projectPublicState: projectExecutionRunPublicState, projectReviewFindings: async () => null });
     const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
       executionRunStart: async () => ({ runId: run.runId, callId: run.callId, sidechainId: run.sidechainId }),
-      executionRunWait: async () => ({ ok: true, status: 'succeeded', result }),
+      executionRunWait: async () => 'timeout' in row
+        ? { ok: true, status, disposition: 'observation_timeout', runId: run.runId, result: await projectResult(),
+          timeoutMs: 1000, observedAtMs: 1002, deadlineAtMs: 1001 }
+        : { ok: true, status, result: await projectResult() },
       executionRunCheckProtocolV2: async () => ({ ok: true }),
     });
     const actionsSettings = ActionsSettingsV1Schema.parse({ v: 1 });
-    const turn = { turnId: 'lead-turn' };
+    const lead = new AbortController();
+    const turn = { turnId: 'lead-turn', signal: lead.signal };
     const { executeActionByToolName } = createActionToolExecutorBridge({
       executor: f.answers.wrapActionExecutor(executor, () => turn), surface: 'mcp', actionsSettings,
     });
-    const args = { actionId: 'execution.run.start', input: { intent: run.intent, backendTarget: run.backendTarget,
-      instructions: 'Return the result.', permissionMode: run.permissionMode, retentionPolicy: run.retentionPolicy,
-      runClass: run.runClass, ioMode: run.ioMode, waitForCompletion: true } };
-    const returned = await dispatchBuiltInHappierTool({ toolName: 'action_execute', args, sessionId: 'lead', surface: 'mcp',
+    const execute = (args: unknown) => dispatchBuiltInHappierTool({ toolName: 'action_execute', args, sessionId: 'lead', surface: 'mcp',
       actionsSettings, deps: { changeTitle: async () => ({ success: true }), executeActionByToolName } });
-    expect(returned).toMatchObject({ ok: true, result: { wait: { ok: true, status: 'succeeded' } } });
+    const started = await execute({ actionId: 'execution.run.start', input: { intent: run.intent, backendTarget: run.backendTarget,
+      instructions: 'Return the result.', permissionMode: run.permissionMode, retentionPolicy: run.retentionPolicy,
+      runClass: run.runClass, ioMode: run.ioMode, waitForCompletion: row.action === 'start' } });
+    expect(started).toMatchObject({ ok: true, result: { runId: run.runId } });
+    const result = { run: { runId: run.runId, status }, terminalOccurrenceId: run.terminalOccurrenceId, latestToolResult: run.latestToolResult };
+    if (row.action === 'start') {
+      expect(started).toMatchObject({ ok: true, result: { wait: { ok: true, status, result } } });
+    } else if (row.action === 'wait') {
+      expect(await execute({ actionId: 'execution.run.wait', input: { runId: run.runId } })).toMatchObject({
+        ok: true, result: 'timeout' in row ? { disposition: 'observation_timeout', runId: run.runId, result }
+          : { ok: true, status, result },
+      });
+    }
     f.followRun(run, run.terminalOccurrenceId);
+    if ('secondRun' in row) f.followRun({ runId: 'run-2', status: 'succeeded' }, 'second-completion', 'second-run-input');
     const reconcile = () => f.reconcile({ signal: new AbortController().signal, deliveryIntent: 'wake' });
-    expect((await reconcile())?.workerUpdates).toHaveLength(1);
-    f.answers.settleTurn(turn.turnId, true);
+    const readWorkerIds = async () => (await reconcile())?.workerUpdates?.map(update => update.workerId) ?? [];
+    const otherWorkers = 'secondRun' in row ? ['run-2'] : [];
+    expect(await readWorkerIds()).toEqual([run.runId, ...otherWorkers]);
+    if ('interrupted' in row) lead.abort();
+    f.answers.settleTurn(turn.turnId, !('interrupted' in row));
     const prepared = await reconcile();
-    expect(prepared?.withdrawnFollowLocalInputIds).toEqual(['run-follow-input']);
-    expect(prepared?.workerUpdates ?? []).toEqual([]);
-    f.followRun(run, 'another-completion');
-    expect((await reconcile())?.workerUpdates).toHaveLength(1);
+    expect(prepared?.workerUpdates?.map(update => update.workerId) ?? []).toEqual(
+      'withdrawn' in row ? otherWorkers : [run.runId, ...otherWorkers]);
+    if ('withdrawn' in row) {
+      expect(prepared?.withdrawnFollowLocalInputIds).toEqual(['run-follow-input']);
+      f.followRun(run, 'another-completion');
+      expect(await readWorkerIds()).toEqual([run.runId, ...otherWorkers]);
+    }
   });
 
   it.each([true, false])('carries a source-owned terminal issue to the real receiver (restricted=%s)', async restricted => {
