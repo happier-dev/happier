@@ -260,23 +260,103 @@ describe('Design Fill', () => {
     expect(kit.drawn().join(' ')).toContain('Summer launch');
   });
 
-  it('Bulk: creates with a row typed while a file is still being read', async () => {
+  const csvRows = 'headline,subhead\nSpring,Spring details\nSummer,Summer details';
+  const importedRows = [
+    { title: 'Spring', values: { headline: 'Spring', subhead: 'Spring details' } },
+    { title: 'Summer', values: { headline: 'Summer', subhead: 'Summer details' } },
+  ];
+  const manualRows = [{ title: 'Typed by hand', values: { headline: 'Typed by hand' } }];
+  const commitCell = (editor: HTMLInputElement) => act(async () =>
+    editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+
+  it.each([
+    { chrome: 'studio', columns: 'with headline', csv: csvRows },
+    { chrome: 'studio', columns: 'without headline', csv: 'subhead\nSpring details\nSummer details' },
+    { chrome: 'touch', columns: 'with headline', csv: csvRows },
+    { chrome: 'touch', columns: 'without headline', csv: 'subhead\nSpring details\nSummer details' },
+  ] as const)('Bulk ($chrome): submits the typed row after a pending file $columns completes', async ({ chrome, csv }) => {
+    const kit = await mountKit(chrome);
+    await kit.press('Fill');
+    await kit.press('Bulk');
+    const pending = await chooseBulkFile(kit, 'pending.csv');
+    await kit.press('Add row');
+    await kit.press(chrome === 'studio' ? 'Row 1 headline' : 'Select row 1');
+    const editor = () => kit.host.querySelector<HTMLInputElement>('input[aria-label="Row 1 headline"]');
+    await kit.type(editor()!, 'Typed by hand');
+    await act(async () => pending.resolve(csv));
+    const remaining = editor();
+    if (remaining) await commitCell(remaining);
+
+    const create = [...kit.host.querySelectorAll('button')].find(button => /^Create \d+ slides?$/.test(button.textContent!.trim()))!;
+    await act(async () => create.click());
+    expect(kit.applied).toEqual([expect.objectContaining({ rows: manualRows })]);
+  });
+
+  it('Bulk: submits a row committed before a pending file completes', async () => {
     const kit = await mountKit();
     await kit.press('Fill');
     await kit.press('Bulk');
-    const late = await chooseBulkFile(kit, 'late.csv');
+    const pending = await chooseBulkFile(kit, 'pending.csv');
     await kit.press('Add row');
     await kit.press('Row 1 headline');
     const editor = kit.host.querySelector<HTMLInputElement>('input[aria-label="Row 1 headline"]')!;
     await kit.type(editor, 'Typed by hand');
-    await act(async () => editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
-    await act(async () => late.resolve('headline\nFrom the file'));
+    await commitCell(editor);
+    await act(async () => pending.resolve(csvRows));
 
-    expect(kit.drawn().join(' ')).toContain('Typed by hand');
-    await kit.press('One design per row');
-    await kit.press('Create 1 design');
+    await kit.press('Create 1 slide');
+    expect(kit.applied).toEqual([expect.objectContaining({ rows: manualRows })]);
+  });
+
+  it.each([false, true])('Bulk: submits the pending file without typing (added row: %s)', async addRow => {
+    const kit = await mountKit();
+    await kit.press('Fill');
+    await kit.press('Bulk');
+    const pending = await chooseBulkFile(kit, 'pending.csv');
+    if (addRow) await kit.press('Add row');
+    await act(async () => pending.resolve(csvRows));
+
+    await kit.press('Create 2 slides');
+    expect(kit.applied).toEqual([expect.objectContaining({ rows: importedRows })]);
+  });
+
+  it('Bulk: submits a file chosen after typing', async () => {
+    const kit = await mountKit();
+    await kit.press('Fill');
+    await kit.press('Bulk');
+    const pending = await chooseBulkFile(kit, 'pending.csv');
+    await kit.press('Add row');
+    await kit.press('Row 1 headline');
+    const editor = kit.host.querySelector<HTMLInputElement>('input[aria-label="Row 1 headline"]')!;
+    await kit.type(editor, 'Typed by hand');
+    // Moving to the file picker commits the active cell before the new file is picked.
+    const replace = [...kit.host.querySelectorAll('button')].find(button => button.textContent!.trim() === 'Replace file')!;
+    await act(async () => replace.focus());
+    await kit.press('Replace file');
+    const newer = await chooseBulkFile(kit, 'newer.csv');
+    await act(async () => newer.resolve(csvRows));
+    await act(async () => pending.resolve('headline\nEarlier'));
+
+    await kit.press('Create 2 slides');
+    expect(kit.applied).toEqual([expect.objectContaining({ rows: importedRows })]);
+  });
+
+  it('Bulk: submits the mapping changed while a replacement file is being read', async () => {
+    const kit = await mountKit();
+    await kit.press('Fill');
+    await kit.press('Bulk');
+    const original = await chooseBulkFile(kit, 'original.csv');
+    await act(async () => original.resolve('headline\nReviewed'));
+    const pending = await chooseBulkFile(kit, 'pending.csv');
+    await kit.press('Parameter for headline');
+    const subhead = [...kit.host.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')]
+      .find(option => option.querySelector('.t')?.textContent === 'Subhead')!;
+    await act(async () => subhead.click());
+    await act(async () => pending.resolve('headline\nFrom the file'));
+
+    await kit.press('Create 1 slide');
     expect(kit.applied).toEqual([expect.objectContaining({
-      rows: [expect.objectContaining({ values: { headline: 'Typed by hand' } })],
+      rows: [{ title: 'Reviewed', values: { subhead: 'Reviewed' } }],
     })]);
   });
 

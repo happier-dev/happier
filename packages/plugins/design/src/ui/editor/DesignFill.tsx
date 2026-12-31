@@ -578,6 +578,7 @@ export function createDesignFillDraft() {
   const listeners = new Set<() => void>();
   let parameters: DesignWorkV1['parameters'];
   let bulkFileRead: Promise<string> | undefined;
+  const cancelBulkFileRead = () => { bulkFileRead = undefined; };
   const set = (fields: Partial<FillDraft>) => {
     draft = { ...draft, ...fields };
     for (const listener of listeners) listener();
@@ -615,6 +616,7 @@ export function createDesignFillDraft() {
       }
     },
     clearBulkImportProblem: () => setBulkImportProblem(null),
+    cancelBulkFileRead,
     async readBulkFile(file: File, load: LoadBulkRows) {
       const read = file.text();
       bulkFileRead = read;
@@ -625,11 +627,11 @@ export function createDesignFillDraft() {
       else reportBulkImportProblem(result.error);
     },
     pasteBulkRows(text: string, load: LoadBulkRows) {
-      bulkFileRead = undefined;
+      cancelBulkFileRead();
       loadBulkRows(text, say('plugins.design.ui.pastedRows', 'Pasted rows'), load);
     },
     clearBulk() {
-      bulkFileRead = undefined;
+      cancelBulkFileRead();
       set({ bulk: null, submitted: undefined });
     },
     reconcile(next: DesignWorkV1['parameters'], edits: readonly DesignLayerEditV1[] = []) {
@@ -692,15 +694,15 @@ export function createDesignFillDraft() {
         if (read?.request === request) set({ imageRead: { ...read, status: 'failed' } });
       });
     },
-    /** A row the person edits replaces a file that is still being read. */
+    /** Changing rows or their mapping replaces a file that is still being read. */
     editBulkRows(bulk: BulkState) {
-      bulkFileRead = undefined;
+      cancelBulkFileRead();
       set({ bulk });
     },
     replaceBulkPicture(index: number, column: string, file: File) {
       const bulk = draft.bulk;
       if (!bulk || draft.creating || (bulk.pictureRead && !bulk.pictureRead.failed)) return;
-      bulkFileRead = undefined;
+      cancelBulkFileRead();
       const read = { index, column };
       set({ bulk: { ...bulk, pictureRead: read } });
       void file.arrayBuffer().then(bytes => {
@@ -825,7 +827,7 @@ function useBulk(work: DesignWorkV1, media: DesignParameterMedia | undefined, dr
   const pictureStatus = bulk?.pictureRead;
   const readingPicture = !!pictureStatus && !pictureStatus.failed;
   const map = (column: string, key: string | null) => {
-    if (!bulk || draft.getSnapshot().creating) return;
+    if (!bulk || draft.getSnapshot().creating || bulk.mapping[column] === key) return;
     setOverrides(null);
     const mapping = Object.fromEntries(
       Object.entries(bulk.mapping).map(([name, mapped]) => [
@@ -834,11 +836,11 @@ function useBulk(work: DesignWorkV1, media: DesignParameterMedia | undefined, dr
       ] as const),
     );
     const read = bulk.pictureRead;
-    draft.set({ bulk: {
+    draft.editBulkRows({
       ...bulk,
       mapping,
       pictureRead: read && mapping[read.column] === bulk.mapping[read.column] ? read : undefined,
-    } });
+    });
   };
   const addRow = () => {
     if (draft.getSnapshot().creating) return;
@@ -1237,6 +1239,7 @@ function BulkTable(props: BulkPictureControls & {
   formatParameters: readonly DesignParameterV1[];
   selected: number;
   onSelect: (index: number) => void;
+  onCellChange: () => void;
   onEdit: (index: number, column: string, value: string) => void;
   onAddRow: () => void;
   outcomes: BulkOutcomes | undefined;
@@ -1312,12 +1315,10 @@ function BulkTable(props: BulkPictureControls & {
                   value={editing.draft}
                   disabled={props.creating}
                   autoFocus
-                  onChange={(event) =>
-                    setEditing({
-                      ...editing,
-                      draft: event.target.value,
-                    })
-                  }
+                  onChange={(event) => {
+                    props.onCellChange();
+                    setEditing({ ...editing, draft: event.currentTarget.value });
+                  }}
                   onBlur={commit}
                   onKeyDown={(event) => {
                     if (event.key === 'Enter') commit();
@@ -1397,6 +1398,7 @@ function BulkPhoneCells(props: BulkPictureControls & {
   mapping: DesignBulkMapping;
   record: DesignBulkRecord;
   row: DesignBulkRow | undefined;
+  onCellChange: () => void;
   onEdit: (index: number, column: string, value: string) => void;
 }) {
   const { index, mapping, record, onEdit } = props;
@@ -1411,6 +1413,7 @@ function BulkPhoneCells(props: BulkPictureControls & {
       return <label key={column} className="dcf-fld">
         <span className="l">{column}</span>
         <input className="dcf-in" aria-label={say('plugins.design.ui.row3', 'Row {value} {column}', { value: index + 1, column })} defaultValue={text}
+          onChange={props.onCellChange}
           onBlur={event => commit(event.currentTarget.value)}
           onKeyDown={event => {
             if (event.key !== 'Enter') return;
@@ -2002,7 +2005,7 @@ export function DesignFill(props: {
                 ) : null}
                 {phoneRecord && bulk.bulk ? <BulkPhoneCells key={selected} index={selected}
                   {...bulkPictureControls} mapping={bulk.bulk.mapping} record={phoneRecord}
-                  row={bulk.entryAt(selected)?.row} onEdit={bulk.edit} /> : null}
+                  row={bulk.entryAt(selected)?.row} onCellChange={draft.cancelBulkFileRead} onEdit={bulk.edit} /> : null}
                 <BulkSourceCard bulk={bulk.bulk} fillDraft={draft} problem={fill.bulkImportProblem} onLoad={loadBulk} compact />
                 {askAgent}
                 <div className="dcf-acts">{addRow}</div>
@@ -2125,6 +2128,7 @@ export function DesignFill(props: {
             formatParameters={formatParameters}
             selected={selected}
             onSelect={setSelected}
+            onCellChange={draft.cancelBulkFileRead}
             onEdit={bulk.edit}
             onAddRow={bulk.addRow}
           />
