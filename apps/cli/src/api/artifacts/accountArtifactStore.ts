@@ -1075,8 +1075,7 @@ export function createAccountArtifactStore(params: Readonly<{
       if (waiting.success) throw new ArtifactEncryptionMaterialUnavailableError({ phase: 'artifacts.read', errorClass: 'Error',
         errorCode: ARTIFACT_ENCRYPTION_MATERIAL_UNAVAILABLE, httpStatus: response.status, nativeErrorReason: waiting.data.reason });
     }
-    if (response.status !== 429 && response.status !== 503
-      && response.data && typeof response.data === 'object' && Reflect.get(response.data, 'error') === 'artifact_content_unavailable') {
+    if (response.data && typeof response.data === 'object' && Reflect.get(response.data, 'error') === 'artifact_content_unavailable') {
       throw new ArtifactEncryptionMaterialUnavailableError();
     }
     if (response.status < 200 || response.status >= 300) throw carryServerRetryAfter(
