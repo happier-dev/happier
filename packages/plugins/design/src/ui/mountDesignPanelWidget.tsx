@@ -1202,7 +1202,7 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
                 improveSetup={candidate => improveSetup({ ref: { serverId: candidate.ref.serverId, artifactId: candidate.ref.artifactId },
                     revision: async () => candidate.ref.revision, frameId: candidate.frameId, name: candidate.opened.title || `Variant ${candidate.index + 1}`,
                     ...(engines[candidate.index] === undefined ? {} : { drewWith: engines[candidate.index] }) })}
-                regenerate={() => start(designPanelRegenerationInput(accepted, session.sessionId))} />);
+                regenerate={() => startControl('regenerate', () => start(designPanelRegenerationInput(accepted, session.sessionId)))} />);
         }
         async function recoverCandidate(original: DesignPanelVariantRef, displayed: DisplayedDesignRevision) {
             if (!sameDesignRevision(original.revision, displayed.revision)) {

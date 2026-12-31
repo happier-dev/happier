@@ -641,6 +641,43 @@ describe('mounted Design panel result', () => {
         expect(new Set(starts.map(({ runId }) => runId)).size).toBe(starts.length);
     });
 
+    it('admits one card regeneration while its start is pending', async () => {
+        const engine = { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } };
+        const retained = get({ finished: true, inputs: {
+            request: { brief: 'Explain the plans', references: [] }, engines: [engine], judgeSelection: [],
+            target: { ref: { serverId: centered.serverId, artifactId: centered.artifactId }, revision: centered.revision,
+                frames: [{ frameId: 'f1', frameRevision: 3 }] },
+        }, output: { variants: [candidate(0, centered)] } });
+        const release = Promise.withResolvers<{ kind: 'started' }>();
+        const start = vi.fn(() => release.promise);
+        const context = {
+            plugin: { id: DESIGN_PLUGIN_ID, version: '0.0.0' }, signal: new AbortController().signal,
+            sessionTargetsV1: { targets: [session] },
+            accountScope: { serverId: session.serverId, accountId: 'account-a' },
+            services: { actions: { async execute(id: string) {
+                if (id === 'session.board.get') return { layout: null };
+                expect(id).toBe(WORKFLOW_RUN_START_ACTION_ID_V1);
+                return start();
+            } } },
+        } as unknown as PluginAccountActionContext;
+        const panel = await fixture(async (id, value) => {
+            if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) return retained;
+            if (id === 'discussion.list') return { discussions: [], nextCursor: null };
+            expect(id).toBe(DESIGN_ACTION_IDS.panelStart);
+            return designPanelStartAction.run(value, context);
+        });
+        async function regenerate() {
+            if (!panel.button('Regenerate')) await act(async () => panel.button('More').click());
+            await act(async () => panel.button('Regenerate').click());
+        }
+        await regenerate();
+        await regenerate();
+        expect.soft(start).toHaveBeenCalledTimes(1);
+        await act(async () => release.resolve({ kind: 'started' }));
+        await regenerate();
+        expect(start).toHaveBeenCalledTimes(2);
+    });
+
     it.each(['displayed read', 'Details opening', 'Details refusal', 'immediate open'] as const)(
         'keeps the newer pick after %s for another design', async completion => {
         const release = Promise.withResolvers<void>();
