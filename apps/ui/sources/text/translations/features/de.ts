@@ -20668,7 +20668,7 @@ const shareSheetTranslations = { de: {
             title: "Ordnerfreigabe",
             description: "Alles in diesem Ordner, jetzt und später. Was später hinzukommt, wird genauso geteilt.",
             levels: { canEdit: "Kann bearbeiten", admin: "Admin" },
-            help: { view: "alles darin öffnen und Kommentare hinzufügen", edit: "alles darin ändern", admin: "alles darin ändern und die Freigabe verwalten" },
+            help: { view: "alles darin öffnen, kommentieren und Workflows darin auf dem eigenen Rechner ausführen", edit: "alles darin ändern", admin: "alles darin ändern und die Freigabe verwalten" },
             notes: { higherWins: "Jedes Element gibt Personen die hier genannte Rolle. Ist ein Element breiter geteilt, gilt die höhere Rolle.", sealed: "Von diesem Gerät im Hintergrund mit dem Schlüssel jeder Person versiegelt." },
             via: ({ name }) => `Über ${name}`,
             viaHidden: "Über einen Ordner, den du nicht öffnen kannst",

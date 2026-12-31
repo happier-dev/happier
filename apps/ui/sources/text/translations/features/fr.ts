@@ -20944,7 +20944,7 @@ const shareSheetTranslations = { fr: {
             title: "Partage du dossier",
             description: "Tout ce qui est dans ce dossier, maintenant et plus tard. Ce qui est ajouté ensuite est partagé de la même façon.",
             levels: { canEdit: "Peut modifier", admin: "Admin" },
-            help: { view: "ouvrir tout ce qu’il contient et ajouter des commentaires", edit: "modifier tout ce qu’il contient", admin: "modifier tout ce qu’il contient et gérer le partage" },
+            help: { view: "ouvrir et commenter tout ce qu’il contient, et lancer ses workflows sur sa propre machine", edit: "modifier tout ce qu’il contient", admin: "modifier tout ce qu’il contient et gérer le partage" },
             notes: { higherWins: "Chaque élément donne aux personnes le rôle indiqué ici. Partagé plus largement sur un élément, le rôle le plus élevé l’emporte.", sealed: "Scellé avec la clé de chaque personne par cet appareil, en arrière-plan." },
             via: ({ name }) => `Via ${name}`,
             viaHidden: "Via un dossier que vous ne pouvez pas ouvrir",

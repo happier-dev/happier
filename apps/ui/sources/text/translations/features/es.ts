@@ -20806,7 +20806,7 @@ const shareSheetTranslations = { es: {
             title: "Compartir carpeta",
             description: "Todo lo que hay en esta carpeta, ahora y después. Lo que se añada después se comparte igual.",
             levels: { canEdit: "Puede editar", admin: "Administrador" },
-            help: { view: "abrir todo lo que contiene y añadir comentarios", edit: "cambiar todo lo que contiene", admin: "cambiar todo lo que contiene y gestionar el uso compartido" },
+            help: { view: "abrir y comentar todo lo que contiene, y ejecutar sus flujos de trabajo en su propia máquina", edit: "cambiar todo lo que contiene", admin: "cambiar todo lo que contiene y gestionar el uso compartido" },
             notes: { higherWins: "Cada elemento da a las personas el rol indicado aquí. Si un elemento se comparte más, gana el rol más alto.", sealed: "Sellado con la clave de cada persona por este dispositivo, en segundo plano." },
             via: ({ name }) => `Vía ${name}`,
             viaHidden: "Vía una carpeta que no puedes abrir",

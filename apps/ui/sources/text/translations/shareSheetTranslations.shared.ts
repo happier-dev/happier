@@ -266,7 +266,7 @@ export const shareSheetTranslationsEnglish = { en: {
             title: "Folder sharing",
             description: "Everything in this folder, now and later. Anything added later is shared the same way.",
             levels: { canEdit: "Can edit", admin: "Admin" },
-            help: { view: "open everything in it and add comments", edit: "change everything in it", admin: "change everything in it and manage sharing" },
+            help: { view: "open everything in it, add comments, and run its workflows on their own machine", edit: "change everything in it", admin: "change everything in it and manage sharing" },
             notes: { higherWins: "Each item gives people the role named here. Shared more widely on an item, the higher role wins.", sealed: "Sealed to each person’s key by this device, in the background." },
             via: ({ name }) => `Via ${name}`,
             viaHidden: "Via a folder you can’t open",

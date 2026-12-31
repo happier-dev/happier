@@ -20899,7 +20899,7 @@ const shareSheetTranslations = { pl: {
             title: "Udostępnianie folderu",
             description: "Wszystko w tym folderze, teraz i później. To, co zostanie dodane później, jest udostępniane tak samo.",
             levels: { canEdit: "Może edytować", admin: "Administrator" },
-            help: { view: "otwierać wszystko w środku i dodawać komentarze", edit: "zmieniać wszystko w środku", admin: "zmieniać wszystko w środku i zarządzać udostępnianiem" },
+            help: { view: "otwierać i komentować wszystko w środku oraz uruchamiać workflow na własnej maszynie", edit: "zmieniać wszystko w środku", admin: "zmieniać wszystko w środku i zarządzać udostępnianiem" },
             notes: { higherWins: "Każdy element daje osobom rolę podaną tutaj. Gdy element jest udostępniony szerzej, wygrywa wyższa rola.", sealed: "Zapieczętowane kluczem każdej osoby przez to urządzenie, w tle." },
             via: ({ name }) => `Przez ${name}`,
             viaHidden: "Przez folder, którego nie możesz otworzyć",
