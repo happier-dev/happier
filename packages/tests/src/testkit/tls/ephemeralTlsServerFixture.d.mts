@@ -14,6 +14,8 @@ export declare function createEphemeralTlsServerFixture(
     additionalDnsNames?: readonly string[];
     additionalIpAddresses?: readonly string[];
     usage?: 'server' | 'client';
+    /** RSA with 2048 bits when absent. */
+    keys?: 'P-384';
   }>,
 ): Promise<EphemeralTlsServerFixture>;
 

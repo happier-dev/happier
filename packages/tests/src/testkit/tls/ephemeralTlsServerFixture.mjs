@@ -33,6 +33,7 @@ const RSA_KEY_ALGORITHM = Object.freeze({
   publicExponent: new Uint8Array([1, 0, 1]),
   hash: 'SHA-256',
 });
+const P384_KEY_ALGORITHM = Object.freeze({ name: 'ECDSA', namedCurve: 'P-384', hash: 'SHA-384' });
 
 /** A positive random serial, in hexadecimal: keychains drop a certificate whose issuer and serial they already hold. */
 export function certificateSerialNumber() {
@@ -42,9 +43,9 @@ export function certificateSerialNumber() {
   return bytes.toString('hex');
 }
 
-async function generateKeyPair(crypto) {
+async function generateKeyPair(crypto, algorithm) {
   const keys = await crypto.subtle.generateKey(
-    RSA_KEY_ALGORITHM,
+    algorithm,
     true,
     ['sign', 'verify'],
   );
@@ -78,12 +79,13 @@ export async function createEphemeralTlsServerFixture(input = {}) {
   try {
     await chmod(directoryPath, PRIVATE_DIRECTORY_MODE);
     const crypto = cryptoProvider.get();
+    const algorithm = input.keys === 'P-384' ? P384_KEY_ALGORITHM : RSA_KEY_ALGORITHM;
     const dnsNames = normalizeAdditionalDnsNames(
       input.additionalDnsNames ?? [],
     );
     const [caKeys, leafKeys] = await Promise.all([
-      generateKeyPair(crypto),
-      generateKeyPair(crypto),
+      generateKeyPair(crypto, algorithm),
+      generateKeyPair(crypto, algorithm),
     ]);
     const now = Date.now();
     const notBefore = new Date(now - 60_000);
@@ -93,7 +95,7 @@ export async function createEphemeralTlsServerFixture(input = {}) {
       name: CA_NAME,
       notBefore,
       notAfter,
-      signingAlgorithm: RSA_KEY_ALGORITHM,
+      signingAlgorithm: algorithm,
       keys: caKeys,
       extensions: [
         new BasicConstraintsExtension(true, 0, true),
@@ -114,7 +116,7 @@ export async function createEphemeralTlsServerFixture(input = {}) {
       issuer: CA_NAME,
       notBefore,
       notAfter,
-      signingAlgorithm: RSA_KEY_ALGORITHM,
+      signingAlgorithm: algorithm,
       publicKey: leafKeys.publicKey,
       signingKey: caKeys.privateKey,
       extensions: [

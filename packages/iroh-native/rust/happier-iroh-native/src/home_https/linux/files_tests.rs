@@ -2,8 +2,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use aws_lc_rs::signature::{UnparsedPublicKey, ECDSA_P256_SHA256_ASN1};
-use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, DnType, IsCa, KeyPair, PublicKeyData};
+use aws_lc_rs::signature::{UnparsedPublicKey, ECDSA_P256_SHA256_ASN1, ECDSA_P384_SHA384_ASN1};
+use rcgen::{
+    BasicConstraints, CertificateParams, CertifiedIssuer, DnType, IsCa, KeyPair, PublicKeyData, SignatureAlgorithm,
+    PKCS_ECDSA_P256_SHA256, PKCS_ECDSA_P384_SHA384,
+};
 use rustls::SignatureScheme;
 
 use super::{acquire, paths, reference};
@@ -30,6 +33,7 @@ impl Drop for Folder {
 struct Person {
     folder: Folder,
     authority: CertifiedIssuer<'static, KeyPair>,
+    keys: &'static SignatureAlgorithm,
 }
 
 fn named(name: &str) -> CertificateParams {
@@ -39,11 +43,11 @@ fn named(name: &str) -> CertificateParams {
 }
 
 impl Person {
-    fn new() -> Self {
+    fn new(keys: &'static SignatureAlgorithm) -> Self {
         let mut params = named("Fixture authority");
         params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
-        let authority = CertifiedIssuer::self_signed(params, KeyPair::generate().unwrap()).unwrap();
-        Self { folder: Folder::new(), authority }
+        let authority = CertifiedIssuer::self_signed(params, KeyPair::generate_for(keys).unwrap()).unwrap();
+        Self { folder: Folder::new(), authority, keys }
     }
 
     fn write(&self, name: &str, contents: &str) -> PathBuf {
@@ -54,7 +58,7 @@ impl Person {
 
     /// The certificate with its authority, and the key, as a person receives them.
     fn identity(&self, name: &str, valid_for: Duration) -> (PathBuf, PathBuf, Vec<u8>) {
-        let key = KeyPair::generate().unwrap();
+        let key = KeyPair::generate_for(self.keys).unwrap();
         let mut params = named(name);
         let start = SystemTime::now() - Duration::from_secs(7_200);
         params.not_before = start.into();
@@ -79,25 +83,30 @@ fn choose(files: &[&Path]) -> Result<String, IdentityError> {
 
 #[test]
 fn signs_with_the_key_of_the_persons_own_certificate_in_any_file_order() {
-    let person = Person::new();
-    let (chain, key, public_key) = person.identity("Ana; laptop", DAY);
-    for files in [[&chain, &key], [&key, &chain]] {
-        let files = files.map(|path| path.as_path());
-        assert_eq!(choose(&files), Ok("Ana; laptop".into()));
-        let chosen = paths(&reference(&files.map(Path::to_path_buf)).unwrap()).unwrap();
-        assert_eq!(chosen, files);
-        let identity = acquire(&chosen).unwrap_or_else(|error| panic!("{error}"));
-        assert_eq!(identity.chain.len(), 2);
-        let signature = (identity.sign)(SignatureScheme::ECDSA_NISTP256_SHA256, b"transcript").unwrap();
-        UnparsedPublicKey::new(&ECDSA_P256_SHA256_ASN1, &public_key).verify(b"transcript", &signature).unwrap();
+    for (keys, scheme, verifier) in [
+        (&PKCS_ECDSA_P256_SHA256, SignatureScheme::ECDSA_NISTP256_SHA256, &ECDSA_P256_SHA256_ASN1),
+        (&PKCS_ECDSA_P384_SHA384, SignatureScheme::ECDSA_NISTP384_SHA384, &ECDSA_P384_SHA384_ASN1),
+    ] {
+        let person = Person::new(keys);
+        let (chain, key, public_key) = person.identity("Ana; laptop", DAY);
+        for files in [[&chain, &key], [&key, &chain]] {
+            let files = files.map(|path| path.as_path());
+            assert_eq!(choose(&files), Ok("Ana; laptop".into()));
+            let chosen = paths(&reference(&files.map(Path::to_path_buf)).unwrap()).unwrap();
+            assert_eq!(chosen, files);
+            let identity = acquire(&chosen).unwrap_or_else(|error| panic!("{error}"));
+            assert_eq!(identity.chain.len(), 2);
+            let signature = (identity.sign)(scheme, b"transcript").unwrap();
+            UnparsedPublicKey::new(verifier, &public_key).verify(b"transcript", &signature).unwrap();
+        }
+        let one = person.write("both.pem", &(fs::read_to_string(&key).unwrap() + &fs::read_to_string(&chain).unwrap()));
+        assert_eq!(choose(&[&one]), Ok("Ana; laptop".into()));
     }
-    let one = person.write("both.pem", &(fs::read_to_string(&key).unwrap() + &fs::read_to_string(&chain).unwrap()));
-    assert_eq!(choose(&[&one]), Ok("Ana; laptop".into()));
 }
 
 #[test]
 fn says_what_is_wrong_with_the_chosen_files() {
-    let person = Person::new();
+    let person = Person::new(&PKCS_ECDSA_P256_SHA256);
     let (chain, key, _) = person.identity("Ana", DAY);
     let (_, other_key, _) = person.identity("Ben", DAY);
     let (expired, expired_key, _) = person.identity("Old", Duration::from_secs(3_600));

@@ -47,6 +47,9 @@ That result has three limits:
   account's encryption, whatever certificate you use. See
   [Encryption & plaintext storage](/self-hosting/encryption).
 
+For a new certificate authority and new certificates, choose P-384, or RSA with
+at least 3072 bits.
+
 Restrict access to the Happier listener so only the trusted gateway can send
 identity assertions. Configure the gateway to strip client-supplied identity
 headers and to set its own only after client certificate verification succeeds.

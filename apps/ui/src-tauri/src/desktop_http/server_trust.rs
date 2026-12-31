@@ -14,7 +14,7 @@ pub(super) fn client_config() -> Result<ClientConfig, Error> {
     for error in &installed.errors {
         log::warn!("Could not read a certificate authority of this computer: {error}");
     }
-    // The key exchange a Home connection with a certificate uses; the certificate checks below stay as they are.
+    // The same cryptography as a Home connection with a certificate; ServerTrust checks certificates with it too.
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let mut config = ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()?
@@ -59,7 +59,7 @@ impl ServerTrust {
     fn new(installed: Vec<CertificateDer<'static>>) -> Result<Self, Error> {
         let mut roots = RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
         roots.add_parsable_certificates(installed);
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
         WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider)
             .build()
             .map(Self)
@@ -157,9 +157,48 @@ UeowHwYDVR0jBBgwFoAUbrNkTKBynrfgouJaPfmRLzLcI78wCgYIKoZIzj0EAwID
 SAAwRQIhAMS/h8g58dXYdHgqYBltNYn86jCoFiKt5ubZYjt5e2ncAiB6TkCxKAV2
 LXmL7Wio4ASV7olALMljRUCvRWZGyh4H5w==
 -----END CERTIFICATE-----";
+    // The same pair with P-521 keys.
+    const P521_ROOT: &[u8] = b"-----BEGIN CERTIFICATE-----
+MIICTDCCAa6gAwIBAgIUA166fR7tILX20mk4OR6h2znfXIcwCgYIKoZIzj0EAwQw
+NzEYMBYGA1UECgwPRXhhbXBsZSBDb21wYW55MRswGQYDVQQDDBJFeGFtcGxlIFAt
+NTIxIFJvb3QwIBcNMjYxMjMxMTk0OTAyWhgPMjEyNjEyMDcxOTQ5MDJaMDcxGDAW
+BgNVBAoMD0V4YW1wbGUgQ29tcGFueTEbMBkGA1UEAwwSRXhhbXBsZSBQLTUyMSBS
+b290MIGbMBAGByqGSM49AgEGBSuBBAAjA4GGAAQBYY+o/gYJh3dQWvA8UdgxoBmM
+WvJnDU81vxDh4Z27y8RSjYo43OnpuoF37Px3aSabfkgXAaANbjhQ54NiL/5eoYIB
+Lfounzcmn8t/rBfPLOXpnKKufANuujH3dHtqiiH0KaydOxJIPT9Cmvm6igA2JYHq
+m3/v2kQ/hd1skAD2GpuFmR6jUzBRMB0GA1UdDgQWBBSVmVvzcXXaYx2WVM3tk1Ku
+ZM+jzzAfBgNVHSMEGDAWgBSVmVvzcXXaYx2WVM3tk1KuZM+jzzAPBgNVHRMBAf8E
+BTADAQH/MAoGCCqGSM49BAMEA4GLADCBhwJCALBHvLHN/GLyt+9u5ZqxdAON/W7v
+NRZZkO0ej9JuZ8XskokeQWPUpDEB6BfflVS/XKKCFGF2vAnNqsvv3FLnDKsqAkEj
+jmJiIY2SxPXz1PJqqorUBmyPc/b9OqXITHHUyLCNReZSy5CDT7z942pK29Td0J4i
+Ualhqqb/hjW5CwP+LvsN/g==
+-----END CERTIFICATE-----";
+    const P521_HOME: &[u8] = b"-----BEGIN CERTIFICATE-----
+MIICTTCCAa6gAwIBAgIBBzAKBggqhkjOPQQDBDA3MRgwFgYDVQQKDA9FeGFtcGxl
+IENvbXBhbnkxGzAZBgNVBAMMEkV4YW1wbGUgUC01MjEgUm9vdDAgFw0yNjEyMzEx
+OTQ5MDJaGA8yMTI2MDgyOTE5NDkwMlowHDEaMBgGA1UEAwwRaG9tZS5leGFtcGxl
+LnRlc3QwgZswEAYHKoZIzj0CAQYFK4EEACMDgYYABAAm3nLYemOAZ3/O14zPyTr9
+dboFuA7t3ARiLBqVhns+9/9P4iFkkjjcXq3Ra87+LqmJK4EfrgO98/MfZnLVi0BW
+iAB58zz019SoGFLwu0spANA9C4E8FsCa0CVcezYXempx1G3A0N3TLTboyC8OwBLk
+TppZqkhcSku/zQrwa7AGN4qPy6OBgDB+MBwGA1UdEQQVMBOCEWhvbWUuZXhhbXBs
+ZS50ZXN0MBMGA1UdJQQMMAoGCCsGAQUFBwMBMAkGA1UdEwQCMAAwHQYDVR0OBBYE
+FD3PrnnupUOinSB/SXsS3pdMrSOrMB8GA1UdIwQYMBaAFJWZW/NxddpjHZZUze2T
+Uq5kz6PPMAoGCCqGSM49BAMEA4GMADCBiAJCAOJXcutzyJaOlchwBSwy3lp7hUM9
+h3yjZRfv5M8EsIDSIRuCSbHtKBxeEOU5NdQXKmRgrwVqLRKXSNhI9rOfKaLeAkIA
+9V2SRbgFs7M4ed5J6BTeSeZq0j0StuyGfzRDy7R5Q0MV2DelNsAU5HT+VzmzTWTE
+Npl7cq86mLGxCUPePZXKnaI=
+-----END CERTIFICATE-----";
 
     fn verify(installed: Vec<CertificateDer<'static>>, name: &'static str) -> Result<ServerCertVerified, Error> {
-        let home = CertificateDer::from_pem_slice(HOME).unwrap();
+        verify_home(HOME, installed, name)
+    }
+
+    fn verify_home(
+        home: &[u8],
+        installed: Vec<CertificateDer<'static>>,
+        name: &'static str,
+    ) -> Result<ServerCertVerified, Error> {
+        let home = CertificateDer::from_pem_slice(home).unwrap();
         // 1 January 2030, inside the fixtures' validity.
         let now = UnixTime::since_unix_epoch(Duration::from_secs(1_893_456_000));
         ServerTrust::new(installed).unwrap().verify_server_cert(&home, &[], &name.try_into().unwrap(), &[], now)
@@ -171,6 +210,12 @@ LXmL7Wio4ASV7olALMljRUCvRWZGyh4H5w==
         assert!(verify(root(), "home.example.test").is_ok());
         let other = verify(root(), "other.example.test").unwrap_err();
         assert_eq!(untrusted_server_code(&other), None);
+    }
+
+    #[test]
+    fn trusts_an_installed_authority_with_p521_keys() {
+        let root = vec![CertificateDer::from_pem_slice(P521_ROOT).unwrap()];
+        verify_home(P521_HOME, root, "home.example.test").unwrap();
     }
 
     #[test]
