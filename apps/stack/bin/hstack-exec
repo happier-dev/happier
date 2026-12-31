@@ -555,8 +555,8 @@ build_native() {
 }
 
 # Runs on the worker. Standard input is the line to the caller: the list of files, the contents asked for, then open until the caller ends.
-serve() { # checkout-id folder wait size places needs command...
-  id=$1 folder=$2 wait=$3 size=$4 places=$5 why=$(lacks "$6"); shift 6
+serve() { # checkout-id folder size places needs command...
+  id=$1 folder=$2 size=$3 places=$4 why=$(lacks "$5"); shift 5
   [ -z "$why" ] || { say "$(hostname): $why"; exit 1; }
   command -v pnpm >/dev/null || { say "$(hostname) has no pnpm"; exit 1; }
   base=$HOME/.happier-stack/run; mirror=$base/mirrors/$id
@@ -567,25 +567,20 @@ serve() { # checkout-id folder wait size places needs command...
   find mirrors -mindepth 2 -maxdepth 2 -name used -mtime +3 | while IFS= read -r old; do rm -rf "${old%/used}"; done
   trim_kept
   places=${places:-$(default_places)}
-  said=''
-  while :; do
-    free_memory "$(emergency_memory)"
-    if [ "${memory:-$needed_memory}" -ge "$needed_memory" ] && [ "$(free_disk_mb "$base")" -ge "${needed_disk}000" ]; then
-      for place in $(seq "$places"); do
-        place=$size-$place; exec 5>"places/$place"; lock -n 5 || continue
-        # Counted at once, so that runs that start together see each other; what is kept for this one doesn't count against it.
-        touch "places/$place.start"
-        [ "$size" = small ] && uses=2 || uses=3
-        free_memory "$(emergency_memory)"
-        if [ -z "$(memory_gb MemTotal)" ] || [ $((memory + uses)) -ge "$needed_memory" ]; then break 2; fi
-        exec 5>&-; break
-      done
-    fi
-    if [ "$wait" = 0 ]; then echo full; exit 0; fi
-    [ -n "$said" ] || say "all $places places for $size runs are taken, or too little memory or disk is free; waiting"
-    # At the end of the input, read returns at once; the exit code differs between versions of bash.
-    said=1 before=$SECONDS; read -r -t 3 _; [ $((SECONDS - before)) -ge 2 ] || exit 1
-  done
+  taken=''; free_memory "$(emergency_memory)"
+  if [ "${memory:-$needed_memory}" -ge "$needed_memory" ] && [ "$(free_disk_mb "$base")" -ge "${needed_disk}000" ]; then
+    for place in $(seq "$places"); do
+      place=$size-$place; exec 5>"places/$place"; lock -n 5 || continue
+      # Counted at once, so that runs that start together see each other; what is kept for this one doesn't count against it.
+      touch "places/$place.start"
+      [ "$size" = small ] && uses=2 || uses=3
+      free_memory "$(emergency_memory)"
+      [ -n "$(memory_gb MemTotal)" ] && [ $((memory + uses)) -lt "$needed_memory" ] || taken=1
+      break
+    done
+  fi
+  # The caller asks again, with the number of places as it is then.
+  [ -n "$taken" ] || { echo full; exit 0; }
   # The caller leaves the line now, so that the next one can take another place.
   echo ready
   # A hard link takes no time and no disk, but a write into it reaches every run that shares the file. So only tests and type
@@ -827,7 +822,7 @@ run_there() {
     IFS=$'\t' read -r _ host ssh_config places small path _ < <(awk -F '\t' -v name="$name" '$1 == name' "$own/workers")
     [ -n "${host-}" ] || { say "no worker is called $name"; exit 1; }
     [ "$size" = large ] || places=$small
-    if [ "$places" = 0 ]; then
+    if [ "$places" = 0 ] && [ -z "${said-}" ]; then
       say "$name takes no $size runs; use --worker, or --target with one of $(awk -F '\t' '$7 == "true" { printf "%s%s", comma, $1; comma = ", " }' "$own/workers")"; exit 64
     fi
     # Commands for a phone or a simulator and the release tool need no files of the checkout.
@@ -835,6 +830,9 @@ run_there() {
       ssh -F "$ssh_config" -o BatchMode=yes -o ControlPath=none "$host" "PATH=$(printf %q "${path#-}"):\$PATH$(printf ' %q' "$@")"; status=$?; return "$status" ;;
     esac
     connect "$@" && return "$status"
+    [ -n "$target" ] || continue
+    [ -n "${said-}" ] || say "all places for $size runs on $name are taken, or too little memory or disk is free; waiting"
+    said=1; sleep 4
   done
 }
 
@@ -914,7 +912,7 @@ connect() {
   {
     prelude
     for one in $env_names; do printf 'export %s=%q\n' "$one" "${!one}"; done
-    printf 'serve'; printf ' %q' "$id" "$folder" "${#target}" "$size" "${places#-}" "$insist" "$@"; echo
+    printf 'serve'; printf ' %q' "$id" "$folder" "$size" "${places#-}" "$insist" "$@"; echo
   } >&3
   read -r answer <&4 || { wait "$session"; status=$?; exec 6>&-; wait "$errors" $writer; [ "$status" != 255 ] || say "no connection to $name"; return 0; }
   if [ "$answer" = full ]; then exec 3>&- 4<&- 6>&-; return 1; fi

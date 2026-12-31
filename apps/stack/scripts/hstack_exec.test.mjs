@@ -839,6 +839,27 @@ test('a worker takes as many small runs at once as its list entry says', { skip 
   await gone(marker);
 });
 
+test('a run that waits for a worker by name takes a place added meanwhile, and stays when all are taken away for a moment', { skip, timeout: 60_000 }, async t => {
+  const { base, repo, env, launcher, start } = checkout(t);
+  const places = smallPlaces => writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets: [{ name: 'w', ssh: 'w', places: 1, smallPlaces }] }));
+  places(1);
+  const first = start('--target=w', '--', 'sh', '-c', `echo started; sleep ${800_000 + process.pid}`, 'a.test.js');
+  t.after(() => first.kill('SIGKILL'));
+  await once(first.stdout, 'data');
+  const second = spawn(launcher, ['--target=w', '--', 'sh', '-c', 'pwd', 'a.test.js'], { cwd: repo, env });
+  t.after(() => second.kill());
+  let said = '';
+  for (const stream of [second.stdout, second.stderr]) stream.on('data', data => { said += data; });
+  const ended = once(second, 'close');
+  while (!said.includes('are taken')) await sleep(50, null, { signal: t.signal });
+  places(0);
+  await sleep(6000);
+  assert.equal(second.exitCode, null, said);
+  places(2);
+  assert.deepEqual(await Promise.race([ended, sleep(20_000, 'still waiting')]), [0, null], said);
+  assert.match(said, /\/runs\/small-2\n/);
+});
+
 test('a large run is refused at once by a worker without a place for one, also by name', { skip }, t => {
   const { base, run } = checkout(t);
   writeFileSync(join(base, 'workers.json'), JSON.stringify({ commandExecution: { targets: ['x', 'y'] },
