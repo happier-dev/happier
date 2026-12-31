@@ -103,6 +103,8 @@ import { installSessionShellCommonModuleMocks } from './sessionShellTestHelpers'
 // Hoist the same external boundary for every persistent and scoped connection.
 vi.mock('socket.io-client', async (importOriginal) =>
   (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
+vi.mock('@legendapp/list/react-native', async () =>
+  (await import('@/dev/testkit/mocks/legendList')).createLegendListModuleMock({ renderItems: true }));
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, ProviderConnectionsCatalogV1Schema } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import type { AgentInputChipPickerOption } from '@/components/sessions/agentInput/components/AgentInputChipPickerTypes';
 import type { AgentInputExtraActionChip } from '@/components/sessions/agentInput/agentInputContracts';
@@ -9957,7 +9959,14 @@ describe('SessionView (direct sessions)', () => {
     useCanonicalDraftScope();
     settingsState.current = { ...settingsState.current, sessionPermissionModeApplyTiming: 'next_prompt' };
     const { storage } = await import('@/sync/domains/state/storage');
-    const drafts = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+    const { PENDING_INPUT_PROTOCOL_VERSION_V5 } = await import('@happier-dev/protocol/clientCompatibility/primitives');
+    const features = createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId: 'srv_session_home' } } });
+    features.capabilities.session.pendingInput = { protocolVersion: PENDING_INPUT_PROTOCOL_VERSION_V5 };
+    const { serverId } = canonicalDraftScope;
+    homes.answer(serverId, '/v1/features', { body: features });
+    homes.answer(serverId, '/v1/features/authenticated', { body: features });
+    const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    await getServerFeaturesSnapshot({ serverId, force: true });
     const committed = storageState.sessions.s1.permissionMode;
     const screen = await renderSessionViewAndSettle({ routeServerId: canonicalDraftScope.serverId, presentation: kind === 'embedded'
       ? { kind: 'embedded', composer: 'auto', permissionModePicker: ['default', 'read-only'] }
@@ -9977,17 +9986,71 @@ describe('SessionView (direct sessions)', () => {
     expect(readComposerText(findAgentInput(screen))).toBe('use the selected mode');
     await waitForHomeGovernance(() => expect(modalAlertSpy).toHaveBeenCalledWith('common.error', 'actionConfirmations.turnedOffUnnamedMessage', [expect.objectContaining({ text: 'approvals.technicalDetails' }), expect.objectContaining({ text: 'common.ok' })]));
     storage.setState({ settings: permittedSettings });
-    syncSubmitMessageSpy.mockImplementationOnce(async () => { throw new Error('Injected Send refusal'); });
+    syncSubmitMessageSpy.mockResolvedValueOnce({ ok: false });
     await act(async () => { await findAgentInput(screen).props.onSend(); });
-    // An untyped failure says nothing about arrival, so the Home is asked before the text returns.
-    await vi.waitFor(() => expect(readComposerText(findAgentInput(screen))).toBe('use the selected mode'));
+    await waitForHomeGovernance(() => expect(modalAlertSpy).toHaveBeenCalledWith(
+      'common.error', 'session.pendingMessages.admissionRejected.targetUnavailable', expect.any(Array),
+    ));
+    expect(readComposerText(findAgentInput(screen))).toBe('use the selected mode');
     expect(readCurrentSessionDraftDocument()?.extensions.happier?.nextPromptPermissionModeV1?.value).toBe('read-only');
+
     syncSubmitMessageSpy.mockClear();
     await act(async () => { await findAgentInput(screen).props.onSend(); });
     expect(syncSubmitMessageSpy).toHaveBeenCalledWith(expect.objectContaining({ message: {
-      t: 'plain', v: expect.objectContaining({ meta: expect.objectContaining({ permissionMode: 'read-only' }) }),
+      t: 'plain', v: expect.objectContaining({ content: { type: 'text', text: 'use the selected mode' },
+        meta: expect.objectContaining({ permissionMode: 'read-only' }) }),
     } }));
     expect(readCurrentSessionDraftDocument()?.extensions.happier?.nextPromptPermissionModeV1).toBeUndefined();
+
+    await act(async () => { findAgentInput(screen).props.onPermissionModeChange('read-only'); });
+    await settleDirectSessionView();
+    await act(async () => { findAgentInput(screen).props.onChangeText('keep these words in Pending'); });
+    // With no receipt from either the computer or Home, Pending keeps the original input on this device.
+    const { createSessionPendingHttpBoundary } = await import('@/dev/testkit/harness/sessionPendingHttpBoundary');
+    const pending = createSessionPendingHttpBoundary('s1');
+    let homeReachable = false;
+    homes.answer(serverId, 'POST /v2/sessions/s1/pending', {
+      select: async (_input, request) => {
+        if (!homeReachable) return { dispatchThenFail: true };
+        const response = pending.handle(request.url, request.init);
+        if (!response) throw new Error('Expected the Session Pending enqueue request');
+        return { body: await response.json() };
+      },
+    });
+    syncSubmitMessageSpy.mockClear();
+    syncSubmitMessageSpy.mockRejectedValueOnce(new Error('Send reply lost'));
+    await act(async () => { await findAgentInput(screen).props.onSend(); });
+    const localId: unknown = syncSubmitMessageSpy.mock.calls[0]?.[0]?.localId;
+    if (typeof localId !== 'string') throw new Error('Expected an outbound message ID');
+    const input = {
+      content: { type: 'text', text: 'keep these words in Pending' },
+      meta: expect.objectContaining({ permissionMode: 'read-only' }),
+    };
+    const readPendingInput = () => storage.getState().sessionPending.s1?.messages.filter(row => row.localId === localId) ?? [];
+    await waitForHomeGovernance(() => expect(readPendingInput()).toMatchObject([
+      { localId, source: 'local_outbound', pendingOutboxScope: canonicalDraftScope, sendState: 'unconfirmed', rawRecord: input },
+    ]));
+    const messages = readPendingInput();
+    expect(readComposerText(findAgentInput(screen))).toBe('');
+    expect(pending.enqueued.size).toBe(0);
+
+    const { AppSessionTranscriptSourceProvider } = await import('@/components/sessions/transcript/source/appSessionTranscriptSource');
+    const { PendingMessagesTranscriptBlock } = await import('@/components/sessions/pending/PendingMessagesTranscriptBlock');
+    const pendingScreen = await renderScreen(<AppSessionTranscriptSourceProvider sessionId="s1" serverId={serverId}>
+      <PendingMessagesTranscriptBlock sessionId="s1" serverId={serverId} pendingMessages={messages} discardedMessages={[]} />
+    </AppSessionTranscriptSourceProvider>);
+    const retry = `pendingMessages.retrySend:${messages[0]!.id}`;
+    expect(pendingScreen.findByTestId(`pendingMessages.message:${messages[0]!.id}`)?.props.accessibilityLabel)
+      .toBe('keep these words in Pending');
+    expect(pendingScreen.findByTestId(retry)).not.toBeNull();
+    homeReachable = true;
+    await pendingScreen.pressByTestIdAsync(retry);
+    await expect(actionExecutions.find(entry => entry.actionId === 'session.pending.retry')?.result)
+      .resolves.toMatchObject({ ok: true, result: { status: 'retry_requested' } });
+    await waitForHomeGovernance(() => expect([...pending.enqueued.values()]).toMatchObject([
+      { localId, content: { t: 'plain', v: input } },
+    ]));
+    await pendingScreen.unmount();
     await clearCanonicalSessionDraft();
   });
 
