@@ -136,7 +136,10 @@ async function fixture(withRecording = false, readIdle?: () => boolean | Promise
 
 describe('one due-time storage maintenance owner with real retained files', () => {
   beforeAll(async () => {
-    scratch = await fs.realpath(await fs.mkdtemp(join(tmpdir(), 'happier-maintenance-')));
+    // Worktree discovery walks ancestors. Keep the fixture out of Linux TMPDIRs
+    // that can sit inside a host checkout (including /tmp on the nl4 worker).
+    const tempParent = process.platform === 'linux' ? '/var/tmp' : tmpdir();
+    scratch = await fs.realpath(await fs.mkdtemp(join(tempParent, 'happier-maintenance-')));
     disposeNative = await createProcessCustodyFixture();
   });
   beforeEach(() => { vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] }); vi.setSystemTime(new Date('2026-10-11T09:00:00Z')); });
