@@ -720,8 +720,15 @@ describe('Machine capability observation during unsigned approval replay', () =>
     await expect(combined.machineSetupPlan!({ input: { homeId: 'home', machineId: 'controller',
       targets: [{ homeId: 'home', machineId: 'second' }] },
       context: { surface: 'cli', authority: 'present_user', serverId: 'home' } })).resolves.toMatchObject({
-        ok: false, errorCode: 'permission_denied', error: 'Machine access was refused.',
-        details: { target: { homeId: 'home', machineId: 'second' } },
+        review: { machineId: null },
+        targets: [{
+          homeId: 'home', machineId: 'second', status: 'unavailable', reason: 'refused', errorCode: 'permission_denied',
+          failure: {
+            ok: false, errorCode: 'permission_denied', error: 'Machine access was refused.',
+            failureCause: { errorCode: 'permission_denied', phase: 'machines.setup.plan' },
+            details: { target: { homeId: 'home', machineId: 'second' } },
+          },
+        }],
       });
   });
   it.each([
