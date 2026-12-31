@@ -1139,6 +1139,29 @@ it('shows Undo at work from the press until the restored edition is drawn', asyn
     await settle(() => expect(find('office-change-card')).toBeNull());
 });
 
+it('says that the change is undone only once the restored letter is drawn, also while other words wait unsaved', async () => {
+    const page = await setup('text');
+    page.options.file = { ...file, format: 'docx' };
+    page.options.host.deviceState = deviceStore().deviceState;
+    // Nobody watches this file: the page has to read it again by itself.
+    page.options.watchFile = undefined;
+    page.action.mockResolvedValueOnce({ kind: 'review', state: 'prepared', change });
+    await page.mount();
+    await settle(() => expect(page.view().review?.state).toBe('prepared'));
+    await act(async () => { await page.view().typing!.begin(typedPlaces.docx); page.view().typing!.type('Unsaved'); });
+    const drawn = Promise.withResolvers<void>();
+    page.action.mockResolvedValueOnce({ kind: 'undone', change });
+    await page.changeFile();
+    page.open.mockImplementationOnce(() => drawn.promise);
+    let undo!: Promise<void>;
+    act(() => { undo = page.view().undo(); });
+    await settle(() => expect(page.open).toHaveBeenCalledTimes(2));
+    expect(page.view().review).toMatchObject({ state: 'prepared', busy: 'undo' });
+    await act(async () => { drawn.resolve(); await undo; });
+    expect(page.view().review).toBeNull();
+    expect(page.view().typing!.get().drafts).toMatchObject([{ typed: 'Unsaved' }]);
+});
+
 it('keeps the ready Word viewer visible until the newer edition is drawn', async () => {
     const page = await setup();
     page.options.file = { ...file, source: { ...source, path: 'report.docx' }, format: 'docx' };

@@ -1,10 +1,11 @@
-import { useId, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react';
+import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { Badge, Button } from '@happier-dev/plugin-ui';
 
 import { officePlaceKey } from '../../office/address.js';
 import type { OfficeConflictPlace, OfficeDraft, OfficeEditable, OfficeTyping, OfficeTypingState } from '../../office/typing/typing.js';
 import type { OfficeRect, OfficeTextLook } from '../../office/viewer/adapter.js';
 import { useDocumentPreviewCopy } from '../copy.js';
+import { lineStyle } from './lineStyle.js';
 import { OfficeGlyph } from './officeUi.js';
 
 type Editable = Extract<OfficeEditable, { ok: true }>;
@@ -74,26 +75,6 @@ type InPlaceProps = Props & Readonly<{ rect: OfficeRect; look?: OfficeTextLook; 
 export function OfficeTypingInPlace({ rect, look, onField, ...props }: InPlaceProps) {
     const editable = props.state.editing?.editable;
     return editable?.ok ? <InPlace {...props} editable={editable} rect={rect} look={look} onField={onField} /> : null;
-}
-
-/** The field stands around the text's own box, so the words stay where they are when it opens. */
-const FIELD_EDGE = 2;
-
-function lineStyle(rect: OfficeRect, look: OfficeTextLook | undefined): CSSProperties {
-    // A slide's box has its own insets; a paragraph has none, so the field stands where the frame of the pointed paragraph stood (word.css).
-    const [above, beside] = look?.padding ? [0, 0] : [5, 14];
-    const { top = above, right = beside, bottom = above, left = beside } = look?.padding ?? {};
-    const [outAbove, outBeside] = [FIELD_EDGE + above, FIELD_EDGE + beside];
-    return {
-        left: rect.x - outBeside, top: rect.y - outAbove, width: rect.width + 2 * outBeside, minHeight: rect.height + 2 * outAbove,
-        padding: `${top}px ${right}px ${bottom}px ${left}px`,
-        ...(look ? {
-            fontFamily: look.fontFamily, fontSize: look.fontSize, fontWeight: look.fontWeight,
-            fontStyle: look.italic ? 'italic' : undefined, lineHeight: look.lineHeight ? `${look.lineHeight}px` : undefined,
-            color: look.color, background: look.background, textAlign: look.align, direction: look.direction,
-            alignContent: look.vertical === 'middle' ? 'center' : look.vertical === 'bottom' ? 'end' : undefined,
-        } : {}),
-    };
 }
 
 function InPlace({ editable, rect, look, onField, typing, state }: InPlaceProps & Readonly<{ editable: Editable }>) {

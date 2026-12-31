@@ -234,9 +234,19 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
             }
         }
 
+        /** Words somebody typed keep the opened version in place. An Undo is drawn at once: the words come back from the device after it. */
+        function typingStays(newest: string) {
+            const { drafts, onlyHere } = typing?.get() ?? {};
+            if (actionPending === 'undo' && onDevice && drafts?.length && !onlyHere) {
+                keepWords();
+                return false;
+            }
+            return typing?.fileChanged(newest) === true;
+        }
+
         async function openEdition(requested: string | null) {
             const result = await readDocumentBytes(host, openedRef, signal,
-                observed => observed === revision || typing?.fileChanged(observed) === true);
+                observed => observed === revision || typingStays(observed));
             if (signal.aborted) return;
             if (result.status === 'unavailable' && lostWorkspaceConnection(result.code)) {
                 setComputerAway(true);
@@ -254,7 +264,7 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
                 revision = undefined;
                 return inspectReview(requested ?? changeId);
             }
-            if (typing?.fileChanged(result.revision)) return;
+            if (typingStays(result.revision)) return;
 
             try {
                 rejectPassword(result.bytes);
@@ -269,7 +279,7 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
             const sha256 = computeSha256HexDigest(result.bytes);
             const preview = await makePreview(result.bytes);
             if (signal.aborted) return;
-            if (typing?.fileChanged(result.revision) || result.revision === revision) return;
+            if (typingStays(result.revision) || result.revision === revision) return;
             closeTyping();
             revision = result.revision;
             observedSha256 = sha256;

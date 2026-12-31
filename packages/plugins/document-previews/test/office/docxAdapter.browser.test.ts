@@ -16,7 +16,7 @@ import type { OfficeAdapter, OfficeMissingFont, OfficeSelection } from '../../sr
 
 declare global {
     interface Window {
-        word: { adapter: OfficeAdapter; selection: OfficeSelection | null; fonts?: readonly OfficeMissingFont[]; violations: { directive: string; uri: string; source: string; line: number }[] };
+        word: { typeOver(text: string): void; adapter: OfficeAdapter; selection: OfficeSelection | null; fonts?: readonly OfficeMissingFont[]; violations: { directive: string; uri: string; source: string; line: number }[] };
     }
 }
 
@@ -29,6 +29,8 @@ async function withWordBrowser(
     run: (page: import('@playwright/test').Page, external: readonly string[]) => Promise<void>,
 ) {
     const adapterFile = fileURLToPath(new URL('../../src/office/viewer/docx.ts', import.meta.url));
+    const typingField = fileURLToPath(new URL('../../src/ui/office/lineStyle.ts', import.meta.url));
+    const pageStyles = ['office', 'typing', 'word'].map(name => fileURLToPath(new URL(`../../src/ui/office/${name}.css`, import.meta.url)));
     const configureZod = fileURLToPath(new URL('../../../../plugin-sdk/src/ui/configureZodLocale.ts', import.meta.url));
     const outdir = resolve(dirname(adapterFile), 'word-browser');
     const assets = new Map<string, OutputFile>();
@@ -46,10 +48,20 @@ async function withWordBrowser(
         sourcefile: 'entry.ts', resolveDir: dirname(adapterFile), loader: 'ts', contents: `
             import ${JSON.stringify(configureZod)};
             import { createOfficeAdapter } from ${JSON.stringify(adapterFile)};
+            import { createElement } from 'react';
+            import { createRoot } from 'react-dom/client';
+            import { lineStyle } from ${JSON.stringify(typingField)};
+            ${pageStyles.map(file => `import ${JSON.stringify(file)};`).join('\n')}
             const adapter = createOfficeAdapter(document.getElementById('word'), {
                 signal: new AbortController().signal, beforeLabel: 'Before', onMissingFonts: families => { window.word.fonts = families; },
             });
-            window.word = { adapter, selection: null, violations: [] };
+            window.word = { adapter, selection: null, violations: [], typeOver(text) {
+                const { look } = window.word.selection;
+                const layer = Object.assign(document.createElement('div'), { id: 'typing' });
+                document.getElementById('word').append(layer);
+                createRoot(layer).render(createElement('textarea', { className: 'office-typing-in-place', 'data-input': 'lines', style: lineStyle(look.rect, look),
+                    defaultValue: text, ref: field => adapter.followField(field) }));
+            } };
             adapter.onSelect(selection => { window.word.selection = selection; });
             addEventListener('securitypolicyviolation', event => {
                 window.word.violations.push({ directive: event.violatedDirective, uri: event.blockedURI,
@@ -64,7 +76,7 @@ async function withWordBrowser(
     const engine = [...output.keys()].find(file => file.startsWith('docx_edit_bg') && file.endsWith('.wasm'));
     const html = `<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1">${css}
         <meta name="happier-deferred-preload" content="/${engine}">
-        <style>#word { position: relative; height: min(80vh, 760px); width: 100%; }</style>
+        <style>:root { --happier-plugin-color-focus: #007aff; } #word { position: relative; height: min(80vh, 760px); width: 100%; }</style>
         <div id="word"></div><script type="module" src="/${basename(entry.path)}"></script>`;
     const csp = buildWebAppContentSecurityPolicy({ html, pathname: '/' });
     const mime: Record<string, string> = { '.css': 'text/css', '.js': 'text/javascript', '.wasm': 'application/wasm', '.woff2': 'font/woff2' };
@@ -272,6 +284,80 @@ test('Word marks and selects all the fragments of the second equal paragraph and
     });
 }, 60_000);
 
+test.each([['a phone', 390], ['a wide page', 690]] as const)('the field over a paragraph breaks its lines where the letter does on %s, and the letter moves down for it', async (_where, width) => {
+    const run = (text: string) => `<w:p><w:r><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman"/></w:rPr><w:t>${text}</w:t></w:r></w:p>`;
+    const long = 'We have to tell you: To. Vera and AVA Tyler, Yes. Very Warm. We Take Your order. Tomorrow We Travel. '.repeat(4).trim();
+    const later = 'We hope to see you there.';
+    await withWordBrowser({ 'letter.docx': await wordFixture(run('Dear neighbours,') + run('Tell Vera.') + run(long) + run(later)) }, async page => {
+        await page.setViewportSize({ width, height: 900 });
+        await page.evaluate(async () => {
+            await window.word.adapter.open(new Uint8Array(await (await fetch('/letter.docx')).arrayBuffer()));
+        });
+        const next = page.locator('.office-docx-mark[data-paragraph="3"]').first();
+        await page.evaluate(text => window.word.adapter.mark([{ place: { format: 'docx', paragraph: 3, text }, kind: 'consequence' }]), later);
+        for (const [paragraph, text] of [[2, long], [1, 'Tell Vera.']] as const) {
+            await page.evaluate(place => window.word.adapter.mark([place, { format: 'docx' as const, paragraph: 3, text: 'We hope to see you there.' }].map(place => ({ place, kind: 'consequence' }))),
+                { format: 'docx', paragraph, text } as const);
+            const mark = page.locator(`.office-docx-mark[data-paragraph="${paragraph}"]`).first();
+            await expect.poll(async () => !!await mark.boundingBox()).toBe(true);
+            const drawn = (await mark.boundingBox())!;
+            const untouched = (await next.boundingBox())!;
+            await page.mouse.click(drawn.x + 5, drawn.y + 5);
+            await expect.poll(() => page.evaluate(() => window.word.selection?.place)).toMatchObject({ paragraph });
+            await page.evaluate(text => window.word.typeOver(text), text);
+            const field = page.locator('#typing textarea');
+            await field.waitFor();
+            await page.evaluate(() => document.fonts.ready);
+            const [letter, typed] = await page.evaluate(() => {
+                const field = document.querySelector<HTMLTextAreaElement>('#typing textarea')!;
+                const copy = Object.assign(document.createElement('div'), { className: field.className, textContent: field.value });
+                copy.dataset.input = 'lines';
+                copy.style.cssText = `${field.style.cssText};white-space:pre-wrap;height:auto`;
+                field.after(copy);
+                const range = document.createRange();
+                range.selectNodeContents(copy);
+                const answer = [window.word.selection!.rects, range.getClientRects()].map(rects => {
+                    const lines: { y: number; width: number }[] = [];
+                    // The space a line ends with is a box of its own in the field.
+                    for (const { y, width } of rects) if (lines.at(-1)?.y === y) lines.at(-1)!.width += width; else lines.push({ y, width });
+                    return { widths: lines.map(line => line.width), pitch: lines.length > 1 ? lines[1]!.y - lines[0]!.y : 0 };
+                });
+                copy.remove();
+                return answer;
+            });
+            expect(typed!.widths).toHaveLength(letter!.widths.length);
+            for (const [index, line] of letter!.widths.entries()) expect(Math.abs(typed!.widths[index]! - line)).toBeLessThan(1);
+            expect(typed!.pitch).toBeCloseTo(letter!.pitch, 0);
+            const over = (await field.boundingBox())!;
+            // At least three lines of room, as much as somebody needs to see what they type.
+            expect(over.height).toBeGreaterThanOrEqual(80);
+            await expect.poll(async () => (await next.boundingBox())!.y - over.y - over.height).toBeGreaterThan(paragraph === 1 ? -8 : -20);
+            // The room is asked for once, not given back and asked for again with each layout.
+            const places = await page.evaluate(async () => {
+                const places: number[] = [];
+                for (let frame = 0; frame < 90; frame++) {
+                    await new Promise(requestAnimationFrame);
+                    const mark = document.querySelector('.office-docx-mark[data-paragraph="3"]');
+                    if (mark) places.push(Math.round(mark.getBoundingClientRect().y));
+                }
+                return places.filter((place, frame) => place !== places[frame - 1]);
+            });
+            expect(places.length).toBeLessThan(4);
+            // The letter goes on taking what is typed while it keeps that room.
+            const lines = letter!.widths.length;
+            for (const added of [' We pay', ' We pay the postage, both ways, for every shop.'.repeat(4)]) {
+                await page.evaluate(([place, text]) => Promise.race([window.word.adapter.edit({ kind: 'replaceText', place, text }),
+                    new Promise((_, reject) => setTimeout(reject, 8_000, new Error('The letter does not take the typed words')))]),
+                [{ format: 'docx' as const, paragraph, text }, text + added] as const);
+            }
+            await expect.poll(() => page.evaluate(() => window.word.selection!.rects.length)).toBeGreaterThan(lines);
+            await page.evaluate(([place, text]) => window.word.adapter.edit({ kind: 'replaceText', place, text }), [{ format: 'docx' as const, paragraph, text }, text] as const);
+            await page.evaluate(() => { document.getElementById('typing')!.remove(); window.word.adapter.followField!(null); });
+            await expect.poll(async () => (await next.boundingBox())!.y).toBeCloseTo(untouched.y, 0);
+        }
+    });
+}, 60_000);
+
 test('a changed paragraph is followed by its earlier words, and the rest of the letter moves down for them', async () => {
     const line = (text: string) => `<w:p><w:r><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman"/></w:rPr><w:t>${text}</w:t></w:r></w:p>`;
     const later = 'We hope to see you there.';
@@ -455,7 +541,7 @@ async function withHostedWord(run: (frame: import('@playwright/test').Frame) => 
             { id: 'word', kind: 'hostedWeb', source: { kind: 'artifact', artifact: 'word' } },
         ] } } }));
         await writeFile(join(source, 'index.html'), `<!doctype html><link rel="stylesheet" href="./assets/app.css">
-            <style>#word { position: relative; height: 760px; width: 100%; }</style><div id="word"></div><script type="module" src="./assets/app.js"></script>`);
+            <style>:root { --happier-plugin-color-focus: #007aff; } #word { position: relative; height: 760px; width: 100%; }</style><div id="word"></div><script type="module" src="./assets/app.js"></script>`);
         await writeFile(join(source, 'entry.ts'), `import { createOfficeAdapter } from ${JSON.stringify(adapterFile)};
             window.word = { adapter: createOfficeAdapter(document.getElementById('word'), { signal: new AbortController().signal, beforeLabel: 'Before' }) };`);
         const { artifactsRoot, manifest } = await buildUniversalPluginUiArtifacts(root, undefined, { exportConditions: ['happier-source'] });

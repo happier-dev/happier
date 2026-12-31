@@ -15,6 +15,9 @@ export type OfficeTextLook = Readonly<{
     align?: 'left' | 'center' | 'right' | 'justify';
     vertical?: 'top' | 'middle' | 'bottom';
     lineHeight?: number;
+    letterSpacing?: number;
+    /** False where the viewer sets each letter at its own width: most Word files don't ask for pairs. */
+    kerning?: boolean;
     direction?: 'ltr' | 'rtl';
     padding?: Readonly<{ top?: number; right?: number; bottom?: number; left?: number }>;
     rect?: OfficeRect;

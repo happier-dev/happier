@@ -20,10 +20,12 @@ type WordUtils = typeof import('@betteroffice/docx/utils');
 type WordLook = Omit<OfficeTextLook, 'rect' | 'padding'> & {
     margins?: Readonly<{ left: number; right: number }>;
     columnWidth: number;
+    /** How far apart lines stand, in the letters' own line height. */
+    lineSpacing: number;
 };
 type WordFormatting = { document: Document; styles: WordStyleResolver; utils: WordUtils };
-/** Room in the letter for a paragraph as it was, in pixels at zoom 1. */
-type KeptSpace = { paragraph: number; sessionId: string; height: number };
+/** Room in the letter under a paragraph, in pixels at zoom 1: for its words from before, or for the field over it. */
+type KeptSpace = { kind: 'before' | 'field'; paragraph: number; sessionId: string; height: number };
 
 const scrollSelector = '.docx-editor__scroll-container';
 const overlaySelector = '[data-plugin-overlays]';
@@ -96,10 +98,13 @@ function paragraphLook(document: Document, styles: WordStyleResolver, utils: Wor
         fontSize: text.fontSize === undefined ? undefined : utils.halfPointsToPixels(text.fontSize),
         fontWeight: text.bold === undefined ? undefined : text.bold ? 700 : 400,
         italic: text.italic,
+        kerning: Boolean(text.kerning && (text.fontSize ?? 0) >= text.kerning),
+        letterSpacing: text.spacing ? utils.twipsToPixels(text.spacing) : undefined,
         color: cssColor(text.color),
         background: cssColor(format.shading?.fill ?? section?.background?.color),
         direction: format.bidi === undefined ? undefined : format.bidi ? 'rtl' : 'ltr',
         lineHeight: format.lineSpacingRule === 'exact' && format.lineSpacing !== undefined ? utils.twipsToPixels(format.lineSpacing) : undefined,
+        lineSpacing: (format.lineSpacingRule ?? 'auto') === 'auto' && format.lineSpacing ? format.lineSpacing / 240 : 1,
         ...(columns === 1 && {
             margins: {
                 left: utils.twipsToPixels(marginLeft + (format.indentLeft ?? 0)),
@@ -119,7 +124,7 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
     /** Names the typeface that stands in for a missing one, for words the page itself draws. */
     let standIn = (families: string, _bold: boolean, _italic: boolean) => families;
     let screenPage: Awaited<ReturnType<typeof wordScreenPage>> = null;
-    let layers: { sessionId: string | null; place: DocxPlace | null; marks: readonly DocxMark[]; paragraphLook?: WordLook; paragraphName?: OfficeParagraphName; markLooks?: ReadonlyMap<number, WordLook> } = {
+    let layers: { sessionId: string | null; place: DocxPlace | null; marks: readonly DocxMark[]; paragraphLook?: WordLook; paragraphName?: OfficeParagraphName; markLooks?: ReadonlyMap<number, WordLook>; fieldHeight?: number } = {
         sessionId: null, place: null, marks: [],
     };
     const selectionListeners = new Set<(value: OfficeSelection | null) => void>();
@@ -153,12 +158,19 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
         if (fits ? top < 0 : top > scroll.clientHeight - 2 * revealAir || bottom < 2 * revealAir) scroll.scrollTop += top;
         else if (fits && bottom > scroll.clientHeight) scroll.scrollTop += bottom - scroll.clientHeight;
     }
+    /** The height the field gives its words, without the edge and the air that stand around the paragraph. */
+    function measureField() {
+        const style = field && getComputedStyle(field);
+        const fieldHeight = field && style ? field.offsetHeight - 2 * (field.clientTop + Number.parseFloat(style.paddingTop)) : 0;
+        if (fieldHeight !== (layers.fieldHeight ?? 0)) updateLayers({ ...layers, fieldHeight });
+    }
     // The bar and the card take their room from the letter: what they speak of must not end up behind its edge.
     let height = 0;
     let field: HTMLElement | null = null;
     const room = new ResizeObserver(entries => {
         const before = height;
         height = container.clientHeight;
+        if (entries.some(entry => entry.target === field)) measureField();
         if (height < before || entries.some(entry => entry.target === field)) reveal();
     });
     room.observe(container);
@@ -170,6 +182,13 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
         if (JSON.stringify(selection) === JSON.stringify(next)) return;
         selection = next;
         for (const listener of selectionListeners) listener(selection);
+    }
+
+    function keepSpace(context: DocxOverlayProps['context'], kind: KeptSpace['kind'], spaces: readonly KeptSpace[]) {
+        const differs = (state: readonly KeptSpace[]) => JSON.stringify(state.filter(space => space.kind === kind)) !== JSON.stringify(spaces);
+        if (differs(context.state)) void context.run(current => {
+            if (differs(current.state)) current.setState([...current.state.filter(space => space.kind !== kind), ...spaces]);
+        });
     }
 
     /** The paragraph as it was, under the new one: the layout keeps its height free, so it covers nothing. Each new layout mounts it again. */
@@ -186,9 +205,9 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
                 const look = looks.get(paragraph);
                 const family = first && drawnWords(geometry, paragraph, first.pageIndex)?.style.fontFamily || look?.fontFamily;
                 element.style.fontFamily = family ? standIn(family, false, false) : '';
-                return { paragraph, sessionId, height: Math.ceil(element.offsetHeight / zoom) + beforeGap };
+                return { kind: 'before', paragraph, sessionId, height: Math.ceil(element.offsetHeight / zoom) + beforeGap };
             });
-            if (JSON.stringify(spaces) !== JSON.stringify(context.state)) void context.run(current => { current.setState(spaces); });
+            keepSpace(context, 'before', spaces);
         });
         return createElement('div', { ref: box }, marks.map(mark => {
             const look = looks.get(mark.place.paragraph);
@@ -196,15 +215,17 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
             const located = geometry.getAnchorGeometry(paragraphAnchor(mark.place, sessionId));
             const last = located.ok ? located.rects.at(-1) : undefined;
             const page = last && geometry.getPageRect(last.pageIndex);
-            const reserved = context.state.some(space => space.paragraph === mark.place.paragraph && space.sessionId === sessionId);
+            const under = context.state.filter(space => space.paragraph === mark.place.paragraph && space.sessionId === sessionId);
+            const reserved = under.some(space => space.kind === 'before');
             return createElement('div', {
                 key: mark.place.paragraph, className: 'office-docx-before', 'data-testid': 'office-paragraph-before',
                 'data-paragraph': mark.place.paragraph, 'data-current': mark.current, dir: look.direction,
                 style: {
                     position: 'absolute', pointerEvents: 'none', width: look.columnWidth * zoom, fontSize: (look.fontSize ?? 16) * zoom * .82,
+                    ...(look.kerning ? {} : { fontKerning: 'none', fontVariantLigatures: 'none' }), letterSpacing: look.letterSpacing && look.letterSpacing * zoom,
                     left: last ? look.margins && page ? page.x + look.margins.left * zoom
                         : Math.min(...(located.ok ? located.rects : [last]).map(({ x }) => x)) : 0,
-                    top: last ? last.y + last.height + beforeGap * zoom : 0,
+                    top: last ? last.y + last.height + (beforeGap + (under.find(space => space.kind === 'field')?.height ?? 0)) * zoom : 0,
                     visibility: last && reserved ? undefined : 'hidden', '--w-gap': `${beforeGap * zoom}px`,
                 },
             }, createElement('small', null, beforeLabel), createElement('p', null, mark.beforeText ?? String(mark.before)));
@@ -212,7 +233,7 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
     }
 
     function Overlay({ context, geometry, mount }: DocxOverlayProps & { mount: MountedEditor }) {
-        const { sessionId, place, marks, paragraphLook, paragraphName, markLooks } = useSyncExternalStore(subscribeLayers, readLayers);
+        const { sessionId, place, marks, paragraphLook, paragraphName, markLooks, fieldHeight = 0 } = useSyncExternalStore(subscribeLayers, readLayers);
         const current = active === mount && context.snapshot.layout?.id === geometry.layout.id;
         const selected = current && place && sessionId ? geometry.getAnchorGeometry(paragraphAnchor(place, sessionId)) : null;
         useLayoutEffect(() => {
@@ -229,7 +250,7 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
             const page = geometry.getPageRect(first.pageIndex);
             const zoom = geometry.layout.zoom;
             const run = drawnWords(geometry, place.paragraph, first.pageIndex);
-            const { margins, ...format }: Partial<WordLook> = paragraphLook ?? {};
+            const { margins, lineSpacing = 1, ...format }: Partial<WordLook> = paragraphLook ?? {};
             const fontSize = run?.style.fontSize ? Number.parseFloat(run.style.fontSize) : format.fontSize;
             const fontWeight = run?.style.fontWeight;
             let rect: OfficeRect | undefined;
@@ -242,6 +263,10 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
             const fontFamily = run?.style.fontFamily || format.fontFamily;
             const weight = fontWeight === 'bold' ? 700 : fontWeight && fontWeight !== 'normal' ? Number(fontWeight) : format.fontWeight;
             const italic = run?.style.fontStyle ? run.style.fontStyle === 'italic' : format.italic;
+            const second = selected.rects[1];
+            // One line says nothing about the next; most typefaces stand about 1.15 of their size apart.
+            const pitch = second?.pageIndex === first.pageIndex && second.y > first.y ? second.y - first.y
+                : fontSize && fontSize * zoom * 1.15 * lineSpacing;
             const look: OfficeTextLook = {
                 ...format,
                 fontFamily: fontFamily && standIn(fontFamily, (weight ?? 400) >= 600, italic === true),
@@ -250,18 +275,26 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
                 fontWeight: weight,
                 italic,
                 direction: run?.dir === 'rtl' || run?.dir === 'ltr' ? run.dir : format.direction,
-                lineHeight: format.lineHeight === undefined ? undefined : format.lineHeight * zoom,
+                letterSpacing: format.letterSpacing && format.letterSpacing * zoom,
+                lineHeight: format.lineHeight === undefined ? pitch : format.lineHeight * zoom,
                 rect,
             };
             publish({ kind: 'paragraph', place, rects, look, ...(paragraphName && { paragraph: paragraphName }) });
         });
         // Pressed, and again when it grows under what is typed.
         const tall = selected?.ok ? selected.rects.reduce((sum, rect) => sum + rect.height, 0) : 0;
+        // What follows moves down for a field that is taller than its paragraph.
+        const over = selected?.ok ? Math.ceil((fieldHeight - tall) / geometry.layout.zoom) : 0;
+        useLayoutEffect(() => {
+            // While a layout is on its way nothing says how tall the paragraph is; letting go of the room then would ask for the next one.
+            if (place && !selected?.ok) return;
+            keepSpace(context, 'field', place && sessionId && over > 0 ? [{ kind: 'field', paragraph: place.paragraph, sessionId, height: over }] : []);
+        });
         useLayoutEffect(() => { if (tall && spoken === 'place') reveal(); }, [place?.paragraph, tall]);
         const waiting = current ? marks.find(mark => mark.kind === 'change' && mark.current) : undefined;
         const waitingAt = waiting?.place.paragraph;
         // Once when the change is marked, and again when its words from before have their room.
-        const withBefore = context.state.some(space => space.paragraph === waitingAt && space.sessionId === sessionId);
+        const withBefore = context.state.some(space => space.kind === 'before' && space.paragraph === waitingAt && space.sessionId === sessionId);
         useLayoutEffect(() => {
             spoken = waitingAt === undefined ? 'place' : 'change';
             if (waitingAt !== undefined) reveal();
@@ -381,8 +414,8 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
                 id: 'happier-office', createState: (): readonly KeptSpace[] => [],
                 reservations: ({ state, snapshot }) => state.length === 0 ? null : {
                     version: snapshot.version,
-                    items: state.map(({ paragraph, sessionId, height }) => ({
-                        id: `before-${paragraph}`, kind: 'block', side: 'after', height,
+                    items: state.map(({ kind, paragraph, sessionId, height }) => ({
+                        id: `${kind}-${paragraph}`, kind: 'block', side: 'after', height,
                         anchor: { kind: 'paragraph', paragraph: { kind: 'session', sessionId, ...storyParagraph(paragraph) } },
                     })),
                 },
@@ -469,6 +502,7 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
             if (field) room.unobserve(field);
             field = next;
             if (field) room.observe(field);
+            else measureField();
         },
         onParts: () => () => {},
         async showPart() {},
