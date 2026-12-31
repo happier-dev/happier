@@ -213,6 +213,15 @@ it('never counts more than 30 seconds without a sign of life', async () => {
   vi.setSystemTime(Date.now() + 20_000); // The bridge itself stood still.
   await pass(15_000);
   expect(late.home.closes).toEqual([30]);
+
+  // The first report itself comes late: it may not count more than the close does.
+  const lateReport = await lostNetworkFixture();
+  (await lateReport.open()).pause();
+  vi.setSystemTime(Date.now() + 25_000);
+  await pass(15_000);
+  expect(lateReport.home).toMatchObject({ endedAt: null, seconds: 30 });
+  await pass(15_000);
+  expect(lateReport.home).toMatchObject({ closes: [30], seconds: 30 });
 });
 
 it.each(['before', 'after'] as const)('counts no second twice when the old bridge settles late, %s another one has the call', async settles => {

@@ -144,6 +144,8 @@ export function createVoiceRealtimeBridge(options: Omit<Providers, 'tts'> & Voic
       let heardAt = startedAtMs;
       let checkedAt = startedAtMs;
       let settled = Promise.resolve();
+      // A call counts until it ends. Two reports without a sign of life end it, also when this process was late to look.
+      const countedUntil = (at: number) => Math.max(startedAtMs, Math.min(at, deadline, heardAt + 2 * voiceHeartbeatIntervalMs));
       const liveDeadline = () => Math.min(deadline, heartbeatConfirmedAt + voiceHeartbeatGraceMs);
       const heartbeatTimer = setInterval(() => {
         if (!stillAdmitted()) return;
@@ -157,7 +159,7 @@ export function createVoiceRealtimeBridge(options: Omit<Providers, 'tts'> & Voic
         checkedAt = sentAt;
         socket.ping();
         if (heartbeat) return;
-        const durationSeconds = Math.min(claim.reservedSeconds, alreadyAttested + Math.max(0, Math.floor((sentAt - startedAtMs) / 1000)));
+        const durationSeconds = Math.min(claim.reservedSeconds, alreadyAttested + Math.floor((countedUntil(sentAt) - startedAtMs) / 1000));
         heartbeat = options.heartbeatLease({ ...lease, durationSeconds, providerUsage: { ...providerUsage } }).then(result => {
           if (finished) return;
           if (result === 'not_found') stop('voice_lease_expired', sentAt, 4001);
@@ -175,9 +177,7 @@ export function createVoiceRealtimeBridge(options: Omit<Providers, 'tts'> & Voic
         clearTimeout(timer);
         clearInterval(heartbeatTimer);
         try { dispose?.(); } finally {
-          // A call counts until it ends. Two reports without a sign of life end it, also when this process was late to look.
-          const latestEnd = Math.min(deadline, heardAt + 2 * voiceHeartbeatIntervalMs);
-          settled = closeLease(Math.max(startedAtMs, Math.min(endedAt, latestEnd))).finally(() => {
+          settled = closeLease(countedUntil(endedAt)).finally(() => {
             if (held.get(lease.leaseId) === end) held.delete(lease.leaseId);
           });
         }
