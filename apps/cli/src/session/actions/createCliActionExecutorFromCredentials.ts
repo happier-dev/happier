@@ -101,7 +101,7 @@ import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/action-ids';
 import { withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { WorkflowRunEditRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
-import { ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1, ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1, ACTION_INVOKE_ACTION_ID_V1, ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, ActionIdSchema, isActionSpecReadActionIdV1, isApprovalRequestObservationActionIdV1, isLocalServiceStopActionIdV1, isPersonSignedSessionControlActionIdV1, isWorkspaceSyncRelationshipWriteActionId, PROJECT_SERVICE_RELOCATE_ACTION_ID_V1, SESSION_ROLLBACK_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_CONNECTED_SERVICES_LIST_ACTION_ID_V1, SESSION_STORED_CONVERSATION_READ_ACTION_IDS_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WORKFLOW_RUN_EDIT_ACTION_ID_V1, WorkflowActionIdV1Schema } from '@happier-dev/protocol/actions/actionIds';
+import { ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1, ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1, ACTION_INVOKE_ACTION_ID_V1, ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, ActionIdSchema, isActionSpecReadActionIdV1, isApprovalRequestObservationActionIdV1, isLocalServiceStopActionIdV1, isPersonSignedSessionControlActionIdV1, isWorkspaceSyncRelationshipWriteActionId, PROJECT_SERVICE_RELOCATE_ACTION_ID_V1, SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, SESSION_MODEL_SET_ACTION_ID_V1, SESSION_ROLLBACK_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_CONNECTED_SERVICES_LIST_ACTION_ID_V1, SESSION_STORED_CONVERSATION_READ_ACTION_IDS_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WORKFLOW_RUN_EDIT_ACTION_ID_V1, WorkflowActionIdV1Schema } from '@happier-dev/protocol/actions/actionIds';
 import { workflowActionAddressesRepositoryV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { TELEMETRY_COSTS_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { hasApiTokenUsageAppCallsScopeV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
@@ -2340,6 +2340,11 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
             return { context: { ...context, accountPendingSessionId: transport.sessionId },
               preparedSessionInput: { ...readRecord(admittedInput), sessionId: transport.sessionId } };
           }
+          if (actionId === SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1 && transport.mode === 'plain'
+            && ordinary && !requireDaemonIngress && sessionRole === 'owner') {
+            // The Home authorizes the person's account pick through a Session-write Machine RPC.
+            return { context, preparedSessionInput: { ...readRecord(admittedInput), sessionId: transport.sessionId } };
+          }
           if (!requireDaemonIngress && presentRequester && sessionRole === 'owner'
             && (isSessionCrewRowActionIdV1(actionId) || actionId === CREW_UPDATE_ACTION_ID_V1)) {
             // The signed-in owner edits saved Crew metadata in this process.
@@ -2347,7 +2352,9 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
           }
           if (machineCliSignIn && !requireDaemonIngress && context.authority !== 'account_automation'
             && sessionRole === 'owner'
-            && (actionId === 'session.role.set' || (actionId === 'session.model.set' && transport.mode === 'e2ee')
+            && (actionId === 'session.role.set'
+              // A stopped Session's model is saved in its owner's metadata.
+              || (actionId === SESSION_MODEL_SET_ACTION_ID_V1 && (transport.mode === 'e2ee' || transport.rawSession.active === false))
               // The person's own computer checks a mode against its company's limit; a stopped Session's next start does.
               || (actionId === 'session.permission_mode.set' && transport.mode === 'e2ee' && (transport.rawSession.active === false
                 || await (await import('@/api/machine/resolveCurrentAccountMachineTarget')).isAnotherPersonsMachine({

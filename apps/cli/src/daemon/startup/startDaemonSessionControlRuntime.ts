@@ -424,6 +424,7 @@ import { createActiveDaemonComposerMediaStageStore } from '@/transfers/staging/c
 import { callSessionRpc } from '@/session/transport/rpc/sessionRpc';
 import { SESSION_AGENT_TERMINAL_OPS } from '@/daemon/sessionAgentTerminalRoute';
 import type { MachineRpcHandlerDeps } from '@/api/machine/rpcHandlers';
+import type { RpcHandlerContext } from '@/api/rpc/types';
 import { createSessionTeamConfigOptionModelReader } from '@/session/services/sessionTeamCredentialProviderCatalog';
 import { createSessionConfigOptionEnvironmentOwner } from '@/api/machine/rpcHandlers.sessionConfigOptions';
 import { withTrackedSessionRpcContext } from '../sessionEncryption/withTrackedSessionRpc';
@@ -935,7 +936,7 @@ import {
   createSessionConnectedServiceAccountAdoptionVerifier,
 } from '../connectedServices/sessionAuthSwitch/sessionConnectedServiceAccountAdoptionVerification';
 import { readConnectedServiceChildSelectionsFromEnv } from '../connectedServices/connectedServiceChildEnvironment';
-import { SessionConnectedServiceAuthSwitchReceiptSchema, type SessionConnectedServiceAuthSwitchReceipt } from '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch';
+import { SessionConnectedServiceAuthSwitchReceiptSchema, type SessionConnectedServiceAuthSwitchReceipt, type SessionConnectedServiceAuthSwitchRpcParams } from '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch';
 import { createSessionConnectedServiceAuthOptionsReader } from '../connectedServices/sessionAuthSwitch/readSessionConnectedServiceAuthOptions';
 import { projectQualifiedConnectedAccountGroupSelectorMembersV4 } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { parseConnectedServiceBindingSelections } from '../connectedServices/parseConnectedServicesBindings';
@@ -15582,6 +15583,11 @@ export async function startDaemonSessionControlRuntime(
       : { ok: false, errorCode: failure ?? (signal?.aborted ? 'switch_cancelled' : 'restart_failed') };
   };
 
+  const canChangeOwnSessionConnectedAccount = (context: RpcHandlerContext | undefined, sessionId: string, accountId: string): context is RpcHandlerContext =>
+    context?.callerAuthority === 'present_user' && context.machineAdmission?.actorAccountId === accountId
+    && context.authorization?.kind === 'session.write' && context.authorization.sessionId === sessionId
+    && context.authorization.authority === 'sessionOwner';
+
   const switchScopedSessionConnectedAccount: NonNullable<MachineRpcHandlerDeps['switchScopedSessionConnectedAccount']>
     = async (input, context) => {
     const tracked = findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), input.sessionId);
@@ -15593,13 +15599,14 @@ export async function startDaemonSessionControlRuntime(
       requester = (await readKeptScopedSessionRequester(input.sessionId)) ?? requester;
     }
     if (!requester) {
-      if (guestCaller || guestRunner) return { ok: false, errorCode: tracked ? 'profile_action_required' : 'session_not_found' };
+      if (guestCaller && context) return await controlServerOptions.handleSessionConnectedServiceAuthSwitch(input, context.signal, undefined, context);
+      if (guestRunner) return { ok: false, errorCode: 'profile_action_required' };
       return;
     }
     if (requester.attribution.accountId === params.externalActionAccountId) return;
-    if (context?.callerAuthority !== 'present_user' || context.machineAdmission?.actorAccountId !== requester.attribution.accountId
-      || context.authorization?.kind !== 'session.write' || context.authorization.sessionId !== input.sessionId
-      || context.authorization.authority !== 'sessionOwner') return { ok: false, errorCode: 'profile_action_required' };
+    if (!canChangeOwnSessionConnectedAccount(context, input.sessionId, requester.attribution.accountId)) {
+      return { ok: false, errorCode: 'profile_action_required' };
+    }
     const signal = context.signal;
     signal.throwIfAborted();
     if (!requester.start || !canPickScopedSessionConnectedAccount(requester)) {
@@ -18733,14 +18740,20 @@ export async function startDaemonSessionControlRuntime(
           );
         },
       },
-      handleSessionConnectedServiceAuthSwitch: async (input, signal, savedChoice?: Readonly<{
+      handleSessionConnectedServiceAuthSwitch: async (input: SessionConnectedServiceAuthSwitchRpcParams, signal?: AbortSignal, savedChoice?: Readonly<{
         tracked: TrackedSession;
         updatedAt: number;
         onRefused: () => void;
-      }>) => {
-        const scoped = savedChoice ? undefined : await switchScopedSessionConnectedAccount(input);
+      }>, requesterRpc?: RpcHandlerContext): Promise<SessionConnectedServiceAuthSwitchReceipt> => {
+        const scoped = savedChoice || requesterRpc ? undefined : await switchScopedSessionConnectedAccount(input);
         if (scoped) return scoped;
         return await withSessionAccountContext(input.sessionId, async (accountContext) => {
+          const requesterAccountId = accountContext?.bootstrap.attribution.accountId;
+          if (requesterRpc && !requesterAccountId) return { ok: false, errorCode: 'session_not_found' };
+          if (!savedChoice && requesterAccountId && (requesterRpc || requesterAccountId !== params.externalActionAccountId)
+            && !canChangeOwnSessionConnectedAccount(requesterRpc, input.sessionId, requesterAccountId)) {
+            return { ok: false, errorCode: 'profile_action_required' };
+          }
           const sessionCredentials =
             accountContext?.bootstrap.credentials ?? params.credentials;
           const sessionApi = accountContext?.api ?? params.api;
@@ -19092,7 +19105,7 @@ export async function startDaemonSessionControlRuntime(
             });
             return SessionConnectedServiceAuthSwitchReceiptSchema.parse(resultWithDiagnostics);
           });
-        });
+        }, undefined, signal);
       },
       handleSessionConnectedServiceRuntimeAuthRefresh,
       handleSessionRunnerRestart,

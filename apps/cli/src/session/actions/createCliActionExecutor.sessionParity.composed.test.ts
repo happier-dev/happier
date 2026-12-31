@@ -2,6 +2,11 @@
 import '../../../../ui/sources/dev/vitestSetup';
 import axios, { AxiosHeaders } from 'axios';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import tweetnacl from 'tweetnacl';
+import { machineRowKeysFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions';
+import { EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, ExternalActionRequestEnvelopeSchema } from '@happier-dev/protocol/actions/externalActionApi';
+import { SessionMetadataInactiveModelIntentOwnerPatchV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { AccountSettingsSchema, FeaturesResponseSchema, MACHINE_PLAIN_DATA_KEY_MARKER, RPC_METHODS,
   SessionCurrentProjectionRecordV1Schema, SessionTeamCredentialBindingMetadataPatchV1Schema, SessionMetadataTuplePatchV1Schema, SessionMetadataTuplePatchSuccessV1Schema,
   SessionOwnerMetadataEnvelopeV1Schema, projectSessionOwnerCompatibilityViewV1 } from '@happier-dev/protocol';
@@ -15,7 +20,7 @@ import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, createAccountTokenForTests } from '../../../../ui/sources/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '../../../../ui/sources/dev/testkit/harness/serverAccountConnectionHarness';
 import { createPlainSessionCurrentProjectionRecordFixture, createSessionFixture } from '../../../../ui/sources/dev/testkit/fixtures/sessionFixtures';
-import { createMachineFixture, createPlainMachineRowFixture } from '../../../../ui/sources/dev/testkit/fixtures/machineFixtures';
+import { createMachineFixture, createPlainMachineRowFixture, createPlainSharedMachineRowFixture } from '../../../../ui/sources/dev/testkit/fixtures/machineFixtures';
 import { standardCleanup } from '../../../../ui/sources/dev/testkit/cleanup/standardCleanup';
 import { applyActiveModelFacts } from '@/providers/sessions/applyActiveModelFacts';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
@@ -111,17 +116,19 @@ function installConfigSession(metadata: NonNullable<ReturnType<typeof createSess
         { id: 'enabled', name: 'Enabled', type: 'boolean' as const, currentValue: false },
       ] }] },
     sessionConfigOptionsV1: { v: 1 as const, agentId: 'opencode', updatedAt: 1, configOptions: [{ id: 'effort',
-      name: 'Thinking', type: 'select' as const, currentValue: 'medium', options: [{ value: 'medium', name: 'Medium' }, { value: 'high', name: 'High' }] }] } }, modern = false) {
-  const session = createSessionFixture({ id: sessionId, serverId, active: true, metadata });
+      name: 'Thinking', type: 'select' as const, currentValue: 'medium', options: [{ value: 'medium', name: 'Medium' }, { value: 'high', name: 'High' }] }] } }, modern = false, active = true) {
+  const session = createSessionFixture({ id: sessionId, serverId, active, metadata });
   storage.setState({ sessions: { [sessionId]: session } });
-  let row = modern ? createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, active: true, metadata }) : SessionCurrentProjectionRecordV1Schema.parse({ ...session, metadataLayoutVersion: 0, metadata: JSON.stringify(metadata),
+  let row = modern ? createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, active, metadata }) : SessionCurrentProjectionRecordV1Schema.parse({ ...session, metadataLayoutVersion: 0, metadata: JSON.stringify(metadata),
     effectiveAccess: { v: 1, level: session.access!.level, sources: [{ kind: 'owner' }], capabilities: session.access!.capabilities },
     responsibleAccountId: null, responsibleAccount: null, share: null, archivedAt: null, agentState: null, dataEncryptionKey: null,
     pendingCount: 0, pendingVersion: 0 });
   const answer = { select: (input: unknown) => {
     if (input == null) return { body: { session: row } };
     const teamPatch = SessionTeamCredentialBindingMetadataPatchV1Schema.safeParse(input);
-    const patch = teamPatch.success ? teamPatch.data : SessionMetadataTuplePatchV1Schema.parse(input);
+    const patch = teamPatch.success ? teamPatch.data
+      : SessionMetadataInactiveModelIntentOwnerPatchV1Schema.safeParse(input).data ?? SessionMetadataTuplePatchV1Schema.parse(input);
+    if (patch.mode === 'owner_inactive_model_intent' && row.active) return { status: 409, body: { code: 'session_active' } };
     if (patch.mode === 'shared_editor') throw new Error('Expected owner config write');
     const target = patch.mode === 'owner_migration' ? patch.target : patch;
     row = SessionCurrentProjectionRecordV1Schema.parse({ ...row, metadataLayoutVersion: 1,
@@ -136,6 +143,102 @@ function installConfigSession(metadata: NonNullable<ReturnType<typeof createSess
 }
 
 describe('CLI current-Session control owners', () => {
+  it('lets a signed-in plain Session owner pick their connected account on a shared Full Machine', async () => {
+    installConfigSession({ path: '/checkout', host: 'test', flavor: 'codex', machineId }, true);
+    const custodianAccountId = 'machine-custodian';
+    const row = {
+      ...createPlainSharedMachineRowFixture({ id: machineId, custodianAccountId,
+        machine: createMachineFixture({ id: machineId, activeAt: Date.now(), presenceProtocolVersion: 1, accessClass: 'full' }) }),
+      ...machineRowKeysFixture(tweetnacl.sign.keyPair(), 'test-installation'),
+    };
+    homes.answer(serverId, '/v1/machines', { body: [row] });
+    homes.answer(serverId, `/v1/machines/${machineId}`, { body: { machine: row } });
+    const signedIn = { token: createAccountTokenForTests(accountId, { currentAccount: true }),
+      credentialProvenance: 'stored_session' as const, encryption: null };
+    const features = FeaturesResponseSchema.parse({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_session_parity' } } });
+    const executorOptions = { credentials: signedIn, serverId, serverApiUrl: 'https://session-parity.test',
+      externalActionClient: true, serverIdentityId: 'srv_session_parity',
+      resolveServerFeaturesSnapshot: () => ({ status: 'ready' as const, features, provenance: 'authenticated' as const }),
+      actionsSettingsProvider: createActionSettingsProvider({ accountSettings: storage.getState().settings }) };
+    const original = createCliActionExecutorFromCredentials(executorOptions);
+    const actionId = SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1;
+    const mintPath = `/v1/actions/${actionId}/execution-authorization`;
+    const http = vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
+      const path = new URL(String(url)).pathname;
+      if (path === mintPath) {
+        const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+        return { status: 409, data: { error: 'invalid_request', code: 'target_unavailable', requestId: envelope.requestId,
+          failureCause: { phase: 'execution_authorization', errorClass: 'Error', httpStatus: null, errorCode: 'unsupported_operation' } } };
+      }
+      const headers = new Headers(AxiosHeaders.from(config?.headers).toJSON() as Record<string, string>);
+      const response = await homes.request(String(url), { method: 'POST', headers, body: JSON.stringify(body) });
+      return { status: response.status, data: await response.json() };
+    });
+    const serviceId = 'happier.agent.codex/openai-codex';
+    const selections = (profileId: string) => ({ sessionId, machineId,
+      routing: { agentId: 'external-agent', selectedServiceId: serviceId, bindings: { v: 2 as const, bindingsByServiceId: {
+        [serviceId]: { source: 'connected' as const, selection: 'profile' as const, profileId },
+      } } } });
+    const applied: string[] = [];
+    daemonAnswer = (method, raw, context) => {
+      expect(method).toBe(`${machineId}:${RPC_METHODS.DAEMON_SESSION_CONNECTED_SERVICE_AUTH_SWITCH}`);
+      expect(context.authorization).toEqual({ kind: 'session.write', sessionId });
+      const chosen = SessionConnectedServiceAuthSwitchRpcParamsSchema.parse(raw).bindings.bindingsByServiceId[serviceId];
+      if (chosen?.source !== 'connected' || chosen.selection !== 'profile' || !chosen.profileId) throw new Error('Expected a connected profile');
+      applied.push(chosen.profileId);
+      return { ok: true, action: 'metadata_updated' };
+    };
+    const context = { surface: 'cli' as const, authority: 'present_user' as const };
+    const native = createCliActionExecutorFromCredentials({ ...executorOptions, pluginActionExecutionOwner: 'current_process' });
+    expect(await native.execute(actionId, selections('first'), context))
+      .toMatchObject({ ok: true, result: { ok: true, action: 'metadata_updated' } });
+
+    const result = await original.execute(actionId, selections('second'), context);
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { ok: true, action: 'metadata_updated' } });
+    expect(applied).toEqual(['first', 'second']);
+    expect(http.mock.calls.map(([url]) => new URL(String(url)).pathname)).not.toContain(mintPath);
+  });
+
+  it('saves the signed-in guest’s model intent for their stopped plain Session on a Full Machine', async () => {
+    const agentTargetKey = 'agent:happier.agent.opencode/opencode';
+    const oldSelection = { agentTargetKey, providerConnectionId: null, modelId: 'vendor/previous' };
+    const readRow = installConfigSession({ path: '/checkout', host: 'test', flavor: 'opencode', machineId,
+      modelSelectionIntentV1: { v: 1, updatedAt: 1, selection: oldSelection } }, true, false);
+    const machine = createPlainSharedMachineRowFixture({ id: machineId, custodianAccountId: 'machine-custodian',
+      machine: createMachineFixture({ id: machineId, activeAt: Date.now(), presenceProtocolVersion: 1, accessClass: 'full' }) });
+    homes.answer(serverId, '/v1/machines', { body: [machine] });
+    homes.answer(serverId, `/v1/machines/${machineId}`, { body: { machine } });
+    const readIntent = () => {
+      const row = readRow();
+      const owner = SessionOwnerMetadataEnvelopeV1Schema.parse(row.ownerMetadata);
+      if (owner.t !== 'plain') throw new Error('Expected the guest’s plaintext owner metadata');
+      return projectSessionOwnerCompatibilityViewV1({ sharedMetadata: JSON.parse(row.metadata), ownerMetadata: owner.v }).modelSelectionIntentV1;
+    };
+
+    const actionId = SESSION_MODEL_SET_ACTION_ID_V1;
+    const actionPath = `${EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1}${actionId}`;
+    vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+      expect(new URL(String(url)).pathname).toBe(actionPath);
+      const envelope = ExternalActionRequestEnvelopeSchema.parse(body);
+      expect(envelope.target).toEqual({ kind: 'session', sessionId });
+      return { status: 200, data: { v: 1, actionId, requestId: envelope.requestId,
+        execution: { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' } } };
+    });
+    const signedIn = { token: createAccountTokenForTests(accountId, { currentAccount: true }),
+      credentialProvenance: 'stored_session' as const, encryption: null };
+    const features = FeaturesResponseSchema.parse({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_session_parity' } } });
+    const executor = createCliActionExecutorFromCredentials({ credentials: signedIn, serverId, serverApiUrl: 'https://session-parity.test',
+      serverIdentityId: 'srv_session_parity',
+      resolveServerFeaturesSnapshot: () => ({ status: 'ready', features, provenance: 'authenticated' }),
+      actionsSettingsProvider: createActionSettingsProvider({ accountSettings: storage.getState().settings }) });
+    const modelId = 'vendor/next';
+    expect(readIntent()).toMatchObject({ selection: oldSelection });
+    const result = await executor.execute(actionId, { sessionId, modelId }, { surface: 'cli', authority: 'present_user' });
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { ok: true, status: 'intent_updated', sessionId, modelId } });
+    expect(readIntent()).toMatchObject({ selection: { ...oldSelection, modelId } });
+    expect(readRow().active).toBe(false);
+  });
+
   it.each([false, true])('uses the requester’s Qwen effort options on a shared Machine (limited Team model: %s)', async limited => {
     const agentId = 'qwen';
     const agentTargetKey = 'agent:happier.agent.qwen/qwen';

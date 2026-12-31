@@ -219,7 +219,9 @@ export async function materializeSessionConnectedServiceRuntimeAuthSelection(par
             targetMaterializedEnv = targetMaterializedRoot
               ? { [nativeHomeDeclaration.environmentKey]: targetMaterializedRoot } : null;
           }
-          if (params.input.mode === 'apply') {
+          // An environment-only requester keeps the Session's private home.
+          // Its next launch applies the new credential there.
+          if (params.input.mode === 'apply' && (params.allowNativeAccountState !== false || targetMaterializedRoot)) {
             if (!params.baseDir) throw new Error('connected_account_runtime_selection_base_dir_unavailable');
             const continuity = resolveTrackedConnectedServiceSwitchContinuityContext({
               agentId: params.input.agentId, baseDir: params.baseDir, tracked: params.input.tracked,
