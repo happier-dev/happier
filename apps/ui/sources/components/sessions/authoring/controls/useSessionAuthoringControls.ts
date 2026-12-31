@@ -80,6 +80,7 @@ export type SessionAuthoringSessionModeChipControl = Readonly<{
 
 export type SessionAuthoringAppliedModelPresentation = Readonly<{
     optionValue: string;
+    label: string;
     status: ReportedModelStatus;
     summary: string;
 }>;
@@ -233,6 +234,7 @@ export function useSessionAuthoringControls(
             : resolveSessionModelLabel(agentId, composerOptionsInput, appliedModelId) ?? findBundledModelName(appliedModelId) ?? appliedModelId;
         return {
             optionValue: found?.value ?? appliedModelId,
+            label,
             status,
             summary: reportedModelSummary(status, label),
         };
@@ -408,17 +410,25 @@ export function useSessionAuthoringControls(
         selectedModelForControls,
     ]);
 
+    const runningDefaultModelId = effectiveModelPolicy.selectedModelId === 'default'
+        && effectiveModelPolicy.appliedModelStatus === 'running'
+        ? effectiveModelPolicy.appliedModelId
+        : null;
+
     const selectedModelOptionControls = React.useMemo(() => {
-        const baseControls = canChangeConfigOption && selectedModelForControls?.modelOptions?.length
+        const configOptions = runningDefaultModelId
+            ? readObservedSessionModelOption(agentId, composerOptionsInput, runningDefaultModelId)?.modelOptions
+            : selectedModelForControls?.modelOptions;
+        const baseControls = canChangeConfigOption && configOptions?.length
             ? [...(computeAcpConfigOptionControlsFromOverride({
                 agentId,
-                configOptions: selectedModelForControls.modelOptions,
+                configOptions,
                 modelScope: {
-                    modelId: effectiveModelPolicy.selectedModelId,
+                    modelId: runningDefaultModelId ?? effectiveModelPolicy.selectedModelId,
                     activeMetadata: input.sessionActive === true ? composerOptionsInput : undefined,
                 },
                 overrides: acpConfigOptionOverridesOverride?.overrides ?? resolveSessionConfigOptionOverridesFromMetadata({
-                    metadata: composerOptionsInput, configOptions: selectedModelForControls.modelOptions,
+                    metadata: composerOptionsInput, configOptions,
                 }),
             }) ?? [])]
             : [];
@@ -437,6 +447,7 @@ export function useSessionAuthoringControls(
         canChangeModel,
         effectiveModelPolicy.selectedModelId,
         input.sessionActive,
+        runningDefaultModelId,
         selectedModelForControls,
         composerOptionsInput,
     ]);
@@ -473,7 +484,8 @@ export function useSessionAuthoringControls(
         canEnterCustomModel,
         shouldShowModelOptionDescriptions,
         selectedModelForControls,
-        selectedModelOptionControls,
+        // CLI default uses the observed controls for its label, while editing follows the selection.
+        selectedModelOptionControls: runningDefaultModelId ? null : selectedModelOptionControls,
         selectedEffortLabel,
         acpConfigOptionControls,
         sessionModeChipControl,
