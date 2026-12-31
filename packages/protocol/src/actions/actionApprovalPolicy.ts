@@ -1,7 +1,7 @@
 import { isFileEditorMutationActionId } from './scopeActionIdsV1.js';
 import { readSessionAttentionRunCauseV1 } from '../automations/automationRunCause.js';
 import { startsWithoutRequesterAccountKeyV1 } from '../sessions/creation/enrolledWorkflowRunStepV1.js';
-import { ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1, ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1, ACTION_IDS, EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1, REVIEW_COMMENT_VERIFICATION_ACTION_IDS_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_PERMISSION_RESPOND_ACTION_ID_V1, SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from './actionIds.js';
+import { ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1, ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1, ACTION_IDS, EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_COMMENT_VERIFICATION_ACTION_IDS_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_PERMISSION_RESPOND_ACTION_ID_V1, SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from './actionIds.js';
 import { isDiscussionInviteActionIdV1 } from '../discussions/actionIds.js';
 import { isSharedRequesterActionV1 } from './actionRequestAttributionV1.js';
 import { isRefusedForAnotherPersonV1 } from './executor/accountChangeRefusal.js';
@@ -228,7 +228,7 @@ export type ResolveActionApprovalRoutingArgs = Readonly<{
   approvalScope?: ActionApprovalPolicyScopeV1;
   /** Already admitted by the target owner; identity and scope come from this invocation. */
   targetApproval?: Pick<ActionTargetApprovalV1, 'databaseAgentLevel'>;
-  context?: ApprovalInvocationContext & Pick<ActionExecutorContext, 'approvalRequired' | 'actionRequestAttributionV1' | 'runtimeAccountId' | 'bypassApprovals' | 'defaultSessionId' | 'isPluginSettingsIntentCurrent' | 'machineServiceLogsResource' | 'approvalProfileId' | 'approvalProfile' | 'workflowApprovalProfileSource' | 'approvalProfileTeamOrGroupDerived' | 'approvalProfileChange' | 'projectSessionDefaultsPermissionChange' | 'workflowTriggerMutationAdmission' | 'workflowAutomationCause' | 'actionsSettings' | 'sessionApprovalConsents' | 'sessionAttentionProjectId' | 'reviewVerification' | 'causalPermissionAuthority' | 'requesterReviewRequired'> | null;
+  context?: ApprovalInvocationContext & Pick<ActionExecutorContext, 'approvalRequired' | 'actionRequestAttributionV1' | 'runtimeAccountId' | 'bypassApprovals' | 'defaultSessionId' | 'isPluginSettingsIntentCurrent' | 'machineServiceLogsResource' | 'approvalProfileId' | 'approvalProfile' | 'workflowApprovalProfileSource' | 'approvalProfileTeamOrGroupDerived' | 'approvalProfileChange' | 'workflowStartReviewedApprovalProfile' | 'admittedWorkflowStepStart' | 'projectSessionDefaultsPermissionChange' | 'workflowTriggerMutationAdmission' | 'workflowAutomationCause' | 'actionsSettings' | 'sessionApprovalConsents' | 'sessionAttentionProjectId' | 'reviewVerification' | 'causalPermissionAuthority' | 'requesterReviewRequired'> | null;
   /** Availability and Account policy were already resolved by the authenticated requester. */
   externalRequesterPolicy?: Pick<NonNullable<ActionExecutorContext['externalRequesterPolicy']>, 'approvalRequired' | 'actionChoices'>;
   requiredByPolicy?: boolean;
@@ -759,8 +759,12 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
   // below decides once on the merged settings, with the same floors and person-class defaults.
   const isExternalRestricted = isExternalRestrictedApprovalProfileIdV1(approvalProfileId)
     || isExternalRestrictedApprovalProfileIdV1(boundApprovalProfile?.profile?.id);
-  const restrictActionBySpec = args.contributedActionWrites
-    ?? (!delegatesClassification && isActionHeldByExternalRestrictedV1(args.spec));
+  // The reviewed profile still applies to the Agent's work. Its implicit write Ask does not re-review the admitted launch.
+  const reviewedWorkflowAgentStart = args.actionId === EXECUTION_RUN_START_ACTION_ID_V1
+    && args.context?.admittedWorkflowStepStart === args.actionId
+    && args.context.workflowStartReviewedApprovalProfile === true;
+  const restrictActionBySpec = !reviewedWorkflowAgentStart
+    && (args.contributedActionWrites ?? (!delegatesClassification && isActionHeldByExternalRestrictedV1(args.spec)));
   const credentialActionPolicy = args.context?.externalActionCredential?.grant?.actionPolicy;
   // Changing approval rules uses Account settings. Credential Ask can still tighten them.
   const accountSettingsOnly = isApprovalRuleChangeActionId(args.actionId) && !isExternalRestricted;

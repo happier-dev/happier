@@ -193,6 +193,7 @@ async function actionContextFor(
     ...ownerContext,
     ...(approvalProfileId !== undefined ? { approvalProfileId } : {}),
     approvalProfileChange: workflowContext.approvalProfileChange,
+    workflowStartReviewedApprovalProfile: workflowContext.workflowStartReviewedApprovalProfile,
     admittedWorkflowStepStart: 'execution.run.start',
     executionRunWorkflowRunId: params.runId,
     ...(params.reviewVerification ? { reviewVerification: params.reviewVerification } : {}),

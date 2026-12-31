@@ -28,6 +28,7 @@ import { ProjectSessionDefaultsContextSelectionV1Schema } from '@happier-dev/pro
 import { ExecutionRunStartAdmissionRequestSchema } from '@happier-dev/protocol/execution/runs/startRequest';
 import { ExecutionRunStartActionRequestSchema } from '@happier-dev/protocol/actions/specs/executionRuns';
 import { EXECUTION_RUN_TASK_INSTRUCTIONS_MAX_CHARS, ExecutionRunSendRequestSchema } from '@happier-dev/protocol/execution/runs/index';
+import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfiles';
 import { bindApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
@@ -202,7 +203,7 @@ function baseParams(overrides: Record<string, unknown> = {}) {
 }
 
 describe('workflow detached Execution Run step executor', () => {
-  it.each(['inline', 'run again unchanged', 'run again with recorded targets', 'run again', 'run again with Action',
+  it.each(['inline', 'inline with External / Restricted', 'inline with an Account Ask', 'run again unchanged', 'run again with recorded targets', 'run again', 'run again with Action',
     'saved reference', 'combined start'] as const)(
     'executes the stored Workflow after its owner answers a start request (%s)', async source => {
     const matchingReplay = source === 'run again unchanged' || source === 'run again with recorded targets';
@@ -210,10 +211,13 @@ describe('workflow detached Execution Run step executor', () => {
     const replay = matchingReplay || differentReplay;
     const combined = source === 'combined start';
     const actionFirst = source === 'run again with Action';
-    const runsWithoutQuestion = source === 'inline' || matchingReplay;
+    const reviewedRestricted = source === 'inline with External / Restricted' || source === 'inline with an Account Ask';
+    const accountAsksToStart = source === 'inline with an Account Ask';
+    const runsWithoutQuestion = source === 'inline' || (reviewedRestricted && !accountAsksToStart) || matchingReplay;
     const params = baseParams();
     const accountId = 'account-1';
-    const profileId = 'routine-work';
+    const codeProfileId = 'routine-work';
+    const profileId = reviewedRestricted ? EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID : codeProfileId;
     const runId = '22222222-2222-4222-8222-222222222222';
     const previousRunId = '33333333-3333-4333-8333-333333333333';
     const workspace = { ...params.workspace, directory: process.cwd(), checkoutRootPath: process.cwd() };
@@ -222,7 +226,7 @@ describe('workflow detached Execution Run step executor', () => {
       execution: { approvalProfileId: profileId, conversation: { kind: 'fresh' } },
     };
     const code = {
-      kind: 'code', id: 'answer', execution: { approvalProfileId: profileId },
+      kind: 'code', id: 'answer', execution: { approvalProfileId: codeProfileId },
       code: 'return { outcome: "continue", data: 42 };', timeoutMs: 10_000, input: [],
     };
     const listing = { kind: 'action', id: 'list-machines', actionId: 'machines.list', input: {}, execution: { approvalProfileId: profileId } };
@@ -331,12 +335,24 @@ describe('workflow detached Execution Run step executor', () => {
     });
     expect(requested, JSON.stringify(requested)).toMatchObject({ ok: true });
     expect(startApproval).toMatchObject({ status: 'open', actionId: startAction });
+    if (reviewedRestricted) {
+      expect(startApproval).toMatchObject({ actionArgs: { source: { definition: { blocks: [
+        expect.objectContaining({ id: first.id, execution: expect.objectContaining({ approvalProfileId: profileId }) }),
+        expect.anything(), expect.anything(),
+      ] } } } });
+    }
     expect(storage.acceptedEnvelope()).toBeNull();
     const settled = await startActions.execute('approval.request.decide', { artifactId: 'start-approval', decision: 'approve' }, person);
     expect(settled, JSON.stringify(settled)).toMatchObject({ ok: true, result: { status: 'executed',
       execution: { ok: true, result: combined ? { runId } : { admission: 'created' } } } });
     const snapshot = openStart(runId, storage);
     expect(snapshot.authoredDefinition.blocks.find(block => block.id === first.id)).toMatchObject({ document: first.document });
+    if (reviewedRestricted) {
+      expect(snapshot.materializedLeaves).toContainEqual(expect.objectContaining({
+        blockId: first.id, selection: expect.objectContaining({ approvalProfileId: profileId }), approvalProfileSource: 'step',
+      }));
+      expect(snapshot.origin?.startApprovedBy).toEqual({ accountId });
+    }
     if (differentReplay || combined) {
       expect(snapshot.approvedOperation).toMatchObject({ parent: { actionId: startAction },
         steps: [{ actionId: 'machines.list', input: {} }] });
@@ -352,7 +368,7 @@ describe('workflow detached Execution Run step executor', () => {
     }
     const approvals: ApprovalRequestV2[] = [];
     const starts = new Map<string, Readonly<{ localInputId: string; approvalProfileId?: string | null }>>();
-    const profile = { id: profileId, name: 'Routine work', actions: {} };
+    const profile = { id: codeProfileId, name: 'Routine work', actions: {} };
     let ranListing = false;
     const executor = createActionExecutor({
       readApprovedOperation: async () => consents[0] ?? null,
@@ -360,7 +376,7 @@ describe('workflow detached Execution Run step executor', () => {
         ranListing = true;
         return { items: [] };
       },
-      readApprovalProfile: id => bindApprovalProfileV1([{ id: profileId, profile }], id),
+      readApprovalProfile: id => bindApprovalProfileV1([{ id: codeProfileId, profile }], id),
       approvalsCreate: async ({ request }) => { approvals.push(ApprovalRequestV2Schema.parse(request)); return { artifactId: 'profile-review' }; },
       approvalsGet: async () => approvals.at(-1) ?? null,
       executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: workspace.machineId }),
@@ -375,8 +391,9 @@ describe('workflow detached Execution Run step executor', () => {
       ...buildWorkflowActionContext(execution), serverId: 'home', serverIdentityId: 'home',
       runtimeAccountId: accountId, defaultSessionId: 'origin',
       actionsSettings: ActionsSettingsV1Schema.parse({ v: 1,
+        ...(accountAsksToStart ? { actions: { 'execution.run.start': { approvalRequiredSurfaces: ['agent'] } } } : {}),
         ...(matchingReplay ? {} : { approvalWaivedSurfaces: {
-          'machines.command.run': ['agent'], 'execution.run.start': ['agent'],
+          'machines.command.run': ['agent'], ...(!reviewedRestricted ? { 'execution.run.start': ['agent'] } : {}),
         } }),
       }),
     });

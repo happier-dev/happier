@@ -149,6 +149,7 @@ export function buildWorkflowActionContext(execution: Readonly<{
     ...(approvalProfileSource ? { workflowApprovalProfileSource: approvalProfileSource } : {}),
     ...(approvalProfileId === undefined ? {} : { approvalProfileTeamOrGroupDerived }),
     ...(approvalProfileChange ? { approvalProfileChange: true } : {}),
+    ...(shownAtStart ? { workflowStartReviewedApprovalProfile: true as const } : {}),
     actionCaller: {
       kind: 'workflowRun' as const,
       runId: execution.runId,
