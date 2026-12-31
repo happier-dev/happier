@@ -249,6 +249,7 @@ export type UiWorkflowAction = WorkflowActionExecute
     reconcileWebhookEndpointPermissions: ReturnType<typeof createAccountWorkflowTriggerActions>['reconcileWebhookEndpointPermissions'];
     prepareTriggerMutation: NonNullable<WorkflowActionExecute['prepareTriggerMutation']>;
     checkRetryApproval: NonNullable<WorkflowActionExecute['checkRetryApproval']>;
+    prepareRunUpdateApproval: NonNullable<WorkflowActionExecute['prepareRunUpdateApproval']>;
     /** The start's effective target, including a Project inherited from the origin Session. */
     resolveStartContext: (args: WorkflowActionExecuteArgs<'workflow.run.start'>) =>
         Promise<WorkflowActionExecuteArgs['context'] | ActionExecuteFailure>;
@@ -298,6 +299,7 @@ export function createUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflo
     const actionAutomationChecks = deferUiWorkflowActionAutomationChecks(() => read().actionAutomationChecks);
     const prepareTriggerMutation: UiWorkflowAction['prepareTriggerMutation'] = args => read().prepareTriggerMutation(args);
     const checkRetryApproval: UiWorkflowAction['checkRetryApproval'] = args => read().checkRetryApproval(args);
+    const prepareRunUpdateApproval: UiWorkflowAction['prepareRunUpdateApproval'] = args => read().prepareRunUpdateApproval(args);
     const resolveStartContext: UiWorkflowAction['resolveStartContext'] = args => read().resolveStartContext(args);
     const openOwnActionTriggers: UiWorkflowAction['openOwnActionTriggers'] = references => read().openOwnActionTriggers(references);
     const turnOffPrivateProvisionWorkflows: UiWorkflowAction['turnOffPrivateProvisionWorkflows'] = signal => read().turnOffPrivateProvisionWorkflows(signal);
@@ -306,7 +308,7 @@ export function createUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflo
     const prepareSessionInitialTriggers: UiWorkflowAction['prepareSessionInitialTriggers'] = (input, signal) => read().prepareSessionInitialTriggers(input, signal);
     const readCheckHistory: UiWorkflowAction['readCheckHistory'] = (triggerIds, signal) => read().readCheckHistory(triggerIds, signal);
     const readCheckHistoryPage: UiWorkflowAction['readCheckHistoryPage'] = (triggerId, cursor, signal) => read().readCheckHistoryPage(triggerId, cursor, signal);
-    return Object.assign(execute, { actionAutomationChecks, readCheckHistory, readCheckHistoryPage, openOwnActionTriggers, prepareTriggerMutation, prepareSessionInitialTriggers, checkRetryApproval, resolveStartContext, turnOffPrivateProvisionWorkflows, reconcileWebhookEndpointPermissions });
+    return Object.assign(execute, { actionAutomationChecks, readCheckHistory, readCheckHistoryPage, openOwnActionTriggers, prepareTriggerMutation, prepareSessionInitialTriggers, checkRetryApproval, prepareRunUpdateApproval, resolveStartContext, turnOffPrivateProvisionWorkflows, reconcileWebhookEndpointPermissions });
 }
 
 function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction {
@@ -1557,6 +1559,11 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
             // Only the target is decided here; the caller's own context passes through otherwise.
             if (!resolved || resolved === context) return rawArgs.context;
             return 'ok' in resolved ? resolved : { ...rawArgs.context, externalActionTarget: resolved.externalActionTarget };
+        },
+        prepareRunUpdateApproval: async (rawArgs: Parameters<UiWorkflowAction['prepareRunUpdateApproval']>[0]) => {
+            const context = normalizeAccountCallerContext(rawArgs.context);
+            if (!context || !ordinaryAccountCredential) return unavailable;
+            return executeAccount.prepareRunUpdateApproval({ ...rawArgs, context });
         },
         checkRetryApproval: async (rawArgs: Parameters<UiWorkflowAction['checkRetryApproval']>[0]) => {
             const context = normalizeAccountCallerContext(rawArgs.context);

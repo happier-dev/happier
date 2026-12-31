@@ -818,6 +818,7 @@ export const zhHant = {
     workflow_run_pause: "暫停工作流程執行",
     workflow_run_resume: "繼續工作流程執行",
     workflow_run_edit: "編輯工作流程執行",
+    workflow_run_update: "變更這次執行的步驟",
     workflow_run_cancel: "取消工作流程執行",
     workflow_run_locator_repair_search: "尋找測試的修復方法",
     workflow_run_locator_repair_accept: "接受測試的修復方法",

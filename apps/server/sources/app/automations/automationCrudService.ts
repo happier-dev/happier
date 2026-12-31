@@ -1,6 +1,7 @@
 import { MANAGED_RENTAL_OWNER_WAKE_REQUIRED } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
 import { readManagedWakeTargetBindingInTx } from '@/app/machines/managed/managedWakeBinding';
 import { activateWorkflowRunFileConversionsInTx, matchWorkflowRunFileConversionsInTx, type PreparedWorkflowRunFileConversions } from '@/app/workflows/workflowRunFileEncryptionConversion';
+import { isWorkflowRunRevisionRecordV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import type { PrivateProvisionBrokerPressV1 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 import { readRetainedAccountSelectionIssue } from "@happier-dev/protocol/plugins/actions/v2";
 import type { VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
@@ -1800,6 +1801,10 @@ function workflowInvocationStoredBinding(
     accountId: string,
     row: WorkflowInvocationEncryptionMigrationRow,
 ) {
+    if (isWorkflowRunRevisionRecordV1(row)) {
+        return { v: 1 as const, purpose: "run_revision" as const, accountId, runId: row.runId,
+            recordId: row.id, revision: Number(row.attempt) };
+    }
     return {
         v: 1 as const,
         purpose: "invocation_progress" as const,

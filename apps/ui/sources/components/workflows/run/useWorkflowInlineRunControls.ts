@@ -86,7 +86,8 @@ export function useWorkflowInlineRunControls(params: Readonly<{
         cancelRequested,
         anotherRound: canStartWorkflowAnotherRound({ ...params, machineReachable, source,
             hasAcceptedContext: params.acceptedContext !== null || supportsAnotherRound === true }) ? anotherRound : null,
-        canRunAgain: canStartWorkflowRunAgain({ ...params, cancelRequested, hasAcceptedContext, source, machineReachable }),
+        canRunAgain: canStartWorkflowRunAgain({ ...params, cancelRequested, hasAcceptedContext, source, machineReachable,
+            repeatExactly: acceptedContext?.repeatSettings?.repeatExactly }),
         start,
     };
 }

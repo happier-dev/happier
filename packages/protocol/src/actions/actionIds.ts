@@ -630,6 +630,7 @@ export const WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1 = 'workflow.run.locator
 export const WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1 = 'workflow.run.locator_repair.accept';
 export const WORKFLOW_RUN_LIST_ACTION_ID_V1 = 'workflow.run.list';
 export const WORKFLOW_RUN_GET_ACTION_ID_V1 = 'workflow.run.get';
+export const WORKFLOW_RUN_UPDATE_ACTION_ID_V1 = 'workflow.run.update';
 export const WORKFLOW_RUN_RESUME_ACTION_ID_V1 = 'workflow.run.resume';
 export const WORKFLOW_RUN_INVOCATIONS_RETRY_ACTION_ID_V1 = 'workflow.run.invocations.retry';
 export const EXTERNAL_SESSION_STATUS_GET_ACTION_ID = 'sessions.external.status.get';
@@ -667,7 +668,7 @@ export const WORKFLOW_ACTION_IDS_V1 = [
   WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1,
   WORKFLOW_VALIDATE_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WORKFLOW_ACTIVITY_LIST_ACTION_ID_V1, 'workflow.run.list', WORKFLOW_RUN_SUMMARY_ACTION_ID_V1, WORKFLOW_RUN_GET_ACTION_ID_V1, 'workflow.run.wait',
   'workflow.run.read_state.set',
-  WORKFLOW_RUN_EDIT_ACTION_ID_V1, 'workflow.run.pause', WORKFLOW_RUN_RESUME_ACTION_ID_V1, WORKFLOW_RUN_CANCEL_ACTION_ID_V1, 'workflow.run.invocations.list',
+  WORKFLOW_RUN_EDIT_ACTION_ID_V1, 'workflow.run.pause', WORKFLOW_RUN_RESUME_ACTION_ID_V1, WORKFLOW_RUN_UPDATE_ACTION_ID_V1, WORKFLOW_RUN_CANCEL_ACTION_ID_V1, 'workflow.run.invocations.list',
   'workflow.run.invocations.get', WORKFLOW_RUN_INVOCATIONS_RETRY_ACTION_ID_V1, 'workflow.run.delete',
   'workflow.run.invocations.publish_draft', 'workflow.run.invocations.complete_review',
   WORKFLOW_DEFINITION_LIST_ACTION_ID_V1, WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_DEFINITION_CREATE_ACTION_ID_V1,
@@ -682,6 +683,7 @@ export function isWorkflowExistingRunAccessActionIdV1(actionId: string, input: u
   switch (actionId) {
     case WORKFLOW_RUN_GET_ACTION_ID_V1:
     case WORKFLOW_RUN_CANCEL_ACTION_ID_V1:
+    case WORKFLOW_RUN_UPDATE_ACTION_ID_V1:
     case 'workflow.run.invocations.list':
     case 'workflow.run.invocations.get':
     case 'workflow.run.read_state.set':

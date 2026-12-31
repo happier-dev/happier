@@ -35,6 +35,8 @@ import type { sendSessionMessage } from '@/session/services/sendSessionMessage';
 import type { RetainedArmedWorkflowCustody } from '../workflows/retainedArmedWorkflow';
 import { bindHeldRunKey } from '../workflows/restrictedWorkflowRunClaimPlaintext';
 import type { createProductionWorkflowRunCoordinator, WorkflowClaimFollowUps } from '@/daemon/workflows/production';
+import type { WorkflowRunUpdateResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import type { WorkflowRunRevisionDispatchV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import type { WorkflowStepActivity } from '@/daemon/workflows/worker';
 import type { DaemonAdmissionDrain } from '../lifecycle/admissionDrain';
 import type { LiveWorkItemV1, LiveWorkListenerV1, LiveWorkProducerV1 } from '../lifecycle/managedActivity';
@@ -56,6 +58,7 @@ type AutomationMachineAdmissionTransport = NonNullable<
 
 type WorkflowCoordinatorClaim = Parameters<ReturnType<typeof createProductionWorkflowRunCoordinator>>[0]
   & Readonly<{ machineAdmission?: SocketRpcMachineAdmissionContextV1 }>;
+type WorkflowRunRevisionReceiver = Parameters<NonNullable<WorkflowCoordinatorClaim['registerRunRevisionSubmission']>>[0];
 type WorkflowRecoveryRequester = Readonly<{ credentials: StoredCredentials; attribution: RequesterWorkAttributionV1;
   machineAdmission?: SocketRpcMachineAdmissionContextV1 }>;
 
@@ -67,6 +70,7 @@ export type AutomationRunCredentials = Readonly<{ kind: 'installed'; credentials
 export type AutomationWorkerHandle = Readonly<{
   liveWorkProducer: LiveWorkProducerV1;
   isRunExecuting?: (runId: string) => boolean;
+  submitWorkflowRunRevision?: (request: WorkflowRunRevisionDispatchV1) => Promise<WorkflowRunUpdateResultV1>;
   stop: () => void | Promise<void>;
   refreshAssignments: () => Promise<void>;
   /** Rejoin queued work after connection, or for Runs named by the durable feed. */
@@ -195,6 +199,7 @@ export function startAutomationWorker(params: {
     attempt: number;
     controller: AbortController;
     refreshReviewHolds?: () => void;
+    submitRunRevision?: WorkflowRunRevisionReceiver;
     materialWorkReleased?: boolean;
     /** Present while the Run waits for a person: it counts nowhere until it goes on. */
     waitsForPerson?: Readonly<{ heldStartCapacity: boolean }>;
@@ -980,7 +985,10 @@ export function startAutomationWorker(params: {
             leaseDurationMs: scheduler.leaseDurationMs,
             ...(params.coordinateWorkflowRun
               ? { coordinateWorkflowRun: async (claim: Parameters<NonNullable<typeof params.coordinateWorkflowRun>>[0]) => {
+                const execution = activeExecutions.get(claimed.run.id);
+                const active = execution?.controller === executionController ? execution : undefined;
                 const result = await params.coordinateWorkflowRun!({ ...claim,
+                  registerRunRevisionSubmission: submit => { if (active) active.submitRunRevision = submit; },
                   machineAdmission: claimed.run.machineAdmission,
                   storageSignal: workerCancellation.signal,
                   onStepActivity: activity => observeStepActivity(claimed.run.id, executionController, activity),
@@ -997,7 +1005,8 @@ export function startAutomationWorker(params: {
                       publishActivity();
                     };
                   },
-                }, runCredentials, claimed.pressedWorkflowStart || claimed.keptStart ? claimed : undefined);
+                }, runCredentials, claimed.pressedWorkflowStart || claimed.keptStart ? claimed : undefined)
+                  .finally(() => { if (active) active.submitRunRevision = undefined; });
                 followUps = result.followUps;
                 observeFollowUps(claimed.run.id, followUps);
                 return result;
@@ -1264,6 +1273,14 @@ export function startAutomationWorker(params: {
   return {
     liveWorkProducer,
     isRunExecuting: runId => activeExecutions.has(runId),
+    submitWorkflowRunRevision: async ({ target, attempt, ...submission }) => {
+      const active = activeExecutions.get(submission.runId);
+      if (target.machineId !== params.machineId || !active?.submitRunRevision || active.attempt !== attempt
+          || active.controller.signal.aborted || active.materialWorkReleased) {
+        return { kind: 'coordinator_unavailable' };
+      }
+      return active.submitRunRevision(submission);
+    },
     stop: () => stopWorker('manual'),
     refreshAssignments: async () => {
       await refreshAssignments('manual-refresh');

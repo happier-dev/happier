@@ -3,7 +3,7 @@ import { lazyZodSchema  } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
-import { createDecodedJsonValidationParseContext, sameStrictJsonValue } from '../json/strictJsonValue.js';
+import { createDecodedJsonValidationParseContext, projectNativeJsonValueForTransport, sameStrictJsonValue } from '../json/strictJsonValue.js';
 import tweetnacl from 'tweetnacl';
 import { decodeBase64, encodeBase64, readCanonicalPaddedBase64DecodedLength } from '../crypto/base64.js';
 import { parseSerializedJsonValue } from '../crypto/serializedJsonValue.js';
@@ -13,6 +13,8 @@ import { StoredContentEnvelopeV1Schema } from '../automations/automationStoredCo
 import { preservedBoundedNfcString } from '../strings/preservedBoundedNfcString.js';
 import { WorkflowAcceptedSnapshotListingV1Schema, WorkflowRunAcceptedContentV1Schema, WorkflowRunDisplaySummaryV1Schema, workflowRunStepNameKeyV1, type WorkflowAcceptedSnapshotListingV1, type WorkflowAcceptedSnapshotV1, type WorkflowRunAcceptedContentV1, type WorkflowRunDisplaySummaryV1 } from './workflowDefinitionV1.js';
 import { readWorkflowRunDisplayMetadataV1 } from './workflowRunDisplayMetadataV1.js';
+import { WorkflowRunRevisionV1Schema, type WorkflowRunRevisionV1 } from './workflowRunRevisionV1.js';
+import { WorkflowRunRevisionRecordV1Schema, type WorkflowRunRevisionRangeV1 } from './workflowRunStorageV1.js';
 import { deriveWorkflowDestinationsV1 } from './workflowDestinationsV1.js';
 import { walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1, type WorkflowBlock } from './workflowV1.js';
 import {
@@ -71,6 +73,13 @@ const WorkflowInvocationFilmStoredBindingV1Schema = lazyZodSchema(() => z.strict
   recordId: WorkflowInvocationRecordIdSchema,
 }));
 type WorkflowInvocationFilmStoredBindingV1 = z.infer<typeof WorkflowInvocationFilmStoredBindingV1Schema>;
+const WorkflowRunRevisionStoredBindingV1Schema = lazyZodSchema(() => z.strictObject({
+  ...WorkflowStoredBindingBaseV1Schema.shape,
+  purpose: z.literal('run_revision'),
+  revision: z.number().check(z.int(), z.positive()),
+  recordId: WorkflowInvocationRecordIdSchema,
+}));
+type WorkflowRunRevisionStoredBindingV1 = z.infer<typeof WorkflowRunRevisionStoredBindingV1Schema>;
 
 export const WorkflowStoredContentBindingV1Schema = lazyZodSchema(() => z.discriminatedUnion('purpose', [
   WorkflowAcceptedSnapshotStoredBindingV1Schema,
@@ -79,6 +88,7 @@ export const WorkflowStoredContentBindingV1Schema = lazyZodSchema(() => z.discri
   WorkflowInvocationFilmStoredBindingV1Schema,
   WorkflowCheckpointStoredBindingV1Schema,
   WorkflowDestinationStoredBindingV1Schema,
+  WorkflowRunRevisionStoredBindingV1Schema,
   WorkflowFinalResultStoredBindingV1Schema,
 ]));
 export type WorkflowStoredContentBindingV1 = z.infer<typeof WorkflowStoredContentBindingV1Schema>;
@@ -143,6 +153,10 @@ const WorkflowCheckpointStoredPayloadV1Schema = lazyZodSchema(() => z.strictObje
   v: z.literal(2), binding: WorkflowCheckpointStoredBindingV1Schema,
   content: WorkflowCheckpointEnvelopeV1Schema,
 }));
+const WorkflowRunRevisionStoredPayloadV1Schema = lazyZodSchema(() => z.strictObject({
+  v: z.literal(2), binding: WorkflowRunRevisionStoredBindingV1Schema,
+  content: WorkflowRunRevisionV1Schema,
+}));
 const WorkflowFinalResultStoredPayloadV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(2), binding: WorkflowFinalResultStoredBindingV1Schema,
   content: WorkflowFinalResultV1Schema,
@@ -200,6 +214,7 @@ type ParsedWorkflowStoredPayloadV1 =
   | Readonly<{ purpose: 'invocation_film'; payload: z.infer<typeof WorkflowInvocationFilmStoredPayloadV1Schema> }>
   | Readonly<{ purpose: 'run_destination'; payload: z.infer<typeof WorkflowDestinationStoredPayloadV1Schema> }>
   | Readonly<{ purpose: 'checkpoint'; payload: z.infer<typeof WorkflowCheckpointStoredPayloadV1Schema> }>
+  | Readonly<{ purpose: 'run_revision'; payload: z.infer<typeof WorkflowRunRevisionStoredPayloadV1Schema> }>
   | Readonly<{ purpose: 'final_result'; payload: z.infer<typeof WorkflowFinalResultStoredPayloadV1Schema> }>;
 
 function parsePayloadForBinding(
@@ -243,6 +258,10 @@ function parsePayloadForBinding(
     }
     case 'checkpoint': {
       const parsed = (storedRead ? createStoredReadSchema(WorkflowCheckpointStoredPayloadV1Schema) : WorkflowCheckpointStoredPayloadV1Schema).safeParse(value, parseContext);
+      return parsed.success ? { purpose: binding.purpose, payload: parsed.data } : null;
+    }
+    case 'run_revision': {
+      const parsed = (storedRead ? createStoredReadSchema(WorkflowRunRevisionStoredPayloadV1Schema) : WorkflowRunRevisionStoredPayloadV1Schema).safeParse(value, parseContext);
       return parsed.success ? { purpose: binding.purpose, payload: parsed.data } : null;
     }
     case 'final_result': {
@@ -632,6 +651,73 @@ export function openWorkflowCheckpointStoredEnvelopeV1(params: Readonly<{
   return opened.payload.purpose === 'checkpoint'
     ? { kind: 'available' as const, content: opened.payload.payload.content }
     : { kind: 'contentInvalid' as const };
+}
+
+export function sealWorkflowRunRevisionStoredEnvelopeV1(params: Readonly<{
+  binding: WorkflowRunRevisionStoredBindingV1;
+  revision: WorkflowRunRevisionV1;
+}> & WorkflowStoredEnvelopeSealModeV1): WorkflowStoredContentEnvelopeV1 {
+  return sealWorkflowStoredEnvelopeV1({
+    ...params, payload: { v: 2, binding: params.binding, content: projectNativeJsonValueForTransport(params.revision) },
+  });
+}
+export function openWorkflowRunRevisionStoredEnvelopeV1(params: Readonly<{
+  mode: 'plain' | 'e2ee'; binding: WorkflowRunRevisionStoredBindingV1;
+  envelope: unknown; runDataKey?: Uint8Array;
+}>): Readonly<{ kind: 'available'; content: WorkflowRunRevisionV1 }> | WorkflowStoredContentOpenFailureV1 {
+  const opened = openWorkflowStoredEnvelopeV1(params);
+  if (opened.kind !== 'available') return opened;
+  return opened.payload.purpose === 'run_revision'
+    ? { kind: 'available' as const, content: opened.payload.payload.content }
+    : { kind: 'contentInvalid' as const };
+}
+
+export function openWorkflowRunRevisionRecordV1(params: Readonly<{
+  accountId: string;
+  runId: string;
+  selector: { recordId: string } | { revision: number };
+  revisionRecord: unknown;
+  mode: 'plain' | 'e2ee';
+  runDataKey?: Uint8Array;
+}>) {
+  if (params.revisionRecord === null) return { kind: 'missing' as const };
+  const parsed = WorkflowRunRevisionRecordV1Schema.safeParse(params.revisionRecord);
+  if (!parsed.success) return { kind: 'contentInvalid' as const };
+  const row = parsed.data;
+  if ('recordId' in params.selector ? row.id !== params.selector.recordId : row.revision !== params.selector.revision) {
+    return { kind: 'bindingMismatch' as const };
+  }
+  const opened = openWorkflowRunRevisionStoredEnvelopeV1({
+    ...params,
+    binding: { v: 1, purpose: 'run_revision', accountId: params.accountId, runId: params.runId,
+      revision: row.revision, recordId: row.id },
+    envelope: parseWorkflowStoredContentEnvelopeV1(row.contentEnvelope),
+  });
+  return opened.kind === 'available' ? { ...opened, row } : opened;
+}
+
+/** Open the contiguous revision range selected by an accepted checkpoint. */
+export function openWorkflowRunRevisionRangeV1(params: Readonly<{
+  accountId: string;
+  runId: string;
+  range: WorkflowRunRevisionRangeV1;
+  revisionRecords: unknown;
+  mode: 'plain' | 'e2ee';
+  runDataKey?: Uint8Array;
+}>): Readonly<{ kind: 'available'; contents: readonly WorkflowRunRevisionV1[] }> | WorkflowStoredContentOpenFailureV1 {
+  const { range, revisionRecords } = params;
+  if (!Array.isArray(revisionRecords) || revisionRecords.length !== range.throughRevision - range.afterRevision) {
+    return { kind: 'contentInvalid' };
+  }
+  const contents: WorkflowRunRevisionV1[] = [];
+  for (const [offset, revisionRecord] of revisionRecords.entries()) {
+    const opened = openWorkflowRunRevisionRecordV1({ ...params,
+      selector: { revision: range.afterRevision + offset + 1 }, revisionRecord });
+    if (opened.kind === 'missing') return { kind: 'contentInvalid' };
+    if (opened.kind !== 'available') return opened;
+    contents.push(opened.content);
+  }
+  return { kind: 'available', contents };
 }
 
 export function sealWorkflowFinalResultStoredEnvelopeV1(params: Readonly<{

@@ -1,4 +1,6 @@
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { encodeWorkflowRunDefinitionRevisionV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { sealWorkflowRunRevisionStoredEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { TRANSCRIPT_SECRET_REDACTED } from '@/api/session/client/transport/transcriptSecretRedaction';
@@ -648,7 +650,10 @@ it('reapplies a recovered terminal fact after concurrent publication and enters 
   expect(progress.execution).toEqual({ kind: 'session', sessionId: 'session', localInputId: 'input' });
 });
 
-it.each(['step', 'action'] as const)('reattach decodes the frozen %s JSON contract and settles only the exact row without creating parent custody', async (kind) => {
+it.each([
+  { kind: 'step', revision: undefined }, { kind: 'action', revision: undefined },
+  { kind: 'step', revision: 2 }, { kind: 'action', revision: 2 },
+] as const)('reattach uses the admitted $kind at definition revision $revision to settle only the exact row', async ({ kind, revision }) => {
   const recordId = '2aaf1a39-4c48-4904-83a4-7eae318dfc2c';
   const rootId = '33333333-3333-4333-8333-333333333333';
   const run = WorkflowRunSummaryV1Schema.parse({ sourceArtifactId: null, ownerAccountId: 'account-1', visibleTeamId: null, id: runId, origin: { kind: 'direct' }, state: 'interrupted', revision: 2,
@@ -661,6 +666,7 @@ it.each(['step', 'action'] as const)('reattach decodes the frozen %s JSON contra
   const contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({ mode: 'plain', binding,
     progress: { kind: 'happier.workflow-progress.v1', blockKind: kind, invocationPath: { blockId: 'step', scope: [] },
       attempt: '0', logicalInvocationRecordId: recordId, resultContract: { kind: 'text' },
+      ...(revision === undefined ? {} : { definitionRevision: encodeWorkflowRunDefinitionRevisionV1(revision) }),
       execution: kind === 'step' ? { kind: 'session', sessionId: 'session-1', localInputId: 'input-1' }
         : { kind: 'action', actionId: 'session.goal.set', actionRequestId: 'request', localInputId: 'request', input: {} } },
   }));
@@ -668,10 +674,23 @@ it.each(['step', 'action'] as const)('reattach decodes the frozen %s JSON contra
   const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {}, blocks: [kind === 'step' ? { kind: 'step', id: 'step',
     document: { text: 'Work', references: [], attachments: [] }, input: [], result: { kind: 'json', schema } }
     : { kind: 'action', id: 'step', actionId: 'session.goal.set', input: {} }] };
-  const materializedLeaves: WorkflowMaterializedLeafV1[] | undefined = kind === 'action' ? [{ authoredWorkspace: { kind: 'inherit' as const },
-    sourceKey: '$root', blockId: 'step', kind: 'action', selection: {}, executionTarget: { kind: 'session' },
-    actionId: 'session.goal.set', actionContract: { inputSchema: {}, outputSchema: schema },
-  }] : undefined;
+  const materializedLeaves: WorkflowMaterializedLeafV1[] = [{ authoredWorkspace: { kind: 'inherit' as const },
+    sourceKey: '$root', blockId: 'step', kind, selection: {}, executionTarget: { kind: 'session' },
+    ...(kind === 'action' ? { actionId: 'session.goal.set', actionContract: { inputSchema: {}, outputSchema: schema } } : {}),
+  }];
+  const storedRevision = (number: number) => {
+    const id = number === 1 ? '44444444-4444-4444-8444-444444444444' : '55555555-5555-4555-8555-555555555555';
+    const contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowRunRevisionStoredEnvelopeV1({
+      mode: 'plain', binding: { v: 1, purpose: 'run_revision', accountId, runId, revision: number, recordId: id },
+      revision: {
+        requestDigest: 'a'.repeat(43),
+        materializedLeaves: kind === 'step' ? [{ sourceKey: '$root', blockId: 'step', selection: { profileId: `profile-${number}` } }] : [],
+        settings: kind === 'step' ? [{ kind, blockId: 'step', instructions: `Edit ${number}`, engine: {}, timeoutMs: 1000 * number }]
+          : [{ kind, blockId: 'step', timeoutMs: 1000 * number }],
+      },
+    }));
+    return { id, revision: number, contentEnvelope };
+  };
   const operations: Readonly<Record<string, unknown>>[] = [];
   const rootIndex = { ...index, id: rootId, sequence: '0', parentRecordId: null, lifecycle: 'completed' };
   const rootEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({ mode: 'plain',
@@ -687,12 +706,24 @@ it.each(['step', 'action'] as const)('reattach decodes the frozen %s JSON contra
       if (operation.operation === 'invocations.get') return { invocation: operation.invocationId === rootId
         ? { index: rootIndex, contentEnvelope: rootEnvelope } : { index, contentEnvelope } };
       if (operation.operation === 'get') return { run, acceptedEnvelope: directAcceptedEnvelope({ definition, materializedLeaves }) };
+      if (operation.operation === 'run-revisions.read') {
+        const { afterRevision, throughRevision } = operation.selector as { afterRevision: number; throughRevision: number };
+        return { revisionRecords: Array.from({ length: throughRevision - afterRevision },
+          (_, offset) => storedRevision(afterRevision + offset + 1)) };
+      }
       if (operation.operation === 'invocations.fact') return {};
       throw new Error('unexpected_replacement_or_claim');
     } },
   });
   const invocation = await writer.readInvocation(recordId);
   if (!invocation) throw new Error('fixture_invocation_unavailable');
+  const resolved = await writer.resolveFrozenLeaf(invocation);
+  expect(resolved?.leaf).toMatchObject({
+    kind, id: 'step',
+    ...(kind === 'step' ? { document: { text: revision === undefined ? 'Work' : `Edit ${revision}` } } : {}),
+    ...(revision === undefined ? {} : { timeoutMs: 1000 * revision }),
+  });
+  if (kind === 'step') expect(resolved?.materializedLeaf?.selection.profileId).toBe(revision === undefined ? undefined : `profile-${revision}`);
   expect(await writer.commitObservation(invocation, { kind: 'completed', result: kind === 'step' ? '{"answer":42}' : { answer: 42 } }))
     .toMatchObject({ id: recordId, lifecycle: 'completed' });
   const fact = operations.find((operation) => operation.operation === 'invocations.fact')!;
@@ -702,6 +733,7 @@ it.each(['step', 'action'] as const)('reattach decodes the frozen %s JSON contra
   const opened = openWorkflowProgressStoredEnvelopeV1({ mode: 'plain', binding,
     envelope: parseWorkflowStoredContentEnvelopeV1(fact.contentEnvelope) });
   expect(opened.kind === 'available' ? opened.content.result : undefined).toEqual({ answer: 42 });
+  expect(operations.filter(operation => operation.operation === 'run-revisions.read')).toHaveLength(revision === undefined ? 0 : 1);
   expect(operations.some((operation) => operation.operation === 'invocations.admit' || operation.operation === 'initialize')).toBe(false);
 });
 

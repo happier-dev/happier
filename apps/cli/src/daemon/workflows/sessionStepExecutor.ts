@@ -228,7 +228,7 @@ export type WorkflowSessionStartup = (input: Readonly<{
     projectFiles?: import('@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1').SessionProjectFilesV1;
   }>;
   /** Whether the accepted Run's definition has the step with this name. A held Run starts no Session without it. */
-  isAcceptedStep?: (creationKey: string) => WorkflowProgressEnvelopeV1['invocationPath'] | undefined;
+  isAcceptedStep?: (creationKey: string) => Promise<WorkflowProgressEnvelopeV1['invocationPath'] | undefined>;
   /** Run-claim-scoped reuse of startup harness and /v1/features; cleared on claim abort. */
   runStartupScope?: WorkflowRunSessionStartupScope;
   /** Per-child-step-admission Account settings reuse (shared within one child step only). */
@@ -904,7 +904,7 @@ export function buildWorkflowStepReportInstruction(sessionId: string): string {
 export function createWorkflowSessionStepExecutor(deps: Readonly<{
   credentials: StoredCredentials;
   /** Frozen role block rendered by ORC's canonical role renderer. */
-  resolveRoleInstructions?: (params: Parameters<WorkflowStepExecutor>[0], existing: WorkflowSessionConversation | null) => string | undefined;
+  resolveRoleInstructions?: (params: Parameters<WorkflowStepExecutor>[0], existing: WorkflowSessionConversation | null) => string | undefined | Promise<string | undefined>;
   workDepth?: number;
   /** Asks the person before a trigger strangers can write to reaches a Session that changes things by itself. */
   action?: WorkflowActionExecutor;
@@ -1363,7 +1363,7 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
     });
     const text = renderSessionStepPrompt({ input: params.input, result: params.step.result,
       ...(params.step.decisionMode !== undefined ? { decisionMode: params.step.decisionMode } : {}),
-      roleInstructions: deps.resolveRoleInstructions?.(params, prepared.existing) }, review, assignedViews, repairTargets);
+      roleInstructions: await deps.resolveRoleInstructions?.(params, prepared.existing) }, review, assignedViews, repairTargets);
     const sidecars = {
       ...(review ? { review: { reviewId: review.prepared.reviewRound.reviewId } } : {}),
       mentions: params.input.references,
@@ -2095,7 +2095,7 @@ export function createProductionWorkflowConversationOwner(deps: Readonly<{
 export function createProductionWorkflowSessionStepExecutor(deps: Readonly<{
   credentials: StoredCredentials;
   workDepth?: number;
-  resolveRoleInstructions?: (params: Parameters<WorkflowStepExecutor>[0], existing: WorkflowSessionConversation | null) => string | undefined;
+  resolveRoleInstructions?: (params: Parameters<WorkflowStepExecutor>[0], existing: WorkflowSessionConversation | null) => string | undefined | Promise<string | undefined>;
   resolveFrozenRole?: Parameters<typeof createProductionWorkflowConversationOwner>[0]['resolveFrozenRole'];
   machineId: string;
   machineAdmissionTransport: NonNullable<Parameters<typeof enqueueWorkflowSessionInput>[0]['machineAdmissionTransport']>;

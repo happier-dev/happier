@@ -1,7 +1,7 @@
 import { WorkSpendingLimitDateRangeSchema } from '@happier-dev/protocol/usage/workSpendingLimitV1';
 import { WorkflowRunReadingsRequestV1Schema } from '@happier-dev/protocol/workflows/workflowRunReadingsV1';
 import { WorkflowWaitEndsAtV1Schema } from '@happier-dev/protocol/workflows/workflowV1';
-import { WorkflowRunOnStopV1Schema, WorkflowPaidWorkObservationV1Schema, WorkflowRunHomeOriginCancelV1Schema, WorkflowRunHomeOriginInputV1Schema } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
+import { WorkflowRunOnStopV1Schema, WorkflowRunRevisionSubmissionV1Schema, WorkflowRunRevisionRecordV1Schema, WorkflowRunRevisionRangeV1Schema, WorkflowPaidWorkObservationV1Schema, WorkflowRunHomeOriginCancelV1Schema, WorkflowRunHomeOriginInputV1Schema } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { WorkflowCanvasDiscussionSourceV1Schema } from '@happier-dev/protocol/workflows/workflowDiscussionPublicationV1';
 import { DiscussionWorkflowProducerV1Schema } from '@happier-dev/protocol/discussions/content';
 import { DiscussionCreateRequestV1Schema } from '@happier-dev/protocol/discussions/api';
@@ -45,6 +45,7 @@ const InvocationContentWriteShape = {
 };
 const InvocationFactOperationSchema = z.strictObject({
     operation: z.literal("invocations.fact"), publisherMachineId: z.string().check(z.minLength(1)), runId: z.string().check(z.minLength(1)),
+    firstAdmissionParentRevision: z.optional(z.number().check(z.int(), z.nonnegative())),
     parentAttempt: z.optional(z.number().check(z.int(), z.nonnegative(), z.int())),
     expectedRevision: z.optional(z.number().check(z.int(), z.nonnegative(), z.int())),
     accountCurrentness: AutomationAccountCurrentnessWitnessV1Schema, invocationId: z.string().check(z.minLength(1)),
@@ -139,6 +140,16 @@ export const WorkflowRunStorageHttpOperationSchema = lazyZodSchema(() => z.discr
             contentEnvelope: WorkflowRunStoredEnvelopeStringSchema, recipientKeyEnvelopes: WorkflowRunRecipientKeyEnvelopesV1Schema }),
         z.strictObject({ ...TriggerAdmissionRecordShape, decision: z.literal(WORKFLOW_PR_HEAD_UNAVAILABLE_V1) }),
     ]),
+    z.strictObject({ operation: z.literal("run-revisions.submit"), ...WorkflowRunRevisionSubmissionV1Schema.shape,
+        runId: WorkflowRunIdV1Schema,
+        publisherMachineId: z.optional(z.string().check(z.minLength(1))),
+        revisionRecord: z.strictObject({ ...WorkflowRunRevisionRecordV1Schema.shape, contentEnvelope: WorkflowRunStoredEnvelopeStringSchema }) }),
+    z.strictObject({ operation: z.literal("run-revisions.read"), runId: WorkflowRunIdV1Schema,
+        publisherMachineId: z.optional(z.string().check(z.minLength(1))),
+        selector: z.union([
+            z.strictObject({ recordId: WorkflowInvocationRecordIdSchema }),
+            WorkflowRunRevisionRangeV1Schema,
+        ]) }),
     z.strictObject({ operation: z.literal("invocations.read_admission"), publisherMachineId: z.string().check(z.minLength(1)),
         runId: z.string().check(z.minLength(1)), occurrenceKey: z.string().check(z.minLength(1)),
         parentAttempt: z.number().check(z.int(), z.nonnegative()), expectedRevision: z.number().check(z.int(), z.nonnegative()),
@@ -163,7 +174,7 @@ export const WorkflowRunStorageHttpOperationSchema = lazyZodSchema(() => z.discr
     z.strictObject({ operation: z.literal("usage.settle"), publisherMachineId: z.string().check(z.minLength(1)),
         runId: z.string().check(z.minLength(1)), parentAttempt: z.number().check(z.int(), z.nonnegative()),
         observation: WorkflowPaidWorkObservationV1Schema }),
-    z.strictObject({ operation: z.literal("transition"), publisherMachineId: z.string().check(z.minLength(1)), runId: z.string().check(z.minLength(1)), parentAttempt: z.number().check(z.int(), z.nonnegative(), z.int()), expectedRevision: z.number().check(z.int(), z.nonnegative()), accountCurrentness: AutomationAccountCurrentnessWitnessV1Schema, state: WorkflowRunStateV1Schema, errorCode: WorkflowRunSummaryV1Schema.shape.errorCode, checkpointEnvelope: WorkflowRunStoredEnvelopeStringSchema, resultEnvelope: z.optional(z.nullable(WorkflowRunStoredEnvelopeStringSchema)), custodyState: z.optional(z.enum(["pending", "settled"])), settleCustodyWhenClear: z.optional(z.literal(true)), discussionRound: z.optional(WorkflowDiscussionRoundProgressV1Schema), invocationTransitions: z.optional(z.array(z.strictObject({ id: z.string().check(z.minLength(1)), expectedLifecycle: WorkflowInvocationLifecycleV1Schema, lifecycle: WorkflowInvocationLifecycleV1Schema, expectedContentRevision: z.string().check(z.regex(/^(0|[1-9][0-9]*)$/)) }))) }),
+    z.strictObject({ operation: z.literal("transition"), publisherMachineId: z.string().check(z.minLength(1)), runId: z.string().check(z.minLength(1)), parentAttempt: z.number().check(z.int(), z.nonnegative(), z.int()), expectedRevision: z.number().check(z.int(), z.nonnegative()), accountCurrentness: AutomationAccountCurrentnessWitnessV1Schema, state: WorkflowRunStateV1Schema, errorCode: WorkflowRunSummaryV1Schema.shape.errorCode, checkpointEnvelope: WorkflowRunStoredEnvelopeStringSchema, revisionRecord: z.optional(WorkflowRunRevisionRecordV1Schema), resultEnvelope: z.optional(z.nullable(WorkflowRunStoredEnvelopeStringSchema)), custodyState: z.optional(z.enum(["pending", "settled"])), settleCustodyWhenClear: z.optional(z.literal(true)), discussionRound: z.optional(WorkflowDiscussionRoundProgressV1Schema), invocationTransitions: z.optional(z.array(z.strictObject({ id: z.string().check(z.minLength(1)), expectedLifecycle: WorkflowInvocationLifecycleV1Schema, lifecycle: WorkflowInvocationLifecycleV1Schema, expectedContentRevision: z.string().check(z.regex(/^(0|[1-9][0-9]*)$/)) }))) }),
     z.strictObject({ operation: z.literal("invocations.recover"), publisherMachineId: z.optional(z.string().check(z.minLength(1))), runId: z.string().check(z.minLength(1)), expectedRevision: z.number().check(z.int(), z.nonnegative()), accountCurrentness: AutomationAccountCurrentnessWitnessV1Schema, checkpointEnvelope: WorkflowRunStoredEnvelopeStringSchema, recoveries: z.array(z.strictObject({ invocationId: z.string().check(z.minLength(1)), newInvocationId: WorkflowInvocationRecordIdSchema, contentEnvelope: WorkflowRunStoredEnvelopeStringSchema })).check(z.minLength(1)) }),
     z.strictObject({ operation: z.literal("delete"), publisherMachineId: z.optional(z.string().check(z.minLength(1))), runId: z.string().check(z.minLength(1)), expectedRevision: z.number().check(z.int(), z.nonnegative()) }),
 ]));

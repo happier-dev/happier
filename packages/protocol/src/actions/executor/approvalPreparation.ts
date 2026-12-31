@@ -1,3 +1,6 @@
+import { WorkflowActionInputSchemasV1 } from '../../workflows/actionsV1.js';
+import { WorkflowRunRevisionRecordV1Schema } from '../../workflows/workflowRunStorageV1.js';
+import { WORKFLOW_RUN_UPDATE_ACTION_ID_V1 } from '../actionIds.js';
 import { ExecutionRunGetResponseSchema } from '../../execution/runs/responseSchemas.js';
 import { toStructuredQuestionPermissionInput } from '../../plugins/interactions/transientV1.js';
 import { isPreparedHostedDeploymentActionV1 } from '../../deployments/deploymentDeployIntentV1.js';
@@ -483,6 +486,12 @@ export async function prepareSessionHookInstallReview(input: PluginSessionHookIn
   return { actionArgs: { ...input, expectedPreviewId: row.status.installPreview.previewId }, installPreview: row.status.installPreview };
 }
 
+export function readWorkflowRunUpdateApprovalRevision(actionId: ActionId | null, preview: unknown) {
+  if (actionId !== WORKFLOW_RUN_UPDATE_ACTION_ID_V1) return undefined;
+  const revision = WorkflowRunRevisionRecordV1Schema.safeParse(readRecord(preview).workflowRunUpdateRevision);
+  return revision.success ? revision.data : undefined;
+}
+
 export async function prepareApprovalRequest(params: Readonly<{
   deps: ActionExecutorDeps;
   actionId: ActionId;
@@ -508,6 +517,16 @@ export async function prepareApprovalRequest(params: Readonly<{
 }>): Promise<Readonly<{ actionArgs: unknown; preview: unknown; confirmedSetupInput?: ProjectPrepareInputV1; liveQuestionAnswer?: true }> | ActionExecuteResult | null> {
   const spec = getActionSpec(params.actionId);
   const liveApprovalInput = requiresLiveApprovalInput(spec, params.input);
+  let workflowRunUpdateRevision: ReturnType<typeof readWorkflowRunUpdateApprovalRevision>;
+  if (params.actionId === WORKFLOW_RUN_UPDATE_ACTION_ID_V1 && !params.forCarriedReview && !params.forLiveConfirmation) {
+    const prepared = await params.deps.workflowAction?.prepareRunUpdateApproval?.({
+      actionId: params.actionId, input: WorkflowActionInputSchemasV1[params.actionId].parse(params.input), context: params.context,
+    });
+    if (!prepared) return null;
+    if ('ok' in prepared) return prepared;
+    if ('kind' in prepared) return { ok: true, result: prepared };
+    workflowRunUpdateRevision = prepared.revisionRecord;
+  }
   const scm = await prepareScmApproval({ deps: params.deps, spec, input: params.input, context: params.context });
   if (scm && 'ok' in scm) return scm;
   if (scm && scm.input !== params.input) params = { ...params, input: scm.input, actionArgs: scm.input };
@@ -1114,6 +1133,7 @@ export async function prepareApprovalRequest(params: Readonly<{
   const preview = {
     ...customizedRecord,
     actionId: params.actionId,
+    ...(workflowRunUpdateRevision ? { workflowRunUpdateRevision } : {}),
     ...(sessionStateFieldBasis ? { sessionStateFieldBasis } : {}),
     ...(params.handoffTargetReplacementApproval ? { handoffTargetReplacementApproval: params.handoffTargetReplacementApproval } : {}),
     ...(params.sessionCreationDirectoryApproval ? { sessionCreationDirectoryApproval: params.sessionCreationDirectoryApproval } : {}),

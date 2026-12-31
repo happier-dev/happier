@@ -43,6 +43,7 @@ type WorkflowRunReplayAvailability = Readonly<{
     hasAcceptedContext: boolean;
     source?: NonNullable<WorkflowRunGetResultV1['acceptedContext']>['source'];
     testStep?: WorkflowRunGetResultV1['testStep'];
+    repeatExactly?: boolean;
     cancelRequested?: boolean;
     /**
      * The Run's Machine contact, when known. Run again repeats this Run on that Machine, so while it is unreachable
@@ -62,12 +63,12 @@ function canReplayWorkflowRun(params: WorkflowRunReplayAvailability): boolean {
 
 /** The full Run page and inline band offer the same accepted replay. */
 export function canStartWorkflowRunAgain(params: WorkflowRunReplayAvailability): boolean {
-    return isTerminalWorkflowRunState(params.run.state) && canReplayWorkflowRun(params);
+    return params.repeatExactly !== false && isTerminalWorkflowRunState(params.run.state) && canReplayWorkflowRun(params);
 }
 
 /** A Run in progress offers a replay only in its menu. */
 export function canStartRunningWorkflowRunAgain(params: WorkflowRunReplayAvailability): boolean {
-    return params.run.state === 'running' && canReplayWorkflowRun(params);
+    return params.repeatExactly !== false && params.run.state === 'running' && canReplayWorkflowRun(params);
 }
 
 /**
@@ -129,7 +130,7 @@ export function canStartWorkflowAnotherRound(params: WorkflowRunReplayAvailabili
     definition: Pick<WorkflowDefinitionV1, 'inputs'> | null;
     supportsAnotherRound?: boolean;
 }>): boolean {
-    return canStartWorkflowRunAgain(params)
+    return isTerminalWorkflowRunState(params.run.state) && canReplayWorkflowRun(params)
         && (params.definition ? supportsWorkflowAnotherRoundV1(params.definition) : params.supportsAnotherRound === true);
 }
 

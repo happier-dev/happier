@@ -112,6 +112,55 @@ export function isWorkflowAdmissionReviewInvocationV1(row: Readonly<{ id: string
   return String(row.sequence) === WORKFLOW_ADMISSION_REVIEW_SLOT_V1.sequence && row.id === workflowAdmissionReviewIdV1(row.runId);
 }
 
+// The root uses zero, and the admission review uses one. Authored members always name their parent.
+export const WORKFLOW_RUN_REVISION_MEMBER_ORDINAL_V1 = '2';
+
+export function workflowRunRevisionRecordIdV1(runId: string, editorAccountId: string, requestId: string): string {
+  return deriveWorkflowReplacementId(['workflow.run-revision', runId, editorAccountId, requestId]);
+}
+
+export function isWorkflowRunRevisionRecordV1(row: Readonly<{ parentRecordId: string | null; memberOrdinal: string | bigint }>): boolean {
+  return row.parentRecordId === null && String(row.memberOrdinal) === WORKFLOW_RUN_REVISION_MEMBER_ORDINAL_V1;
+}
+
+export const WorkflowRunRevisionRecordV1Schema = lazyZodSchema(() => z.strictObject({
+  id: WorkflowInvocationRecordIdSchema,
+  revision: z.number().check(z.int(), z.positive()),
+  contentEnvelope: z.string().check(z.minLength(1)),
+}));
+export type WorkflowRunRevisionRecordV1 = z.infer<typeof WorkflowRunRevisionRecordV1Schema>;
+
+export const WorkflowRunRevisionRangeV1Schema = lazyZodSchema(() => z.strictObject({
+  afterRevision: z.number().check(z.int(), z.nonnegative()),
+  throughRevision: WorkflowRunRevisionRecordV1Schema.shape.revision,
+}).check(z.refine(range => range.afterRevision < range.throughRevision)));
+export type WorkflowRunRevisionRangeV1 = z.infer<typeof WorkflowRunRevisionRangeV1Schema>;
+
+export const WorkflowRunRevisionSubmissionV1Schema = lazyZodSchema(() => z.strictObject({
+  runId: z.string().check(z.minLength(1)),
+  requestId: WorkflowInvocationRecordIdSchema,
+  revisionRecord: WorkflowRunRevisionRecordV1Schema,
+}));
+export type WorkflowRunRevisionSubmissionV1 = z.infer<typeof WorkflowRunRevisionSubmissionV1Schema>;
+
+export const WORKFLOW_RUN_REVISION_DAEMON_RPC_METHOD_V1 = 'workflow.runRevision.submit.v1';
+
+const WorkflowRunRevisionAdmittedSubmissionV1Schema = lazyZodSchema(() => z.strictObject({
+  ...WorkflowRunRevisionSubmissionV1Schema.shape,
+  editorAccountId: z.string().check(z.minLength(1)),
+}));
+export type WorkflowRunRevisionAdmittedSubmissionV1 = z.infer<typeof WorkflowRunRevisionAdmittedSubmissionV1Schema>;
+
+export const WorkflowRunRevisionDispatchV1Schema = lazyZodSchema(() => z.strictObject({
+  ...WorkflowRunRevisionAdmittedSubmissionV1Schema.shape,
+  attempt: z.number().check(z.int(), z.nonnegative()),
+  target: z.strictObject({
+    machineId: z.string().check(z.minLength(1)),
+    installationId: z.string().check(z.minLength(1)),
+  }),
+}));
+export type WorkflowRunRevisionDispatchV1 = z.infer<typeof WorkflowRunRevisionDispatchV1Schema>;
+
 export function workflowActionApprovalIdV1(actionRecordId: string): string {
   return `approval-${deriveWorkflowReplacementId(['workflow.action-approval', actionRecordId])}`;
 }
@@ -182,6 +231,8 @@ export function isWorkflowRunExecutorStorageOperationV1(operation: unknown): boo
     case 'invocations.publish_draft':
     case 'invocations.complete_review':
     case 'invocations.recover':
+    case 'run-revisions.read':
+    case 'run-revisions.submit':
     case 'run-key.census':
     case 'run-key.commit':
     case 'pause':
@@ -224,7 +275,7 @@ export type WorkflowRunStorageOperation = Readonly<Record<string, unknown> & {
     | 'admit' | 'accepted-snapshot.resolve' | 'initialize' | 'get' | 'wait' | 'pause' | 'resume' | 'cancel' | 'delete' | 'read_state.set' | 'list' | 'recovery.list'
     | 'observation.reserve' | 'invocations.list' | 'invocations.admit' | 'invocations.record_admission' | 'invocations.read_admission' | 'invocations.get' | 'invocations.current' | 'invocations.fact'
     | 'invocations.publish_draft' | 'invocations.complete_review' | 'transition' | 'invocations.recover'
-    | 'delivery.pull' | 'delivery.ack' | 'origin-input.withdrawn' | 'origin-input.home' | 'run-key.census' | 'run-key.commit';
+    | 'run-revisions.read' | 'run-revisions.submit' | 'delivery.pull' | 'delivery.ack' | 'origin-input.withdrawn' | 'origin-input.home' | 'run-key.census' | 'run-key.commit';
 }> | Readonly<Record<string, unknown> & {
   operation: 'summaries';
   request: WorkflowRunSummariesRequestV1;

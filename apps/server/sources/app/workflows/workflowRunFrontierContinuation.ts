@@ -1,3 +1,4 @@
+import { workflowRunRevisionSlot } from './workflowRunRevisionSlot';
 import { readWorkflowInvocationMembersV1 } from '@happier-dev/protocol/workflows/workflowInvocationMembersV1';
 import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
@@ -13,7 +14,7 @@ export async function readWorkflowRunFrontierContinuationsInTx(tx: Tx, runs: rea
     // Eligibility needs only admitted indexes, including E2EE Runs. Read the
     // candidate set together; ordinary Run projections never visit history.
     const readChunk = (ids: readonly string[]) => tx.workflowRunInvocation.findMany({
-        where: { runId: { in: [...ids] } }, orderBy: { sequence: 'asc' },
+        where: { runId: { in: [...ids] }, NOT: workflowRunRevisionSlot }, orderBy: { sequence: 'asc' },
         select: { id: true, runId: true, sequence: true, parentRecordId: true, memberOrdinal: true,
             attempt: true, lifecycle: true },
     });

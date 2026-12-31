@@ -104,6 +104,7 @@ import { retireOrphanedTerminalControlServiceability } from '@/daemon/sessions/r
 import { requestDeadRunnerMessageStart } from '@/daemon/sessions/requestDeadRunnerMessageStart';
 import { resumeOrphanedCloudTurn } from '@/daemon/sessions/resumeOrphanedCloudTurn';
 import { captureServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { WORKFLOW_RUN_REVISION_DAEMON_RPC_METHOD_V1, WorkflowRunRevisionDispatchV1Schema } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import type { AutomationWorkerHandle } from '../automation/automationWorker';
 import type { MemoryWorkerHandle } from '../memory/memoryWorker';
 import { createMachineRoleActivationRuntime, type MachineRoleActivationRuntime, type MachineRoleContexts } from '../roles/machineRoleActivation';
@@ -1147,6 +1148,13 @@ export async function bootstrapMachineSyncRuntime(
     automationWorker = await timeWebLatencyPhase('machine.bootstrap.automation',
       () => params.startAutomationWorkerForMachine(params.machineId));
     const activeAutomationWorker = automationWorker;
+    const submitRunRevision = activeAutomationWorker?.submitWorkflowRunRevision;
+    if (submitRunRevision) {
+      connectedApiMachine.getMachineRoleRpcHandlerManager().registerHandler(WORKFLOW_RUN_REVISION_DAEMON_RPC_METHOD_V1, async raw => {
+        const request = WorkflowRunRevisionDispatchV1Schema.safeParse(raw);
+        return request.success ? submitRunRevision(request.data) : { kind: 'coordinator_unavailable' };
+      });
+    }
     // Role activation is the code-loading boundary: each active split role's entry loads by
     // import() here, before the changes carrier connects and before core RPC registration.
     // The role set's owner (P03-ROLES-POLICY) reconciles the same runtime on metadata changes.

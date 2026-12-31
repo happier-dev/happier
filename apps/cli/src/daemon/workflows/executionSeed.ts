@@ -9,6 +9,7 @@ import { compareWorkflowAuthoredOccurrencesV1, compareWorkflowReplayOccurrenceV1
   projectWorkflowSeedInvocationBindingV1, resolveWorkflowExecutionSeedTargetV1, resolveWorkflowInvocationStructureV1,
   type WorkflowAuthoredOccurrenceV1, type WorkflowAuthoredOccurrencePositionV1, type WorkflowInvocationBindingRowV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
 import { readWorkflowEngineChoiceV1, resolveWorkflowEngineSelectionV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
+import { projectWorkflowRunStepSettingsV1 } from '@happier-dev/protocol/workflows/workflowRunRevisionV1';
 import type { WorkflowCoordinatorInvocation, WorkflowCoordinatorStore } from './coordinator';
 import type { WorkflowJsonValue } from './input';
 import { materializeWorkflowContainerResult } from './workflowContainerResult';
@@ -213,8 +214,11 @@ export async function prepareWorkflowExecutionSeed(params: Readonly<{
     for (const fact of source.facts) {
       const { index, progress } = fact;
       if (index.lifecycle === 'superseded' || progress.invocationPath.blockId === rootPath.blockId) continue;
-      const old = sourceOccurrences(progress.invocationPath);
-      if (!old || index.attempt !== progress.attempt) return invalidCut();
+      const original = sourceOccurrences(progress.invocationPath);
+      if (!original || index.attempt !== progress.attempt) return invalidCut();
+      const old = progress.stepSettings === undefined ? original : {
+        ...original, block: projectWorkflowRunStepSettingsV1(original.block, progress.stepSettings),
+      };
       const position = positionOf(progress.invocationPath, old, sourceCut, sourceOccurrences);
       if (position !== 'before' && position !== 'enclosing') continue;
       const next = targetOccurrences(progress.invocationPath);

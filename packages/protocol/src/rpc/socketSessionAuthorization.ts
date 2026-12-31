@@ -19,6 +19,7 @@ export const SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS = {
   SESSION_MCP_APP: 'session.mcpApp',
   SESSION_PERMISSION_RESPOND: 'session.permission.respond',
   AUTOMATION_REPLY_HANDOFF_SERVER_ORIGIN: 'automation.replyHandoff.serverOrigin',
+  WORKFLOW_RUN_REVISION_SERVER_ORIGIN: 'workflow.runRevision.serverOrigin',
   SESSION_SERVER_START_SERVER_ORIGIN: 'session.serverStart.serverOrigin',
   MANAGED_PLUGIN_WEBHOOK_SERVER_ORIGIN: 'plugin.webhook.managed.serverOrigin',
   ACTION_API_SERVER_ORIGIN: 'action.api.serverOrigin',

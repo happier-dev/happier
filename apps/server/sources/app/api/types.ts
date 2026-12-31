@@ -263,6 +263,7 @@ declare module 'fastify' {
     interface FastifyInstance {
         authenticate: any;
         forwardRpcForUser: import('./socket/serverRpcForwarder').ForwardRpcForUser;
+        forwardWorkflowRunRevisionToMachine?: import('./socket/workflowRunRevisionDispatcher').ForwardWorkflowRunRevision;
         forwardAutomationReplyHandoffToMachine: (
             params: unknown,
         ) => Promise<AutomationReplyHandoffDispatchResultV1>;

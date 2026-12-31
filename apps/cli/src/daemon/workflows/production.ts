@@ -2,6 +2,9 @@ import { DISCUSSION_READ_ACTION_ID_V1 } from '@happier-dev/protocol/discussions/
 import { WORK_SPENDING_LIMIT_REACHED_V1 } from '@happier-dev/protocol/automations/automationTriggerDispositionV1';
 import { resolveWorkSpendingLimitPeriodV1 } from '@happier-dev/protocol/usage/workSpendingLimitV1';
 import { scheduledWorkSpendingLimitUsageActions } from '@/api/checkScheduledWorkSpendingLimit';
+import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { workflowRetryNeedsConsentV1 } from '@happier-dev/protocol/workflows/workflowRetryV1';
 import { readAutomationCalendarInputTime } from '@happier-dev/protocol/automations/automationSchedule';
 import type { WorkflowRunReviewEntry } from '@/notifications/activity/dispatchWorkflowRunUpdateNotification';
 import { readWorkflowLocatorRepairTargetV1 } from '@happier-dev/protocol/workflows/workflowLocatorRepairV1';
@@ -11,7 +14,11 @@ import { readWorkflowTestOutcomeV1, WORKFLOW_PR_HEAD_UNAVAILABLE_V1, WORKFLOW_TE
 import { ReportsBoardDigestDeliveryInputV1Schema } from '@happier-dev/protocol/reports/reportDigestActionV1';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions';
 import type { WorkflowInvocationDetailV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import { WorkflowPaidWorkMonthV1Schema } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
+import type { WorkflowRunUpdateResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import { projectSessionModelRefToExecutionModelSelection, readSessionModelRefProviderConnectionId } from '@happier-dev/protocol/providers/selection/v2';
+import { readAuthoredSessionModelSelection } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
+import { createWorkflowRunRevisionHistoryV1, projectWorkflowRunStepLimitsV1, projectWorkflowRunStepSettingsV1, readWorkflowRunEditedLeafV1, readWorkflowRunStarterAccountIdV1, readWorkflowRunStepSettingsV1, readWorkflowRunUneditedSelectionV1, type WorkflowRunEditedLeafV1 } from '@happier-dev/protocol/workflows/workflowRunRevisionV1';
+import { WorkflowPaidWorkMonthV1Schema, type WorkflowRunRevisionAdmittedSubmissionV1, type WorkflowRunRevisionRecordV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { AnalyticsViewReadInputV1Schema, AnalyticsViewSeriesInputV1Schema, AnalyticsViewSourceEstimateV1Schema, DatabaseStatementReadSavedQueryInputV1Schema,
   type DatabaseStatementReadSavedQueryInputV1 } from '@happier-dev/database-protocol/v1';
 import {
@@ -45,7 +52,7 @@ import { WorkflowStepProgress, type WorkflowStepProgressPreview } from './stepPr
 import { WorkflowTargetUnavailableDiagnosticV1Schema, type WorkflowTargetUnavailableDiagnosticV1 } from '@happier-dev/protocol/workflows/workflowTargetUnavailableReasonV1';
 import { listWorkflowActionInputIssueFieldsV1, type WorkflowValidationIssueCode } from '@happier-dev/protocol/workflows/workflowValidationIssueV1';
 import { WorkflowPaidWorkSourceOutputV1Schema, applyWorkflowInvocationFactV1, classifyWorkflowHoldV1, isTerminalWorkflowInvocationLifecycleV1, isWorkflowHoldAnsweredV1, WorkflowAuthoredInputV1Schema, WorkflowCheckpointEnvelopeV1Schema, WorkflowProgressEnvelopeV1Schema, WorkflowInvocationFactV1Schema, WorkflowInvocationFactResultV1Schema, WorkflowRunInvocationIndexV1Schema, WorkflowRunSummaryV1Schema, WorkflowOperationErrorCodeV1Schema, WORKFLOW_UNSETTLED_INVOCATION_LIFECYCLES_V1, WORKFLOW_INVOCATION_LIFECYCLES_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import { WORKFLOW_RUN_MACHINE_START_CAPACITY_WAIT_V1, WORKFLOW_SESSION_QUOTA_WAIT_REASON } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { WORKFLOW_RUN_BASE_DEFINITION_REVISION_V1, encodeWorkflowRunDefinitionRevisionV1, WORKFLOW_RUN_MACHINE_START_CAPACITY_WAIT_V1, WORKFLOW_SESSION_QUOTA_WAIT_REASON } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { sameStrictJsonValue, StrictJsonValueSchema, type JsonObject, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { WorkflowArtifactRevisionV1 } from '@happier-dev/protocol/workflows/workflowIdsV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
@@ -105,13 +112,15 @@ import { formatWorkflowDefinitionRefV1, parseWorkflowDefinitionRefV1, WORKFLOW_R
 import { readDeploymentEnvironmentOperandV1, readDeploymentPromotionSourceEnvironmentOperandV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { readRepositoryWorkflowTriggerKindRefusalV1, readTriggerTargetV1, resolveScheduledRepositoryWorkflowCheckoutV1, usesExistingRepositoryWorkflowCheckoutV1, WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
 import { readPreviewEnrollmentSourceV1 } from '@happier-dev/protocol/deployments/deploymentPreviewTemplateV1';
-import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, openWorkflowRunAcceptedContentStoredEnvelopeV1, workflowStoredContentReadErrorCodeV1, openWorkflowCheckpointStoredEnvelopeV1, openWorkflowFinalResultStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1, openWorkflowProgressSnapshotV1, prepareWorkflowDestinationPublicationV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowRunAcceptedEnvelopesV1, sealWorkflowFinalResultStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, openWorkflowRunAcceptedContentStoredEnvelopeV1, workflowStoredContentReadErrorCodeV1, openWorkflowCheckpointStoredEnvelopeV1, openWorkflowFinalResultStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1, openWorkflowProgressSnapshotV1, prepareWorkflowDestinationPublicationV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowRunAcceptedEnvelopesV1, sealWorkflowFinalResultStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1, openWorkflowRunRevisionRangeV1, openWorkflowRunRevisionRecordV1, sealWorkflowRunRevisionStoredEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { TeamSessionCreationPolicyV1Schema, type TeamSessionCreationPolicyV1 } from '@happier-dev/protocol/teams/team';
 import { WorkflowRunRecipientCensusResponseV1Schema, WorkflowRunRecipientKeyEnvelopeCommitResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import { confirmWorkflowRunTeamV1, prepareWorkflowRunDataKeyV1, resolveWorkflowRunDataKeyV1, runWorkflowRecipientKeyPreparationV1, type WorkflowRunAccountEncryptionV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
 import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { ReviewStartTerminalValueV1Schema } from '@happier-dev/protocol/actions/specs/executionRunCompletion';
 import { isWorkflowLocatorRepairSourceEligible, readMorningDigestAdmissionSpanV1, WorkflowRunListResultV1Schema, WorkflowInvocationListResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { backendTargetKeysMatch } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { listWorkflowAcceptedLeafSelectionsV1, readWorkflowEngineChoiceV1, resolveWorkflowStepSelectionV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
 import { readWorkflowPullRequestPolicyV1, workflowChildLists, workflowDefinitionInvocationBlocksV1, walkWorkflowBlocks, type WorkflowBlock } from '@happier-dev/protocol/workflows/workflowV1';
 import { isWorkflowSeriesCondition } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '@happier-dev/protocol/actions/notificationConfigurationActionIds';
@@ -171,6 +180,8 @@ import {
   hasCurrentWorkflowFailure,
   WorkflowControlBoundary,
   assertWorkflowAdmissionSignal,
+  WorkflowStepRevisionChanged,
+  readPinnedWorkflowStepRevision,
   workflowInvocationKey,
   type WorkflowActionExecutor,
   type WorkflowCoordinatorInvocation,
@@ -224,7 +235,7 @@ import {
   workflowConversationUnavailable,
   type WorkflowSessionConversation,
 } from './sessionStepExecutor';
-import { isAcceptedWorkflowStep, isSessionNamedByHeldWorkflowStart, readAcceptedWorkflowStep } from './heldWorkflowStepSession';
+import { isSessionNamedByHeldWorkflowStart, readAcceptedWorkflowStep } from './heldWorkflowStepSession';
 import { createWorkflowRunSessionStartupScope } from './workflowSessionStartup';
 import {
   createWorkflowDetachedExecutionRunStepExecutor,
@@ -325,6 +336,16 @@ export function parseRunSnapshot(value: unknown): RunStorageSnapshot {
   };
 }
 
+function readWorkflowStorageErrorResponse(error: unknown): unknown {
+  return error !== null && typeof error === 'object' && 'response' in error ? error.response : undefined;
+}
+
+function isWorkflowParentCurrentnessConflict(error: unknown): boolean {
+  const failure = readWorkflowStorageErrorResponse(error);
+  const data = failure !== null && typeof failure === 'object' && 'data' in failure ? failure.data : undefined;
+  return data !== null && typeof data === 'object' && 'error' in data && data.error === 'currentness_conflict';
+}
+
 function parseRunControl(value: unknown) {
   const record = asRecord(value);
   const run = asRecord(record.run);
@@ -368,6 +389,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
   private discussionRoundDirty: boolean;
   private pendingDiscussionRoundPublication = false;
   private pendingStepProgressSync = false;
+  private readonly definitionRevisions: ReturnType<typeof createWorkflowRunRevisionHistoryV1>;
   private readonly records = new Map<string, WorkflowCoordinatorInvocation>();
   private readonly recordsById = new Map<string, WorkflowCoordinatorInvocation>();
   private readonly currentSlots = new Map<string, WorkflowCoordinatorInvocation>();
@@ -382,6 +404,9 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
   }>();
   private readonly dirtyLoopProgressKeys = new Set<string>();
   private mutationTail: Promise<void> = Promise.resolve();
+  private checkpointUnconfirmed = false;
+  private handedOver = false;
+  private checkpointRevision: number;
   private pendingFrameAdmission?: {
     intents: Map<string, WorkflowInvocationIntent>;
     result: Promise<ReadonlyMap<string, WorkflowCoordinatorInvocation>>;
@@ -418,6 +443,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
       frozenChildren?: Readonly<Record<string, WorkflowDefinitionV1>>;
       destinations?: NonNullable<WorkflowRunStepProgressV1['destinations']>;
       projectionExpectedRevision?: number;
+      definitionRevisions?: ReturnType<typeof createWorkflowRunRevisionHistoryV1>;
       discussionRound?: WorkflowDiscussionRoundBindingV1;
       /** The root row this executor just created: opened as the starting row; it has no members yet. */
       createdRoot?:
@@ -427,6 +453,16 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
       openedRoot?: Readonly<{ index: WorkflowRunInvocationIndexV1; progress: WorkflowProgressEnvelopeV1 }>;
     },
   ) {
+    this.checkpointRevision = params.revision;
+    this.definitionRevisions = params.definitionRevisions ?? createWorkflowRunRevisionHistoryV1(async range => {
+      const { revisionRecords } = asRecord(await params.storage.execute({
+        operation: 'run-revisions.read', runId: params.runId, selector: range,
+      }));
+      const opened = openWorkflowRunRevisionRangeV1({ ...openMode(params.encryption),
+        accountId: params.accountId, runId: params.runId, range, revisionRecords });
+      if (opened.kind !== 'available') throw new Error('workflow_storage_response_invalid');
+      return opened.contents;
+    });
     this.stepProgress = new WorkflowStepProgress({ definition: params.authoredDefinition,
       frozenChildren: params.frozenChildren, destinations: params.destinations });
     if (params.discussionRound && params.createdRoot) {
@@ -479,6 +515,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
     if (!root) throw new Error('workflow_root_invocation_missing');
     params.rootRecordId = root.index.id;
     params.checkpoint = { ...params.checkpoint, rootRecordId: root.index.id };
+    await store.loadDefinitionRevisions();
     return store;
   }
 
@@ -597,6 +634,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
       memberOrdinal: index.memberOrdinal,
       ...(index.parentRecordId ? { parentKey: this.recordsById.get(index.parentRecordId)?.key } : {}),
       path: progress.invocationPath, attempt, acceptedAtMs: Date.parse(index.createdAt), lifecycle: index.lifecycle,
+      ...(progress.definitionRevision ? { definitionRevision: progress.definitionRevision } : {}),
       ...(progress.result === undefined ? {} : { result: progress.result }),
       ...(progress.reading === undefined ? {} : { reading: progress.reading }),
       ...(progress.replyOutcome ? { replyOutcome: progress.replyOutcome } : {}),
@@ -900,10 +938,26 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
     }));
   }
 
-  private serialized<T>(operation: () => Promise<T>): Promise<T> {
-    const result = this.mutationTail.then(operation, operation);
+  serialized<T>(operation: () => Promise<T>): Promise<T> {
+    const result = this.mutationTail.then(async () => {
+      if (this.checkpointUnconfirmed) {
+        const snapshot = parseRunSnapshot(await this.params.storage.execute({ operation: 'get', runId: this.params.runId }));
+        await this.adoptCheckpointSnapshot(snapshot);
+        this.checkpointUnconfirmed = false;
+      }
+      return await operation();
+    });
     this.mutationTail = result.then(() => undefined, () => undefined);
     return result;
+  }
+
+  /** The end steps continue on a store of their own, so this one takes no further edits. */
+  handOver(): Promise<RunStorageSnapshot> {
+    return this.serialized(async () => {
+      const snapshot = parseRunSnapshot(await this.params.storage.execute({ operation: 'get', runId: this.params.runId }));
+      this.handedOver = true;
+      return snapshot;
+    });
   }
 
   private serializedInvocation<T>(key: string, operation: () => Promise<T>): Promise<T> {
@@ -944,7 +998,15 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
     return await this.serialized(async () => {
       await this.loadParentSlot(parentRecordId, invocation.memberOrdinal ?? '0');
       const existing = this.records.get(invocation.key);
-      if (existing) return existing;
+      if (existing) {
+        if (invocation.definitionRevision === undefined || readPinnedWorkflowStepRevision(existing) !== undefined) return existing;
+        this.assertSelectedDefinitionRevision(invocation.definitionRevision);
+        return await this.commitFirstAdmissionFact({ key: existing.key, lifecycle: existing.lifecycle,
+          definitionRevision: invocation.definitionRevision,
+          ...(invocation.input !== undefined ? { input: invocation.input } : {}),
+          ...(invocation.resultContract !== undefined ? { resultContract: invocation.resultContract } : {}),
+        });
+      }
       const pending = (await this.admitNewIntents([invocation]).catch((error) => {
         this.loadedParentSlots.delete(`${parentRecordId}:${invocation.memberOrdinal ?? '0'}`);
         this.locallyCreatedParents.delete(parentRecordId);
@@ -966,6 +1028,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
     if (fresh.length === 0) return records;
     const firstSequence = BigInt(this.params.checkpoint.nextSequence);
     const prepared = fresh.map((invocation, offset) => {
+      this.assertSelectedDefinitionRevision(invocation.definitionRevision);
       const sequence = (firstSequence + BigInt(offset)).toString();
       const parentRecordId = invocation.parentKey
         ? this.records.get(invocation.parentKey)?.recordId
@@ -976,6 +1039,8 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
       const progress: WorkflowProgressEnvelopeV1 = {
         kind: 'happier.workflow-progress.v1', invocationPath: invocation.path,
         blockKind: invocation.blockKind, attempt: '0',
+        ...(invocation.definitionRevision && invocation.definitionRevision !== WORKFLOW_RUN_BASE_DEFINITION_REVISION_V1
+          ? { definitionRevision: invocation.definitionRevision } : {}),
         logicalInvocationRecordId: invocation.logicalInvocationRecordId ?? invocation.recordId,
         ...(invocation.reason ? { reason: { code: invocation.reason } } : {}),
         ...(invocation.execution ? { execution: invocation.execution } : {}),
@@ -1057,16 +1122,19 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
         response = asRecord(await this.params.storage.execute({ ...admission, expectedRevision }));
         break;
       } catch (error) {
-        const failure = error !== null && typeof error === 'object' && 'response' in error ? error.response : undefined;
-        const data = failure !== null && typeof failure === 'object' && 'data' in failure ? failure.data : undefined;
-        if (data === null || typeof data !== 'object' || !('error' in data) || data.error !== 'currentness_conflict') throw error;
+        if (!isWorkflowParentCurrentnessConflict(error)) throw error;
         const snapshot = parseRunSnapshot(await this.params.storage.execute({ operation: 'get', runId: this.params.runId }));
         if (snapshot.run.state === 'cancelled') throw new WorkflowControlBoundary('cancelled');
         if (snapshot.run.state === 'pause_requested' || snapshot.run.state === 'paused') throw new WorkflowControlBoundary('paused');
         if ((snapshot.run.state !== 'running' && snapshot.run.state !== 'claimed') || snapshot.run.revision <= expectedRevision) throw error;
-        // An independently committed sibling hold may precede its HTTP acknowledgement.
-        // Retry only an observed advancing parent token, retaining the exact row and sealed bytes.
-        this.params.revision = Math.max(this.params.revision, snapshot.run.revision);
+        const before = this.params.checkpoint;
+        await this.adoptCheckpointSnapshot(snapshot);
+        for (const invocation of fresh) this.assertSelectedDefinitionRevision(invocation.definitionRevision);
+        if (!sameStrictJsonValue(before, this.params.checkpoint)) {
+          return await this.admitNewIntents(intents);
+        }
+        // A sibling hold can advance the parent token before its acknowledgement
+        // without changing the checkpoint. Reuse the same prepared bytes in that case.
       }
     }
     if (!Array.isArray(response.invocations) || response.invocations.length !== prepared.length
@@ -1084,8 +1152,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
         || admitted.lifecycle !== (row.lifecycle ?? 'pending')) throw new Error('workflow_storage_response_invalid');
       return admitted;
     });
-    this.params.revision = Math.max(this.params.revision, response.parentRevision);
-    this.params.checkpoint = checkpoint;
+    this.adoptCheckpoint(response.parentRevision, checkpoint);
     const refreshTargets: WorkflowCoordinatorInvocation[] = [];
     rows.forEach((admitted, index) => {
       const { invocation, progress } = prepared[index]!;
@@ -1173,7 +1240,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
     if (fact.runtimeIssueV1) {
       fact = { ...fact, ...projectWorkflowRuntimeIssueFact(fact.runtimeIssueV1, fact.reasonMessage) };
     }
-    const { key: _key, lifecycle: _lifecycle, review, advanceFrontierTo, retainStoppedActionSettlement, ...ownedFact } = fact;
+    const { key: _key, lifecycle: _lifecycle, review, advanceFrontierTo, retainStoppedActionSettlement, definitionRevision, ...ownedFact } = fact;
     const { reason: _reason, reasonMessage: _reasonMessage, reasonDetails: _reasonDetails, failureCause: _failureCause, runtimeIssueV1: _runtimeIssueV1, ...withoutInvalidResultReason } = ownedFact;
     const publishedResultWins = fact.lifecycle === 'waiting_for_review' && fact.reason === 'invalid_result_contract'
       && persisted.progress.review?.resultSource?.kind === 'published' && persisted.progress.result !== undefined;
@@ -1189,6 +1256,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
       WorkflowInvocationFactV1Schema.parse(publishedResultWins ? withoutInvalidResultReason : ownedFact),
       { previousLifecycle: current.lifecycle, lifecycle: fact.lifecycle, observedAtMs: Date.now() }),
       ...(review ? { review: { ...review, ...(persisted.progress.review?.resultSource ? { resultSource: persisted.progress.review.resultSource } : {}) } } : {}),
+      ...(definitionRevision && definitionRevision !== WORKFLOW_RUN_BASE_DEFINITION_REVISION_V1 ? { definitionRevision } : {}),
       ...(stepProgress ? { stepProgress } : {}) });
     if (loopProgress) progress = WorkflowProgressEnvelopeV1Schema.parse({ ...progress, loopProgress });
     // A native answer is applied before its durable completion write, so the
@@ -1266,7 +1334,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
       preview: WorkflowStepProgressPreview;
     }> | undefined;
     try {
-      const frontierCheckpoint = advanceFrontierTo !== undefined
+      const frontierCheckpoint = !this.checkpointUnconfirmed && advanceFrontierTo !== undefined
         && (fact.lifecycle === 'completed' || fact.lifecycle === 'skipped')
         && index.parentRecordId === this.params.rootRecordId
         && this.params.checkpoint.frontier.nextBlockOrdinal === advanceFrontierTo - 1 && !this.params.checkpoint.frontier.paused
@@ -1365,6 +1433,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
           : fact.lifecycle === 'completed' && workflowActionClearsOnStop(execution.actionId, fact.result) ? null : undefined;
       const { parentRevision, frontierCommitted, rootProgressCommitted, ...updated } = WorkflowInvocationFactResultV1Schema.parse(await this.params.storage.execute({
         operation: 'invocations.fact', runId: this.params.runId,
+        ...(definitionRevision !== undefined ? { firstAdmissionParentRevision: this.params.revision } : {}),
         ...(this.cancelCleanup && fact.lifecycle === 'admitting' ? { cancelCleanup: true } : {}),
         ...(terminalAnswerRecording ? { expectedRevision: this.params.revision, resolution: 'root_answer_recording' }
           : stepProgress && this.params.projectionExpectedRevision !== undefined
@@ -1384,7 +1453,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
       }));
       this.params.revision = Math.max(this.params.revision, parentRevision);
       if (frontierCommitted && frontierCheckpoint) {
-        this.params.checkpoint = frontierCheckpoint;
+        this.adoptCheckpoint(parentRevision, frontierCheckpoint);
         // Home only folds a frontier while the Run is running. This token is
         // usable by the closing CAS, which also fences the current root row.
         this.runningFrontierRevision = parentRevision;
@@ -1392,6 +1461,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
       committedRootProgress = rootProgressCommitted;
       updatedIndex = updated;
     } catch (error) {
+      if (definitionRevision !== undefined && isWorkflowParentCurrentnessConflict(error)) throw error;
       // Cancellation changes the exact row lifecycle at the server. Reload the
       // row once so that this CAS loser cannot overwrite or hide that control.
       if (fact.lifecycle === 'admitting') {
@@ -1616,9 +1686,31 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
     }
   };
 
+  private async commitFirstAdmissionFact(fact: Parameters<WorkflowCoordinatorStore['commitFact']>[0]) {
+    const current = this.records.get(fact.key);
+    if (!current) throw new Error('workflow_invocation_intent_missing');
+    while (true) {
+      this.assertSelectedDefinitionRevision(fact.definitionRevision);
+      const revision = this.params.revision;
+      try {
+        return await this.serializedInvocation(fact.key, () => this.commitFactNow(fact));
+      } catch (error) {
+        if (!isWorkflowParentCurrentnessConflict(error)) throw error;
+        const snapshot = parseRunSnapshot(await this.params.storage.execute({ operation: 'get', runId: this.params.runId }));
+        if (snapshot.run.revision <= revision || (snapshot.run.state !== 'running' && snapshot.run.state !== 'claimed')) throw error;
+        await this.adoptCheckpointSnapshot(snapshot);
+      }
+    }
+  }
+
   commitFact = async (
     fact: Parameters<WorkflowCoordinatorStore['commitFact']>[0],
   ): Promise<WorkflowCoordinatorInvocation> => {
+    if (fact.definitionRevision !== undefined) {
+      const result = await this.serialized(() => this.commitFirstAdmissionFact(fact));
+      await this.refreshInvocationProgress([result]);
+      return result;
+    }
     let changed = false;
     const result = await this.serializedInvocation(fact.key, async () => {
       const previous = this.persisted.get(fact.key);
@@ -2039,14 +2131,12 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
           expectedRevision: this.params.revision,
           state: control === 'pause_requested' ? 'pause_requested' : 'running', checkpointEnvelope,
         }));
-        this.params.revision = Math.max(this.params.revision, run.revision);
-        this.params.checkpoint = checkpoint;
+        this.adoptCheckpoint(run.revision, checkpoint);
       } catch (error) {
         const confirmed = await this.readCurrentCheckpoint().catch(() => null);
         if (!confirmed) throw error;
         const { snapshot, checkpoint: current } = confirmed;
-        this.params.revision = Math.max(this.params.revision, snapshot.run.revision);
-        this.params.checkpoint = current;
+        await this.adoptCheckpointSnapshot(snapshot);
         if (current.frontier.nextBlockOrdinal >= nextBlockOrdinal) return;
         if (snapshot.run.state === 'cancelled') throw new WorkflowControlBoundary('cancelled');
         if (snapshot.run.state !== 'pause_requested') throw error;
@@ -2060,8 +2150,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
           expectedRevision: snapshot.run.revision,
           state: 'pause_requested', checkpointEnvelope: this.serializeCheckpoint(pausedCheckpoint),
         }));
-        this.params.revision = Math.max(this.params.revision, run.revision);
-        this.params.checkpoint = pausedCheckpoint;
+        this.adoptCheckpoint(run.revision, pausedCheckpoint);
       }
     });
   };
@@ -2253,8 +2342,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
       }
       const admitted = Array.isArray(response.invocations) ? WorkflowRunInvocationIndexV1Schema.parse(response.invocations[0]) : null;
       if (!admitted || typeof response.parentRevision !== 'number') throw new Error('workflow_storage_response_invalid');
-      this.params.revision = Math.max(this.params.revision, response.parentRevision);
-      this.params.checkpoint = checkpoint;
+      this.adoptCheckpoint(response.parentRevision, checkpoint);
       this.remember({
         ...index,
         lifecycle: 'superseded',
@@ -2296,8 +2384,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
       } catch (error) {
         const confirmed = await this.readCurrentCheckpoint().catch(() => null);
         if (!confirmed || confirmed.checkpoint.workCapacityShareV1 !== workCapacityShareV1) throw error;
-        this.params.revision = Math.max(this.params.revision, confirmed.snapshot.run.revision);
-        this.params.checkpoint = confirmed.checkpoint;
+        await this.adoptCheckpointSnapshot(confirmed.snapshot);
       }
       if (previouslyUnlimited) this.capacityReconstructed = false;
       this.wakeAgentStepCapacityWaiters();
@@ -2317,16 +2404,254 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
     return opened.kind === 'available' ? { snapshot, checkpoint: opened.content } : null;
   }
 
-  private async retainCheckpoint(checkpoint: WorkflowCheckpointEnvelopeV1) {
+  private async retainCheckpoint(checkpoint: WorkflowCheckpointEnvelopeV1, revisionRecord?: WorkflowRunRevisionRecordV1) {
     const run = WorkflowRunSummaryV1Schema.parse(await this.params.storage.execute({
       operation: 'transition', runId: this.params.runId, parentAttempt: this.params.parentAttempt,
       accountCurrentness: this.params.encryption.witness, expectedRevision: this.params.revision,
       state: 'running', checkpointEnvelope: this.serializeCheckpoint(checkpoint),
+      ...(revisionRecord ? { revisionRecord } : {}),
     }));
-    this.params.revision = run.revision;
-    this.params.checkpoint = checkpoint;
+    this.adoptCheckpoint(run.revision, checkpoint);
     return run;
   }
+
+  private get definitionRevision() {
+    return this.params.checkpoint.definitionRevision ?? WORKFLOW_RUN_BASE_DEFINITION_REVISION_V1;
+  }
+
+  private assertSelectedDefinitionRevision(revision: WorkflowProgressEnvelopeV1['definitionRevision']): void {
+    if (revision !== undefined && revision !== this.definitionRevision) throw new WorkflowStepRevisionChanged();
+  }
+
+  private adoptCheckpoint(revision: number, checkpoint: WorkflowCheckpointEnvelopeV1): void {
+    this.params.revision = Math.max(this.params.revision, revision);
+    if (revision < this.checkpointRevision) return;
+    this.checkpointRevision = revision;
+    this.params.checkpoint = checkpoint;
+    this.checkpointUnconfirmed = false;
+  }
+
+  private async adoptCheckpointSnapshot(snapshot: RunStorageSnapshot): Promise<void> {
+    if (!snapshot.checkpointEnvelope) throw new Error('workflow_storage_response_invalid');
+    const opened = openWorkflowCheckpointStoredEnvelopeV1({
+      ...openMode(this.params.encryption),
+      binding: { v: 1, purpose: 'checkpoint', accountId: this.params.accountId, runId: this.params.runId },
+      envelope: parseWorkflowStoredContentEnvelopeV1(snapshot.checkpointEnvelope),
+    });
+    if (opened.kind !== 'available') throw new Error('workflow_storage_response_invalid');
+    if (!await this.definitionRevisions.loadThrough(Number(opened.content.definitionRevision ?? 0))) {
+      throw new Error('workflow_storage_response_invalid');
+    }
+    this.adoptCheckpoint(snapshot.run.revision, opened.content);
+  }
+
+  private async readDefinitionRevisionRecord(selector: { recordId: string }) {
+    const { revisionRecord } = asRecord(await this.params.storage.execute({
+      operation: 'run-revisions.read', runId: this.params.runId, selector,
+    }));
+    const opened = openWorkflowRunRevisionRecordV1({ ...openMode(this.params.encryption),
+      accountId: this.params.accountId, runId: this.params.runId, selector, revisionRecord });
+    if (opened.kind === 'missing') return undefined;
+    if (opened.kind !== 'available') throw new Error('workflow_storage_response_invalid');
+    return opened;
+  }
+
+  private async loadDefinitionRevisions(): Promise<void> {
+    if (!await this.definitionRevisions.loadThrough(Number(this.definitionRevision))) {
+      throw new Error('workflow_storage_response_invalid');
+    }
+  }
+
+  selectDefinitionRevision: NonNullable<WorkflowCoordinatorStore['selectDefinitionRevision']> = async ({
+    sourceKey, blockId, invocation,
+  }) => {
+    const revision = readPinnedWorkflowStepRevision(invocation) ?? this.definitionRevision;
+    return { revision, ...this.definitionRevisions.readChanges(Number(revision), sourceKey, blockId) };
+  };
+
+  resolveAdmittedStep = (accepted: Parameters<typeof readAcceptedWorkflowStep>[0]['accepted'], creationKey: string, actionId?: string) =>
+    readAcceptedWorkflowStep({ runId: this.params.runId, creationKey, actionId, accepted,
+      revisions: this.definitionRevisions, readRecordedStep: this.readCommittedBindingRow,
+      readInvocation: this.readInvocationBindingRow });
+
+  acceptDefinitionRevision = async (
+    input: WorkflowRunRevisionAdmittedSubmissionV1,
+    accepted: WorkflowAcceptedSnapshotV1,
+    isAcceptedAuthorizationCurrent: WorkflowAcceptedAuthorizationCurrentness,
+    signal?: AbortSignal,
+  ): Promise<WorkflowRunUpdateResultV1> => await this.serialized(async () => {
+    if (this.handedOver) return { kind: 'coordinator_unavailable' };
+    let checkedSourceAuthority = false;
+    for (;;) {
+      const { revisionRecord } = input;
+      const { id: recordId, revision } = revisionRecord;
+      const opened = openWorkflowRunRevisionRecordV1({ ...openMode(this.params.encryption),
+        accountId: this.params.accountId, runId: this.params.runId, selector: { recordId }, revisionRecord });
+      if (opened.kind !== 'available') throw new Error('workflow_storage_response_invalid');
+      const content = opened.content;
+      const replay = await this.readDefinitionRevisionRecord({ recordId });
+      if (replay) {
+        await this.adoptCheckpointSnapshot(parseRunSnapshot(await this.params.storage.execute({ operation: 'get', runId: this.params.runId })));
+        return replay.content.requestDigest === content.requestDigest
+          ? { kind: 'accepted', revision: replay.row.revision }
+          : { kind: 'unsupported_change' };
+      }
+      const current = Number(this.definitionRevision);
+      if (revision !== current + 1) return { kind: 'stale_revision', revision: current };
+      if (!checkedSourceAuthority) {
+        let credentialNotCurrent = false;
+        if (!await isAcceptedAuthorizationCurrent({ authorization: accepted.authorization, signal,
+          onCredentialNotCurrent: () => { credentialNotCurrent = true; } })) {
+          return { kind: 'run_access_denied', ...(credentialNotCurrent ? { reason: 'credential_not_current' } : {}) };
+        }
+        checkedSourceAuthority = true;
+      }
+      const starter = readWorkflowRunStarterAccountIdV1(accepted.origin, this.params.accountId);
+      const mayBringLaunchChoices = input.editorAccountId === starter && starter === this.params.accountId;
+      const proposed = new Map(content.materializedLeaves.map(leaf => [leaf.blockId, leaf]));
+      if (proposed.size !== content.materializedLeaves.length
+        || content.materializedLeaves.some(leaf => leaf.sourceKey !== '$root')) return { kind: 'unsupported_change' };
+      const materializedLeaves: WorkflowRunEditedLeafV1[] = [];
+      const blocks = new Map(walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(accepted.authoredDefinition))
+        .map(block => [block.id, block]));
+      for (const settings of content.settings) {
+        const block = blocks.get(settings.blockId);
+        if (!block || (block.kind !== 'step' && block.kind !== 'action') || block.kind !== settings.kind) {
+          return { kind: 'unsupported_change' };
+        }
+        const { retry } = projectWorkflowRunStepLimitsV1(block, settings);
+        const action = block.kind === 'action' ? ActionIdSchema.safeParse(block.actionId) : undefined;
+        if (workflowRetryNeedsConsentV1(retry, action?.success === true && getActionSpec(action.data).retrySafe === true)) {
+          return { kind: 'needs_new_start' };
+        }
+        if (settings.kind !== 'step') continue;
+        const before = this.definitionRevisions.readChanges(current, '$root', settings.blockId).settings
+          ?? readWorkflowRunStepSettingsV1(block);
+        if (before?.kind !== 'step' || sameStrictJsonValue(before.engine, settings.engine, { omitUndefinedObjectMembers: true })) {
+          continue;
+        }
+        const original = accepted.materializedLeaves.find(leaf => leaf.sourceKey === '$root' && leaf.blockId === settings.blockId);
+        if (!original || original.kind !== 'step' || original.engineBindings || original.participantBindings
+          || original.sessionBindings || original.initialTriggers?.length || original.role?.automations?.length) {
+          return { kind: 'needs_new_start' };
+        }
+        const offered = proposed.get(settings.blockId);
+        proposed.delete(settings.blockId);
+        if (mayBringLaunchChoices) {
+          if (!offered) return { kind: 'needs_new_start' };
+          const model = readAuthoredSessionModelSelection(offered.selection)?.ref;
+          const connection = model && readSessionModelRefProviderConnectionId(model);
+          const accounts = Object.entries(offered.selection.connectedServices?.bindingsByServiceId ?? {})
+            .filter(([, binding]) => binding.source !== 'native');
+          const teamBindings = offered.selection.teamCredentialBindings?.filter(binding => binding.resourceId !== null) ?? [];
+          const preset = offered.admittedPresetSecretBindingsV1;
+          const secretBindings = Object.entries(preset?.bindings ?? offered.selection.secretReferenceOverlay?.bindings ?? {});
+          const requiredSecrets = preset?.requirements.filter(requirement => requirement.required) ?? [];
+          if (connection || accounts.length || teamBindings.length || secretBindings.length || requiredSecrets.length) {
+            const held = accepted.materializedLeaves.flatMap(listWorkflowAcceptedLeafSelectionsV1);
+            const comparable = { omitUndefinedObjectMembers: true };
+            const hasHeldCredentialChoice = held.some(choice => {
+              if (!sameStrictJsonValue(choice.executionTarget, original.executionTarget)) return false;
+              const heldModel = readAuthoredSessionModelSelection(choice.selection)?.ref;
+              const heldPreset = choice.admittedPresetSecretBindingsV1;
+              const heldSecrets = heldPreset?.bindings ?? choice.selection.secretReferenceOverlay?.bindings;
+              return (!connection || (heldModel && connection === readSessionModelRefProviderConnectionId(heldModel)))
+                && accounts.every(([id, binding]) => sameStrictJsonValue(
+                  choice.selection.connectedServices?.bindingsByServiceId[id], binding, comparable))
+                && teamBindings.every(binding => choice.selection.teamCredentialBindings?.some(
+                  saved => sameStrictJsonValue(saved, binding, comparable)))
+                && secretBindings.every(([name, binding]) => sameStrictJsonValue(heldSecrets?.[name], binding, comparable))
+                && requiredSecrets.every(requirement => heldPreset?.requirements.some(
+                  saved => saved.name === requirement.name && saved.required));
+            });
+            if (!hasHeldCredentialChoice) return { kind: 'needs_new_start' };
+          }
+          materializedLeaves.push(offered);
+          continue;
+        }
+
+        // Match authored engine fields, then adopt the entire choice admitted for the starter.
+        const edited = projectWorkflowRunStepSettingsV1(block, settings);
+        if (edited.kind !== 'step') return { kind: 'unsupported_change' };
+        const defaults = accepted.authoredDefinition.defaults;
+        const engine = readWorkflowEngineChoiceV1(defaults, edited.execution);
+        if (engine && !('roleId' in engine)) return { kind: 'needs_new_start' };
+        const roleId = engine?.roleId;
+        const { selection } = resolveWorkflowStepSelectionV1({ purpose: 'authoring', defaults, step: edited.execution });
+        const prior = this.definitionRevisions.readChanges(current, '$root', settings.blockId).leaf;
+        const requestedAgent = selection.agentTarget ?? prior?.selection.agentTarget ?? original.selection.agentTarget;
+        const immutable = readWorkflowRunUneditedSelectionV1(original.selection);
+        const samePlacement = (donor: WorkflowAcceptedSnapshotV1['materializedLeaves'][number]) => sameStrictJsonValue(donor.executionTarget, original.executionTarget)
+          && sameStrictJsonValue(readWorkflowRunUneditedSelectionV1(donor.selection), immutable, { omitUndefinedObjectMembers: true });
+        const choices = accepted.materializedLeaves.flatMap(listWorkflowAcceptedLeafSelectionsV1).flatMap(donor =>
+          donor.kind === 'step' && !donor.initialTriggers?.length && !donor.role?.automations?.length && samePlacement(donor)
+            ? [readWorkflowRunEditedLeafV1(donor)] : []);
+        for (const donor of this.definitionRevisions.readMaterializedChoices()) {
+          const birth = accepted.materializedLeaves.find(leaf => leaf.sourceKey === donor.sourceKey && leaf.blockId === donor.blockId);
+          if (birth && samePlacement(birth)) choices.push(donor);
+        }
+        const comparableModel = (launch: Parameters<typeof readAuthoredSessionModelSelection>[0]) => {
+          const model = readAuthoredSessionModelSelection(launch);
+          return model && projectSessionModelRefToExecutionModelSelection(model.ref);
+        };
+        const requestedModel = comparableModel(selection);
+        let held: WorkflowRunEditedLeafV1 | undefined;
+        for (const donor of choices) {
+          if (donor.role?.roleId !== roleId) continue;
+          if (!roleId && ((requestedAgent !== undefined
+            && (donor.selection.agentTarget === undefined || !backendTargetKeysMatch(donor.selection.agentTarget, requestedAgent)))
+            || !sameStrictJsonValue(requestedModel ?? null, comparableModel(donor.selection) ?? null))) continue;
+          const choice = { ...donor, sourceKey: '$root', blockId: settings.blockId };
+          if (offered && !sameStrictJsonValue(offered, choice, { omitUndefinedObjectMembers: true })) continue;
+          if (held && !sameStrictJsonValue(held, choice, { omitUndefinedObjectMembers: true })) return { kind: 'needs_new_start' };
+          held = choice;
+        }
+        if (!held) return { kind: 'needs_new_start' };
+        materializedLeaves.push(held);
+      }
+      for (const leaf of proposed.values()) {
+        const previous = this.definitionRevisions.readChanges(current, leaf.sourceKey, leaf.blockId).leaf;
+        const birth = accepted.materializedLeaves.find(candidate =>
+          candidate.sourceKey === leaf.sourceKey && candidate.blockId === leaf.blockId);
+        const held = previous ?? (birth && readWorkflowRunEditedLeafV1(birth));
+        if (!sameStrictJsonValue(held, leaf, { omitUndefinedObjectMembers: true })) return { kind: 'needs_new_start' };
+      }
+      const admittedContent = { ...content, materializedLeaves };
+      const admittedRecord = sameStrictJsonValue(content.materializedLeaves, materializedLeaves, { omitUndefinedObjectMembers: true })
+        ? revisionRecord : { ...revisionRecord, contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(
+          sealWorkflowRunRevisionStoredEnvelopeV1({
+            ...sealMode(this.params.encryption),
+            binding: { v: 1, purpose: 'run_revision', accountId: this.params.accountId, runId: this.params.runId, recordId, revision },
+            revision: admittedContent,
+          }),
+        ) };
+      this.checkpointUnconfirmed = true;
+      const checkpoint: WorkflowCheckpointEnvelopeV1 = { ...this.params.checkpoint,
+        definitionRevision: encodeWorkflowRunDefinitionRevisionV1(revision),
+        nextSequence: (BigInt(this.params.checkpoint.nextSequence) + 1n).toString() };
+      const attemptedParentRevision = this.params.revision;
+      try {
+        await this.retainCheckpoint(checkpoint, admittedRecord);
+      } catch (error) {
+        const snapshot = await this.params.storage.execute({ operation: 'get', runId: this.params.runId })
+          .then(parseRunSnapshot).catch(() => {
+            this.checkpointUnconfirmed = true;
+            throw error;
+          });
+        if (snapshot.run.revision <= attemptedParentRevision) {
+          if (readWorkflowStorageErrorResponse(error) != null || signal?.aborted) throw error;
+          continue;
+        }
+        await this.adoptCheckpointSnapshot(snapshot);
+        if (Number(this.definitionRevision) < revision && snapshot.run.state !== 'running' && snapshot.run.state !== 'claimed') {
+          throw error;
+        }
+        continue;
+      }
+      this.definitionRevisions.remember(revision, admittedContent);
+      return { kind: 'accepted', revision };
+    }
+  });
 
   get checkpoint() { return this.params.checkpoint; }
   get revision() { return this.params.revision; }
@@ -2500,9 +2825,9 @@ export type WorkflowTriggerAdmissionRefusal = Readonly<{
   message?: string;
   targetUnavailableReason?: WorkflowTargetUnavailableReasonV1;
   targetUnavailablePlatformReason?: WorkflowTargetUnavailableDiagnosticV1['platformReason'];
+  targetUnavailableAgentId?: WorkflowTargetUnavailableDiagnosticV1['agentId'];
   /** Why this computer's installer could not add the missing Agent. */
   agentInstallErrorCode?: string;
-  targetUnavailableAgentId?: WorkflowTargetUnavailableDiagnosticV1['agentId'];
   targetUnavailableSettingSource?: WorkflowTargetUnavailableDiagnosticV1['settingSource'];
   workflowInputReason?: WorkflowValidationIssueCode;
   workflowActionInputFields?: readonly string[];
@@ -2841,9 +3166,9 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           ...(stage === 'preview_source' ? { stage } : {}),
           ...(diagnostic === undefined ? {} : { targetUnavailableReason: diagnostic.reason }),
           ...(diagnostic?.platformReason === undefined ? {} : { targetUnavailablePlatformReason: diagnostic.platformReason }),
+          ...(diagnostic?.agentId === undefined ? {} : { targetUnavailableAgentId: diagnostic.agentId }),
           ...(diagnostic?.reason === 'agent_not_installed' && typeof details.errorCode === 'string'
             ? { agentInstallErrorCode: details.errorCode } : {}),
-          ...(diagnostic?.agentId === undefined ? {} : { targetUnavailableAgentId: diagnostic.agentId }),
           ...(settingSource === undefined ? {} : { targetUnavailableSettingSource: settingSource }),
           ...(failure?.errorCode === SAVED_CONTENT_AUTHORSHIP_REQUIRED || (failure?.errorCode === 'target_unavailable' && failure.error !== failure.errorCode) ? {
             message: failure.error,
@@ -4666,8 +4991,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
     }
     const { materializedLeaves } = accepted;
     const { sessionStartup: startSession } = params.execution;
-    const isAcceptedStep = (creationKey: string) =>
-      readAcceptedWorkflowStep({ runId: claim.runId, creationKey, materializedLeaves, readRecordedStep: durableStore.readCommittedBindingRow });
+    const isAcceptedStep = (creationKey: string) => durableStore.resolveAdmittedStep(accepted, creationKey);
     const sessionStartup: typeof startSession = startSession && (request => startSession({ ...request, isAcceptedStep }));
     // An encrypted Run seals its Team. For a pressed Run Home supplies only that admitted Team's Session policy.
     const visibleTeamId = encryption.runCrypto.mode === 'e2ee' ? accepted.visibleTeamId : initial.keyCensus.visibleTeamId;
@@ -4714,16 +5038,14 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       resolveExistingSessionConversation: params.execution.resolveExistingSessionConversation,
       resolveFrozenRole,
     });
-    const resolveRoleInstructions = (executionParams: Parameters<WorkflowStepExecutor>[0], existing?: WorkflowSessionConversation | null) => {
+    const resolveRoleInstructions = async (executionParams: Parameters<WorkflowStepExecutor>[0], existing?: WorkflowSessionConversation | null) => {
       const role = resolveFrozenRole(executionParams);
       const conversation = executionParams.conversationBinding ?? executionParams.execution.conversation;
-      const writesIntoExistingSession = workflowStepWritesIntoExistingSessionV1(conversation, () => {
-        if (!existing) return false;
-        const origin = existing.origin;
-        if (origin?.kind === 'run_step') return origin.runId !== claim.runId;
-        const slot = origin?.discussionParticipant?.participantSlotId;
-        return slot === undefined || !isAcceptedStep(slot);
-      });
+      const origin = existing?.origin;
+      const slot = origin?.discussionParticipant?.participantSlotId;
+      const continuesExistingSession = conversation?.kind === 'from_step' && Boolean(existing)
+        && (origin?.kind === 'run_step' ? origin.runId !== claim.runId : slot === undefined || !await isAcceptedStep(slot));
+      const writesIntoExistingSession = workflowStepWritesIntoExistingSessionV1(conversation, () => continuesExistingSession);
       // A Session that already exists keeps its own rules.
       return renderWorkflowRoleInstructions(role, accepted.authorization, writesIntoExistingSession);
     };
@@ -4849,8 +5171,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
             credentials: params.execution.credentials, runId: claim.runId, serverId: params.execution.serverId,
             serverIdentityId: params.execution.serverIdentityId, serverHttpBaseUrl: resolveServerHttpBaseUrl(), machineId: params.machineId,
             ...(params.execution.enrolledRunAdmission ? { admission: params.execution.enrolledRunAdmission } : {}),
-            isAcceptedStep: (creationKey, stepActionId) => isAcceptedWorkflowStep({ runId: claim.runId, creationKey, actionId: stepActionId,
-              materializedLeaves, readRecordedStep: durableStore.readCommittedBindingRow }),
+            isAcceptedStep: async (creationKey, stepActionId) => Boolean(await durableStore.resolveAdmittedStep(accepted, creationKey, stepActionId)),
             prepare: (signed, reviewOptions) => params.execution.action!.executor.prepare(actionId, input, signed,
               pressed && session ? { ...(reviewOptions ?? options), retainSessionBirth: true } : reviewOptions ?? options),
             ...(pressed && session ? { prepareScopedSessionStart: session } : {}),
@@ -5249,6 +5570,8 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       }),
     });
     claim.registerReviewHoldRefresh?.(coordinator.refreshReviewHolds);
+    claim.registerRunRevisionSubmission?.(submission =>
+      durableStore.acceptDefinitionRevision(submission, accepted, params.isAcceptedAuthorizationCurrent, claim.signal));
     const observationTriggerId = claim.automationCause?.kind === 'trigger' ? claim.automationCause.triggerId : undefined;
     let observationSourceScope: readonly (string | number)[] | undefined;
     if (observationTriggerId !== undefined && accepted.definition.observationFingerprint !== undefined) {
@@ -5556,20 +5879,23 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
     };
     let result = await runWithPaidWorkSettlement();
     while (result.state === 'waiting_for_review') {
-      if (result.parkRevision === undefined) throw new Error('workflow_review_park_token_missing');
+      const { parkRevision } = result;
+      if (parkRevision === undefined) throw new Error('workflow_review_park_token_missing');
       try {
-        const parked = WorkflowRunSummaryV1Schema.parse(await storage.execute({ operation: 'transition',
-          runId: claim.runId, parentAttempt: claim.attempt, accountCurrentness: encryption.witness,
-          expectedRevision: result.parkRevision, state: 'waiting_for_review',
-          checkpointEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({
-            ...sealMode(encryption), binding: { v: 1, purpose: 'checkpoint', accountId: params.accountId, runId: claim.runId },
-            checkpoint: durableStore.checkpoint })) }));
-        durableStore.applyParentTransition(parked, durableStore.rootIndex!.lifecycle);
+        await durableStore.serialized(async () => {
+          const parked = WorkflowRunSummaryV1Schema.parse(await storage.execute({ operation: 'transition',
+            runId: claim.runId, parentAttempt: claim.attempt, accountCurrentness: encryption.witness,
+            expectedRevision: parkRevision, state: 'waiting_for_review',
+            checkpointEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({
+              ...sealMode(encryption), binding: { v: 1, purpose: 'checkpoint', accountId: params.accountId, runId: claim.runId },
+              checkpoint: durableStore.checkpoint })) }));
+          durableStore.applyParentTransition(parked, durableStore.rootIndex!.lifecycle);
+        });
         return result;
       } catch (error) {
         const snapshot = parseRunSnapshot(await storage.execute({ operation: 'get', runId: claim.runId }));
         if (snapshot.run.state === 'waiting_for_review') return result;
-        if (snapshot.run.revision === result.parkRevision) throw error;
+        if (snapshot.run.revision === parkRevision) throw error;
         const control = await durableStore.applyControlSnapshot(snapshot, true);
         if (control === 'cancel_requested') { result = { state: 'cancelled' }; break; }
         if (control === 'pause_requested') { result = { state: 'paused' }; break; }
@@ -5607,7 +5933,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         : await (conflictSnapshot ? durableStore.applyControlSnapshot(conflictSnapshot, true) : durableStore.readControl());
       if (control === 'cancel_requested' || runCancelCleanup) discardAnswerRecording();
       if (control === 'cancel_requested' && !runCancelCleanup && initial.run.hasCleanup === true && !recoveryFailure) {
-        const snapshot = conflictSnapshot ?? parseRunSnapshot(await storage.execute({ operation: 'get', runId: claim.runId }));
+        const snapshot = await durableStore.handOver();
         if (snapshot.run.state === 'cancelled') {
           const settled = readSettledResult(snapshot.run, 'cancelled');
           return await handOverFinishedPublication(snapshot.run, settled, durableStore, true);
@@ -5692,13 +6018,6 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         ? await durableStore.readFinalReviewFingerprint(new Set(accepted.materializedLeaves
           ?.filter((leaf) => leaf.kind === 'action' && leaf.actionId === 'review.start').map((leaf) => leaf.blockId)))
         : undefined;
-      const {
-        endFingerprint: _priorFingerprint,
-        terminalCancellation: _priorCancellation,
-        observationFingerprint: _priorObsFingerprint,
-        observationFingerprintRevision: _priorObsRevision,
-        ...closingCheckpoint
-      } = durableStore.checkpoint;
       const committedObservationFingerprint = result.state === 'succeeded'
         || (result.state === 'skipped' && result.skippedReason === 'no_work')
         ? result.observationFingerprint : undefined;
@@ -5728,75 +6047,87 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         && projectWorkflowTerminalCustodySettlement(result.state) === 'settled';
       const discussionRound = await durableStore.readDiscussionRoundProgress();
       const publicationDiagnostic = pullRequestPublication?.readDiagnostic();
-      const checkpointEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({
-        ...sealMode(encryption), binding: { v: 1, purpose: 'checkpoint', accountId: params.accountId, runId: claim.runId },
-        checkpoint: {
-          ...closingCheckpoint,
-          ...(terminalState === 'cancelled' && result.terminalCancellation ? { terminalCancellation: result.terminalCancellation } : {}),
-          ...(publicationDiagnostic === undefined ? {} : { pullRequestPublication: publicationDiagnostic }),
-          ...(endFingerprint === undefined ? {} : { endFingerprint }),
-          ...(committedObservationFingerprint === undefined
-            ? {}
-            : {
-                observationFingerprint: committedObservationFingerprint,
-                ...(workflowRevision !== undefined ? { observationFingerprintRevision: workflowRevision } : {}),
-              }),
-        },
-      }));
-      const transition = {
-        operation: 'transition', runId: claim.runId, parentAttempt: claim.attempt,
-        accountCurrentness: encryption.witness,
-        expectedRevision: durableStore.revision,
-        state: terminalState, checkpointEnvelope,
-        ...((terminalState === 'failed' || terminalState === 'interrupted' || terminalState === 'skipped' || runCancelCleanup) && (skippedErrorCode ?? result.reason)
-          ? { errorCode: skippedErrorCode ?? result.reason } : {}),
-        discussionRound,
-        ...(resultEnvelope ? { resultEnvelope } : {}),
-        ...(settleCustodyWhenClear ? { settleCustodyWhenClear: true } : {}),
-        ...(rootTerminal === rootBeforeSettlement.lifecycle ? {} : {
-          invocationTransitions: [{ id: rootBeforeSettlement.id, expectedLifecycle: rootBeforeSettlement.lifecycle, expectedContentRevision: rootBeforeSettlement.contentRevision, lifecycle: rootTerminal }],
-        }),
-      } as const;
-      let committed: WorkflowRunSummaryV1;
-      try {
-        committed = WorkflowRunSummaryV1Schema.parse(await storage.execute(transition));
-      } catch (error) {
-        const snapshot = parseRunSnapshot(await storage.execute({ operation: 'get', runId: claim.runId }));
-        if (useFrontierReceipt && snapshot.run.state === 'running' && readAxiosResponseErrorCode(error) === 'currentness_conflict') {
-          return await settleCoordinatorResult(result, snapshot);
-        }
-        if (snapshot.run.state === 'cancelled') {
-          result = snapshot.run.errorCode ? { state: 'cancelled', reason: snapshot.run.errorCode } : cancelledResult;
-          terminalState = 'cancelled';
-          rootTerminal = 'cancelled';
-          committed = snapshot.run;
-        } else {
-          const persistedRoot = await durableStore.refreshRootIndex();
-          // A conditional settlement commits either custody state Home chose.
-          const custodyMatches = settleCustodyWhenClear || snapshot.run.workflowCustodyState === 'pending';
-          const exactCommittedSettlement = snapshot.run.state === terminalState
-            && snapshot.checkpointEnvelope === checkpointEnvelope
-            && snapshot.resultEnvelope === (resultEnvelope ?? null)
-            && custodyMatches
-            && persistedRoot?.lifecycle === rootTerminal;
-          if (exactCommittedSettlement) {
-            // The transition committed and only its response was lost. Rejoin
-            // the exact durable bytes; never replay the mutation.
+      const settlement = await durableStore.serialized(async () => {
+        const {
+          endFingerprint: _priorFingerprint,
+          terminalCancellation: _priorCancellation,
+          observationFingerprint: _priorObsFingerprint,
+          observationFingerprintRevision: _priorObsRevision,
+          ...closingCheckpoint
+        } = durableStore.checkpoint;
+        const checkpointEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({
+          ...sealMode(encryption), binding: { v: 1, purpose: 'checkpoint', accountId: params.accountId, runId: claim.runId },
+          checkpoint: {
+            ...closingCheckpoint,
+            ...(terminalState === 'cancelled' && result.terminalCancellation ? { terminalCancellation: result.terminalCancellation } : {}),
+            ...(publicationDiagnostic === undefined ? {} : { pullRequestPublication: publicationDiagnostic }),
+            ...(endFingerprint === undefined ? {} : { endFingerprint }),
+            ...(committedObservationFingerprint === undefined
+              ? {}
+              : {
+                  observationFingerprint: committedObservationFingerprint,
+                  ...(workflowRevision !== undefined ? { observationFingerprintRevision: workflowRevision } : {}),
+                }),
+          },
+        }));
+        const transition = {
+          operation: 'transition', runId: claim.runId, parentAttempt: claim.attempt,
+          accountCurrentness: encryption.witness,
+          expectedRevision: durableStore.revision,
+          state: terminalState, checkpointEnvelope,
+          ...((terminalState === 'failed' || terminalState === 'interrupted' || terminalState === 'skipped' || runCancelCleanup) && (skippedErrorCode ?? result.reason)
+            ? { errorCode: skippedErrorCode ?? result.reason } : {}),
+          discussionRound,
+          ...(resultEnvelope ? { resultEnvelope } : {}),
+          ...(settleCustodyWhenClear ? { settleCustodyWhenClear: true } : {}),
+          ...(rootTerminal === rootBeforeSettlement.lifecycle ? {} : {
+            invocationTransitions: [{ id: rootBeforeSettlement.id, expectedLifecycle: rootBeforeSettlement.lifecycle, expectedContentRevision: rootBeforeSettlement.contentRevision, lifecycle: rootTerminal }],
+          }),
+        } as const;
+        let committed: WorkflowRunSummaryV1;
+        try {
+          committed = WorkflowRunSummaryV1Schema.parse(await storage.execute(transition));
+        } catch (error) {
+          const snapshot = parseRunSnapshot(await storage.execute({ operation: 'get', runId: claim.runId }));
+          if (useFrontierReceipt && snapshot.run.state === 'running' && isWorkflowParentCurrentnessConflict(error)) {
+            return { retrySnapshot: snapshot } as const;
+          }
+          if (snapshot.run.state === 'cancelled') {
+            result = snapshot.run.errorCode ? { state: 'cancelled', reason: snapshot.run.errorCode } : cancelledResult;
+            terminalState = 'cancelled';
+            rootTerminal = 'cancelled';
             committed = snapshot.run;
-          } else if (snapshot.run.state === 'pause_requested') {
-            // One control-aware CAS reconciliation is sufficient: either all
-            // authored work completed and succeeds, or the paused boundary is
-            // durably settled. A second conflict remains visible to recovery.
-            committed = WorkflowRunSummaryV1Schema.parse(await storage.execute({
-              ...transition,
-              expectedRevision: snapshot.run.revision,
-            }));
           } else {
-            throw error;
+            const persistedRoot = await durableStore.refreshRootIndex();
+            // A conditional settlement commits either custody state Home chose.
+            const custodyMatches = settleCustodyWhenClear || snapshot.run.workflowCustodyState === 'pending';
+            const exactCommittedSettlement = snapshot.run.state === terminalState
+              && snapshot.checkpointEnvelope === checkpointEnvelope
+              && snapshot.resultEnvelope === (resultEnvelope ?? null)
+              && custodyMatches
+              && persistedRoot?.lifecycle === rootTerminal;
+            if (exactCommittedSettlement) {
+              // The transition committed and only its response was lost. Rejoin
+              // the exact durable bytes; never replay the mutation.
+              committed = snapshot.run;
+            } else if (snapshot.run.state === 'pause_requested') {
+              // One control-aware CAS reconciliation is sufficient: either all
+              // authored work completed and succeeds, or the paused boundary is
+              // durably settled. A second conflict remains visible to recovery.
+              committed = WorkflowRunSummaryV1Schema.parse(await storage.execute({
+                ...transition,
+                expectedRevision: snapshot.run.revision,
+              }));
+            } else {
+              throw error;
+            }
           }
         }
-      }
-      durableStore.applyParentTransition(committed, rootTerminal);
+        durableStore.applyParentTransition(committed, rootTerminal);
+        return { committed } as const;
+      });
+      if (settlement.retrySnapshot) return await settleCoordinatorResult(result, settlement.retrySnapshot);
+      const { committed } = settlement;
       if (committed.state === 'succeeded' && answerRecording) {
         const recording = answerRecording;
         answerRecording = undefined;

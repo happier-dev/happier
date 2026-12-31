@@ -44,6 +44,8 @@ import { readAdmittedSessionStopRpcV1 } from '@happier-dev/protocol/actions/sess
 import { SOCKET_RPC_EVENTS, SocketRpcCancellationPayloadSchema, SocketRpcRequestIdSchema, SessionTransferRoutingV1Schema, SessionTransferRpcMethodV1Schema, SessionActionRpcOriginV1Schema, isSessionActionRpcMethodV1, SOCKET_RPC_TRANSPORT_RESPONSE_ENVELOPE_VERSION_V1, SocketRpcMachineAdmissionContextV1Schema } from '@happier-dev/protocol/socketRpc';
 import { readStructuredMessageActionRoutingV1 } from '@happier-dev/protocol/plugins/actions/daemonInvocationV1';
 import type { SocketRpcTransportAcknowledgementV1 } from '@happier-dev/protocol/socketRpc';
+import { WORKFLOW_RUN_REVISION_DAEMON_RPC_METHOD_V1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
+import { isSocketRpcWorkflowRunRevisionServerOriginAuthorizationContext } from '@happier-dev/protocol/socketRpc';
 import { AUTOMATION_REPLY_HANDOFF_DAEMON_RPC_METHOD_V1 } from '@happier-dev/protocol/automations/event';
 import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { MANAGED_FINITE_WAKE_RPC_METHOD } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
@@ -179,6 +181,7 @@ const SERVER_ORIGIN_RPC_FAMILIES: readonly Readonly<{
     bindsManagedInstallation?: boolean;
 }>[] = [
     { methods: [AUTOMATION_REPLY_HANDOFF_DAEMON_RPC_METHOD_V1], isAuthorization: isSocketRpcAutomationReplyHandoffServerOriginAuthorizationContext, serverOnly: true },
+    { methods: [WORKFLOW_RUN_REVISION_DAEMON_RPC_METHOD_V1], isAuthorization: isSocketRpcWorkflowRunRevisionServerOriginAuthorizationContext, serverOnly: true },
     { methods: [SESSION_SERVER_START_DAEMON_RPC_METHOD_V1], isAuthorization: isSocketRpcSessionServerStartServerOriginAuthorizationContext, serverOnly: true },
     { methods: [MANAGED_PLUGIN_WEBHOOK_DAEMON_RPC_METHOD_V1],
         isAuthorization: value => ManagedPluginWebhookOriginV1Schema.safeParse(value).success, serverOnly: true },

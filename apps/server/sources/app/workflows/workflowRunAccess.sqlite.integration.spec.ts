@@ -63,6 +63,9 @@ import { canReadFollowSourceInTx, canReadFollowSourcesInTx } from '@/app/session
 import { loadSessionViewerProjection } from '@/app/session/personal/projection';
 import { inviteDiscussionParticipant } from '@/app/discussions/accessService';
 import { createWorkflowAccountRunActionOwner } from '@happier-dev/protocol/actions/executor/workflowRunActions';
+import type { ForwardWorkflowRunRevision } from '@/app/api/socket/workflowRunRevisionDispatcher';
+import { sealWorkflowRunRevisionStoredEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+import { workflowRunRevisionRecordIdV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { WorkflowRunListResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { projectTriageEntryAutomationSubjectV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
@@ -141,6 +144,64 @@ describe("Workflow Run live Team access (real SQLite)", () => {
             assignments: { create: { machineId: machine.id, priority: 0 } } } });
         return { owner, viewer, team, membership, artifact, runId, machine, acceptedEnvelope, displayEnvelope };
     }
+
+    it("forwards the signed-in editor to the exact coordinator and leaves their draft unaccepted while offline", async () => {
+        const { runId, owner, viewer: editor, machine, artifact, team } = await fixture();
+        const outsider = await db.account.create({ data: { encryptionMode: "plain" } });
+        const grant = await db.artifactGrant.findFirstOrThrow({ where: { artifactId: artifact.id, teamId: team.id }, select: { id: true } });
+        await db.artifactGrant.update({ where: { id: grant.id }, data: { accessLevel: "edit" } });
+        await db.automationRun.update({ where: { id: runId }, data: {
+            state: "running", claimedByMachineId: machine.id, leaseExpiresAt: new Date(Date.now() + 60_000),
+            attempt: 2, revision: 6,
+        } });
+        await db.automationRunAssignment.update({
+            where: { runId_machineId: { runId, machineId: machine.id } },
+            data: { admittedMachineInstallationId: machine.installationId },
+        });
+        const requestId = crypto.randomUUID();
+        const recordId = workflowRunRevisionRecordIdV1(runId, editor.id, requestId);
+        const revisionRecord = { id: recordId, revision: 1,
+            contentEnvelope: JSON.stringify(sealWorkflowRunRevisionStoredEnvelopeV1({
+                mode: "plain", binding: { v: 1, purpose: "run_revision", accountId: owner.id, runId, recordId, revision: 1 },
+                revision: { requestDigest: "A".repeat(43), settings: [], materializedLeaves: [] },
+            })),
+        };
+        const target = { machineId: machine.id, installationId: machine.installationId };
+        const forward = vi.fn<ForwardWorkflowRunRevision>()
+            .mockResolvedValueOnce({ kind: "coordinator_unavailable" })
+            .mockResolvedValueOnce({ kind: "accepted", revision: 1 });
+        const [editorToken, outsiderToken] = await Promise.all([editor, outsider].map(person => auth.createToken(
+            person.id, undefined, { kind: "account", authority: "present_user", signIn: "new" },
+        )));
+        await withAuthenticatedTestApp(app => {
+            app.decorate("forwardWorkflowRunRevisionToMachine", forward);
+            registerWorkflowRunStorageRoutes(app);
+        }, async app => {
+            const submit = (token: string) => app.inject({ method: "POST", url: "/v3/automations/runs/workflow-storage",
+                headers: { authorization: `Bearer ${token}` },
+                payload: { operation: "run-revisions.submit", runId, requestId, revisionRecord },
+            });
+            const refused = await submit(outsiderToken);
+            expect(refused.statusCode, refused.body).toBe(404);
+            expect(refused.json()).toEqual({ error: "run_not_found" });
+            expect(forward).not.toHaveBeenCalled();
+
+            const offline = await submit(editorToken);
+            expect(offline.statusCode, offline.body).toBe(200);
+            expect(offline.json()).toEqual({ kind: "coordinator_unavailable" });
+            expect(await db.workflowRunInvocation.count({ where: { runId } })).toBe(0);
+            expect(await db.automationRun.findUniqueOrThrow({ where: { id: runId }, select: { revision: true } }))
+                .toEqual({ revision: 6 });
+
+            const rejoined = await submit(editorToken);
+            expect(rejoined.statusCode, rejoined.body).toBe(200);
+            expect(rejoined.json()).toEqual({ kind: "accepted", revision: 1 });
+            expect(forward.mock.calls).toEqual([
+                [owner.id, { editorAccountId: editor.id, runId, requestId, revisionRecord, target, attempt: 2 }],
+                [owner.id, { editorAccountId: editor.id, runId, requestId, revisionRecord, target, attempt: 2 }],
+            ]);
+        }, { authentication: "real" });
+    });
 
     it.each(['approve', 'stop', 'source disappears before reclaim'] as const)('parks an exact PR claim until %s', async decision => {
         const { owner, viewer, machine, runId } = await fixture();

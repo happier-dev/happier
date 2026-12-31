@@ -818,6 +818,7 @@ export const ja = {
     workflow_run_pause: "ワークフローの実行を一時停止",
     workflow_run_resume: "ワークフローの実行を再開",
     workflow_run_edit: "ワークフローの実行を編集",
+    workflow_run_update: "この実行のステップを変更",
     workflow_run_cancel: "ワークフローの実行をキャンセル",
     workflow_run_locator_repair_search: "テストの修復を探す",
     workflow_run_locator_repair_accept: "テストの修復を承認",

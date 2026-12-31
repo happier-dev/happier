@@ -80,6 +80,7 @@ import { artifactUpdateHandler } from "./socket/artifactUpdateHandler";
 import { accessKeyHandler } from "./socket/accessKeyHandler";
 import { createServerRpcForwarder } from "./socket/serverRpcForwarder";
 import { createManagedPluginWebhookDispatcher } from "./socket/managedPluginWebhookDispatcher";
+import { createWorkflowRunRevisionDispatcher } from "./socket/workflowRunRevisionDispatcher";
 import { createAutomationReplyHandoffDaemonDispatcher } from "./socket/automationReplyHandoffDispatcher";
 import { createExternalActionDaemonDispatcher, resolveCurrentSessionMachineFromServer, resolveCurrentSessionPublisherFromServer, resolveCurrentSessionPublishersFromServer } from "./socket/externalActionDispatcher";
 import {
@@ -442,6 +443,7 @@ export function startSocket(app: Fastify, options: Readonly<{
         resolveServerIdentityId: () => getOrCreateServerIdentityId(process.env),
         createNonce: randomUUID,
     });
+    app.forwardWorkflowRunRevisionToMachine = createWorkflowRunRevisionDispatcher(io);
     app.forwardAutomationReplyHandoffToMachine =
         createAutomationReplyHandoffDaemonDispatcher({ io });
     const homeCloudPublisherHost = startHomeCloudPublisherHost(app, sessionPublisherPresence);

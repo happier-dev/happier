@@ -5,8 +5,9 @@ import { readWorkflowActionOutputSchemaV1 } from '@happier-dev/protocol/actions/
 import { readAdmittedReviewWorkflowDocumentV1 } from '@happier-dev/protocol/workflows/builtins/reviewAndConverge';
 import { validateExecutionRunProfileResult } from '@happier-dev/protocol/execution/runs/resultContract';
 import { classifyWorkflowReviewEntryV1, applyWorkflowInvocationFactV1, isTerminalWorkflowInvocationLifecycleV1, WorkflowInvocationFactResultV1Schema, WorkflowRunInvocationIndexV1Schema, WorkflowRunSummaryV1Schema, WORKFLOW_SESSION_QUOTA_WAIT_REASON } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import { resolveWorkflowInvocationStructureV1, type WorkflowInvocationBindingRowV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
-import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, openWorkflowCheckpointStoredEnvelopeV1, openWorkflowProgressSnapshotV1, openWorkflowRunSealedTeamIdV1, parseWorkflowStoredContentEnvelopeV1, prepareWorkflowDestinationPublicationV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+import { createWorkflowRunRevisionHistoryV1 } from '@happier-dev/protocol/workflows/workflowRunRevisionV1';
+import { resolveWorkflowRunAdmittedLeafV1, type WorkflowInvocationBindingRowV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
+import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, openWorkflowCheckpointStoredEnvelopeV1, openWorkflowProgressSnapshotV1, openWorkflowRunRevisionRangeV1, openWorkflowRunSealedTeamIdV1, parseWorkflowStoredContentEnvelopeV1, prepareWorkflowDestinationPublicationV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { WorkflowRunRecipientCensusResponseV1Schema, WorkflowRunRecipientKeyEnvelopeCommitResponseV1Schema, type WorkflowRunRecipientCensusResponseV1 } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import { resolveWorkflowRunDataKeyV1, runWorkflowRecipientKeyPreparationV1, type WorkflowRunAccountEncryptionV1, type WorkflowRunReadEncryptionV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
 import type { WorkflowRunEncryptionV1, JsonValue, WorkflowAcceptedSnapshotV1, WorkflowInvocationLifecycleV1, WorkflowProgressEnvelopeV1, WorkflowRunInvocationIndexV1, WorkflowRunSummaryV1, WorkflowUsageV1, WorkflowMaterializedLeafV1 } from '@happier-dev/protocol';
@@ -128,7 +129,7 @@ type OpenedInvocationRow = Readonly<{
   progress: WorkflowProgressEnvelopeV1;
   contentEnvelope: string;
 }>;
-type ResolvedFrozenLeaf = Awaited<ReturnType<typeof resolveWorkflowInvocationStructureV1>>;
+type ResolvedFrozenLeaf = Awaited<ReturnType<typeof resolveWorkflowRunAdmittedLeafV1>>;
 type LoadedProjectionStore = Readonly<{
   store: DurableWorkflowCoordinatorStore;
   accepted: WorkflowAcceptedSnapshotV1;
@@ -249,8 +250,15 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
     if (fetched) latestRunBody = fetched;
     return fetched ?? undefined;
   };
-  let acceptedSnapshot: Promise<WorkflowAcceptedSnapshotV1 | undefined> | undefined;
-  const readAcceptedSnapshot = async () => {
+  const openCheckpoint = (body: Readonly<Record<string, unknown>> | undefined) => {
+    if (typeof body?.checkpointEnvelope !== 'string') return;
+    const opened = openWorkflowCheckpointStoredEnvelopeV1({ ...openMode(params.encryption),
+      binding: { v: 1, purpose: 'checkpoint', accountId: params.accountId, runId: params.run.id },
+      envelope: parseWorkflowStoredContentEnvelopeV1(body.checkpointEnvelope) });
+    return opened.kind === 'available' ? opened.content : undefined;
+  };
+  let acceptedSnapshot: Promise<{ snapshot: WorkflowAcceptedSnapshotV1; latestDefinitionRevision: number } | undefined> | undefined;
+  const readAcceptedRun = async () => {
     acceptedSnapshot ??= (async () => {
       const body = await readRunBody();
       if (params.requireActiveCustody) {
@@ -261,21 +269,20 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
       if (!envelope) return undefined;
       const opened = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ ...openMode(params.encryption),
         binding: { v: 1, purpose: 'accepted_snapshot', accountId: params.accountId, runId: params.run.id }, envelope });
-      return opened.kind === 'available' ? opened.content : undefined;
+      return opened.kind === 'available'
+        ? { snapshot: opened.content, latestDefinitionRevision: Number(openCheckpoint(body)?.definitionRevision ?? 0) } : undefined;
     })();
     return await acceptedSnapshot;
   };
+  const readAcceptedSnapshot = async () => (await readAcceptedRun())?.snapshot;
   const loadProjectionStore = async (includeTerminalRoot = false, options?: Readonly<{ fresh?: boolean }>) => {
     if (!includeTerminalRoot && rootTerminalObserved && !options?.fresh) return;
     const accepted = await readAcceptedSnapshot();
     if (!accepted) return;
     const body = await readRunBody({ fresh: options?.fresh });
-    if (typeof body?.checkpointEnvelope !== 'string') return;
-    const opened = openWorkflowCheckpointStoredEnvelopeV1({ ...openMode(params.encryption),
-      binding: { v: 1, purpose: 'checkpoint', accountId: params.accountId, runId: params.run.id },
-      envelope: parseWorkflowStoredContentEnvelopeV1(body.checkpointEnvelope) });
-    if (opened.kind !== 'available') return;
-    const root = await readInvocation(opened.content.rootRecordId, { fresh: options?.fresh });
+    const checkpoint = openCheckpoint(body);
+    if (!checkpoint || !body) return;
+    const root = await readInvocation(checkpoint.rootRecordId, { fresh: options?.fresh });
     if (!root || root.progress.blockKind !== 'root') return;
     cachedRootRow = root;
     if (isTerminalWorkflowInvocationLifecycleV1(root.index.lifecycle)) {
@@ -289,7 +296,7 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
       parentAttempt: params.parentAttempt ?? 0,
       ...(currentRun.state === 'interrupted' ? { projectionExpectedRevision: currentRun.revision } : {}),
       revision: currentRun.revision,
-      encryption: params.encryption, rootRecordId: opened.content.rootRecordId, checkpoint: opened.content,
+      encryption: params.encryption, rootRecordId: checkpoint.rootRecordId, checkpoint, definitionRevisions: revisions,
       openedRoot: { index: root.index, progress: root.progress },
       authoredDefinition: accepted.authoredDefinition,
       definition: accepted.definition,
@@ -359,24 +366,29 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
     return { id: settled.recordId, expectedLifecycle: 'failed', lifecycle: 'failed',
       ...(settled.contentRevision ? { expectedContentRevision: settled.contentRevision } : {}) };
   };
+  const revisions = createWorkflowRunRevisionHistoryV1(async range => {
+    const response = record(await params.storage.execute({ operation: 'run-revisions.read', runId: params.run.id, selector: range },
+      params.signal ? { signal: params.signal } : {}));
+    const opened = openWorkflowRunRevisionRangeV1({ ...openMode(params.encryption),
+      accountId: params.accountId, runId: params.run.id, range, revisionRecords: response?.revisionRecords });
+    return opened.kind === 'available' ? opened.contents : undefined;
+  });
   const resolveFrozenLeaf = async (invocation: OpenedInvocationRow) => {
-    const accepted = await readAcceptedSnapshot();
-    return accepted ? await resolveWorkflowInvocationStructureV1({ definition: accepted.definition,
-      frozenChildren: accepted.frozenChildren, inputs: accepted.inputs, invocation, readInvocation,
+    const accepted = await readAcceptedRun();
+    if (!accepted || !await revisions.loadThrough(accepted.latestDefinitionRevision)) return;
+    return await resolveWorkflowRunAdmittedLeafV1({ ...accepted.snapshot, invocation, readInvocation, revisions,
       ...(params.requireActiveCustody ? { isAncestryCurrent: (row: WorkflowInvocationBindingRowV1) =>
         row.index.lifecycle !== 'cancel_requested' && !isTerminalWorkflowInvocationLifecycleV1(row.index.lifecycle) } : {}),
-      keyOfInvocation: (row) => row.index.id }) : undefined;
+      keyOfInvocation: row => row.index.id });
   };
   const actionContractFromResolved = async (
     invocation: OpenedInvocationRow,
     resolved: ResolvedFrozenLeaf,
   ) => {
-    const accepted = await readAcceptedSnapshot();
     if (resolved?.leaf.kind !== 'action' || invocation.progress.execution?.kind !== 'action'
-      || resolved.leaf.actionId !== invocation.progress.execution.actionId) return undefined;
-    const actionLeaf = resolved.leaf;
-    return accepted?.materializedLeaves.find((leaf) => leaf.sourceKey === resolved.sourceKey
-      && leaf.blockId === actionLeaf.id && leaf.kind === 'action' && leaf.actionId === actionLeaf.actionId)?.actionContract;
+      || resolved.leaf.actionId !== invocation.progress.execution.actionId
+      || resolved.materializedLeaf?.actionId !== resolved.leaf.actionId) return undefined;
+    return resolved.materializedLeaf.actionContract;
   };
   const resolveFrozenActionContract = async (invocation: OpenedInvocationRow) => {
     const resolved = await resolveFrozenLeaf(invocation);
@@ -813,7 +825,7 @@ export async function isWorkflowDiscussionModelReservationCurrent(params: Workfl
     || !sameStrictJsonValue(invocation.progress.execution.input, invite.data)) return false;
   const structure = await reader.resolveFrozenLeaf(invocation);
   if (structure?.leaf.kind !== 'step') return false;
-  const frozen = accepted.materializedLeaves.find(leaf => leaf.sourceKey === structure.sourceKey && leaf.blockId === structure.leaf.id);
+  const frozen = structure.materializedLeaf;
   if (!frozen) return false;
   const selected = resolveWorkflowAcceptedStepSelectionV1(frozen, structure.frame.item?.value, structure.inputs);
   if (selected.executionTarget.kind !== 'session' || selected.participant?.kind !== 'model') return false;

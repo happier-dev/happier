@@ -565,7 +565,7 @@ const RESTRICTED_RUN_HEARTBEAT_ROUTE = "/v3/automations/runs/:runId/heartbeat";
 const RESTRICTED_RUN_FAIL_ROUTE = "/v3/automations/runs/:runId/fail";
 const TEAM_READ_ROUTE = homeDomainActionTransportV1("teams.get").path;
 /** What a started Run's own step loop reads and writes. It lists no Runs and hands the Run key to nobody. */
-const startedRestrictedRunOperations: ReadonlySet<unknown> = new Set(["get", "run-key.census", "invocations.current", "invocations.get",
+const startedRestrictedRunOperations: ReadonlySet<unknown> = new Set(["get", "run-key.census", "run-revisions.read", "invocations.current", "invocations.get",
     "invocations.list", "invocations.admit", "invocations.fact", "invocations.recover", "observation.reserve", "transition", "usage.month", "usage.settle"]);
 
 export type RestrictedMachineRunAdmission = Readonly<{

@@ -6,8 +6,8 @@ import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { listSessionMarkers, readKeptScopedSession } from '@/daemon/sessionRegistry';
 import { resolveConcreteCompatBackendTargetRefs } from '@/session/backendTargets/resolveConcreteBackendTargetRefs';
 import type { StoredCredentials } from '@/persistence';
-import type { WorkflowMaterializedLeafV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
-import type { WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import type { WorkflowRunAcceptedContentV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
+import { resolveWorkflowRunAdmittedLeafV1, type WorkflowInvocationBindingRowV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
 import { readOrCreateInstallationXWingSeed } from '@/daemon/identity/store';
 import { listSelectedProviderSessionGrantsV1, type SelectedProviderConnectionV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
 import type { SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
@@ -48,22 +48,27 @@ export function deriveHeldWorkflowStepSessionId(runDataKey: Uint8Array, creation
  * itself before it asked for a Session; a name it never recorded, or a block the definition doesn't have, starts nothing.
  * Agent steps start Sessions, and so does the Action step "Create Session". Any other Action names itself.
  */
-export function readAcceptedWorkflowStep(input: Readonly<{
+export async function readAcceptedWorkflowStep(input: Readonly<{
   runId: string;
   creationKey: string;
   actionId?: string;
-  materializedLeaves: readonly Pick<WorkflowMaterializedLeafV1, 'kind' | 'blockId' | 'actionId'>[];
-  readRecordedStep: (recordId: string) => Readonly<{ progress: Pick<WorkflowProgressEnvelopeV1, 'blockKind' | 'invocationPath'> }> | undefined;
+  accepted: Pick<WorkflowRunAcceptedContentV1, 'definition' | 'inputs' | 'frozenChildren' | 'materializedLeaves'>;
+  revisions: Parameters<typeof resolveWorkflowRunAdmittedLeafV1>[0]['revisions'];
+  readRecordedStep: (recordId: string) => WorkflowInvocationBindingRowV1 | undefined;
+  readInvocation: Parameters<typeof resolveWorkflowRunAdmittedLeafV1>[0]['readInvocation'];
 }>) {
   const prefix = `workflow:${input.runId}:`;
-  const progress = input.creationKey.startsWith(prefix) ? input.readRecordedStep(input.creationKey.slice(prefix.length))?.progress : undefined;
-  return progress !== undefined && input.materializedLeaves.some(leaf => leaf.kind === progress.blockKind
-    && (leaf.kind === 'step' ? input.actionId === undefined : leaf.actionId === (input.actionId ?? SESSION_SPAWN_NEW_ACTION_ID_V1)) && leaf.blockId === progress.invocationPath.blockId)
-    ? progress.invocationPath : undefined;
-}
-
-export function isAcceptedWorkflowStep(input: Parameters<typeof readAcceptedWorkflowStep>[0]): boolean {
-  return readAcceptedWorkflowStep(input) !== undefined;
+  if (!input.creationKey.startsWith(prefix)) return undefined;
+  const invocation = input.readRecordedStep(input.creationKey.slice(prefix.length));
+  if (!invocation || (invocation.progress.blockKind !== 'step' && invocation.progress.blockKind !== 'action')) return undefined;
+  const admitted = await resolveWorkflowRunAdmittedLeafV1({ ...input.accepted, invocation,
+    readInvocation: input.readInvocation, revisions: input.revisions, keyOfInvocation: row => row.index.id });
+  if (!admitted?.materializedLeaf || admitted.definitionRevision === undefined) return undefined;
+  const { leaf } = admitted;
+  const actionId = input.actionId ?? SESSION_SPAWN_NEW_ACTION_ID_V1;
+  return (leaf.kind === 'step' && input.actionId === undefined
+    || leaf.kind === 'action' && leaf.actionId === actionId && admitted.materializedLeaf.actionId === actionId)
+    ? invocation.progress.invocationPath : undefined;
 }
 
 /** Whether this is the Session that exactly this step of the held Run started on this computer. */

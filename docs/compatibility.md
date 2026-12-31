@@ -3033,6 +3033,17 @@ Definitions without the field keep their existing approval choice. Encrypted
 definitions store the fact inside the ciphertext. Matched 0.3 Protocol readers
 and writers are required for new definitions using the field at strict boundaries.
 
+## Edits to running Workflow steps (unreleased 0.3)
+
+An unedited Run omits `definitionRevision` from its checkpoint and invocation
+progress. The checkpoint uses the base definition when the field is absent.
+Admitted invocations without a revision use their base settings. Unadmitted
+steps remain eligible for the current edit. After the first edit, the
+checkpoint records the accepted revision and each newly admitted invocation
+pins its settings for recovery and reuse. Matching 0.3 hosts and Home read
+the accepted revision range as a batch. A save replay still addresses its
+individual receipt by ID.
+
 ## Workflow observation checkpoints (unreleased 0.3)
 
 A successful check-first Run records its observation fingerprint with the

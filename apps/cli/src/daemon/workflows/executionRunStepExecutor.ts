@@ -81,7 +81,7 @@ export type WorkflowDetachedExecutionRunStepExecutorDeps = Readonly<{
   actionExecutor: DetachedExecutionRunActionExecutor;
   /** The accepted Run stamp, never an authored step or Action input. */
   workDepth: number;
-  resolveRoleInstructions?: (params: Parameters<WorkflowStepExecutor>[0]) => string | undefined;
+  resolveRoleInstructions?: (params: Parameters<WorkflowStepExecutor>[0]) => string | undefined | Promise<string | undefined>;
   resolveSharedRunConversation: (params: Readonly<{
     runId: string;
     invocation: WorkflowProgressEnvelopeV1;
@@ -979,7 +979,7 @@ export function createWorkflowDetachedExecutionRunStepExecutor(
       invocationRecordId: params.invocationRecordId ?? params.invocation.logicalInvocationRecordId,
     });
     const resultContract: ExecutionRunResultContractV1 = resolveWorkflowStepResultContractV1(params.step);
-    const roleInstructions = params.input.renderedText === undefined ? deps.resolveRoleInstructions?.(params) : undefined;
+    const roleInstructions = params.input.renderedText === undefined ? await deps.resolveRoleInstructions?.(params) : undefined;
     const renderedText = params.input.renderedText ?? withWorkflowRoleInstructions(params.input.text, roleInstructions);
     const admittedContext = await actionContextFor(deps, params, chosen);
     const retainedTeamModel = readTeamCredentialProviderModelSelection(retainedConversation?.runtimeSelection);

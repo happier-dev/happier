@@ -3279,8 +3279,8 @@ describe('production workflow coordinator', () => {
         },
       }), sessionStartup: async ({ creationKey, isAcceptedStep }) => {
         // Only the step this Run is on is a step of its definition; its name alone proves nothing.
-        expect([creationKey, `workflow:${runId}:another-step`, creationKey.replace(runId, 'another-run')].map(name => Boolean(isAcceptedStep?.(name))))
-          .toEqual([true, false, false]);
+        const names = [creationKey, `workflow:${runId}:another-step`, creationKey.replace(runId, 'another-run')];
+        expect(await Promise.all(names.map(async name => Boolean(await isAcceptedStep?.(name))))).toEqual([true, false, false]);
         // The process boundary allocates a Session for every new startup that reaches it.
         const sessionId = `model-session-${sessions.size + 1}`;
         sessions.set(sessionId, creationKey);

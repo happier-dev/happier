@@ -68,7 +68,9 @@ import * as accountChanges from '@/api/observeAccountChanges';
 import { decryptWithDataKey } from '@/api/encryption';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
-import { WorkflowRunSummaryV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { encodeWorkflowRunDefinitionRevisionV1, WorkflowRunSummaryV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import type { WorkflowInvocationBindingRowV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
+import { createWorkflowRunRevisionHistoryV1 } from '@happier-dev/protocol/workflows/workflowRunRevisionV1';
 import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import { ARTIFACT_UPLOAD_PATH_V1 } from '@happier-dev/transfers';
 import { ArtifactBlobReadResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
@@ -1377,7 +1379,33 @@ describe('prepareHeldWorkflowSessionStart', () => {
 
   it('starts nothing for a step the Home signed but the opened definition does not have', async () => {
     await withGuestRun('guest', async f => {
-      const recorded = new Map([['step', 'review'], ['sibling', 'other'], ['foreign', 'not-in-the-definition']]);
+      const createRow = (id: string, blockId: string, member: number, kind: 'root' | 'step', revision?: number): WorkflowInvocationBindingRowV1 => ({
+        index: { id, runId, sequence: String(member + 1), parentRecordId: kind === 'root' ? null : 'root', memberOrdinal: String(member),
+          attempt: '0', contentRevision: '0', lifecycle: 'running', createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' },
+        progress: { kind: 'happier.workflow-progress.v1', logicalInvocationRecordId: id, blockKind: kind,
+          invocationPath: { blockId, scope: [] }, attempt: '0',
+          ...(revision === undefined ? {} : { definitionRevision: encodeWorkflowRunDefinitionRevisionV1(revision) }) },
+      });
+      const recorded = new Map([
+        ['root', createRow('root', '$root', 0, 'root')],
+        ['step', createRow('step', 'review', 0, 'step', 1)],
+        ['sibling', createRow('sibling', 'other', 1, 'step')],
+        ['foreign', createRow('foreign', 'not-in-the-definition', 0, 'step')],
+        ['wrong-slot', createRow('wrong-slot', 'other', 0, 'step')],
+        ['unavailable-revision', createRow('unavailable-revision', 'review', 0, 'step', 2)],
+      ]);
+      const revisions = createWorkflowRunRevisionHistoryV1(async ({ afterRevision, throughRevision }) =>
+        afterRevision === 0 && throughRevision === 1 ? [{
+          requestDigest: 'a'.repeat(43), settings: [{ kind: 'step', blockId: 'review', instructions: 'Edited', engine: {} }],
+          materializedLeaves: [],
+        }] : undefined);
+      const accepted: Parameters<typeof readAcceptedWorkflowStep>[0]['accepted'] = {
+        definition: { version: 1, inputs: [], defaults: {}, blocks: ['review', 'other'].map(id => ({
+          kind: 'step', id, document: { text: 'Work', references: [], attachments: [] }, input: [], result: { kind: 'text' },
+        })) }, inputs: {}, frozenChildren: {},
+        materializedLeaves: ['review', 'other'].map(blockId => ({ sourceKey: '$root', kind: 'step', blockId,
+          authoredWorkspace: { kind: 'inherit' }, selection: {}, executionTarget: { kind: 'session' } })),
+      };
       const heldRun = f.held.heldWorkflowRun!;
       const chosen = { prompts: { inheritedBlocks: ['requester-review-instructions'], sessionBlocks: [] } };
       const held: StoredCredentials = { ...f.held, heldWorkflowRun: { ...heldRun, birth: { ...heldRun.birth,
@@ -1386,18 +1414,16 @@ describe('prepareHeldWorkflowSessionStart', () => {
       const prepare = (recordId: string) => {
         const creationKey = `workflow:${runId}:${recordId}`;
         return f.prepare(held, creationKey, undefined, name => readAcceptedWorkflowStep({ runId, creationKey: name,
-          materializedLeaves: [{ kind: 'step', blockId: 'review' }, { kind: 'step', blockId: 'other' }],
-          readRecordedStep: id => {
-            const blockId = recorded.get(id);
-            return blockId ? { progress: { blockKind: 'step', invocationPath: { blockId, scope: [] } } } : undefined;
-          } }));
+          accepted, revisions, readRecordedStep: id => recorded.get(id), readInvocation: async id => recorded.get(id) }));
       };
       const first = await prepare('step');
       expect(first.authorization.binding.requestId).toBe(`workflow:${runId}:step`);
       expect(readAdmittedSessionStartValues(first.authorization)?.prompts).toEqual(chosen.prompts);
       expect(readAdmittedSessionStartValues((await prepare('sibling')).authorization)?.prompts).toBeUndefined();
-      for (const recordId of ['foreign', 'never-recorded']) await expect(prepare(recordId)).rejects.toMatchObject({ code: 'credential_scope_denied' });
-      expect(f.order).toEqual(['mint', 'mint', 'mint', 'mint']);
+      for (const recordId of ['foreign', 'wrong-slot', 'unavailable-revision', 'never-recorded']) {
+        await expect(prepare(recordId)).rejects.toMatchObject({ code: 'credential_scope_denied' });
+      }
+      expect(f.order).toEqual(['mint', 'mint', 'mint', 'mint', 'mint', 'mint']);
     });
   });
 

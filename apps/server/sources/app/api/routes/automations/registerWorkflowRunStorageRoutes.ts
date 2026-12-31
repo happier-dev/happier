@@ -3,7 +3,7 @@ import { WorkflowRunStorageHttpOperationSchema } from '@/app/workflows/runs/work
 import { sendWorkflowHomeOriginInput } from '@/app/workflows/sendWorkflowHomeOriginInput';
 import { createDiscussionInTx, prepareDiscussionCreationMutationAccounts } from '@/app/discussions/mutations';
 import { statusForDiscussionFailure } from '../discussions/registerDiscussionRoutes';
-import { WORKFLOW_RUN_CANCEL_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { WORKFLOW_RUN_CANCEL_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WORKFLOW_RUN_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
     isRestrictedWorkflowStartBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -23,6 +23,8 @@ import {
     reserveWorkflowRunObservation,
     readWorkflowPaidWorkMonth,
     readWorkflowScheduleSpendingUsage,
+    readWorkflowRunRevision,
+    submitWorkflowRunRevision,
     settleWorkflowPaidWork,
     commitWorkflowInvocationFact,
     publishWorkflowInvocationDraft,
@@ -241,6 +243,16 @@ export function registerWorkflowRunStorageRoutes(
                 case "invocations.record_admission":
                     return await recordWorkflowTriggerAdmission({ ...body, accountId: request.userId,
                         machineId: body.publisherMachineId, lifecyclePoolSelections });
+                case "run-revisions.submit":
+                    if (externalAction && request.externalActionEffectActionId !== WORKFLOW_RUN_UPDATE_ACTION_ID_V1) {
+                        throw new WorkflowRunServiceError("run_access_denied");
+                    }
+                    return await submitWorkflowRunRevision({ runId: body.runId, requestId: body.requestId,
+                        revisionRecord: body.revisionRecord, editorAccountId: request.userId, authentication: readArtifactAuthentication(),
+                    }, app.forwardWorkflowRunRevisionToMachine);
+                case "run-revisions.read":
+                    return await readWorkflowRunRevision({ accountId: request.userId, runId: body.runId,
+                        authentication: readSessionAccessAuthenticationFromRequest(request), ...body.selector });
                 case "invocations.read_admission":
                     return await readPrivateWorkflowTriggerAdmission({ ...body, accountId: request.userId,
                         machineId: body.publisherMachineId });
@@ -350,6 +362,7 @@ export function registerWorkflowRunStorageRoutes(
                         invocationAttempt: BigInt(body.invocationAttempt), expectedContentRevision: BigInt(body.expectedContentRevision), expectedLifecycle: body.expectedLifecycle,
                         lifecycle: body.lifecycle, contentEnvelope: body.contentEnvelope, waitEndsAt: body.waitEndsAt, waitDateOnly: body.waitDateOnly,
                         ...(body.onStop === undefined ? {} : { onStop: body.onStop }),
+                        ...(body.firstAdmissionParentRevision === undefined ? {} : { firstAdmissionParentRevision: body.firstAdmissionParentRevision }),
                         ...(body.destinationWrites ? { destinationWrites: body.destinationWrites } : {}),
                         ...(body.discussionRound ? { discussionRound: body.discussionRound } : {}) };
                     if (body.expectedRevision !== undefined && body.resolution !== undefined) {
@@ -372,7 +385,7 @@ export function registerWorkflowRunStorageRoutes(
                 }
                 case "invocations.publish_draft": return await publishWorkflowInvocationDraft({ ...body, accountId: request.userId, invocationAttempt: BigInt(body.invocationAttempt), expectedContentRevision: BigInt(body.expectedContentRevision), artifactAuthentication: readArtifactAuthentication(), lifecyclePoolSelections });
                 case "invocations.complete_review": return await completeWorkflowInvocationReview({ ...body, accountId: request.userId, authentication, invocationAttempt: BigInt(body.invocationAttempt), expectedContentRevision: BigInt(body.expectedContentRevision), artifactAuthentication: readArtifactAuthentication(), lifecyclePoolSelections });
-                case "transition": return await transitionWorkflowRun({ accountId: request.userId, runId: body.runId, machineId: body.publisherMachineId, parentAttempt: body.parentAttempt, expectedRevision: body.expectedRevision, accountCurrentness: body.accountCurrentness, state: body.state, lifecyclePoolSelections, ...(body.errorCode !== undefined ? { errorCode: body.errorCode } : {}), checkpointEnvelope: body.checkpointEnvelope, ...(body.discussionRound ? { discussionRound: body.discussionRound } : {}), ...(body.resultEnvelope !== undefined ? { resultEnvelope: body.resultEnvelope } : {}), ...(body.custodyState ? { custodyState: body.custodyState } : {}), ...(body.settleCustodyWhenClear ? { settleCustodyWhenClear: true } : {}), ...(body.invocationTransitions ? { invocationTransitions: body.invocationTransitions.map((item) => ({ ...item, expectedContentRevision: BigInt(item.expectedContentRevision) })) } : {}) });
+                case "transition": return await transitionWorkflowRun({ accountId: request.userId, runId: body.runId, machineId: body.publisherMachineId, parentAttempt: body.parentAttempt, expectedRevision: body.expectedRevision, accountCurrentness: body.accountCurrentness, state: body.state, lifecyclePoolSelections, ...(body.errorCode !== undefined ? { errorCode: body.errorCode } : {}), checkpointEnvelope: body.checkpointEnvelope, revisionRecord: body.revisionRecord, ...(body.discussionRound ? { discussionRound: body.discussionRound } : {}), ...(body.resultEnvelope !== undefined ? { resultEnvelope: body.resultEnvelope } : {}), ...(body.custodyState ? { custodyState: body.custodyState } : {}), ...(body.settleCustodyWhenClear ? { settleCustodyWhenClear: true } : {}), ...(body.invocationTransitions ? { invocationTransitions: body.invocationTransitions.map((item) => ({ ...item, expectedContentRevision: BigInt(item.expectedContentRevision) })) } : {}) });
                 case "invocations.recover": return await recoverWorkflowInvocations({ accountId: request.userId, runId: body.runId, authentication: readArtifactAuthentication(), expectedRevision: body.expectedRevision, accountCurrentness: body.accountCurrentness, checkpointEnvelope: body.checkpointEnvelope, lifecyclePoolSelections, recoveries: body.recoveries.map((item) => ({ invocationId: item.invocationId, newInvocationId: item.newInvocationId, contentEnvelope: item.contentEnvelope })) });
                 case "delete": return await deleteWorkflowRun({ accountId: request.userId, runId: body.runId, expectedRevision: body.expectedRevision });
             }

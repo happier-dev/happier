@@ -35,6 +35,7 @@ import { WorkflowLeafExecutionTargetV1Schema as WorkflowRunExecutionTargetV1Sche
 import { WorkflowArtifactRevisionV1Schema, WorkflowDefinitionIdV1Schema, WorkflowRunIdV1Schema, WorkflowRunSeedAddressV1Schema, type WorkflowArtifactRevisionV1 } from './workflowIdsV1.js';
 export { WorkflowArtifactRevisionV1Schema, type WorkflowArtifactRevisionV1 } from './workflowIdsV1.js';
 import { WorkflowInvocationPathV1Schema, WorkflowProgressEnvelopeV1Schema, WorkflowRunInvocationIndexV1Schema } from './workflowProgressV1.js';
+import { WorkflowRunStepSettingsV1Schema } from './workflowRunStepSettingsV1.js';
 import { WorkflowSeriesConditionV1Schema } from './workflowReferenceV1.js';
 import { WorkflowAcceptedTestSelectionV1Schema } from './workflowTestSelectionV1.js';
 import { DiscussionAddressV1Schema, DiscussionMessageRefV1Schema } from '../discussions/references.js';
@@ -288,6 +289,7 @@ const WorkflowRunOpenedSeedV1Schema = lazyZodSchema(() => {
       index: WorkflowRunInvocationIndexV1Schema,
       progress: z.strictObject({ invocationPath, attempt, blockKind, frame, container, result, reading,
         wait: z.optional(z.strictObject({ waitEndsAt, dateOnly })),
+        stepSettings: z.optional(WorkflowRunStepSettingsV1Schema),
         /** Captured Goal revision from the completed Agent step's input. */
         judgedGoalRevision: z.optional(z.nullable(SessionWorkStateIdentifierV1Schema)),
         /** The reason code and, for quiet stops, the resolved explanation. */

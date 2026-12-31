@@ -23,7 +23,7 @@ import { WORKFLOW_ACTION_IDS_V1, WORKFLOW_ACTIVITY_LIST_ACTION_ID_V1, WORKFLOW_D
   WORKFLOW_RUN_SUMMARY_ACTION_ID_V1,
   WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1,
   WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1,
-  WORKFLOW_RUN_START_ACTION_ID_V1, WORKFLOW_RUN_EDIT_ACTION_ID_V1,
+  WORKFLOW_RUN_START_ACTION_ID_V1, WORKFLOW_RUN_EDIT_ACTION_ID_V1, WORKFLOW_RUN_UPDATE_ACTION_ID_V1,
   WORKFLOW_VALIDATE_ACTION_ID_V1, WORKFLOW_STORE_ACTION_IDS_V1 } from '../actionIds.js';
 import { isPrivateSearchConsoleEnrollmentInputV1 } from '../presentUserApprovalAuthority.js';
 import { getWorkflowInputHints, getWorkflowRunStartToolInputHints, WORKFLOW_AUTOMATION_REMOVAL_WARNING, WORKFLOW_MAY_STILL_START_REMOVAL_WARNING } from './workflowInputHints.js';
@@ -72,6 +72,7 @@ export const WORKFLOW_ACTION_TITLES: Readonly<Record<WorkflowActionIdV1, string>
   [WORKFLOW_RUN_EDIT_ACTION_ID_V1]: 'Edit workflow Run',
   'workflow.run.pause': 'Pause workflow Run',
   'workflow.run.resume': 'Resume workflow Run',
+  [WORKFLOW_RUN_UPDATE_ACTION_ID_V1]: 'Change steps in this Run',
   'workflow.run.cancel': 'Cancel workflow Run',
   'workflow.run.invocations.list': 'List workflow invocations',
   'workflow.run.invocations.get': 'Get workflow invocation',
@@ -114,6 +115,7 @@ const workflowPersonDescriptions = {
   [WORKFLOW_RUN_EDIT_ACTION_ID_V1]: 'Change how many agents this Workflow Run can start. Active agents finish their work.',
   'workflow.run.pause': 'Pause the selected Workflow Run.',
   'workflow.run.resume': 'Resume the selected paused Workflow Run.',
+  [WORKFLOW_RUN_UPDATE_ACTION_ID_V1]: 'Change settings for pieces that have yet to begin a step in the selected Run.',
   'workflow.run.cancel': 'Request cancellation of the selected Workflow Run.',
   'workflow.run.invocations.list': 'See step invocations recorded for the selected Workflow Run.',
   'workflow.run.invocations.get': 'Read the state and results of one Workflow step invocation.',
@@ -313,6 +315,7 @@ export const WORKFLOW_ACTION_SPECS_V1: readonly PreNormalizedActionSpec[] = lazy
         context.externalActionTarget?.kind === 'machine' && Boolean(context.externalActionTarget.project),
     } : actionId === WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1 || actionId === WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1
       || actionId === WORKFLOW_RUN_EDIT_ACTION_ID_V1 || actionId === 'workflow.run.start' || actionId === 'workflow.run.get' || actionId === 'workflow.run.wait'
+      || actionId === WORKFLOW_RUN_UPDATE_ACTION_ID_V1
       || actionId === 'workflow.run.invocations.get' || actionId === 'workflow.run.invocations.retry'
       || actionId === 'workflow.run.invocations.publish_draft' || actionId === 'workflow.run.invocations.complete_review' ? {
         requesterAccountContentDemandForInput: () => true,
@@ -382,7 +385,9 @@ export const WORKFLOW_ACTION_SPECS_V1: readonly PreNormalizedActionSpec[] = lazy
         uiConfirmationForInput: removesWholeTriggerSet,
       } : {}),
     },
-    ...(actionId === WORKFLOW_TRIGGER_ADD_ACTION_ID ? {
+    ...(actionId === WORKFLOW_RUN_UPDATE_ACTION_ID_V1 ? {
+      projectObservationInput: redactObservationInputPaths('definition'),
+    } : actionId === WORKFLOW_TRIGGER_ADD_ACTION_ID ? {
       projectObservationInput: redactObservationInputPaths('hostedDeliverySelection', 'spendingLimit.amount',
         'observationOnly.hostedDataViewAlert', 'observationOnly.hostedDataViewDigest',
         'observationOnly.brokerDelivery', 'observationOnly.brokerDeliveryReview'),

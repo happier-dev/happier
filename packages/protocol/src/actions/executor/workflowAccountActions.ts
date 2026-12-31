@@ -277,6 +277,8 @@ export type WorkflowStartApprovalPreparationV1 = (args: WorkflowActionExecuteArg
 
 export type WorkflowRunActionOwner = Readonly<{
   prepareStartApproval?: WorkflowStartApprovalPreparationV1;
+  prepareRunUpdateApproval?: (args: WorkflowActionExecuteArgs<'workflow.run.update'>, context?: WorkflowIngressContextV1)
+    => ReturnType<NonNullable<WorkflowActionExecute['prepareRunUpdateApproval']>>;
   checkRetryApproval?: (args: WorkflowActionExecuteArgs<'workflow.run.invocations.retry'>) => Promise<void>;
   waitAutomaticCheck?: ActionAutomationWaitV1;
   cancelAutomaticCheck?: ActionAutomationCancelV1;
@@ -308,6 +310,7 @@ export function createWorkflowActionExecutor(deps: Readonly<{
 }>): WorkflowActionExecute & Readonly<{
   prepareTriggerMutation: NonNullable<WorkflowActionExecute['prepareTriggerMutation']>;
   checkRetryApproval: NonNullable<WorkflowActionExecute['checkRetryApproval']>;
+  prepareRunUpdateApproval: NonNullable<WorkflowActionExecute['prepareRunUpdateApproval']>;
   waitAutomaticCheck?: ActionAutomationWaitV1;
   cancelAutomaticCheck?: ActionAutomationCancelV1;
   waitCombined: (args: WorkflowActionExecuteArgs<'workflow.run.wait'>) => Promise<ReturnType<typeof WorkflowRunWaitSnapshotV1Schema.parse> | WorkflowActionFailureV1>;
@@ -332,6 +335,7 @@ export function createWorkflowActionExecutor(deps: Readonly<{
         || actionId === 'workflow.definition.list' && workflowActionAddressesRepositoryV1(actionId, rawArgs.input)
         || actionId === 'workflow.definition.get' && 'workflow' in rawArgs.input
         || actionId === 'workflow.run.start'
+        || actionId === 'workflow.run.update'
         || actionId === 'workflow.run.resume'
         || actionId === 'workflow.run.invocations.retry'
         || actionId === 'workflow.run.invocations.complete_review'
@@ -488,6 +492,7 @@ export function createWorkflowActionExecutor(deps: Readonly<{
         case WORKFLOW_RUN_EDIT_ACTION_ID_V1:
         case 'workflow.run.pause':
         case 'workflow.run.resume':
+        case 'workflow.run.update':
         case 'workflow.run.cancel':
         case 'workflow.run.invocations.list':
         case 'workflow.run.invocations.get':
@@ -527,6 +532,15 @@ export function createWorkflowActionExecutor(deps: Readonly<{
         return normalizeWorkflowActionThrownError(error, deps.onFailureDiagnostic ? {
           operation: 'workflow.definition.get', durationMs: Date.now() - startedAtMs, emit: deps.onFailureDiagnostic,
         } : undefined, true, 'workflow.definition.get');
+      }
+    },
+    prepareRunUpdateApproval: async (args: WorkflowActionExecuteArgs<'workflow.run.update'>) => {
+      try {
+        const prepared = await resolvePreparation(args);
+        if (!deps.runs.prepareRunUpdateApproval) throw Object.assign(new Error('content_unavailable'), { code: 'content_unavailable' });
+        return await deps.runs.prepareRunUpdateApproval({ ...args, context: prepared.args.context }, prepared.context);
+      } catch (error) {
+        return normalizeWorkflowActionThrownError(error, undefined, true, args.actionId);
       }
     },
     checkRetryApproval: async (args: WorkflowActionExecuteArgs<'workflow.run.invocations.retry'>) => {

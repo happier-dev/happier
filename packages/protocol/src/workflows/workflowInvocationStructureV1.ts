@@ -1,11 +1,12 @@
 import type { WorkflowLexicalScope } from './workflowReferenceV1.js';
 import type { WorkflowBlock, WorkflowDefinitionV1, WorkflowLeafV1 } from './workflowV1.js';
 import { workflowDefinitionInvocationBlocksV1, workflowGroupInvocationBlocksV1, workflowRootHandlerStartV1 } from './workflowV1.js';
-import type { WorkflowProgressEnvelopeV1, WorkflowRunInvocationIndexV1 } from './workflowProgressV1.js';
+import { readWorkflowInvocationDefinitionPinV1, type WorkflowProgressEnvelopeV1, type WorkflowRunInvocationIndexV1 } from './workflowProgressV1.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import type { JsonValue } from '../json/strictJsonValue.js';
 import { readWorkflowValuePathV1 } from './workflowReferenceV1.js';
-import type { WorkflowResolvedInputsV1, WorkflowRunExecutionSeedV1 } from './workflowDefinitionV1.js';
+import type { WorkflowMaterializedLeafV1, WorkflowResolvedInputsV1, WorkflowRunExecutionSeedV1 } from './workflowDefinitionV1.js';
+import { projectWorkflowRunEditedLeafV1, projectWorkflowRunStepSettingsV1, type createWorkflowRunRevisionHistoryV1 } from './workflowRunRevisionV1.js';
 
 /** Reconstructed interpreter context; never persisted as a second scope stack. */
 export type WorkflowScopeFrameV1 = {
@@ -97,6 +98,29 @@ type WorkflowInvocationStructureV1<TBlock extends WorkflowBlock> = Readonly<{
   rootConversationOwnerWorkspace: WorkflowProgressEnvelopeV1['workspace'];
   inputs: WorkflowResolvedInputsV1;
 }>;
+
+/** Resolves the frozen leaf of an already admitted invocation, including its pinned settings. */
+export async function resolveWorkflowRunAdmittedLeafV1(params: WorkflowInvocationStructureParamsV1 & Readonly<{
+  materializedLeaves: readonly WorkflowMaterializedLeafV1[];
+  revisions: Pick<ReturnType<typeof createWorkflowRunRevisionHistoryV1>, 'loadThrough' | 'readChanges'>;
+}>): Promise<(WorkflowInvocationStructureV1<WorkflowLeafV1> & Readonly<{
+  materializedLeaf?: WorkflowMaterializedLeafV1;
+  definitionRevision?: WorkflowProgressEnvelopeV1['definitionRevision'];
+}>) | undefined> {
+  const resolved = await resolveWorkflowInvocationStructureV1(params);
+  if (!resolved) return undefined;
+  const { sourceKey, leaf } = resolved;
+  const materializedLeaf = params.materializedLeaves.find(candidate =>
+    candidate.sourceKey === sourceKey && candidate.blockId === leaf.id && candidate.kind === leaf.kind);
+  const definitionRevision = readWorkflowInvocationDefinitionPinV1(params.invocation.progress, params.invocation.index.lifecycle);
+  const revision = Number(definitionRevision ?? 0);
+  if (revision === 0 || (leaf.kind !== 'step' && leaf.kind !== 'action')) return { ...resolved, definitionRevision, materializedLeaf };
+  if (!await params.revisions.loadThrough(revision)) return undefined;
+  const { settings, leaf: edit } = params.revisions.readChanges(revision, sourceKey, leaf.id);
+  const projected = settings ? projectWorkflowRunStepSettingsV1(leaf, settings) : leaf;
+  return { ...resolved, leaf: projected, definitionRevision,
+    materializedLeaf: materializedLeaf && edit ? projectWorkflowRunEditedLeafV1(materializedLeaf, edit) : materializedLeaf };
+}
 
 /** One frozen ancestry walk for result contracts, lexical frames and admission ownership. */
 export function resolveWorkflowInvocationStructureV1(params: WorkflowInvocationStructureParamsV1 & Readonly<{

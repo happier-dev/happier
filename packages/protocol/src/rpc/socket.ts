@@ -653,6 +653,14 @@ export const SessionPermissionDecisionAuthenticationV1Schema = lazyZodSchema(() 
 }));
 export type SessionPermissionDecisionAuthenticationV1 = z.infer<typeof SessionPermissionDecisionAuthenticationV1Schema>;
 
+export type SocketRpcWorkflowRunRevisionServerOriginAuthorizationContext = Readonly<{
+  kind: typeof SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS.WORKFLOW_RUN_REVISION_SERVER_ORIGIN;
+}>;
+
+export const WORKFLOW_RUN_REVISION_SERVER_ORIGIN: SocketRpcWorkflowRunRevisionServerOriginAuthorizationContext = Object.freeze({
+  kind: SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS.WORKFLOW_RUN_REVISION_SERVER_ORIGIN,
+});
+
 /**
  * A server-only transport origin for the one Automation reply-handoff daemon
  * dispatch. Generic client `CALL` rejects that method before forwarding, so a
@@ -759,6 +767,7 @@ export type SocketRpcAuthorizationContext =
   | SocketRpcSessionAuthorizationContext
   | SessionFollowSourceKeyPrepareAuthorizationV1
   | SocketRpcAutomationReplyHandoffServerOriginAuthorizationContext
+  | SocketRpcWorkflowRunRevisionServerOriginAuthorizationContext
   | SocketRpcSessionServerStartServerOriginAuthorizationContext
   | ManagedPluginWebhookOriginV1
   | SocketRpcActionApiServerOriginAuthorizationContext
@@ -769,6 +778,14 @@ export type SocketRpcAuthorizationContext =
   | SocketRpcCurrentSessionPresentationOriginAuthorizationContext;
 
 const SOCKET_RPC_AUTHORIZATION_SESSION_ID_MAX_LENGTH = 512;
+
+export function isSocketRpcWorkflowRunRevisionServerOriginAuthorizationContext(
+  value: unknown,
+): value is SocketRpcWorkflowRunRevisionServerOriginAuthorizationContext {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    && Object.keys(value).length === 1 && Object.hasOwn(value, 'kind')
+    && Reflect.get(value, 'kind') === WORKFLOW_RUN_REVISION_SERVER_ORIGIN.kind;
+}
 
 export function isSocketRpcAutomationReplyHandoffServerOriginAuthorizationContext(
   value: unknown,

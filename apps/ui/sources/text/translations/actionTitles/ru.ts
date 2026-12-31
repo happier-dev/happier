@@ -818,6 +818,7 @@ export const ru = {
     workflow_run_pause: "Приостановить запуск рабочего процесса",
     workflow_run_resume: "Возобновить запуск рабочего процесса",
     workflow_run_edit: "Изменить запуск рабочего процесса",
+    workflow_run_update: "Изменить шаги этого запуска",
     workflow_run_cancel: "Отменить запуск рабочего процесса",
     workflow_run_locator_repair_search: "Найти исправление для теста",
     workflow_run_locator_repair_accept: "Принять исправление для теста",

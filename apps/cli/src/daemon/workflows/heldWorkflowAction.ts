@@ -52,7 +52,7 @@ export async function prepareEnrolledRunAction(deps: Readonly<{
   machineId: string;
   admission?: EnrolledRunAdmission;
   /** Whether the definition this computer opened for the Run has this Action as the step with this name. */
-  isAcceptedStep: (creationKey: string, actionId: ActionId) => boolean;
+  isAcceptedStep: (creationKey: string, actionId: ActionId) => boolean | Promise<boolean>;
   /** The ordinary Action host, with the choices from the saved start. */
   prepare: (...args: [context: ActionExecutorContext, options?: { resolveWorkflowApproval: true }]) => Promise<ActionPrepareResult>;
   /** Session creation already mints its own child authority for the prepared launch. */
@@ -73,7 +73,7 @@ review?: WorkflowActionStepReview): Promise<ActionPrepareResult | null> {
   const pin = deps.credentials.heldWorkflowRun?.stepApprovalAccountMlDsa65Pk;
   const invoke: Extract<ActionPrepareResult, { kind: 'ready' }>['invocation']['run'] = async () => {
     const recordId = context.workflowSessionInput?.purpose === 'invocation' ? context.workflowSessionInput.invocationRecordId : undefined;
-    if (pressed && (!recordId || !deps.isAcceptedStep(`workflow:${deps.runId}:${recordId}`, actionId))) {
+    if (pressed && (!recordId || !await deps.isAcceptedStep(`workflow:${deps.runId}:${recordId}`, actionId))) {
       return failed('credential_scope_denied');
     }
     const session = deps.prepareScopedSessionStart?.(context);
@@ -162,7 +162,7 @@ async function signEnrolledRunAction(deps: Parameters<typeof prepareEnrolledRunA
   const recordId = context.workflowSessionInput?.purpose === 'invocation' ? context.workflowSessionInput.invocationRecordId : undefined;
   const requestId = `workflow:${runId}:${recordId}`;
   if (!accountId || !scopeMatches || !serverIdentityId || !recordId
-    || (!pressed && !deps.isAcceptedStep(requestId, actionId))) return failed('credential_scope_denied');
+    || (!pressed && !await deps.isAcceptedStep(requestId, actionId))) return failed('credential_scope_denied');
   const target = { kind: 'machine' as const, machineId };
   const seed = !pressed && actionKeySeed ? decodeBase64(actionKeySeed) : undefined;
   const armedActionKey = seed ? deriveArmedActionKeyV1(seed, actionId) : undefined;

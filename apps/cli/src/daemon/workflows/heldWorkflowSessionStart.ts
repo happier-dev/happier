@@ -300,7 +300,7 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
     if (!minted.ok) throw new WorkflowSessionCompositionError(minted.code, minted.code, undefined, undefined, undefined, minted.failureCause);
     const { installationRecipient, ...signed } = minted.authorization;
     const { binding } = signed;
-    const acceptedStep = input.isAcceptedStep(creationKey);
+    const acceptedStep = await input.isAcceptedStep(creationKey);
     if (!installationRecipient || binding.accountId !== accountId || binding.serverIdentityId !== serverIdentityId
       || binding.machineId !== machineId || binding.installationId !== installation.installationId || binding.requestId !== creationKey
       // The Session's key and its accounts are sealed to this computer itself, never to a key the Home names for it.
@@ -437,7 +437,7 @@ async function preparePlainPressedWorkflowSessionStart(
 ): ReturnType<typeof prepareHeldWorkflowSessionStart> {
   const { runId, creationKey, machineId, installation, serverIdentityId, serverHttpBaseUrl, signal } = input;
   const target = { kind: 'machine' as const, machineId };
-  const acceptedStep = input.isAcceptedStep(creationKey);
+  const acceptedStep = await input.isAcceptedStep(creationKey);
   if (!acceptedStep) throw new WorkflowSessionCompositionError('credential_scope_denied');
   const saved = input.credentials.pressedWorkflowRun;
   const signIns = saved?.signIns;

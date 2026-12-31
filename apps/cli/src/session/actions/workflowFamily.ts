@@ -1355,7 +1355,23 @@ export function createCliWorkflowFamily(
       return normalizeWorkflowActionThrownError(error, undefined, true, args.actionId);
     }
   };
-  Object.assign(workflowActionPort, { checkRetryApproval, prepareTriggerMutation: async (
+  const prepareRunUpdateApproval: NonNullable<NonNullable<ActionExecutorDeps['workflowAction']>['prepareRunUpdateApproval']> = async args => {
+    if (params.workflowAction) {
+      return params.workflowAction.prepareRunUpdateApproval?.(args)
+        ?? { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
+    }
+    if (!createOwnedWorkflowExecutor) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
+    try {
+      const resolved = await resolveWorkflowActionArgs(args);
+      if ('ok' in resolved) return resolved;
+      const execute = await createOwnedWorkflowExecutor(resolved);
+      return await execute.prepareRunUpdateApproval({ ...args, context: resolved.context });
+    } catch (error) {
+      const { normalizeWorkflowActionThrownError } = await import('./workflowActionExecutor');
+      return normalizeWorkflowActionThrownError(error, undefined, true, args.actionId);
+    }
+  };
+  Object.assign(workflowActionPort, { checkRetryApproval, prepareRunUpdateApproval, prepareTriggerMutation: async (
     args: Parameters<NonNullable<NonNullable<ActionExecutorDeps['workflowAction']>['prepareTriggerMutation']>>[0],
   ) => {
     if (params.workflowAction) return params.workflowAction.prepareTriggerMutation?.(args) ?? null;

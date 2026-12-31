@@ -95,7 +95,7 @@ import { createProjectAccountRowCipherV1 } from '../../projects/projectAccountRo
 import { ExternalActionExecutionAuthorizationV1Schema, type ExternalActionExecutionAuthorizationV1 } from '../externalActionApi.js';
 import { computeActionInputApprovalDigestV1, computeActionReviewDigestV1 } from '../decisionAuthority.js';
 import { describeApprovalActionFields } from '../actionApprovalPresentation.js';
-import { prepareApprovalRequest, readDeploymentPreparation } from './approvalPreparation.js';
+import { prepareApprovalRequest, readDeploymentPreparation, readWorkflowRunUpdateApprovalRevision } from './approvalPreparation.js';
 import { ApprovalRequestV2Schema, type ApprovalRequest } from '../../approvals/approvalRequestV1.js';
 import { decideApprovalRequestTransition } from '../../approvals/approvalRequestTransition.js';
 import { readWorkflowRunDisplayMetadataV1, readWorkflowRunSourceSavedByV1 } from '../../workflows/workflowRunDisplayMetadataV1.js';
@@ -8383,6 +8383,69 @@ definition:
       code: 'policy_denied_field', field: 'agentTarget' } } });
     expect(writes).toBe(0);
   });
+  it.each(['direct', 'prepare_approval', 'replay_approval'] as const)(
+    'applies Agent-start admission to a Run edit at the right boundary (%s)', async mode => {
+    const snapshot = runSnapshot();
+    const [work] = definition.blocks;
+    if (work?.kind !== 'step' || !definition.defaults.agentTarget) throw new Error('Missing agent step fixture');
+    const changed = { ...definition, blocks: [{ ...work, execution: { modelSelection: {
+      v: 1 as const, updatedAt: 0, ref: { agentTargetKey: 'happier.agent.test/test', providerConnectionId: null, modelId: 'other-model' },
+    } } }] };
+    let submitted: unknown;
+    const owner = createWorkflowAccountRunActionOwner({
+      ...ownerDeps({ execute: async operation => {
+        if (operation.operation === 'get') return snapshot;
+        if (operation.operation === 'run-revisions.read') return 'recordId' in operation.selector ? { revisionRecord: null } : { revisionRecords: [] };
+        if (operation.operation === 'run-revisions.submit') {
+          submitted = operation.revisionRecord;
+          return { kind: 'accepted', revision: 1 };
+        }
+        throw new Error('unexpected_storage_operation');
+      } }),
+      resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true } }),
+      resolveAgentStartContext: async () => ({
+        caller: { kind: 'session', sessionId: 'origin-1', starterDepth: 0, turnDepth: 0 },
+        baseline: { machineId: 'machine-a', directory: '/repo',
+          configuration: { agentTarget: definition.defaults.agentTarget, permissionMode: 'default' } },
+        roles: {}, callerPermissionCeiling: 'default', ledSubtreeSessionIds: [], workDepthLimit: 4,
+      }),
+    });
+    const request = { actionId: 'workflow.run.update', input: {
+      runId, requestId: 'new-model', expectedRevision: 0, definition: changed,
+    }, context: { surface: 'agent', authority: 'account_automation', callerPermissionMode: 'default',
+      defaultSessionId: 'origin-1',
+      sessionAgentSpawnPolicyV1: SessionAgentSpawnPolicyV1StrictSchema.parse({ allowModelOverride: false }),
+    } } as const;
+    const prepare = (context: ActionExecutorContext) => prepareApprovalRequest({
+      ...request, context, actionArgs: request.input, deps: {
+        workflowAction: Object.assign(async () => { throw new Error('Expected preparation only'); }, {
+          prepareRunUpdateApproval: owner.prepareRunUpdateApproval,
+        }),
+      },
+    });
+    if (mode === 'replay_approval') {
+      const review = await prepare({
+        ...request.context,
+        sessionAgentSpawnPolicyV1: SessionAgentSpawnPolicyV1StrictSchema.parse({ allowModelOverride: true }),
+      });
+      if (!review || 'ok' in review) throw new Error('Expected approval preview');
+      const revision = readWorkflowRunUpdateApprovalRevision(request.actionId, review.preview);
+      expect(revision).toBeDefined();
+      expect(review.actionArgs).toEqual(request.input);
+      expect(submitted).toBeUndefined();
+      await expect(owner.execute({ ...request, context: { ...request.context, approvedActionReplay: {
+        artifactId: 'approved-edit', workflowRunUpdateRevision: revision,
+      } } })).resolves.toEqual({ kind: 'accepted', revision: 1 });
+      expect(submitted).toEqual(revision);
+      return;
+    }
+    const result = mode === 'direct' ? owner.execute(request) : prepare(request.context);
+    await expect(result).rejects.toMatchObject({ code: 'definition_exceeds_authority', details: { cause: {
+      code: 'policy_denied_field', field: 'modelSelection',
+    } } });
+    expect(submitted).toBeUndefined();
+  });
+
   it('admits a portable workflow role through the same inline start producer', async () => {
     let committed: ReturnType<typeof runSnapshot> | undefined;
     const portableDefinition = { version: 1 as const, inputs: [], defaults: { roleId: 'portable_builder' },

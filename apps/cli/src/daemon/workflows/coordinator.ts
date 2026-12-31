@@ -11,6 +11,9 @@ import { declaresWorkflowReadingReportV1, omitWorkflowReadingReportInputV1, proj
   WORKFLOW_READING_RESULT_FIELD_V1 } from '@happier-dev/protocol/workflows/workflowReportDeclarationV1';
 import { workflowActionOnStop } from './workflowActionOnStop';
 import { materializeWorkflowContainerResult } from './workflowContainerResult';
+import {
+  projectWorkflowRunDefinitionRevisionV1, projectWorkflowRunEditedLeafV1, projectWorkflowRunStepLimitsV1, projectWorkflowRunStepSettingsV1, type WorkflowRunEditedLeafV1, type WorkflowRunStepSettingsV1,
+} from '@happier-dev/protocol/workflows/workflowRunRevisionV1';
 import { BROWSER_REQUEST_RULES_ACTION_IDS_V1, BROWSER_VIEW_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { readWorkflowBrowserDefaultFieldsV1 } from '@happier-dev/protocol/actions/specs/browser';
 import { readBrowserSurfaceSessionAccountIdV1 } from '@happier-dev/protocol/browser/session/surfaceId';
@@ -29,7 +32,7 @@ import { AUTOMATION_SHARED_CHART_CHECK_NOTICE_FAILED } from '@happier-dev/protoc
 import type { SharedChartCheckOccurrenceKindV1 } from '@happier-dev/protocol/automations/sharedChartCheckConsentV1';
 import { readAxiosResponseErrorCode } from '@/api/client/readAxiosResponseErrorCode';
 import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
-import { workflowWaitDateSettlementReasonV1, classifyWorkflowHoldV1, classifyWorkflowReviewEntryV1, isWorkflowHoldAnsweredV1, isTerminalWorkflowInvocationLifecycleV1, projectWorkflowLoopItemDisplayLabelV1, readWorkflowWorkspaceReferenceDescriptorV1, WORKFLOW_STEP_PREPARATION_FAILED, WORKFLOW_TEST_EVENT_VALUE_MISSING, WorkflowSkippedReasonV1Schema, type WorkflowSkippedReasonV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { readWorkflowInvocationDefinitionPinV1, workflowWaitDateSettlementReasonV1, classifyWorkflowHoldV1, classifyWorkflowReviewEntryV1, isWorkflowHoldAnsweredV1, isTerminalWorkflowInvocationLifecycleV1, projectWorkflowLoopItemDisplayLabelV1, readWorkflowWorkspaceReferenceDescriptorV1, WORKFLOW_STEP_PREPARATION_FAILED, WORKFLOW_TEST_EVENT_VALUE_MISSING, WorkflowSkippedReasonV1Schema, type WorkflowRunDefinitionRevisionV1, type WorkflowSkippedReasonV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowAcceptedSnapshotV1, WorkflowRunExecutionSeedV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import type { WorkflowArtifactRevisionV1 } from '@happier-dev/protocol/workflows/workflowIdsV1';
 import { prepareWorkflowExecutionSeed, workflowCalledTestAncestors, workflowCallOwnsBrowser, WorkflowExecutionSeedError } from './executionSeed';
@@ -200,6 +203,7 @@ export type WorkflowCoordinatorInvocation = Readonly<{
   blockKind?: WorkflowProgressEnvelopeV1['blockKind'];
   answerRecording?: WorkflowProgressEnvelopeV1['answerRecording'];
   outsideServiceOrigins?: WorkflowProgressEnvelopeV1['outsideServiceOrigins'];
+  definitionRevision?: WorkflowProgressEnvelopeV1['definitionRevision'];
   review?: WorkflowProgressEnvelopeV1['review'];
   resultProvenance?: WorkflowProgressEnvelopeV1['resultProvenance'];
   alertConditionStates?: WorkflowProgressEnvelopeV1['alertConditionStates'];
@@ -232,8 +236,20 @@ export type WorkflowCoordinatorInvocation = Readonly<{
   containerResult?: WorkflowContainerResultSelectorV1;
 }>;
 
+/** An edit won the first-admission CAS. Choose again before doing any work. */
+export class WorkflowStepRevisionChanged extends Error {}
+
+export function readPinnedWorkflowStepRevision(invocation: WorkflowCoordinatorInvocation | undefined): WorkflowRunDefinitionRevisionV1 | undefined {
+  return invocation ? readWorkflowInvocationDefinitionPinV1(invocation, invocation.lifecycle) : undefined;
+}
+
 export type WorkflowCoordinatorStore = Readonly<{
-  /** Parent read precedes exact row reads; this revision alone authorizes park. */
+  /** An admitted piece reads its pinned revision. An unadmitted piece reads the current one. */
+  selectDefinitionRevision?: (input: Readonly<{
+    sourceKey: string;
+    blockId: string;
+    invocation: WorkflowCoordinatorInvocation | undefined;
+  }>) => Promise<Readonly<{ revision: WorkflowRunDefinitionRevisionV1; settings?: WorkflowRunStepSettingsV1; leaf?: WorkflowRunEditedLeafV1 }>>;
   confirmReviewHolds: (params: Readonly<{ runId: string; recordIds: readonly string[] }>) => Promise<Readonly<{
     revision: number;
     control: 'running' | 'pause_requested' | 'cancel_requested';
@@ -267,6 +283,8 @@ export type WorkflowCoordinatorStore = Readonly<{
   commitFact: (params: Readonly<{
     key: string;
     lifecycle: WorkflowInvocationLifecycleV1;
+    /** The selected settings reach the first-admission boundary with this fact. */
+    definitionRevision?: WorkflowProgressEnvelopeV1['definitionRevision'];
     /** The top-level sequence can finish with this exact successful fact. */
     advanceFrontierTo?: number;
     /** A dispatched Action reported a terminal result after Stop swept the admitted row. */
@@ -529,6 +547,7 @@ export type WorkflowActionExecutor = Readonly<{
 export type WorkflowAcceptedAuthorizationCurrentness = (params: Readonly<{
   authorization: WorkflowAcceptedAuthorizationV1;
   signal?: AbortSignal;
+  onCredentialNotCurrent?: () => void;
 }>) => boolean | Promise<boolean>;
 
 export type WorkflowCoordinatorResult = Readonly<{
@@ -1982,6 +2001,7 @@ type ExecutionContext = Readonly<{
   definition: WorkflowDefinitionV1;
   authoredDefinition: WorkflowDefinitionV1;
   suiteBrowserProfileId?: string;
+  selectedDefinitionRevision?: WorkflowProgressEnvelopeV1['definitionRevision'];
   inputs: Readonly<Record<string, WorkflowJsonValue>>;
   authorization: WorkflowAcceptedAuthorizationV1;
   executionTarget: WorkflowRunExecutionTargetV1;
@@ -3101,11 +3121,22 @@ async function recordFailedLeaf(
   let row = await context.deps.store.readCurrent(coordinates);
   if (preStartError && !isWorkflowBlockUnstarted(row)) throw preStartError;
   if (!row || preStartError) assertWorkflowAbortSignal(context);
-  if (!row) {
-    row = await context.deps.store.ensureIntent({ ...coordinates,
-      key: workflowInvocationKey({ runId: context.runId, blockId: block.id, scope, attempt: 0 }),
-      recordId: context.deps.allocateInvocationRecordId(), acceptedAtMs: Date.now(),
-      blockKind: block.kind, path: { blockId: block.id, scope }, attempt: 0, lifecycle: 'pending' });
+  while (!row) {
+    const definitionRevision = block.kind === 'step' || block.kind === 'action'
+      ? context.selectedDefinitionRevision ?? (await context.deps.store.selectDefinitionRevision?.({
+        sourceKey: context.sourceKey, blockId: block.id, invocation: row,
+      }))?.revision : undefined;
+    try {
+      row = await context.deps.store.ensureIntent({ ...coordinates,
+        key: workflowInvocationKey({ runId: context.runId, blockId: block.id, scope, attempt: 0 }),
+        recordId: context.deps.allocateInvocationRecordId(), acceptedAtMs: Date.now(),
+        blockKind: block.kind, path: { blockId: block.id, scope }, attempt: 0, lifecycle: 'pending',
+        ...(definitionRevision === undefined ? {} : { definitionRevision }) });
+    } catch (error) {
+      if (!(error instanceof WorkflowStepRevisionChanged) || context.selectedDefinitionRevision !== undefined) throw error;
+      row = await context.deps.store.readCurrent(coordinates);
+      assertWorkflowAbortSignal(context);
+    }
   }
   if (!isTerminalWorkflowInvocationLifecycleV1(row.lifecycle)) {
     await context.deps.store.commitFact({ key: row.key, lifecycle: 'failed', ...failure });
@@ -4260,19 +4291,42 @@ async function executePublishedLeaf(
   if (context.seed && !context.seed.shouldExecute({ blockId: block.id, scope })) return;
   const address = { runId: context.runId, blockId: block.id, scope, memberOrdinal, ...(parentKey ? { parentKey } : {}) };
   const prior = context.deps.onInvocationSettled ? await context.deps.store.readCurrent(address) : undefined;
-  const retry = recovery ? undefined : block.retry;
+  let retry = recovery ? undefined : block.retry;
   try {
     for (;;) {
+      assertWorkflowAbortSignal(context);
+      const select = context.deps.store.selectDefinitionRevision;
+      const selectionAddress = { sourceKey: context.sourceKey, blockId: block.id };
+      const invocation = select && block.kind !== 'code' ? await context.deps.store.readCurrent(address) : undefined;
+      const selection = select && block.kind !== 'code' ? await select({ ...selectionAddress, invocation }) : undefined;
+      const settings = selection?.settings;
+      const editedLeaf = selection?.leaf;
+      const pinnedBlock = settings ? projectWorkflowRunStepSettingsV1(block, settings) : block;
+      const retrySettings = invocation && invocation.attempt > 0
+        ? (await select?.({ ...selectionAddress, invocation: undefined }))?.settings : undefined;
+      const selectedBlock = retrySettings ? { ...pinnedBlock, timeoutMs: retrySettings.timeoutMs } : pinnedBlock;
+      const selectedContext: ExecutionContext = selection ? {
+        ...context,
+        selectedDefinitionRevision: selection.revision,
+        ...(settings ? { authoredDefinition: projectWorkflowRunDefinitionRevisionV1(context.authoredDefinition, [settings]) } : {}),
+        ...(editedLeaf ? { materializedLeaves: context.materializedLeaves.map(leaf => projectWorkflowRunEditedLeafV1(leaf, editedLeaf)) } : {}),
+      } : context;
+      retry = recovery || (selectedBlock.kind !== 'step' && selectedBlock.kind !== 'code' && selectedBlock.kind !== 'action')
+        ? undefined : selectedBlock.retry;
       try {
-        if (block.kind === 'step') await executeStepBlock(block, scope, frame, context, parentKey, memberOrdinal, supplementalInputValues);
-        else if (block.kind === 'code') await executeCodeBlock(block, scope, frame, context, parentKey, memberOrdinal);
-        else await executeActionBlock(block, scope, frame, context, parentKey, memberOrdinal, recovery, alertNotice);
+        if (selectedBlock.kind === 'step') await executeStepBlock(selectedBlock, scope, frame, selectedContext, parentKey, memberOrdinal, supplementalInputValues);
+        else if (selectedBlock.kind === 'code') await executeCodeBlock(selectedBlock, scope, frame, selectedContext, parentKey, memberOrdinal);
+        else if (selectedBlock.kind === 'action') await executeActionBlock(selectedBlock, scope, frame, selectedContext, parentKey, memberOrdinal, recovery, alertNotice);
+        else throw new Error('workflow_step_kind_mismatch');
         return;
       } catch (error) {
-        if (!retry || retry.maxAttempts === 1 || !(error instanceof WorkflowLeafFailure)) throw error;
+        if (error instanceof WorkflowStepRevisionChanged) continue;
+        if (recovery || !(error instanceof WorkflowLeafFailure)) throw error;
         const failed = await context.deps.store.readCurrent(address);
-        if (!failed || failed.lifecycle !== 'failed' || failed.attempt >= retry.maxAttempts - 1
-          || !isTransientWorkflowFailure(failed)) throw error;
+        if (!failed || failed.lifecycle !== 'failed' || !isTransientWorkflowFailure(failed)) throw error;
+        const currentSettings = block.kind !== 'code' ? (await select?.({ ...selectionAddress, invocation: undefined }))?.settings : undefined;
+        if (currentSettings && block.kind !== 'code') retry = projectWorkflowRunStepLimitsV1(block, currentSettings).retry;
+        if (failed.attempt + 1 >= (retry?.maxAttempts ?? 1)) throw error;
         assertWorkflowAbortSignal(context);
         await context.deps.store.admitReplacement({ kind: 'retry', prior: failed,
           recordId: deriveWorkflowReplacementId(['workflow.retry', context.runId, failed.recordId]) });
@@ -5449,6 +5503,8 @@ async function executeActionBlock(
       ...(privateNotice?.kind === 'list' ? { noticeListItems: [...privateNotice.items] } : {}) };
     // This CAS is the last asynchronous boundary before the one-shot effect.
     // Failure/lost acknowledgement never authorizes dispatch or replay.
+    const definitionRevision = readPinnedWorkflowStepRevision(row) === undefined
+      ? context.selectedDefinitionRevision : undefined;
     try {
       // A Home Stop action is written with the admission fact, before effect dispatch.
       if (!persisted && workflowActionOnStop(execution.actionId, execution.input)) await ensurePersisted();
@@ -5458,15 +5514,18 @@ async function executeActionBlock(
           blockKind: 'action',
           lifecycle: 'admitting',
           execution,
+          ...(definitionRevision !== undefined ? { definitionRevision } : {}),
           ...(workspaceForAdmission ? { workspace: workspaceForAdmission } : {}),
         });
         persisted = true;
       } else {
         row = await context.deps.store.commitFact({ key: row.key, lifecycle: 'admitting', execution,
+          ...(definitionRevision !== undefined ? { definitionRevision } : {}),
           ...(workspaceForAdmission ? { workspace: workspaceForAdmission } : {}) });
       }
     }
     catch (error) {
+      if (error instanceof WorkflowStepRevisionChanged) throw error;
       if (error instanceof WorkflowInputResolutionError && error.code === 'workflow_input_too_large') {
         // The durable owner rejects this exact typed capacity error before the
         // fact transport. Attempted writes, including lost ACKs, stay uncertain.
@@ -6220,9 +6279,12 @@ async function executeStepBlock(
   };
   const persistIntent = async (input?: WorkflowAuthoredInputV1) => {
     assertWorkflowAbortSignal(context);
+    const definitionRevision = readPinnedWorkflowStepRevision(existing) === undefined ? context.selectedDefinitionRevision : undefined;
     try {
-      return await context.deps.store.ensureIntent({ ...intent, blockKind: 'step', ...(input ? { input } : {}) });
+      return await context.deps.store.ensureIntent({ ...intent, blockKind: 'step', ...(input ? { input } : {}),
+        ...(definitionRevision === undefined ? {} : { definitionRevision }) });
     } catch (error) {
+      if (error instanceof WorkflowStepRevisionChanged) throw error;
       // Allocation retains the exact parent CAS, including a Pause/Cancel
       // that arrived while the input was being resolved.
       await reconcileAdmissionRefusal(context);

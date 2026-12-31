@@ -855,11 +855,24 @@ const WorkflowObservationDeadlineV1Schema = lazyZodSchema(() => z.discriminatedU
   z.strictObject({ kind: z.literal('waiting_for_person'), remainingMs: z.number().check(z.int(), z.nonnegative()) }),
 ]));
 
+// Definition revisions are ordinary non-negative safe integers on the wire.
+export const WorkflowRunDefinitionRevisionV1Schema = lazyZodSchema(() => z.number().check(
+  z.int(), z.nonnegative(), z.refine(value => Number.isSafeInteger(value)),
+));
+export type WorkflowRunDefinitionRevisionV1 = z.infer<typeof WorkflowRunDefinitionRevisionV1Schema>;
+export const WORKFLOW_RUN_BASE_DEFINITION_REVISION_V1 = 0;
+
+export function encodeWorkflowRunDefinitionRevisionV1(value: number): WorkflowRunDefinitionRevisionV1 {
+  return WorkflowRunDefinitionRevisionV1Schema.parse(value);
+}
+
 export const WorkflowProgressEnvelopeV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('happier.workflow-progress.v1'),
   invocationPath: WorkflowInvocationPathV1Schema,
   frame: z.optional(WorkflowInvocationFrameV1Schema),
   blockKind: WorkflowInvocationBlockKindV1Schema,
+  /** First admitted settings of this occurrence. Without it the base settings applied. */
+  definitionRevision: z.optional(WorkflowRunDefinitionRevisionV1Schema),
   /** Executing worker's private authored-step projection, retained on the root row only. */
   stepProgress: z.optional(WorkflowRunStepProgressV1Schema),
   /** Authenticated ordered destination rows stored separately from this root envelope. */
@@ -997,6 +1010,22 @@ export function workflowWaitDateSettlementReasonV1(
   if (lifecycle === 'skipped' && wait?.waitEndsAt !== undefined) {
     return wait.dateOnly ? 'wait_date_reached' : 'wait_expired';
   }
+}
+
+/** The first admitted settings of a step or Action. Rows without an admission can still take an edit. */
+export function readWorkflowInvocationDefinitionPinV1(
+  progress: Pick<WorkflowProgressEnvelopeV1, 'definitionRevision' | 'previousAttemptRecordId' | 'execution' | 'input' | 'resultContract'>
+    & Partial<Pick<WorkflowProgressEnvelopeV1, 'blockKind'>>,
+  lifecycle: WorkflowInvocationLifecycleV1,
+): WorkflowRunDefinitionRevisionV1 | undefined {
+  if (progress.blockKind !== 'step' && progress.blockKind !== 'action') return undefined;
+  if (progress.definitionRevision !== undefined) return progress.definitionRevision;
+  if (progress.execution !== undefined || progress.previousAttemptRecordId !== undefined
+    || progress.blockKind === 'step' && (progress.input !== undefined || progress.resultContract !== undefined
+      || lifecycle !== 'pending' && lifecycle !== 'waiting_for_capacity')) {
+    return WORKFLOW_RUN_BASE_DEFINITION_REVISION_V1;
+  }
+  return undefined;
 }
 
 export const WorkflowTestOutcomeV1Schema = lazyZodSchema(() => z.enum([
@@ -1286,6 +1315,8 @@ export const WorkflowCheckpointEnvelopeV1Schema = lazyZodSchema(() => z.strictOb
   kind: z.literal('happier.workflow-checkpoint.v1'),
   /** A child ended the Workflow by cancelling its work. A Stop of the Workflow itself leaves this absent. */
   terminalCancellation: z.optional(z.literal('child_cancelled')),
+  /** The number of the protected edit receipt, without any definition bytes. */
+  definitionRevision: z.optional(WorkflowRunDefinitionRevisionV1Schema),
   pullRequestPublication: z.optional(WorkflowPullRequestPublicationDiagnosticV1Schema),
   workCapacityShareV1: z.optional(z.number().check(z.int(), z.nonnegative())),
   /** The chosen Project's clone recipe retained before the Run's configured Sandbox is acquired. */

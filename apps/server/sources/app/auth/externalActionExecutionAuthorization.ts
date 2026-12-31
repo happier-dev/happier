@@ -85,7 +85,7 @@ import { MachinePresetActionInputSchemasV1, MACHINE_PRESET_PREPARE_ACTION_ID_V1 
 import { isMachinePresetFiniteOperationActionIdV1, MACHINE_PRESET_ARCHIVE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/machinePresetActionIdsV1';
 import { MACHINE_ISOLATION_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineIsolationActionIdsV1';
 import { WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, isScopedDetachedRunActionIdV1, REVIEW_START_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WORKFLOW_RUN_GET_ACTION_ID_V1, WORKFLOW_RUN_EDIT_ACTION_ID_V1, WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1, isAccountApiTokenLabelActionIdV1, isReviewInitialRunActionIdV1, isReviewRecordWriteActionIdV1, isReviewScmPreparationEffectV1,
-    REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1, isReviewTryItComparisonActionIdV1, isReviewTryItComparisonWorkflowEffectV1, isWorkflowProjectTrustReadActionIdV1, isWorkflowRunActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+    REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1, isReviewTryItComparisonActionIdV1, isReviewTryItComparisonWorkflowEffectV1, isWorkflowProjectTrustReadActionIdV1, isWorkflowRunActionIdV1, WORKFLOW_RUN_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isAccountApiTokenApprovalProfileActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { deriveAdmittedDetachedReviewIdV1, isSealedLimitedTokenReviewBindingV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { APPROVAL_ARTIFACT_KINDS_V1, isApprovalArtifactSubjectIndexedKindV1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
@@ -7285,8 +7285,8 @@ function isWorkflowRunActionHttpPurpose(verified: VerifiedSignedChildRequest,
     const purposes: Readonly<Record<string, readonly string[]>> = {
         // Accepted replay / Another round reads the prior Run's exact outcomes
         // before admission. These are Account reads, not worker mutations.
-        'workflow.run.start': [...invocationReads, 'admit'],
-        'workflow.run.get': invocationReads,
+        'workflow.run.start': [...invocationReads, 'run-revisions.read', 'admit'],
+        'workflow.run.get': [...invocationReads, 'run-revisions.read'],
         [WORKFLOW_RUN_EDIT_ACTION_ID_V1]: ['get'],
         'workflow.run.list': ['list', 'run-key.commit'],
         'workflow.run.summaries': ['summaries'],
@@ -7294,6 +7294,7 @@ function isWorkflowRunActionHttpPurpose(verified: VerifiedSignedChildRequest,
         // that would occupy its own target conversation.
         'workflow.run.wait': [...invocationReads, 'wait'],
         'workflow.run.pause': [...reads, 'pause'],
+        [WORKFLOW_RUN_UPDATE_ACTION_ID_V1]: [...reads, 'run-revisions.read', 'run-revisions.submit'],
         'workflow.run.cancel': [...reads, 'cancel'],
         'workflow.run.delete': [...reads, 'delete'],
         'workflow.run.resume': [...invocationReads, 'resume', 'invocations.recover'],

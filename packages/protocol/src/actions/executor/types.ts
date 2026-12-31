@@ -1554,6 +1554,7 @@ export type ActionExecutorContext = Readonly<{
     fileEditorReview?: import('../scopeActionFamily.js').FileEditorApprovalReview;
     /** Approved replay in the requester's App with the saved grant. */
     hostedCheckNow?: true;
+    workflowRunUpdateRevision?: import('../../workflows/workflowRunStorageV1.js').WorkflowRunRevisionRecordV1;
     /** A validated App-owned approval to start this Session without the requester's sign-in. */
     scopedRequesterSessionStart?: true;
     /** Exact daemon candidate accepted by the native or Artifact review owner. */
@@ -1971,6 +1972,11 @@ export type WorkflowActionExecute = ((args: WorkflowActionExecuteArgs) => Promis
 >) & Readonly<{
   prepareTriggerMutation?: (args: WorkflowActionExecuteArgs<import('../workflowTriggerActionIds.js').WorkflowTriggerMutationActionId>)
     => Promise<Pick<ActionExecutorContext, 'workflowTriggerMutationAdmission'> | WorkflowActionFailureV1 | null>;
+  prepareRunUpdateApproval?: (args: WorkflowActionExecuteArgs<'workflow.run.update'>) => Promise<
+    | { revisionRecord: import('../../workflows/workflowRunStorageV1.js').WorkflowRunRevisionRecordV1 }
+    | import('../../workflows/actionsV1.js').WorkflowRunUpdateResultV1
+    | WorkflowActionFailureV1
+  >;
   checkRetryApproval?: (args: WorkflowActionExecuteArgs<'workflow.run.invocations.retry'>) => Promise<WorkflowActionFailureV1 | undefined>;
   readStoredDefinition?: (args: Readonly<{
     definitionId: string;

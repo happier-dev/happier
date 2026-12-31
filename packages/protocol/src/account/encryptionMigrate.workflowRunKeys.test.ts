@@ -14,6 +14,7 @@ import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowCheckpointSto
   sealWorkflowProgressStoredEnvelopeV1, sealWorkflowFinalResultStoredEnvelopeV1,
   openWorkflowAcceptedSnapshotStoredEnvelopeV1, openWorkflowCheckpointStoredEnvelopeV1,
   openWorkflowProgressStoredEnvelopeV1, openWorkflowFinalResultStoredEnvelopeV1,
+  openWorkflowRunRevisionStoredEnvelopeV1, sealWorkflowRunRevisionStoredEnvelopeV1,
   parseWorkflowStoredContentEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '../workflows/workflowStoredContentV1.js';
 import type { AccountEncryptionMigrateAutomationsInventoryResponse } from './encryptionMigrate.js';
 
@@ -65,6 +66,12 @@ describe('active Account transition Workflow participant', () => {
       lifecycle: 'completed' as const, createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' };
     const rowBinding = { ...binding, purpose: 'invocation_progress' as const, recordId: id,
       sequence: '0', parentRecordId: null, memberOrdinal: '0', attempt: '0' };
+    // A step was edited while the Run worked. Its record stands before the steps that follow it.
+    const editId = '33333333-3333-4333-8333-333333333333';
+    const editIndex = { ...index, id: editId, memberOrdinal: '2', attempt: '1' };
+    const editBinding = { ...binding, purpose: 'run_revision' as const, recordId: editId, revision: 1 };
+    const edit = { requestDigest: 'a'.repeat(43), materializedLeaves: [],
+      settings: [{ kind: 'step' as const, blockId: 'step', instructions: 'Edited', engine: {} }] };
     const checkpoint = { kind: 'happier.workflow-checkpoint.v1' as const, rootRecordId: id,
       nextSequence: '1', frontier: { nextBlockOrdinal: 1, paused: false } };
     const run: AccountEncryptionMigrateAutomationsInventoryResponse['runs'][number] = {
@@ -80,7 +87,9 @@ describe('active Account transition Workflow participant', () => {
           binding: { ...binding, purpose: 'checkpoint' }, checkpoint })),
         keyCensus: { runId, ownerAccountId: accountId, access: 'owner', encryptionMode: 'plain', visibleTeamId: 'team-a',
           ownerAccountCurrentness: plain.witness, dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [] },
-        invocations: [{ index, contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+        invocations: [{ index: editIndex, contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowRunRevisionStoredEnvelopeV1({
+          mode: 'plain', binding: editBinding, revision: edit })) },
+        { index, contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
           mode: 'plain', binding: rowBinding, progress: { kind: 'happier.workflow-progress.v1', blockKind: 'root',
             invocationPath: { blockId: '$root', scope: [] }, attempt: '0', logicalInvocationRecordId: id, result: 'Kept answer' } })) }] },
     };
@@ -108,8 +117,12 @@ describe('active Account transition Workflow participant', () => {
     expect(openWorkflowCheckpointStoredEnvelopeV1({ ...crypto, binding: { ...binding, purpose: 'checkpoint' },
       envelope: parseWorkflowStoredContentEnvelopeV1(encrypted.workflow.checkpointEnvelope) }))
       .toEqual({ kind: 'available', content: checkpoint });
+    expect(encrypted.workflow.invocations.map(row => row.id)).toEqual([editId, id]);
+    expect(openWorkflowRunRevisionStoredEnvelopeV1({ ...crypto, binding: editBinding,
+      envelope: parseWorkflowStoredContentEnvelopeV1(encrypted.workflow.invocations[0].contentEnvelope) }))
+      .toMatchObject({ kind: 'available', content: edit });
     const progress = openWorkflowProgressStoredEnvelopeV1({ ...crypto, binding: rowBinding,
-      envelope: parseWorkflowStoredContentEnvelopeV1(encrypted.workflow.invocations[0].contentEnvelope) });
+      envelope: parseWorkflowStoredContentEnvelopeV1(encrypted.workflow.invocations[1].contentEnvelope) });
     expect(progress.kind === 'available' && progress.content.result).toBe('Kept answer');
     const finalResult = openWorkflowFinalResultStoredEnvelopeV1({ ...crypto, binding: { ...binding, purpose: 'final_result' },
       envelope: parseWorkflowStoredContentEnvelopeV1(encrypted.resultEnvelope) });
@@ -123,7 +136,7 @@ describe('active Account transition Workflow participant', () => {
         targetAccountRecipient: projectVerifiedOtherResourceRecipientV1(nextBinding), targetContentRoot: deriveAccountContentRootV2(nextSecret),
         run: { ...run, resultEnvelope: encrypted.resultEnvelope, workflow: { ...run.workflow!,
           acceptedSnapshotEnvelope: encrypted.workflow.acceptedSnapshotEnvelope, checkpointEnvelope: encrypted.workflow.checkpointEnvelope,
-          invocations: [{ index, contentEnvelope: encrypted.workflow.invocations[0].contentEnvelope }],
+          invocations: [{ index, contentEnvelope: encrypted.workflow.invocations[1].contentEnvelope }],
           keyCensus: { ...census, visibleTeamId, recipients: [{ recipientAccountId: 'member',
             contentKey: { status: 'unavailable', reason: 'encryption_setup_required' }, signedXWingRecipient: member,
             recipientEd25519Pk: member.binding.ed25519Pk, encryptedDataKey: null, recipientContentPublicKeyFingerprint: null,
@@ -142,10 +155,12 @@ describe('active Account transition Workflow participant', () => {
     const decrypted = await convertWorkflowRunAccountEncryptionV1({ accountId, sourceEncryption: target, targetEncryption: plain,
       run: { ...run, resultEnvelope: encrypted.resultEnvelope, workflow: { ...run.workflow!, keyCensus: census,
         acceptedSnapshotEnvelope: encrypted.workflow.acceptedSnapshotEnvelope, checkpointEnvelope: encrypted.workflow.checkpointEnvelope,
-        invocations: [{ index, contentEnvelope: encrypted.workflow.invocations[0].contentEnvelope }] } },
+        invocations: [{ index: editIndex, contentEnvelope: encrypted.workflow.invocations[0].contentEnvelope },
+          { index, contentEnvelope: encrypted.workflow.invocations[1].contentEnvelope }] } },
       randomBytes: () => { throw new Error('Plain target must not generate keys'); },
     });
     expect(decrypted.workflow.recipientKeyEnvelopes).toEqual([]);
+    expect(decrypted.workflow.invocations.map(row => row.id)).toEqual([editId, id]);
     expect(JSON.parse(decrypted.resultEnvelope!).t).toBe('plain');
     expect(JSON.parse(decrypted.resultEnvelope!).v.content.result.value).toBe('Kept answer');
   });

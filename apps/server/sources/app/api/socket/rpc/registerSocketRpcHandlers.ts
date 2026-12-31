@@ -30,6 +30,7 @@ import { isWorkspaceSyncRelationshipWriteActionId, SESSION_TURN_CANCEL_ACTION_ID
 import { readWorkspaceSyncCopyRetirementReceiptV1 } from '@happier-dev/protocol/actions/specs/projectWorkersActionIdsV1';
 import { SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS, parseSocketRpcAuthorizationContext, isAttachedRunObservationSessionRpc, isSocketRpcSessionAuthorizationNamespace, resolveSocketRpcSessionAuthorization, type SocketRpcAuthorizationContext, type SocketRpcSessionWriteClassificationV1, type SocketRpcCurrentSessionPresentationOriginAuthorizationContext, type SessionPermissionDecisionAuthenticationV1 } from '@happier-dev/protocol/socketRpc';
 import { AuthTokenAuthenticationEvidenceSnapshotV1Schema } from '@happier-dev/protocol/auth/authToken';
+import { WORKFLOW_RUN_REVISION_DAEMON_RPC_METHOD_V1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { AUTOMATION_REPLY_HANDOFF_DAEMON_RPC_METHOD_V1 } from '@happier-dev/protocol/automations/event';
 import { CURRENT_SESSION_PRESENTATION_BIND_RPC_METHOD, CURRENT_SESSION_PRESENTATION_UNBIND_RPC_METHOD } from '@happier-dev/protocol/sessions/presentation/currentSessionPresentationV1';
 import type { SessionInputMachineTargetV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -461,6 +462,7 @@ const RESERVED_SERVER_ORIGIN_DAEMON_RPC_METHODS = new Set<string>([
     RPC_METHODS.DAEMON_MACHINE_ACCESS_LOSS,
     RPC_METHODS.DAEMON_LOCAL_SERVICES_PREVIEW_ADMISSION,
     AUTOMATION_REPLY_HANDOFF_DAEMON_RPC_METHOD_V1,
+    WORKFLOW_RUN_REVISION_DAEMON_RPC_METHOD_V1,
     EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1,
     RPC_METHODS.DAEMON_PLUGIN_UI_HOST_RESOURCE_FOLLOW,
     MANAGED_FINITE_WAKE_RPC_METHOD,

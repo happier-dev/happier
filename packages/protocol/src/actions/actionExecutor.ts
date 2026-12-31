@@ -1,6 +1,6 @@
 import { LOCAL_SERVICE_STOP_MANAGED_ACTION_ID_V1 } from '../local/services/actionIdsV1.js';
 import { readActionWorkflowOriginRunIdV1 } from './actionRequestAttributionV1.js';
-import { WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1, WORKFLOW_RUN_EDIT_ACTION_ID_V1 } from './actionIds.js';
+import { WORKFLOW_RUN_UPDATE_ACTION_ID_V1, WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1, WORKFLOW_RUN_EDIT_ACTION_ID_V1 } from './actionIds.js';
 import { ProjectStarterCreateInputV1Schema } from '../projects/starters/createV1.js';
 import { SESSION_COMPOSER_OPTIONS_SOURCE_ID_V1, isSessionComposerOptionsRequestV1, projectComposerOptionsInputV1 } from '../embed/embedSessionOptionsV1.js';
 import { PROMPT_DOC_ARTIFACT_KIND_V2 } from '../artifacts/artifactKindV1.js';
@@ -132,7 +132,7 @@ import { parseRetainedApprovalActionInput } from '../approvals/approvalActionInp
 export { buildActionExecuteResultFromRecordedApprovalExecution, classifyApprovalExecutionOriginCurrentness } from './executor/approvalResults.js';
 import { ACCOUNT_ERASURE_REVIEW_UNAVAILABLE_CODE, AccountErasureReviewV1Schema, readConfirmedAccountErasureConsentV1 } from '../auth/accountErasureReviewBindingV1.js';
 import { listPendingScmDiscard, prepareScmApproval } from './specs/scmApproval.js';
-import { mapApprovalCreatedBySurface, buildApprovalSummary, buildApprovalPreviewSummary, projectPreparedActionOperation, resolveComputerActionSelection, readDeploymentPreparation, readWorkflowInvocationForDeployment, readDeploymentApprovalSemanticInput, readDeploymentRolloutSemanticInput, prepareApprovalRequest, prepareSessionHookInstallReview } from './executor/approvalPreparation.js';
+import { mapApprovalCreatedBySurface, buildApprovalSummary, buildApprovalPreviewSummary, projectPreparedActionOperation, resolveComputerActionSelection, readDeploymentPreparation, readWorkflowInvocationForDeployment, readDeploymentApprovalSemanticInput, readDeploymentRolloutSemanticInput, prepareApprovalRequest, prepareSessionHookInstallReview, readWorkflowRunUpdateApprovalRevision } from './executor/approvalPreparation.js';
 export { buildApprovalPreviewSummary, projectPreparedActionOperation } from './executor/approvalPreparation.js';
 import { readTeamArtifactCustodyReview } from './executor/teamArtifactCustodyReview.js';
 import { resolveApprovalOriginForRequest, projectActionApprovalOrigin, projectActionObservationContext, resolveApprovalRequestingSessionId, projectApprovalExecutionOriginCaller, resolveApprovalExecutionOriginV1, isApprovalActionId, isApprovalRequestActionReplayAdmitted, isBlockingApprovalRequest } from './executor/approvalOrigins.js';
@@ -3196,6 +3196,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       ? readShownProviderAddressChangeV1(request.preview) : null;
     const approvedGatewayMove = approvedByOwner && actionId === 'providers.connections.update'
       && readRecord(request.actionArgs).gatewayPlacement !== undefined;
+    const workflowRunUpdateRevision = readWorkflowRunUpdateApprovalRevision(actionId, request.preview);
     const repositoryWorkflowReview = actionId === WORKFLOW_RUN_START_ACTION_ID_V1
       ? readRecord(readRecord(request.preview).hostReviewedContent).repositoryWorkflowReview : undefined;
     // The effect retains the original Agent or MCP caller. Only the exact
@@ -3408,6 +3409,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           approvedActionReplay: { artifactId: args.artifactId,
           ...(fileEditorApproval ? { fileEditorReview: readFileEditorApprovalReview(request.preview) } : {}),
           ...(appOwnedContextReplay && isRequesterAppHostedCheckNowV1(request) ? { hostedCheckNow: true as const } : {}),
+          ...(workflowRunUpdateRevision ? { workflowRunUpdateRevision } : {}),
           ...(scopedRequesterSessionStart ? { scopedRequesterSessionStart: true as const } : {}),
           ...(workflowProposalInputs ? { workflowProposalInputs } : {}),
           ...(actionId && sessionFieldBasis?.success ? { sessionStateFieldBasis: { actionId, basis: sessionFieldBasis.data } } : {}),
@@ -6705,6 +6707,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             const erasureConsent = actionId === ACCOUNT_DELETE_ACTION_ID_V1
               ? readConfirmedAccountErasureConsentV1(policyReview.preview) : undefined;
             const requesterDisclosure = readConfirmedRequesterDisclosureV1(policyReview.preview);
+            const workflowRunUpdateRevision = readWorkflowRunUpdateApprovalRevision(actionId, policyReview.preview);
             const executionContext = { ...confirmedContext,
               presentUserConfirmation: {
                 actionId,
@@ -6714,6 +6717,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
               ...(erasureConsent ? { accountErasureConsent: erasureConsent } : {}),
               ...(serviceStartReview?.ok ? { nativeServiceStartApproval: serviceStartReview.review } : {}),
               ...(pluginInstallReview ? { approvedActionReplay: { pluginInstallReview } } : {}),
+              ...(workflowRunUpdateRevision ? { approvedActionReplay: { workflowRunUpdateRevision } } : {}),
               ...(requiredHandoffTargetApproval ? { handoffTargetReplacementApproval: requiredHandoffTargetApproval } : {}),
               ...(requiredDirectoryApproval ? { sessionCreationDirectoryApproval: requiredDirectoryApproval } : {}),
               ...(ctx.actionRequestId ? {
@@ -6810,9 +6814,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           });
         }
         if ('ok' in preparedApproval) return preparedApproval;
+        const { preview } = preparedApproval;
         const created = await createActionApprovalRequest({ actionId, input: admittedInput,
           actionArgs: preparedApproval.actionArgs, preview: ctx.requesterAppSessionAccess
-            ? { ...readRecord(preparedApproval.preview), requesterAppSessionAccess: true } : preparedApproval.preview,
+            ? { ...readRecord(preview), requesterAppSessionAccess: true } : preview,
           context: ctx, hostChild: hostInternal,
           ...(prepareBrowserReview ? { prepareBrowserReview: prepareCurrentApproval } : {}),
           onEffectDispatch: options?.onEffectDispatch,
@@ -6853,9 +6858,13 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             : {};
           // The signed invocation resumes as itself: its admitted context, one-use
           // reader and signal continue under the blocking claim and settlement.
+          const workflowRunUpdateRevision = readWorkflowRunUpdateApprovalRevision(actionId, approvedRequest.preview);
           const retainedSigned = retainsSignedInvocation && approvalRouting.flow === 'blocking' ? { retainedExecution: () =>
-            executeCoreTerminal(actionId, admittedInput, { ...ctx, bypassApprovals: true }, true, legacyMetadataLabel,
-              undefined, true) } : {};
+            executeCoreTerminal(actionId, admittedInput, { ...ctx, bypassApprovals: true,
+              ...(actionId === WORKFLOW_RUN_UPDATE_ACTION_ID_V1 ? { approvedActionReplay: { artifactId,
+                ...(workflowRunUpdateRevision ? { workflowRunUpdateRevision } : {}),
+              } } : {}),
+            }, true, legacyMetadataLabel, undefined, true) } : {};
           const retainedFieldIntent = spec.approvalPolicy?.retainUiFieldIntent === true && ctx.surface === 'ui'
             && (!ctx.actionCaller || ctx.actionCaller.kind === 'host') && ctx.isPluginSettingsIntentCurrent
             ? { retainedPluginSettingsIntent: ctx.isPluginSettingsIntentCurrent } : {};
@@ -8312,6 +8321,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             case WORKFLOW_RUN_EDIT_ACTION_ID_V1:
               return workflowAction({ actionId: workflowId, input: (parsed.data as z.infer<(typeof WorkflowActionInputSchemasV1)[typeof workflowId]>), ...common });
             case 'workflow.run.pause':
+              return workflowAction({ actionId: workflowId, input: (parsed.data as z.infer<(typeof WorkflowActionInputSchemasV1)[typeof workflowId]>), ...common });
+            case 'workflow.run.update':
               return workflowAction({ actionId: workflowId, input: (parsed.data as z.infer<(typeof WorkflowActionInputSchemasV1)[typeof workflowId]>), ...common });
             case 'workflow.run.resume':
               return workflowAction({ actionId: workflowId, input: (parsed.data as z.infer<(typeof WorkflowActionInputSchemasV1)[typeof workflowId]>), ...common });
@@ -10972,7 +10983,13 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           const errorCode = ctx.signal?.aborted ? 'cancelled' : 'approval_context_unavailable';
           return { ok: false, errorCode, error: errorCode };
         }
-        if ('ok' in preparedApproval) return preparedApproval;
+        if ('ok' in preparedApproval) {
+          if (preparedApproval.ok && targetActionId === WORKFLOW_RUN_UPDATE_ACTION_ID_V1) {
+            return { ok: false, errorCode: 'approval_request_conflict', error: 'approval_request_conflict',
+              details: preparedApproval.result };
+          }
+          return preparedApproval;
+        }
         const summary = buildApprovalSummary(targetSpec, targetArgs, preparedApproval.preview);
         const approvalActionArgs = preparedApproval.actionArgs;
         const sharedRequesterRequest = !delegatesApprovalClassificationToResolvedAction(targetActionId)

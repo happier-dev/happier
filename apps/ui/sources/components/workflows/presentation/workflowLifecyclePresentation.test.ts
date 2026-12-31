@@ -276,6 +276,7 @@ describe('canStartWorkflowRunAgain', () => {
         const base = { run: createWorkflowRunSummaryFixture({ state: 'failed', workflowCustodyState: 'settled' }),
             canEdit: true, hasAcceptedContext: true };
         expect(canStartWorkflowRunAgain(base)).toBe(true);
+        expect(canStartWorkflowRunAgain({ ...base, repeatExactly: false })).toBe(false);
         expect(canStartWorkflowRunAgain({ ...base, machineReachable: true })).toBe(true);
         expect(canStartWorkflowRunAgain({ ...base, machineReachable: false })).toBe(false);
         // A Run whose own computer is gone gets a new one, so there is nothing to reconnect first.

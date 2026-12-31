@@ -50,7 +50,9 @@ import { keepsAccountContentClosed } from '@/daemon/sessionEncryption/requesterS
 import { readRestrictedSessionHttpAuthority } from '@/daemon/spawn/commitRestrictedDaemonSessionBirth';
 import { captureSessionLaunchControlMetadata, createSessionMetadata } from '@/agent/runtime/createSessionMetadata';
 import { parseSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
-import { isAcceptedWorkflowStep } from '@/daemon/workflows/heldWorkflowStepSession';
+import { readAcceptedWorkflowStep } from '@/daemon/workflows/heldWorkflowStepSession';
+import type { WorkflowInvocationBindingRowV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
+import { createWorkflowRunRevisionHistoryV1 } from '@happier-dev/protocol/workflows/workflowRunRevisionV1';
 import { prepareHeldWorkflowSessionStart } from '@/daemon/workflows/heldWorkflowSessionStart';
 import { resolveExternalActionServerRequestHeaders } from '@/api/externalActionExecutionAuthorization';
 import { requireExternalActionHeaders } from '@/api/externalActionHeaderRefusal';
@@ -1527,6 +1529,13 @@ describe('own-controller cold Restricted enrollment', () => {
     const held = bindRestrictedStartToCredentials({ token: guestToken, encryption: null }, placement.runId, heldStart);
     const stepKey = `workflow:${placement.runId}:agent`;
     const prepareStep = async (credentials: StoredCredentials = held, runId = placement.runId, stepBlockId = 'agent') => {
+      const createRow = (id: string, blockId: string, kind: 'root' | 'step'): WorkflowInvocationBindingRowV1 => ({
+        index: { id, runId, sequence: kind === 'root' ? '1' : '2', parentRecordId: kind === 'root' ? null : 'root', memberOrdinal: '0',
+          attempt: '0', contentRevision: '0', lifecycle: 'running', createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' },
+        progress: { kind: 'happier.workflow-progress.v1', logicalInvocationRecordId: id, blockKind: kind,
+          invocationPath: { blockId, scope: [] }, attempt: '0' },
+      });
+      const recorded = new Map([['root', createRow('root', '$root', 'root')], ['agent', createRow('agent', stepBlockId, 'step')]]);
       const context = await createWorkflowActionContextResolver(async () => ({ agentStartPolicySnapshot: { policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
         workDepthLimit: 3, allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } } as Awaited<ReturnType<Parameters<typeof createWorkflowActionContextResolver>[0]>>),
       undefined, async () => ({ machineAdmission: admissionHere, verifyMachineAdmissionCurrent: async () => true }))({
@@ -1541,8 +1550,13 @@ describe('own-controller cold Restricted enrollment', () => {
         serverIdentityId: scope.homeId, serverHttpBaseUrl: 'http://localhost', machineId: placement.machineId,
         installation: guestIdentity, isCurrent: async () => true,
         // What the step loop recorded, checked against the definition it opened.
-        isAcceptedStep: name => isAcceptedWorkflowStep({ runId, creationKey: name, materializedLeaves: [{ kind: 'step', blockId: 'agent' }],
-          readRecordedStep: id => id === 'agent' ? { progress: { blockKind: 'step', invocationPath: { blockId: stepBlockId, scope: [] } } } : undefined }) });
+        isAcceptedStep: async name => Boolean(await readAcceptedWorkflowStep({ runId, creationKey: name,
+          accepted: { definition: { version: 1, inputs: [], defaults: {}, blocks: [{
+            kind: 'step', id: 'agent', document: { text: 'Work', references: [], attachments: [] }, input: [], result: { kind: 'text' },
+          }] }, inputs: {}, frozenChildren: {}, materializedLeaves: [{ sourceKey: '$root', kind: 'step', blockId: 'agent',
+            authoredWorkspace: { kind: 'inherit' }, selection: {}, executionTarget: { kind: 'session' } }] },
+          revisions: createWorkflowRunRevisionHistoryV1(async () => undefined),
+          readRecordedStep: id => recorded.get(id), readInvocation: async id => recorded.get(id) })) });
     };
     const launched = await launchStep(await prepareStep());
     if (!launched.ok) throw new Error(JSON.stringify(launched.result));

@@ -1,3 +1,4 @@
+import { WorkflowRunRevisionRecordV1Schema, type WorkflowRunRevisionRecordV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { AxiosError } from 'axios';
 import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { projectVerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
@@ -142,6 +143,7 @@ export function createWorkflowRunStorageTestkit(params: Readonly<{
   let sourceArtifactId: WorkflowRunSummaryV1['sourceArtifactId'] = null;
   let hasCleanup = params.hasCleanup;
   let managedCreationId: string | null = null;
+  const definitionRevisions: { record: WorkflowRunRevisionRecordV1; sequence: bigint }[] = [];
   let checkpointEnvelope: string | null = null;
   let resultEnvelope: string | null = null;
   let state: WorkflowRunStateV1 = params.state ?? 'queued';
@@ -188,6 +190,15 @@ export function createWorkflowRunStorageTestkit(params: Readonly<{
 
   const ordered = (): StoredRow[] => [...rows.values()]
     .sort((left, right) => (BigInt(left.index.sequence) < BigInt(right.index.sequence) ? -1 : 1));
+
+  // Home stores definition revisions in the invocation sequence while hiding
+  // them from ordinary invocation reads.
+  const nextInvocationSequence = (): bigint => {
+    const lastInvocation = ordered().filter(row => row.index.sequence !== WORKFLOW_ADMISSION_REVIEW_SLOT_V1.sequence).at(-1);
+    const invocationSequence = lastInvocation ? BigInt(lastInvocation.index.sequence) : -1n;
+    const revisionSequence = definitionRevisions.at(-1)?.sequence ?? -1n;
+    return (invocationSequence > revisionSequence ? invocationSequence : revisionSequence) + 1n;
+  };
 
   /** Newest attempt per member slot, exactly as the server resolves a parent page. */
   const newestPerMemberSlot = (parentRecordId: string | null): StoredRow[] => {
@@ -389,8 +400,7 @@ export function createWorkflowRunStorageTestkit(params: Readonly<{
               && row.index.memberOrdinal === item.previous.index.memberOrdinal
               && BigInt(row.index.attempt) > BigInt(item.previous.index.attempt))) throw storageError('ineligible_state');
         }
-        const last = ordered().filter(row => row.index.sequence !== WORKFLOW_ADMISSION_REVIEW_SLOT_V1.sequence).at(-1);
-        const firstSequence = last ? BigInt(last.index.sequence) + 1n : 0n;
+        const firstSequence = nextInvocationSequence();
         revision += 1;
         state = 'queued';
         custodyState = 'pending';
@@ -469,7 +479,17 @@ export function createWorkflowRunStorageTestkit(params: Readonly<{
           ...(hasMore && lastReturned ? { nextCursor: encodeCursor(positionOf(lastReturned)) } : {}),
         };
       }
+      case 'run-revisions.read': {
+        const selector = operation.selector as { recordId: string } | { afterRevision: number; throughRevision: number };
+        const records = definitionRevisions.map(({ record }) => record);
+        if ('recordId' in selector) return { revisionRecord: records.find(record => record.id === selector.recordId) ?? null };
+        return { revisionRecords: records.filter(record =>
+          record.revision > selector.afterRevision && record.revision <= selector.throughRevision) };
+      }
       case 'invocations.fact': {
+        if (operation.firstAdmissionParentRevision !== undefined && operation.firstAdmissionParentRevision !== revision) {
+          throw storageError('currentness_conflict');
+        }
         const attentionBefore = requiresAttention();
         const row = rows.get(String(operation.invocationId));
         if (!row) throw notFound();
@@ -582,6 +602,13 @@ export function createWorkflowRunStorageTestkit(params: Readonly<{
       }
       case 'transition': {
         expectRevision();
+        const definitionRevision = operation.revisionRecord === undefined ? undefined
+          : WorkflowRunRevisionRecordV1Schema.parse(operation.revisionRecord);
+        if (definitionRevision && (definitionRevision.revision !== definitionRevisions.length + 1
+          || definitionRevisions.some(({ record }) => record.id === definitionRevision.id)
+          || state !== 'running' && state !== 'claimed' || operation.state !== 'running')) {
+          throw storageError('currentness_conflict');
+        }
         for (const item of (operation.invocationTransitions ?? []) as ReadonlyArray<Readonly<Record<string, unknown>>>) {
           const row = rows.get(String(item.id));
           if (!row) throw notFound();
@@ -597,6 +624,7 @@ export function createWorkflowRunStorageTestkit(params: Readonly<{
           errorCode = undefined;
         }
         checkpointEnvelope = String(operation.checkpointEnvelope);
+        if (definitionRevision) definitionRevisions.push({ record: definitionRevision, sequence: nextInvocationSequence() });
         if (typeof operation.resultEnvelope === 'string') resultEnvelope = operation.resultEnvelope;
         if (operation.custodyState === 'settled') custodyState = 'settled';
         if (operation.settleCustodyWhenClear === true) {

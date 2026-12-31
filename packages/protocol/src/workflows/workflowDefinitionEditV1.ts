@@ -338,15 +338,20 @@ export function updateWorkflowBlock<TDraft extends WorkflowDraftLists>(
   blockId: string,
   update: (block: WorkflowBlock) => WorkflowBlock,
 ): TDraft {
-  let changed = false;
+  return rewriteWorkflowBlocks(draft, block => block.id === blockId ? update(block) : block);
+}
+
+/** Applies a set of block edits in one traversal, preserving untouched subtree identity. */
+export function rewriteWorkflowBlocks<TDraft extends WorkflowDraftLists>(
+  draft: TDraft,
+  update: (block: WorkflowBlock) => WorkflowBlock,
+): TDraft {
   const rewriteList = (list: readonly WorkflowBlock[]): readonly WorkflowBlock[] => {
     let listChanged = false;
     const next = list.map((block): WorkflowBlock => {
-      if (block.id === blockId) {
-        const replacement = update(block);
-        if (replacement === block) return block;
+      const replacement = update(block);
+      if (replacement !== block) {
         listChanged = true;
-        changed = true;
         return replacement;
       }
       switch (block.kind) {
@@ -380,10 +385,9 @@ export function updateWorkflowBlock<TDraft extends WorkflowDraftLists>(
           let repetition = block.repetition;
           if (block.repetition.kind === 'evaluate') {
             const evaluator = block.repetition.evaluator;
-            const replacement = evaluator.id === blockId ? update(evaluator) : rewriteList([evaluator])[0]!;
+            const replacement = rewriteList([evaluator])[0]!;
             if (replacement !== block.repetition.evaluator && (replacement.kind === 'step' || replacement.kind === 'action')) {
               repetition = { ...block.repetition, evaluator: replacement };
-              changed = true;
             }
           }
           if (body === block.body && repetition === block.repetition) return block;
@@ -412,8 +416,9 @@ export function updateWorkflowBlock<TDraft extends WorkflowDraftLists>(
   const blocks = rewriteList(draft.blocks);
   const onRunFailure = draft.onRunFailure && rewriteList(draft.onRunFailure);
   const alwaysAtEnd = draft.alwaysAtEnd && rewriteList(draft.alwaysAtEnd);
-  return changed ? { ...draft, blocks, ...(onRunFailure === undefined ? {} : { onRunFailure }),
-    ...(alwaysAtEnd === undefined ? {} : { alwaysAtEnd }) } : draft;
+  return blocks === draft.blocks && onRunFailure === draft.onRunFailure && alwaysAtEnd === draft.alwaysAtEnd
+    ? draft : { ...draft, blocks, ...(onRunFailure === undefined ? {} : { onRunFailure }),
+      ...(alwaysAtEnd === undefined ? {} : { alwaysAtEnd }) };
 }
 
 /** The editor and edit Action share the same authored-name mutation. */

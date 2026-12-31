@@ -1,3 +1,5 @@
+import type { WorkflowRunUpdateResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import type { WorkflowRunRevisionAdmittedSubmissionV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import type {
   AutomationAccountCurrentnessWitnessV1,
   AutomationRunCause,
@@ -134,6 +136,7 @@ export type WorkflowClaimForCoordination = Readonly<{
   invokedByOwner?: true;
   /** Exact live coordinator callback; the incumbent worker remains its owner. */
   registerReviewHoldRefresh?: (refresh: () => Promise<void>) => void;
+  registerRunRevisionSubmission?: (submit: (request: WorkflowRunRevisionAdmittedSubmissionV1) => Promise<WorkflowRunUpdateResultV1>) => void;
   /** Projects this claim's actual coordinator custody through the incumbent worker map. */
   registerLiveWorkProducer?: (producer: LiveWorkProducerV1) => () => void;
   /** Reserve the incumbent Machine budget. The worker reports a full budget before waiting. */
