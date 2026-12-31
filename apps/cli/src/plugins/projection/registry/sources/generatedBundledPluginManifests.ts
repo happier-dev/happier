@@ -3277,6 +3277,7 @@ export const BUNDLED_ACTION_CLI_COMMAND_ROOTS: Readonly<Record<string, Readonly<
       "open",
       "preview",
       "export_file",
+      "instantiate",
       "updates",
       "follow"
     ]
