@@ -1,6 +1,19 @@
 import { describe, expect, it } from 'vitest';
 
-import { resolveNewSessionFolderChipState } from './newSessionFolderChipState';
+import { resolveContainerProjectFolderChoice, resolveNewSessionFolderChipState } from './newSessionFolderChipState';
+
+describe('resolveContainerProjectFolderChoice', () => {
+    it('offers an existing container its reported folder, ticked while the Session would start there', () => {
+        const existing = { createsDevcontainer: false, directoryKind: 'path' as const, selectedPath: '~',
+            machineHomeDir: '/home/node', devcontainerWorkspaceFolder: '/home/node' };
+        expect(resolveContainerProjectFolderChoice(existing)).toEqual({ selected: true });
+        expect(resolveContainerProjectFolderChoice({ ...existing, selectedPath: '/srv/other' })).toEqual({ selected: false });
+        expect(resolveContainerProjectFolderChoice({ ...existing, directoryKind: 'managed' })).toEqual({ selected: false });
+        expect(resolveContainerProjectFolderChoice({ ...existing, directoryKind: 'devcontainerWorkspace', selectedPath: '' }))
+            .toEqual({ selected: true });
+        expect(resolveContainerProjectFolderChoice({ ...existing, devcontainerWorkspaceFolder: undefined })).toBeUndefined();
+    });
+});
 
 describe('resolveNewSessionFolderChipState', () => {
     it('recognizes the reported container folder by its path, with a path-free label before enrollment', () => {

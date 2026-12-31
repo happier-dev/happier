@@ -323,7 +323,7 @@ import type { SessionDirectoryIntentV1 } from '@happier-dev/protocol/sessions/cr
 import { useSessionDraftActions } from '@/components/sessions/composer/useSessionDraftActions';
 import { announceAccessibilityMessage } from '@/components/ui/accessibility/announceAccessibilityMessage';
 import { useHasMachineForGettingStartedGuidance } from '@/components/sessions/guidance/useHasMachineForGettingStartedGuidance';
-import { resolveNewSessionFolderChipState } from '@/components/sessions/new/modules/newSessionFolderChipState';
+import { resolveContainerProjectFolderChoice, resolveNewSessionFolderChipState } from '@/components/sessions/new/modules/newSessionFolderChipState';
 import { captureActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { resolveLaunchProfileAuthoringIntent } from '@/sync/domains/profiles/resolveLaunchProfileAuthoringIntent';
 import { useProviderModelProjection } from '@/providers/hooks/useProviderModelProjection';
@@ -3970,6 +3970,10 @@ export function useNewSessionScreenModel(input?: Readonly<{
     // A Temporary computer's endpoint chooses its folder.
     const offersNoFolder = (executionTarget?.kind === 'machine' || offersDevcontainerWorkspace) && !directoryIntentFixed;
     const devcontainerWorkspaceFolder = readDevcontainerWorkspaceFolderV1(selectedMachine?.metadata?.devcontainerChild);
+    const containerProjectFolder = directoryIntentFixed ? undefined : resolveContainerProjectFolderChoice({
+        createsDevcontainer: offersDevcontainerWorkspace, directoryKind: launchDirectoryKind, selectedPath,
+        devcontainerWorkspaceFolder, machineHomeDir: selectedMachine?.metadata?.homeDir,
+    });
     // The work this draft starts, for the isolation owner: the picker rows and the outcome line read the same kind.
     const isBotDraft = Boolean(effectiveCurrentAuthoringDraft.initialSessionFacts?.bot);
     const isolationWorkKind = resolveSessionSpawnIsolationWorkKind({ bot: isBotDraft });
@@ -4067,10 +4071,10 @@ export function useNewSessionScreenModel(input?: Readonly<{
                     ...(projectFilesPlacement.projectFilesOverride.gitHubApp ? { gitHubApp: projectFilesPlacement.projectFilesOverride.gitHubApp } : {}) } : null,
             selectedFolder: projectFilesPlacement.sessionPlacement?.kind !== 'in_place'
                 ? projectFilesPlacement.sessionPlacement?.projectFilesSource ?? null : null,
-            noFolderSelected: offersDevcontainerWorkspace
+            noFolderSelected: containerProjectFolder
                 ? launchDirectoryKind === 'managed' : projectFilesPlacement.projectFilesOverride?.kind === 'none',
-            projectFolderOption: offersDevcontainerWorkspace && !directoryIntentFixed ? {
-                selected: launchDirectoryKind === 'devcontainerWorkspace',
+            projectFolderOption: containerProjectFolder ? {
+                selected: containerProjectFolder.selected,
                 onSelect: () => {
                     // The project's container folder uses the container's own files.
                     projectFilesPlacement.selectCloudNoFolder();

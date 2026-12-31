@@ -6,6 +6,25 @@ import type { AgentInputFolderChipState } from '@/components/sessions/agentInput
 import { resolveAbsolutePath } from '@/utils/path/pathUtils';
 import { formatSessionPath } from '@/utils/sessions/formatPathRelativeToHome';
 
+/** The chosen folder is the one this Dev Container reported as its project's. */
+function isReportedProjectFolder(params: Readonly<{
+    directoryKind: SessionDirectoryIntentV1['kind']; selectedPath: string;
+    devcontainerWorkspaceFolder?: string | null; machineHomeDir?: string | null;
+}>): boolean {
+    const reported = normalizeWorkspaceRootPathV1(params.devcontainerWorkspaceFolder);
+    return params.directoryKind === 'path' && Boolean(params.selectedPath) && reported !== null
+        && normalizeWorkspaceRootPathV1(resolveAbsolutePath(params.selectedPath, params.machineHomeDir ?? undefined)) === reported;
+}
+
+/** The folder list offers a Dev Container's own project folder: one still to be created, or one that reported its folder. */
+export function resolveContainerProjectFolderChoice(params: Readonly<{
+    createsDevcontainer: boolean; directoryKind: SessionDirectoryIntentV1['kind']; selectedPath: string;
+    devcontainerWorkspaceFolder?: string | null; machineHomeDir?: string | null;
+}>): Readonly<{ selected: boolean }> | undefined {
+    if (!params.createsDevcontainer && !params.devcontainerWorkspaceFolder) return undefined;
+    return { selected: params.directoryKind === 'devcontainerWorkspace' || isReportedProjectFolder(params) };
+}
+
 /**
  * The new-session composer's folder chip, from the directory-intent owner and the machine's
  * availability. A folder intent can wait for a Machine selection or for the selected Machine's
@@ -37,8 +56,7 @@ export function resolveNewSessionFolderChipState(params: Readonly<{
     const homeDir = params.machineHomeDir ?? undefined;
     const path = formatSessionPath(selectedPath, homeDir);
     const reported = normalizeWorkspaceRootPathV1(params.devcontainerWorkspaceFolder);
-    const matchesReportedFolder = params.directoryKind === 'path' && Boolean(selectedPath) && reported !== null
-        && normalizeWorkspaceRootPathV1(resolveAbsolutePath(selectedPath, homeDir)) === reported;
+    const matchesReportedFolder = isReportedProjectFolder({ ...params, selectedPath });
     const projectFolderPath = matchesReportedFolder ? path
         : params.directoryKind === 'devcontainerWorkspace' && reported ? formatSessionPath(reported, homeDir) : '';
     const projectFolder = params.directoryKind === 'devcontainerWorkspace' || matchesReportedFolder
