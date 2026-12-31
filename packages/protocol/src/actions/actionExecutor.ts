@@ -3607,6 +3607,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       // An unavailable Home can prevent both admission and receipt settlement.
       try {
         prepared = await prepareApprovalReplayAuthorization({ request, context: executionContext,
+          // App placement leaves the envelope out of the effect; reopening the requester's custody still needs it.
+          originalActionEnvelope: executionContext.originalActionEnvelope ?? originalActionEnvelope,
           retainedLogs: retainedLogsContext !== undefined, prepare: deps.prepareApprovalExecutionAuthorization });
       } catch (error) {
         const failure = normalizeActionExecutorThrownError(error);
