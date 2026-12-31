@@ -81,6 +81,6 @@ it('counts who did it or how often it happened in the Environment, and nothing w
     const at = { serverId: 'home-identity', environmentId: 'staging', title: 'Signs up', nowMs: 12 * 604_800_000 };
     expect(deploymentTestCheckGoal(rate, at)).toEqual({ title: 'Signs up', presentation: { kind: 'chart', measure: 'uniqueActors' }, source: { kind: 'product-analytics',
         query: { operation: 'trend', input: { serverId: 'home-identity', environmentId: 'staging', since: 0, until: at.nowMs, bucketMs: 604_800_000, event: 'signup' } } } });
-    expect(deploymentTestCheckGoal({ ...rate, kind: 'frequency', unit: 'count' }, { ...at, title: null })).toMatchObject({ title: 'signup', presentation: { measure: 'events' } });
+    expect(deploymentTestCheckGoal({ ...rate, kind: 'frequency' }, { ...at, title: null })).toMatchObject({ title: 'signup', presentation: { measure: 'events' } });
     expect(deploymentTestCheckGoal({ ...rate, step: { event: 'signup', propertyFilter: { key: 'plan', value: 'pro' } } }, at)).toBeNull();
 });
