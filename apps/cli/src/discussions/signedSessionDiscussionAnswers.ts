@@ -44,6 +44,8 @@ export function createSignedSessionDiscussionAnswers(params: Readonly<{
       || !sameStrictJsonValue(progress.discussion, addressing)) return true;
     const { outcome } = progress;
     if (!outcome || progress.disposition !== 'return_pending') return false;
+    // The person posts or declines it in the App, where it stays with the question. This computer never posts it later.
+    if (reply.awaitsPersonReview) return true;
     // The Agent already answered with a message of its own, or declined.
     if (outcome.kind === 'declined' || 'publicationRef' in outcome) return true;
     const serverIdentityId = params.readServerIdentityId();

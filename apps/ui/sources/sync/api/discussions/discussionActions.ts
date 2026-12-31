@@ -24,9 +24,9 @@ import { artifactDataKeyOpeningPurposesV1 } from '@happier-dev/protocol/artifact
 import { ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { isPlainArtifactDataKeyMarker } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { openArtifactForSealing } from '@/sync/domains/artifacts/artifactSealedHeader';
-import { ActionApprovalRequestCreatedResultSchema, projectActionFailureCauseV1, type ActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionApprovalRequestCreatedResultSchema, ActionExecuteFailureSchema, projectActionFailureCauseV1, type ActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { bindDiscussionActionHttpRequestV1, prepareDiscussionOwnerTransferRequestV1, discussionActionOutputSchemaV1, hasProtectedDiscussionActionContextV1, readDiscussionCandidatesV1, projectDiscussionCandidateSessionQueryV1, projectDiscussionTaskFirstPostV1, readDiscussionTaskAnchorV1 } from '@happier-dev/protocol/actions/discussionActionFamily';
-import { bindDiscussionSettingsResponderSlotsPathV1, buildDiscussionAttachmentBindingsV1, buildDiscussionMutationRequestBodyV1, discussionCreateHasOtherReadersV1, discussionTaskAudiencePathV1, DISCUSSION_HTTP_PATHS_V1, DISCUSSION_SETTINGS_DEFAULT_RESPONDER_ACCEPT_V1, DISCUSSION_POST_DEFAULT_RESPONDER_NOTICE_ACCEPT_V1, bindDiscussionPostSlotNoticePathV1, DiscussionCreateResponseV1Schema, DiscussionDetailsResponseV1Schema, DiscussionErrorResponseV1Schema, DiscussionReactionErrorResponseV1Schema, DiscussionListResponseV1Schema, DiscussionMessagesResponseV1Schema, DiscussionPostDefaultResponderResponseV1Schema, DiscussionReadResponseV1Schema, type DiscussionCreateRequestV1 } from '@happier-dev/protocol/discussions/api';
+import { bindDiscussionSettingsResponderSlotsPathV1, buildDiscussionAttachmentBindingsV1, buildDiscussionMutationRequestBodyV1, discussionCreateHasOtherReadersV1, discussionTaskAudiencePathV1, DISCUSSION_HTTP_PATHS_V1, DISCUSSION_SETTINGS_DEFAULT_RESPONDER_ACCEPT_V1, DISCUSSION_POST_DEFAULT_RESPONDER_NOTICE_ACCEPT_V1, bindDiscussionPostSlotNoticePathV1, DiscussionCreateResponseV1Schema, DiscussionDetailsResponseV1Schema, DiscussionErrorResponseV1Schema, DiscussionReactionErrorResponseV1Schema, DiscussionListResponseV1Schema, DiscussionMessagesResponseV1Schema, DiscussionPostDefaultResponderResponseV1Schema, DiscussionReadResponseV1Schema, type DiscussionCreateRequestV1, type DiscussionSessionAnswerV1 } from '@happier-dev/protocol/discussions/api';
 import { internalTaskOwnerAccountIdV1, isInternalTaskReferenceV1, type TriageEntryRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import { openDiscussionArtifactWrappedKeyV1, openDiscussionTaskWrappedKeyV1, prepareTaskDiscussionKeyV1, sealDiscussionArtifactWrappedKeyV1 } from '@happier-dev/protocol/discussions/taskKeys';
 import type { TaskResourceClientOptionsV1 } from '@happier-dev/protocol/todos/taskResourceClientV1';
@@ -147,6 +147,8 @@ type AdapterOptions = Readonly<{
     openCommentedArtifact?: (artifactId: string, signal?: AbortSignal) => Promise<Readonly<{ mode: 'plain' }> | Readonly<{ mode: 'e2ee'; dataKey: Uint8Array; ownerAccountId?: string }> | null>;
     availability: SessionCollaborationAvailability;
     attachmentSources?: readonly PreparedAttachmentSource[];
+    /** The person's own Session whose waiting answer this reply posts. */
+    sessionAnswer?: DiscussionSessionAnswerV1;
     mutationKeyContext?: DiscussionMutationKeyContext;
     assertCurrent?: () => void;
     conditionalCacheOwner?: object;
@@ -853,7 +855,7 @@ export function createDiscussionActionAdapter(options: MutationAdapterOptions): 
                 const mentionedSessionIds = args.mentionedSessionIds ?? attention.mentionedSessionIds;
                 body = buildDiscussionMutationRequestBodyV1({ kind: 'post', localId: args.localId ?? randomUUID(), content: sealed.content,
                     authoredContent: content, reviewedAudience: args.reviewedAudience, guestPassOnSource: args.guestPassOnSource,
-                    returnedEdition: args.returnedEdition,
+                    returnedEdition: args.returnedEdition, sessionAnswer: options.sessionAnswer,
                     mentionedAccountIds, mentionedSessionIds, replyTarget: args.replyTarget,
                     requestEqualityEvidenceV1: equality(key, serializeDiscussionMutationEqualityIntentV1({ kind: 'post', content, ...bindings, mentionedAccountIds, mentionedSessionIds, replyTarget: args.replyTarget,
                         guestPassOnSource: args.guestPassOnSource, returnedEdition: args.returnedEdition })) });
@@ -1584,11 +1586,35 @@ export function createDiscussionClient(options: Readonly<{ scope: ServerAccountS
             ? { kind: 'succeeded', value: { v: 1, serverId: options.scope.serverId, message, messageSeq: stored.value.messageSeq } }
             : { kind: 'failed', errorCode: 'outcome_unknown' };
     };
+    /** Only the person decides on their Session's answer, so this has no Action that an Agent or an approval could carry. */
+    const postSessionAnswer = async (input: Readonly<{ discussionId: string; localId?: string; content: DiscussionMessageContentV1; replyTarget?: DiscussionReplyTargetV1 }>,
+        answer: Omit<DiscussionSessionAnswerV1, 'serverId'>, signal?: AbortSignal, mutationKeyContext?: DiscussionMutationKeyContext): Promise<DiscussionPostOutcome> => {
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        let account: LazyActionAccountContext | undefined;
+        try {
+            account = await captureLazyActionAccountContext(options.scope.serverId, signal, undefined, options.scope);
+            if (!account.serverIdentityId) return { kind: 'failed', errorCode: 'discussion_publication_context_unavailable' };
+            const result = await createDiscussionActionAdapter({ ...discussionAccountOptions(account), availability: options.availability,
+                mutationKeyContext, sessionAnswer: { ...answer, serverId: account.serverIdentityId } })({ actionId: 'discussion.reply',
+                input: { discussionId: input.discussionId, localId: input.localId, content: input.content, replyTarget: input.replyTarget,
+                    mentionedAccountIds: [], mentionedSessionIds: [] },
+                context: { surface: 'ui', serverId: options.scope.serverId }, ...(signal ? { signal } : {}) });
+            const posted = DiscussionPostResultV1Schema.safeParse(result);
+            if (posted.success) return { kind: 'succeeded', value: posted.data };
+            const refusal = ActionExecuteFailureSchema.safeParse(result);
+            return refusal.success ? discussionClientFailure(refusal.data.errorCode, refusal.data) : { kind: 'failed', errorCode: 'outcome_unknown' };
+        } catch (error) {
+            const refusal = discussionRequestFailure(error, signal?.aborted);
+            return discussionClientFailure(refusal.errorCode, refusal);
+        } finally { account?.dispose(); }
+    };
     const post = async (input: Omit<z.infer<typeof DiscussionPostInputV1Schema>, 'discussionId' | 'mentionedAccountIds' | 'mentionedSessionIds' | 'attachmentSources'> &
         ({ discussionId: string } | { anchorTask: import('@happier-dev/protocol/tasks/entryRefV1').TriageEntryRefV1 }) & {
         mentionedAccountIds?: readonly string[]; mentionedSessionIds?: readonly string[]; attachmentSources?: readonly PreparedAttachmentSource[];
         /** The live public link whose guests read this Discussion's comments; null once they no longer can. */
         publicReviewLink?: DiscussionPublicReviewLinkV1 | null;
+        /** The waiting answer of the person's own Session that this reply posts; it goes out under that Session. */
+        sessionAnswer?: Omit<DiscussionSessionAnswerV1, 'serverId'>;
     }, signal?: AbortSignal, mutationKeyContext?: DiscussionMutationKeyContext,
     recoverCrew?: 'addressed' | readonly string[]): Promise<DiscussionPostOutcome> => {
         if ('anchorTask' in input) {
@@ -1598,6 +1624,7 @@ export function createDiscussionClient(options: Readonly<{ scope: ServerAccountS
                 mentionedSessionIds: mentionedSessionIds === undefined ? undefined : [...mentionedSessionIds],
             }, signal, undefined, attachmentSources);
         }
+        if (input.sessionAnswer) return postSessionAnswer(input, input.sessionAnswer, signal, mutationKeyContext);
         if ('publicReview' in input.content && input.content.publicReview) {
             if (input.reviewedAudience !== undefined) return { kind: 'failed', errorCode: 'discussion_audience_changed' };
             return replyThroughPublicLink({ discussionId: input.discussionId, localId: input.localId, content: input.content,

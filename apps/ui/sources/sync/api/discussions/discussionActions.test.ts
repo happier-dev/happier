@@ -873,6 +873,23 @@ describe('Discussion UI Action adapter', () => {
         expect(results).toMatchObject([denied, denied]);
     });
 
+    it.each(['plain', 'e2ee'] as const)('names the Session answer a person posts, and no Action can name one (%s)', async mode => {
+        const transport = http(mode);
+        const execute = await adapter(mode, transport);
+        expect(await execute({ actionId: 'discussion.create', context, input })).toMatchObject({ firstMessage: { content } });
+        const sessionAnswer = { sessionId: 'reviewer', serverId: recipientHome, requestLocalId: 'question', acceptedTurnId: 'turn' };
+        const reply = { discussionId: createdId, localId: 'answer', content, replyTarget: { kind: 'message' as const, messageId: 'committed-message' } };
+        const personal = createDiscussionActionAdapter({ accountE2eeCustody: 'absent', scope, serverIdentityId: recipientHome, request: transport.request,
+            accountMode: mode, encryption: mode === 'e2ee' ? await Encryption.create(ownerSecret) : null, availability: 'available', sessionAnswer });
+        expect(await personal({ actionId: 'discussion.reply', context, input: reply })).toMatchObject({ message: { content } });
+        expect(transport.posts).toHaveLength(1);
+        expect(transport.posts[0]).toMatchObject({ localId: 'answer', sessionAnswer, content: { t: mode === 'plain' ? 'plain' : 'encrypted' } });
+
+        await execute({ actionId: 'discussion.reply', context, input: { ...reply, localId: 'named-by-action', sessionAnswer } });
+        await execute({ actionId: 'discussion.reply', context, input: { ...reply, localId: 'ordinary' } });
+        for (const post of transport.posts.slice(1)) expect(post).not.toHaveProperty('sessionAnswer');
+    });
+
     it('returns portable references to plugins for an encrypted Design comment and its proposal', async () => {
         const homeId = 'srv_design_home';
         const transport = http('e2ee', false, false, homeId);

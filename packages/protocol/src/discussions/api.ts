@@ -8,6 +8,7 @@ import { ResourceRecipientKeyEnvelopesV1Schema, type ResourceRecipientKeyEnvelop
 import { DiscussionReviewedAudienceV1Schema, DiscussionInitialParticipantsV1Schema, DiscussionOwnedSessionV1Schema, DiscussionSessionKeyV1Schema, DiscussionSessionParticipantRefV1Schema, type DiscussionInitialParticipantV1 } from './participants.js';
 import { DiscussionAnchorV1Schema, DiscussionReplyTargetV1Schema, type DiscussionAnchorV1, type DiscussionReplyTargetV1 } from './replyTargets.js';
 import { SessionMessageDiscussionReplyReturnV1Schema } from '../sessions/messages/sessionMessageReplyV1.js';
+import { TurnIdSchema } from '../sessions/idsV1.js';
 import { WorkflowDiscussionOriginV1Schema } from '../workflows/workflowDestinationsV1.js';
 import { DiscussionAttachmentBindingsV1Schema, DiscussionAttachmentSourcesV1Schema } from './attachments.js';
 import { readDiscussionAttachmentReferencesV1 } from './content.js';
@@ -297,8 +298,21 @@ const DiscussionReviewedMessageWriteV1Schema = lazyZodSchema(() => z.safeExtend(
   returnedEdition: z.optional(DiscussionReturnedEditionV1Schema),
 }));
 
+/**
+ * The question and turn whose answer a person posts for their own Session. The Session waits for that decision when it
+ * runs on somebody else's computer, which can't ask for it. Only the person's own sign-in may send this.
+ */
+export const DiscussionSessionAnswerV1Schema = lazyZodSchema(() => z.strictObject({
+  sessionId: DiscussionSessionParticipantRefV1Schema.shape.sessionId,
+  serverId: SessionMessageDiscussionReplyReturnV1Schema.shape.serverId,
+  requestLocalId: SessionMessageDiscussionReplyReturnV1Schema.shape.requestLocalId,
+  acceptedTurnId: TurnIdSchema,
+}));
+export type DiscussionSessionAnswerV1 = z.infer<typeof DiscussionSessionAnswerV1Schema>;
+
 export const DiscussionPostRequestV1Schema = lazyZodSchema(() => z.safeExtend(DiscussionReviewedMessageWriteV1Schema, {
   guestPassOnSource: z.optional(DiscussionGuestPassOnSourceV1Schema),
+  sessionAnswer: z.optional(DiscussionSessionAnswerV1Schema),
 }));
 export type DiscussionPostRequestV1 = z.infer<typeof DiscussionPostRequestV1Schema>;
 
@@ -504,6 +518,7 @@ export type DiscussionPostMutationRequestBodyInputV1 = Readonly<{
   reviewedAudience?: string;
   returnedEdition?: DiscussionPostRequestV1['returnedEdition'];
   guestPassOnSource?: DiscussionPostRequestV1['guestPassOnSource'];
+  sessionAnswer?: DiscussionSessionAnswerV1;
   requestEqualityEvidenceV1?: DiscussionE2eeEqualityEvidenceV1;
   content: StrictSessionStoredMessageContentEnvelope;
   authoredContent: DiscussionMessageContentV1;
@@ -583,6 +598,7 @@ export function buildDiscussionMutationRequestBodyV1(
       ...(input.reviewedAudience === undefined ? {} : { reviewedAudience: input.reviewedAudience }),
       ...(input.returnedEdition === undefined ? {} : { returnedEdition: input.returnedEdition }),
       ...(input.guestPassOnSource === undefined ? {} : { guestPassOnSource: input.guestPassOnSource }),
+      ...(input.sessionAnswer === undefined ? {} : { sessionAnswer: input.sessionAnswer }),
       ...(input.requestEqualityEvidenceV1
         ? { requestEqualityEvidenceV1: input.requestEqualityEvidenceV1 }
         : {}),

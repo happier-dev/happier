@@ -117,6 +117,15 @@ describe('session discussion content', () => {
     expect(DiscussionCreateRequestV1Schema.safeParse({ ...create, firstMessage: { ...post, guestPassOnSource } }).success).toBe(false);
   });
 
+  it('names the exact turn whose answer a person posts for their Session', () => {
+    const post = { localId: 'answer-1', mentionedAccountIds: [],
+      content: { t: 'plain' as const, v: { v: 1 as const, parts: [{ t: 'text' as const, text: 'Looks good.' }] } } };
+    const sessionAnswer = { sessionId: 'reviewer', serverId: 'home', requestLocalId: 'question', acceptedTurnId: 'turn' };
+    expect(DiscussionPostRequestV1Schema.parse({ ...post, sessionAnswer })).toMatchObject({ sessionAnswer });
+    const { acceptedTurnId: _turn, ...withoutTurn } = sessionAnswer;
+    expect(DiscussionPostRequestV1Schema.safeParse({ ...post, sessionAnswer: withoutTurn }).success).toBe(false);
+  });
+
   it('admits attachment-only files and complete folder trees through strict writes and tolerant stored reads', () => {
     const file = { blobId: '00000000-0000-4000-8000-000000000001', mime: 'image/png', sizeBytes: 4, sha256: 'a'.repeat(64) };
     const attachment = { kind: 'folder', id: '00000000-0000-4000-8000-000000000002', name: 'Pictures',

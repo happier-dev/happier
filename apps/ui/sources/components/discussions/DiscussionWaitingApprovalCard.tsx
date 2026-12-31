@@ -10,7 +10,7 @@ import { readApprovalExecutionFailure } from '@happier-dev/protocol/approvals/ap
 import { useFailedApprovalDismissal } from '@/components/tools/shell/approvals/failedApprovalDismissal';
 import { ApprovalDecisionFooter } from '@/components/tools/shell/approvals/ApprovalDecisionFooter';
 import { ApprovalPromptChrome } from '@/components/tools/shell/approvals/ApprovalPromptChrome';
-import { ApprovalInlineDecisionBar, ApprovalInlineFields, useInlineApprovalDecision } from '@/components/approvals/ApprovalInlineDecision';
+import { ApprovalInlineDecisionBar, ApprovalInlineFields, useInlineApprovalDecision, useInlineDecisionAnswer } from '@/components/approvals/ApprovalInlineDecision';
 import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
 import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
 import { readApprovalArtifactTitleInput, useApprovalRequestTitle } from '@/components/approvals/approvalRequestTitle';
@@ -18,6 +18,7 @@ import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { useArtifact, useOpenApprovalArtifactBodyDemand, useSessionDisplayNameProjections } from '@/sync/store/hooks';
 import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
 import { useDiscussionSessionAgentIdProjection, useDiscussionSessionLabelProjection } from './discussionSessionLabel';
+import type { WaitingSessionAnswer } from './useWaitingSessionAnswer';
 import { DiscussionTaskReturnDraft, useDiscussionTaskReturnReview } from './DiscussionTaskReturnReview';
 import { readApprovalDecisionFailure } from '@/components/tools/shell/approvals/useApprovalDecisionHandler';
 import { useDeviceType } from '@/utils/platform/responsive';
@@ -119,16 +120,8 @@ function Card(props: Readonly<{
   const titleInput = readApprovalArtifactTitleInput(artifact, props.parsed, [sessionId]);
   const requestTitle = useApprovalRequestTitle(titleInput, props.serverId).title;
   const draft = draftApproval !== null;
-  // Who is waiting leads the card (lab T2-A), as the list line names them; a request that names no one keeps the
-  // Action's own title with the generic line.
-  const waitingSessionAddresses = React.useMemo(
-    () => (sessionId ? [{ serverId: props.serverId, sessionId }] : EMPTY_WAITING_SESSION_ADDRESSES),
-    [props.serverId, sessionId],
-  );
-  // A Session nobody has listed or opened on this device has no name or Agent yet, so the card asks for the one it shows.
-  useSessionContentDemand(waitingSessionAddresses, { tag: 'discussion.waitingSession', hydrate: 'unsettled', contentDemand: 'list-display' });
-  const waitingName = useSessionDisplayNameProjections(
-    waitingSessionAddresses, useDiscussionSessionLabelProjection(true))[0]?.trim() || null;
+  // A request that names no one keeps the Action's own title with the generic line.
+  const { name: waitingName, addresses: waitingSessionAddresses } = useWaitingSession(props.serverId, sessionId);
   const agentId = useSessionDisplayNameProjections(waitingSessionAddresses, useDiscussionSessionAgentIdProjection())[0] ?? null;
   const title = waitingName
     ? t(draft ? 'session.collaboration.discussion.home.draftWaitingNamed' : 'session.collaboration.discussion.home.approvalPendingNamed', { name: waitingName })
@@ -157,25 +150,93 @@ function Card(props: Readonly<{
     agent={{ id: agentId, machineId: null, name: agentId ? resolveAgentCatalogTitle(agentId) : t('session.collaboration.discussion.viaAgent') }}
     footer={bar} />;
   return (
-    <ApprovalPromptChrome
-      testID="session-discussion-waiting-approval"
+    <WaitingChrome
       title={title}
       subtitle={waitingName
         ? draft ? undefined : requestTitle
         : draft ? t('session.collaboration.discussion.home.draftWaiting') : t('session.collaboration.discussion.home.approvalPending')}
+      phone={phone}
+      bar={bar()}
+      draft={draftAnswer}
+    >
+      <ApprovalInlineFields decision={decision} serverId={props.serverId} collapsed={phone || draftAnswer !== null} summary={draftAnswer} />
+    </WaitingChrome>
+  );
+}
+
+/** Who is waiting leads the card (lab T2-A), as the list line names them. */
+function useWaitingSession(serverId: string, sessionId: string) {
+  const addresses = React.useMemo(
+    () => (sessionId ? [{ serverId, sessionId }] : EMPTY_WAITING_SESSION_ADDRESSES),
+    [serverId, sessionId],
+  );
+  // A Session nobody has listed or opened on this device has no name or Agent yet, so the card asks for the one it shows.
+  useSessionContentDemand(addresses, { tag: 'discussion.waitingSession', hydrate: 'unsettled', contentDemand: 'list-display' });
+  const name = useSessionDisplayNameProjections(addresses, useDiscussionSessionLabelProjection(true))[0]?.trim() || null;
+  return { name, addresses };
+}
+
+function WaitingChrome(props: Readonly<{
+  title: string;
+  subtitle?: string;
+  phone: boolean;
+  bar: React.ReactElement;
+  draft: string | null;
+  children?: React.ReactNode;
+}>) {
+  return (
+    <ApprovalPromptChrome
+      testID="session-discussion-waiting-approval"
+      title={props.title}
+      subtitle={props.subtitle}
       subtitleNumberOfLines={2}
       tone="attention"
       footer={
-        <View style={phone ? styles.stacked : undefined}>
-          {bar()}
+        <View style={props.phone ? styles.stacked : undefined}>
+          {props.bar}
         </View>
       }
     >
-      {draftAnswer !== null ? <DiscussionDraftAnswer testID="session-discussion-waiting-approval-draft" answer={draftAnswer} /> : null}
-      <ApprovalInlineFields decision={decision} serverId={props.serverId} collapsed={phone || draftAnswer !== null} summary={draftAnswer} />
+      {props.draft !== null ? <DiscussionDraftAnswer testID="session-discussion-waiting-approval-draft" answer={props.draft} /> : null}
+      {props.children}
     </ApprovalPromptChrome>
   );
 }
+
+/**
+ * The same draft card for an answer of the person's own Session on somebody else's computer. That computer can't ask
+ * for the approval, so the answer waits with its question and no request exists.
+ */
+export function DiscussionSessionAnswerCard(props: Readonly<{ answer: WaitingSessionAnswer; serverId: string }>) {
+  const { answer, serverId } = props;
+  const phone = useDeviceType() === 'phone';
+  const { name } = useWaitingSession(serverId, answer.sessionId);
+  const { decide } = answer;
+  const answering = useInlineDecisionAnswer(React.useCallback(async (decision: 'approve' | 'reject') => {
+    await decide(decision);
+    return true;
+  }, [decide]));
+  const generic = t('session.collaboration.discussion.home.draftWaiting');
+  return (
+    <WaitingChrome
+      title={name ? t('session.collaboration.discussion.home.draftWaitingNamed', { name }) : generic}
+      phone={phone}
+      bar={<ApprovalInlineDecisionBar
+        decision={{ request: null, review: null, fields: null, decidesHere: true, ...answering }}
+        testIDPrefix="session-discussion-waiting-approval"
+        layout={phone ? 'stacked' : 'inline'}
+        onOpenPage={NO_PAGE}
+        openPageLabel={t('approvals.review')}
+        approveLabel={t('session.collaboration.discussion.draftReview.post')}
+        declineLabel={t('session.collaboration.discussion.draftReview.decline')}
+      />}
+      draft={answer.text}
+    />
+  );
+}
+
+/** Everything about this answer is on its card; it has no page of its own. */
+const NO_PAGE = () => undefined;
 
 const styles = StyleSheet.create(() => ({
   stacked: { width: '100%' },

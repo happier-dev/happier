@@ -17,7 +17,9 @@ import { attachSessionHumanPresenceSocket } from '@/sync/domains/session/humanPr
 import { flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
-import { createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createPlainSessionByIdResponseFixture, createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { deriveDiscussionFollowInputLocalIdV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
+import { deriveSessionMessageReplyReturnLocalIdV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import type { DiscussionRepositoryClient } from '@/sync/ops/discussions/discussionRepository';
@@ -97,7 +99,8 @@ vi.mock('@/keyboard/KeyboardShortcutProvider', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/keyboard/KeyboardShortcutProvider')>()),
   useKeyboardShortcutHandlers: () => true,
 }));
-vi.mock('@/sync/sync', () => ({ sync: { patchSessionMetadataWithRetry: vi.fn(), hydrateSessionListRows: async () => {} } }));
+vi.mock('@/sync/sync', () => ({ sync: { patchSessionMetadataWithRetry: vi.fn(), hydrateSessionListRows: async () => {},
+    getAccountEncryptionObservationBinding: () => null } }));
 vi.mock('@/components/discussions/useDiscussionDraft', async (importOriginal) => ({
     ...(await importOriginal<typeof import('@/components/discussions/useDiscussionDraft')>()),
     useDiscussionGuestPassOnDraft: () => ({ selection: null, flush: async () => {}, clear: () => {} }),
@@ -107,10 +110,10 @@ vi.mock('@/components/discussions/useDiscussionDraft', async (importOriginal) =>
 }));
 vi.mock('@/components/discussions/DiscussionComposer', () => ({ DiscussionComposer: (props: ComposerProps) => { composerProps.current = props; return null; } }));
 vi.mock('@/components/sessions/transcript/viewport/shell/TranscriptListShell', () => ({
-    TranscriptListShell: (props: { ref?: React.Ref<unknown>; data: readonly unknown[]; renderItem: (input: { item: unknown }) => React.ReactNode }) => {
+    TranscriptListShell: (props: { ref?: React.Ref<unknown>; data: readonly unknown[]; footer?: React.ReactNode; renderItem: (input: { item: unknown }) => React.ReactNode }) => {
         transcriptProps.current = props;
         React.useImperativeHandle(props.ref, () => ({ scrollToIndex }), []);
-        return <>{props.data.map((item, index) => <React.Fragment key={index}>{props.renderItem({ item })}</React.Fragment>)}</>;
+        return <>{props.data.map((item, index) => <React.Fragment key={index}>{props.renderItem({ item })}</React.Fragment>)}{props.footer}</>;
     },
 }));
 
@@ -299,6 +302,134 @@ describe('DiscussionDetailsView visible read', () => {
             await flushHookEffects();
             expect(notice()).not.toContain(reason);
         }
+    });
+
+    /** The Home after the person's own Session finished its answer on somebody else's computer while no App was open. */
+    function answerWaits({ answerPolicy = 'drafts_for_approval', computer = 'restricted' }: Readonly<{
+        answerPolicy?: 'drafts_for_approval' | 'when_addressed'; computer?: 'restricted' | 'full' | 'own';
+    }> = {}) {
+        const sessionId = 'guest-reviewer', acceptedTurnId = 'finished-turn', answerText = 'The migration misses an index.';
+        const asked: DiscussionOpenedMessageV1 = { ...message(1, true), localId: 'asked', content: { v: 1, parts: [
+            { t: 'mention', participant: { kind: 'session', sessionId } }, { t: 'text', text: ' Please review this.' }] }, addressingV1: { throughSeq: 1, participantSessionIds: [sessionId] } };
+        const discussion = { discussionId: 'discussion-a', messageId: asked.id, throughSeq: 1, participantSessionId: sessionId };
+        const requestLocalId = deriveDiscussionFollowInputLocalIdV1(discussion);
+        const home = { state: 'waiting' as 'waiting' | 'posted' | 'declined' };
+        const rows: DiscussionOpenedMessageV1[] = [asked];
+        const { post } = installNetwork(() => rows);
+        network.client!.participants = async () => ({ kind: 'succeeded', value: DiscussionParticipantsListResponseV1Schema.parse({ discussionId: 'discussion-a',
+            ownerAccountId: 'viewer', access: 'owner', grants: [], participants: [{ participant: { kind: 'session', sessionId }, answerPolicy, createdAt: 1 }] }) });
+        const opened = () => ({ ...summary(rows.at(-1)!.seq), participantSessionIds: [sessionId] });
+        network.client!.get = async () => ({ kind: 'succeeded', value: { v: 1, serverId: address.serverId, discussion: opened() } });
+        network.client!.list = async () => ({ kind: 'succeeded', value: { v: 1, serverId: address.serverId, discussions: [opened()], nextCursor: null, incomplete: false } });
+        post.mockImplementation(async input => {
+            home.state = 'posted';
+            const posted = { ...message(2, true), authorAccountId: 'viewer', localId: input.localId, content: input.content, replyTarget: input.replyTarget,
+                producerV1: { v: 1 as const, kind: 'agent' as const, sessionId } };
+            if (!rows.some(row => row.localId === input.localId)) rows.push(posted);
+            return { kind: 'succeeded', value: { v: 1, serverId: address.serverId, message: posted, messageSeq: 2 } };
+        });
+        const session = createSessionFixture({ id: sessionId, serverId: address.serverId, encryptionMode: 'plain',
+            metadata: { path: '/repo', host: 'computer', machineId: 'computer' }, access: createSessionAccessFixture('owner') });
+        const machine = createMachineFixture({ id: 'computer', ...(computer === 'own' ? {} : { isShared: true, accessClass: computer,
+            access: { role: 'use' as const, custodian: { accountId: 'alice', displayName: '' }, resourceMode: 'plain' as const, accessState: 'ready' as const } }) });
+        getStorage().setState(state => ({ sessions: { [session.id]: session },
+            machineListByServerId: { ...state.machineListByServerId, [address.serverId]: [machine] } }));
+        const progress = () => ({ v: 1, mode: 'return', discussion, acceptedTurnId, ...(home.state === 'waiting'
+            ? { disposition: 'return_pending', outcome: { kind: 'answer', result: { sessionId, messageId: 'answer-row' } } }
+            : home.state === 'declined' ? { disposition: 'released', outcome: { kind: 'declined' } }
+            : { disposition: 'returned', outcome: { kind: 'answer', publicationRef: { kind: 'discussion',
+                discussion: { serverId: address.serverId, discussionId: 'discussion-a' }, messageId: 'message-2' } } }) });
+        const input = `/v2/sessions/${sessionId}/messages/by-local-id/${encodeURIComponent(requestLocalId)}`;
+        homes.answer(address.serverId, 'POST /v2/sessions/messages/replies/read-batch', { select: () => ({ body: { results: [{ sessionId, localId: requestLocalId,
+            reply: { v: 1, status: 'available', progress: progress(), ...(home.state === 'waiting' && answerPolicy === 'drafts_for_approval' ? { awaitsPersonReview: true } : {}) } }] } }) });
+        homes.answer(address.serverId, `POST ${input}/reply`, { select: () => {
+            home.state = 'declined';
+            return { body: { v: 1, ok: true, progress: progress() } };
+        } });
+        homes.answer(address.serverId, `GET /v2/sessions/${sessionId}`, { body: createPlainSessionByIdResponseFixture(session) });
+        homes.answer(address.serverId, `GET ${input}`, { body: { message: { id: 'question-row', seq: 1, localId: requestLocalId, messageRole: 'user', createdAt: 1, updatedAt: 1,
+            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'message 1' } } }, acceptedTurnId,
+            turn: { turnId: acceptedTurnId, status: 'completed', startedAt: 1, updatedAt: 2, terminalAt: 2,
+                transcriptAnchors: { startSeqInclusive: 1, endSeqInclusive: 2, startUserMessageSeq: 1, finalAssistantMessageSeq: 2 } } } } });
+        homes.answer(address.serverId, `GET /v1/sessions/${sessionId}/messages`, { body: { messages: [{ id: 'answer-row', seq: 2, localId: null, messageRole: 'agent', createdAt: 2, updatedAt: 2,
+            content: { t: 'plain', v: { role: 'agent', content: { type: 'acp', agentId: 'opencode', data: { type: 'message', message: answerText } } } } }], hasMore: false } });
+        return { post, home, asked, sessionId, requestLocalId, acceptedTurnId, answerText, readsReplies: () => homes.requestsFor('/v2/sessions/messages/replies/read-batch').length };
+    }
+    const waitingCard = 'session-discussion-waiting-approval';
+    async function openDiscussion() {
+        const screen = await renderScreen(<DiscussionDetailsView target={target} active standaloneSurface />);
+        await vi.waitFor(() => expect(viewableHumanMessages().length).toBeGreaterThan(0));
+        return screen;
+    }
+
+    it('shows the waiting answer of a Session on a Restricted computer as the usual draft, and posts it once for every device', async () => {
+        const waiting = answerWaits();
+        const first = await openDiscussion();
+        await vi.waitFor(() => expect(first.findHostByTestId(waitingCard)).not.toBeNull());
+        expect(first.getTextContent()).toContain(waiting.answerText);
+        // Nothing was kept on the device that looked first: another one, or a reload, shows the same draft.
+        await first.unmount();
+        clearDiscussionRepositoryRegistryForTests();
+        expect(waiting.post).not.toHaveBeenCalled();
+        const second = await openDiscussion();
+        await vi.waitFor(() => expect(second.findHostByTestId(waitingCard)).not.toBeNull());
+
+        await second.pressByTestIdAsync(`${waitingCard}-approve`);
+
+        const { sessionId, requestLocalId, acceptedTurnId } = waiting;
+        expect(waiting.post).toHaveBeenCalledTimes(1);
+        expect(waiting.post.mock.calls[0]![0]).toMatchObject({ discussionId: 'discussion-a', content: { v: 1, parts: [{ t: 'text', text: waiting.answerText }] },
+            localId: deriveSessionMessageReplyReturnLocalIdV1({ sessionId, localId: requestLocalId, acceptedTurnId }),
+            replyTarget: { kind: 'message', messageId: waiting.asked.id }, sessionAnswer: { sessionId, requestLocalId, acceptedTurnId } });
+        await vi.waitFor(() => expect(second.findHostByTestId(waitingCard)).toBeNull());
+        await second.unmount();
+        clearDiscussionRepositoryRegistryForTests();
+        const reloaded = await openDiscussion();
+        await flushHookEffects();
+        expect(reloaded.findHostByTestId(waitingCard)).toBeNull();
+        expect(waiting.post).toHaveBeenCalledTimes(1);
+    });
+
+    it('declines the waiting answer without posting, also after a reload', async () => {
+        const waiting = answerWaits();
+        const screen = await openDiscussion();
+        await vi.waitFor(() => expect(screen.findHostByTestId(waitingCard)).not.toBeNull());
+        await screen.pressByTestIdAsync(`${waitingCard}-decline`);
+        await vi.waitFor(() => expect(screen.findHostByTestId(waitingCard)).toBeNull());
+        expect(waiting.home.state).toBe('declined');
+        expect(homes.requests.find(request => request.method === 'POST' && request.path.endsWith('/reply'))?.input).toEqual({ kind: 'discussion_review',
+            discussionId: 'discussion-a', messageId: waiting.asked.id, acceptedTurnId: waiting.acceptedTurnId, decision: 'reject' });
+        await screen.unmount();
+        clearDiscussionRepositoryRegistryForTests();
+        const reads = waiting.readsReplies();
+        const reloaded = await openDiscussion();
+        await vi.waitFor(() => expect(waiting.readsReplies()).toBeGreaterThan(reads));
+        await flushHookEffects();
+        expect(reloaded.findHostByTestId(waitingCard)).toBeNull();
+        expect(waiting.post).not.toHaveBeenCalled();
+    });
+
+    it('keeps the draft on screen when the Home refuses the post', async () => {
+        const waiting = answerWaits();
+        waiting.post.mockImplementation(async () => ({ kind: 'failed', errorCode: 'discussion_unavailable' }));
+        const screen = await openDiscussion();
+        await vi.waitFor(() => expect(screen.findHostByTestId(waitingCard)).not.toBeNull());
+        await screen.pressByTestIdAsync(`${waitingCard}-approve`);
+        await vi.waitFor(() => expect(screen.findByTestId(`${waitingCard}-failure`)).not.toBeNull());
+        expect(screen.getTextContent()).toContain(waiting.answerText);
+    });
+
+    it.each([
+        { name: 'their own computer', computer: 'own' as const },
+        { name: 'a computer with Full access', computer: 'full' as const },
+        { name: 'a Restricted computer that answers directly', answerPolicy: 'when_addressed' as const },
+    ])('asks nothing more for a Session on $name', async ({ name: _name, ...setup }) => {
+        const waiting = answerWaits(setup);
+        const screen = await openDiscussion();
+        await flushHookEffects();
+        await flushHookEffects();
+        expect(waiting.readsReplies()).toBe(0);
+        expect(screen.findHostByTestId(waitingCard)).toBeNull();
     });
 
     it('shows an unaccepted ask and retries its committed identity', async () => {

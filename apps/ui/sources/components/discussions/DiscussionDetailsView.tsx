@@ -92,7 +92,8 @@ import { artifactViewRoute } from '@/components/artifacts/artifactBrowserModel';
 import { getStorage, selectSessionDisplayNameSource, useActiveServerAccountScope, useSessionDisplayNameProjections, useDiscussionRequesterApprovals, type SessionDisplayNameSource } from '@/sync/domains/state/storage';
 import { ApprovalRequesterThreadCard } from '@/components/approvals/ApprovalRequesterThreadCard';
 import { DiscussionGuestPassOnCard, GuestFace, GuestMark, GuestPassOnDestinations } from './DiscussionGuestPassOn';
-import { DiscussionWaitingApprovalCard, DiscussionWaitingApprovalNotice } from './DiscussionWaitingApprovalCard';
+import { DiscussionSessionAnswerCard, DiscussionWaitingApprovalCard, DiscussionWaitingApprovalNotice } from './DiscussionWaitingApprovalCard';
+import { useWaitingSessionAnswer } from './useWaitingSessionAnswer';
 import { DiscussionParticipantRequestLine } from '@/components/discussions/DiscussionParticipantRequestLine';
 import { useDestinationPageTitle } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { PageHeaderMenu, type PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEntityParts';
@@ -1937,18 +1938,31 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     // must deliver real access/approval/label changes even when history is unchanged.
     // Rows still receive narrow props, so waking a cell need not rerender its Markdown.
     const plainItemReply = isPlainItemDiscussion(discussion);
+    const ownSessionMachineId = React.useCallback((sessionId: string): string | null => {
+        const presentation = rosterPresentations.get(sessionId);
+        return presentation && 'sessionDisplay' in presentation && presentation.machineId
+            && rosterOwn[rosterSessionAddresses.findIndex(address => address.sessionId === sessionId)] ? presentation.machineId : null;
+    }, [rosterOwn, rosterPresentations, rosterSessionAddresses]);
     // This person's own Session, invited later, has no key to an encrypted Discussion where another person's computer keeps it without their sign-in.
     const waitingSessions = React.useMemo(() => discussion?.encryptionMode !== 'e2ee' ? [] : [...new Set(messages.flatMap(message =>
         message.participantDeliveryV1?.flatMap(delivery => delivery.disposition === 'pending' ? [delivery.participantSessionId] : []) ?? []))].flatMap(sessionId => {
-        const presentation = rosterPresentations.get(sessionId);
         if (roster?.participants.some(row => row.participant.kind === 'session' && 'hasKey' in row && row.participant.sessionId === sessionId)) return [];
-        return presentation && 'sessionDisplay' in presentation && presentation.machineId
-            && rosterOwn[rosterSessionAddresses.findIndex(address => address.sessionId === sessionId)] ? [{ sessionId, machineId: presentation.machineId }] : [];
-    }), [discussion?.encryptionMode, messages, roster, rosterOwn, rosterPresentations, rosterSessionAddresses]);
-    const waitingMachines = useMachineListForServer(props.scope.serverId, waitingSessions.length > 0, true, 'launch');
-    const sessionsWithoutKey = React.useMemo(() => waitingSessions.flatMap(({ sessionId, machineId }) =>
-        isForeignMachineRestricted(waitingMachines?.find(machine => machine.id === machineId), props.scope.accountId) ? [sessionId] : []),
-    [props.scope.accountId, waitingMachines, waitingSessions]);
+        const machineId = ownSessionMachineId(sessionId);
+        return machineId ? [{ sessionId, machineId }] : [];
+    }), [discussion?.encryptionMode, messages, ownSessionMachineId, roster]);
+    // Such a computer can't ask for the approval of a draft either: the answer waits with its question.
+    const draftingSessions = React.useMemo(() => roster?.participants.flatMap(row => {
+        const sessionId = row.answerPolicy === 'drafts_for_approval' ? discussionParticipantSessionId(row) : null;
+        const machineId = sessionId ? ownSessionMachineId(sessionId) : null;
+        return sessionId && machineId ? [{ sessionId, machineId }] : [];
+    }) ?? [], [ownSessionMachineId, roster]);
+    const waitingMachines = useMachineListForServer(props.scope.serverId, waitingSessions.length > 0 || draftingSessions.length > 0, true, 'launch');
+    const onRestrictedMachine = (sessions: typeof draftingSessions) => sessions.flatMap(({ sessionId, machineId }) =>
+        isForeignMachineRestricted(waitingMachines?.find(machine => machine.id === machineId), props.scope.accountId) ? [sessionId] : []);
+    const sessionsWithoutKey = React.useMemo(() => onRestrictedMachine(waitingSessions), [props.scope.accountId, waitingMachines, waitingSessions]);
+    const restrictedDraftingSessions = React.useMemo(() => onRestrictedMachine(draftingSessions), [draftingSessions, props.scope.accountId, waitingMachines]);
+    const waitingAnswer = useWaitingSessionAnswer({ scope: props.scope, discussionId: discussion && discussion.archivedAt === null ? discussion.id : null,
+        sessionIds: restrictedDraftingSessions, messages, active: threadViewed && !accessRevoked, repository });
     const stoppedMembers = React.useMemo(() => {
         const held = new Set(messages.flatMap(message => message.participantDeliveryV1?.flatMap(delivery =>
             delivery.disposition === 'held' ? [delivery.participantSessionId] : []) ?? []));
@@ -2323,6 +2337,8 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
                     : t('session.collaboration.discussion.home.approvalPending')}
                 onReview={reviewWaiting}
             />} />
+    </View> : waitingAnswer ? <View style={[styles.stateLine, threadColumn, items.length > 0 ? styles.threadTextLine : null]}>
+        <DiscussionSessionAnswerCard key={waitingAnswer.key} answer={waitingAnswer} serverId={props.scope.serverId} />
     </View> : null;
     const guestPassOnCard = discussionId && discussion ? <View style={[styles.stateLine, threadColumn, items.length > 0 ? styles.threadTextLine : null]}>
         <DiscussionGuestPassOnCard key={discussionDraftFocusKey(props.scope, { kind: 'discussion', discussionId })}

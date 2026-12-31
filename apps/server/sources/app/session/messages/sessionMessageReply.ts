@@ -682,7 +682,7 @@ export async function isDiscussionReplyDestinationCurrentInTx(tx: Tx, params: Re
 async function readDiscussionReplyDestinationAdmissionInTx(tx: Tx, params: Readonly<{
     accountId: string; discussion: DiscussionAddressingV1; authentication?: SessionAccessAuthentication; workflow?: SessionInputWorkflowV2;
 }>, readRetainedCustody: boolean): Promise<Readonly<{
-    disposition: 'return_pending' | 'observing'; producerV1: unknown; verifiedPersonQuestion?: true;
+    disposition: 'return_pending' | 'observing'; producerV1: unknown; verifiedPersonQuestion?: true; postsOnlyApproved?: true;
 }> | null> {
     const { discussion } = params;
     const authentication = params.authentication ?? backgroundDeliveryAuthentication();
@@ -711,6 +711,7 @@ async function readDiscussionReplyDestinationAdmissionInTx(tx: Tx, params: Reado
         source: { kind: 'resource', resourceId: discussion.discussionId, adapter: discussionContextStorageAdapter },
         destination: { kind: 'session', sessionId: discussion.participantSessionId } })).ok) return null;
     return { disposition, producerV1: question.producerV1,
+        ...(participant?.answerPolicy === 'drafts_for_approval' ? { postsOnlyApproved: true as const } : {}),
         ...(question.producerV1 == null && addressing?.success
             && addressing.data.directlyAddressedByPersonSessionIds?.includes(discussion.participantSessionId)
             ? { verifiedPersonQuestion: true as const } : {}) };
@@ -723,6 +724,13 @@ export function sessionMessageReplyEnd(kind: Exclude<SessionMessageReplyOutcomeV
 
 function isSessionReplyOutcomeWithoutTurn(outcome: SessionMessageReplyOutcomeV1 | undefined): boolean {
     return outcome?.kind === 'failed' || outcome?.kind === 'cancelled' || outcome?.kind === 'terminal_no_result';
+}
+
+/** The Session finished its answer to a Discussion's question, and nothing has published, declined or asked about it yet. */
+export function isDiscussionAnswerUndecided(progress: SessionMessageReplyProgressV1): boolean {
+    return progress.mode === 'return' && progress.discussion !== undefined && progress.workflow === undefined
+        && progress.disposition === 'return_pending' && progress.acceptedTurnId !== undefined
+        && progress.outcome?.kind === 'answer' && 'result' in progress.outcome && progress.returnPublication === undefined;
 }
 
 /** Only protected original custody can classify a Discussion publication as an informational return. */
@@ -1011,7 +1019,7 @@ async function readSessionMessageRepliesWithAccessInTx(tx: Tx, params: ReplyRead
         ? await preloadSessionInputSourcesInTx(tx, batchSourceSessions)
         : null;
     // These are shared decisions inside this read snapshot, not retained result caches.
-    const currentness = new Map<string, Promise<Readonly<{ current: boolean; verifiedPersonQuestion?: true }>>>();
+    const currentness = new Map<string, Promise<Readonly<{ current: boolean; verifiedPersonQuestion?: true; postsOnlyApproved?: true }>>>();
     const returnRecipients = new Map<string, Promise<string | null>>();
     const read = async (key: ReplyKey): Promise<SessionMessageReplyReadResultV1> => {
         const original = originals.get(replyKey(key));
@@ -1063,7 +1071,8 @@ async function readSessionMessageRepliesWithAccessInTx(tx: Tx, params: ReplyRead
             current = progress.discussion && (retainedWorkflowCustody || !progress.humanOrigin)
                 ? readDiscussionReplyDestinationAdmissionInTx(tx, { accountId: params.accountId,
                     discussion: progress.discussion, workflow: progress.workflow }, retainedWorkflowCustody)
-                    .then(admission => ({ current: admission !== null, verifiedPersonQuestion: admission?.verifiedPersonQuestion }))
+                    .then(admission => ({ current: admission !== null, verifiedPersonQuestion: admission?.verifiedPersonQuestion,
+                        postsOnlyApproved: admission?.postsOnlyApproved }))
                 : isSessionInputReplySourceCurrentInTx(tx, params.accountId, progress, params.authentication,
                     { requesterAccountId: original.requesterAccountId, sessionId: original.sessionId }).then(current => ({ current }));
             currentness.set(sourceKey, current);
@@ -1082,6 +1091,7 @@ async function readSessionMessageRepliesWithAccessInTx(tx: Tx, params: ReplyRead
             && await hasOnlyOriginalTurnInputInTx(tx, original, progress.acceptedTurnId);
         return { v: 1, status: 'available', progress: visibleProgress,
             ...(isUnambiguousPersonAnswer ? { verifiedPersonQuestion: true as const } : {}),
+            ...(admission.postsOnlyApproved && isDiscussionAnswerUndecided(progress) ? { awaitsPersonReview: true as const } : {}),
             ...(original.targetExecutionRunId ? { recipient: { kind: 'execution_run', runId: original.targetExecutionRunId } as const } : {}),
             ...(returnExecutionRunId ? { returnRecipient: { kind: 'execution_run', runId: returnExecutionRunId } as const } : {}),
             ...(original.sidechainId ? { sidechainId: original.sidechainId } : {}) };

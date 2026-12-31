@@ -34,6 +34,26 @@ export type InlineApprovalDecision = {
   decidesHere: boolean;
 };
 
+/** One answer at a time: while it is on its way both choices wait, and a failed one stays to be tried again. */
+export function useInlineDecisionAnswer(decide: (decision: ApprovalDecision) => Promise<boolean>): Pick<InlineApprovalDecision, 'deciding' | 'failure' | 'answer'> {
+  const [deciding, setDeciding] = React.useState<InlineApprovalDecision['deciding']>(null);
+  const [failure, setFailure] = React.useState<InlineApprovalDecision['failure']>(null);
+  const answer = React.useCallback(async (decision: ApprovalDecision) => {
+    if (deciding !== null) return;
+    setDeciding(decision);
+    setFailure(null);
+    try {
+      // Only an answer the Home accepted is reported; a decision that ends without one leaves the request open.
+      if (!await decide(decision)) setFailure({ decision, cause: null });
+    } catch (error) {
+      setFailure({ decision, cause: error });
+    } finally {
+      setDeciding(null);
+    }
+  }, [decide, deciding]);
+  return { deciding, failure, answer };
+}
+
 /**
  * Deciding a request in place, outside a Session transcript (a Discussion thread): the same decision
  * owner, the same shared review (admission, declared verb, irreversibility) and the same fields card
@@ -50,25 +70,17 @@ export function useInlineApprovalDecision(
   prepareApprove?: (() => Promise<Pick<ApprovalDecisionOptions, 'narrowedInput'>>) | null,
 ): InlineApprovalDecision {
   const decide = useApprovalDecisionHandler(artifact, request, sessionId, serverId);
-  const [deciding, setDeciding] = React.useState<InlineApprovalDecision['deciding']>(null);
-  const [failure, setFailure] = React.useState<InlineApprovalDecision['failure']>(null);
   // A plugin target-action request has no shared built-in review; it keeps its page.
   const builtIn = isTargetActionRequest(request) ? null : request;
   const review = useActionApprovalReview(builtIn, serverId);
+  const { deciding, failure, answer: decideHere } = useInlineDecisionAnswer(React.useCallback(async (decision: ApprovalDecision) => {
+    const options = decision === 'approve' ? await prepareApprove?.() : undefined;
+    return decide(decision, { ...options, onExecution: () => onDecided?.(decision) });
+  }, [prepareApprove, decide, onDecided]));
   const answer = React.useCallback(async (decision: ApprovalDecision) => {
-    if (deciding !== null || decision === 'approve' && prepareApprove === null) return;
-    setDeciding(decision);
-    setFailure(null);
-    try {
-      // Only an answer the Home accepted is reported; a decision that ends without one leaves the request open.
-      const options = decision === 'approve' ? await prepareApprove?.() : undefined;
-      if (!await decide(decision, { ...options, onExecution: () => onDecided?.(decision) })) setFailure({ decision, cause: null });
-    } catch (error) {
-      setFailure({ decision, cause: error });
-    } finally {
-      setDeciding(null);
-    }
-  }, [prepareApprove, decide, deciding, onDecided]);
+    if (decision === 'approve' && prepareApprove === null) return;
+    await decideHere(decision);
+  }, [decideHere, prepareApprove]);
   const fields = React.useMemo(
     () => (builtIn && review?.simple ? review.admission?.presentation ?? describeApprovalRequestFields(builtIn) : null),
     [builtIn, review],

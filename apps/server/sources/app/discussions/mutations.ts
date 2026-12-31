@@ -45,7 +45,7 @@ import { projectDiscussionMessageDeliveriesInTx } from './deliveryProjection';
 import { initializeDiscussionReadBaselinesInTx } from './readState';
 import { DiscussionCreationRejectedError, reconcileDiscussionCreationIdentityRace } from './createIdentityReconciliation';
 import { discussionFailure, discussionSuccess, type DiscussionFailure, type DiscussionResult } from './serviceTypes';
-import { readSessionInputDiscussionReplyReturnInTx, sessionMessageReplyEnd, settleSessionInputDiscussionReplyReturnInTx } from '@/app/session/messages/sessionMessageReply';
+import { isDiscussionAnswerUndecided, readSessionInputDiscussionReplyReturnInTx, sessionMessageReplyEnd, settleSessionInputDiscussionReplyReturnInTx } from '@/app/session/messages/sessionMessageReply';
 import { deriveWorkflowDiscussionReplyLocalIdV1, isDiscussionWorkflowQuestionLocalId } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import type { WorkflowDiscussionOriginV1 } from '@happier-dev/protocol/workflows/workflowDestinationsV1';
 import { workflowInvocationObservationRunWhere } from '@/app/workflows/workflowRunAccess';
@@ -343,12 +343,16 @@ export async function prepareDiscussionCreationMutationAccounts(input: Discussio
 
 type PreparedDiscussionCreationAdmission = Awaited<ReturnType<typeof readDiscussionCreationAdmissionInTx>>;
 
+/** Sent with the person's own sign-in: no Session, computer, API token or Embed visitor acting for them. */
+function isPersonsOwnPost({ authentication, producer }: Actor & { producer?: DiscussionProducerV1 }): boolean {
+    return authentication.authority === 'present_user' && !producer && !authentication.signedSession
+        && !authentication.sessionRuntimePrincipal && !authentication.sentByEmbedVisitor
+        && !authentication.apiTokenGrant && !authentication.admittedApiTokenGrant;
+}
+
 function admitsReturnedEditionRequest(input: Actor & { producer?: DiscussionProducerV1 }, request: DiscussionPostRequestV1) {
     if (!request.returnedEdition) return true;
-    const { authentication } = input;
-    if (authentication.authority !== 'present_user' || input.producer || authentication.signedSession
-        || authentication.sessionRuntimePrincipal || authentication.sentByEmbedVisitor
-        || authentication.apiTokenGrant || authentication.admittedApiTokenGrant || request.reviewedAudience === undefined
+    if (!isPersonsOwnPost(input) || request.reviewedAudience === undefined
         || request.attachments?.length || request.replyTarget) return false;
     if (request.content.t === 'encrypted') return true;
     const content = DiscussionMessageContentV1Schema.safeParse(request.content.v);
@@ -706,6 +710,8 @@ export async function createDiscussion(input: Parameters<typeof createDiscussion
 async function admitProducerInTx(tx: Tx, input: ExactDiscussion & Readonly<{
     ownerAccountId: string;
     producer?: DiscussionProducerV1; draftReview?: DiscussionDraftReviewV1;
+    /** Its person posts this answer themselves. */
+    postedByItsPerson?: boolean;
     anchorArtifactId: string | null;
     workflowReply?: SessionMessageReplyProgressV1;
     workflowReturn?: Readonly<{ machineId: string; origin: WorkflowDiscussionOriginV1; expectedParentRevision?: number }>;
@@ -755,7 +761,7 @@ async function admitProducerInTx(tx: Tx, input: ExactDiscussion & Readonly<{
             ? discussionSuccess(parsed.data) : discussionFailure('discussion_post_denied');
     }
     if (!participant || participant.removedAt || participant.session?.accountId !== input.actorAccountId) return discussionFailure('discussion_post_denied');
-    if (participant.answerPolicy === 'drafts_for_approval' && !input.draftReview?.artifactId) return discussionFailure('discussion_post_denied');
+    if (participant.answerPolicy === 'drafts_for_approval' && !input.draftReview?.artifactId && !input.postedByItsPerson) return discussionFailure('discussion_post_denied');
     if (!discussionParticipantCanAnswerV1(participant.answerPolicy)) return discussionFailure('discussion_post_denied');
     return discussionSuccess(parsed.data);
 }
@@ -902,7 +908,7 @@ async function readReturnedAnswerRecipientInTx(tx: Tx, input: ExactDiscussion & 
 /** The one append writer owns sequence, retry equality, targets, authorship and fanout.
  * Both entry points must consume prepareDiscussionPostMutationAccounts for this
  * exact input on every inTx attempt before invoking this prepared-only writer. */
-export async function postPreparedDiscussionMessageInTx(tx: Tx, input: ExactDiscussion & Readonly<{
+export async function postPreparedDiscussionMessageInTx(tx: Tx, received: ExactDiscussion & Readonly<{
     request: DiscussionPostRequestV1; producer?: DiscussionProducerV1; replyReturn?: SessionMessageDiscussionReplyReturnV1;
     preparedAttachments?: readonly PreparedDiscussionAttachmentWrite[];
     draftReview?: DiscussionDraftReviewV1;
@@ -910,7 +916,12 @@ export async function postPreparedDiscussionMessageInTx(tx: Tx, input: ExactDisc
     /** Protected installed-Machine custody, never accepted from public authored requests. */
     workflowReturn?: Readonly<{ machineId: string; origin: WorkflowDiscussionOriginV1; expectedParentRevision?: number }>;
 }>): Promise<DiscussionResult<DiscussionPostDefaultResponderResponseV1>> {
-    const parsed = DiscussionPostRequestV1Schema.safeParse(input.request);
+    const parsed = DiscussionPostRequestV1Schema.safeParse(received.request);
+    const sessionAnswer = parsed.success ? parsed.data.sessionAnswer : undefined;
+    if (sessionAnswer && (!isPersonsOwnPost(received) || received.authentication.externalActionExecutionAuthorized
+        || received.replyReturn || received.draftReview || received.workflowReturn || received.terminalReturn)) return discussionFailure('discussion_post_denied');
+    const input: typeof received = sessionAnswer ? { ...received, producer: { v: 1 as const, kind: 'agent' as const, sessionId: sessionAnswer.sessionId },
+        replyReturn: { serverId: sessionAnswer.serverId, requestLocalId: sessionAnswer.requestLocalId, acceptedTurnId: sessionAnswer.acceptedTurnId } } : received;
     if (input.draftReview?.taskReturn && (!parsed.success || !('reviewedAudience' in parsed.data)
         || typeof parsed.data.reviewedAudience !== 'string')) return discussionFailure('discussion_post_denied');
     if (!parsed.success) return discussionFailure('discussion_invalid_content');
@@ -968,6 +979,7 @@ export async function postPreparedDiscussionMessageInTx(tx: Tx, input: ExactDisc
     const discussion = context.discussionRow ?? await readDiscussionRowInTx(tx, input);
     if (!discussion) return discussionFailure('discussion_not_found');
     const admitted = await admitProducerInTx(tx, { ...input, authentication, ownerAccountId: context.ownerAccountId,
+        ...(sessionAnswer ? { postedByItsPerson: true } : {}),
         anchorArtifactId: discussion.anchorArtifactId, ...(returnProgress?.workflow ? { workflowReply: returnProgress } : {}) });
     if (!admitted.ok) return admitted;
     let producer = admitted.value;
@@ -1034,6 +1046,7 @@ export async function postPreparedDiscussionMessageInTx(tx: Tx, input: ExactDisc
         if (pendingReceivers.length) await invalidateSessionRelationProjectionsInTx(tx, pendingReceivers);
         return discussionSuccess({ message: message!, messageSeq: discussion.messageSeq });
     }
+    if (sessionAnswer && !(returnProgress && isDiscussionAnswerUndecided(returnProgress))) return discussionFailure('discussion_post_denied');
     if (!context.keyReadiness) return discussionFailure('discussion_content_unavailable');
     if (context.access.level === 'view') return discussionFailure('discussion_publication_read_only');
     if (discussion.archivedAt) return discussionFailure('discussion_archived');
@@ -1141,7 +1154,7 @@ export async function postPreparedDiscussionMessageInTx(tx: Tx, input: ExactDisc
 function discussionPostMutationAudience(input: Parameters<typeof postPreparedDiscussionMessageInTx>[1]) {
     return { ...input, includeParticipantSessions: true, append: { replyTarget: input.request.replyTarget },
         returnedEdition: input.request.returnedEdition,
-        additionalSessionIds: [input.producer?.kind === 'agent' ? input.producer.sessionId : undefined, input.authentication.sessionRuntimePrincipal?.sessionId,
+        additionalSessionIds: [input.request.sessionAnswer?.sessionId, input.producer?.kind === 'agent' ? input.producer.sessionId : undefined, input.authentication.sessionRuntimePrincipal?.sessionId,
             ...(input.request.mentionedSessionIds ?? [])].filter((id): id is string => typeof id === 'string') };
 }
 

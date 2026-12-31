@@ -261,6 +261,8 @@ export const SessionMessageReplyReadResultV1Schema = lazyZodSchema(() => z.discr
   z.strictObject({ v: z.literal(1), status: z.literal('unavailable') }),
   z.strictObject({ v: z.literal(1), status: z.literal('available'), progress: SessionMessageReplyProgressV1Schema,
     verifiedPersonQuestion: z.optional(z.literal(true)),
+    /** The answer is ready and its participant posts only what its person approves. A Session on somebody else's computer can't read that choice. */
+    awaitsPersonReview: z.optional(z.literal(true)),
     recipient: z.optional(ParticipantExecutionRunRecipientRoutingIdentityV1Schema),
     returnRecipient: z.optional(ParticipantExecutionRunRecipientRoutingIdentityV1Schema), sidechainId: z.optional(z.string().check(z.minLength(1))) }),
 ]));
