@@ -32,6 +32,12 @@ import type { AgentRuntimeDaemonServiceRequestV1 } from '@/agent/runtime/session
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
 import { createClientActionReverseDispatcher } from '@/session/actions/clientActionReverseDispatch';
+import {
+  APPROVAL_PROFILE_ARTIFACT_KIND_V1,
+  buildApprovalProfileArtifactHeaderV1,
+} from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
+import { createSessionAccountActionExecutor } from '@/mcp/runtime/createSessionAccountActionExecutor';
+import { createSessionDaemonAuthorityFixture } from '@/mcp/runtime/sessionDaemonAuthority.testkit';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
@@ -58,6 +64,8 @@ afterEach(() => {
 
 const serverHttpBaseUrl = 'https://session-consents-forwarded.test';
 const sessionId = 'forwarded-session';
+const otherHome = 'https://session-consents-other-home.test';
+const boundProfileId = 'profile-at-the-admitted-home';
 const pendingSend = 'session.pending.sendNow';
 const teamGuestId = 'team-guest';
 
@@ -199,6 +207,7 @@ function serveSession(
     boundSessionId: string;
     mode: 'allowed' | 'ask_first';
     actionId?: typeof pendingSend;
+    profiles?: ReadonlyMap<string, 'allowed' | 'off'>;
   }>,
 ) {
   const stored = () => ({
@@ -235,6 +244,7 @@ function serveSession(
   vi.stubGlobal('fetch', async () => new Response(null, { status: 404 }));
   vi.spyOn(axios, 'get').mockImplementation(async (input, config) => {
     const url = new URL(String(input));
+    const accountId = accountFromBearer(config?.headers?.Authorization);
     if (url.pathname === `/v2/sessions/${sessionId}`)
       return {
         status: 200,
@@ -242,6 +252,10 @@ function serveSession(
           session: createSessionRecordFixture({
             id: sessionId,
             share: null,
+            ...(record.profiles ? {
+              encryptionMode: 'plain',
+              metadata: JSON.stringify({ machineId: 'consent-machine', path: '/work', approvalProfileId: boundProfileId }),
+            } : {}),
             ...(record.actionId ? { primaryTeamId: 'team' } : {}),
           }),
         },
@@ -265,7 +279,6 @@ function serveSession(
       const queried = JSON.parse(
         url.searchParams.get('approvalSessionIds') ?? '[]',
       ) as string[];
-      const accountId = accountFromBearer(config?.headers?.Authorization);
       const visible = [
         ...(queried.includes(record.boundSessionId) ? [consent] : []),
         ...approvalArtifacts.values(),
@@ -276,6 +289,26 @@ function serveSession(
       };
     }
     const artifactId = url.pathname.match(/^\/v1\/artifacts\/([^/]+)$/)?.[1];
+    if (artifactId === boundProfileId && record.profiles) {
+      const mode = record.profiles.get(`${url.origin}/${accountId}`);
+      if (!mode) return { status: 404, data: { error: 'artifact_not_found' } };
+      const shared = accountId === teamGuestId;
+      const content: Parameters<typeof buildApprovalProfileArtifactHeaderV1>[0] = {
+        kind: APPROVAL_PROFILE_ARTIFACT_KIND_V1,
+        profile: { name: 'Owner profile', actions: {
+          [descriptor.id]: mode === 'off' ? { disabledSurfaces: ['agent'] } : {},
+        } },
+      };
+      const { ownerAccountId, ...storedProfile } = storedArtifact;
+      return { status: 200, data: {
+        ...storedProfile,
+        id: artifactId,
+        access: shared ? 'view' : 'owner',
+        ...(shared ? { owner: { kind: 'team', teamId: 'team' }, sharedTeamIds: ['team'] } : { ownerAccountId }),
+        header: encodePlainArtifactStoredContent(buildApprovalProfileArtifactHeaderV1(content)),
+        body: encodePlainArtifactStoredContent({ body: JSON.stringify(content) }),
+      } };
+    }
     if (artifactId) {
       const row = approvalArtifacts.get(artifactId);
       return row?.ownerAccountId === accountFromBearer(config?.headers?.Authorization)
@@ -325,20 +358,25 @@ async function forwardSessionAction(
   permissionMode: 'default' | 'read-only' = 'default',
   nativeDispatch = false,
   receivingClient: 'mounted' | 'absent' = 'mounted',
+  boundProfile?: Readonly<{
+    home: string; accountId: string; viaMcp?: boolean; updateBeforeNextCall?: () => void;
+  }>,
 ) {
-  const credentials = credentialsFor(action === pendingSend ? teamGuestId : 'owner', tokenSalt);
+  const home = boundProfile?.home ?? serverHttpBaseUrl;
+  const credentials = credentialsFor(boundProfile?.accountId ?? (action === pendingSend ? teamGuestId : 'owner'), tokenSalt);
   const approvals: unknown[] = [];
   let listed = 0;
   const deliveries: unknown[] = [];
   const execute = createDaemonSessionAccountActionExecutor({
     serverId: 'consent-home',
-    serverHttpBaseUrl,
+    serverHttpBaseUrl: home,
     token: credentials.token,
     credentials,
+    ...(boundProfile ? { readAccountEncryptionMode: async () => 'plain' as const } : {}),
     machineId: 'consent-machine',
     createExecutor: () => {
       const operationContext = action === 'action.invoke' ? createInvocationSavedSecretOperationContextV1({
-        credentials, serverHttpBaseUrl, isCurrent: async () => true,
+        credentials, serverHttpBaseUrl: home, isCurrent: async () => true,
         snapshot: { source: 'network', settings: AccountSettingsSchema.parse({}), settingsVersion: 1, loadedAtMs: 1,
           settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) },
       }) : undefined;
@@ -349,12 +387,17 @@ async function forwardSessionAction(
         mode: 'plain',
         ctx: null,
         serverId: 'session-consents-home',
-        serverHttpBaseUrl,
+        serverHttpBaseUrl: home,
+        ...(boundProfile ? { serverIdentityId: 'consent-home' } : {}),
         ...(operationContext ? { savedSecretOperationContext: operationContext } : {}),
       });
       const executor = createActionExecutor({
         readActionsSettings: () => settings,
         readSessionApprovalConsents: cliDeps.readSessionApprovalConsents,
+        ...(boundProfile ? {
+          readApprovalProfile: cliDeps.readApprovalProfile,
+          prepareApprovalExecutionOriginContext: cliDeps.prepareApprovalExecutionOriginContext,
+        } : {}),
         approvalsCreate: action === pendingSend
           ? approvalStore(credentials).approvalsCreate
           : async ({ request }) => {
@@ -413,7 +456,29 @@ async function forwardSessionAction(
   };
   const authority = { sessionId, isCurrent: async () => true };
   let nativeResult: Awaited<ReturnType<typeof dispatchClaudePendingTool>> | undefined;
-  const outcome = await runWithServerHttpBaseUrl(serverHttpBaseUrl, async () => {
+  const invoke = () => runWithServerHttpBaseUrl(home, async () => {
+    if (boundProfile?.viaMcp) {
+      const daemon = await createSessionDaemonAuthorityFixture({ sessionId,
+        execute: (request, signal) => execute(request, { ...authority, signal }) });
+      try {
+        const sessionExecutor = createSessionAccountActionExecutor({
+          base: { execute: async () => { throw new Error('Expected daemon contribution placement'); } },
+          client: {
+            sessionId,
+            getServerBinding: () => ({ serverId: 'consent-home', serverUrl: home }),
+            rpcHandlerManager: { invokeLocal: async () => null, registerHandler() {} },
+            updateMetadata() {},
+            getActiveTurnAdmissionWitness: () => ({
+              turnId: 'turn-1', inputId: 'input-1', userMessageSeq: 1, userMessageSeqs: [1],
+              agentStartCaller: { kind: 'session', sessionId, starterDepth: 1, turnDepth: 1 },
+            }),
+          },
+        });
+        return await sessionExecutor.execute(action, operation.input, {
+          surface: 'agent', actionRequestId: operation.requestId,
+        });
+      } finally { await daemon.close(); }
+    }
     if (action !== pendingSend) return execute(operation, authority);
     const ingress = createHappierActionIngressExecutor({
       callerSession: { sessionId, serverId: 'consent-home' },
@@ -431,7 +496,12 @@ async function forwardSessionAction(
     }
     return bridge.executeActionByToolName(pendingToolName, heldInput, sessionId);
   });
-  return { outcome, approvals, listed, deliveries, nativeResult };
+  const outcome = await invoke();
+  const firstListed = listed;
+  boundProfile?.updateBeforeNextCall?.();
+  const next = boundProfile?.updateBeforeNextCall
+    ? { outcome: await invoke(), listed: listed - firstListed } : undefined;
+  return { outcome, approvals, listed: firstListed, deliveries, nativeResult, next };
 }
 
 describe('Session approval rows on Actions the Session forwards to the daemon', () => {
@@ -447,6 +517,51 @@ describe('Session approval rows on Actions the Session forwards to the daemon', 
       expect(listed).toBe(1);
       expect(reads()).toBe(total);
     }
+  });
+
+  it('opens the bound profile and Session consent once across MCP placement and daemon execution', async () => {
+    serveSession({ boundSessionId: sessionId, mode: 'allowed',
+      profiles: new Map([[`${serverHttpBaseUrl}/owner`, 'allowed']]) });
+    const result = await forwardSessionAction(normalizeActionsSettingsV1({ v: 1 }), 'profile-read', 'action.invoke',
+      'default', false, 'mounted', { home: serverHttpBaseUrl, accountId: 'owner', viaMcp: true });
+    expect(result.outcome).toMatchObject({ ok: true, result: { inspected: true } });
+    expect(result.listed).toBe(1);
+    const urls = vi.mocked(axios.get).mock.calls.map(([url]) => new URL(String(url)));
+    expect(urls.filter(url => url.pathname === `/v1/artifacts/${boundProfileId}`)).toHaveLength(1);
+    expect(urls.filter(url => url.pathname === '/v1/artifacts' && url.searchParams.has('approvalSessionIds'))).toHaveLength(1);
+  });
+
+  it.each([
+    { boundary: 'own Account', home: serverHttpBaseUrl, accountId: 'owner', revoke: false },
+    { boundary: 'Team member', home: serverHttpBaseUrl, accountId: teamGuestId, revoke: true },
+    { boundary: 'other Home', home: otherHome, accountId: 'owner', revoke: false },
+  ])('uses the owner change on the next call for $boundary without a list or wait', async ({ home, accountId, revoke }) => {
+    const visible = `${home}/${accountId}`;
+    const profiles = new Map<string, 'allowed' | 'off'>([[visible, revoke ? 'off' : 'allowed']]);
+    if (home === otherHome) profiles.set(`${serverHttpBaseUrl}/${accountId}`, 'off');
+    serveSession({ boundSessionId: sessionId, mode: 'allowed', profiles });
+    const allowed = { outcome: { ok: true, result: { inspected: true } }, listed: 1 };
+    const off = { outcome: { ok: false, errorCode: 'action_disabled' }, listed: 0 };
+    const first = await forwardSessionAction(normalizeActionsSettingsV1({ v: 1 }), 'profile-recheck', 'action.invoke',
+      'default', false, 'mounted', { home, accountId, updateBeforeNextCall: () => {
+        if (revoke) profiles.delete(visible);
+        else profiles.set(visible, 'off');
+      } });
+    // The Team profile restricted a normally allowed effect. Withdrawal drops that profile's policy.
+    expect(first).toMatchObject(revoke ? off : allowed);
+    expect(first.next).toMatchObject(revoke ? allowed : off);
+  });
+
+  it('does not share a profile across simultaneous callers with the same Session, request and profile IDs', async () => {
+    serveSession({ boundSessionId: sessionId, mode: 'allowed', profiles: new Map([
+      [`${serverHttpBaseUrl}/owner`, 'allowed'], [`${serverHttpBaseUrl}/${teamGuestId}`, 'off'],
+    ]) });
+    const invoke = (accountId: string) => forwardSessionAction(normalizeActionsSettingsV1({ v: 1 }), 'colliding-request', 'action.invoke',
+      'default', false, 'mounted', { home: serverHttpBaseUrl, accountId });
+    const [owner, member] = await Promise.all([invoke('owner'), invoke(teamGuestId)]);
+    expect(owner.outcome).toMatchObject({ ok: true, result: { inspected: true } });
+    expect(member.outcome, JSON.stringify(member.outcome)).toMatchObject({ ok: false, errorCode: 'action_disabled' });
+    expect([owner.listed, member.listed]).toEqual([1, 0]);
   });
 
   it('asks when the calling Session has "Ask first", even though the Account allows it', async () => {

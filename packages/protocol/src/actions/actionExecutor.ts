@@ -1133,16 +1133,20 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     }
     return resolveSessionIdFromInput(admittedInput, context);
   };
-  const readApprovalOriginContext = async (context: ActionExecutorContext, targetSessionId: string | null) =>
-    await (context.prepareAdmittedExecutionOrigin?.() ?? deps.prepareApprovalExecutionOriginContext?.({
-      targetSessionId, ...(context.signal ? { signal: context.signal } : {}),
-    }));
-  const prepareApprovalExecutionOrigin = async (params: Parameters<typeof resolveApprovalExecutionOriginV1>[0]) => {
+  const readApprovalOriginContext = async (
+    context: ActionExecutorContext, targetSessionId: string | null, admittedSessionProfileId?: string | null,
+  ) => await (context.prepareAdmittedExecutionOrigin?.() ?? deps.prepareApprovalExecutionOriginContext?.({
+    targetSessionId, ...(context.signal ? { signal: context.signal } : {}),
+    ...(admittedSessionProfileId === undefined ? {} : { admittedSessionProfileId }),
+  }));
+  const prepareApprovalExecutionOrigin = async (
+    params: Parameters<typeof resolveApprovalExecutionOriginV1>[0], admittedSessionProfileId?: string | null,
+  ) => {
     if (params.context.signal?.aborted) throw createActionExecuteFailureError({ ok: false, errorCode: 'cancelled', error: 'cancelled' });
     const requesterSessionContext = params.context.prepareAdmittedExecutionOrigin
       ? requesterOriginContexts.get(params.context.prepareAdmittedExecutionOrigin) ?? params.context
       : params.context;
-    const prepared = await readApprovalOriginContext(params.context, params.targetSessionId);
+    const prepared = await readApprovalOriginContext(params.context, params.targetSessionId, admittedSessionProfileId);
     if (params.context.signal?.aborted) throw createActionExecuteFailureError({ ok: false, errorCode: 'cancelled', error: 'cancelled' });
     return resolveApprovalExecutionOriginV1({
       ...params,
@@ -9933,12 +9937,17 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           // JSON input; without one it records no Ask (approval_input_unrepresentable).
           const approvalSubject = invocation.input === undefined ? null
             : projectTargetActionApprovalInvocationV1({ qualifiedActionId, input: invocation.input });
+          const targetSessionId = normalizeId(ctx.defaultSessionId) || null;
+          const admittedSessionProfileId = ctx.actionCaller?.kind === 'session' && ctx.actionCaller.sessionId === targetSessionId
+            ? ctx.approvalProfile?.resolution.status === 'available' ? ctx.approvalProfile.resolution.requestedId
+              : ctx.approvalProfile !== undefined || ctx.approvalProfileId === null ? null : undefined
+            : undefined;
           const approvalExecutionOrigin = await prepareApprovalExecutionOrigin({
             actionId: 'action.invoke',
             input: approvalSubject?.actionArgs ?? data,
             context: ctx,
-            targetSessionId: normalizeId(ctx.defaultSessionId) || null,
-          });
+            targetSessionId,
+          }, admittedSessionProfileId);
           const contributedDefinition = getContributedActionDefinition(qualifiedActionId, ctx);
           const runActionOperation = ctx.runActionOperation ?? deps.runActionOperation;
           const invoke = (executionContext: ActionExecutorContext) => deps.invokeContributedAction!({

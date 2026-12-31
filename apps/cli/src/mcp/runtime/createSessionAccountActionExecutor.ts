@@ -2,7 +2,7 @@ import { actionTargetUnavailable as sessionActionTargetUnavailable } from '@happ
 import { createHash, randomUUID } from 'node:crypto';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { SessionCreationKeyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
-import { ACTION_ID_FAMILIES_V1, ActionIdSchema, isPluginDevLoopActionIdV1, isSessionListActionId, isSessionUsageLimitDaemonControlActionIdV1, SECRET_REQUEST_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_WAKE_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_ID_FAMILIES_V1, ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, isPluginDevLoopActionIdV1, isSessionListActionId, isSessionUsageLimitDaemonControlActionIdV1, SECRET_REQUEST_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_WAKE_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { BrowserAutomationActionRequestV1Schema } from '@happier-dev/protocol/browser/automation/v1';
@@ -98,10 +98,13 @@ export function createSessionAccountActionExecutor(params: Readonly<{
       }) : null;
       if (placement && !placement.ok) return placement;
       const executionPlacement = placement?.placement ?? null;
-      let daemonContributedAction = false;
+      // An already-formed invocation can go directly to the bound daemon. Its
+      // placement read shares admission with execution. A named tool may still
+      // need its definition here to bind the host's tool arguments.
+      let daemonContributedAction = !voiceRun && Boolean(path) && actionId === ACTION_INVOKE_ACTION_ID_V1;
       const qualifiedAction = path && !builtIn.success ? parseQualifiedPluginActionId(actionId) : null;
-      const needsContributedPlacement = actionId === 'action.invoke'
-        ? !params.hasAccountAuthority || Boolean(path) : qualifiedAction !== null;
+      const needsContributedPlacement = actionId === ACTION_INVOKE_ACTION_ID_V1
+        ? !daemonContributedAction && !params.hasAccountAuthority : qualifiedAction !== null;
       if (!voiceRun && needsContributedPlacement) {
         let invocation = qualifiedAction ? { action: qualifiedAction, input,
           ...(context?.expectedContributorOccurrenceId

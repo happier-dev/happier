@@ -3932,7 +3932,11 @@ export type ActionExecutorDeps = Readonly<{
   /** Code-only host diagnostic for best-effort retirement after an already-confirmed effect. */
   recordApprovalRetirementWarning?: (warning: Readonly<{ artifactId?: string; code: string }>) => void | Promise<void>;
   /** Host-owned Home and resolved Session placement, demanded only when constructing an approval origin. Never serialized. */
-  prepareApprovalExecutionOriginContext?: (args: Readonly<{ targetSessionId: string | null; signal?: AbortSignal }>) => Promise<Readonly<Pick<ActionExecutorContext, 'serverIdentityId' | 'defaultSessionMachineId'> & {
+  prepareApprovalExecutionOriginContext?: (args: Readonly<{
+    targetSessionId: string | null; signal?: AbortSignal;
+    /** Profile subject already decided for this exact Session at admission. Null means it has no readable profile. */
+    admittedSessionProfileId?: string | null;
+  }>) => Promise<Readonly<Pick<ActionExecutorContext, 'serverIdentityId' | 'defaultSessionMachineId'> & {
     /** Context from the exact admitted Session, never a caller default or inferred path. */
     automationSubjects?: readonly import('../../automations/automationSubjectV1.js').AutomationSubjectContextV1[];
   }>>;

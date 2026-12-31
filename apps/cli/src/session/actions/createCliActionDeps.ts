@@ -18,7 +18,7 @@ import { resolveSessionApprovalProfileReferenceV1 } from '@happier-dev/protocol/
 import { readInitiatingActionCallerV1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { readHeldSessionApprovalConsents } from '@/settings/profiles/sessionApprovalConsentsCatalog';
 import { loadSessionApprovalConsentsV1 } from '@happier-dev/protocol/actions/sessionApprovalConsentsV1';
-import { readSessionActionConsentOnce } from './approvals/sessionActionConsentRead';
+import { readSessionActionConsentOnce, readSessionActionProfileOnce } from './approvals/sessionActionConsentRead';
 import { createCliPrivateLabelActionOpener } from '@/api/privateLabels';
 import { createActionExecuteFailureError, createActionRefusalDetailsV1, isActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { apiTokenEncryptionAccessRequired } from '@/auth/apiTokenDeploymentCustody';
@@ -1794,7 +1794,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
       }
       return await openPrivateLabel(request, context);
     },
-    prepareApprovalExecutionOriginContext: async ({ targetSessionId: requestedSessionId, signal }) => {
+    prepareApprovalExecutionOriginContext: async ({ targetSessionId: requestedSessionId, signal, admittedSessionProfileId }) => {
       // Work outside a Session has no Session to look for.
       const targetSessionId = readCliActionBoundSessionId(requestedSessionId ?? '');
       // Session features can arrive after composition. Capture authenticated
@@ -1823,9 +1823,9 @@ export function createCliActionDeps(params: CliActionDepsParams,
         }
       }
       const machineId = metadata ? readSessionOwnerLocality({ metadata, rawSession })?.machineId ?? null : null;
-      const approvalProfileId = context.serverIdentityId && metadata
+      const approvalProfileId = admittedSessionProfileId === undefined && context.serverIdentityId && metadata
         ? resolveSessionApprovalProfileReferenceV1(metadata) : null;
-      let resolvedProfileId: string | undefined;
+      let resolvedProfileId = admittedSessionProfileId ?? undefined;
       if (approvalProfileId && context.serverIdentityId) {
         try {
           const readProfile = readEffectiveDeps?.().readApprovalProfile ?? actionDeps.readApprovalProfile;
@@ -1907,7 +1907,15 @@ export function createCliActionDeps(params: CliActionDepsParams,
         });
         return bound;
       }
-      if (params.savedSecretOperationContext) return readInvocationApprovalProfile(params.savedSecretOperationContext, id, context.signal);
+      const operation = params.savedSecretOperationContext;
+      if (operation) {
+        const read = () => readInvocationApprovalProfile(operation, id, context.signal);
+        const caller = context.actionCaller;
+        if (caller?.kind !== 'session' || context.approvalProfileId !== id) return read();
+        return readSessionActionProfileOnce({ token: operation.credentials.token,
+          serverHttpBaseUrl: operation.serverHttpBaseUrl, sessionId: caller.sessionId,
+          requestId: context.actionRequestId ?? undefined }, id, read);
+      }
       const read = () => readBoundCliApprovalProfile(profileSettingsProvider, id, context.signal, readColdApprovalProfile);
       try {
         return await (params.serverHttpBaseUrl ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, read) : read());
