@@ -15,7 +15,7 @@ import { isProjectWorkspaceSyncOpenActionV1, SESSION_CHECKOUT_REMOVAL_ACTION_IDS
 import { HandoffTargetReplacementPreflightV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { isMachineSetupCombinedActionIdV1, isOrdinaryMachineSetupNativeActionIdV1, SESSION_AGENT_READINESS_CHILDREN_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { isManagedControllerCodecActionV1, projectExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
-import { TargetedActionRpcRequestV1Schema } from '@happier-dev/protocol/actions/actionRpcTransport';
+import { readMachineTargetedActionRpcInputV1, TargetedActionRpcRequestV1Schema } from '@happier-dev/protocol/actions/actionRpcTransport';
 import { ConnectedAccountControlCommandRequestSchema } from '@happier-dev/protocol/connect/connectedAccountDaemonRpcV1';
 import { CONNECTED_SERVICES_QUOTA_REFRESH_ACTION_ID_V1 } from '@happier-dev/protocol/connect/configurationActionIdsV1';
 import { decodeJwtPayload, readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -772,7 +772,9 @@ export function createCliMachineActionTransport(
       } : undefined;
       return readMachineActionRpcResult(await direct.invoke(
         input.method,
-        input.request,
+        // The wrapper carries a reserved launch between computers. In this process the context holds it.
+        input.method === RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT
+          ? readMachineTargetedActionRpcInputV1(input.request) : input.request,
         input.signal || hasLocalActionContext || rpcContext ? {
           ...(input.signal ? { signal: input.signal } : {}),
           ...(hasLocalActionContext ? { localActionContext } : {}),

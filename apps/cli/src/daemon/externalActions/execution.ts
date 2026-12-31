@@ -409,6 +409,9 @@ resolveServerFeaturesSnapshot?: () =>
             ...(childFamily === 'creation' || childFamily === 'backup_receiver_setup' || childFamily === 'session_project_files_source'
               ? { reviewedChild: movePacket.externalActionExecution.reviewedChild } : {}),
             ...(childFamily === 'stop' ? { target: context.externalActionTarget } : {}),
+            // An encrypted Account's reserved launch is opened where the start arrived; this check needs the same one.
+            ...(context.reservedDiscussionParticipantLaunch && 'reserved' in context.reservedDiscussionParticipantLaunch
+              ? { reservedDiscussionParticipantLaunch: context.reservedDiscussionParticipantLaunch } : {}),
             ...(context.signal ? { signal: context.signal } : {}) });
         if (admittedMoveChild && childFamily === 'creation') receivedStartAdmission = context.machineAdmission;
         if (setupChild && movePacket && !admittedMoveChild) {

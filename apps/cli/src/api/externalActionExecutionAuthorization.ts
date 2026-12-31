@@ -841,11 +841,13 @@ export async function isReviewedMachineRpcChild(family: ReviewedMachineRpcChildF
   authorization: ExternalActionExecutionAuthorizationV1; envelope: unknown; actionId: string;
   machineId: string; params: unknown; method?: string; signal?: AbortSignal; target?: unknown;
   reviewedChild?: ReviewedActionChildHttpProofV1; onRefused?: (reason: DeploymentChildDerivationRefusal) => void;
+  reservedDiscussionParticipantLaunch?: DiscussionParticipantLaunchReservationV1;
 }>): Promise<boolean> {
-  const { target, reviewedChild, onRefused, ...base } = input;
+  const { target, reviewedChild, onRefused, reservedDiscussionParticipantLaunch, ...base } = input;
   switch (family) {
     case 'readiness': return isReviewedSessionAgentReadinessChild({ ...base, ...(reviewedChild ? { reviewedChild } : {}) });
     case 'creation': return isReviewedSessionActionCreationChild({ ...base,
+      ...(reservedDiscussionParticipantLaunch ? { reservedDiscussionParticipantLaunch } : {}),
       ...(reviewedChild ? { reviewedChild } : {}), ...(onRefused ? { onRefused } : {}) });
     case 'deployment': return isReviewedDeploymentChild({ ...base,
       ...(reviewedChild ? { reviewedChild } : {}), ...(onRefused ? { onRefused } : {}) });

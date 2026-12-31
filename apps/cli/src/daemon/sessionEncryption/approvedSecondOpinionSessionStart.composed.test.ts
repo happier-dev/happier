@@ -8,7 +8,11 @@ import { ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1 } from '@happier-dev/proto
 import { DiscussionSecondOpinionStartInputV1Schema } from '@happier-dev/protocol/discussions/secondOpinionActions';
 import { DiscussionStoredParticipantLaunchV1Schema, modelParticipantLaunchesEqual } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
 import { decodeBase64 } from 'privacy-kit';
-import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
+import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { readReviewedMachineRpcChildFamilyV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/reviewedChildFamilyV1';
 import { PROMPT_LIBRARY_ROWS_ROUTE_V1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
@@ -23,6 +27,7 @@ import { deriveSessionMessageReplyReturnLocalIdV1 } from '@happier-dev/protocol/
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 
+import { createMachineContentCodec } from '@/api/machine/machineStoredContent';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { HostAgentIsolationLaunchSnapshot } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import * as installationStore from '@/daemon/identity/store';
@@ -41,6 +46,8 @@ import { machineRowKeysFixture } from '../../../../../packages/protocol/src/mach
 import * as requesterAccountOwner from './requesterAccountActionProjection';
 
 import { createLightSqliteHarness, type LightSqliteHarness } from '../../../../server/sources/testkit/lightSqliteHarness';
+import { createEnrolledE2eeFixtureAccount } from '../../../../server/sources/testkit/accountEncryption';
+import { registerAccountEncryptionRoutes } from '../../../../server/sources/app/api/routes/account/registerAccountEncryptionRoutes';
 import { createAuthenticatedTestApp } from '../../../../server/sources/app/api/testkit/sqliteFastify';
 import { createDiscussion, postDiscussionMessage } from '../../../../server/sources/app/discussions/mutations';
 import { createPresentUserSessionAccessAuthentication } from '../../../../server/sources/app/session/access/sessionAccessAuthentication.testkit';
@@ -138,9 +145,11 @@ it.each([
   // One computer that knows its Home under a local name.
   { choice: 'Code', failure: null, profile: 'local' },
   { choice: 'Code', failure: 'offline' }, { choice: 'Code', failure: 'home_birth' },
+  // An encrypted Account seals the reviewer's reserved launch; B opens it once and starts the reviewer.
+  { choice: 'Code', failure: null, computer: 'other', account: 'encrypted' },
   // Off before anything was sent there, and gone after it had started the reviewer.
   { choice: 'Code', failure: 'computer_off', computer: 'other' }, { choice: 'Code', failure: 'start_answer_lost', computer: 'other' },
-] satisfies { choice: string; failure: string | null; computer?: 'other' | 'colleague'; profile?: 'local' }[])('replays an Agent approval into the installed $choice reviewer (failure: $failure, computer: $computer, profile: $profile)', async ({ choice, failure, computer, profile }) => {
+] satisfies { choice: string; failure: string | null; computer?: 'other' | 'colleague'; profile?: 'local'; account?: 'encrypted' }[])('replays an Agent approval into the installed $choice reviewer (failure: $failure, computer: $computer, profile: $profile, account: $account)', async ({ choice, failure, computer, profile, account }) => {
   const { DiscussionMessageV1Schema } = await import('@happier-dev/protocol/discussions');
   const { ApprovalRequestV2Schema } = await import('@happier-dev/protocol/approvals/approvalRequestV1');
   const { createDaemonExternalActionExecution, createRequesterAccountOperationContext, requiresPortableSessionSpawnServerIdentity } = await import('@/daemon/externalActions/execution');
@@ -177,8 +186,16 @@ it.each([
   const { join } = await import('node:path');
   const { prepareRequesterSessionBootstrap, lendRequesterSessionBootstrap } = await import('./requesterSessionCredentials');
   const { createDaemonApprovalExecutionAuthorizationPreparer } = await import('@/daemon/externalActions/approvalExecutionAuthorization');
-  const { createInstalledAccountActionCustody } = await import('@/daemon/externalActions/installedAccountEncryption');
+  const { createInstalledAccountActionCustody, projectInstalledAccountEncryption } = await import('@/daemon/externalActions/installedAccountEncryption');
   const home = 'srv_fixture_home';
+  const encrypted = account ? await createEnrolledE2eeFixtureAccount() : null;
+  const accountMode = encrypted ? 'e2ee' as const : 'plain' as const;
+  const machineDataKey = new Uint8Array(32).fill(54);
+  const machineEncryption = encrypted ? { encryptionMode: 'e2ee', encryptionKey: machineDataKey, encryptionVariant: 'dataKey' } as const
+    : { encryptionMode: 'plain' } as const;
+  const machineCodec = createMachineContentCodec(machineEncryption);
+  const machineKeyEnvelope = encrypted ? encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose: 'machine',
+    contentRoot: encrypted.cliEncryption.contentRoot, dataKey: machineDataKey, randomBytes: nacl.randomBytes })) : MACHINE_PLAIN_DATA_KEY_MARKER;
   const admittedGuest = computer === 'colleague' && failure !== 'install_needed';
   const guestSuffix = admittedGuest && failure ? `-${failure}` : '';
   const readAgentIsolation = (): HostAgentIsolationLaunchSnapshot => admittedGuest
@@ -191,7 +208,7 @@ it.each([
   const serverId = distinctProfiles ? 'local-profile-a' : home;
   const receiverServerId = distinctProfiles && computer ? 'local-profile-b' : serverId;
   const url = channel.serverUrl;
-  const remoteChoice = computer !== 'other' ? null
+  const remoteChoice = computer !== 'other' ? null : encrypted ? 'sealed'
     : choice === 'Claude Preset' ? 'preset' : choice === 'named model' ? 'model' : null;
   const sourceMachine = remoteChoice ? `${remoteChoice}-source-machine` : 'source-machine';
   const targetMachine = admittedGuest ? `shared-reviewer-machine${guestSuffix}` : noMachineGrant ? 'private-reviewer-machine'
@@ -201,11 +218,11 @@ it.each([
   const sourceMessageId = admittedGuest ? `guest-answer${guestSuffix}` : noMachineGrant ? 'forbidden-answer' : remoteChoice ? `${remoteChoice}-answer` : failure === 'other_account' ? 'other-answer' : profile ? 'local-answer' : 'answer';
   const reviewerSession = admittedGuest ? `guest-reviewer-session${guestSuffix}` : remoteChoice ? `${remoteChoice}-reviewer-session` : profile ? 'local-reviewer-session' : 'reviewer-session';
   const slot = 'reviewed-slot';
-  const accountId = admittedGuest ? `guest-fixture-account${guestSuffix}` : noMachineGrant ? 'forbidden-fixture-account' : remoteChoice ? `${remoteChoice}-fixture-account` : failure === 'other_account' ? 'second-fixture-account' : profile ? 'local-fixture-account' : 'fixture-account';
+  const accountId = encrypted ? encrypted.id : admittedGuest ? `guest-fixture-account${guestSuffix}` : noMachineGrant ? 'forbidden-fixture-account' : remoteChoice ? `${remoteChoice}-fixture-account` : failure === 'other_account' ? 'second-fixture-account' : profile ? 'local-fixture-account' : 'fixture-account';
   const otherAccountId = 'other-fixture-account';
   const tokenBody = Buffer.from(JSON.stringify({ sub: accountId, ...(composedDelivery
     ? { tokenEpoch: 1, provenance: { v: 1, kind: 'account', authority: 'present_user' } } : {}) })).toString('base64url');
-  const credentials = { token: `fixture.${tokenBody}.signature`, encryption: null };
+  const credentials = { token: `fixture.${tokenBody}.signature`, encryption: encrypted?.cliEncryption ?? null };
   const installedAccountId = noMachineGrant ? otherAccountId : computer === 'colleague' ? 'owner' : accountId;
   const installedCredentials = composedDelivery ? credentials : { ...credentials, token: `fixture.${Buffer.from(JSON.stringify({ sub: installedAccountId })).toString('base64url')}.signature` };
   const sourceKeys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(52));
@@ -259,12 +276,16 @@ it.each([
   const input = DiscussionSecondOpinionStartInputV1Schema.parse({ intent: 'ask', source, title: 'Review', question: 'Check this',
     publisherSessionId: sourceSession, reviewers: [reviewer], confirmedPreview: preview,
     retry: { creationLocalId: 'opinion-create', quoteLocalId: 'opinion-quote', questionLocalId: 'opinion-question' } });
-  const envelope = ExternalActionRequestEnvelopeSchema.parse({ v: 1, requestId: 'reviewed-opinion',
-    target: { kind: 'machine', machineId: sourceMachine }, input });
+  const envelopeBinding = { serverIdentityId: home, accountId, authentication: { kind: 'account', tokenEpoch: 1 },
+    actionId: 'discussion.second_opinion.start', requestId: 'reviewed-opinion', target: { kind: 'machine', machineId: sourceMachine } } as const;
+  const envelope = ExternalActionRequestEnvelopeSchema.parse(encrypted ? sealExternalActionRequestV2({ binding: envelopeBinding,
+    material: projectInstalledAccountEncryption(credentials)!.material, writePolicy: 'invocation', input,
+    projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, randomBytes: nacl.randomBytes })
+    : { v: 1, requestId: envelopeBinding.requestId, target: envelopeBinding.target, input });
   const caller = { kind: 'session', sessionId: sourceSession, starterDepth: 0, turnDepth: 0 } as const;
   const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'opinion-root', binding: {
     accountId, custodianAccountId: accountId, authentication: { kind: 'account', tokenEpoch: 1 },
-    serverIdentityId: home, machineId: sourceMachine, installationId: 'source-installation', accountEncryptionMode: 'plain',
+    serverIdentityId: home, machineId: sourceMachine, installationId: 'source-installation', accountEncryptionMode: accountMode,
     // Home signs the person's role on the asking computer into the root.
     admittedMachineRole: 'manage',
     actionId: 'discussion.second_opinion.start', requestId: envelope.requestId, target: envelope.target,
@@ -304,7 +325,8 @@ it.each([
       closeHome = () => app.close();
       registerDiscussionRoutes(app);
       registerSessionMessageRoutes(app);
-      await db.account.createMany({ data: [{ id: accountId, encryptionMode: 'plain' }, ...(failure === 'other_account' ? [{ id: otherAccountId, encryptionMode: 'plain' }] : [])] });
+      registerAccountEncryptionRoutes(app);
+      await db.account.createMany({ data: [...(encrypted ? [] : [{ id: accountId, encryptionMode: 'plain' }]), ...(failure === 'other_account' ? [{ id: otherAccountId, encryptionMode: 'plain' }] : [])] });
       await db.session.create({ data: { id: sourceSession, accountId, tag: sourceSession, encryptionMode: 'plain',
         active: true, seq: composedDelivery ? 2 : 1,
         metadata: JSON.stringify({ t: 'plain', v: metadata }) } });
@@ -312,9 +334,9 @@ it.each([
         create: { id: installedAccountId, encryptionMode: 'plain' }, update: {} });
       if (composedDelivery || noMachineGrant || admittedGuest) {
         const machineData = { active: true, lastActiveAt: new Date(),
-          metadata: encodePlainMachineStoredContent({ host: 'Test Machine', platform: process.platform, happyCliVersion: 'test',
+          metadata: machineCodec.encodeStored({ host: 'Test Machine', platform: process.platform, happyCliVersion: 'test',
             homeDir: happyHomeDir, happyHomeDir }),
-          dataEncryptionKey: Buffer.from(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER)),
+          dataEncryptionKey: Buffer.from(decodeBase64(machineKeyEnvelope)),
           operationProtocolCapabilities: {
             sessionInputAdmission: { protocolVersions: [1, 2] }, sessionMessageReply: { protocolVersions: [1] },
             ...(admittedGuest ? isolationCapability : {}),
@@ -346,15 +368,15 @@ it.each([
     })() : null;
     const currentness = { mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 };
     const target = { actorAccountId: accountId, custodianAccountId: installedAccountId, machineId: targetMachine,
-      installationId: installation.installationId, role: computer === 'colleague' ? 'use' : 'manage', encryptionMode: 'plain' } as const;
+      installationId: installation.installationId, role: computer === 'colleague' ? 'use' : 'manage', encryptionMode: accountMode } as const;
     const machineSnapshot = createAvailableSessionSpawnMachineSnapshot(targetMachine);
     const machine = { ...machineSnapshot, kind: 'persistent', active: true, activeAt: Date.now(), installationId: installation.installationId,
       operationProtocolCapabilities: { ...machineSnapshot.operationProtocolCapabilities, ...(admittedGuest ? isolationCapability : {}) },
-      storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
-      ...(composedDelivery ? { metadata: encodePlainMachineStoredContent({ host: 'Test Machine', platform: process.platform, happyCliVersion: 'test',
-        homeDir: happyHomeDir, happyHomeDir }), metadataVersion: 1, daemonState: encodePlainMachineStoredContent({ status: 'running' }), daemonStateVersion: 1 } : {}),
+      storageMode: accountMode, dataEncryptionKey: machineKeyEnvelope,
+      ...(composedDelivery ? { metadata: machineCodec.encodeStored({ host: 'Test Machine', platform: process.platform, happyCliVersion: 'test',
+        homeDir: happyHomeDir, happyHomeDir }), metadataVersion: 1, daemonState: machineCodec.encodeStored({ status: 'running' }), daemonStateVersion: 1 } : {}),
       access: { custodian: { accountId: target.custodianAccountId, displayName: 'Installed owner' }, role: target.role,
-        resourceMode: 'plain', accessState: 'ready' }, ...machineRowKeysFixture(keys, installation.installationId) };
+        resourceMode: accountMode, accessState: 'ready' }, ...machineRowKeysFixture(keys, installation.installationId) };
     const launchRequests: unknown[] = [];
     const receiverResults: unknown[] = [];
     const homeAdmissionRefusals: unknown[] = [];
@@ -433,7 +455,7 @@ it.each([
     } });
     const launchTransport = createMachineSessionDirectTargetTransport({ machineId: targetMachine, spawnLifecycleHandler,
       readMachineMetadataSnapshot: () => ({ status: 'ready', metadata: {} }) });
-    const receiver: InstanceType<typeof RpcHandlerManager> = new RpcHandlerManager({ scopePrefix: targetMachine, localMachineId: targetMachine, encryptionMode: 'plain',
+    const receiver: InstanceType<typeof RpcHandlerManager> = new RpcHandlerManager({ scopePrefix: targetMachine, localMachineId: targetMachine, ...machineEncryption,
       authorizeRequest: request => machineAdmission.authorizeMachineRpcRequest(request, {
         machineId: targetMachine, resolveCustodianAccountId: async () => target.custodianAccountId,
         resolveInstallationId: () => installation.installationId,
@@ -451,7 +473,7 @@ it.each([
     // The daemon's own executor runs an admitted request of the installed Account, so its transport carries the folder check.
     const createExternal = createDaemonExternalActionExecution({
       params: { machineId: targetMachine, serverId: receiverServerId, serverBaseUrl: url, credentials: installedCredentials,
-        getApiMachineForSessions: () => new Proxy({ getMachineEncryptionMode: () => 'plain' as const, invokeLocalMachineAction: localTransport.invoke, ...operations },
+        getApiMachineForSessions: () => new Proxy({ getMachineEncryptionMode: () => accountMode, invokeLocalMachineAction: localTransport.invoke, ...operations },
           { get: (own, key) => key === 'then' ? undefined : key in own ? Reflect.get(own, key)
             // Its other owners are built with the executor and stay unused here.
             : String(key).startsWith('create') ? () => unmounted(`apiMachine.${String(key)}`) : unmounted(`apiMachine.${String(key)}`) }) as never,
@@ -556,7 +578,7 @@ it.each([
         if (path === '/v1/artifacts/read' && method === 'POST') return artifactReadResponse(data, id => artifacts.get(id) ?? null);
         if (path === '/v1/artifacts' && method === 'POST' && typeof data.id === 'string') {
           const { idScope: _scope, expectedOwnerContentPublicKeyFingerprint: _expected, ...stored } = data;
-          const row = { ...stored, id: data.id, ownerAccountId: accountId, access: 'owner', encryptionMode: 'plain',
+          const row = { ...stored, id: data.id, ownerAccountId: accountId, access: 'owner', encryptionMode: accountMode,
             publicAudience: 'none', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
           artifacts.set(row.id, row);
           return answer(row);
@@ -573,7 +595,7 @@ it.each([
         row: { status: 'present', revision: 1, content: { t: 'plain', v: presetRecord } }, transferControl: { status: 'absent' },
       });
       if (path === '/v1/account/entity-rows/acp') return answer({ status: 'absent' });
-      if (path === PROMPT_LIBRARY_ROWS_ROUTE_V1) return answer({ status: 'listed', rows: [{
+      if (path === PROMPT_LIBRARY_ROWS_ROUTE_V1) return answer({ status: 'listed', rows: encrypted ? [] : [{
         key: 'role-overrides', revision: 1, content: { t: 'plain', v: emptyPromptLibraryRecordV1('role-overrides') },
       }] });
       if (path === '/v1/kv' && method === 'POST' || path.startsWith('/v1/kv/')) {
@@ -581,7 +603,7 @@ it.each([
       }
       if (path === '/v1/kv') return answer({ values: [] });
       if (path === '/v1/home/governance/get') return answer({ homeDefaults: null });
-      if (path === '/v1/account/entity-rows/connected-accounts/purposes') return answer({ status: 'present', revision: 1,
+      if (path === '/v1/account/entity-rows/connected-accounts/purposes') return answer(encrypted ? { status: 'absent' } : { status: 'present', revision: 1,
         content: { t: 'plain', v: { key: 'purposes', value: { v: 1, bindings: [] } } } });
       if (path === '/v2/sessions/query') return answer({ sessions: [], hasNext: false });
       if (path === '/v2/sessions/lookup-by-tags') return answer({ sessions: bornSession ? [bornSession] : [] });
@@ -590,7 +612,7 @@ it.each([
         const ownerMetadata = SessionOwnerMetadataEnvelopeV1Schema.parse(Reflect.get(body, 'ownerMetadata'));
         const shared = Reflect.get(body, 'sharedMetadata');
         bornSession = { ...createSessionNotificationContextFixture(reviewerSession), metadataLayoutVersion: 1,
-          metadata: shared.ciphertext, ownerMetadata, encryptionMode: 'plain', dataEncryptionKey: null };
+          metadata: shared.ciphertext, ownerMetadata, encryptionMode: accountMode, dataEncryptionKey: encrypted ? Reflect.get(body, 'dataEncryptionKey') : null };
         expect(Reflect.get(body, 'discussionParticipant')).toMatchObject({ discussionId, participantSlotId: slot });
         // The Home admits only the launch its slot stored.
         const launch = DiscussionStoredParticipantLaunchV1Schema.safeParse(Reflect.get(body, 'discussionParticipantLaunch'));
@@ -625,11 +647,15 @@ it.each([
       if (path === '/v1/features') return answer(features);
       if (path === '/v1/automations/actions/index') return answer({ v: 1, rows: [] });
       if (path === '/v1/account/profile') return answer({ id: accountId });
-      if (path === '/v2/account/settings') return answer({ content: { t: 'plain', v: {} }, version: 1 });
-      if (path === '/v1/account/encryption') return answer({ mode: 'plain', updatedAt: 1 });
+      if (path === '/v2/account/settings') return answer(encrypted ? { content: null, version: 0 } : { content: { t: 'plain', v: {} }, version: 1 });
+      if (path === '/v1/account/encryption') return answer({ mode: accountMode, updatedAt: 1 });
       if (path.endsWith('/execution-authorization/verify')) return failure === 'asking_ended'
         ? { status: 401, data: { error: 'invalid_token' } } : answer({ ok: true });
-      if (path === '/v1/account/encryption/currentness') return answer(currentness);
+      if (path === '/v1/account/encryption/currentness') {
+        if (!encrypted) return answer(currentness);
+        const response = await homeRoutes!.inject({ method: 'GET', url: path + new URL(rawUrl).search, headers: { 'x-test-user-id': accountId } });
+        return { status: response.statusCode, data: response.json() };
+      }
       if (path === `/v1/machines/${targetMachine}`) return answer({ machine });
       if (path === `/v1/machines/${targetMachine}/admission/verify`) return answer({ v: 1, ok: true });
       if (path === ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1) return answer({ token: credentials.token });
@@ -725,8 +751,8 @@ it.each([
         if (interrupted && failure === 'computer_off' && payload.method.startsWith(`${targetMachine}:`)) { ack(offline); return; }
         const readMethod = RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE;
         if (payload.method === `${targetMachine}:${readMethod}`) {
-          void runWithServerHttpBaseUrl(url, () => receiver.invokeLocal(readMethod, payload.params))
-            .then(result => ack({ ok: true, result }), error => ack({ ok: false,
+          void runWithServerHttpBaseUrl(url, () => receiver.invokeLocal(readMethod, machineCodec.decodeRpc(payload.params)))
+            .then(result => ack({ ok: true, result: machineCodec.encodeRpc(result) }), error => ack({ ok: false,
               error: error instanceof Error ? error.name : 'Fixture read transport rejected' }));
           return;
         }
@@ -767,8 +793,9 @@ it.each([
           originalActionEnvelope, callerInputAuthorization: externalActionExecution.authorization, machineAdmission: admission,
           workspaceSyncSourceExecution: { method, params, requestId, originalActionEnvelope, externalActionExecution },
         }, undefined, 'authenticated_home_socket'))).then(result => {
-          receiverResults.push(result);
-          if (method.endsWith(preflight)) preflightResult = result;
+          const opened = machineCodec.decodeRpc(result);
+          receiverResults.push(opened);
+          if (method.endsWith(preflight)) preflightResult = opened;
           ack(interrupted && failure === 'start_answer_lost' && method.endsWith(RPC_METHODS.SESSION_SPAWN_NEW)
             ? { ok: false, error: 'RPC target disconnected after request submission', errorCode: 'outcome_unknown' } : { ok: true, result }); }, () => {
           ack({ ok: false, error: 'Unexpected fixture receiver rejection' });
@@ -856,6 +883,10 @@ it.each([
           resolveCurrentMachineExecutionOriginContext: resolveSourceOrigin,
           daemonWorkSignal: new AbortController().signal,
           receivingCustody: createInstalledAccountActionCustody(credentials, accountId),
+          resolveEncryption: async () => {
+            const own = projectInstalledAccountEncryption(credentials);
+            return own && { serverIdentityId: home, ...own };
+          },
           prepareRequesterAccountContext: request => requesterAccountOwner.prepareInstalledRequesterAccountActionContext({
             ...request, purpose: request.purpose ?? { kind: 'external_action' }, machineId: sourceMachine,
             serverId, serverHttpBaseUrl: url, ownCredentials: credentials,
@@ -998,7 +1029,7 @@ it.each([
     }]);
     expect(outcome, failureContext).toMatchObject({ status: 'executed', execution: { ok: true } });
     expect(messages.map(message => message.localId)).toEqual(['opinion-quote', 'opinion-question']);
-    expect(messages[1]).toMatchObject({
+    if (!encrypted) expect(messages[1]).toMatchObject({
       content: { t: 'plain', v: { parts: [
         { t: 'mention', participant: { kind: 'session', sessionId: reviewerSession } },
         { t: 'text', text: ' Check this' },
@@ -1024,6 +1055,8 @@ it.each([
           code: 'requester_session_custody_unavailable', failureCause: { code } } } : { thrown: { code: 'requester_session_not_current' } });
       }
       expect(paths.slice(launched).filter(path => /POST .*(sessions|access-keys)/.test(path))).toEqual([]);
+      // The sealed launch ends here; delivery of the answer is the same for both kinds of Account.
+      if (encrypted) return;
       const authentication = createPresentUserSessionAccessAuthentication();
       const deliver = async (sessionId: string, machineId: string, localServerId: string, messageId: string) => {
         const observed = await inTx(tx => observePendingSessionFollowForDestinationInTx(tx, {
