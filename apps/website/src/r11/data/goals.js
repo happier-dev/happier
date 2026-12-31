@@ -167,7 +167,7 @@ export default {
       ...scene(limits, [
         ['Good enough, and the aim', 'Good enough says when it may stop. The aim is what it should think about, ten times faster if you like. Missing the aim is not a failure. <a href="/use-cases/make-it-faster">Follow a climb from 4.2 to 1.6 seconds</a>.'],
         ['Your permissions stay', 'A long night changes nothing about what an agent may do. Publishing and spending ask you, as always.'],
-        ['Stop means stop', 'Nothing new starts. A try that is already running ends properly, and everything measured so far stays.'],
+        ['Stop means stop', 'The try that is running is broken off and no new one starts. Everything measured so far stays.'],
       ]),
       id: 'how-far',
       title: 'It stops<br>where you say.',
