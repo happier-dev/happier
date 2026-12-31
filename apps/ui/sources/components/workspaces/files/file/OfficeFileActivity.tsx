@@ -10,18 +10,19 @@ import { alertComposerError } from '@/components/sessions/composer/alertComposer
 import { usePhoneComposerDock } from '@/components/sessions/composer/phoneAsk/phoneComposerDock';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
+import { FloatingChromeClearedFrame } from '@/components/ui/layout/FloatingChromeClearedFrame';
 import { useReportPageTellsTurn } from '@/components/ui/layout/useFloatingChromeClearance';
 import { useSurfaceStateSize } from '@/components/ui/surfaces/surfaceStateSize';
 import { Text } from '@/components/ui/text/Text';
 import { resolveMachineAbsolutePath } from '@/sync/domains/fileSystem/resolveMachineAbsolutePath';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
-import { derivePendingRequestFlagsFromSession } from '@/sync/domains/session/pending/listPendingSessionRequests';
+import { useSessionAsksPerson } from '@/sync/domains/session/pending/useSessionAsksPerson';
 import { selectHomeQualifiedSession } from '@/sync/domains/session/selectHomeQualifiedSession';
 import { useStorage } from '@/sync/domains/state/storage';
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import { hasSessionAgentInputAccess } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { createFrontDoorActionExecute, requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
-import { useSessionAcceptedWorkspaceRef, useSessionOpenApproval } from '@/sync/store/hooks';
+import { useSessionAcceptedWorkspaceRef } from '@/sync/store/hooks';
 import { t } from '@/text';
 
 import { useOfficeFileAnswer, type OpenedOfficeEdition } from './OfficeFileAnswer';
@@ -56,15 +57,11 @@ export function OfficeFileActivity({ scope, sessionId, path, active, edition, ch
         if (!session) return null;
         const message = readActiveOfficeSelectionMessage(session, state.sessionMessages[sessionId]);
         if (!message) return null;
-        const asks = derivePendingRequestFlagsFromSession(session);
         return {
             message, turnId: session.latestTurnId ?? null, agent: readSessionAgentLabel(session), canStop: hasSessionAgentInputAccess(session),
-            asks: asks.hasPendingPermissionRequests || asks.hasPendingUserActionRequests,
         };
     }), { sessions: [sessionId], sessionMessages: [sessionId] });
-    // The question about a change to the file is an Action approval, which lies beside the Session.
-    const openApproval = useSessionOpenApproval(scope.serverId, sessionId);
-    const asks = openApproval !== null || activity?.asks === true;
+    const asks = useSessionAsksPerson(sessionId, scope.serverId);
     const message = activity?.message ?? null;
     const place = React.useMemo(() => resolveActiveOfficeSelectionFile(message, file), [file, message]);
     const stop = async () => {
@@ -86,7 +83,8 @@ export function OfficeFileActivity({ scope, sessionId, path, active, edition, ch
         activeTurnId: place ? activity?.turnId ?? null : null, docked, enabled: phone, edition });
     // The question stands in the composer docked under the file, or the file's own line says that it waits; else the capsule has to.
     useReportPageTellsTurn(active && phone && (answer.waiting || (place !== null && (status !== null || docked))));
-    return <>
+    // The line at the foot stands on the tab bar; the page above it then has nothing left to clear.
+    return <FloatingChromeClearedFrame style={styles.page} enabled={phone && status !== null}>
         {children(status ? <View style={styles.fact} testID="office-file-activity-header">
             {phone ? null : <Text variant="meta" accessible={false}>·</Text>}
             <ActivitySpinner size={12} />
@@ -97,10 +95,11 @@ export function OfficeFileActivity({ scope, sessionId, path, active, edition, ch
             <Text variant="label" numberOfLines={1} style={styles.barWords}>{status}</Text>
             {activity?.canStop ? <RoundButton size="small" display="ghost" title={t('common.stop')} testID="office-file-activity-stop" onPress={stop} /> : null}
         </View> : null}
-    </>;
+    </FloatingChromeClearedFrame>;
 }
 
 const styles = StyleSheet.create((theme) => ({
+    page: { flex: 1, minHeight: 0 },
     fact: { flexDirection: 'row', alignItems: 'center', gap: 6, minWidth: 0, flexShrink: 0, maxWidth: '100%' },
     /** It takes the seat of the selection bar and of the answer under the file. */
     bar: {

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import * as React from 'react';
 import { act } from 'react-test-renderer';
+import { StyleSheet } from 'react-native';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createReducer } from '@happier-dev/session-core/reducer';
 import type { AgentTextMessage, UserTextMessage } from '@happier-dev/session-core/messages';
@@ -27,9 +28,10 @@ const { useRouter } = await import('expo-router');
 const { FilePageHeader } = await import('./FilePageHeader');
 const { t } = await import('@/text');
 const { SurfaceStateSizeProvider } = await import('@/components/ui/surfaces/surfaceStateSize');
-const { PageBottomBarSeatProvider } = await import('@/components/ui/layout/useFloatingChromeClearance');
+const { PageBottomBarSeatProvider, useFloatingChromeClearance } = await import('@/components/ui/layout/useFloatingChromeClearance');
 const { PhoneAskSheetProvider } = await import('@/components/sessions/composer/phoneAsk/phoneAskSheetState');
 const { PhoneComposerDockContext } = await import('@/components/sessions/composer/phoneAsk/phoneComposerDock');
+const { SessionCockpitBottomChromeHeightContext } = await import('@/components/workspaceCockpit/session/SessionCockpitChromeRegistry');
 const { PhoneWorkingCapsule } = await import('@/components/sessions/composer/phoneAsk/PhoneWorkingCapsule');
 
 beforeEach(async () => {
@@ -60,7 +62,7 @@ const sheet = { phase: 'working', open: () => {}, close: () => {}, sent: () => {
 
 /** A phone's File page with the message sent and the capsule floating over it. */
 function phone(file: string, active = true, docked = true) {
-    return <PhoneAskSheetProvider value={sheet}><PhoneComposerDockContext.Provider value={docked}>
+    return <PhoneAskSheetProvider value={sheet}><PhoneComposerDockContext.Provider value={docked && 'composer'}>
         <SurfaceStateSizeProvider size="phone"><PageBottomBarSeatProvider>
             <OfficeFileActivity scope={fixture.scope} sessionId={fixture.session.id} path={file} active={active} edition={edition}>
                 {(activity, notice) => <FilePageHeader fileName="prices.xlsx" filePath={file} summaryFacts={['8.16 KB']} activityFact={activity} notice={notice} />}
@@ -100,6 +102,24 @@ it.each(['permission', 'Action approval'])('lets the page alone say who is chang
         await vi.waitFor(() => expect(screen.findByTestId('office-file-activity-bar')).toBeNull());
         expect(screen.findByTestId('phone-ask-working-capsule')).toBeNull();
         expect(screen.findByTestId('file-details-dir')).not.toBeNull();
+    } finally { await screen.unmount(); }
+});
+
+it('stands on the tab bar while no message field is docked, and clears it once', async () => {
+    let left: number | null = null;
+    const Page = () => { left = useFloatingChromeClearance(); return null; };
+    const screen = await fixture.render(<SessionCockpitBottomChromeHeightContext.Provider value={68}><SurfaceStateSizeProvider size="phone">
+        <OfficeFileActivity scope={fixture.scope} sessionId={fixture.session.id} path={path} active edition={edition}>{() => <Page />}</OfficeFileActivity>
+    </SurfaceStateSizeProvider></SessionCockpitBottomChromeHeightContext.Provider>);
+    try {
+        await vi.waitFor(() => expect(screen.findByTestId('office-file-activity-bar')).not.toBeNull());
+        const kept: number[] = [];
+        for (let node = screen.findByTestId('office-file-activity-bar'); node; node = node.parent) {
+            const room = (StyleSheet.flatten(node.props.style) as { paddingBottom?: number } | undefined)?.paddingBottom;
+            if (typeof node.type === 'string' && room) kept.push(room);
+        }
+        expect(kept).toEqual([68]);
+        expect(left).toBe(0);
     } finally { await screen.unmount(); }
 });
 

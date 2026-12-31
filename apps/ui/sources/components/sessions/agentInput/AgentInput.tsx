@@ -375,6 +375,7 @@ import {
 } from './liveInputState';
 import { useComposerTextSource, type ComposerTextSource } from './composerTextStore';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
+import { usePhoneComposerDockAsksOnly } from '@/components/sessions/composer/phoneAsk/phoneComposerDock';
 import { useSessionViewerComposerReserve } from '@/components/sessions/viewer/SessionViewerController';
 import type { TranscriptPermissionDisabledReason } from '@/utils/sessions/deriveTranscriptInteraction';
 
@@ -1051,6 +1052,7 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
     unifiedPanelGlass: resolveAgentInputPanelInnerShadowStyle(theme),
     panelShadow: resolveAgentInputPanelShadowStyle(theme, false),
     panelShadowGlass: resolveAgentInputPanelShadowStyle(theme, true),
+    outOfSight: { display: 'none' },
     headerControlsLine: {
         flexDirection: 'row',
         alignItems: 'center',
@@ -1435,6 +1437,8 @@ const ALWAYS_PRESENTED_SURFACE = Object.freeze({ get: () => true, subscribe: () 
 export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, AgentInputProps>((props, ref) => {
     const styles = stylesheet;
     const { theme } = useUnistyles();
+    // Under an open file only the question stands; the field stays mounted, so its draft, focus and uploads live on.
+    const fieldStyle = usePhoneComposerDockAsksOnly() ? styles.outOfSight : null;
     const surfaceOverridesEnabled = useHappierThemeSurfaceOverridesEnabled();
     const composerSurfaceState = props.disabled ? 'disabled' : 'default';
     const inputSurfaceStyle = surfaceOverridesEnabled
@@ -4632,7 +4636,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     // The placement line above the input: a multi-recipient composer's To chip (owner 2026-11-17), fixed while
     // the input scrolls, on the same left edge as the chip rail below.
     const headerControlsLine = headerControlNodes.length > 0 ? (
-        <View testID="agent-input-header-line" style={styles.headerControlsLine}>{headerControlNodes}</View>
+        <View testID="agent-input-header-line" style={[styles.headerControlsLine, fieldStyle]}>{headerControlNodes}</View>
     ) : null;
 
     const renderVariableContentBeforeInput = () => {
@@ -4820,7 +4824,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
 
     const statusArea = (
         <>
-            {instrumentStrip}
+            {fieldStyle ? null : instrumentStrip}
             {props.statusCard ? <View style={styles.statusCard}>{props.statusCard}</View> : null}
         </>
     );
@@ -4958,6 +4962,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                         ? { maxHeight: panelVariableSectionMaxHeight }
                         : null,
                     embeddedPanel ? styles.embeddedTextSection : null,
+                    fieldStyle,
                 ]}
                 contentContainerStyle={[
                     styles.nativeKeyboardVariableSectionContent,
@@ -5045,6 +5050,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                         ? { maxHeight: panelVariableSectionMaxHeight }
                         : null,
                     embeddedPanel ? [styles.embeddedTextSection, styles.embeddedTextSectionContent] : null,
+                    fieldStyle,
                 ]}
             >
                 {renderVariableContentBeforeInput()}
@@ -5113,7 +5119,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     const actionFooter = (
             <View
                 {...{ dataSet: themeSurfaceDataSet('composer', 'toolbar', props.disabled ? 'disabled' : 'default') }}
-                style={[styles.nativeKeyboardFooterSection, surfaceOverridesEnabled ? themeSurfaceStyles.surface({ surface: 'composer', part: 'toolbar', state: composerSurfaceState }) : null]}
+                style={[styles.nativeKeyboardFooterSection, surfaceOverridesEnabled ? themeSurfaceStyles.surface({ surface: 'composer', part: 'toolbar', state: composerSurfaceState }) : null, fieldStyle]}
                 onLayout={(event) => {
                     updateLayoutHeight(setActionFooterHeightPx, event.nativeEvent.layout.height);
                 }}

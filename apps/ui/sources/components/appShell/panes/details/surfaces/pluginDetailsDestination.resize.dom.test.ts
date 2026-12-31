@@ -387,11 +387,11 @@ describe('Session plugin File responsive presentation', () => {
                         expect(chatScene).not.toBeNull();
                         expect(chatScene?.closest('[inert]')).toBeNull();
                         // Live under the file from the start, in sight only while the message holds a place of this file.
-                        const inSight = () => {
-                            for (let node: Element | null = dock; node && node !== container; node = node.parentElement) {
+                        const inSight = (part: Element | null = dock) => {
+                            for (let node = part; node && node !== container; node = node.parentElement) {
                                 if (getComputedStyle(node).display === 'none') return false;
                             }
-                            return container.contains(dock);
+                            return container.contains(part);
                         };
                         const { writeExistingSessionDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
                         const attachment = (key: string, placePath: string, pointed: boolean) => ({
@@ -411,6 +411,29 @@ describe('Session plugin File responsive presentation', () => {
                         expect(inSight(), 'a place of this file').toBe(true);
                         await hold(other, whole);
                         expect(inSight(), 'the place taken out').toBe(false);
+                        // A question of the Session stands under the file by itself; the message field comes with a place of this file.
+                        const field = dock!.querySelector('[data-testid="agent-input-attachment-drop-target"]');
+                        expect(field).not.toBeNull();
+                        const question = () => dock!.querySelector('[data-testid="agentInput.permissionRequests.fixed"]');
+                        const { storage } = await import('@/sync/domains/state/storage');
+                        const ask = async (requests: Record<string, { tool: string; kind: 'permission'; arguments: object; createdAt: number }>) => {
+                            await act(async () => {
+                                storage.getState().applySessions([{ ...storage.getState().sessions['session-1']!,
+                                    pendingPermissionRequestCount: Object.keys(requests).length, pendingUserActionRequestCount: 0,
+                                    pendingRequestObservedAt: Date.now(), agentState: { requests, completedRequests: null } }]);
+                            });
+                        };
+                        await ask({ ask: { tool: 'Bash', kind: 'permission', arguments: { command: 'ls' }, createdAt: Date.now() } });
+                        await vi.waitFor(() => expect(inSight(question()), 'the question').toBe(true));
+                        expect(inSight(field), 'the field beside a question alone').toBe(false);
+                        await hold(other, whole, attachment('here', path, true));
+                        expect(inSight(question()), 'the question beside a place').toBe(true);
+                        expect(inSight(field), 'the field for the place').toBe(true);
+                        await hold(other, whole);
+                        expect(inSight(field), 'the field once the place is out').toBe(false);
+                        await ask({});
+                        await vi.waitFor(() => expect(inSight(), 'the question answered').toBe(false));
+                        expect(dock!.querySelector('[data-testid="agent-input-attachment-drop-target"]')).toBe(field);
                         expect(container.querySelector('[data-testid="session-cockpit-scene:chat"]')).toBe(chatScene);
                         expect(read()).toMatchObject({ status: 'ready', snapshot: { text, attachments: [{ key: 'elsewhere' }, { key: 'whole-file' }] } });
                     } finally {

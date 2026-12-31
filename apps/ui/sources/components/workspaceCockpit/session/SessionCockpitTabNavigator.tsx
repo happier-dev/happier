@@ -65,8 +65,9 @@ import { useSessionPluginRuntime } from '@/components/sessions/plugins/useSessio
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import { PhoneAskSheetProvider, usePhoneAskSheet, usePhoneAskSheetState } from '@/components/sessions/composer/phoneAsk/phoneAskSheetState';
 import { PhoneAskSheetFrame } from '@/components/sessions/composer/phoneAsk/PhoneAskSheetFrame';
-import { usePhoneComposerDock } from '@/components/sessions/composer/phoneAsk/phoneComposerDock';
+import { usePhoneComposerDock, type PhoneComposerDock } from '@/components/sessions/composer/phoneAsk/phoneComposerDock';
 import { useFilePlaceInMessage } from '@/components/sessions/composer/phoneAsk/useFilePlaceInMessage';
+import { useSessionAsksPerson } from '@/sync/domains/session/pending/useSessionAsksPerson';
 import { createSessionCockpitTabNavigator, SESSION_COCKPIT_TAB_SCREEN_OPTIONS } from './sessionCockpitTabs';
 import { SessionCockpitNavigationTree } from './SessionCockpitNavigationTree';
 
@@ -260,13 +261,15 @@ export const SessionCockpitTabNavigator = React.memo((props: SessionCockpitTabNa
             && resolveFileViewerKind({ path: resource.path }).labelKey === 'files.kind.office' ? resource.path : null;
     });
     const officePlaceInMessage = useFilePlaceInMessage({ sessionId: props.sessionId, serverId: sessionServerId, path: officeFilePath });
+    const asksPerson = useSessionAsksPerson(props.sessionId, sessionServerId);
+    const officeDock: PhoneComposerDock = officePlaceInMessage ? 'composer' : asksPerson ? 'question' : 'hidden';
     const raisedChatScene = React.useMemo(() => ({
         routeName: 'chat',
         raised: phoneAsk?.phase === 'open',
-        // Mounted under the file from the start, so a place can go into its message; shown once one is there.
-        ...(officeFilePath === null ? {} : { dockedUnder: 'tabs', dockShown: officePlaceInMessage }),
+        // Mounted under the file from the start, so a place can go into its message; shown once one is there or the Session asks.
+        ...(officeFilePath === null ? {} : { dockedUnder: 'tabs', dock: officeDock }),
         Frame: PhoneAskSheetFrame,
-    }), [officeFilePath, officePlaceInMessage, phoneAsk?.phase]);
+    }), [officeDock, officeFilePath, phoneAsk?.phase]);
     const lastCommittedNavigationSurfaceRef = React.useRef<Readonly<{
         sessionId: string;
         serverId: string | null;

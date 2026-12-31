@@ -22,7 +22,7 @@ import {
 
 import { RetainedPanelSurface } from '@/components/ui/panels/RetainedPanelSurface';
 import { FloatingChromeClearanceReservedContext } from '@/components/ui/layout/useFloatingChromeClearance';
-import { PhoneComposerDockContext } from '@/components/sessions/composer/phoneAsk/phoneComposerDock';
+import { PhoneComposerDockContext, type PhoneComposerDock } from '@/components/sessions/composer/phoneAsk/phoneComposerDock';
 
 export const SESSION_COCKPIT_TAB_SCREEN_OPTIONS = {
     headerShown: false,
@@ -44,8 +44,8 @@ export type SessionCockpitRaisedScene = Readonly<{
     routeName: string;
     raised: boolean;
     dockedUnder?: string;
-    /** False keeps the docked scene live but out of sight. */
-    dockShown?: boolean;
+    /** What the docked scene shows; `hidden` keeps it live but out of sight. The whole composer when left out. */
+    dock?: PhoneComposerDock;
     Frame: React.ComponentType<React.PropsWithChildren<Readonly<{
         raised: boolean;
         docked: boolean;
@@ -77,7 +77,7 @@ function SessionCockpitTabsNavigator({
         && raisedScene.dockedUnder === state.routes[state.index]?.name;
     const raised = hostedKey !== undefined && !focused && !docked && raisedScene?.raised === true;
     const visible = focused || raised || docked;
-    const shown = visible && (!docked || raisedScene?.dockShown !== false);
+    const shown = visible && (!docked || raisedScene?.dock !== 'hidden');
     const [dockedHeight, setDockedHeight] = React.useState(0);
     const chromeReserved = React.useContext(FloatingChromeClearanceReservedContext);
     // Lazy like the tab view's own scenes: mounted once first shown (or preloaded), then kept.
@@ -109,7 +109,7 @@ function SessionCockpitTabsNavigator({
                             {/* Withdraws the scene's presentation before freezing it, so what the scene presented (a
                                 sheet portaled out of it) leaves with it instead of staying over the next scene. */}
                             <RetainedPanelSurface isActive={visible} suspendWhenHidden={hosted.options.freezeOnBlur === true}>
-                                <PhoneComposerDockContext.Provider value={docked}>
+                                <PhoneComposerDockContext.Provider value={docked && (raisedScene?.dock ?? 'composer')}>
                                     {hosted.render()}
                                 </PhoneComposerDockContext.Provider>
                             </RetainedPanelSurface>
