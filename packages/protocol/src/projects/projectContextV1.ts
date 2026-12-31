@@ -11,8 +11,7 @@ import { ProjectSourcesReadOutputV1Schema, readProjectDesignSystemAttachmentV1,
   type ProjectSourcesReadInputV1, type ProjectSourcesUpdateInputV1, type ProjectSourceV1 } from './sources/projectSourceV1.js';
 import { ActionExecuteFailureSchema, createActionExecuteFailureError, isActionExecuteFailure, isActionOutcomeUnknownErrorCodeV1 } from '../actions/actionExecutionResult.js';
 
-/** Stable Context entry for a Project's review instructions, even if the document is renamed. */
-export const REVIEW_INSTRUCTIONS_PROJECT_CONTEXT_ENTRY_ID_V1 = 'review-instructions';
+export { REVIEW_INSTRUCTIONS_PROJECT_CONTEXT_ENTRY_ID_V1 } from './projectAccountRowsV1.js';
 
 export const ProjectContextTargetV1Schema = lazyZodSchema(() => z.strictObject({
   serverId: ProjectAccountOrganizationKeyV1Schema.shape.serverId,

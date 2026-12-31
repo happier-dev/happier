@@ -34,8 +34,7 @@ import { PromptStackEntryV1Schema, type PromptStackEntryV1 } from '../../prompts
 import { resolveWorkspaceSyncExecutionMachineIdV1 } from '../../workspaces/workspaceSyncTopology.js';
 import { ManagedMachineForegroundCreationSetupV1Schema } from '../../machines/managed/managedMachinePresetV1.js';
 import { normalizeWorkspaceRootPathV1 } from '../../workspaces/workspaceRefResolutionV1.js';
-import { StartProjectV1Schema, type StartProjectV1 } from '../../projects/projectAccountRowsV1.js';
-import { REVIEW_INSTRUCTIONS_PROJECT_CONTEXT_ENTRY_ID_V1 } from '../../projects/projectContextV1.js';
+import { REVIEW_INSTRUCTIONS_PROJECT_CONTEXT_ENTRY_ID_V1, StartProjectV1Schema, type StartProjectV1 } from '../../projects/projectAccountRowsV1.js';
 import type { PreparedStartProjectV1 } from '../../projects/projectRequestRowsV1.js';
 import { PROJECT_SETUP_REVIEW_UNAVAILABLE_V1 } from '../../projects/projectSetupV1.js';
 import { prepareRestrictedStartPromptsV1, RestrictedStartPromptsV1Schema, type RestrictedStartPromptPortsV1, type RestrictedStartPromptsV1 } from './restrictedStartPromptsV1.js';

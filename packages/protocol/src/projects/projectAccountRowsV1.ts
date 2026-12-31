@@ -15,6 +15,8 @@ import { WorkflowRepositoryDigestV1Schema, WorkflowRepositoryPathV1Schema } from
 export { ProjectAccountWorkspaceRefKeyV1Schema } from './workspaceRefKeyV1.js';
 
 export const PROJECT_ACCOUNT_ROWS_ROUTE_V1 = '/v1/account/project-rows' as const;
+/** Stable Context entry for a Project's review instructions, even if the document is renamed. */
+export const REVIEW_INSTRUCTIONS_PROJECT_CONTEXT_ENTRY_ID_V1 = 'review-instructions';
 export const ProjectAccountRowInvalidParamsResponseV1Schema = lazyDefinition(() => z.strictObject({ error: z.literal('invalid-params') }));
 export const ProjectAccountRowInternalErrorResponseV1Schema = lazyDefinition(() => z.strictObject({ error: z.literal('internal') }));
 export const PROJECT_ACCOUNT_ROWS_KV_PREFIX_V1 = '@happier/account/project-rows/v1/' as const;
