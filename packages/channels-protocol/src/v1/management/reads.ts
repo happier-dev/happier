@@ -39,6 +39,7 @@ export type ConversationRecommendedRecoveryV1 = ReturnType<typeof ConversationRe
 export const ConversationRecommendedRecoveryV1JsonSchema: PluginJsonSchema = /* @__PURE__ */ (() => ConversationRecommendedRecoveryV1Schema.jsonSchema)();
 const recommendedRecovery = ConversationRecommendedRecoveryV1Schema.nullable().optional();
 export const ConversationConnectionListInputV1Schema = defineProtocolObject({ ...pageFields,
+    connectionId: ConversationConnectionIdV1Schema.optional(),
     includeWriterContractRef: defineProtocolLiteral(true).optional(),
 }, closed);
 export const ConversationBindingListInputV1Schema = defineProtocolObject({ ...pageFields,
@@ -65,6 +66,7 @@ const outwardDelivery = defineProtocolObject({ retryDue: boolean, notDelivered: 
 export const ConversationConnectionManagementRowV1Schema = defineProtocolObject({
     connectionId: ConversationConnectionIdV1Schema, revision, providerPluginId: text, selectedMachineId: text,
     selectedTransport: values(['checkpointedPull', 'socket', 'durablePush']), integrationPrincipalLabel: defineProtocolString().optional(),
+    accountName: text.optional(), ownerName: text.optional(),
     sharedEndpointInputModes: defineProtocolArray(values(['directMentionsOnly', 'addressedMessages', 'allAllowedMessages'])).optional(),
     /** A pairing code can link a private chat; `required` when this connection receives nothing else. */
     privateChatPairing: values(['available', 'required']).optional(),

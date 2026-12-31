@@ -33,6 +33,7 @@ import {
   readConversationBindingEndpointName,
   readConversationBindingParentEligibility,
   readConversationBindingUpdateRow,
+  readConversationConnectionSenderNames,
   readConversationSessionBindingRows,
 } from './accountLocalBindingPolicy.js';
 import { resolveConversationReplyEndpoint } from './bindingEndpoints.js';
@@ -163,12 +164,12 @@ async function prepareSessionAnswerRoute(
     ? relation.value.payload.normalizedIngress.observation.message.text.trim().replace(/\s+/g, ' ') || null
     : null;
   const question = await readSessionQuestion(context, sessionId, replyToLocalId, relationQuestion);
-  const ownerName = requesterAccount.displayName?.trim() || null;
-  // Shown to the person who answers for it; the connection's own projection keeps this identity out.
+  const names = readConversationConnectionSenderNames(connection, requesterAccount.displayName);
+  // Only the private answer review can fall back to the principal's identifier.
   const { payload } = connectionRow.value;
   const principal = isChannelStateJsonRecord(payload) ? ownChannelStateValue(payload, 'integrationPrincipal') : undefined;
   const principalId = isChannelStateJsonRecord(principal) ? ownChannelStateValue(principal, 'id') : undefined;
-  const accountName = connection.integrationPrincipalLabel?.trim()
+  const accountName = names.accountName
     || (typeof principalId === 'string' ? principalId.trim() : null)
     || await readCurrentConversationProviderDisplayName({
       targetedContributions: context.services.targetedContributions, signal: context.signal,
@@ -176,7 +177,7 @@ async function prepareSessionAnswerRoute(
     || null;
   const facts = { question, channel: connection.providerPluginId.replace(/^happier\.channel\./, '') || null };
   const answer = {
-    from: { accountName, ownerName },
+    from: { accountName, ownerName: names.ownerName ?? null },
     to: { conversationName: endpoint.label?.trim() || endpoint.id },
     facts,
   };

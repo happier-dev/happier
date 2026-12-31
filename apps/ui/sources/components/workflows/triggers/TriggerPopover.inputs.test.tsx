@@ -865,6 +865,129 @@ describe('Run a workflow trigger inputs', () => {
         expect(screen.findByTestId('when-choice-configure-event')).not.toBeNull();
     });
 
+    it('names the selected notification sender and clears the names for an unreadable connection', async () => {
+        const { renderHook } = await import('@/dev/testkit');
+        const { useNotifyMeChannelOptions } = await import('./useTriggerThenOptions');
+        const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+        const { createHydratedPlainMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
+        const { NotificationDestinationSelectionV1Schema } = await import('@happier-dev/channels-protocol/v1');
+        const profile = await home.addHome({ name: 'Named channels', serverUrl: 'https://named-channels.test',
+            accountId: 'account-a', currentAccount: true, serverIdentityId: 'srv_named-channels' });
+        serverId = resolveServerProfileScopeIdForIdentifier(profile);
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+        publishAppliedActiveServerRuntimeAvailability(true);
+        const scope = { serverId, accountId: 'account-a' };
+        getStorage().setState({ profileScope: scope, settingsScope: scope });
+        home.answer(serverId, '/v1/auth/ping', { body: { ok: true } });
+        const channel = { value: 'test.channel.read/alerts', label: 'Mail' };
+        const boundary = await answerExternalActionAccountForHome(home, serverId, {
+            machineId: 'notification-machine', actionId: 'action.options.resolve', tokenEpoch: 0,
+            execute: () => ({ actionId: null, fieldPath: null,
+                optionsSourceId: 'notifications.channels.available', options: [channel] }),
+        });
+        await publishMachineInventoryForTest(scope, [createHydratedPlainMachineFixture({
+            id: boundary.machine.id, accountId: scope.accountId, machine: { activeAt: Date.now() },
+        })]);
+        home.answer(serverId, '/v1/machines', { body: [boundary.machine] });
+        const { CHANNELS_PLUGIN_ID, CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1,
+            CONVERSATION_MANAGEMENT_ACTION_IDS_V1 } = await import('@happier-dev/channels-protocol/v1');
+        const { ACTION_INVOKE_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+        const { ActionInvokeInputSchema } = await import('@happier-dev/protocol/actions/actionInvokeInput');
+        const { buildQualifiedPluginContributionKey } = await import('@happier-dev/protocol/plugins/contribution-identity');
+        const { createPluginTestkit } = await import('@happier-dev/plugin-sdk/testing');
+        const { CHANNELS_PLUGIN, PLUGIN_MANIFEST } = await import('../../../../../../packages/plugins/channels/src/manifest');
+        const { CHANNEL_STATE_COLLECTION, CHANNEL_DELIVERIES_COLLECTION } =
+            await import('../../../../../../packages/plugins/channels/src/collections');
+        const { MemoryCollection } = await import('../../../../../../packages/plugins/channels/src/testkit/memoryCollection');
+        const { createCurrentConversationConnectionFixture } =
+            await import('../../../../../../packages/plugins/channels/src/testkit/currentConnectionFixture');
+        type JsonValue = import('@happier-dev/plugin-sdk').JsonValue;
+        const state = new MemoryCollection<Record<string, JsonValue>>();
+        const deliveries = new MemoryCollection<Record<string, JsonValue>>();
+        for (const [connectionId, label] of [['connection-1', 'Side Mail'], ['connection-2', 'Studio Mail']] as const) {
+            await state.put(createCurrentConversationConnectionFixture({ connectionId, authority: {
+                providerPluginId: 'test.channel.read', providerContributionSelection: { contributionId: 'fixture' },
+                providerSetupInput: {}, credentialRef: null, providerConnectionKey: 'mailbox', providerConfig: {},
+                routingIdentityKey: 'r'.repeat(43), integrationPrincipal: { id: 'principal-' + connectionId, label }, authorityEpoch: 1,
+                transportOrigin: { serverIdentityId: 'srv_named-channels', materializationRef: {
+                    pluginId: 'test.channel.read', machineId: boundary.machine.id, materializationId: 'test-provider',
+                } },
+            } }), { expectedRevision: 'absent' });
+        }
+        const storage = { account: { collection: ({ id }: { id: string }) => {
+            if (id === CHANNEL_STATE_COLLECTION.id) return state;
+            if (id === CHANNEL_DELIVERIES_COLLECTION.id) return deliveries;
+            throw new Error('Unexpected Channels collection');
+        } } } as unknown as import('@happier-dev/plugin-sdk').PluginServices['storage'];
+        const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: CHANNELS_PLUGIN, services: { storage } });
+        onTestFinished(() => kit.dispose());
+        const identity = { pluginId: CHANNELS_PLUGIN_ID, localId: CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionList };
+        const machineId = boundary.machine.id;
+        const sourceCustody = { kind: 'bundled_first_party' as const,
+            packagedRuntime: { kind: 'cli_version_root' as const, versionRootId: 'channels-build' } };
+        const executionOrigin = { serverIdentityId: 'srv_named-channels',
+            sourceRef: { machineId, pluginId: CHANNELS_PLUGIN_ID, sourceCustody } };
+        const installedPackagesById = { [CHANNELS_PLUGIN_ID]: {
+            id: CHANNELS_PLUGIN_ID, displayName: 'Channels', version: '1.0.0', enabled: true,
+            source: { kind: 'bundled' as const, locator: CHANNELS_PLUGIN_ID }, occurrenceId: 'channels-install',
+            executionOrigin, sourceCustody, declaresContributionPoints: false,
+        } };
+        const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 1, installedPackagesById,
+            actionsById: { [buildQualifiedPluginContributionKey(identity)]: {
+                id: identity.localId, pluginId: identity.pluginId, title: 'List connections',
+                scopes: ['global'], surfaces: ['ui'], execution: { target: 'daemon' },
+                dangerLevel: 'safe', readOnly: true, available: true, occurrenceId: 'channels-install', executionOrigin,
+                authorization: { generation: { targetGeneration: 'channels-install', desiredGeneration: 'channels-install',
+                    appliedGeneration: 'channels-install' }, resourceSelections: [], scopedGrants: [], serviceAvailability: [], operatingSystemAuthorization: [] },
+            } } });
+        const { publishCommittedAppShellPluginUiProjection } = await import('@/components/appShell/plugins/committedPluginUiProjection');
+        const { unionPluginUiProjections } = await import('@/sync/domains/plugins/ui/projectionUnion');
+        const { EMPTY_PLUGIN_UI_PROJECTION } = await import('@/sync/domains/plugins/ui/projection');
+        const union = unionPluginUiProjections([{ machineId, serverId, serverIdentityId: 'srv_named-channels',
+            selectableExecutionOrigins: [executionOrigin], phase: 'current', interactionEnabled: true,
+            projection: { ...EMPTY_PLUGIN_UI_PROJECTION, generation: 1, actionsById: projection.actionsById, installedPackagesById } }],
+        new Map([[CHANNELS_PLUGIN_ID, executionOrigin]]));
+        onTestFinished(publishCommittedAppShellPluginUiProjection(() => union.pluginUiProjection));
+        machineRpc.mockImplementation(request => {
+            if (request.method === `${machineId}:${RPC_METHODS.DAEMON_PLUGIN_ACTION_SCHEMAS_READ}`) {
+                const { inputSchema, resultSchema } = CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.connectionList;
+                return { ok: true, inputSchema, outputSchema: resultSchema };
+            }
+            if (request.method === `${machineId}:${RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE}`) {
+                return { protocolVersion: 1, projection };
+            }
+            throw new Error('Unexpected Channels fixture RPC ' + request.method);
+        });
+        // Only the daemon transport is substituted. The reply is produced by the registered Channels Action.
+        const connectionsRead = vi.fn(async (raw: unknown) => {
+            const { action, input } = ActionInvokeInputSchema.parse(raw);
+            expect(action).toEqual(identity);
+            return kit.invokeAction(identity.localId, input as JsonValue, {
+                surface: 'ui', requesterAccount: { accountId: scope.accountId, displayName: 'Morgan' },
+            });
+        });
+        await answerExternalActionAccountForHome(home, serverId, {
+            machineId, actionId: ACTION_INVOKE_ACTION_ID_V1, tokenEpoch: 0, requesterInvocation: 'optional',
+            execute: (input, context) => connectionsRead(context.invocation?.selectedActionInput?.input ?? input),
+        });
+        const select = (connectionId: string) => NotificationDestinationSelectionV1Schema.parse({
+            channelId: channel.value,
+            destination: { connectionId, endpoint: { kind: 'direct', audience: 'direct', id: 'recipient' } },
+        });
+        const hook = await renderHook(selected => useNotifyMeChannelOptions(true, undefined, selected), {
+            initialProps: select('connection-2'),
+        });
+        await waitForHomeGovernance(() => expect(hook.getCurrent().result).toMatchObject({
+            kind: 'ready', options: [{ ...channel, accountName: 'Studio Mail', ownerName: 'Morgan' }],
+        }));
+        await hook.rerender(select('connection-3'));
+        await waitForHomeGovernance(() => expect(connectionsRead).toHaveBeenLastCalledWith({
+            action: identity, input: { connectionId: 'connection-3' }, expectedContributorOccurrenceId: 'channels-install',
+        }));
+        expect(hook.getCurrent().result).toStrictEqual({ kind: 'ready', options: [channel] });
+    });
+
     it('shows a refused Send to read and retries without losing the Notify me draft', async () => {
         const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
         const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');

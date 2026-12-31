@@ -1,4 +1,8 @@
 import * as React from 'react';
+import {
+    CHANNELS_PLUGIN_ID, CONVERSATION_MANAGEMENT_ACTION_IDS_V1, ConversationConnectionListResultV1Schema,
+} from '@happier-dev/channels-protocol/v1';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { AttachedTriggerPage } from './useWorkflowTriggerSets';
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
@@ -21,7 +25,7 @@ import { t } from '@/text';
 import { useWorkflowAccountLifetime } from '../workflowAccountScope';
 export { useWorkflowReferenceDefinition as useTriggerWorkflowDefinition } from '@/components/workflows/presentation/useWorkflowReferenceDefinition';
 
-import { NOTIFY_ME_ACTION_ID, readTriggerThen } from './sessionTriggerForm';
+import { NOTIFY_ME_ACTION_ID, readTriggerThen, type NotificationSendTo } from './sessionTriggerForm';
 import type { TriggerWorkflowOption } from './TriggerPopover';
 
 /**
@@ -58,7 +62,13 @@ export function useTriggerThenOptions(options?: Readonly<{ libraryEnabled?: bool
     return { workflowOptions, resolveWorkflowTitle, isWorkflowTitlePending };
 }
 
-export type SendToOption = Readonly<{ value: string; label: string; unavailableReason?: string }>;
+export type SendToOption = Readonly<{
+    value: string;
+    label: string;
+    unavailableReason?: string;
+    accountName?: string;
+    ownerName?: string;
+}>;
 type NotifyMeChannelRead =
     | Readonly<{ kind: 'ready'; options: readonly SendToOption[] }>
     | Readonly<{ kind: 'failed'; error: unknown }>;
@@ -69,7 +79,11 @@ type NotifyMeChannelRead =
  * channels plugins add live there. With every computer off, the Account's own channels stay choosable,
  * and the read runs again as soon as one of the Account's own computers is back.
  */
-export function useNotifyMeChannelOptions(enabled: boolean, explicitLifetime?: ServerAccountScopeLifetime | null) {
+export function useNotifyMeChannelOptions(
+    enabled: boolean,
+    explicitLifetime?: ServerAccountScopeLifetime | null,
+    selected?: NotificationSendTo | null,
+) {
     const addressedLifetime = useWorkflowAccountLifetime(explicitLifetime);
     const activeLifetime = useActiveServerAccountScopeLifetime();
     const accountLifetime = addressedLifetime === undefined ? activeLifetime : addressedLifetime;
@@ -126,7 +140,52 @@ export function useNotifyMeChannelOptions(enabled: boolean, explicitLifetime?: S
         if (returnedMachineId !== null) retry();
     }, [retry, returnedMachineId]);
     const catalog = useNotificationChannelCatalog(allOff ? accountLifetime?.scope ?? null : null);
+    const connectionId = selected?.destination?.connectionId;
+    const channelId = selected?.channelId;
+    const selectedChannelAvailable = settled?.kind === 'ready'
+        && settled.options.some(option => option.value === channelId);
+    const [sender, setSender] = React.useState<Readonly<{
+        lifetime: ServerAccountScopeLifetime;
+        connectionId: string;
+        channelId: string;
+        names: Pick<SendToOption, 'accountName' | 'ownerName'>;
+    }> | null>(null);
+    React.useEffect(() => {
+        setSender(null);
+        if (!selectedChannelAvailable || !connectionId || !channelId || !accountLifetime) return;
+        const machineId = resolveUiAccountActionFallbackMachineId(accountLifetime.scope);
+        if (!machineId) return;
+        const controller = new AbortController();
+        void callWorkflowAction({
+            actionId: ACTION_INVOKE_ACTION_ID_V1,
+            input: {
+                action: { pluginId: CHANNELS_PLUGIN_ID, localId: CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionList },
+                input: { connectionId },
+            },
+            context: { surface: 'ui', authority: 'present_user', externalActionTarget: { kind: 'machine', machineId },
+                requiredContributedActionDangerLevel: 'safe' },
+            accountLifetime,
+            signal: controller.signal,
+            parseResult: value => ConversationConnectionListResultV1Schema.parse(value).connections
+                .find(connection => connection.connectionId === connectionId),
+        }).then(connection => {
+            if (controller.signal.aborted || !connection) return;
+            const { accountName, ownerName } = connection;
+            setSender({ lifetime: accountLifetime, connectionId, channelId, names: {
+                ...(accountName === undefined ? {} : { accountName }),
+                ...(ownerName === undefined ? {} : { ownerName }),
+            } });
+        }, () => {
+            // Sender names are optional when the connection cannot be read.
+        });
+        return () => controller.abort();
+    }, [accountLifetime, channelId, connectionId, selectedChannelAvailable]);
     const result = React.useMemo((): NotifyMeChannelRead | null => {
+        if (settled?.kind === 'ready' && sender?.lifetime === accountLifetime
+            && sender.channelId === channelId && sender.connectionId === connectionId) {
+            return { kind: 'ready', options: settled.options.map(option => option.value === channelId
+                ? { ...option, ...sender.names } : option) };
+        }
         if (!allOff || catalog.status === 'unavailable') return settled;
         if (catalog.status === 'loading') return null;
         return { kind: 'ready', options: [
@@ -135,6 +194,6 @@ export function useNotifyMeChannelOptions(enabled: boolean, explicitLifetime?: S
             { value: 'needs-computer', label: t('workflows.triggers.then.sendToNeedsComputer'),
                 unavailableReason: t('workflows.triggers.then.sendToNeedsComputerReason') },
         ] };
-    }, [allOff, catalog, settled]);
+    }, [accountLifetime, allOff, catalog, channelId, connectionId, sender, settled]);
     return { result, retry };
 }

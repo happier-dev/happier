@@ -1,6 +1,6 @@
 import { withActionFailureDiagnostic, carryActionFailureDiagnostic, readActionOutputDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { randomUUID } from 'node:crypto';
-import { SEND_CHANNEL_ANSWER_ACTION_REF } from '@happier-dev/channels-protocol/v1';
+import { CHANNELS_PLUGIN_ID, CONVERSATION_MANAGEMENT_ACTION_IDS_V1, SEND_CHANNEL_ANSWER_ACTION_REF } from '@happier-dev/channels-protocol/v1';
 import { isJsonObject, sameStrictJsonValue, type JsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import { projectTargetActionApprovalInput, resolveTargetActionConfirmationPresentation } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { isTargetActionApprovalInputEdit } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
@@ -691,6 +691,15 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
         });
     }
 
+    async function readRequesterDisplayName(
+        scope: Parameters<typeof resolvePluginObservationAccount>[0], signal: AbortSignal,
+    ): Promise<string | null> {
+        const account = await resolvePluginObservationAccount(scope, params.readLocalObservationAccount);
+        const profile = account ? await runWithServerHttpBaseUrl(account.serverUrl,
+            () => fetchAccountProfile({ token: account.credentials.token, projection: 'self', signal })) : null;
+        return profile && profile.id === scope.admittedRequesterAccountId ? profile.name : null;
+    }
+
     function invocationServiceIdentity(
         indexed: IndexedAction,
         invocation: InvokeTargetActionParams,
@@ -1130,6 +1139,10 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                                 requesterAccountId, port, signal: lifetime.signal,
                             }),
                         }) : undefined;
+                    const displayName = requesterAccountId && seed.plugin.id === CHANNELS_PLUGIN_ID
+                        && seed.contribution.id === CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionList
+                        ? await readRequesterDisplayName(seed, lifetime.signal).catch(() => null)
+                        : undefined;
                     const context: PluginInvocationContext = Object.freeze({
                         plugin: seed.plugin,
                         contribution: seed.contribution,
@@ -1140,7 +1153,9 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                         ...(seed.caller ? { caller: seed.caller } : {}),
                         ...projectWorkflowTriggerEventInvocationBinding(admittedContext, seed.caller),
                         ...projectRequesterSession(admittedContext),
-                        ...(seed.admittedRequesterAccountId ? { requesterAccount: Object.freeze({ accountId: seed.admittedRequesterAccountId }) } : {}),
+                        ...(requesterAccountId ? { requesterAccount: Object.freeze({
+                            accountId: requesterAccountId, ...(displayName === undefined ? {} : { displayName }),
+                        }) } : {}),
                         ...(chosenMachine ? { chosenMachine: Object.freeze({ machineId: chosenMachine.machineId,
                             installationId: chosenMachine.installationId, ...(serverIdentityId ? { serverIdentityId } : {}) }) } : {}),
                         ...(admittedContext ? { agentCaller: isAgentCaller(admittedContext),
@@ -1768,9 +1783,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                             requesterAccount: invocation.requesterAccount,
                         };
                         await params.prepareInvocationServices?.({ pluginId: registration.pluginId, localId: registration.localId });
-                        const account = await resolvePluginObservationAccount(scope, params.readLocalObservationAccount);
-                        const profile = account ? await runWithServerHttpBaseUrl(account.serverUrl,
-                            () => fetchAccountProfile({ token: account.credentials.token, projection: 'self', signal: lifetime.signal })) : null;
+                        const displayName = await readRequesterDisplayName(scope, lifetime.signal);
                         const seed: PluginInvocationServicesSeed = {
                             ...scope,
                             plugin: { id: registration.pluginId, version: registration.pluginVersion },
@@ -1794,7 +1807,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                             agentCaller: invocation.approvalContext ? isAgentCaller(invocation.approvalContext) : false,
                             ...projectRequesterSession(invocation.approvalContext),
                             requestId: seed.requestId, caller: seed.caller, session: seed.session,
-                            requesterAccount: { accountId: requesterAccountId, displayName: profile?.id === requesterAccountId ? profile.name : null },
+                            requesterAccount: { accountId: requesterAccountId, displayName },
                             signal: seed.signal,
                             services: params.createServices(seed, binding),
                         }));

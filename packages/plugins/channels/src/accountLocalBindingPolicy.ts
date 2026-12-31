@@ -166,6 +166,8 @@ export type ConversationConnectionManagementRow = Readonly<{
   webhookEndpointId?: string;
   cloudEmail?: ConversationCloudEmailConnectionV1;
   integrationPrincipalLabel?: string;
+  accountName?: string;
+  ownerName?: string;
   /**
    * The input modes this connection's provider proved it can deliver on a
    * shared endpoint. Absent means the provider declared no restriction.
@@ -579,6 +581,16 @@ export function projectConversationCloudEmail(
     ? { cloudEmail: projection.data } : {};
 }
 
+/** Display names from the connection and the Account whose storage admitted it. */
+export function readConversationConnectionSenderNames(
+  connection: Pick<ConversationConnectionManagementRow, 'integrationPrincipalLabel'>,
+  requesterDisplayName?: string | null,
+): Readonly<Pick<ConversationConnectionManagementRow, 'accountName' | 'ownerName'>> {
+  const accountName = connection.integrationPrincipalLabel?.trim();
+  const ownerName = requesterDisplayName?.trim();
+  return { ...(accountName ? { accountName } : {}), ...(ownerName ? { ownerName } : {}) };
+}
+
 export function projectConversationConnectionManagementRow(
   row: ChannelStateRow,
   includeEmailConsentEndpoint?: true,
@@ -640,7 +652,7 @@ export function projectConversationConnectionManagementRow(
     selectedTransport,
     ...(typeof webhookEndpointId === 'string' ? { webhookEndpointId } : {}),
     ...(includeEmailConsentEndpoint ? projectConversationCloudEmail(current.payload) : {}),
-    ...(integrationPrincipalLabel === undefined ? {} : { integrationPrincipalLabel }),
+    ...(integrationPrincipalLabel === undefined || row.keyCopyNotAccountMade === true ? {} : { integrationPrincipalLabel }),
     ...(sharedEndpointInputModes === undefined ? {} : { sharedEndpointInputModes }),
     // The provider's own link into a private chat carries the code; its webhook admits only that chat.
     ...(ownChannelStateValue(current.payload, 'pairingDeepLinkTemplate') === undefined
@@ -697,6 +709,7 @@ export async function readConversationConnectionManagementPage(input: Readonly<{
   limit?: number;
   includeWriterContractRef?: true;
   includeEmailConsentEndpoint?: true;
+  senderNames?: { requesterDisplayName?: string | null };
   signal?: AbortSignal;
   assertCurrent?: () => void;
 }>): Promise<Readonly<{
@@ -725,7 +738,11 @@ export async function readConversationConnectionManagementPage(input: Readonly<{
       ...(input.includeWriterContractRef ? { includeWriterContractRef: true } : {}),
     }, input.signal === undefined ? undefined : { signal: input.signal });
     assertCurrent(input, 'channels_connection_update');
-    const projected = page.rows.map(row => projectConversationConnectionManagementRow(row, input.includeEmailConsentEndpoint));
+    const projected = page.rows.map(row => {
+      const connection = projectConversationConnectionManagementRow(row, input.includeEmailConsentEndpoint);
+      if (row.keyCopyNotAccountMade === true || input.senderNames === undefined) return connection;
+      return { ...connection, ...readConversationConnectionSenderNames(connection, input.senderNames.requesterDisplayName) };
+    });
     return { connections: projected,
       ...(page.nextCursor === undefined ? {} : { nextCursor: page.nextCursor }),
       ...(input.includeWriterContractRef && page.writerContractRef ? { writerContractRef: page.writerContractRef } : {}),
@@ -1025,7 +1042,7 @@ export async function readConversationDiscussionBindingDestination(input: Readon
   if (binding.target.kind !== 'discussion' || binding.target.discussionId !== input.discussionId) return null;
   const connectionRow = asChannelStateRow(await input.collection.get(binding.connectionId, { signal: input.signal }));
   const connection = connectionRow ? projectConversationConnectionManagementRow(connectionRow) : null;
-  return { connectionName: connection?.integrationPrincipalLabel?.trim() || null,
+  return { connectionName: connection ? readConversationConnectionSenderNames(connection).accountName ?? null : null,
     conversationName: readConversationBindingEndpointName(binding.endpoint) };
 }
 

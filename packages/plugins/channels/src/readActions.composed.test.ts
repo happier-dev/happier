@@ -41,6 +41,45 @@ async function readerKit() {
 }
 
 describe('registered Channels Account read Actions', () => {
+  it('lists only readable sender names from the exact selected connection', async () => {
+    const { kit, state } = await readerKit();
+    const publicConnection = connection('connection-2');
+    const hiddenConnection = connection('connection-3');
+    await state.put({ ...publicConnection, payload: { ...publicConnection.payload,
+      integrationPrincipal: { id: 'public-principal-id', label: '  Studio Mail  ' } } }, { expectedRevision: 'absent' });
+    await state.put({ ...hiddenConnection, payload: { ...hiddenConnection.payload,
+      integrationPrincipal: { id: 'hidden-principal-id', label: 'Private Mail' } } }, { expectedRevision: 'absent' });
+    const query = state.query.bind(state);
+    vi.spyOn(state, 'query').mockImplementation(async (request) => {
+      const page = await query(request);
+      return { ...page, rows: page.rows.map(row => row.rowId === hiddenConnection.id
+        ? { ...row, keyCopyNotAccountMade: true } : row) };
+    });
+    try {
+      const read = async (input: Record<string, JsonValue>) => ConversationConnectionListResultV1Schema.parse(
+        await kit.invokeAction('connection/list-v1', input, { surface: 'ui',
+          requesterAccount: { accountId: 'requester', displayName: '  Morgan  ' } }));
+      const page = await read({});
+      expect(page.connections).toEqual([
+        expect.objectContaining({ connectionId: 'connection-1', ownerName: 'Morgan' }),
+        expect.objectContaining({ connectionId: 'connection-2', accountName: 'Studio Mail', ownerName: 'Morgan' }),
+        expect.objectContaining({ connectionId: 'connection-3' }),
+      ]);
+      expect(page.connections[2]).not.toHaveProperty('accountName');
+      expect(page.connections[2]).not.toHaveProperty('ownerName');
+      expect(page.connections[2]).not.toHaveProperty('integrationPrincipalLabel');
+      expect(page.connections[0]).not.toHaveProperty('accountName');
+      const selected = await read({ connectionId: 'connection-2' });
+      expect(selected.connections).toEqual([page.connections[1]]);
+      expect((await read({ connectionId: 'connection-3' })).connections).toEqual([page.connections[2]]);
+      for (const field of ['integrationPrincipal', 'principalId', 'providerConnectionKey', 'ownerAccountId']) {
+        expect(ConversationConnectionListResultV1Schema.safeParse({
+          connections: [{ ...selected.connections[0], [field]: 'private-value' }],
+        }).success).toBe(false);
+      }
+    } finally { await kit.dispose(); }
+  });
+
   it('projects the admitted Account writer ref only when requested', async () => {
     const { kit, state } = await readerKit();
     const writerContractRef = {
