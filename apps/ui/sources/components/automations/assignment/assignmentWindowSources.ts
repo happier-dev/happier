@@ -61,12 +61,15 @@ export function collectAssignmentExamples(rows: readonly ExampleCandidate[], sou
     return [...examples.values()];
 }
 
-export async function readAssignmentWindowSources(accountLifetime: ServerAccountScopeLifetime, signal: AbortSignal) {
+/** `machineId` is the computer the page reads its list with; a source's own scope can only be read there. */
+export async function readAssignmentWindowSources(accountLifetime: ServerAccountScopeLifetime, signal: AbortSignal, machineId?: string) {
     const execute = scopedHomeActionExecutor(accountLifetime.scope);
     async function read(action: typeof TRIAGE_LIST_ENTRIES_ACTION_REF_V1 | typeof TRIAGE_SOURCES_READ_CONFIGURED_ACTION_REF_V1
-        | typeof TRIAGE_READ_SESSION_HANDOFF_CHOICES_ACTION_REF_V1, input: JsonValue) {
-        const response = await execute(ACTION_INVOKE_ACTION_ID_V1, { action, input },
-            { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, signal });
+        | typeof TRIAGE_READ_SESSION_HANDOFF_CHOICES_ACTION_REF_V1, input: JsonValue, onMachineId?: string) {
+        const response = await execute(ACTION_INVOKE_ACTION_ID_V1, { action, input }, {
+            surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, signal,
+            ...(onMachineId ? { externalActionTarget: { kind: 'machine', machineId: onMachineId } } : {}),
+        });
         if (!response.ok) throw response;
         return response.result;
     }
@@ -79,7 +82,7 @@ export async function readAssignmentWindowSources(accountLifetime: ServerAccount
             const response = await read(TRIAGE_LIST_ENTRIES_ACTION_REF_V1, {
                 v: 1, sources: { kind: 'allConfigured', ...(cursor ? { cursor } : {}) },
                 order: 'smart', limit,
-            });
+            }, machineId);
             const page = listSourceDirectory.parse(response);
             configuredSources.push(...page.configuredSources);
             rows.push(...page.rows);

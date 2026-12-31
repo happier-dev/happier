@@ -25,7 +25,7 @@ import { useAssignmentStartWindow } from './useAssignmentStartWindow';
 
 export type Ready = Extract<ReturnType<typeof useAssignmentStartWindow>, { status: 'ready' }>;
 type Unavailable = NonNullable<Ready['sources'][number]['unavailable']>;
-type WindowProps = Readonly<{ accountLifetime: ServerAccountScopeLifetime }> & CustomModalInjectedProps;
+type WindowProps = Readonly<{ accountLifetime: ServerAccountScopeLifetime; machineId?: string }> & CustomModalInjectedProps;
 
 /** Where the owner's repair is another sign-in, its own button opens the one connect sheet. */
 function connectAccount({ remediation, remediationLabel }: Pick<Unavailable, 'remediation' | 'remediationLabel'>) {
@@ -50,7 +50,7 @@ const FIRST_AT_ONCE = 2;
 /** Lab story 10: one switch. Off it offers how many, with whom and from where; on it is the picture alone, and the way out. */
 function AssignmentStartWindow(props: WindowProps) {
     const [agentTargetKey, setAgentTargetKey] = React.useState<string>();
-    const data = useAssignmentStartWindow(props.accountLifetime, agentTargetKey);
+    const data = useAssignmentStartWindow(props.accountLifetime, agentTargetKey, props.machineId);
     return data.status === 'ready' ? <AssignmentStartReady {...props} data={data} onAgentTargetKeyChange={setAgentTargetKey} />
         : <AssignmentStartWaiting {...props} retry={data.status === 'failed' ? data.retry : null} />;
 }
@@ -70,7 +70,7 @@ function AssignmentStartWaiting({ retry, setChrome, onClose }: WindowProps & Rea
 }
 
 /** The settled window, drawn from what the Account has saved. */
-export function AssignmentStartReady({ data, setChrome, onClose, onAgentTargetKeyChange }: Omit<WindowProps, 'accountLifetime'> & Readonly<{ data: Ready; onAgentTargetKeyChange?: (targetKey: string) => void }>) {
+export function AssignmentStartReady({ data, setChrome, onClose, onAgentTargetKeyChange }: Omit<WindowProps, 'accountLifetime' | 'machineId'> & Readonly<{ data: Ready; onAgentTargetKeyChange?: (targetKey: string) => void }>) {
     const router = useRouter();
     const gutter = useFlowSheetGutterPx();
     const [choices, setChoices] = React.useState<Partial<AssignmentStartValue>>({});
@@ -164,7 +164,7 @@ export function AssignmentStartReady({ data, setChrome, onClose, onAgentTargetKe
 }
 
 /** The App’s one window behind "Start by itself…". */
-export function showAssignmentStartWindow(accountLifetime: ServerAccountScopeLifetime): void {
-    Modal.show({ component: AssignmentStartWindow, webPlacement: 'top', props: { accountLifetime },
+export function showAssignmentStartWindow(accountLifetime: ServerAccountScopeLifetime, machineId?: string): void {
+    Modal.show({ component: AssignmentStartWindow, webPlacement: 'top', props: { accountLifetime, machineId },
         chrome: { kind: 'card', header: 'question', phonePresentation: 'sheet', scrollHost: 'bounded', bodyScroll: 'auto', dimensions: { size: 'md' }, testID: 'assignment-start' } });
 }

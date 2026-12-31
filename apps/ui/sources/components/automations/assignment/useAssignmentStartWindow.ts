@@ -33,7 +33,7 @@ type Read = Readonly<{
 
 const starter = WORKFLOW_STARTER_EXAMPLES_V1.find(example => example.key === ASSIGNMENT_FIX_STARTER_KEY_V1);
 
-function useAssignmentWindowRead(accountLifetime: ServerAccountScopeLifetime) {
+function useAssignmentWindowRead(accountLifetime: ServerAccountScopeLifetime, machineId: string | undefined) {
     const [read, setRead] = useState<Read>();
     const [attempt, retry] = useReducer(value => value + 1, 0);
     useEffect(() => {
@@ -44,7 +44,7 @@ function useAssignmentWindowRead(accountLifetime: ServerAccountScopeLifetime) {
         const publish = (outcome: Read['outcome']) => {
             if (!controller.signal.aborted && accountLifetime.isCurrent()) setRead({ lifetime: accountLifetime, outcome });
         };
-        void readAssignmentWindowSources(accountLifetime, controller.signal).then(
+        void readAssignmentWindowSources(accountLifetime, controller.signal, machineId).then(
             snapshot => publish({ kind: 'ready', snapshot }),
             failure => publish({ kind: 'failed', failure }),
         );
@@ -52,13 +52,13 @@ function useAssignmentWindowRead(accountLifetime: ServerAccountScopeLifetime) {
             retirement.dispose();
             controller.abort();
         };
-    }, [accountLifetime, attempt]);
+    }, [accountLifetime, machineId, attempt]);
     return { outcome: read?.lifetime === accountLifetime && accountLifetime.isCurrent() ? read.outcome : undefined, retry };
 }
 
 /** Mount only in the open window. Apply uses the ordinary Automation editor owners. */
-export function useAssignmentStartWindow(accountLifetime: ServerAccountScopeLifetime, agentTargetKey?: string) {
-    const { outcome, retry } = useAssignmentWindowRead(accountLifetime);
+export function useAssignmentStartWindow(accountLifetime: ServerAccountScopeLifetime, agentTargetKey?: string, readMachineId?: string) {
+    const { outcome, retry } = useAssignmentWindowRead(accountLifetime, readMachineId);
     const snapshot = outcome?.kind === 'ready' ? outcome.snapshot : undefined;
     const { serverId } = accountLifetime.scope;
     const accounts = useScopedConnectedAccounts(accountLifetime.scope, Boolean(snapshot?.sources.length));

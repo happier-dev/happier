@@ -4283,6 +4283,7 @@ export function createPluginSurfaceActionHostApi(input: Readonly<{
         surfaceContext: input.surfaceContext,
         ...(input.actionAccountLifetime ? { deviceScope: input.actionAccountLifetime.scope } : {}),
         accountLifetime: input.accountLifetime,
+        readMachineId: () => machineBindings.executionTarget?.machineId,
         mountSignal: input.resourceLifetimeSignal,
         ...(input.isCurrent ? { isCurrent: input.isCurrent } : {}),
         executeAction,

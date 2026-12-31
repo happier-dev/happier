@@ -51,6 +51,8 @@ type LocalHostHandlerInput = Readonly<{
     surfaceContext: PluginUiSurfaceContextV1;
     deviceScope?: ServerAccountScope;
     accountLifetime?: ServerAccountScopeLifetime;
+    /** The computer this mount currently runs its Actions on. */
+    readMachineId?: () => string | undefined;
     mountSignal?: AbortSignal;
     /** The bound controller remains the only mount-currentness owner. */
     isCurrent?: () => boolean;
@@ -115,7 +117,7 @@ export function createPluginSurfaceLocalHostHandlers(
                 if (request.payload !== undefined) return invalidPayload('assignment_start_payload_invalid');
                 const refusal = preflight(input, options, 'assignment_start_open_cancelled');
                 if (refusal) return refusal;
-                return input.accountLifetime && openAssignmentStart(input.accountLifetime)
+                return input.accountLifetime && openAssignmentStart(input.accountLifetime, input.readMachineId?.())
                     ? null : unavailable('assignment_start_open_unavailable');
             },
         } : {}),
