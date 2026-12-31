@@ -4,6 +4,7 @@ import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { normalizeBrowserAutomationLocator } from '@happier-dev/protocol/browser/automation/locators';
 import { BrowserCheckOutcomeV1Schema, BrowserCheckPayloadV1Schema } from '@happier-dev/protocol/browser/automation/v1';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { WorkspaceAddressV1Schema, type WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import type { WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
 import {
@@ -96,6 +97,8 @@ const rowLines = (side: string, row: ValueRow, source: unknown): readonly Techni
 export function readWorkflowActionStep(params: Readonly<{
   execution: WorkflowProgressEnvelopeV1['execution'] | undefined;
   result: JsonValue | undefined;
+  /** What the Account calls a checkout; without it, one reads as its folder. */
+  nameCheckout?: (address: WorkspaceAddressV1) => string;
 }>): WorkflowActionStepReading | null {
   const { execution, result } = params;
   if (execution?.kind !== 'action' || findActionSpec(execution.actionId) === undefined) return null;
@@ -121,10 +124,12 @@ export function readWorkflowActionStep(params: Readonly<{
     if (row.kind !== 'value' || row.valueFormat === 'confidential') continue;
     const script = actionId === PROJECT_SCRIPT_RUN_ACTION_ID_V1 && row.path === 'selection' && isRecord(input)
       ? readProjectScriptName(input.selection) : null;
-    const text = script ?? readRowText(row);
-    if (text === null) technicalLines.push(...rowLines('input', row, input));
+    const checkout = isRecord(input) ? WorkspaceAddressV1Schema.safeParse(input[row.path]).data : undefined;
+    const text = script ?? (checkout ? params.nameCheckout?.(checkout) ?? checkout.rootPath : readRowText(row));
+    // A checkout's exact address stays beside its name.
+    if (text === null || checkout) technicalLines.push(...rowLines('input', row, input));
     // The check's own words already say what the step was given.
-    else if (check === null) inputRows.push({ key: row.path, label: row.title, text });
+    if (text !== null && check === null) inputRows.push({ key: row.path, label: row.title, text });
   }
   return { check, result: readable, inputRows, technicalLines };
 }

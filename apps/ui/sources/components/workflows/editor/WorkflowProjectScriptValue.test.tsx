@@ -40,6 +40,8 @@ const { createWorkflowDefinitionFixture } = await import('@/dev/testkit/fixtures
 const PLACE = { machineId: 'machine-a', directory: '/repo' };
 const FIELD = 'editor-action-check-field-selection';
 const MENU = `${FIELD}-script`;
+const CHECKOUT_FIELD = 'editor-action-check-field-workspace';
+const CHECKOUT_MENU = `${CHECKOUT_FIELD}-checkout`;
 let homeId: string;
 let serverId: string;
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | null = null;
@@ -56,7 +58,7 @@ beforeEach(async () => {
     connection = await restoreServerAccountForTest({ serverUrl: 'https://step-script.test', accountId: 'account-a', serverIdentityId: 'srv_step_script',
         credentials: { token: createAccountTokenForTests('account-a', { currentAccount: true }) }, request: homes.request });
     applyProjectAccountRowsFixture(storage, { workspaceRefs: [['checkout-a', '/repo'], ['checkout-b', '/other']].map(([id, rootPath]) =>
-        WorkspaceRefV1WriteSchema.parse({ id, serverId, machineId: PLACE.machineId, rootPath, createdAtMs: 1 })) });
+        WorkspaceRefV1WriteSchema.parse({ id, serverId, machineId: PLACE.machineId, rootPath, createdAtMs: 1, lastOpenedAtMs: 1 })) });
 });
 afterEach(async () => {
     await standardCleanup();
@@ -94,9 +96,10 @@ async function openStep(input: WorkflowActionLeafV1['input']) {
     }
     const screen = await renderScreen(<Editor />);
     const menu = () => screen.findAllByType(DropdownMenu).find(node => node.props.testID === MENU);
+    const checkoutMenu = () => screen.findAllByType(DropdownMenu).find(node => node.props.testID === CHECKOUT_MENU);
     const titles = () => (menu()?.props.items as readonly { title: string }[] | undefined)?.map(item => item.title);
     const typed = () => screen.findAllByType(TextInput).find(node => node.props.testID === `${FIELD}-input-0-literal`);
-    return { screen, menu, titles, typed, onChange,
+    return { screen, menu, checkoutMenu, titles, typed, onChange,
         savedStep: () => buildWorkflowDefinitionCandidate({ ...draft, blocks: [saved] }).blocks[0] };
 }
 
@@ -155,4 +158,46 @@ it('lists a script chosen from the project\'s own files by its name', async () =
     const step = await openStep({ workspace: checkout('checkout-a', '/repo'), selection: { kind: 'literal', value: selection } });
     await vi.waitFor(() => expect(step.titles()).toEqual(['package.json#test', 'db:reset']));
     expect(step.onChange).not.toHaveBeenCalled();
+});
+
+it('chooses the Checkout of a step from the Account\'s own and keeps the script\'s name', async () => {
+    answerProjects();
+    const step = await openStep({ selection: named('db:reset') });
+    await vi.waitFor(() => expect(step.checkoutMenu()?.props.items).toHaveLength(2));
+    const other = step.checkoutMenu()!.props.items.find((item: { title: string }) => item.title === 'other');
+    expect(other.subtitle).toContain('/other');
+    await chooseDropdownMenuItem(step.screen, CHECKOUT_MENU, other.id);
+    expect(step.savedStep()).toMatchObject({ input: { selection: named('db:reset'), workspace: checkout('checkout-b', '/other') } });
+    // The other project has no such script, so the name stays and is offered beside the ones it has.
+    await vi.waitFor(() => expect(step.titles()).toEqual(['db:reset', 'docs:build']));
+});
+
+it('keeps a saved Checkout that the Account no longer lists', async () => {
+    answerProjects();
+    const workspace = checkout('gone', '/moved/away');
+    const step = await openStep({ workspace, selection: named('db:reset') });
+    await vi.waitFor(() => expect(step.checkoutMenu()?.props.items).toHaveLength(3));
+    const { items, selectedId } = step.checkoutMenu()!.props;
+    expect(items.find((item: { id: string }) => item.id === selectedId)?.title).toBe('/moved/away');
+    await act(async () => step.checkoutMenu()!.props.onOpenChange(true));
+    expect(step.onChange).not.toHaveBeenCalled();
+    expect(step.savedStep()).toMatchObject({ input: { workspace } });
+});
+
+it('types the address where no Checkout can be listed', async () => {
+    answerProjects();
+    storage.setState(state => ({ projectAccountRows: { ...state.projectAccountRows!, workspaceRefs: [] } }));
+    const step = await openStep({ selection: named('db:reset') });
+    await vi.waitFor(() => expect(step.screen.findByTestId(`${CHECKOUT_FIELD}-input-0-literal`)).not.toBeNull());
+    expect(step.checkoutMenu()).toBeUndefined();
+});
+
+it.each([
+    ['projects.script.run', 'checkout-a', '/repo', 'repo'], ['projects.inspect', 'checkout-b', '/other', 'other'], ['projects.inspect', 'gone', '/moved/away', '/moved/away'],
+] as const)('names the Checkout of %s in a Workflow that is only read: %s', async (actionId, id, rootPath, name) => {
+    const block: WorkflowActionLeafV1 = { kind: 'action', id: 'check', actionId, input: { workspace: checkout(id, rootPath) } };
+    const draft = buildWorkflowEditorDraftFromDefinition({ draftId: 'script', name: 'Check', definition: createWorkflowDefinitionFixture({ blocks: [block] }) });
+    const screen = await renderScreen(<WorkflowActionBlockEditor block={block} draft={draft} editable={false}
+        ordinal={1} total={1} actions={[]} onSelect={() => {}} testIDPrefix="editor" onChangeBlock={() => {}} />);
+    expect(screen.getTextContent(screen.findByTestId(`${CHECKOUT_FIELD}-value`)!)).toBe(name);
 });

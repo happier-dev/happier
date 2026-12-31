@@ -47,6 +47,15 @@ describe('what a built-in Action step was given and what came of it', () => {
     expect(reading?.inputRows.find(row => row.key === 'selection')?.text, JSON.stringify(reading)).toBe(name);
   });
 
+  it('names the checkout a step worked in, and keeps its exact address technical', () => {
+    const workspace = { serverId: 'home', workspaceId: 'checkout', machineId: 'machine', rootPath: '/repo' };
+    const read = (nameCheckout?: () => string) => readWorkflowActionStep({ execution: { kind: 'action', actionId: 'projects.inspect', localInputId: 'inspect-input',
+      actionRequestId: 'request-4', input: { workspace } }, result: undefined, nameCheckout });
+    expect(read(() => 'shop')?.inputRows.find(row => row.key === 'workspace')?.text).toBe('shop');
+    expect(read()?.inputRows.find(row => row.key === 'workspace')?.text).toBe('/repo');
+    expect(read()?.technicalLines.some(line => line.value === 'machine')).toBe(true);
+  });
+
   it('leaves a plugin Action to its own contract', () => {
     expect(readWorkflowActionStep({ execution: { kind: 'action', actionId: 'acme.tracker/issues.read', localInputId: 'lookup-input', actionRequestId: 'request-2', input: { id: '7' } }, result: { title: 'Broken' } })).toBeNull();
   });

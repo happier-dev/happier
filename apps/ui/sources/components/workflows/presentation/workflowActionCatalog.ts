@@ -6,6 +6,7 @@ import { ActionJsonSchemaProjectionError, zodSchemaToJsonSchemaObject } from '@h
 import { resolveWorkflowActionInputV1, serializeActionSpec } from '@happier-dev/protocol/actions/actionCatalog';
 import { deriveActionInputHints } from '@happier-dev/protocol/actions/schemaInputHints';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { readPluginActionApprovalScopeSubjectKindV1 } from '@happier-dev/protocol/plugins/actions/approvalScope';
@@ -27,6 +28,8 @@ export type WorkflowActionSpec = Readonly<Pick<ActionSpec, 'title' | 'descriptio
     initialInput?: Readonly<Record<string, JsonValue>>;
     /** Host textarea fields whose Workflow input schema describes a string. */
     stringTextareaFields?: ReadonlySet<string>;
+    /** Fields whose schema is a checkout's address: chosen from the Account's checkouts, never typed. */
+    checkoutFields?: ReadonlySet<string>;
     icon?: IconName;
     sourceLabel?: string;
     /** One malformed declaration stays visible without taking down the editor. */
@@ -69,6 +72,18 @@ export function isActionOperandSubject(
 function readPrimaryOperand(automation: ActionDiscoveryDefinitionSummaryV1['automation'] | undefined): WorkflowActionOperand | undefined {
     const kind = automation?.primarySubject?.kind;
     return kind === undefined || kind === 'plugin' ? undefined : { kind: { kind } as AutomationSubjectKind };
+}
+
+const CHECKOUT_ADDRESS: WorkspaceAddressV1 = { serverId: 'home', workspaceId: 'checkout', machineId: 'computer', rootPath: '/folder' };
+
+/** The input fields that take a checkout's address and nothing looser, as the Action's own schema decides. */
+function readCheckoutFields({ inputSchema, inputHints }: Pick<ActionSpec, 'inputSchema' | 'inputHints'>): ReadonlySet<string> {
+    const shape = 'shape' in inputSchema ? inputSchema.shape as Readonly<Record<string, Pick<ActionSpec['inputSchema'], 'safeParse'>>> : {};
+    return new Set(inputHints?.fields.flatMap(({ path, widget }) => {
+        const schema = widget === 'json' ? shape[path] : undefined;
+        return schema?.safeParse(CHECKOUT_ADDRESS).success
+            && Object.keys(CHECKOUT_ADDRESS).every(part => !schema.safeParse({ ...CHECKOUT_ADDRESS, [part]: undefined }).success) ? [path] : [];
+    }));
 }
 
 const formHydrators = new WeakMap<WorkflowActionSpec, () => WorkflowActionSpec>();
@@ -153,7 +168,9 @@ export function projectWorkflowHostActionSpecs(specs: readonly ActionSpec[], sel
                 ? new Set(deriveActionInputHints(zodSchemaToJsonSchemaObject(inputSchema, { target: 'draft-7', reused: 'ref', unrepresentable: 'any' }), undefined, false)
                     ?.fields.filter(field => field.widget === 'text' || field.widget === 'url' || field.widget === 'select').map(field => field.path))
                 : undefined;
+            const checkoutFields = readCheckoutFields({ inputSchema, inputHints: hints });
             return { ...presentation, ...described(resolveActionDescription(spec)),
+                ...(checkoutFields.size === 0 ? {} : { checkoutFields }),
                 ...(hints === undefined ? {} : { inputHints: localizeBuiltinInputHints(hints) }),
                 ...(stringTextareaFields === undefined ? {} : { stringTextareaFields }),
                 ...(initialInput === undefined ? {} : { initialInput }) };

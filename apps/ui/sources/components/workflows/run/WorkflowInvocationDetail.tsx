@@ -7,6 +7,7 @@ import { HappierPressable, HAPPIER_PRESS_FEEDBACK_V1 } from '@happier-dev/plugin
 import { View } from 'react-native';
 import { sameStrictJsonValue, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { isRecord } from '@happier-dev/protocol/common/records';
+import { WorkspaceAddressV1Schema } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { resolveApprovalPresentationInput } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 
@@ -47,6 +48,7 @@ import { TechnicalDetailsDisclosure, type TechnicalDetailsLine } from '@/compone
 import { CountedDisclosureItem } from '@/components/ui/lists/CountedDisclosureItem';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import type { WorkflowValuePresentationContext } from '../presentation/workflowValuePresentation';
+import { useCheckoutName } from '@/components/projects/useAccountCheckouts';
 import { readWorkflowActionStep, type WorkflowCheckReading } from '../presentation/workflowActionStepReading';
 import { describeExperimentReadingProblem } from '@/components/experiments/experimentCopy';
 import { createExperimentNumberFormat } from '@/components/experiments/experimentUnits';
@@ -288,10 +290,12 @@ export function WorkflowInvocationDetail(props: WorkflowInvocationDetailProps): 
     const execution = props.progress?.execution;
     const answeredBy = useAnsweredByLabel(props.progress?.review?.resultSource);
     const recordedResult = props.finalResult != null ? props.finalResult.value : props.progress?.result;
+    const namesCheckout = execution?.kind === 'action' && isRecord(execution.input) && Object.values(execution.input).some(value => WorkspaceAddressV1Schema.safeParse(value).success);
+    const nameCheckout = useCheckoutName(namesCheckout);
     // A Machine setup step shows its own software instead; a result shown above stays out of the pane altogether.
     const actionStep = React.useMemo(() => props.machineSetupStep === true || props.progress === null || props.progress.input !== undefined ? null
-        : readWorkflowActionStep({ execution: props.progress.execution, result: props.resultShownAbove === true ? undefined : props.progress.result }),
-    [props.machineSetupStep, props.progress, props.resultShownAbove]);
+        : readWorkflowActionStep({ execution: props.progress.execution, result: props.resultShownAbove === true ? undefined : props.progress.result, nameCheckout }),
+    [nameCheckout, props.machineSetupStep, props.progress, props.resultShownAbove]);
     const visibleResult = actionStep !== null && recordedResult !== undefined && props.progress?.result !== undefined
         && sameStrictJsonValue(recordedResult, props.progress.result) ? actionStep.result : recordedResult;
     const reportText = readWorkflowReturnedResultTextV1(visibleResult);

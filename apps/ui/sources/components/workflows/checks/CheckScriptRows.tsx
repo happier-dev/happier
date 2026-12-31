@@ -1,19 +1,14 @@
 import * as React from 'react';
-import { projectProjectListV1 } from '@happier-dev/protocol/workspaces';
-import { workspaceAddressFromRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
-import { isManagedWorkspaceRefV2, type WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 
 import { openProjectScriptPicker } from '@/components/projects/projectSetup/ProjectScriptPicker';
 import { readProjectManifestInEffect } from '@/components/projects/projectSetup/projectEffectiveDefinition';
 import { projectScriptRowKey, useProjectScriptRun } from '@/components/projects/projectSetup/projectScriptRuns';
-import { projectDefinitionInspectionKey, useProjectDefinitionInspection } from '@/components/projects/projectSetup/useProjectDefinitionInspection';
+import { useProjectDefinitionInspection } from '@/components/projects/projectSetup/useProjectDefinitionInspection';
 import { readReportingScripts, readScriptRunReading, useProjectScriptReading } from '@/components/projects/projectSetup/useProjectScriptReading';
-import { usePresentedProjectPicker } from '@/components/projects/useProjectPickerOptions';
+import { useAccountCheckouts, type AccountCheckout } from '@/components/projects/useAccountCheckouts';
 import { describeScriptReadingProblem, SessionGoalScriptReadingLine } from '@/components/sessions/workState/SessionGoalScriptConditions';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useServerCredentialAccountScopeBindings, type ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
-import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
-import { useProjectOrganizations, useWorkspaceRefs } from '@/sync/domains/state/storage';
 import { useServerScopedMachineLabel } from '@/sync/store/hooks';
 import { t } from '@/text';
 import { formatRelativeTime } from '@/utils/time/formatShortRelativeTime';
@@ -25,31 +20,24 @@ import type { ScriptCheckReading } from './ScriptCheckSheet';
 
 const n = 'projects.deployments.monitoring.metric' as const;
 
-type Checkout = Readonly<{ key: string; workspace: WorkspaceAddressV1; project: string }>;
-type ReportingScript = Readonly<{ key: string; checkout: Checkout; name: string }>;
+type ReportingScript = Readonly<{ key: string; checkout: AccountCheckout; name: string }>;
 
 /** Each Project of this Account once per computer; its other working copies declare the same scripts. */
-function useCheckouts(serverId: string): readonly Checkout[] {
-    const { projects } = usePresentedProjectPicker(true);
-    const workspaceRefs = useWorkspaceRefs();
-    const organizations = useProjectOrganizations();
+function useCheckouts(serverId: string): readonly AccountCheckout[] {
+    const { checkouts } = useAccountCheckouts(serverId);
     return React.useMemo(() => {
-        const names = new Map(projects.map(({ projectKey, label }) => [projectKey, label]));
         const seen = new Set<string>();
-        return projectProjectListV1({ serverId, workspaceRefs: workspaceRefs ?? [], organizations, listing: 'listed',
-            normalizeServerId: resolveServerProfileScopeIdForIdentifier }).items.flatMap(({ ref, project }): Checkout[] => {
-            if (isManagedWorkspaceRefV2(ref)) return [];
-            const place = JSON.stringify([project.projectKey, ref.machineId]);
-            if (seen.has(place)) return [];
+        return checkouts.filter(({ projectKey, workspace }) => {
+            const place = JSON.stringify([projectKey, workspace.machineId]);
+            if (seen.has(place)) return false;
             seen.add(place);
-            const workspace = workspaceAddressFromRefV1(ref);
-            return [{ key: projectDefinitionInspectionKey(workspace), workspace, project: names.get(project.projectKey) ?? project.projectKey }];
+            return true;
         });
-    }, [serverId, projects, workspaceRefs, organizations]);
+    }, [checkouts]);
 }
 
 /** Reads which scripts one checkout declares. A computer that can't be reached offers none. */
-function CheckoutScripts(props: Readonly<{ checkout: Checkout; binding: ServerCredentialAccountScopeBinding | null;
+function CheckoutScripts(props: Readonly<{ checkout: AccountCheckout; binding: ServerCredentialAccountScopeBinding | null;
     onScripts: (key: string, names: readonly string[]) => void }>) {
     const { checkout, binding, onScripts } = props;
     const { read } = useProjectDefinitionInspection(checkout.workspace, binding);

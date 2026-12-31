@@ -8,7 +8,7 @@ import { REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionI
 import { parseBackendTargetKeyV2, readBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEWS_PLUGIN_ID } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
-import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
+import { projectNativeJsonValueForTransport, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/invocation';
 import { projectReviewRunnerOptionContextV1, readReviewEngineOptionsV1, ReviewEngineInputSchema, ReviewEngineInputsSchema,
     ReviewEngineReviewerSelectionV1Schema, ReviewReviewerSelectionV1Schema,
@@ -61,6 +61,7 @@ import { formatNotificationSendTo, useNotificationSendToChoice } from '../trigge
 import { choosesWorkflowSeriesView, WORKFLOW_SERIES_VIEW_FIELDS, WorkflowSeriesViewField } from './WorkflowSeriesViewField';
 import { WorkflowDataViewValue } from './WorkflowDataViewValue';
 import { WorkflowDatabaseTargetValue } from './WorkflowDatabaseTargetValue';
+import { WorkflowCheckoutField, WorkflowCheckoutValue } from './WorkflowCheckoutValue';
 import { WorkflowProjectScriptValue } from './WorkflowProjectScriptValue';
 import { readProjectScriptName } from '@/components/projects/projectSetup/projectScriptPresentation';
 
@@ -457,6 +458,7 @@ export function WorkflowActionBlockEditor(props: Readonly<{
                 const fieldId = `${rowPrefix}-field-${row.key}`;
                 const choosesSavedView = readsSavedView && row.key === 'artifactId';
                 const choosesScript = block.actionId === PROJECT_SCRIPT_RUN_ACTION_ID_V1 && row.key === 'selection';
+                const choosesCheckout = spec?.checkoutFields?.has(row.key) === true;
                 const literalOnly = isWorkflowActionLiteralFieldV1(block.actionId, row.key);
                 const databaseTarget = isDatabaseTargetField(row);
                 const digestInput = readBoardDigestNamedInput(block.actionId, row.key);
@@ -470,7 +472,7 @@ export function WorkflowActionBlockEditor(props: Readonly<{
                         && (isPluginAction || spec?.stringTextareaFields?.has(row.key) === true));
                 const holdsSeveral = takesOneValue && binding !== undefined && binding.kind !== 'text' && binding.kind !== 'list'
                     && binding.kind !== 'object' && binding.kind !== 'origin_session_id' && workflowValueHoldsSeveral(props.draft, binding);
-                const unsetLabel = (choosesConnection || choosesSavedView || isSavedQueryField(row.key)) && editable ? t('common.choose') : row.hint?.unsetLabel;
+                const unsetLabel = (choosesConnection || choosesCheckout || choosesSavedView || isSavedQueryField(row.key)) && editable ? t('common.choose') : row.hint?.unsetLabel;
                 // A field with a declared default has nothing to clear to: an emptied choice is the default again.
                 // A switch that can only be on is no longer set once it is off.
                 const bindLiteral = (next: unknown) => choosesSendTo ? chooseSendTo(next) : optionalGroup !== undefined ? bindGroup(row.key, next, optionalGroup) : setBinding(row.key, row.hint?.widget === 'boolean' && next === undefined || unsetLabel !== undefined && (next === undefined || (Array.isArray(next) && next.length === 0) || (typeof next === 'string' && next.trim() === ''))
@@ -493,6 +495,9 @@ export function WorkflowActionBlockEditor(props: Readonly<{
                     if (choosesScript) return (value: unknown) => (
                         <WorkflowProjectScriptValue value={value} checkout={block.input.workspace} composerScope={props.composerScope}
                             label={row.label} onChange={patchLiterals} testID={fieldId} />
+                    );
+                    if (choosesCheckout) return (value: unknown, onChange: (next: unknown) => void) => (
+                        <WorkflowCheckoutField value={value as JsonValue} label={row.label} onChange={onChange} testID={fieldId} />
                     );
                     const hint = row.hint;
                     const fields = row.nestedFields ?? (hint === null || hint.widget === 'json' ? undefined : [
@@ -545,6 +550,7 @@ export function WorkflowActionBlockEditor(props: Readonly<{
                             if (fixedConnection) return <WorkflowDatabaseTargetValue value={value} machineId={catalogScope.machineId} />;
                             if (choosesSavedView && typeof value === 'string') return <WorkflowDataViewValue artifactId={value} />;
                             if (choosesScript) return readProjectScriptName(value);
+                            if (choosesCheckout) return <WorkflowCheckoutValue value={value} />;
                             if (digestInput !== null) return <BoardDigestInputText name={digestInput} input={literalInput} />;
                             // A declared execution value reads in words even where the spec's
                             // static option label is the wire value (`read_only`).
