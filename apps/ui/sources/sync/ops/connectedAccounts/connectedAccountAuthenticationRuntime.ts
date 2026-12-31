@@ -70,6 +70,11 @@ export async function createUiConnectedAccountAuthenticationRuntime(input: Reado
     });
     const mode = (modeId: string) => input.declaration.descriptor.authentication.modes.find(value => value.id === modeId);
     const enrollTyped = (modeId: string) => broker && input.declaration.hostedBrokerManualModeIds?.includes(modeId) ? broker : null;
+    const hostedOAuthOrigin = (modeId: string) => {
+        const runtimeMode = input.selected.runtime.authentication.modes[modeId];
+        return runtimeMode?.kind === 'oauthAuthorizationCode' ? runtimeMode.hostedAuthorizationOrigin : undefined;
+    };
+    const usesBroker = (modeId: string) => broker !== null && (enrollTyped(modeId) !== null || Boolean(hostedOAuthOrigin(modeId)));
     const brokerConfiguration = async (modeId: string, admitted: Extract<ConnectedAccountAttemptConfigurationAdmission, { status: 'ready' }>) => {
         const secretFields = mode(modeId)?.configuration?.fields.filter(field => field.secret) ?? [];
         const entries = await Promise.all(secretFields.map(async field =>
@@ -131,7 +136,9 @@ export async function createUiConnectedAccountAuthenticationRuntime(input: Reado
             return result.ok ? result.value : null;
         },
     };
+    let disposed = false;
     const configuration = createConnectedAccountConfigurationOwner({ read, replace,
+        retainAttemptSecretsInMemory: usesBroker,
         async readPublicOAuthClient(request, options) {
             const snapshot = await getServerFeaturesSnapshot({ serverId: account.serverId,
                 signal: options?.signal ?? registration.lifecycle.signal });
@@ -142,7 +149,7 @@ export async function createUiConnectedAccountAuthenticationRuntime(input: Reado
             secretRefs: request.currentSecretRefs, secretValues: request.secretValues } }),
         destroyAttempt: attemptConfigurations.destroy,
         secrets,
-        isRuntimeCurrent: () => registration.lifecycle.isCurrent(),
+        isRuntimeCurrent: () => !disposed && registration.lifecycle.isCurrent(),
     });
     const invoke: Parameters<typeof createConnectedAccountAuthenticationAttemptOwner>[0]['runtime']['invoke'] = async invocation => {
         const cancellation = mergeAbortSignals([registration.lifecycle.signal, invocation.signal]);
@@ -198,8 +205,7 @@ export async function createUiConnectedAccountAuthenticationRuntime(input: Reado
                 const descriptor = mode(request.modeId);
                 const runtimeMode = input.selected.runtime.authentication.modes[request.modeId];
                 if (!descriptor || !runtimeMode) throw new ConnectedAccountAuthenticationModeUnavailableError();
-                if (binding.kind !== 'none' && binding.cloud && !enrollTyped(request.modeId) && (!broker
-                    || runtimeMode.kind !== 'oauthAuthorizationCode' || !runtimeMode.hostedAuthorizationOrigin)
+                if (binding.kind !== 'none' && binding.cloud && !usesBroker(request.modeId)
                     && (await persistence.content.resolveAccountMode()) === 'plain') {
                     // The same sign-in works once the Account is encrypted; the other causes of this code don't change with it.
                     return connectedAccountBrokerFailure('broker_signer_unavailable', { phase: 'connected_account.admission',
@@ -214,8 +220,7 @@ export async function createUiConnectedAccountAuthenticationRuntime(input: Reado
         },
         ...(broker ? {
             async beginInstalledOAuth({ admission, ref, configuration: admitted, expectedCredentialRevision, expectedConfigurationRevision }) {
-                const mode = input.selected.runtime.authentication.modes[admission.modeId];
-                const authorizeOrigin = mode?.kind === 'oauthAuthorizationCode' ? mode.hostedAuthorizationOrigin : undefined;
+                const authorizeOrigin = hostedOAuthOrigin(admission.modeId);
                 if (!authorizeOrigin) return null;
                 return broker.begin({
                     ref, modeId: admission.modeId, authorizeOrigin, ...await brokerConfiguration(admission.modeId, admitted),
@@ -237,12 +242,11 @@ export async function createUiConnectedAccountAuthenticationRuntime(input: Reado
             },
         },
     });
-    let disposed = false;
     const dispose = () => {
         if (disposed) return;
         disposed = true;
         registration.lifecycle.signal.removeEventListener('abort', dispose);
-        attempts.dispose(); account.dispose();
+        attempts.dispose(); configuration.dispose(); account.dispose();
     };
     registration.lifecycle.signal.addEventListener('abort', dispose, { once: true });
     if (registration.lifecycle.signal.aborted) dispose();

@@ -25,7 +25,7 @@ import { revokeMachineInTx } from '@/app/machines/machineMutations';
 import { expireAutomaticMachineRestart, readManagedRepairReturn } from '@/app/machines/machineAutomaticRestart';
 import { parseStoredMaintenancePolicy } from '@/app/machines/machineMaintenancePolicy';
 import { executeManagedRepairAction } from '@/app/machines/managed/managedRepairActions';
-import { beginManagedRepairSetup, finishManagedRepairSetup } from '@/app/machines/managed/managedRepairCustody';
+import { prepareSignedManagedRepairSetupFixture } from '@/app/machines/managed/managedRepairSetup.testkit';
 import { managedServerEnrollmentKey, setManagedServerEnrollmentInTx } from '@/app/plans/accountPlanEntitlement';
 import { createMachinePresenceDeadlineOwner, recordMachineDisconnect, resolvePresenceTimeoutConfig, stopLocalMachinePresenceTimeout } from '@/app/presence/timeout';
 import { db } from '@/storage/db';
@@ -81,17 +81,11 @@ async function installRepair(accountId: string, serviceRestart: 'automatic' | 'a
     const prepare = async () => {
         const input = { ...request, address, port: 2222 };
         ssh.command.mockResolvedValue(successfulSsh);
-        const begun = await beginManagedRepairSetup(input);
-        if (!begun.ok) throw new Error(begun.error);
-        const body = { ...begun.setup, hostKey: begun.setup.publicKey };
-        const proof = signMachineInstallationProof({
-            privateKey: keys.secretKey,
-            payload: { version: 1, installationId, machineId, accountId,
-                machineRepairSetup: { requestBodyDigest: computeMachineRepairSetupReceiptDigestV1(body) } },
-        });
+        const finish = await prepareSignedManagedRepairSetupFixture(input,
+            { accountId, installationId, privateKey: keys.secretKey });
         return async () => {
             ssh.remote.mockResolvedValueOnce(successfulSsh);
-            expect(await finishManagedRepairSetup({ ...input, receipt: { body, proof } })).toMatchObject({ ok: true });
+            expect(await finish()).toMatchObject({ ok: true });
             ssh.remote.mockClear();
         };
     };
@@ -202,6 +196,7 @@ it.each(['https://home.example.test', 'https://api.happier.dev', 'https://api-al
         expect(completed.json()).toMatchObject({ ok: true });
         ssh.remote.mockClear();
     } finally { await f.app.close(); }
+    vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', 'https://private-broker.example.test');
     ssh.remote.mockResolvedValue({ ...successfulSsh, stdout: bootReply });
     await observe(startAt, 2);
     expect(commands()).toEqual([]);
@@ -383,6 +378,10 @@ it.each([{ name: 'inactive', status: 43 }, { name: 'unknown', status: 1 }])(
 it('allows explicit repair outside the window with grants off and fences only a running SSH command', async () => {
     vi.useFakeTimers({ toFake: ['Date'], now: startAt });
     const source = await installRepair(await newAccount(), 'off');
+    vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', 'https://private-broker.example.test');
+    vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN', 'fixture-routing-token');
+    await expect(executeManagedRepairAction(MACHINE_REPAIR_ACTION_IDS_V1.get, source.request))
+        .resolves.toEqual({ ok: true, value: { state: 'ready' } });
     const machine = await db.machine.findUniqueOrThrow({ where: { id: source.machineId }, select: { maintenancePolicyV1: true } });
     const policy = parseStoredMaintenancePolicy(machine.maintenancePolicyV1);
     await db.machine.update({ where: { id: source.machineId }, data: {

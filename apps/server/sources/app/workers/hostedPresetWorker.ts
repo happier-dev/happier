@@ -69,7 +69,8 @@ import {
     type PrivateProvisionBrokerOperationCompletionV1,
     type PrivateProvisionBrokerOperationRequestV1,
 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
-import { readPrivateDeploymentBrokerOrigin, submitPrivateBrokerRequest, submitPrivateBrokerRequestWithStatus } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
+import { isHappierCloudCredentialDeployment } from '@/app/serverUrls/effectiveServerUrls';
+import { submitPrivateBrokerRequest, submitPrivateBrokerRequestWithStatus } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 import { BROKER_JOBS_PATH_V1, BrokerJobSuccessV1Schema } from '@happier-dev/protocol/broker/brokerJobV1';
 import type { BrokerScheduledJobV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { BROKER_RENTAL_SCHEDULED_COMPLETE_PATH_V1, BrokerRentalScheduledDeliveryV1Schema,
@@ -1616,7 +1617,7 @@ export function createHostedPresetSandboxProvisioner(options: Readonly<{
             pluginId: launch.provider.pluginId, localId: launch.provider.localId, credentialRef,
         });
         const restrictedServer = target.transport === 'ssh' && escrow !== undefined && escrow !== null;
-        if (restrictedServer && readPrivateDeploymentBrokerOrigin(env)) {
+        if (restrictedServer && isHappierCloudCredentialDeployment(env)) {
             throw new ManagedMachineNativeRefusal('automation_hosted_escrow_not_supported');
         }
         const { PLUGIN: plugin } = provider;

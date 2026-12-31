@@ -15,7 +15,7 @@ import { deriveDeploymentTargetLinkIdV1, DeploymentHostedStopIntentV1Schema, pro
 import { createDeploymentSecretsSavedForRefusalV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { prepareInstalledBrokerPress, signInstalledDeploymentTargetClaim, verifyInstalledDeploymentTargetClaim, type InstalledBrokerJobAuthority, type SelectedBrokerEntry } from '@/sync/ops/actions/actionAccountAutomationArming';
 import { resolveUiDeploymentBrokerCustody } from '@/sync/ops/connectedAccounts/connectedAccountBroker';
-import { openOwnedDeploymentSavedSecretBrokerEntry, readOwnedDeploymentSavedSecretBrokerEntry } from '@/sync/ops/settings/deploymentSavedSecretBroker';
+import { openOwnedDeploymentSavedSecretBrokerEntry, readHostedDeploymentSavedSecretCustody, readOwnedDeploymentSavedSecretBrokerEntry } from '@/sync/ops/settings/deploymentSavedSecretBroker';
 import type { ArtifactHttpReadV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { DeploymentObservationGetInputV1Schema, DeploymentEnvironmentListInputV1Schema, DeploymentEnvironmentListResultV1Schema, DeploymentEnvironmentListWithArtifactsInputV1Schema,
     DeploymentEnvironmentListWithArtifactsResultV1Schema,
@@ -682,14 +682,17 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
         return { ok: true as const, machineId: current.environment.controllerMachineId };
     };
     type CurrentEnvironment = Extract<ReturnType<typeof DeploymentEnvironmentGetResultV1Schema.parse>, { ok: true }>;
-    type VariablesBroker = Extract<ReturnType<typeof resolveUiDeploymentBrokerCustody>, { kind: 'bound' }>['broker'];
+    type VariablesCustody = Exclude<ReturnType<typeof resolveUiDeploymentBrokerCustody>, { kind: 'unbound' }>;
+
+    function canSignHostedVariables(context: ActionExecutorContext): boolean {
+        const caller = readInitiatingActionCallerV1(context.actionCaller);
+        return readInstalledBrokerClient() !== null && account.credentialAuthorityKind === 'account'
+            && context.authority === 'present_user' && !context.agentAuthoredContent && (!caller || caller.kind === 'host');
+    }
 
     function resolveHostedVariablesCustody(context: ActionExecutorContext) {
         const custody = resolveUiDeploymentBrokerCustody(account, context.signal);
-        if (custody.kind === 'none') return { ok: true as const, custody };
-        const caller = readInitiatingActionCallerV1(context.actionCaller);
-        if (custody.kind === 'unbound' || readInstalledBrokerClient() === null || account.credentialAuthorityKind !== 'account'
-            || context.authority !== 'present_user' || context.agentAuthoredContent || caller && caller.kind !== 'host') {
+        if (custody.kind === 'unbound' || (custody.kind === 'bound' && custody.cloud && !canSignHostedVariables(context))) {
             return failure('broker_signer_unavailable');
         }
         return { ok: true as const, custody };
@@ -713,13 +716,20 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
         return { ok: true as const, claim, pin, target: `${pluginId}/${link.targetKind}`, targetLocalId: localId };
     }
 
-    async function prepareHostedVariablesBrokerTarget(broker: VariablesBroker, current: CurrentEnvironment,
+    async function prepareHostedVariablesTarget(custody: VariablesCustody, current: CurrentEnvironment,
         link: CurrentEnvironment['targetLinks'][number], context: ActionExecutorContext, serverId: string) {
-        const { environment } = current;
-        if (environment.owner.kind !== 'account' || environment.owner.accountId !== account.accountId) return failure('deployment_access_denied');
         const selection = await readHostedVariableTarget(link, context);
         if (!selection.ok) return selection;
         const { claim, target, targetLocalId, pin } = selection;
+        const held = await readHostedDeploymentSavedSecretCustody(account, pin, context.signal);
+        if (custody.kind === 'none') {
+            return held.kind === 'broker' ? failure('unsupported_action') : { ok: true as const, brokerTarget: null };
+        }
+        const { environment } = current;
+        if (environment.owner.kind !== 'account' || environment.owner.accountId !== account.accountId) return failure('deployment_access_denied');
+        if (held.kind === 'home' && !custody.cloud) return { ok: true as const, brokerTarget: null };
+        if (held.kind !== 'broker' || (!custody.cloud && !canSignHostedVariables(context))) return failure('broker_signer_unavailable');
+        const { broker } = custody;
         const authority = await broker.authority();
         if (!authority.encryptionMode) return failure('broker_signer_unavailable');
         const verified = await verifyInstalledDeploymentTargetClaim(authority, {
@@ -727,15 +737,13 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
         }, claim.targetClaim);
         if (verified === null) return failure('broker_signer_unavailable');
         if (!verified) return createDeploymentSecretsSavedForRefusalV1('target');
-        const credential = await readOwnedDeploymentSavedSecretBrokerEntry(account, pin, context.signal);
-        if (!credential) return failure('broker_signer_unavailable');
         const operands = {
             ...projectHostedDeploymentRoleAddressV1({ serverId, environmentId: environment.id, environmentRevision: environment.revision,
                 targetLinkId: link.id, targetLinkRevision: link.revision, claim }),
             owned: claim.ownedVariables ?? [],
         };
-        return { ok: true as const, authority, mode: authority.encryptionMode, credential,
-            input: { target, operands, credentialEntryDigest: credential.entryDigest } };
+        return { ok: true as const, brokerTarget: { pin: broker.pin, authority, mode: authority.encryptionMode, credential: held.entry,
+            input: { target, operands, credentialEntryDigest: held.entry.entryDigest } } };
     }
 
     async function readHostedVariables(input: ReturnType<typeof DeploymentObservationGetInputV1Schema.parse>,
@@ -748,11 +756,13 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
         const target = current.targetLinks.find(link => link.id === input.targetLinkId);
         if (!target) return failure('unsupported_action');
         const address = { serverId: account.serverIdentityId ?? input.serverId, environmentId: input.environmentId, targetLinkId: target.id };
-        const prepared = await prepareHostedVariablesBrokerTarget(custody.broker, current, target, context, address.serverId);
+        const prepared = await prepareHostedVariablesTarget(custody, current, target, context, address.serverId);
         if (!prepared.ok) return prepared;
-        const brokerJob = await prepareInstalledBrokerPress(prepared.authority, {
-            ...custody.broker.pin, entries: [prepared.credential], actionId, operationId: context.actionRequestId ?? undefined,
-            input: projectNativeJsonValueForTransport(DeploymentBrokerVariablesInputV1Schema.parse({ ...prepared.input, role: 'variables.read' })),
+        const { brokerTarget } = prepared;
+        if (!brokerTarget) return storage(actionId, input, context);
+        const brokerJob = await prepareInstalledBrokerPress(brokerTarget.authority, {
+            ...brokerTarget.pin, entries: [brokerTarget.credential], actionId, operationId: context.actionRequestId ?? undefined,
+            input: projectNativeJsonValueForTransport(DeploymentBrokerVariablesInputV1Schema.parse({ ...brokerTarget.input, role: 'variables.read' })),
         });
         if (!brokerJob) return failure('broker_signer_unavailable');
         const bound = bindHomeDomainHttpRequestV1({
@@ -798,15 +808,11 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
                 : { variables: [], variableSecrets: [], referencedSavedSecretRevisions: [] });
         }
 
-        let brokerTarget: Extract<Awaited<ReturnType<typeof prepareHostedVariablesBrokerTarget>>, { ok: true }> | undefined;
-        if (custody.kind === 'bound') {
-            const prepared = await prepareHostedVariablesBrokerTarget(custody.broker, current, target, context, address.serverId);
-            if (!prepared.ok) return prepared;
-            brokerTarget = prepared;
-        } else {
-            const selected = await readHostedVariableTarget(target, context);
-            if (!selected.ok) return selected;
-            if (await readOwnedDeploymentSavedSecretBrokerEntry(account, selected.pin, context.signal)) return failure('unsupported_action');
+        const prepared = await prepareHostedVariablesTarget(custody, current, target, context, address.serverId);
+        if (!prepared.ok) return prepared;
+        const { brokerTarget } = prepared;
+        if (custody.kind === 'bound' && !brokerTarget && await account.resolveAccountMode(context.signal) !== 'plain') {
+            return failure('unsupported_action');
         }
         const artifact = await account.readArtifactContent(current.environment.contentArtifactId, {
             includeAssociatedContentOpener: true, signal: context.signal,
@@ -850,7 +856,7 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
         }
         const sealed = { variables, providerVariables: input.providerVariables, variableSecrets };
         const referencedSavedSecretRevisions = captureDeploymentBindingSavedSecretRevisionsV1(bindings);
-        if (custody.kind !== 'bound' || !brokerTarget) return send({ ...sealed, referencedSavedSecretRevisions });
+        if (!brokerTarget) return send({ ...sealed, referencedSavedSecretRevisions });
 
         const candidate = await account.createArtifactDocument({
             header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: opened.title },
@@ -860,10 +866,10 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
         const preparedArtifact = { contentArtifactId: candidate.artifactId, contentHeaderVersion: candidate.revision.headerVersion,
             contentBodyVersion: candidate.revision.bodyVersion };
         const brokerJob = await prepareInstalledBrokerPress(brokerTarget.authority, {
-            ...custody.broker.pin, actionId, operationId: address.actionOperationId, entries: [brokerTarget.credential, ...selectedEntries],
+            ...brokerTarget.pin, actionId, operationId: address.actionOperationId, entries: [brokerTarget.credential, ...selectedEntries],
             input: projectNativeJsonValueForTransport(DeploymentBrokerVariablesInputV1Schema.parse({ ...brokerTarget.input,
                 role: 'variables.sync', preparedArtifact, referencedSavedSecretRevisions, savedSecretEntries })),
-            seal: { wrappingKey: custody.broker.pin.wrappingKey, value: projectNativeJsonValueForTransport(
+            seal: { wrappingKey: brokerTarget.pin.wrappingKey, value: projectNativeJsonValueForTransport(
                 DeploymentBrokerVariablesSealedInputV1Schema.parse(sealed)) },
         });
         return brokerJob ? send({ broker: true, brokerJob }) : failure('broker_signer_unavailable');

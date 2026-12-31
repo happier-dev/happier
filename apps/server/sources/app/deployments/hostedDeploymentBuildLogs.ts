@@ -8,13 +8,13 @@ import { readPlatformDeploymentTarget, runPlatformTargetRole } from '@/app/worke
 import { inTx } from '@/storage/inTx';
 import { deploymentFailure, type DeploymentAuthentication } from './deploymentAdmission';
 import { admitHostedDeploymentReceiptReadInTx } from './hostedDeploymentReceiptRead';
-import { isPrivateDeploymentBrokerConfigured } from './privateBroker/submitPrivateBrokerOperation';
+import { readDeploymentCredentialCustody } from './privateBroker/submitPrivateBrokerOperation';
 
 type Input = Extract<DeploymentLogsReadInputV1, { kind: 'build' }>;
 
 export async function readHostedDeploymentBuildLogs(accountId: string, authentication: DeploymentAuthentication,
     input: Input, requestId: string, signal: AbortSignal) {
-    if (isPrivateDeploymentBrokerConfigured() || input.machineId !== undefined || input.installationId !== undefined) {
+    if (readDeploymentCredentialCustody() === 'broker' || input.machineId !== undefined || input.installationId !== undefined) {
         return deploymentFailure('unsupported_action');
     }
     const { serverId, environmentId, deploymentId, cursor, ref, tail } = input;

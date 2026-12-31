@@ -55,14 +55,30 @@ type BrokerSavedSecretPin = Readonly<{
     consent?: BrokerHostedSavedSecretConsentV1 | null;
 }>;
 
-/** Open the selected owner's entry without disclosing the provider value to the caller. */
-export async function readOwnedDeploymentSavedSecretBrokerEntry(account: LazyActionAccountContext, pin: BrokerSavedSecretPin, signal?: AbortSignal) {
+async function readSelectedDeploymentSavedSecret(account: LazyActionAccountContext, pin: BrokerSavedSecretPin, signal?: AbortSignal) {
     const { resourceId, resourceRevision: expectedRevision } = pin;
     const catalog = await readSavedSecretCatalogInContext(account, signal, { resourceId, expectedRevision });
     account.assertCurrent();
     if (!catalog.ok) return deploymentSavedSecretBrokerFailure(homeDomainFailureCode(catalog.failure));
-    const resource = catalog.resources.find(item => 'resourceId' in item && item.resourceId === resourceId);
+    return catalog.resources.find(item => 'resourceId' in item && item.resourceId === resourceId);
+}
+
+/** Open the selected owner's entry without disclosing the provider value to the caller. */
+export async function readOwnedDeploymentSavedSecretBrokerEntry(account: LazyActionAccountContext, pin: BrokerSavedSecretPin, signal?: AbortSignal) {
+    const resource = await readSelectedDeploymentSavedSecret(account, pin, signal);
     return openOwnedDeploymentSavedSecretBrokerEntry(account, pin, resource, signal);
+}
+
+/** Identify the owner of the pinned credential without returning its readable value. */
+export async function readHostedDeploymentSavedSecretCustody(account: LazyActionAccountContext, pin: BrokerSavedSecretPin, signal?: AbortSignal) {
+    const resource = await readSelectedDeploymentSavedSecret(account, pin, signal);
+    const entry = await openOwnedDeploymentSavedSecretBrokerEntry(account, pin, resource, signal);
+    if (entry) return { kind: 'broker', entry } as const;
+    if (resource && 'resourceId' in resource && resource.entry.relationship === 'owner' && resource.entry.revision === pin.resourceRevision
+        && resource.encryptionMode === 'plain' && resource.storedContent?.t === 'plain' && resource.storedContent.v.v === 1) {
+        return { kind: 'home' } as const;
+    }
+    return { kind: 'unavailable' } as const;
 }
 
 export async function readCurrentOwnedDeploymentSavedSecretBrokerEntry(

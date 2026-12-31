@@ -365,10 +365,12 @@ reviewed Source and pinned repository to match the package.
    the matching seed from Strongbox and mount it with read access limited to the
    broker service identity. Verify the derived public key against the enrollment
    record before accepting requests. Restore table ownership to the Broker
-   login or its owning role. On startup the Broker brings an older store up to
-   the current schema in place, keeping saved credentials, forms, and operation
-   results. Restart with the same schema rights and verify the restored data
-   before accepting traffic.
+   login or its owning role. Before starting the restored Broker, set
+   `HAPPIER_PRIVATE_DEPLOYMENT_BROKER_RESTORED_AT` on the Broker worker to the
+   time of the restore in Unix epoch milliseconds. On startup the Broker brings
+   an older store up to the current schema in place, keeping saved credentials,
+   forms, and operation results. Restart with the same schema rights and verify
+   the restored data before accepting traffic.
 3. Run a synthetic enrolled inspection and replay its signed operation. Confirm
    that restoration preserves the binding and recorded settlement. Quarantine
    any restored credential whose operation history could have been lost. The

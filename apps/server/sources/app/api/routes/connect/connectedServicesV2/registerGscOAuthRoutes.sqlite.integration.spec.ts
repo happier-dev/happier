@@ -84,8 +84,9 @@ it.each([HAPPIER_CLOUD_ORIGIN, 'https://api-alpha.happier.dev'])(
         harness.resetEnv({ ...env, HAPPIER_CANONICAL_SERVER_URL: 'https://own.example',
             HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN: 'https://broker.example.test',
             HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN: 'configured-Broker-token' });
-        await exchange('refused');
-        expect(google).not.toHaveBeenCalled();
+        await exchange('accepted');
+        expect(google).toHaveBeenCalledTimes(2);
+        google.mockClear();
 
         harness.resetEnv({ ...env, HAPPIER_CANONICAL_SERVER_URL: cloud });
         await exchange('refused');

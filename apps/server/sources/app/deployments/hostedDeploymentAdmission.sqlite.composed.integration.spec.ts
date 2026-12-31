@@ -128,6 +128,19 @@ import { countAccountManagedServersInTx } from '@/app/plans/accountPlanEntitleme
 import { createProjectSourceInTx, deleteProjectSourceInTx, updateProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
 import { readHostedDeploymentReceipt } from './deploymentHostedOperation';
 import { startDeploymentWorker } from '@/app/workers/deploymentWorker';
+import { startGrowthWorker } from '@/app/workers/growthWorker';
+import { runAutomationScheduleWorkerPass } from '@/app/automations/automationScheduleWorker';
+import { createHostedGrowthStore } from '@/app/growth/growthStore';
+import { provisionHomeGscConsent } from '@/app/growth/homeGscConsent.testkit';
+import { registerPluginWebhookIngressRoute } from '@/app/api/routes/plugins/webhooks/registerPluginWebhookIngressRoute';
+import { createInitialPluginWebhookCredentialV1 } from '@/app/plugins/webhooks/credentialStore';
+import { seedCurrentTarget } from '@/app/plugins/webhooks/deliveryStore.testkit';
+import { executeManagedRepairAction } from '@/app/machines/managed/managedRepairActions';
+import { prepareSignedManagedRepairSetupFixture } from '@/app/machines/managed/managedRepairSetup.testkit';
+import { managedServerEnrollmentKey } from '@/app/plans/accountPlanEntitlement';
+import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
+import { MACHINE_REPAIR_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/managed/repairActionIdsV1';
+import * as ssh from '@happier-dev/cli-common/ssh';
 import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows';
 import { materializeWorkflowAcceptedSnapshotFixture } from '@/testkit/workflowAcceptedSnapshot';
 import { admitWorkflowRun } from '@/app/workflows/workflowRunService';
@@ -598,6 +611,9 @@ describe('hosted deployment admission', () => {
             const bindingsInput: Parameters<typeof actions.setBindings>[0] = { environmentId: environment.environmentId, expectedRevision: revision,
                 set: sending ? [] : [binding], remove: [] };
             const operation = { confirmed: true, actionRequestId: randomUUID() } as const;
+            if (press === 'Save' && sourceKind === 'value' && mode === 'plain') {
+                vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', 'https://private-broker.example.test');
+            }
             const pressed = await (async () => {
                 if (!sending) return { result: await actions.setBindings(bindingsInput, operation).catch(readDeploymentActionError) };
                 const { sendSavedPlatformVariables } = await import('../../../../ui/sources/components/projects/deployments/platformTargetLink');
@@ -668,7 +684,10 @@ describe('hosted deployment admission', () => {
             expect(nonOwner.json()).toMatchObject({ ok: false, error: 'deployment_unavailable' });
             vi.stubEnv('HAPPIER_DEPLOYMENT_CREDENTIAL_CUSTODY', 'broker');
             expect((await post(path + '/bindings', lastBindingsRequest)).json()).toMatchObject({ ok: false, error: 'unsupported_action' });
-            vi.stubEnv('HAPPIER_DEPLOYMENT_CREDENTIAL_CUSTODY', undefined);
+            vi.stubEnv('HAPPIER_DEPLOYMENT_CREDENTIAL_CUSTODY', 'home');
+            vi.stubEnv('HAPPIER_CANONICAL_SERVER_URL', 'https://api.happier.dev');
+            expect((await post(path + '/bindings', lastBindingsRequest)).json()).toMatchObject({ ok: false, error: 'unsupported_action' });
+            vi.stubEnv('HAPPIER_CANONICAL_SERVER_URL', undefined);
             expect(vendorWrites).toHaveLength(beforeReplay);
 
             const runtime = createDeploymentVariableBindingV1({ name: 'RUNTIME_MODE', phase: 'runtime', source: { kind: 'value', value: 'ready' } });
@@ -2166,6 +2185,221 @@ describe('hosted deployment admission', () => {
                     .resolves.toMatchObject({ activeDeploymentId: finalOutcome === 'succeeded' ? accepted.deploymentId : null });
             } finally { await worker.stop(); }
         }, 'plain');
+    });
+
+    it('keeps existing Home-held credentials working after adding a Broker address', async () => {
+        vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', undefined);
+        vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN', 'broker-test-submit-token');
+        vi.stubEnv('HAPPIER_CANONICAL_SERVER_URL', 'https://railway-logs-home.invalid');
+        vi.stubEnv('HAPPIER_DEPLOYMENT_CREDENTIAL_CUSTODY', 'home');
+        vi.stubEnv('HAPPIER_FEATURE_PLUGINS__ENABLED', '1');
+        vi.stubEnv('HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED', '1');
+        vi.stubEnv('HAPPIER_INGRESS__EVENTS_PER_MONTH_MAX', '20');
+        vi.stubEnv('HAPPIER_GSC_OAUTH_WEB_CLIENT', JSON.stringify({ clientId: 'gsc-client', clientSecret: 'gsc-secret' }));
+        await withHostedDeploymentFixture(async ({ account, app, other, source, createEnvironment, post }) => {
+            const target = apiTargets[1];
+            const saved = await post('/v1/account/saved-secrets/resources', {
+                resourceId: randomUUID(), displayName: 'Provider API token', kind: 'token', encryptionMode: 'plain',
+                storedContent: { t: 'plain', v: { v: 1, name: 'Provider API token', kind: 'token', value: 'provider-fixture-token',
+                    hostedWorkerConsents: [{ service: 'always_on', purpose: 'api_deploy' }] } },
+            });
+            expect(saved.statusCode, saved.body).toBe(200);
+            const { resourceId, revision: resourceRevision } = saved.json<{ resourceId: string; revision: number }>();
+            const hostedCredential = { resourceId, resourceRevision };
+            const provider = vi.fn<typeof fetch>(async (url, init) => {
+                const { origin, pathname } = new URL(String(url));
+                const body = init?.body instanceof Uint8Array ? new TextDecoder().decode(init.body) : '';
+                if (origin === 'https://oauth2.googleapis.com' && pathname === '/token') {
+                    return Response.json({ access_token: 'gsc-token', refresh_token: 'rotated-refresh',
+                        token_type: 'Bearer', expires_in: 3600 });
+                }
+                if (origin === 'https://www.googleapis.com' && pathname.endsWith('/searchAnalytics/query')) {
+                    expect(new Headers(init?.headers).get('authorization')).toBe('Bearer gsc-token');
+                    return Response.json({ rows: [] });
+                }
+                expect(origin).toBe(target.origin);
+                expect(new Headers(init?.headers).get('authorization')).toBe('Bearer provider-fixture-token');
+                if (body.includes('serviceInstanceDeployV2')) {
+                    return Response.json({ data: { serviceInstanceDeployV2: 'provider-op-2' } });
+                }
+                if (body.includes('ObserveDeployment')) {
+                    return Response.json({ data: {
+                        deployment: { id: 'provider-op-2', projectId: 'project', serviceId: 'service', environmentId: 'environment',
+                            status: 'FAILED', meta: {} },
+                        serviceInstance: { serviceId: 'service', environmentId: 'environment', service: { projectId: 'project' },
+                            activeDeployments: [], domains: { serviceDomains: [] } },
+                    } });
+                }
+                if (body.includes('buildLogs')) {
+                    expect(JSON.parse(body).variables).toMatchObject({ deploymentId: 'provider-op-2' });
+                    return Response.json({ data: { buildLogs: [{ message: 'Output of the failed deploy: provider-fixture-token' }] } });
+                }
+                expect(init?.method).toBe(target.method);
+                return Response.json(target.respond(pathname));
+            });
+            vi.stubGlobal('fetch', provider);
+            const env = await createEnvironment();
+            const path = `/v1/deployments/environments/${env.environmentId}`;
+            const checked = await post(DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1, {
+                serverId, projectSourceId: source.source.id, environmentId: env.environmentId, controllerMachineId: null,
+                target: target.target, fields: target.fields, hostedCredential,
+            });
+            expect(checked.statusCode, checked.body).toBe(200);
+            const inspection = DeploymentTargetCheckResultV1Schema.parse(checked.json());
+            if (inspection.kind !== 'ready') throw new Error('Expected ready target inspection');
+            const linked = await post(`${path}/targets`, {
+                serverId, environmentId: env.environmentId, expectedRevision: env.revision, requestKey: randomUUID(),
+                role: 'runtime', targetId: target.target.localId, targetKind: target.kind, machines: [],
+                source: { kind: 'plugin', contribution: target.target },
+                hostedProvider: { t: 'plain', v: inspection.provider },
+            });
+            expect(linked.statusCode, linked.body).toBe(200);
+            const { targetLinkId } = linked.json<{ targetLinkId: string }>();
+            const worker = startDeploymentWorker();
+            try {
+                const deployed = await post(`${path}/deploy`, {
+                    serverId, environmentId: env.environmentId, targetLinkId, hostedCredential, requestKey: randomUUID(), commitSha: sha,
+                });
+                expect(deployed.statusCode, deployed.body).toBe(200);
+                const accepted = DeploymentReceiptResultV1Schema.parse(deployed.json());
+                if (!accepted.ok) throw new Error(accepted.error);
+                await vi.waitFor(async () => {
+                    await expect(db.deployment.findUniqueOrThrow({ where: { id: accepted.deploymentId } }))
+                        .resolves.toMatchObject({ state: 'failed',
+                            acceptedHostedOperation: { outcome: { result: { providerDeploymentId: 'provider-op-2' } } } });
+                }, { timeout: 15_000 });
+                const homes = createHomeGovernanceHarness();
+                installHomeGovernanceBoundaries(homes);
+                const serverUrl = 'https://railway-logs-home.invalid';
+                const credentials = { token: await createAccountTokenForTests(account.id,
+                    { kind: 'account', authority: 'present_user', signIn: 'new' }) };
+                await homes.addHome({ name: 'Deployment Home', serverUrl, serverIdentityId: serverId,
+                    accountId: account.id, credentials, accountEncryptionMode: 'plain' });
+                const connection = await restoreServerAccountForTest({ serverUrl, serverIdentityId: serverId, accountId: account.id, credentials,
+                    configureSocket: configureConnectedServerSocketBoundary,
+                    request: async (url, init) => {
+                        const address = new URL(String(url));
+                        if (!address.pathname.startsWith('/v1/deployments/')) return homes.request(url, init);
+                        const reply = await app.inject({ method: (init?.method ?? 'GET') as 'GET' | 'POST',
+                            url: address.pathname + address.search, headers: Object.fromEntries(new Headers(init?.headers)),
+                            payload: init?.body == null ? undefined : String(init.body) });
+                        return new Response(reply.body, { status: reply.statusCode });
+                    },
+                });
+                onTestFinished(() => connection.dispose());
+                const [{ createDeploymentActions }, { captureLazyActionAccountContext }] = await Promise.all([
+                    import('../../../../ui/sources/components/projects/deployments/deploymentActions'),
+                    import('../../../../ui/sources/sync/ops/actions/actionAccountContext'),
+                ]);
+                const appAccount = await captureLazyActionAccountContext(connection.serverId);
+                onTestFinished(() => appAccount.dispose());
+                const actions = createDeploymentActions(appAccount.accountLifetime);
+                const readLogs = () => actions.readLogs({ environmentId: env.environmentId, deploymentId: accepted.deploymentId,
+                    targetLinkId, kind: 'build', tail: true });
+                await expect(readLogs()).resolves.toMatchObject({ ok: true, kind: 'build', targetLinkId,
+                    logs: { kind: 'page', page: { sourceRevision: 'provider-op-2', text: 'Output of the failed deploy: [REDACTED]\n' } } });
+                provider.mockClear();
+                const logPath = `${path}/receipts/${accepted.deploymentId}/logs`;
+                const logInput = { serverId, environmentId: env.environmentId, deploymentId: accepted.deploymentId,
+                    targetLinkId, kind: 'build', tail: true };
+                const foreign = await post(logPath, logInput, other);
+                expect(foreign.statusCode).toBe(404);
+                const mismatch = await post(logPath, { ...logInput, targetLinkId: 'unrelated-target' });
+                expect(mismatch.statusCode).toBe(409);
+                expect(mismatch.json()).toMatchObject({ ok: false, error: 'deployment_conflict' });
+                const { route, endpoint } = await seedCurrentTarget('telegram_secret_token_v1', false,
+                    { accountId: account.id, serverIdentityId: serverId });
+                const machineId = randomUUID();
+                onTestFinished(async () => {
+                    await db.machine.deleteMany({ where: { accountId: account.id } });
+                });
+                await db.pluginWebhookEndpoint.update({ where: { id: endpoint.id }, data: {
+                    routingPolicy: { kind: 'telegramSenderAllowListV1', chatId: '-101',
+                        messageThreadId: null, allowedSenderIds: ['77'] },
+                } });
+                await db.pluginWebhookRoute.update({ where: { id: route.id }, data: { currentCredentialId: null } });
+                const telegramSecret = 'telegram-home-token';
+                await createInitialPluginWebhookCredentialV1({ routeId: route.id, credentialVersionId: 'telegram-credential',
+                    secret: telegramSecret });
+                const deliverTelegram = (updateId: number) => app.inject({
+                    method: 'POST', url: `/v1/plugins/webhooks/${route.opaqueRouteId}`,
+                    headers: { 'content-type': 'application/json', 'x-telegram-bot-api-secret-token': telegramSecret },
+                    payload: { update_id: updateId, message: { message_id: updateId, date: 1796320000, text: 'hello',
+                        from: { id: 77, is_bot: false, first_name: 'Sender' }, chat: { id: -101, type: 'group' } } },
+                });
+                const countDeliveries = () => db.pluginWebhookDelivery.count({ where: { endpointId: endpoint.id } });
+                expect((await deliverTelegram(1001)).statusCode, 'Telegram before the address').toBe(202);
+                expect(await countDeliveries()).toBe(1);
+
+                const consent = await provisionHomeGscConsent(account.id);
+                const siteId = randomUUID();
+                const site = createHostedGrowthStore(account.id);
+                await expect(site.createPlacement(siteId, { kind: 'cloud' })).resolves.toMatchObject({ ok: true });
+                const now = Date.now();
+                const beforeBroker = { id: randomUUID(), at: new Date(now - 2_000) };
+                const afterBroker = { id: randomUUID(), at: new Date(now - 1_000) };
+                const automation = await db.automation.create({ data: {
+                    accountId: account.id, name: 'Search Console sync', templateCiphertext: 'opaque-gsc-definition',
+                    templateVersion: 1, cloudSiteId: siteId, cloudJobKind: 'gsc_sync',
+                    cloudGrowthTarget: { siteId, jobKind: 'gsc_sync', gscProperty: 'sc-domain:example.com',
+                        connectedAccountId: consent.ref.accountId, secret: consent.secret },
+                    triggers: { create: [beforeBroker, afterBroker].map(({ id, at }) => ({
+                        id, kind: 'schedule', enabled: true, scheduleKind: 'once', scheduledAt: at, nextRunAt: at,
+                    })) },
+                } });
+                const syncSearchConsole = async (occurrence: typeof beforeBroker) => {
+                    const growth = startGrowthWorker();
+                    try {
+                        await expect(runAutomationScheduleWorkerPass({ now: occurrence.at }))
+                            .resolves.toMatchObject({ failed: false, progressed: true });
+                        return await vi.waitFor(async () => {
+                            const result = await db.automationRun.findFirstOrThrow({
+                                where: { automationId: automation.id, triggerId: occurrence.id },
+                                select: { finishedAt: true, state: true, errorCode: true } });
+                            expect(result.finishedAt).not.toBeNull();
+                            return result;
+                        }, { timeout: 5_000 });
+                    } finally {
+                        await growth.stop();
+                    }
+                };
+                expect(await syncSearchConsole(beforeBroker), 'Search Console before the address')
+                    .toMatchObject({ state: 'succeeded', errorCode: null });
+
+                const installationId = randomUUID();
+                const keys = deriveEd25519KeyPair(randomBytes(32));
+                const repairRequest = { actorAccountId: account.id, machineId, signal: new AbortController().signal };
+                const successfulSsh = { status: 0, stdout: '', stderr: '' };
+                const sshCommand = vi.spyOn(ssh, 'runOpenSshCommand').mockResolvedValue(successfulSsh);
+                const sshRemote = vi.spyOn(ssh, 'runOpenSshRemoteCommand').mockResolvedValue(successfulSsh);
+                onTestFinished(() => { sshCommand.mockRestore(); sshRemote.mockRestore(); });
+                await db.machine.create({ data: { id: machineId, accountId: account.id, metadata: '{}',
+                    installationId, installationPublicKey: Uint8Array.from(keys.publicKey) } });
+                await db.simpleCache.create({ data: { key: managedServerEnrollmentKey(account.id, machineId), value: 'alwaysOn' } });
+                const finishRepair = await prepareSignedManagedRepairSetupFixture(
+                    { ...repairRequest, address: '127.0.0.1', port: 2222 },
+                    { accountId: account.id, installationId, privateKey: keys.secretKey });
+                await expect(finishRepair()).resolves.toMatchObject({ ok: true });
+                await expect(executeManagedRepairAction(MACHINE_REPAIR_ACTION_IDS_V1.get, repairRequest))
+                    .resolves.toMatchObject({ ok: true, value: { state: 'ready' } });
+
+                vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', 'https://private-broker.example.test');
+                await expect.soft(readLogs(), 'Railway after the address').resolves.toMatchObject({
+                    ok: true, kind: 'build', targetLinkId,
+                    logs: { kind: 'page', page: { sourceRevision: 'provider-op-2', text: 'Output of the failed deploy: [REDACTED]\n' } },
+                });
+                expect.soft((await deliverTelegram(1002)).statusCode, 'Telegram after the address').toBe(202);
+                expect.soft(await countDeliveries(), 'Durable Telegram delivery after the address').toBe(2);
+                expect.soft(await syncSearchConsole(afterBroker), 'Search Console after the address')
+                    .toMatchObject({ state: 'succeeded', errorCode: null });
+                await expect.soft(executeManagedRepairAction(MACHINE_REPAIR_ACTION_IDS_V1.restart, repairRequest), 'SSH repair after the address')
+                    .resolves.toMatchObject({ ok: true, value: { outcome: 'service_active' } });
+                provider.mockClear();
+                vi.stubEnv('HAPPIER_CANONICAL_SERVER_URL', 'https://api.happier.dev');
+                await expect(readLogs()).resolves.toMatchObject({ ok: false, error: 'unsupported_action' });
+                expect(provider).not.toHaveBeenCalled();
+            } finally { await worker.stop(); }
+        }, 'plain', undefined, false, undefined, app => registerPluginWebhookIngressRoute(app));
     });
 
     it.each(['failed', 'observation refused', 'observation refused with a newer deploy', 'cancel refused'] as const)(

@@ -41,6 +41,7 @@ import { createRotatedE2eeAccount } from "@/testkit/rotatedAccount";
 import { readCurrentAccountResourceRecipientsInTx } from "@/app/encryption/accountContentKeyAdmission";
 import { sealAccountRecipientDataKey } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
 import { savedSecretMaterialsPredecessorReadV1 } from "@happier-dev/protocol/account/settings/savedSecretCatalogV1";
+import { registerRemoteHostCatalogRoutes } from "@/app/account/remoteHosts/registerRemoteHostCatalogRoutes";
 import { registerSavedSecretResourceRoutes } from "./registerSavedSecretResourceRoutes";
 import { registerAccountEncryptionRoutes } from "./registerAccountEncryptionRoutes";
 import { registerAccountSettingsRoutes } from "./registerAccountSettingsRoutes";
@@ -94,6 +95,7 @@ describe("Saved Secret material route (SQLite integration)", () => {
             () => db.savedSecretAccountGrant.deleteMany(),
             () => db.savedSecretResource.deleteMany(),
             () => db.accountSettingsSnapshot.deleteMany(),
+            () => db.userKVStore.deleteMany(),
             () => db.teamGroupMembership.deleteMany(),
             () => db.teamGroup.deleteMany(),
             () => db.teamMembership.deleteMany(),
@@ -724,21 +726,58 @@ describe("Saved Secret material route (SQLite integration)", () => {
     it.each(['https://home.example.test', 'https://api.happier.dev', 'https://api-alpha.happier.dev'])(
         'admits a Home-managed key only in its supported custody at %s', async url => {
             harness.resetEnv({ HAPPIER_CANONICAL_SERVER_URL: url });
-            const owner = await db.account.create({ data: { publicKey: `saved-key-${url}`, encryptionMode: 'plain' } });
-            const resourceId = 'resource_plain_custody';
             const app = createAuthenticatedTestApp();
             registerSavedSecretResourceRoutes(app);
+            registerRemoteHostCatalogRoutes(app);
+            const resource = (writer: string) => ({
+                resourceId: `resource_plain_custody_${writer}`, displayName: 'Test key', kind: 'password', encryptionMode: 'plain',
+                storedContent: { t: 'plain', v: { v: 1, name: 'Test key', kind: 'password', value: 'synthetic-key' } },
+            });
+            const promotion = homeDomainActionPathForMethod('secrets.shared.promote', 'POST');
+            const remoteHosts = '/v1/account/entity-rows/remote-hosts';
+            const writers = [
+                { name: 'create', path: homeDomainActionPathForMethod('secrets.shared.create', 'POST'), payload: resource('create') },
+                { name: 'promote', path: promotion, payload: { ...resource('promote'), expectedSettingsVersion: 0,
+                    nextSettings: null, profileMutations: [],
+                    referenceCensus: { accountMode: 'plain', profiles: { referenceGuardRevision: 'absent', rows: [] } } } },
+                { name: 'remote', path: remoteHosts, payload: {
+                    savedSecretResources: [resource('remote')], mutation: {
+                        expectedRevision: 'absent', sourceSettingsVersion: 0,
+                        referencedSavedSecretRevisions: [{ resourceId: resource('remote').resourceId, revision: 1 }],
+                        content: { t: 'plain', v: { v: 1, hosts: [{
+                            id: 'host-custody', name: 'Test host', createdAt: 1, updatedAt: 1, lastUsedAt: null,
+                            ssh: { target: 'builder@example.test', authMode: 'agent',
+                                passwordSecretRef: formatSharedSavedSecretRefV1(resource('remote').resourceId) },
+                        }] } },
+                    },
+                } },
+                { name: 'upgrade', path: promotion, payload: { operation: 'settings-upgrade', expectedSettingsVersion: 0,
+                    savedSecrets: [resource('upgrade')], expectedProfileReferenceGuardRevision: 'absent', profileMutations: [],
+                    nextSettings: { t: 'plain', v: { analyticsOptOut: true } } } },
+            ];
             try {
-                const response = await app.inject({ method: 'POST',
-                    url: homeDomainActionPathForMethod('secrets.shared.create', 'POST'),
-                    headers: { 'x-test-user-id': owner.id },
-                    payload: { resourceId, displayName: 'Test key', kind: 'apiKey', encryptionMode: 'plain',
-                        storedContent: { t: 'plain', v: { v: 1, name: 'Test key', kind: 'apiKey', value: 'synthetic-key' } } },
-                });
-                if (url === 'https://home.example.test') expect(response.statusCode, response.body).toBe(200);
-                else {
-                    expect.soft([response.statusCode, response.json()]).toEqual([503, { error: 'broker_operation_unavailable' }]);
-                    expect(await db.savedSecretResource.findUnique({ where: { id: resourceId } })).toBeNull();
+                for (const { name, path, payload } of writers) {
+                    const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+                    const headers = { 'x-test-user-id': owner.id };
+                    const response = await app.inject({ method: 'POST', url: path, headers, payload });
+                    const ownHome = url === 'https://home.example.test';
+                    const refusal = 'broker_operation_unavailable';
+                    if (name === 'remote') {
+                        expect.soft([response.statusCode, response.json()], name).toMatchObject(ownHome
+                            ? [200, { status: 'updated' }] : [200, { status: 'references-invalid', reason: refusal }]);
+                        const catalog = await app.inject({ method: 'GET', url: remoteHosts, headers });
+                        expect.soft(catalog.json(), name).toMatchObject({ status: ownHome ? 'present' : 'absent' });
+                    } else if (ownHome) {
+                        expect.soft(response.statusCode, `${name}: ${response.body}`).toBe(200);
+                    } else {
+                        expect.soft([response.statusCode, response.json()], name).toEqual([503, { error: refusal }]);
+                    }
+                    const rows = await db.savedSecretResource.findMany({ where: { ownerAccountId: owner.id }, select: { id: true } });
+                    expect.soft(rows.map(row => row.id), name).toEqual(ownHome ? [resource(name).resourceId] : []);
+                    if (name === 'upgrade') {
+                        const account = await db.account.findUniqueOrThrow({ where: { id: owner.id }, select: { settingsVersion: true } });
+                        expect.soft(account.settingsVersion, name).toBe(ownHome ? 1 : 0);
+                    }
                 }
             } finally { await app.close(); }
         },

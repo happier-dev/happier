@@ -346,7 +346,8 @@ it.each(['Social', 'non-Social'] as const)('starts Broker sign-in after the App 
         ? Object.entries(social.connectedAccounts).map(([id, account]) => PluginConnectedAccountDescriptorContributionV2Schema.parse({ id, ...account.declaration }))
         : [definition] };
     const homeId = 'srv_hosted-auth-home';
-    const serverUrl = 'https://directory-home.test';
+    const serverUrl = 'https://api.happier.dev';
+    const typedSecret = 'fixture-client-secret';
     const accountId = 'directory-owner';
     const credentials = { token: createAccountTokenForTests(accountId) };
     const serverId = await homes.addHome({ name: 'Directory Home', serverUrl, accountId, credentials,
@@ -361,9 +362,11 @@ it.each(['Social', 'non-Social'] as const)('starts Broker sign-in after the App 
     } });
     const transactions: Parameters<typeof answerAttemptTransaction>[2] = new Map();
     let enrollments = 0;
+    let homeReceivedTypedSecret = false;
     connection = await restoreServerAccountForTest({ serverUrl, serverIdentityId: homeId, accountId, credentials,
         configureSocket: configureConnectedServerSocketBoundary, request: async (input, init) => {
             const url = new URL(String(input));
+            if ((await new Response(init?.body).text()).includes(typedSecret)) homeReceivedTypedSecret = true;
             if (url.pathname !== HOME_BROKER_ENTRIES_PATH_V1) {
                 return (await answerAttemptTransaction(url, init, transactions)) ?? homes.request(input, init);
             }
@@ -375,9 +378,11 @@ it.each(['Social', 'non-Social'] as const)('starts Broker sign-in after the App 
                 context: createBrokerEntrySealContextV1(readBrokerEntryHeaderV1(submission.entry), keyId),
                 envelope: decodeBase64(submission.sealedSecret.ciphertext, 'base64url') });
             if (!opened) throw new Error('Could not open fixture enrollment');
-            const answerKey = decodeBase64(JSON.parse(new TextDecoder().decode(opened)).answerKey, 'base64url');
+            const material = JSON.parse(new TextDecoder().decode(opened));
+            const answerKey = decodeBase64(material.answerKey, 'base64url');
             opened.fill(0);
             try {
+                if (social) expect(material.configurationValues).toEqual({ clientSecret: typedSecret });
                 const authorizationUrl = new URL('/authorize', authorizationOrigin);
                 authorizationUrl.search = new URLSearchParams({ redirect_uri: callbackUrl,
                     state: BROKER_OAUTH_STATE_PLACEHOLDER_V1 }).toString();
@@ -428,7 +433,7 @@ it.each(['Social', 'non-Social'] as const)('starts Broker sign-in after the App 
                 const control = await runtime.attempts.resolveConfigurationControlTarget({ attemptId });
                 if (!control) throw new Error('Expected Social application configuration');
                 const replacement = await runtime.configuration.replaceForControl({ ...control, expectedRevision: null,
-                    values: { clientId: 'public-client' }, secretValues: { clientSecret: 'fixture-secret' } });
+                    values: { clientId: 'public-client' }, secretValues: { clientSecret: typedSecret } });
                 if (replacement.status !== 'committed') throw new Error('Expected staged application configuration');
                 await runtime.attempts.continueConnect({ attemptId, expectedConfigurationRevision: replacement.snapshot.revision });
             }
@@ -438,6 +443,7 @@ it.each(['Social', 'non-Social'] as const)('starts Broker sign-in after the App 
                 authorizationUrl: expect.stringContaining(authorizationOrigin + '/authorize'),
                 brokerEntryDigest: expect.any(String) });
             expect(mode.begin).not.toHaveBeenCalled();
+            expect(homeReceivedTypedSecret).toBe(false);
         } finally { runtime.dispose(); }
     } finally {
         await scope.unwind();

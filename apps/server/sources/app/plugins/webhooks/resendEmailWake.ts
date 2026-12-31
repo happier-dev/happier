@@ -7,7 +7,6 @@ import {
 } from "@happier-dev/plugins-channel-email/hosted";
 
 import { readOwnedHomeCloudEmailCredentialInTx } from "@/app/account/savedSecrets/savedSecretResourceService";
-import { readPrivateDeploymentBrokerOrigin } from "@/app/deployments/privateBroker/submitPrivateBrokerOperation";
 import { inTx } from "@/storage/inTx";
 
 import { publishVerifiedEmailDeliveryWake } from "./deliveryStore";
@@ -26,8 +25,7 @@ export async function checkAdmittedResendDeliveryForWake(input: Readonly<{
     signal?: AbortSignal;
 }>): Promise<"settled" | "retry"> {
     const { endpoint, signal } = input;
-    if (endpoint.pluginId !== EMAIL_CHANNEL_PLUGIN_ID || endpoint.webhookContributionId !== EMAIL_RESEND_WEBHOOK_ID
-        || readPrivateDeploymentBrokerOrigin()) return "settled";
+    if (endpoint.pluginId !== EMAIL_CHANNEL_PLUGIN_ID || endpoint.webhookContributionId !== EMAIL_RESEND_WEBHOOK_ID) return "settled";
     if (signal?.aborted) return "retry";
     const receipt = readSignedResendReceipt(input.rawBody);
     if (!receipt) return "settled";

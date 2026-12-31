@@ -5,10 +5,11 @@ import { createHash, randomUUID } from 'node:crypto';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { PRIVATE_WEBHOOK_VERIFICATION_PATH_V1, BrokerWebhookEventResultV1Schema, PrivateWebhookVerificationV1Schema,
     BrokerWebhookVerificationResultV1Schema, PrivateWebhookVerificationResultV1Schema, type StoredPrivateWebhookReferenceV1 } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
-import { readPrivateDeploymentBrokerOrigin, submitPrivateBrokerRequest, submitPrivateBrokerRequestWithStatus } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
+import { submitPrivateBrokerRequest, submitPrivateBrokerRequestWithStatus } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 import { PluginWebhookDeliveryContentV1Schema, PluginWebhookSelectedHeaderV1Schema } from '@happier-dev/protocol/plugins/webhooks/deliveryV1';
 
 import { readAccountSealRecipientInTx, type AccountSealRecipient } from "@/app/encryption/accountRecipientEnvelopeReadiness";
+import { isHappierCloudCredentialDeployment } from '@/app/serverUrls/effectiveServerUrls';
 import { inReadSnapshot } from "@/storage/inTx";
 
 import { recordPluginWebhookHeartbeatReceiptV1 } from "./heartbeat";
@@ -195,7 +196,7 @@ export async function preparePluginWebhookSignatureVerifierV1(params: Readonly<{
         : undefined;
     const signatureHeader = readSingleHeader(params.headers, signed.signatureHeader);
     const env = params.env ?? process.env;
-    if (route.verifierKind === 'telegram_secret_token_v1' && readPrivateDeploymentBrokerOrigin(env)) {
+    if (route.verifierKind === 'telegram_secret_token_v1' && isHappierCloudCredentialDeployment(env)) {
         return { kind: 'rejected', statusCode: 503, code: 'unavailable' };
     }
     const privateSlack = route.verifierKind === 'slack_events_hmac_v1' && requiresPrivateSlackWebhookVerification(env);

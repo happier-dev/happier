@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import { createPersistentTokenGenerator } from 'privacy-kit';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AccountSettingsUpgradeInputV1Schema } from '@happier-dev/protocol/account/settings/accountSettingsUpgradeV1';
 import { ACP_CATALOG_ROWS_ROUTE_V1, openAcpCatalogContentV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { accountSettingsParse, readAccountAttentionDeliveryPolicy } from '@happier-dev/protocol/account/settings/accountSettings';
 import { openSessionStartPresetV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
@@ -84,6 +85,8 @@ installDisconnectedServerSocketBoundary();
 
 const homeId = 'srv_released_account_upgrade';
 const homeUrl = 'https://released-account-upgrade.test';
+const cloudUrl = 'https://api-alpha.happier.dev';
+let activeHomeUrl = homeUrl;
 const promotePath = '/v1/account/saved-secrets/resources/promote';
 const timeout = 180_000;
 const bytes = (length: number) => new Uint8Array(randomBytes(length));
@@ -119,6 +122,8 @@ beforeEach(() => { device = installLocalStorageMock(); intercept = null; });
 afterEach(async () => {
     await connection?.dispose();
     connection = undefined;
+    activeHomeUrl = homeUrl;
+    database.resetEnv();
     resetRuntimeFetch();
     device.restore();
 });
@@ -127,7 +132,7 @@ afterAll(async () => { await app?.close(); await database?.close(); });
 // The Home's routes, services and database are real; only the network hop is replaced.
 const requestHome: NonNullable<Parameters<typeof setRuntimeFetch>[0]> = async (input, init) => {
     const url = new URL(String(input));
-    if (url.origin !== homeUrl) throw new Error('Unexpected Home');
+    if (url.origin !== activeHomeUrl) throw new Error('Unexpected Home');
     const forward = async () => {
         const result = await app.inject({ method: (init?.method ?? 'GET') as 'GET', url: url.pathname + url.search,
             headers: Object.fromEntries(new Headers(init?.headers)), ...(init?.body ? { payload: String(init.body) } : {}) });
@@ -279,7 +284,7 @@ const convertedValues = ['token-secret', 'token-old', 'signing-secret', 'changed
 
 /** Opens the App as it starts: the sign-in exchange and the Account's key setup run beside the first Settings read. */
 async function startApp(account: TestAccount) {
-    connection = await restoreServerAccountForTest({ serverUrl: homeUrl, serverIdentityId: homeId, accountId: account.id,
+    connection = await restoreServerAccountForTest({ serverUrl: activeHomeUrl, serverIdentityId: homeId, accountId: account.id,
         credentials: account.credentials, request: requestHome });
     if (account.mode === 'e2ee') void exchangeOpenHomeLegacyCredentialOnce(account.credentials);
     await getSyncSingleton().awaitBootstrapForegroundAcquisition();
@@ -288,7 +293,7 @@ async function openApp(account: TestAccount) {
     await startApp(account);
     if (account.mode === 'e2ee') await vi.waitFor(async () => {
         expect((await db.account.findUniqueOrThrow({ where: { id: account.id } })).pqSigningPublicKey).not.toBeNull();
-        const stored = await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId: connection!.serverId });
+        const stored = await TokenStorage.getCredentialsForServerUrl(activeHomeUrl, { serverId: connection!.serverId });
         expect(readOwnSignInId(stored!.token)).not.toBeNull();
         account.credentials = { ...account.credentials, token: stored!.token };
     }, { timeout: 30_000 });
@@ -356,6 +361,43 @@ function expectConverted(result: Awaited<ReturnType<typeof read>>) {
         notificationChannelsV1: [{ id: 'broken-hook' }], mcpServersSettingsV1: { servers: [{ id: 'broken-mcp' }, { id: 'ruled-mcp' }], bindings: [unreadableRule] }, acpCatalogSettingsV1: { backends: [{ id: 'broken-agent' }] } });
     expect(result.current.collectionDisplayPreferencesV1).toEqual({ sessionWork: { rowLayout: sessionRowWithAgentCount } });
 }
+
+it.each([homeUrl, cloudUrl])('upgrades a released plain Account and keeps a key whose custody is unavailable at %s', async serverUrl => {
+    activeHomeUrl = serverUrl;
+    database.resetEnv({ HAPPIER_CANONICAL_SERVER_URL: serverUrl, HAPPIER_PUBLIC_SERVER_URL: serverUrl });
+    const account = await createAccount('plain');
+    const secret = { id: 'token', name: 'Old key', kind: 'token', createdAt: 1, updatedAt: 1,
+        encryptedValue: storedSecret(account, 'released-key-fixture') };
+    await writeVersions(account, [{ ...releasedDefaults, secrets: [secret], mcpServersSettingsV1: {
+        v: 1, strictMode: true, bindings: [], servers: [{ id: 'independent', name: 'independent',
+            transport: 'stdio', stdio: { command: 'echo', args: [] }, env: {}, createdAt: 1, updatedAt: 1 }],
+    } }]);
+
+    const submitted: string[] = [];
+    intercept = async (path, init) => {
+        if (path === promotePath) submitted.push(String(init?.body));
+        return null;
+    };
+    await openApp(account);
+    const result = await read(account);
+    if (serverUrl === cloudUrl) {
+        // The key was already in the old Home Settings. The upgrade must leave it there and send no new row.
+        expect(submitted.length).toBeGreaterThan(0);
+        const packets = submitted.map(body => AccountSettingsUpgradeInputV1Schema.parse(JSON.parse(body)));
+        expect(packets.flatMap(packet => packet.savedSecrets)).toEqual([]);
+    }
+    expect(result).toMatchObject({ failure: null, servers: ['independent'], current: { mcpServersStrictMode: true } });
+    expect(result.current.mcpServersSettingsV1).toBeUndefined();
+    if (serverUrl === cloudUrl) {
+        expect(result.secrets.rows).toBe(0);
+        expect(result.current.secrets).toEqual([secret]);
+        expect(result.named).toContain('secret:token');
+    } else {
+        expect(result.secrets).toMatchObject({ rows: 1, token: 'released-key-fixture' });
+        expect(result.current.secrets).toBeUndefined();
+        expect(result.named).not.toContain('secret:token');
+    }
+}, timeout);
 
 describe.each(['plain', 'e2ee'] as const)('opening one rich 0.2 Account at a real Home (%s)', mode => {
     const releasedRestoreShapes = mode === 'plain'

@@ -245,13 +245,16 @@ function hostedEscrowStoragePath(fields: Omit<HostedEscrowArm, 'sealedContent'>)
 
 const HOSTED_ARM_KEY_BYTES = 32;
 
-function readHostedWorkflowArmRefusal(arm: HostedEscrowArm | HostedEscrowRequest) {
-    return !arm.hostedDelivery && isHappierCloudCredentialDeployment() ? 'broker_operation_unavailable' as const : undefined;
+function readHomeReadableWorkflowArmRefusal(arm: AutomationArmingGrantV1 | HostedEscrowArm) {
+    const homeReadable = arm.issuerMode === 'kept_start'
+        ? arm.keptMaterial.mode === 'plain'
+        : arm.issuerMode === 'hosted_escrow' && !arm.hostedDelivery;
+    return homeReadable && isHappierCloudCredentialDeployment() ? 'broker_operation_unavailable' as const : undefined;
 }
 
 async function useHostedEscrowContent<T>(arm: HostedEscrowArm,
     use: (plaintext: Uint8Array, key: Uint8Array) => T | Promise<T>): Promise<T | null> {
-    const refusal = readHostedWorkflowArmRefusal(arm);
+    const refusal = readHomeReadableWorkflowArmRefusal(arm);
     if (refusal) throw new ManagedMachineError(refusal);
     const { sealedContent, ...fields } = arm;
     let opened: Uint8Array;
@@ -670,14 +673,14 @@ export async function prepareArmedWorkflowGrantInTx(tx: Tx, input: Readonly<{
     assignments?: readonly Readonly<{ machineId: string; enabled?: boolean }>[];
 }>): Promise<AccountArmedWorkflowGrantV1> {
     const { accountId, automationId, grant } = input;
+    const refusal = readHomeReadableWorkflowArmRefusal(grant);
+    if (refusal) throw new AutomationValidationError(refusal);
     if (grant.issuerMode === 'kept_start') return prepareAutomationKeptStartGrantInTx(tx, { ...input, grant });
     // A Home without a storage sealing keyring holds nothing; it publishes the same fact as `workflows.hostedEscrow`.
     if (grant.issuerMode === 'hosted_escrow') {
         if (grant.hostedDelivery && readDeploymentCredentialCustody() === 'broker') {
             throw new AutomationValidationError('automation_rearm_required');
         }
-        const refusal = readHostedWorkflowArmRefusal(grant);
-        if (refusal) throw new AutomationValidationError(refusal);
         if (!hasActiveServerSealingKey()) throw new AutomationValidationError('automation_hosted_escrow_not_supported');
     }
     const delivery = grant.issuerMode === 'hosted_escrow' ? grant.hostedDelivery : undefined;

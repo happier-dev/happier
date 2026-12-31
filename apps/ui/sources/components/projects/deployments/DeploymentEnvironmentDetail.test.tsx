@@ -5550,7 +5550,7 @@ describe('Project deployments page', () => {
     } finally { refresh.resolve(); await screen.unmount(); controller.retire(); }
   });
 
-  async function openHostedVariables(options: Readonly<{ controllerMachineId?: string; plan?: Parameters<typeof homes.answer>[2]; keyService?: true; encrypted?: true }> = {}) {
+  async function openHostedVariables(options: Readonly<{ controllerMachineId?: string; plan?: Parameters<typeof homes.answer>[2]; keyService?: true; encrypted?: true; fixtureId?: string }> = {}) {
     const { createDeploymentActions } = await import('./deploymentActions');
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
     const { DeploymentTargetLinkProviderContentV1Schema } = await import('@happier-dev/protocol/plugins/contributions/v2');
@@ -5561,7 +5561,8 @@ describe('Project deployments page', () => {
     scope.serverId = serverId;
     const lifetime = captureServerCredentialAccountScopeLifetime(resolution);
     const base = environmentDetailForHome();
-    const environment = { ...base.environment, id: 'hosted-variables', controllerMachineId: options.controllerMachineId ?? null,
+    const environment = { ...base.environment, id: options.fixtureId ?? 'hosted-variables', controllerMachineId: options.controllerMachineId ?? null,
+      contentArtifactId: options.fixtureId ? `artifact-${options.fixtureId}` : base.environment.contentArtifactId,
       runtimeTargetLinkId: 'hosted-variables-link', capabilities: { ...base.environment.capabilities, manageBindings: true, manage: true, delete: true } };
     const contribution = { pluginId: 'happier.deploy.vercel', localId: 'project' };
     const targetLink = createDeploymentTargetLinkHeaderV1({
@@ -5600,7 +5601,16 @@ describe('Project deployments page', () => {
     const bindingsPath = `${path}/bindings`;
     homes.answer(serverId, 'GET /v1/account/plan', options.plan ?? { status: 404,
       body: { error: 'not_found', offers: { deploymentCredentialCustody: 'home' } } });
-    homes.answer(serverId, 'GET /v1/account/saved-secrets/resources/materials', { body: { resources: [] } });
+    const { sealSavedSecretResourceStoredContentV1 } = await import('@happier-dev/protocol/account/settings/savedSecretResourceContentV1');
+    const material = SavedSecretResourceMaterialV1Schema.parse({
+      resourceId: 'variables-token', encryptionMode: 'plain', recipientEnvelope: null,
+      storedContent: sealSavedSecretResourceStoredContentV1({ mode: 'plain', resourceId: 'variables-token',
+        content: { v: 1, name: 'Vercel', kind: 'token', value: 'fixture-home-token' } }),
+      entry: { ref: formatSavedSecretCatalogReferenceV1({ kind: 'shared_resource', id: 'variables-token' }),
+        source: 'shared_resource', relationship: 'owner', name: 'Vercel', kind: 'token', revision: 7, materialStatus: 'ready',
+        capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
+    });
+    homes.answer(serverId, 'GET /v1/account/saved-secrets/resources/materials', { body: { resources: [material] } });
     homes.answer(serverId, `GET ${path}`, { body: { ok: true, environment, targetLinks: [targetLink] } });
     homes.answer(serverId, `POST ${bindingsPath}`, { body: { ok: true, environmentId: environment.id,
       revision: environment.revision + 1, providerVariables: { v: 1, variables: [], failures: [], persisted: true } } });
@@ -5632,8 +5642,20 @@ describe('Project deployments page', () => {
     expect(screen.findByTestId('project-deployments.environment.variables.save')).toBeNull();
   }
 
-  it('handles Variables Save on a hosted Environment with home custody and a plain Account', async () => {
-    const { screen, controller, environment, targetLink, runtime, bindingsPath } = await openHostedVariables();
+  it.each(['without a key service', 'with a matching key-service pin'] as const)(
+    'saves Variables with a Home-held platform token (%s)', async (service) => {
+    if (service === 'with a matching key-service pin') {
+      const appConfig = await import('@/sync/runtime/appConfig');
+      const homeOrigin = 'https://environment-navigation.test';
+      const config = vi.spyOn(appConfig, 'loadAppConfig').mockReturnValue({ ...appConfig.loadAppConfig(), happierCloudBrokerPin: {
+        v: 1, homeOrigin, homeId: 'srv_environment_navigation', brokerId: 'variables-broker', proofLifetimeMs: 60_000,
+        wrappingKey: { keyId: 'broker-wrap', publicKey: encodeBase64(new Uint8Array(1216), 'base64url') },
+        callbackUrl: 'https://broker.test/v1/broker/oauth/callback', appCallbackUrl: `${homeOrigin}/oauth/connected-account/callback`,
+      } });
+      onTestFinished(() => { config.mockRestore(); });
+    }
+    const fixtureId = service === 'with a matching key-service pin' ? 'hosted-variables-with-pin' : undefined;
+    const { screen, controller, environment, targetLink, runtime, bindingsPath } = await openHostedVariables({ fixtureId });
     try {
       for (const need of ['machine', 'phoneOrMachine', 'relink'] as const) expect(screen.findByTestId(variablesNotice(need))).toBeNull();
       const readRow = () => screen.findAll(node => node.props.testID === 'project-deployments.environment.variable.LOG_LEVEL'

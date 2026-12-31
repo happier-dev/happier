@@ -87,7 +87,8 @@ export type ConnectedAccountAttemptTransactionApiErrorCode =
   | 'connected_account_attempt_transaction_expiry_invalid'
   | 'connected_account_attempt_transaction_storage_mode_mismatch'
   | 'connected_account_attempt_transaction_unreadable'
-  | 'connected_account_attempt_transaction_contract_invalid';
+  | 'connected_account_attempt_transaction_contract_invalid'
+  | 'broker_operation_unavailable';
 
 export class ConnectedAccountAttemptTransactionApiError extends Error {
   readonly code: ConnectedAccountAttemptTransactionApiErrorCode;
@@ -136,6 +137,7 @@ const TransactionErrorSchema = z.strictObject({
     'connected_account_attempt_transaction_expiry_invalid',
     'connected_account_attempt_transaction_storage_mode_mismatch',
     'connected_account_attempt_transaction_unreadable',
+    'broker_operation_unavailable',
   ]),
 });
 

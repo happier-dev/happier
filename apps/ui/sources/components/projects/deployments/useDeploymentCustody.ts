@@ -16,18 +16,22 @@ const selectDeploymentCredentialCustody = (entry: AccountPlanEntry) => entry.dat
   ?? (entry.status === 'ready' || entry.status === 'unavailable' ? null : undefined);
 
 /** `phone`: only the app on a phone or tablet can sign for this Home. `checking`: not known yet, so nothing is claimed. */
-type HostedVariablesPlacement = 'home' | 'broker' | 'phone' | 'unavailable' | 'checking';
+type HostedVariablesPlacement = Readonly<{
+  home: 'home' | 'unavailable' | 'checking';
+  broker: 'broker' | 'phone' | 'unavailable' | 'checking';
+}>;
 
 export function canSendHostedDeploymentVariables(placement: HostedVariablesPlacement,
   hostedBrokerEntry: HostedDeploymentBrokerEntryV1 | undefined): boolean {
-  return placement === 'home' ? hostedBrokerEntry === undefined : placement === 'broker' && hostedBrokerEntry !== undefined;
+  return hostedBrokerEntry === undefined ? placement.home === 'home' : placement.broker === 'broker';
 }
 
 /** What helps where this device can't send them: a Machine, or the phone app as well. Null: they can be sent, or it isn't known yet. */
 export function hostedDeploymentVariablesNeed(placement: HostedVariablesPlacement,
   hostedBrokerEntry: HostedDeploymentBrokerEntryV1 | undefined): 'machine' | 'phoneOrMachine' | null {
-  if (placement === 'checking' || canSendHostedDeploymentVariables(placement, hostedBrokerEntry)) return null;
-  return placement === 'phone' && hostedBrokerEntry !== undefined ? 'phoneOrMachine' : 'machine';
+  const selected = hostedBrokerEntry === undefined ? placement.home : placement.broker;
+  if (selected === 'checking' || canSendHostedDeploymentVariables(placement, hostedBrokerEntry)) return null;
+  return selected === 'phone' ? 'phoneOrMachine' : 'machine';
 }
 
 /** Who keeps the token of a deploy without a Machine on this Home: the Home itself, or only its private Broker. */
@@ -38,7 +42,8 @@ export function useDeploymentCustody(serverId: string, enabled: boolean, variabl
   const cloudHome = installedCustody.kind !== 'none' && installedCustody.cloud;
   const custody = useAccountPlan(selectDeploymentCredentialCustody, { enabled: enabled && !cloudHome, serverId });
   const signedSavedSecrets = installedCustody.kind === 'bound' || (installedCustody.kind === 'unbound' && installedCustody.matchesInstalledPin);
-  const holdsVariables = installedCustody.kind === 'none' && custody === 'home';
+  const canUseHome = !cloudHome && installedCustody.kind !== 'unbound';
+  const holdsVariables = canUseHome && custody === 'home';
   const brokerHomeId = installedCustody.kind === 'bound' && readInstalledBrokerClient() !== null ? installedCustody.pin.homeId : null;
   const accountMode = useAccountEncryptionMode({ binding: variableAccount ?? null, enabled: enabled && (holdsVariables || brokerHomeId !== null) });
   const [signer, setSigner] = useState<{
@@ -62,20 +67,23 @@ export function useDeploymentCustody(serverId: string, enabled: boolean, variabl
     return () => abort.abort();
   }, [enabled, brokerHomeId, variableAccount, accountMode]);
 
-  const hostedVariablesPlacement = ((): HostedVariablesPlacement => {
+  const homeVariablesPlacement = ((): HostedVariablesPlacement['home'] => {
     if (!enabled) return 'checking';
-    // Only an installed App (phone or packaged desktop) carries this Home's pin; a browser tab knows its key service from the Home alone.
+    if (!canUseHome) return 'unavailable';
+    if (custody === undefined) return 'checking';
+    if (!holdsVariables) return 'unavailable';
+    return accountMode === null ? 'checking' : accountMode === 'plain' ? 'home' : 'unavailable';
+  })();
+  const brokerVariablesPlacement = ((): HostedVariablesPlacement['broker'] => {
+    if (!enabled) return 'checking';
+    // The browser can see a Broker-held credential but cannot sign for its use.
     if (readInstalledBrokerClient() === null && (installedCustody.kind !== 'none' || custody === 'broker')) return 'phone';
-    if (installedCustody.kind === 'none') {
-      if (custody === undefined) return 'checking';
-      if (custody !== 'home') return 'unavailable';
-      return accountMode === null ? 'checking' : accountMode === 'plain' ? 'home' : 'unavailable';
-    }
-    if (installedCustody.kind === 'unbound') return 'unavailable';
+    if (installedCustody.kind !== 'bound') return 'unavailable';
     if (!signer || !variableAccount?.isCurrent() || signer.lifetime !== variableAccount || signer.homeId !== brokerHomeId
       || signer.mode !== accountMode) return 'checking';
     return signer.available ? 'broker' : 'unavailable';
   })();
+  const hostedVariablesPlacement = { home: homeVariablesPlacement, broker: brokerVariablesPlacement };
   return { activeHome, cloudHome, custody, signedSavedSecrets, hostedVariablesPlacement,
     legacyBrokerOnly: !signedSavedSecrets && (cloudHome || custody === 'broker') };
 }

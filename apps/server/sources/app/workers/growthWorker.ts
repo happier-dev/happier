@@ -6,6 +6,7 @@ import type { WorkflowCheckToldNoticeV1 } from '@happier-dev/protocol/workflows/
 import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
 import { readServerConfig } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 import { randomUUID } from 'node:crypto';
+import { isHappierCloudCredentialDeployment } from '@/app/serverUrls/effectiveServerUrls';
 import type { HostedGscSyncBasis } from '@happier-dev/plugins-seo/hosted';
 
 import { CLOUD_AUTOMATION_LEASE_MS, claimNextCloudAutomationRun, heartbeatCloudAutomationRun,
@@ -714,8 +715,7 @@ async function executeGscSync(claim: GscSyncClaim, env: NodeJS.ProcessEnv, signa
     if (!target) return { ok: false, error: 'invalid_input' };
     const { siteId, requesterAccountId } = claim;
     const { gscProperty, secret, broker } = target;
-    const { hasPrivateDeploymentBrokerSubmission } = await import('@/app/deployments/privateBroker/submitPrivateBrokerOperation');
-    if (!broker && (!secret || secret.issuer === 'private_broker' || hasPrivateDeploymentBrokerSubmission(env))) {
+    if (!broker && (!secret || secret.issuer === 'private_broker' || isHappierCloudCredentialDeployment(env))) {
         return { ok: false, error: 'gsc_rearm_required' };
     }
     const [{ createHostedGrowthStore }, { reserveCloudGrowthOccurrenceUsage }, { selectVerifiedCloudGrowthJob }] = await Promise.all([

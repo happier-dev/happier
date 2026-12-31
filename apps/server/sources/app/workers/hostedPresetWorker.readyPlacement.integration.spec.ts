@@ -1535,7 +1535,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             const scheduledAt = Date.now() - 1_000;
             const payload = {
                 automationId, name: 'Home escrow Workflow', enabled: true, termsAcceptance,
-                triggers: transport === 'SSH retirement' ? [{ triggerId: randomUUID(), trigger: {
+                triggers: transport === 'SSH retirement' || transport === 'SSH Broker' ? [{ triggerId: randomUUID(), trigger: {
                     kind: 'schedule', enabled: true, schedule: { kind: 'once', scheduledAt },
                 } }] : [],
                 executionRecipe: buildEncryptedColdWorkflowRecipe(scope.templateVersion),
@@ -1636,11 +1636,10 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                 ssh.state.onCommand = step => step === 'authorized_keys' ? { status: 1 } : undefined;
                 const worker = startHostedPresetWorker({ redisEnabled: false, fetch: requestGuest });
                 try {
-                    if (transport !== 'SSH retirement') {
+                    if (transport !== 'SSH retirement' && transport !== 'SSH Broker') {
                         await vi.waitFor(async () => {
                             expect(await run()).toMatchObject({ state: 'failed',
-                                errorCode: transport === 'wrong SSH host' ? 'ssh_host_key_changed'
-                                    : transport === 'SSH Broker' ? 'automation_hosted_escrow_not_supported' : 'admission_unavailable' });
+                                errorCode: transport === 'wrong SSH host' ? 'ssh_host_key_changed' : 'admission_unavailable' });
                         }, { timeout: 20_000 });
                         expect(web.creates()).toBe(transport === 'wrong SSH host' ? 1 : 0);
                         expect(ssh.connections.filter(program => program !== 'ssh-keyscan')).toEqual([]);

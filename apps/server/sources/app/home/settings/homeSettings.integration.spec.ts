@@ -12,6 +12,7 @@ import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lig
 import { resolveFeaturesFromEnv } from "@/app/features/registry";
 import { FEATURE_ENV_KEYS } from "@/app/features/catalog/featureEnvSchema";
 import { OAUTH_CALLBACK_ROUTE } from "@/app/oauth/oauthCallbackUrl";
+import { resolveWorkosPlatformRuntimeMetadata } from "@/app/integrations/workos/workosPlatform";
 
 import { applyStartupHomeEnvToProcess, loadStartupHomeEnv } from "./startupHomeEnv";
 import {
@@ -248,6 +249,35 @@ describe("Home settings owner", () => {
         expect(stored.values.METRICS_PORT).toBe(9191);
         // Live secrets are not opened for startup.
         expect(stored.secrets).toEqual({});
+    });
+
+    it("keeps the existing Home WorkOS configuration available when the Broker address is set", async () => {
+        const owner = await createAccount("owner");
+        const apiKey = "sk_home_workos_fixture";
+        const clientId = "client_home_workos_fixture";
+        harness.resetEnv({ HAPPIER_CANONICAL_SERVER_URL: "https://home.example.test" });
+        await expect(setHomeSettings({
+            actorAccountId: owner,
+            write: { expectedRevision: 0, values: { WORKOS_CLIENT_ID: clientId },
+                secrets: { WORKOS_API_KEY: { replace: apiKey } } },
+        })).resolves.toMatchObject({ status: "applied" });
+
+        const ownHome = { HAPPIER_CANONICAL_SERVER_URL: "https://home.example.test",
+            HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN: "https://private-broker.example.test" };
+        const startup = (env: NodeJS.ProcessEnv) => loadStartupHomeEnv({
+            env, readStored: readStoredHomeSettingsForStartup, log: () => undefined,
+        });
+        const initial = await startup({ HAPPIER_CANONICAL_SERVER_URL: ownHome.HAPPIER_CANONICAL_SERVER_URL });
+        const before = resolveWorkosPlatformRuntimeMetadata(await readHomeConfigEnv(initial.env));
+        expect(before).toMatchObject({ available: true, clientId });
+        const running = await startup(ownHome);
+        const connected = await readHomeConfigEnv(running.env);
+        expect.soft(resolveWorkosPlatformRuntimeMetadata(connected)).toEqual(before);
+        expect(connected.WORKOS_API_KEY).toBe(apiKey);
+
+        const cloudStartup = await startup({ ...ownHome, HAPPIER_CANONICAL_SERVER_URL: "https://api.happier.dev" });
+        const cloud = await readHomeConfigEnv(cloudStartup.env);
+        expect(resolveWorkosPlatformRuntimeMetadata(cloud)).toMatchObject({ available: false });
     });
 
     it("lets administrators read but only owners write, and refuses non-Home keys and stale revisions", async () => {

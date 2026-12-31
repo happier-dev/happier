@@ -519,13 +519,13 @@ export async function publishWorkosBrokerPlatformBindingInTx(
 ): Promise<'applied' | 'forbidden' | 'revision_conflict'> {
     await lockHomeSettingsRowInTx(tx);
     const current = await readHomeSettingsInTx(tx);
-    const mode = readWorkosBrokerHomeConfiguration(buildHomeConfigEnvFromRecord(process.env, current));
-    const previous = mode?.binding;
+    const env = buildHomeConfigEnvFromRecord(process.env, current);
+    const previous = readWorkosBrokerHomeConfiguration(env)?.binding;
     if ('withdrawn' in change) {
         const { homeId, brokerId, entryDigest } = change.withdrawn;
         if (!previous || previous.homeId !== homeId || previous.brokerId !== brokerId || previous.entryDigest !== entryDigest) return 'applied';
     }
-    if (!mode) return 'forbidden';
+    if (!readPrivateDeploymentBrokerOrigin(env)) return 'forbidden';
     await acquireHomeGovernanceAdmissionInTx(tx, { accountIds: [actorAccountId], intent: 'serializing' });
     const authorization = await authorizeHomeGovernanceMutationInTx(tx, {
         actorAccountId, request: { operation: 'manage_home_settings' },

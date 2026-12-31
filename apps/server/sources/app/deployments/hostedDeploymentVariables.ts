@@ -31,7 +31,7 @@ import { projectDeploymentTargetHeader } from './deploymentTargetLinkService';
 import { deploymentContentSavedBy, deploymentWriteIsolationLevel, loadDeploymentEnvironmentInTx, projectDeploymentEnvironmentHeader,
     setDeploymentEnvironmentBindingsForAdmittedEnvironmentInTx, lockDeploymentEnvironmentInTx } from './deploymentEnvironmentService';
 import { readHostedDeploymentRoleTargetInTx } from './deploymentHostedOperation';
-import { isPrivateDeploymentBrokerConfigured, submitPrivateBrokerRequest } from './privateBroker/submitPrivateBrokerOperation';
+import { isPrivateDeploymentBrokerConfigured, readDeploymentCredentialCustody, submitPrivateBrokerRequest } from './privateBroker/submitPrivateBrokerOperation';
 import { createHostedDeploymentStoredContentInTx, readPlainDeploymentEnvironmentContentInTx, updateDeploymentStoredContentInTx } from './deploymentStoredContent';
 
 const unknownOutcome = { ok: false as const, error: 'outcome_unknown', errorCode: 'outcome_unknown' };
@@ -180,7 +180,8 @@ async function prepareHomeVariablesWrite(tx: Tx, input: Extract<Input, { variabl
 export async function setHostedDeploymentVariables(accountId: string, authentication: DeploymentAuthentication,
     input: Input): Promise<DeploymentBindingsSetResultV1> {
     const useBroker = 'broker' in input;
-    if (isPrivateDeploymentBrokerConfigured() !== useBroker) return useBroker ? brokerUnavailable : deploymentFailure('unsupported_action');
+    if (useBroker && !isPrivateDeploymentBrokerConfigured()) return brokerUnavailable;
+    if (!useBroker && readDeploymentCredentialCustody() === 'broker') return deploymentFailure('unsupported_action');
     const { environmentId, expectedRevision, targetLinkId, expectedTargetLinkRevision, actionOperationId } = input;
     const address = createHash('sha256').update(JSON.stringify([environmentId, actionOperationId])).digest('hex');
     const key = `${ACCOUNT_SCOPED_KV_RESERVED_PREFIX}deployment-hosted-variables/v1/${address}`;
@@ -260,9 +261,8 @@ type AdmittedEnvironment = Extract<Awaited<ReturnType<typeof loadDeploymentEnvir
 export async function readHostedDeploymentVariables(accountId: string, authentication: DeploymentAuthentication,
     address: Pick<Input, 'serverId' | 'environmentId' | 'targetLinkId'> & { brokerJob?: BrokerJobV1 }, signal: AbortSignal) {
     const { serverId, environmentId, targetLinkId, brokerJob } = address;
-    if (isPrivateDeploymentBrokerConfigured() !== Boolean(brokerJob)) {
-        return brokerJob ? brokerUnavailable : deploymentFailure('unsupported_action');
-    }
+    if (brokerJob && !isPrivateDeploymentBrokerConfigured()) return brokerUnavailable;
+    if (!brokerJob && readDeploymentCredentialCustody() === 'broker') return deploymentFailure('unsupported_action');
     const admitted = await inTx(async tx => {
         const loaded = await loadDeploymentEnvironmentInTx(tx, accountId, serverId, environmentId, authentication);
         if (!loaded.ok) return loaded;

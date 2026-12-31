@@ -63,6 +63,7 @@ import type { AccountSettingsScope } from '@/sync/domains/settings/scope/account
 import type { Encryption } from '@/sync/encryption/encryption';
 import { captureOwnerSavedSecretResourceSealer } from '@/sync/encryption/savedSecretOwnerEnvelope';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { inspectUiDeploymentBrokerProfileCustody } from '@/sync/ops/connectedAccounts/connectedAccountBroker';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import { prepareAccountSettingsHistoryUpgrade } from './accountSettingsHistoryRestore';
 import { createRemoteAlertPolicyWriteback } from './writeback/remoteAlertPolicyWriteback';
@@ -314,6 +315,8 @@ export async function upgradeAccountSettings(input: UpgradeSource): Promise<
         } catch (error) { unanswered = true; throw error; }
     } };
     try {
+        const custody = mode === 'plain' ? inspectUiDeploymentBrokerProfileCustody(scope.serverId, captured) : undefined;
+        const canCreateSavedSecret = !custody || custody.kind === 'none' || !custody.cloud;
         const usesSecrets = openedSecrets.length > 0 || openedVoiceCredentials.length > 0 || source.inferenceCredential !== undefined
             || hasProfiles || hasProfilePreferences || hasMcp || hasAcp || hasChannels || voiceRequiresProvider;
         const [secretMetadata, profileCatalog, artifacts, mcpRow, purposesRow, channelRow, acpRow, providerRow] = await Promise.all([
@@ -344,6 +347,8 @@ export async function upgradeAccountSettings(input: UpgradeSource): Promise<
                 }
             } else if ('repair' in entry && entry.repair) unusableResourceIds.add(entry.repair.resourceId);
         }
+        const canTransferResource = (resourceId: string) => !unusableResourceIds.has(resourceId)
+            && (canCreateSavedSecret || revisions.has(formatSharedSavedSecretRefV1(resourceId)));
         const channelSource = hasChannels ? prepareLegacyNotificationChannelCatalogV1({ accountId: scope.accountId, raw,
             settingsSecretsReadKeys: material ? input.settingsSecretsReadKeys ?? [] : [] }) : null;
         if (channelSource?.status === 'partial') {
@@ -354,7 +359,7 @@ export async function upgradeAccountSettings(input: UpgradeSource): Promise<
         if (channelSource && channelSource.status !== 'unavailable') for (const channel of channelSource.record.channels) {
             if (channel.kind !== 'webhook' || !channel.signingSecretRef) continue;
             const signing = parseSavedSecretRefV1(channel.signingSecretRef);
-            if (signing.kind === 'shared_resource' && unusableResourceIds.has(signing.resourceId)) missingNotificationSecrets.add(channel.id);
+            if (signing.kind === 'shared_resource' && !canTransferResource(signing.resourceId)) missingNotificationSecrets.add(channel.id);
         }
         const existingChannels = channelRow?.status === 'present'
             ? openNotificationChannelCatalogContentV1({ ...input, material, content: channelRow.content }) : null;
@@ -400,7 +405,7 @@ export async function upgradeAccountSettings(input: UpgradeSource): Promise<
         for (const { secret, value } of openedSecrets) {
             const resourceId = deriveSavedSecretImportResourceIdV1({ accountId: scope.accountId,
                 source: { kind: 'personal-saved-secret', secretId: secret.id } });
-            if (unusableResourceIds.has(resourceId)) { keepSecret(secret); continue; }
+            if (!canTransferResource(resourceId)) { keepSecret(secret); continue; }
             if (nextVoiceSettings !== undefined) {
                 try {
                     // This is the Settings-owned Voice binding. Profile/MCP/ACP references follow their rows.
@@ -451,7 +456,7 @@ export async function upgradeAccountSettings(input: UpgradeSource): Promise<
                     for (const envName of envNames) {
                         const source = { kind: 'profile-environment-variable' as const, profileId: row.id, envName };
                         const id = deriveSavedSecretImportResourceIdV1({ accountId: scope.accountId, source });
-                        if (unusableResourceIds.has(id)) { missingProfileSecrets.add(row.id); break; }
+                        if (!canTransferResource(id)) { missingProfileSecrets.add(row.id); break; }
                         const converted = promoteProfileEnvironmentVariableSavedSecretReferenceV1(selected, { source,
                             sharedSecretRef: formatSharedSavedSecretRefV1(id) });
                         selected = converted.settings;
@@ -498,7 +503,10 @@ export async function upgradeAccountSettings(input: UpgradeSource): Promise<
         const providerCatalog = providerRow?.status === 'absent' ? DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1
             : providerContent?.status === 'opened' ? providerContent.catalog : null;
         const chatCredential = voiceRequiresProvider ? source.legacyChatCredential : undefined;
-        const chatValue = chatCredential?.source.kind === 'personal-saved-secret' ? openSecret(chatCredential.encryptedValue) : null;
+        const chatResourceId = chatCredential?.source.kind === 'personal-saved-secret'
+            ? deriveSavedSecretImportResourceIdV1({ accountId: scope.accountId, source: chatCredential.source }) : undefined;
+        const chatValue = chatCredential && chatResourceId && canTransferResource(chatResourceId)
+            ? openSecret(chatCredential.encryptedValue) : null;
         const chatBinding = voiceRequiresProvider ? readLegacyVoiceOpenAiChatSavedSecretRef(raw) : undefined;
         const chatRef = chatBinding ? resourceRef(chatBinding) : undefined;
         function resourceRefForPersonalSecret(secretId: string): string {
@@ -566,7 +574,7 @@ export async function upgradeAccountSettings(input: UpgradeSource): Promise<
         if (source.inferenceCredential) {
             const credential = source.inferenceCredential;
             const resourceId = deriveSavedSecretImportResourceIdV1({ accountId: scope.accountId, source: credential.source });
-            if (!unusableResourceIds.has(resourceId)) {
+            if (canTransferResource(resourceId)) {
                 const ref = await addResource(resourceId, credential.displayName, credential.kind, credential.value);
                 historyTransfers.push({ source: credential.source, resourceId, expectedRevision: revisions.get(ref)! });
                 delete next.inferenceOpenAIKey;
@@ -575,7 +583,7 @@ export async function upgradeAccountSettings(input: UpgradeSource): Promise<
         for (const { credential, identity, value } of openedVoiceCredentials) {
             const { secretId } = identity;
             const resourceId = deriveSavedSecretImportResourceIdV1({ accountId: scope.accountId, source: identity });
-            if (unusableResourceIds.has(resourceId)) continue;
+            if (!canTransferResource(resourceId)) continue;
             const ref = formatSharedSavedSecretRefV1(resourceId);
             const personal = source.secrets.find(secret => secret.id === secretId);
             const voice = { voice: next.voice, voiceSettingsV1: nextVoiceSettings, secrets: personal ? [personal] : [] };
@@ -700,9 +708,8 @@ export async function upgradeAccountSettings(input: UpgradeSource): Promise<
             if (voice && prepared?.status === 'prepared') {
                 const refs = listProviderConnectionsCatalogSavedSecretRefsV1(prepared.catalog).map(reference => reference.secretId);
                 if (referencesReady(refs.filter(ref => chatValue === null || ref !== chatRef))) {
-                    if (chatCredential?.source.kind === 'personal-saved-secret' && chatValue !== null && chatRef && !revisions.has(chatRef)) {
-                        await addResource(deriveSavedSecretImportResourceIdV1({ accountId: scope.accountId, source: chatCredential.source }),
-                            chatCredential.displayName, chatCredential.kind, chatValue);
+                    if (chatCredential && chatResourceId && chatValue !== null && chatRef && !revisions.has(chatRef)) {
+                        await addResource(chatResourceId, chatCredential.displayName, chatCredential.kind, chatValue);
                     }
                     const expectedRevision = chatRef ? revisions.get(chatRef) : undefined;
                     if (chatCredential?.source.kind === 'personal-saved-secret' && chatRef && expectedRevision !== undefined && !remap.has(chatCredential.source.secretId)) {

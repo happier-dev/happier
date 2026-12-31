@@ -51,12 +51,11 @@ export async function executeManagedRepairAction(actionId: MachineRepairActionId
         return disabled;
     }, { isolationLevel: 'Serializable', signal: input.signal });
 
-    const privateBroker = managedRepairHasPrivateBroker();
     const admitted = await inReadSnapshot(async tx => {
         const target = await readTargetInTx(tx, input);
         if (!target.ok) return target;
-        if (!privateBroker) return succeed({ ...target.value, broker: undefined });
         const { source, repair, managed } = target.value;
+        if (!managedRepairHasPrivateBroker(repair)) return succeed({ ...target.value, broker: undefined });
         if (managed?.controllerMachineId === null && isHomeProvidedMachine(managed)) return refuse(BROKER_SSH_CUSTODY_UNVERIFIED);
         if (input.actorAccountId !== source.accountId) return refuse('machine_access_denied');
         if (actionId !== ids.get) return refuse('broker_unavailable');

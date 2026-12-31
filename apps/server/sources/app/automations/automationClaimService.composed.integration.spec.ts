@@ -46,11 +46,20 @@ import { registerAutomationV3Routes } from '@/app/api/routes/automations/registe
 import { registerWorkflowRunStorageRoutes } from '@/app/api/routes/automations/registerWorkflowRunStorageRoutes';
 import { WorkflowRunSummaryV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { AUTOMATION_WORKER_CLAIM_HTTP_PATH } from '@/app/api/routes/automations/automationWorkerPublisher';
-import { AutomationV3RunMutationResponseSchema, AutomationV3WorkerExactAssignmentsResponseSchema, AutomationV3WorkerHeartbeatResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import {
+    AUTOMATION_V3_HOSTED_WORKFLOW_SITE_QUERY,
+    AutomationDefinitionCreateRequestSchema,
+    AutomationDefinitionReconcileRequestSchema,
+    AutomationV3RunMutationResponseSchema,
+    AutomationV3WorkerExactAssignmentsResponseSchema,
+    AutomationV3WorkerHeartbeatResponseSchema,
+} from '@happier-dev/protocol/automations/automationApiV3';
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import { AutomationValidationError } from "./automationValidation";
 import { createEnrolledE2eeFixtureAccount, createSignedAccountContentBinding, enrollE2eeFixtureAccount } from "@/testkit/accountEncryption";
 import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
+import { createAccountTokenForTests } from "@/testkit/lightSqliteHarness";
+import { buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import { createSignedPluginInstallationPublisherHeader } from '@/testkit/pluginInstallationPublisherTestkit';
 import { createAutomationWorkflowRecipeFixture } from '@/testkit/automationWorkflowRecipe';
 import { mutateProjectAccountRows } from '@/app/projects/projectAccountRowService';
@@ -85,7 +94,6 @@ import {
 } from "./automationAccountCurrentness";
 import {
     AutomationTemplateMutationConflictError,
-    createAutomation,
     deleteAutomation,
     deleteAutomationTrigger,
     setAutomationEnabled,
@@ -530,7 +538,7 @@ describe("automationClaimService (integration)", () => {
         };
         const prompt = "Private Workflow definition";
         const initial = await prepareSave(1, false, prompt, retainedPrompt);
-        await createAutomation({ accountId, input: { automationId, name: "Guest Workflow", enabled: true,
+        const saveInput = AutomationDefinitionCreateRequestSchema.parse({ automationId, name: "Guest Workflow", enabled: true,
             workflowDefinitionId: "builtin:keep-going", executionRecipe: initial.recipe, maxConcurrentRuns: 2,
             assignments: [{ machineId }], restrictedArmingGrant: initial.grant,
             triggers: [{ triggerId: firstTrigger, trigger: { kind: "schedule", enabled: true,
@@ -539,7 +547,30 @@ describe("automationClaimService (integration)", () => {
                 schedule: { kind: "interval", everyMs: 65_000, scheduleExpr: null, timezone: null } } },
             { triggerId: secondTrigger, trigger: { kind: "schedule", enabled: true,
                 schedule: { kind: "interval", everyMs: 70_000, scheduleExpr: null, timezone: null } } }],
-        } });
+        });
+        const token = await createAccountTokenForTests(accountId, { kind: "account", authority: "present_user", signIn: "new" });
+        const saveHeaders = {
+            authorization: `Bearer ${token}`,
+            ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION),
+        };
+        const hostedSite = `?${AUTOMATION_V3_HOSTED_WORKFLOW_SITE_QUERY}=1`;
+        const selfRunHome = "https://home.example.test";
+        const cloudHome = "https://api.happier.dev";
+        const setHome = (url: string) => harness.resetEnv({ HAPPIER_CANONICAL_SERVER_URL: url });
+        const checkCloudRefusal = !removeGuest && mode === "plain";
+        await withAuthenticatedTestApp(registerAutomationV3Routes, async app => {
+            const save = () => app.inject({ method: "POST", url: `/v3/automations${hostedSite}`, headers: saveHeaders, payload: saveInput });
+            if (checkCloudRefusal) {
+                setHome(cloudHome);
+                const denied = await save();
+                expect.soft(denied.statusCode).toBe(400);
+                expect.soft(denied.json()).toMatchObject({ error: "broker_operation_unavailable" });
+                expect(await db.automation.count({ where: { id: automationId } })).toBe(0);
+            }
+            setHome(!removeGuest && mode === "e2ee" ? cloudHome : selfRunHome);
+            const accepted = await save();
+            expect(accepted.statusCode, accepted.body).toBe(200);
+        }, { authentication: "real" });
         const readSavedGrant = async () => AutomationKeptStartGrantV1Schema.parse(
             (await db.automation.findUniqueOrThrow({ where: { id: automationId }, select: { armedWorkflowGrant: true } })).armedWorkflowGrant,
         );
@@ -638,6 +669,30 @@ describe("automationClaimService (integration)", () => {
                 expect(move.statusCode, move.body).toBe(409);
                 expect(move.json()).toMatchObject({ error: "automation_rearm_required" });
                 const renewed = await prepareSave(2, true, prompt, "Unreviewed prompt");
+                if (checkCloudRefusal) {
+                    const payload = AutomationDefinitionReconcileRequestSchema.parse({
+                        expectedTemplateVersion: 1, name: saveInput.name, description: null, enabled: true,
+                        workflowDefinitionId: saveInput.workflowDefinitionId, maxConcurrentRuns: 2,
+                        assignments: [{ machineId }], restrictedArmingGrant: renewed.grant,
+                        triggers: [firstTrigger, disabledTrigger, secondTrigger].map(triggerId => ({
+                            kind: "existing", triggerId, expectedRevision: 0,
+                        })),
+                        removedTriggers: [],
+                    });
+                    setHome(cloudHome);
+                    try {
+                        await withAuthenticatedTestApp(registerAutomationV3Routes, async saveApp => {
+                            const denied = await saveApp.inject({
+                                method: "PUT", url: `/v3/automations/${automationId}${hostedSite}`, headers: saveHeaders, payload,
+                            });
+                            expect(denied.statusCode, denied.body).toBe(400);
+                            expect(denied.json()).toEqual({ error: "broker_operation_unavailable" });
+                        }, { authentication: "real" });
+                        expect(await readSavedGrant()).toEqual(saved);
+                    } finally {
+                        setHome(selfRunHome);
+                    }
+                }
                 const renew = () => updateAutomation({ accountId, automationId, expectedTemplateVersion: 1,
                     input: { restrictedArmingGrant: renewed.grant } });
                 await renew();
@@ -1409,7 +1464,7 @@ describe("automationClaimService (integration)", () => {
     });
 
     beforeAll(async () => {
-        harness = await createDatabaseIntegrationHarness({ tempDirPrefix: "happier-automation-claim-service-", initEncrypt: true });
+        harness = await createDatabaseIntegrationHarness({ tempDirPrefix: "happier-automation-claim-service-", initEncrypt: true, initAuth: true });
     }, 120_000);
 
     afterAll(async () => {
@@ -1468,7 +1523,7 @@ describe("automationClaimService (integration)", () => {
     ] as const)('first-freezes a retained 0.2 null-input $mode $causeKind Run under the current write policy and preserves it on reclaim', async ({ mode, causeKind }) => {
         const machineId = 'legacy-assigned-machine';
         const otherMachineId = 'legacy-definition-machine';
-        const recoverySecret = new Uint8Array(32).fill(7);
+        const recoverySecret = tweetnacl.randomBytes(32);
         const signing = tweetnacl.sign.keyPair.fromSeed(recoverySecret);
         const identity = mode === 'e2ee'
             ? createSignedAccountContentBinding(tweetnacl.box.keyPair.fromSecretKey(
@@ -1536,7 +1591,7 @@ describe("automationClaimService (integration)", () => {
     it.each(['queued by 0.2', 'created by this Home'] as const)("tells the Account's own computer that a retained 0.2 new-Session schedule Run %s is its own work", async origin => {
         const machineId = `retained-own-${randomUUID()}`;
         const foreignMachineId = `retained-foreign-${randomUUID()}`;
-        const recoverySecret = new Uint8Array(32).fill(9);
+        const recoverySecret = tweetnacl.randomBytes(32);
         const { id: accountId } = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding(
             tweetnacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(recoverySecret)).publicKey,
             tweetnacl.sign.keyPair.fromSeed(recoverySecret)) } });

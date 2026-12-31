@@ -1,5 +1,6 @@
 import { WorkosBrokerPlatformBindingV1Schema, type WorkosBrokerPlatformBindingV1 } from '@happier-dev/protocol/teams';
 import { readHomeConfigEnvOrigin } from '@/app/home/settings/homeConfigOverlay';
+import { isHappierCloudCredentialDeployment } from '@/app/serverUrls/effectiveServerUrls';
 import { readPrivateDeploymentBrokerOrigin } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 import { WorkOS } from "@workos-inc/node";
 import { computeCanonicalDomainSeparatedDigest } from "@happier-dev/protocol/crypto/canonicalDigest";
@@ -35,7 +36,12 @@ export type WorkosBrokerPlatform = Readonly<{
 
 export function readWorkosBrokerHomeConfiguration(env: NodeJS.ProcessEnv): { binding: WorkosBrokerPlatformBindingV1 | null } | undefined {
     if (!readPrivateDeploymentBrokerOrigin(env)) return undefined;
-    const parsed = WorkosBrokerPlatformBindingV1Schema.safeParse(readHomeConfigEnvOrigin(env)?.settingsValues[HOME_WORKOS_BROKER_SETTING]);
+    const stored = readHomeConfigEnvOrigin(env)?.settingsValues[HOME_WORKOS_BROKER_SETTING];
+    if (stored === undefined && !isHappierCloudCredentialDeployment(env)) {
+        const { apiKey, clientId } = readWorkosPlatformCredentials(env);
+        if (apiKey && clientId) return undefined;
+    }
+    const parsed = WorkosBrokerPlatformBindingV1Schema.safeParse(stored);
     return { binding: parsed.success ? parsed.data : null };
 }
 

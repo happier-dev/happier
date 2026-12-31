@@ -1152,7 +1152,7 @@ export async function listHostedCredentialResourcesInTx(tx: Tx, input: Extract<S
         const { selections, cloudSelection, selection } = await readOwnedHomeCloudCredentialConsentInTx(tx, lookup,
             input.brokerCredentialRevision === undefined ? undefined : { credentialRevision: input.brokerCredentialRevision });
         const cloudSessionEmail = input.cloudSessionEmailEndpointId === undefined ? undefined
-            : await isCloudSessionEmailBrokerConfigured()
+            : isHappierCloudCredentialDeployment() || input.brokerCredentialRevision !== undefined
                 ? { kind: 'unsupported' as const }
                 : { kind: 'available' as const, endpoint: selection?.emailEndpoints?.[input.cloudSessionEmailEndpointId] };
         return {
@@ -1223,11 +1223,6 @@ function readHomeCloudCredentialCopy(content: SavedSecretResourceStoredContentV1
 
 function readHomeCloudEmailEndpoints(content: SavedSecretResourceStoredContentV1 | null | undefined) {
     return content?.t === 'plain' && content.v.v === 3 ? content.v.cloudSessionEmailEndpoints : undefined;
-}
-
-async function isCloudSessionEmailBrokerConfigured() {
-    const { readPrivateDeploymentBrokerOrigin } = await import('@/app/deployments/privateBroker/submitPrivateBrokerOperation');
-    return readPrivateDeploymentBrokerOrigin() !== undefined;
 }
 
 function redactHomeCloudCredential(content: SavedSecretResourceStoredContentV1 | null): SavedSecretResourceStoredContentV1 | null {
@@ -2550,7 +2545,7 @@ async function admitHostedWorkerConsentWriteInTx(tx: Tx, input: Readonly<{
         }
         const changed = Object.entries(email).filter(([id, pair]) => !sameCloudRef || !sameStrictJsonValue(pair, previousEmail?.[id]));
         if (changed.length > 0) {
-            const refusal = await admitHomeCloudEmailEndpointChangesInTx(tx, { accountId: input.accountId, ref, changed });
+            const refusal = await admitHomeCloudEmailEndpointChangesInTx(tx, { accountId: input.accountId, ref, changed, env: input.env });
             if (refusal) return refusal;
         }
     }
@@ -2567,7 +2562,7 @@ async function admitHostedWorkerConsentWriteInTx(tx: Tx, input: Readonly<{
         const revision = await readHomeCloudCredentialCopyBasisInTx(tx, { ownerAccountId: input.accountId, ref });
         if (copy.credentialRevision !== revision) return 'resource_changed';
     }
-    if (refusesHomeReadableSavedSecret(next, input.env)) return 'broker_operation_unavailable';
+    if (previous !== undefined && refusesHomeReadableSavedSecret(next, input.env)) return 'broker_operation_unavailable';
     if (ref && !sameCloudRef) {
         const { selections } = await readOwnedHomeCloudCredentialOptionsInTx(tx, { ownerAccountId: input.accountId, ref });
         if (selections.some(selection => selection.resourceId !== input.resourceId)) return 'resource_changed';
@@ -2594,13 +2589,14 @@ async function admitHomeCloudEmailEndpointChangesInTx(tx: Tx, input: Readonly<{
     accountId: string;
     ref: QualifiedConnectedAccountRef;
     changed: ReadonlyArray<readonly [string, HomeCloudSessionEmailEndpointV1]>;
+    env?: NodeJS.ProcessEnv;
 }>) {
     const { accountId, ref, changed } = input;
     if (ref.service.pluginId !== EMAIL_CHANNEL_PLUGIN_ID || ref.service.localId !== IMAP_SMTP_CONNECTED_ACCOUNT_ID
         || changed.some(([, pair]) => normalizeEmailAddress(pair.mailbox) !== pair.mailbox
             || normalizeEmailAddress(pair.receivingAddress) !== pair.receivingAddress)) return 'invalid_resource' as const;
     const custody = await readQualifiedConnectedAccountCredentialCustodyInTx(tx, { accountId, ref });
-    if (!custody || custody.secretLocation === 'broker' || await isCloudSessionEmailBrokerConfigured()) return 'invalid_resource' as const;
+    if (!custody || custody.secretLocation === 'broker' || isHappierCloudCredentialDeployment(input.env)) return 'invalid_resource' as const;
     for (const ids of portableQueryChunks({ values: changed.map(([id]) => id), bindingsPerValue: 1, fixedBindings: 7 })) {
         const count = await tx.pluginWebhookEndpoint.count({ where: {
             id: { in: [...ids] }, accountId, pluginId: EMAIL_CHANNEL_PLUGIN_ID, webhookContributionId: EMAIL_RESEND_WEBHOOK_ID,
@@ -2637,14 +2633,20 @@ function savedSecretResourceDisplayName(content: SavedSecretResourceStoredConten
 }
 
 function savedSecretResourceCreateData(input: CreateSavedSecretResourceInput) {
+    if (refusesHomeReadableSavedSecret(input.storedContent, input.env)) {
+        return { ok: false, error: 'broker_operation_unavailable' } as const;
+    }
     return {
-        id: input.resourceId,
-        ownerAccountId: input.accountId,
-        displayName: savedSecretResourceDisplayName(input.storedContent),
-        kind: input.kind,
-        encryptionMode: input.encryptionMode,
-        storedContent: storeContent(input.resourceId, input.storedContent),
-    };
+        ok: true,
+        value: {
+            id: input.resourceId,
+            ownerAccountId: input.accountId,
+            displayName: savedSecretResourceDisplayName(input.storedContent),
+            kind: input.kind,
+            encryptionMode: input.encryptionMode,
+            storedContent: storeContent(input.resourceId, input.storedContent),
+        },
+    } as const;
 }
 
 const savedSecretResourceCreateReceiptSelect = {
@@ -2741,6 +2743,8 @@ async function writeSavedSecretResourceInTx(
         if (consents.length === 0 || consents.some(grant => !isHostedWorkerConsentAllowedOnE2eeAccount(grant, linkedLogin))
             || recipients.length || teams.length || groups.length) return { ok: false, error: "account_mode_mismatch" };
     }
+    const createData = savedSecretResourceCreateData(input);
+    if (!createData.ok) return createData;
     const consentRefusal = await admitHostedWorkerConsentWriteInTx(tx, {
         ...input, ownerMode: owner.encryptionMode, hasOtherAudience: Boolean(recipients.length || teams.length || groups.length),
     });
@@ -2780,7 +2784,7 @@ async function writeSavedSecretResourceInTx(
     }
     const resource = await tx.savedSecretResource.create({
         data: {
-            ...savedSecretResourceCreateData(input),
+            ...createData.value,
             accountGrants: recipients.length ? { create: recipients.map((accountId) => ({ accountId, createdByAccountId: input.accountId })) } : undefined,
             teamGrants: teams.length ? { create: teams.map((teamId) => ({ teamId, createdByAccountId: input.accountId })) } : undefined,
             groupGrants: groups.length ? { create: groups.map((teamGroupId) => ({ teamGroupId, createdByAccountId: input.accountId })) } : undefined,
@@ -4177,7 +4181,12 @@ async function settleOwnerOnlySavedSecretPromotionInTx(tx: Tx, accountId: string
         }
     }
     for (const chunk of portableQueryChunks({ values: missing, bindingsPerValue: 9, fixedBindings: 0 })) {
-        await tx.savedSecretResource.createMany({ data: chunk.map(savedSecretResourceCreateData) });
+        const data = chunk.map(resource => {
+            const row = savedSecretResourceCreateData(resource);
+            if (!row.ok) throw new SavedSecretResourceTransactionAbort(row.error);
+            return row.value;
+        });
+        await tx.savedSecretResource.createMany({ data });
     }
     for (const chunk of portableQueryChunks({ values: envelopes, bindingsPerValue: 6, fixedBindings: 0 })) {
         await tx.savedSecretResourceKeyEnvelope.createMany({ data: [...chunk] });

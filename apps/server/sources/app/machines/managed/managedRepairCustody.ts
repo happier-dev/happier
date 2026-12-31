@@ -16,6 +16,7 @@ import { isMonitorHostRefused } from '@/app/net/outboundIdentityFetch';
 import { refreshManagedRepairHomeMonitorInTx, retireManagedRepairHomeMonitorsInTx } from '@/app/workers/homeMonitorPlacement';
 import { db } from '@/storage/db';
 import { isPrivateDeploymentBrokerConfigured } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
+import { isHappierCloudCredentialDeployment } from '@/app/serverUrls/effectiveServerUrls';
 import { lockMachinePublicationInTx, resolveEffectiveMachineRoleInTx } from '@/app/machines/machineAccess';
 import { eraseManagedRepairReturnInTx } from '@/app/machines/machineAutomaticRestart';
 import { lockAlwaysOnCapacityInTx } from '@/app/plans/accountPlanAddOns';
@@ -42,8 +43,9 @@ function sealPath(binding: SetupBinding, hostKey?: string): string[] {
         ...(hostKey ? [hostKey] : [])];
 }
 
-export function managedRepairHasPrivateBroker(): boolean {
-    return isPrivateDeploymentBrokerConfigured();
+export function managedRepairHasPrivateBroker(repair?: { sealedKey: string } | null): boolean {
+    if (repair?.sealedKey === BROKER_REPAIR_CUSTODY || isHappierCloudCredentialDeployment()) return true;
+    return !repair && isPrivateDeploymentBrokerConfigured();
 }
 
 async function readManagedRepairMachineInTx(tx: Tx, machineId: string) {
@@ -184,7 +186,7 @@ const repairSelection = {
 } as const;
 
 export async function readManagedRepairCredentialsForMachines(machineIds: readonly string[]) {
-    if (machineIds.length === 0 || managedRepairHasPrivateBroker()) return [];
+    if (machineIds.length === 0 || isHappierCloudCredentialDeployment()) return [];
     const homeId = await getOrCreateServerIdentityId();
     const rows = await db.machineRepairCredential.findMany({
         where: {

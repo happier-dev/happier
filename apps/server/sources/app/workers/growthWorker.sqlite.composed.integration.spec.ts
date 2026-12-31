@@ -51,10 +51,11 @@ import { SOCIAL_ACTIONS } from '@happier-dev/plugins-social/action-ids';
 import { scheduledPosts, SOCIAL_BROKER_PUBLISH_ACTION_ID } from '@happier-dev/plugins-social/scheduled-posts';
 import { registerCloudScheduledSocialPostRoutes } from '@/app/growth/cloudScheduledSocialPostRoutes';
 import { createHostedGrowthStore } from '@/app/growth/growthStore';
+import { provisionHomeGscConsent } from '@/app/growth/homeGscConsent.testkit';
 import { seoHistoryRowId } from '../../../../../packages/plugins/seo/src/crawlRepository';
 import { cancelAutomationRun } from '@/app/automations/automationRunService';
 import { reconcileAutomationDefinition } from '@/app/automations/automationCrudService';
-import { mutateQualifiedConnectedServiceCredential, readQualifiedConnectedServiceCredential } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
+import { readQualifiedConnectedServiceCredential } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
 import { eventRouter } from '@/app/events/connectionEventRouter';
 import { registerGrowthMediaDeliveryRoute } from '@/app/api/routes/growthMediaDelivery';
@@ -1431,27 +1432,13 @@ describe('Growth worker SQLite execution', () => {
         await vi.waitFor(async () => expect(await db.automationRun.findFirstOrThrow({ where: { automationId: legacyRun.id },
             select: { state: true, errorCode: true } })).toEqual({ state: 'failed', errorCode: 'reauth_required' }), { timeout: 3_000 });
         expect(fetch).toHaveBeenCalledTimes(6);
-        const ref = { service: { pluginId: 'happier.seo', localId: 'gsc' }, accountId: 'gsc-one' };
-        const created = await mutateQualifiedConnectedServiceCredential({ accountId: requester.id, ref,
-            expectedCredentialRevision: null, authenticationModeId: 'oauth',
-            content: { t: 'plain', v: { v: 1, values: { oauthClientId: 'gsc-client', refreshToken: 'old-refresh',
-                accessToken: 'expired-token', expiresAtMs: '1' } } },
-            metadata: { scopes: ['https://www.googleapis.com/auth/webmasters.readonly'],
-                providerIdentity: { accountId: ref.accountId } },
-        });
-        expect(created.status).toBe('written');
-        const qualifiedId = randomUUID();
-        await db.savedSecretResource.create({ data: { id: qualifiedId, ownerAccountId: requester.id,
-            displayName: 'Search Console OAuth', kind: 'token', encryptionMode: 'plain', revision: 1,
-            storedContent: encodeSensitiveContentForAtRestStorage({
-                contentMode: 'plain', keyPath: ['storage', 'saved_secret_resource', qualifiedId, 'v1'],
-                content: { t: 'plain', v: { v: 3, name: 'Search Console OAuth', kind: 'token',
-                    source: { kind: 'qualified-connected-account', ref },
-                    hostedWorkerConsents: [{ service: 'always_on', purpose: 'growth_gsc_sync' }] } },
-                contentSchema: SavedSecretResourceStoredContentV1Schema,
-            }),
+        const { ref, secret: homeConsent } = await provisionHomeGscConsent(requester.id);
+        const oauthRun = await create('Qualified GSC OAuth', homeConsent);
+        await worker.stop();
+        worker = execution.startGrowthWorker({ env: {
+            ...env, HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN: 'https://private-broker.example.test',
+            HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN: 'broker-test-submit-token',
         } });
-        const oauthRun = await create('Qualified GSC OAuth', { resourceId: qualifiedId, revision: 1 });
         const tokenRequestsBeforeOauth = fetch.mock.calls.filter(([request]) =>
             String(request).includes('oauth2.googleapis.com/token')).length;
         expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ failed: false, progressed: true });
