@@ -27,7 +27,9 @@ export function workflowGoesOverItems(definition: WorkflowDefinitionV1 | null, f
 type ItemStatus = ReturnType<typeof resolveWorkflowFlowOccurrenceStatus>;
 type ItemEntry = Readonly<{ key: string; group: PieceGroup; column?: PieceGroup; title: string; item: WorkflowRunItem | null; status: ItemStatus | null }>;
 
-/** Items nobody read yet are unknown; once the whole history is here, what has no record never started. */
+type ItemPictureEntry = ItemEntry | Readonly<{ key: string; group: 'unread'; title: string; item: null; status: null }>;
+
+/** Items without opened records are unknown until their absence is known. */
 type MissingItems = 'unread' | 'waiting' | 'stopped';
 
 function groupItem(item: WorkflowRunItem, status: ItemStatus): PieceGroup {
@@ -81,35 +83,39 @@ function WorkflowRunItemGroupView(props: Readonly<{
     const { group, missing } = props;
     const { agentMarkForNode, flowProjection, invocationStatusContext, notStartedLabel, onOpenItem, phone, testID } = props.view;
     const theme = useWorkTheme();
-    const entries = React.useMemo((): readonly ItemEntry[] => {
+    const entries = React.useMemo((): readonly ItemPictureEntry[] => {
         const byIndex = new Map(group.items.map((item) => [item.index, item]));
-        return Array.from({ length: group.total }, (_, index): ItemEntry => {
+        return Array.from({ length: group.total }, (_, index): ItemPictureEntry => {
             const item = byIndex.get(index) ?? null;
             const title = item?.label?.trim() || t('workStatus.items.number', { number: String(index + 1) });
-            if (item === null) return { key: String(index), group: missing === 'stopped' ? 'stopped' : 'waiting', title, item, status: null };
+            if (item === null) {
+                const state = group.unreadIndexes.has(index) ? 'unread' : missing;
+                return { key: String(index), group: state, title, item, status: null };
+            }
             const status = resolveWorkflowFlowOccurrenceStatus({ lifecycle: item.lifecycle === 'running' ? item.stepLifecycle ?? item.lifecycle : item.lifecycle },
                 (item.stepNodeId === null ? undefined : flowProjection?.nodesById.get(item.stepNodeId)?.kind) ?? 'step', invocationStatusContext);
             return { key: String(index), group: groupItem(item, status), ...(item.lifecycle === 'failed' ? { column: 'stopped' as const } : {}), title, item, status };
         });
     }, [flowProjection, group, invocationStatusContext, missing]);
     // An unread item is in the picture and in no column: nobody here knows which one it belongs in.
-    const cards = React.useMemo(() => missing === 'unread' ? entries.filter((entry) => entry.item !== null) : entries, [entries, missing]);
+    const cards = React.useMemo(() => entries.filter((entry) => entry.group !== 'unread'), [entries]);
+    const unreadCount = missing === 'unread' ? group.unknownCount : group.unreadIndexes.size;
     const numbers = { done: String(group.completedCount), total: String(group.total) };
     const heading = t('workStatus.items.done', numbers);
     const pathLabel = flowProjection?.nodesById.get(resolveWorkflowFlowScopedNodeId(group.path.blockId,
         group.path.scope.flatMap((entry) => entry.kind === 'workflow' ? [entry.blockId] : [])))?.label;
-    const stateWord = React.useCallback((entry: ItemEntry) => entry.status?.word
-        ?? (missing === 'unread' ? t('workStatus.items.unread') : notStartedLabel ?? describePieceGroup(entry.group)), [missing, notStartedLabel]);
+    const stateWord = React.useCallback((entry: ItemPictureEntry) => entry.status?.word
+        ?? (entry.group === 'unread' ? t('workStatus.items.unread') : notStartedLabel ?? describePieceGroup(entry.group)), [notStartedLabel]);
     const picture = React.useMemo((): readonly PiecePictureGroup[] => [{
         key: 'items', title: '', summary: t('workStatus.items.tally', numbers), progress: 'now',
-        marks: entries.map((entry) => ({ key: entry.key, state: entry.item === null && missing === 'unread' ? 'unread' : entry.group, step: 0 })),
-    }], [entries, missing, group.completedCount, group.total]);
+        marks: entries.map((entry) => ({ key: entry.key, state: entry.group, step: 0 })),
+    }], [entries, group.completedCount, group.total]);
     const describe = React.useCallback((key: string) => {
         const entry = entries[Number(key)]!;
         const step = entry.item?.stepNodeId == null ? undefined : flowProjection?.nodesById.get(entry.item.stepNodeId)?.label;
         return { title: entry.title, state: stateWord(entry), ...(step === undefined ? {} : { detail: step }) };
     }, [entries, flowProjection, stateWord]);
-    const open = React.useCallback((entry: ItemEntry) => { if (entry.item !== null) onOpenItem(entry.item.invocationId); }, [onOpenItem]);
+    const open = React.useCallback((entry: ItemPictureEntry) => { if (entry.item !== null) onOpenItem(entry.item.invocationId); }, [onOpenItem]);
     const openMark = React.useCallback((key: string) => open(entries[Number(key)]!), [entries, open]);
     const anatomy = React.useMemo((): CollectionAnatomy<ItemEntry> => ({
         glyph: (entry) => <PieceMark state={entry.group} size={15} theme={theme} />,
@@ -143,8 +149,8 @@ function WorkflowRunItemGroupView(props: Readonly<{
         <View style={styles.heading}>
             <Text variant="label" emphasis="semiBold" accessibilityRole="header">{props.named && pathLabel ? pathLabel : heading}</Text>
             {props.named && pathLabel ? <Text variant="meta" style={styles.quiet}>{heading}</Text> : null}
-            {missing !== 'unread' || group.unknownCount === 0 ? null
-                : <Text variant="meta" style={styles.quiet}>{t('workStatus.items.more', { count: String(group.unknownCount) })}</Text>}
+            {unreadCount === 0 ? null
+                : <Text variant="meta" style={styles.quiet}>{t('workStatus.items.more', { count: String(unreadCount) })}</Text>}
         </View>
         <PiecePicture accessibilityLabel={heading} groups={picture} describe={describe} onOpen={openMark}
             emptyLabel={t('workStatus.items.tally', numbers)} theme={theme} testID={`${testID}-picture`} />

@@ -75,6 +75,7 @@ export type WorkflowRunItemGroup = Readonly<{
     path: WorkflowInvocationPathV1;
     total: number;
     unknownCount: number;
+    unreadIndexes: ReadonlySet<number>;
     completedCount: number;
     items: readonly WorkflowRunItem[];
 }>;
@@ -100,20 +101,24 @@ export function projectWorkflowRunItems(params: Readonly<{
         step?: Step;
         workers: Map<string, WorkflowItemWorkerRef>;
     };
-    type Group = { runId: string; path: WorkflowInvocationPathV1; total: number; items: Item[] };
+    type Group = { runId: string; path: WorkflowInvocationPathV1; total: number; items: Item[]; unreadIndexes: Set<number> };
 
     const currentById = new Map<string, WorkflowRunInvocationIndexV1>();
     const groups = new Map<string, Group>();
     const frames: Item[] = [];
+    const unopened: WorkflowRunInvocationIndexV1[] = [];
     const steps: Step[] = [];
     for (const invocation of indexCurrentWorkflowInvocationSlots(params.invocations).values()) {
         if (invocation.lifecycle === 'superseded') continue;
         currentById.set(invocation.id, invocation);
         const evidence = projectWorkflowItemInvocationEvidence(invocation, params.invocationEvidenceById.get(invocation.id), params.canInspectExecution);
-        if (!evidence) continue;
+        if (!evidence) {
+            unopened.push(invocation);
+            continue;
+        }
         const { itemCount, itemFrame, invocationPath } = evidence;
         if (itemCount !== undefined) {
-            groups.set(invocation.id, { runId: invocation.runId, path: invocationPath, total: itemCount, items: [] });
+            groups.set(invocation.id, { runId: invocation.runId, path: invocationPath, total: itemCount, items: [], unreadIndexes: new Set() });
         } else if (itemFrame) {
             frames.push({ frame: invocation, index: itemFrame.index, label: itemFrame.label, path: invocationPath, workers: new Map() });
         } else if (!evidence.isFrame) {
@@ -123,6 +128,12 @@ export function projectWorkflowRunItems(params: Readonly<{
     }
     if (groups.size === 0) return [];
 
+    // An item loop's direct child slots are its item frames, even when their progress cannot be opened.
+    for (const invocation of unopened) {
+        const group = invocation.parentRecordId === null ? undefined : groups.get(invocation.parentRecordId);
+        const index = Number(invocation.memberOrdinal);
+        if (group && index < group.total) group.unreadIndexes.add(index);
+    }
     const itemsById = new Map<string, Item>();
     for (const item of frames) {
         if (item.frame.parentRecordId === null) continue;
@@ -143,7 +154,7 @@ export function projectWorkflowRunItems(params: Readonly<{
         }
     }
     return Array.from(groups.values(), group => ({
-        runId: group.runId, path: group.path, total: group.total, unknownCount: group.total - group.items.length,
+        runId: group.runId, path: group.path, total: group.total, unknownCount: group.total - group.items.length, unreadIndexes: group.unreadIndexes,
         completedCount: group.items.filter(item => item.frame.lifecycle === 'completed').length,
         items: group.items.sort((left, right) => left.index - right.index).map(({ frame, index, label, path, step, workers }) => {
             const currentWorker = step?.workerRef;

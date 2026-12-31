@@ -79,6 +79,46 @@ describe('the items of a Run on its page', () => {
         expect(onLoadMoreInvocations).toHaveBeenCalledOnce();
     });
 
+    it('shows the executed item in Done and leaves a withheld item unread in a complete history', async () => {
+        const { createTestWorkflowCoordinator, createInMemoryWorkflowCoordinatorStore } =
+            await import('../../../../../cli/src/daemon/workflows/workflowCoordinator.testkit');
+        const { definition: authored } = createWorkflowRunItemsFixture({ total: 0, states: [] });
+        const loop = authored.blocks[0]!;
+        if (loop.kind !== 'loop' || loop.repetition.kind !== 'items') throw new Error('Expected an item loop');
+        const definition = {
+            ...authored,
+            inputs: [{ name: 'items', valueType: 'json' as const, required: false, default: ['Authored cup'] }],
+            defaults: { agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.test', localId: 'test' } } },
+            blocks: [{ ...loop, repetition: { ...loop.repetition, items: { kind: 'input' as const, name: 'items' } } }],
+        };
+        const store = createInMemoryWorkflowCoordinatorStore();
+        const coordinator = createTestWorkflowCoordinator({
+            store,
+            resolveWorkspace: async () => ({ ok: true, workspace: { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' } }),
+            executeStep: async () => ({ kind: 'completed', result: 'checked' }),
+        });
+        expect(await coordinator.run({ runId: 'live-items', definition, inputs: { items: ['Executed cup', 'Private vase'] },
+            executionTarget: { kind: 'session' }, authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
+        })).toMatchObject({ state: 'succeeded' });
+        const rows = await Promise.all(store.list().map(row => store.readInvocationBindingRow(row.recordId)));
+        const invocations = rows.flatMap(row => row ? [row.index] : []);
+        // The authorized index is complete, but access to the second protected frame was withheld.
+        const evidence = new Map(rows.flatMap(row => row && !(row.progress.frame?.source.kind === 'item'
+            && row.progress.frame.source.index === '1') ? [[row.index.id, row] as const] : []));
+        const screen = await renderScreen(<WorkflowRunItems invocations={invocations} invocationEvidenceById={evidence} canInspectExecution
+            flowProjection={null} agentMarkForNode={() => null} historyComplete runEnded phone
+            onOpenItem={() => {}} testID="workflow-run-items" />);
+        const group = screen.findHostByTestId('workflow-run-items-group:pieces')!;
+        const text = screen.getTextContent(group);
+        expect(text).toContain('Executed cup');
+        const done = screen.findHostByTestId('workflow-run-items-board:column:done')!;
+        expect(screen.getTextContent(done)).toContain('workStatus.pieces.done');
+        expect(text.indexOf('workStatus.pieces.done')).toBeLessThan(text.indexOf('Executed cup'));
+        expect(text).not.toMatch(/Authored cup|Private vase/);
+        expect(text).toContain('workStatus.items.more(1)');
+        expect(screen.findHostByTestId('workflow-run-items-card:1')).toBeNull();
+    });
+
     it('is offered only by a Run whose definition goes over items', () => {
         const { definition } = createWorkflowRunItemsFixture({ total: 1, states: [] });
         const plain = createWorkflowDefinitionFixture({ blocks: definition.blocks.flatMap(block => block.kind === 'loop' ? block.body : [block]) });
