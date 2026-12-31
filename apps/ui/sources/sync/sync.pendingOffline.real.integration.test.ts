@@ -32,7 +32,6 @@ import {
 } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
-import { readServerFetchWriteTimeoutMs } from '@/sync/runtime/connectivity/serverReachabilityTuning';
 import { loadPendingOutboxForSession, removePendingOutboxMessage, savePendingOutboxMessage } from '@/sync/domains/state/pendingOutboxPersistence';
 
 const originalHomeIdentity = 'srv_01234567890123456789012345678901';
@@ -108,7 +107,7 @@ async function openHome() {
     const transcriptLookups: (number | 'disconnected')[] = [];
     let transcriptLinksAvailable = true;
     let pendingPostGate: { entered: ReturnType<typeof createDeferred<void>>;
-        release: ReturnType<typeof createDeferred<void>>; fail: boolean } | undefined;
+        release: ReturnType<typeof createDeferred<void>>; fail: boolean; reachesHome: boolean } | undefined;
     const injectHome = async (request: ServedHomeRequest) => {
         const response = await app.inject({
             method: request.method as 'GET' | 'POST' | 'DELETE' | 'PATCH' | 'PUT',
@@ -157,6 +156,10 @@ async function openHome() {
                 if (link === 'up' && request.method === 'POST' && request.path === pendingPath && pendingPostGate) {
                     const gate = pendingPostGate;
                     pendingPostGate = undefined;
+                    if (gate.reachesHome) {
+                        expect((await injectHome(request)).statusCode).toBe(200);
+                        acceptedBodies.push(request.body);
+                    }
                     gate.entered.resolve();
                     await new Promise<void>((resolve, reject) => {
                         void gate.release.promise.then(resolve);
@@ -236,11 +239,11 @@ async function openHome() {
             wasArchived: false, archivedAt: new Date() })),
         delivered: () => db.sessionMessage.count({ where: { sessionId, localId } }),
         activeScope: () => captureActiveServerAccountScopeLifetime()?.scope ?? null,
-        holdNextPost(fail = false) {
+        holdNextPost(fail = false, reachesHome = false) {
             const entered = createDeferred<void>();
             const release = createDeferred<void>();
             onTestFinished(() => release.resolve());
-            pendingPostGate = { entered, release, fail };
+            pendingPostGate = { entered, release, fail, reachesHome };
             return { entered: entered.promise, release: () => release.resolve() };
         },
         async settleAtHome(expectedLocalIds: readonly string[] = [localId]) {
@@ -317,6 +320,14 @@ function controlRetryClock() {
     // Let SQLite and IndexedDB perform their real asynchronous I/O.
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
     onTestFinished(() => { vi.useRealTimers(); });
+}
+
+async function drainReconnectReads() {
+    // Reconnect also restarts the singleton Account queues. Drain those reads before dropping their clock.
+    let readsSettled = false;
+    const settling = settleInitialHomeReadsForTest().then(() => { readsSettled = true; });
+    await vi.waitFor(() => expect(readsSettled).toBe(true), { timeout: 10_000 });
+    await settling;
 }
 
 const backoffsBeforeFinalAttempt = [1_250, 2_250, 4_250, 8_250, 16_250];
@@ -614,11 +625,7 @@ it('waits when the archive refusal cannot resolve arrival and retries on reconne
     expect(home.enqueueRefusals).toEqual(['session_input_archived', 'session_input_archived']);
     expect(await home.delivered()).toBe(0);
 
-    // Reconnect also restarts the singleton Account queues. Drain those reads before dropping their clock.
-    let readsSettled = false;
-    const settling = settleInitialHomeReadsForTest().then(() => { readsSettled = true; });
-    await vi.waitFor(() => expect(readsSettled).toBe(true), { timeout: 10_000 });
-    await settling;
+    await drainReconnectReads();
 });
 
 it('delivers several retained messages exactly once in their original order', async () => {
@@ -664,21 +671,31 @@ it('reserves one reconnect wake while the older attempt still has no result', as
     await home.settleAtHome();
 });
 
-it('delivers after reconnect when the older attempt never gets an answer', async () => {
+it.each([
+    ['first send', false], ['first send', true], ['retry', false], ['retry', true],
+] as const)('delivers once and at once on a new connection while the older %s hangs (at Home: %s)', async (attempt, reachesHome) => {
     const home = await openHome();
     controlRetryClock();
-    home.disconnect();
-    await home.send();
-    home.restoreLink();
-    const held = home.holdNextPost();
-    await vi.advanceTimersByTimeAsync(1_250);
+    if (attempt === 'retry') {
+        home.disconnect();
+        await home.send();
+        home.restoreLink();
+    }
+    const held = home.holdNextPost(false, reachesHome);
+    const sending = attempt === 'retry' ? vi.advanceTimersByTimeAsync(1_250) : home.send();
     await held.entered;
+    if (attempt === 'first send') home.disconnect();
     await home.reconnect();
-    await vi.advanceTimersByTimeAsync(readServerFetchWriteTimeoutMs());
+    const connectedAt = Date.now();
 
     await vi.waitFor(async () => expect(await home.outbox()).toEqual([]), { timeout: 500 });
-    expect(home.acceptedBodies).toHaveLength(1);
+    expect(Date.now() - connectedAt).toBeLessThan(1_000);
+    await sending;
+    // The App repeats the same send, or reads first that the Home already has it.
+    for (const body of home.acceptedBodies) expect(body).toEqual(home.acceptedBodies[0]);
+    expect(await home.rows()).toEqual([{ localId: home.localId }]);
     await home.settleAtHome();
+    await drainReconnectReads();
 });
 
 it('serializes manual Retry behind an already in-flight automatic attempt', async () => {

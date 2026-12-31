@@ -9,14 +9,18 @@ const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
  * so this owner can safely bound a stalled attempt. Generic writes cannot make
  * that guarantee and intentionally remain unbounded unless their caller opts in.
  */
-const ownedRequests = new WeakMap<PendingQueueRequest, { writeTimeoutMs: number; request: PendingQueueRequest }>();
+const ownedRequests = new WeakMap<PendingQueueRequest, {
+    writeTimeoutMs: number; readConnection?: () => AbortSignal; request: PendingQueueRequest;
+}>();
 
 export function createPendingQueueRequest(params: Readonly<{
     request: PendingQueueRequest;
     writeTimeoutMs: number;
+    /** Aborts when a new connection replaces the one a send began on. The send can then be repeated with its id. */
+    readConnection?: () => AbortSignal;
 }>): PendingQueueRequest {
     const existing = ownedRequests.get(params.request);
-    if (existing?.writeTimeoutMs === params.writeTimeoutMs) return existing.request;
+    if (existing?.writeTimeoutMs === params.writeTimeoutMs && existing.readConnection === params.readConnection) return existing.request;
     const request: PendingQueueRequest = async (path, init) => {
         const method = String(init?.method ?? 'GET').toUpperCase();
         const timeoutMs = Math.max(0, Math.trunc(params.writeTimeoutMs));
@@ -32,22 +36,29 @@ export function createPendingQueueRequest(params: Readonly<{
         if (upstreamSignal?.aborted) abortFromUpstream();
         else upstreamSignal?.addEventListener('abort', abortFromUpstream, { once: true });
 
-        let didTimeout = false;
+        let unanswered = false;
+        const connection = params.readConnection?.();
+        const retire = () => {
+            unanswered = true;
+            controller.abort('pending-outbox-connection-replaced');
+        };
+        connection?.addEventListener('abort', retire, { once: true });
         const timer = setTimeout(() => {
-            didTimeout = true;
+            unanswered = true;
             controller.abort('pending-outbox-write-timeout');
         }, timeoutMs);
 
         try {
             return await params.request(path, { ...init, signal: controller.signal });
         } catch (error) {
-            if (didTimeout) throw new ServerFetchWriteTimeoutError();
+            if (unanswered) throw new ServerFetchWriteTimeoutError();
             throw error;
         } finally {
             clearTimeout(timer);
             upstreamSignal?.removeEventListener('abort', abortFromUpstream);
+            connection?.removeEventListener('abort', retire);
         }
     };
-    ownedRequests.set(params.request, { writeTimeoutMs: params.writeTimeoutMs, request });
+    ownedRequests.set(params.request, { writeTimeoutMs: params.writeTimeoutMs, readConnection: params.readConnection, request });
     return request;
 }

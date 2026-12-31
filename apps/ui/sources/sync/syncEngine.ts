@@ -1776,6 +1776,8 @@ class Sync {
         timer: ReturnType<typeof setTimeout> | null;
         wake: (after: Promise<void>) => Promise<void>;
     }>();
+    private pendingSendConnection = new AbortController();
+    private readPendingSendConnection = (): AbortSignal => this.pendingSendConnection.signal;
     private todosSync: ViewDemandSync;
     private automationsSync: InvalidateSync;
     /** The credentials whose Automation list this Sync last read; wakes keep it current. */
@@ -6400,6 +6402,15 @@ class Sync {
         this.pendingMessageCommitRetryTimers.set(key, timeout);
     }
 
+    /** A send to the connected Home doesn't outlive its connection: the reconnect repeats it at once with the same id. */
+    private createPendingSendRequest(request: ServerFetch, outboxScope: ServerAccountScope): ServerFetch {
+        return createPendingQueueRequest({
+            request, writeTimeoutMs: readServerFetchWriteTimeoutMs(),
+            ...(areServerAccountScopesEqual(this.getAppliedTransportAccountScope(), outboxScope)
+                ? { readConnection: this.readPendingSendConnection } : {}),
+        });
+    }
+
     schedulePendingOutboxOperationRetry(params: {
         sessionId: string;
         localId: string;
@@ -6431,7 +6442,8 @@ class Sync {
                     if (!isCurrent()) return;
                     const result = await retryPendingOutboxOperationV2({
                         sessionId: params.sessionId, localId: params.localId,
-                        request, outboxScope: params.outboxScope, serverWireMode, isCurrent, wakeProofCredentials,
+                        request: this.createPendingSendRequest(request, params.outboxScope),
+                        outboxScope: params.outboxScope, serverWireMode, isCurrent, wakeProofCredentials,
                         encryption,
                         readSession: () => readExactServerScopedSession(params.sessionId, params.outboxScope.serverId),
                     });
@@ -6452,9 +6464,7 @@ class Sync {
                 } else {
                     await runWithServerRequestAuthorityForServerAccountScope({
                         scope: params.outboxScope, activeRequest: this.createSessionRequest(params.sessionId),
-                    }, async (authority) => retry(createPendingQueueRequest({
-                        request: authority.request, writeTimeoutMs: readServerFetchWriteTimeoutMs(),
-                    }), resolvePendingInputServerWireMode(
+                    }, async (authority) => retry(authority.request, resolvePendingInputServerWireMode(
                         await getServerFeaturesSnapshot({ serverId: params.outboxScope.serverId }),
                     ), authority.context.credentials, createScopedSessionEncryptionSource(authority.context)));
                 }
@@ -7799,7 +7809,8 @@ class Sync {
             inheritSessionExecutionOptions?: boolean;
         }>,
     ): Promise<PendingMessageEnqueueResultV2> {
-        return await this.withPendingQueueOwnerContext(sessionId, async ({ outboxScope, request, isCurrent, serverWireMode, encryption, wakeProofCredentials }) => {
+        return await this.withPendingQueueOwnerContext(sessionId, async ({ outboxScope, request: ownerRequest, isCurrent, serverWireMode, encryption, wakeProofCredentials }) => {
+        const request = this.createPendingSendRequest(ownerRequest, outboxScope);
         if (!await isCurrent()) throw new Error('Pending owner server-account scope changed');
         const requestedAction = options?.requestedAction?.kind === 'reset_start'
             ? { ...options.requestedAction, reset: await this.admitPendingResetStart(sessionId, options.requestedAction.reset, outboxScope, serverWireMode, isCurrent, options.signal) }
@@ -8116,7 +8127,7 @@ class Sync {
     }
 
     async retryPendingMessageSend(sessionId: string, localId: string, options?: PendingQueueOwnerOptions): Promise<boolean> {
-        return await this.withPendingQueueOwnerContext(sessionId, async ({ outboxScope, request, serverWireMode, isCurrent, wakeProofCredentials }) => {
+        return await this.withPendingQueueOwnerContext(sessionId, async ({ outboxScope, request, serverWireMode, isCurrent, wakeProofCredentials, encryption }) => {
             const pending = storage.getState().sessionPending[sessionId]?.messages?.find((message) =>
                 isPendingOutboxProjectionForIdentity(message, { sessionId, localId, outboxScope })
             );
@@ -8134,10 +8145,11 @@ class Sync {
                 const result = await retryPendingOutboxOperationV2({
                     sessionId,
                     localId,
-                    request,
+                    request: this.createPendingSendRequest(request, outboxScope),
                     outboxScope,
                     serverWireMode,
                     wakeProofCredentials,
+                    encryption,
                     readSession: () => readExactServerScopedSession(sessionId, outboxScope.serverId),
                 });
                 if (await isCurrent() && !result.accepted && !result.arrivalUnproven && shouldSchedulePendingOutboxTransportRetry(serverWireMode)) {
@@ -15782,6 +15794,8 @@ class Sync {
 
           // Subscribe to connection state changes
           apiSocket.onReconnected(() => {
+              this.pendingSendConnection.abort();
+              this.pendingSendConnection = new AbortController();
               if (!this.embedSessionScope) {
                   // A write pushed during the gap was missed: the owner checks the head once (no read if unmoved).
                   this.settingsSync.invalidate();
