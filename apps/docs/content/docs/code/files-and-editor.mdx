@@ -434,6 +434,16 @@ these environment variables:
   `--o:security.enable_macros_execution=false` to `extra_params` to use the
   allowlist and turn off macros.
 
+If text you copy in the editor pastes empty, something between your browser and
+Collabora changes the address. Let it through unchanged. With Tailscale, run this
+on the server:
+
+```bash
+tailscale serve --bg --tls-terminated-tcp=443 tcp://127.0.0.1:9980
+```
+
+`tailscale serve --https=443` drops the part that asks for plain text.
+
 If the file changed in the meantime, Happier doesn't overwrite it. It shows your
 version beside the newest one, and you can save yours as a copy.
 

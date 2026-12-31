@@ -314,6 +314,7 @@ function ConnectedAccountManualFormBody(props: ConnectedAccountManualFormProps) 
         />;
     };
     const guided = props.guided;
+    const namesKey = guided !== undefined && fields.some((field) => field.secret === true);
     // The primary waits for every field that must be filled; a filled value that misses its shape says so on press.
     const missingRequired = fields.some((field) => !selectedSecrets[field.id] && !(draft[field.id] ?? '')
         && !isValidPluginJsonSchemaValue(validators.get(field.id)!, ''));
@@ -437,13 +438,14 @@ function ConnectedAccountManualFormBody(props: ConnectedAccountManualFormProps) 
             {/* One order on every key sheet: the secret, the settings it needs, the optional name, then what is folded. */}
             {basicFields.map(renderFieldRow)}
             {props.configuration ? configuration.basicContent : null}
-            {guided && inSheet ? (
+            {/* The name tells one key from another; a connection without a key has its own. */}
+            {!namesKey ? null : inSheet ? (
                 <HappierField theme={pluginTheme} label={t('connectedServicesSettings.keyName')} aside={t('common.optional')}>
                     <FieldTextInput testID="connected-account-manual:name" value={displayName} onChangeText={setDisplayName}
                         placeholder={t('connectedServicesSettings.keyNamePlaceholder')}
                         accessibilityLabel={t('connectedServicesSettings.keyName')} editable={!props.submitting} style={styles.field} />
                 </HappierField>
-            ) : guided ? (
+            ) : (
                 <Item
                     title={t('connectedServicesSettings.keyName')}
                     subtitle={t('connectedServicesSettings.keyNameOptional')}
@@ -456,7 +458,7 @@ function ConnectedAccountManualFormBody(props: ConnectedAccountManualFormProps) 
                         value={displayName} onChangeText={setDisplayName} accessibilityLabel={t('connectedServicesSettings.keyName')}
                         editable={!props.submitting} style={styles.field} />}
                 />
-            ) : null}
+            )}
             {props.configuration ? configuration.advancedContent : null}
             {advancedFields.length > 0 ? (
                 <ConnectedAccountAdvancedFields

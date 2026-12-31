@@ -61,6 +61,17 @@ function connectionDefinition(): PluginConnectedAccountDefinition {
         authentication: { account: accountArtifact, defaultModeId: OFFICE_EDITOR_AUTH_MODE, modes: [{
             id: OFFICE_EDITOR_AUTH_MODE, kind: 'manual', title, outcomeReconciliation: 'none',
             fields: [],
+            setup: {
+                url: 'https://docs.happier.dev/code/files-and-editor#use-your-own-document-editor',
+                checklist: [
+                    { key: 'connectedServicesSettings.collaboraGuide', fallback: 'Set up your server as the [Collabora guide] says.' },
+                    { key: 'connectedServicesSettings.collaboraAddress', fallback: 'If text you copy in the editor pastes empty, the address is changed on its way to the server. Let it through unchanged.' },
+                ],
+                command: {
+                    label: { key: 'connectedServicesSettings.collaboraTailscale', fallback: 'With Tailscale, run this on the server' },
+                    value: 'tailscale serve --bg --tls-terminated-tcp=443 tcp://127.0.0.1:9980',
+                },
+            },
             configuration: { scope: 'account', changeBehavior: 'reconnect', fields: [{
                 id: OFFICE_EDITOR_SERVER_FIELD, title: 'Server URL', schema: { type: 'string', minLength: 1 }, semantic: 'connectedAccountOrigin',
                 secret: false, required: true,
