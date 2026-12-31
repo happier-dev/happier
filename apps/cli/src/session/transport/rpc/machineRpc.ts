@@ -64,7 +64,7 @@ import { readHostReviewedChildOperationV1, readHostAdmittedReviewedChildV1 } fro
 import { readRestrictedSpawnBeforeActionSelectionV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import { getActionSpec, isActionAboutSessionV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
-import { TargetedActionRpcRequestV1Schema } from '@happier-dev/protocol/actions/actionRpcTransport';
+import { createTargetedActionRpcRequestV1, TargetedActionRpcRequestV1Schema } from '@happier-dev/protocol/actions/actionRpcTransport';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { readDeploymentReferenceServiceListEnvironmentIdV1 } from '@happier-dev/protocol/actions/specs/deploymentPreparationScope';
 import { createExternalActionHeaderRefusalError } from '@/api/externalActionHeaderRefusal';
@@ -221,11 +221,14 @@ export async function dispatchRequesterSessionSpawnNewRpc(params: Readonly<{
   const signal = params.context?.signal;
   const machineId = parsed.data.executionTarget.machineId;
   const root = params.context?.externalActionExecutionAuthorization;
+  const launch = params.context?.reservedDiscussionParticipantLaunch;
+  const reservation = launch && 'reserved' in launch ? launch : undefined;
   if (root?.binding.actionId === 'discussion.second_opinion.start') {
     const requester = readRequesterAccountActionContext(root);
     if (!params.context || !params.externalActionMachineInstallationId || !params.externalActionMachineRequestPrivateKey
       || !await isReviewedSessionActionCreationChild({ authorization: root, envelope: params.context.originalActionEnvelope,
-        actionId: 'session.spawn_new', machineId, params: parsed.data, ...(signal ? { signal } : {}) })) {
+        actionId: 'session.spawn_new', machineId, params: parsed.data,
+        ...(reservation ? { reservedDiscussionParticipantLaunch: reservation } : {}), ...(signal ? { signal } : {}) })) {
       return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
     }
     if (!requester) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
@@ -240,8 +243,10 @@ export async function dispatchRequesterSessionSpawnNewRpc(params: Readonly<{
       && params.context.verifyMachineAdmissionCurrent && await params.context.verifyMachineAdmissionCurrent()) return null;
     // Local server profile labels belong to this installation. The signed request crosses installations.
     const executionTarget = { ...parsed.data.executionTarget, serverId: root.binding.serverIdentityId };
-    const request = projectSessionSpawnHomeV2(parsed.data, executionTarget,
+    const spawn = projectSessionSpawnHomeV2(parsed.data, executionTarget,
       serverId => serverId === params.serverId || serverId === executionTarget.serverId);
+    const request = reservation ? createTargetedActionRpcRequestV1(spawn, { kind: 'machine', machineId },
+      { reservedDiscussionParticipantLaunch: reservation }) : spawn;
     const reply = await callExactMachineRpc({ credentials: requester.credentials,
       serverUrl: params.serverUrl, machineId, method: RPC_METHODS.SESSION_SPAWN_NEW, request,
       requestOrigin: REQUESTER_SPAWN_ORIGIN,
@@ -267,7 +272,7 @@ export async function dispatchRequesterSessionSpawnNewRpc(params: Readonly<{
   if (!target.access) return null;
   const profile = await profilePromise;
   const pool = params.context?.sessionCreationDefaults?.multiProviderPool;
-  if (target.access.custodian.accountId === profile.id && !params.requireTargetAction && !pool && !params.poolAuthoring) return null;
+  if (target.access.custodian.accountId === profile.id && !params.requireTargetAction && !pool && !params.poolAuthoring && !reservation) return null;
   // An Agent, a connected assistant or a program isn't the person. This computer has already applied the person's own
   // settings to it, and their sign-in stays here.
   const startsWithoutSignIn = params.context?.surface === 'agent' || params.context?.surface === 'mcp'
@@ -298,6 +303,7 @@ export async function dispatchRequesterSessionSpawnNewRpc(params: Readonly<{
     } : {}),
     ...(before !== undefined ? { restrictedSpawnBeforeActionSelection: before } : {}),
     ...(params.copiesSession ? { copiesSession: params.copiesSession } : {}),
+    ...(reservation ? { reservedDiscussionParticipantLaunch: reservation } : {}),
     ...(startsWithoutSignIn ? { startsWithoutSignIn } : {}),
     ...(params.scopedSessionSource ? { scopedSessionSource: { ...params.scopedSessionSource,
       agentStartWorkDepth: params.context?.agentStartWorkDepth } } : {}),
@@ -1071,6 +1077,9 @@ export async function callExactMachineRpc(call: Readonly<{
           decryptRaw: async (ciphertext) => machineCodec.decodeRpc(ciphertext),
         },
       };
+      if (wrappedAction?.success && wrappedAction.data.reservedDiscussionParticipantLaunch && content.mode !== 'e2ee') {
+        throw new MachineRpcEncryptionModeMismatchError(machineId);
+      }
       return await readRpcObservation({ request, signal: attemptSignal,
         observation: params.reattachOnReconnect === true ? undefined : params.reattachOnReconnect,
         read: async request => {

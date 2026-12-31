@@ -66,7 +66,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
 import { readComposerSessionSuggestionDisplay } from '@/sync/domains/input/suggestionSession';
-import { discussionParticipantSessionId, labelDiscussionAgentMentions, resolveDiscussionParticipantPresentations } from './discussionParticipantPresentation';
+import { canRequestDiscussionModelParticipantStart, discussionParticipantSessionId, labelDiscussionAgentMentions, resolveDiscussionParticipantPresentations } from './discussionParticipantPresentation';
 import { SessionAgentCatalogIdentityIcon } from '@/components/sessions/presentation/SessionAgentCatalogIdentityIcon';
 import { parseComposerSuggestionQuery } from '@/components/autocomplete/composerSuggestionGrammar';
 
@@ -447,7 +447,7 @@ export function DiscussionComposer(props: Readonly<{
                         text: formatInlineReferenceTokenV1(payload), label: display.label,
                         structuredInput: payload,
                         // Only whoever invited it can start it; the others see it with that reason.
-                        ...('launch' in participant ? {} : { disabled: true as const,
+                        ...(canRequestDiscussionModelParticipantStart(participant) ? {} : { disabled: true as const,
                             description: describeUnstartedMember(readInviterName(participant.invitedByAccountId)) }),
                         ...(display.agentId ? { icon: <SessionAgentCatalogIdentityIcon agentId={display.agentId}
                             machineId={display.machineId} serverId={scope.serverId} size={16} /> } : {}),

@@ -77,6 +77,7 @@ import {
 import { withWorkflowRoleInstructions } from './workflowStepInstructions';
 import { ActionApprovalRequestCreatedResultSchema, isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readWorkflowActionApprovalSettlement } from './actionApproval';
+import { isWorkflowJsonObject } from './workflowValues';
 import {
   classifyWorkflowSessionInputResult,
   enqueueWorkflowSessionInput,
@@ -102,6 +103,7 @@ import { createDiscussionActionDeps } from '@/discussions/discussionActionDeps';
 import { askBeforeSessionStepInput, describeSessionStepAsk, readHeldSessionStepAsk, sessionStepAsksFirst, settleSessionStepAsk } from './sessionStepAsk';
 import { admitEnrolledStepSessionCalls, isEnrolledRunCredentials } from './enrolledStepSession';
 import { needsWorkflowSessionResultMaterialization, projectWorkflowSessionReviewResult, readWorkflowLocatorRepairSessionStep, readWorkflowSessionReviewStep, type WorkflowSessionReviewInput } from './reviewSessionStep';
+import { projectDiscussionModelParticipantLaunchV1, type DiscussionModelParticipantLaunchV1 } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
 import { DiscussionInviteResultV1Schema } from '@happier-dev/protocol/discussions/actions';
 import { DiscussionParticipantsListResponseV1Schema } from '@happier-dev/protocol/discussions/participants';
 import type { WorkflowAcceptedOriginV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
@@ -358,7 +360,7 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
     const origin: SessionAwarenessOriginV1 = discussionParticipant
       ? { kind: 'discussion', discussionParticipant } : { kind: 'run_step', runId: deps.originRunId };
     const discussionAction = discussionParticipant ? createDiscussionActionDeps({ credentials: deps.credentials,
-      serverId: deps.serverId, serverHttpBaseUrl: resolveServerHttpBaseUrl() }).discussionAction : undefined;
+      serverId: deps.serverId, serverHttpBaseUrl: resolveServerHttpBaseUrl(), projectParticipantRosterOnly: true }).discussionAction : undefined;
     if (discussionParticipant && deps.discussionOrigin) {
       const sameHome = deps.discussionOrigin.discussion.serverId === deps.serverId
         || await isServerProfileHomeIdentity(deps.serverId, deps.discussionOrigin.discussion.serverId);
@@ -378,9 +380,8 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
         ...(deps.originSessionId ? { originSessionId: deps.originSessionId } : {}),
         ...(role ? { role } : {}), ...(signal ? { signal } : {}) });
     };
-    let discussionStartupContext: ActionExecutorContext | undefined;
-    if (discussionParticipant && launch && !retainedStartupOperation) {
-      const context = await buildStartupContext();
+    const reserveDiscussionParticipant = async (context: ActionExecutorContext, actualLaunch: DiscussionModelParticipantLaunchV1) => {
+      if (!discussionParticipant) return undefined;
       const actionRequestId = `${creationKey}:discussion.invite`;
       const policy = acceptedOrigin?.actionPolicy;
       const { authenticatedStarterV1, authenticatedStarterPolicySurface, startApprovedByOwner } =
@@ -394,9 +395,8 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
         discussionModelReservation: {
           ...discussionParticipant, ...(policy?.surface ? { policySurface: policy.surface } : {}),
         } } };
-      discussionStartupContext = actionContext;
       const input = { discussionId: discussionParticipant.discussionId,
-        participant: { kind: 'model', participantSlotId: creationKey, launch: projectNativeJsonValueForTransport(launch) } };
+        participant: { kind: 'model', participantSlotId: creationKey, launch: projectNativeJsonValueForTransport(actualLaunch) } };
       const execute = async (actionId: 'discussion.invite' | 'approval.request.get', input: unknown,
         invocationContext: ActionExecutorContext = actionContext) => {
         const prepared = await deps.action!.executor.prepare(actionId, input, invocationContext);
@@ -406,14 +406,19 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
         const settled = await readWorkflowActionApprovalSettlement({ runId: deps.originRunId, execution,
           read: async artifactId => { const observed = await execute('approval.request.get', { artifactId });
             return observed.ok ? observed.result : null; } });
-        if (settled?.kind === 'completed') return settled.result;
-        if (settled?.kind === 'unresolved' && settled.code === 'approval_required' && deps.action?.observeApproval) {
+        const participant = settled?.kind === 'completed' && isWorkflowJsonObject(settled.result)
+          ? settled.result.modelParticipant : undefined;
+        // The exact Run's public receipt can confirm a sealed invitation without carrying its private launch.
+        const launchWithheld = isWorkflowJsonObject(participant) && !('launch' in participant);
+        if (deps.action?.observeApproval
+          && (launchWithheld || settled?.kind === 'unresolved' && settled.code === 'approval_required')) {
           const approval = ActionApprovalRequestCreatedResultSchema.parse(execution.output);
-          const observed = await deps.action.observeApproval({ artifactId: approval.artifactId, actionRequestId,
+          const observed = await deps.action.observeApproval({ artifactId: approval.artifactId, actionRequestId, actionId: 'discussion.invite',
             ...(startupAuthorization ? { authorization: startupAuthorization } : {}), signal: signal ?? new AbortController().signal });
           if (!observed.ok) throw new WorkflowSessionCompositionError(observed.errorCode);
           return observed.result;
         }
+        if (settled?.kind === 'completed') return settled.result;
         throw new WorkflowSessionCompositionError(settled?.code ?? 'approval_unavailable');
       };
       let result: unknown;
@@ -458,7 +463,10 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
         throw new WorkflowSessionCompositionError('discussion_answer_policy_denied');
       }
       signal?.throwIfAborted();
-    }
+      const { launchReservation, launch: admittedLaunch } = reserved.data.modelParticipant;
+      return { context: { ...actionContext, reservedDiscussionParticipantLaunch: launchReservation ?? admittedLaunch },
+        launch: launchReservation?.reserved ?? admittedLaunch };
+    };
     const confirmDiscussionBinding = async (sessionId: string) => {
       if (!discussionParticipant || !discussionAction) return;
       const result = await discussionAction({ actionId: 'discussion.participants.list',
@@ -550,7 +558,7 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
             ...(signal ? { signal } : {}),
           })
         : undefined,
-      discussionStartupContext ?? buildStartupContext(frozenRole),
+      buildStartupContext(discussionParticipant ? undefined : frozenRole),
     ]);
     if (team?.policy.sessionCreationPolicy === null) throw new WorkflowSessionCompositionError('target_unavailable');
     const initialAccess: SessionInitialAccessDraftV1 | undefined = team
@@ -571,7 +579,7 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
       approvedNewDirectoryCreation: false,
       spawnNonce: creationKey,
       ...(observationOnly ? { resumeOnly: true } : {}),
-      ...(discussionParticipant ? { originKind: 'discussion', discussionParticipant, discussionParticipantLaunch: launch }
+      ...(discussionParticipant ? { originKind: 'discussion', discussionParticipant }
         : { originKind: 'run_step', originRunId: deps.originRunId,
           ...(deps.originSessionId ? { originSessionId: deps.originSessionId,
             // Home narrows this fresh step's Follow to its origin after resolving any omitted Account choice.
@@ -678,7 +686,38 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
     const inheritsTriggerProfile = approvalProfileId === undefined && automationCause !== undefined
       && startupContext?.workflowApprovalProfileSource === undefined
       && typeof startupContext?.approvalProfileId === 'string';
-    const actionAdmission = { context: { ...startupContext,
+    const authoredSpawnInput = SessionSpawnNewInputV2Schema.parse({
+      // Project shared authoring fields from their canonical owner. Workflow-only
+      // selection keys and unset nullable Workflow defaults are not Action input.
+      ...Object.fromEntries(Object.entries(selection).filter(([key, value]) =>
+        key in SessionSpawnNewInputV2BaseSchema.shape && value !== undefined
+        && (value !== null || key === 'approvalProfileId'))),
+      ...launch,
+      ...(request.memoryEnabled !== undefined ? { memoryEnabled: request.memoryEnabled } : {}),
+      ...(initialTriggers?.length ? { initialTriggers } : {}),
+      ...(request.allowedTools !== undefined ? { allowedTools: request.allowedTools } : {}),
+      ...(request.unlistedTools !== undefined ? { unlistedTools: request.unlistedTools } : {}),
+      ...(selection.projectContext ? { projectContext: selection.projectContext } : {}),
+      executionTarget: { serverId: deps.serverId, machineId: deps.machineId },
+      directory, creationKey, agentTarget: selection.agentTarget,
+      ...(deps.managedTargetPlacement ? { managedTargetPlacement: deps.managedTargetPlacement } : {}),
+      ...(approvalProfileId === undefined ? {} : { approvalProfileId }),
+      ...(request.agentModeId ? { agentModeId: request.agentModeId } : {}),
+      ...(configuration ? { configuration } : {}),
+      ...(request.connectedServices ? { connectedServices: request.connectedServices } : {}),
+      ...(request.teamCredentialBindings ? { teamCredentialBindings: request.teamCredentialBindings } : {}),
+      ...(request.environmentVariables ? { environmentVariables: request.environmentVariables } : {}),
+      ...(request.initialTitle ? { title: request.initialTitle } : {}),
+      ...(request.initialAccess ? { initialAccess: request.initialAccess } : {}),
+      ...(request.primaryTeamId !== undefined ? { primaryTeamId: request.primaryTeamId } : {}),
+      ...(request.manager ? { manager: request.manager } : {}),
+      ...(discussionParticipant ? { discussionParticipant } : {}),
+      ...(request.organizationPlacement ? { organizationPlacement: request.organizationPlacement } : {}),
+    });
+    const discussionReservation = discussionParticipant
+      ? await reserveDiscussionParticipant(startupContext, projectDiscussionModelParticipantLaunchV1(authoredSpawnInput))
+      : undefined;
+    const actionAdmission = { context: { ...(discussionReservation?.context ?? startupContext),
       ...(deps.projectWorkspace ? { workflowSessionProjectWorkspace: deps.projectWorkspace } : {}),
       ...(inheritsTriggerProfile ? { approvalProfileTeamOrGroupDerived: true } : {}),
       ...(approvalProfileId === undefined && startedBy !== 'agent' && !inheritsTriggerProfile
@@ -689,37 +728,11 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
       ...(selection.connectedServices === null ? { connectedServices: null } : {}),
       ...(placement ? { sessionPlacement: placement } : {}),
       ...(deps.projectFiles ? { projectFiles: deps.projectFiles } : {}),
-      input: projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse({
-        // Project shared authoring fields from their canonical owner. Workflow-only
-        // selection keys and unset nullable Workflow defaults are not Action input.
-        ...Object.fromEntries(Object.entries(selection).filter(([key, value]) =>
-          key in SessionSpawnNewInputV2BaseSchema.shape && value !== undefined
-          && (value !== null || key === 'approvalProfileId'))),
-        ...launch,
-        ...(request.memoryEnabled !== undefined ? { memoryEnabled: request.memoryEnabled } : {}),
-        ...(initialTriggers?.length ? { initialTriggers } : {}),
-        ...(request.allowedTools !== undefined ? { allowedTools: request.allowedTools } : {}),
-        ...(request.unlistedTools !== undefined ? { unlistedTools: request.unlistedTools } : {}),
-        ...(selection.projectContext ? { projectContext: selection.projectContext } : {}),
-        executionTarget: { serverId: deps.serverId, machineId: deps.machineId },
-        directory, creationKey, agentTarget: selection.agentTarget,
-        ...(deps.managedTargetPlacement ? { managedTargetPlacement: deps.managedTargetPlacement } : {}),
-        ...(approvalProfileId === undefined ? {} : { approvalProfileId }),
-        ...(request.agentModeId ? { agentModeId: request.agentModeId } : {}),
-        ...(configuration ? { configuration } : {}),
-        ...(request.connectedServices ? { connectedServices: request.connectedServices } : {}),
-        ...(request.teamCredentialBindings ? { teamCredentialBindings: request.teamCredentialBindings } : {}),
-        ...(request.environmentVariables ? { environmentVariables: request.environmentVariables } : {}),
-        ...(request.initialTitle ? { title: request.initialTitle } : {}),
-        ...(request.initialAccess ? { initialAccess: request.initialAccess } : {}),
-        ...(request.primaryTeamId !== undefined ? { primaryTeamId: request.primaryTeamId } : {}),
-        ...(request.manager ? { manager: request.manager } : {}),
-        ...(discussionParticipant ? { discussionParticipant } : {}),
-        ...(request.organizationPlacement ? { organizationPlacement: request.organizationPlacement } : {}),
-      })) };
+      input: projectSessionSpawnNewActionInputV2(authoredSpawnInput) };
     logger.infoFile('[WORKFLOW] Run phase', { event: 'workflow_run_phase', runId: deps.originRunId,
       phase: 'session_spawn_start', timestamp: new Date().toISOString() });
-    const created = await deps.sessionStartup!({ creationKey, request: creationRequest,
+    const created = await deps.sessionStartup!({ creationKey,
+      request: { ...creationRequest, ...(discussionReservation ? { discussionParticipantLaunch: discussionReservation.launch } : {}) },
       authorization: startupAuthorization!, actionAdmission: request.manager && selection.helperQuietReport
         ? { ...actionAdmission, quietReport: 'status' in selection.helperQuietReport
           ? selection.helperQuietReport : { status: 'available', ...selection.helperQuietReport } }

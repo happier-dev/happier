@@ -8,7 +8,7 @@ import { resolveDiscussionDocTargetInTx } from './docPassages';
 import type { ResourceContextStorageAdapter } from '@/app/session/access/sessionContextInjection';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from "@happier-dev/protocol/storage/artifactStoredContent";
 import { isActiveHomeAccountStatus } from "@happier-dev/protocol/home/governance";
-import { resolveEffectiveAccountEncryptionModeFromAccountRow } from "@/app/encryption/accountEncryptionMode";
+import { resolveEffectiveAccountEncryptionModeFromAccountRow, type EffectiveAccountEncryptionMode } from "@/app/encryption/accountEncryptionMode";
 import { deriveAccountRecipientEnvelopeReadinessFromRow } from "@/app/encryption/accountRecipientEnvelopeReadiness";
 import { verifyCurrentMaterializedRunnerPrincipalInTx } from "@/app/ephemeralRunner/materializedRunnerPrincipalCurrentness";
 import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
@@ -167,6 +167,7 @@ export interface DiscussionContext {
     discussionId: string;
     ownerAccountId: string;
     storageMode: DiscussionStorageMode;
+    viewerAccountMode: EffectiveAccountEncryptionMode | null;
     access: ResourceGrantAccess;
     /** The source now requires a sealed comment. Earlier plaintext messages can still be read. */
     plainReplyBlockedByItemMode?: true;
@@ -395,6 +396,8 @@ async function resolveDiscussionContextsForViewerInTx(tx: Tx, params: Discussion
     readiness: ReturnType<typeof deriveAccountRecipientEnvelopeReadinessFromRow>, attentionRows?: Map<string, DiscussionRow>,
 ): Promise<ReadonlyMap<string, DiscussionContext>> {
     const contexts = new Map<string, DiscussionContext>();
+    const accountMode = resolveEffectiveAccountEncryptionModeFromAccountRow(account);
+    const viewerAccountMode = accountMode.status === 'ready' ? accountMode.mode : null;
     const principal = params.authentication.sessionRuntimePrincipal;
     const readRows = () => tx.discussion.findMany({
         where: { id: { in: [...params.discussionIds] }, ...(attentionRows ? { archivedAt: null } : {}) },
@@ -486,7 +489,7 @@ async function resolveDiscussionContextsForViewerInTx(tx: Tx, params: Discussion
                 wrappedDiscussionKey: wrapped.data, encryptedTaskKey: key.encryptedDataKey,
             } : undefined;
             if (access.encryptionMode === 'plain' && privacyKit.encodeBase64(row.dataEncryptionKey) !== ARTIFACT_PLAIN_DATA_KEY_MARKER) continue;
-            contexts.set(row.id, { discussionId: row.id, ownerAccountId: row.ownerAccountId, storageMode: access.encryptionMode,
+            contexts.set(row.id, { discussionId: row.id, ownerAccountId: row.ownerAccountId, viewerAccountMode, storageMode: access.encryptionMode,
                 access: principal && access.level !== 'view' ? { ...access, level: 'edit' } : access,
                 keyReadiness: access.encryptionMode === 'plain' || taskKey !== undefined, dataEncryptionKey: null,
                 ...(taskKey ? { taskKey } : {}), ...(audienceAccountIds ? { audienceAccountIds } : {}),
@@ -513,7 +516,7 @@ async function resolveDiscussionContextsForViewerInTx(tx: Tx, params: Discussion
             if (privacyKit.encodeBase64(new Uint8Array(row.dataEncryptionKey)) !== ARTIFACT_PLAIN_DATA_KEY_MARKER) continue;
             const plainReplyBlockedByItemMode = account.encryptionMode === 'e2ee'
                 && row.anchorArtifactId !== null && itemAccess?.get(row.anchorArtifactId)?.encryptionMode === 'e2ee';
-            contexts.set(row.id, { discussionId: row.id, ownerAccountId: row.ownerAccountId, storageMode: "plain",
+            contexts.set(row.id, { discussionId: row.id, ownerAccountId: row.ownerAccountId, viewerAccountMode, storageMode: "plain",
                 ...(plainReplyBlockedByItemMode ? { plainReplyBlockedByItemMode: true } : {}),
                 access: admittedAccess, keyReadiness: true, dataEncryptionKey: null, ...throughItem, ...actorAudience,
                 ...(params.includeDiscussionRow ? { discussionRow: row } : {}) });
@@ -528,7 +531,7 @@ async function resolveDiscussionContextsForViewerInTx(tx: Tx, params: Discussion
         const envelope = isOwner ? ownerFingerprint && { encryptedDataKey: row.dataEncryptionKey,
             recipientContentPublicKeyFingerprint: ownerFingerprint } : row.keyEnvelopes?.[0];
         const key = envelope ? projectResourceRecipientEnvelope(account, envelope, readiness, otherRecipient ?? undefined) : null;
-        const context: DiscussionContext = { discussionId: row.id, ownerAccountId: row.ownerAccountId, storageMode: "e2ee", access: admittedAccess,
+        const context: DiscussionContext = { discussionId: row.id, ownerAccountId: row.ownerAccountId, viewerAccountMode, storageMode: "e2ee", access: admittedAccess,
             keyReadiness: key !== null, dataEncryptionKey: key ? privacyKit.encodeBase64(key) : null, ...throughItem, ...actorAudience,
             ...(params.includeDiscussionRow ? { discussionRow: row } : {}) };
         contexts.set(row.id, context);

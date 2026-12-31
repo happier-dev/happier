@@ -184,6 +184,8 @@ export function registerSessionCreateOrLoadRoute(app: Fastify) {
                 case "session-manager-invalid":
                     return reply.code(rejection.result.error === "manager_cycle" ? 400
                         : rejection.result.error === "manager_cas_conflict" ? 409 : 403).send(rejection.result);
+                case "discussion_participant_launch_unavailable":
+                    return reply.code(409).send({ error: rejection.reason });
                 case "session-origin-forbidden":
                 case "credential_scope_denied":
                     return reply.code(403).send({ error: rejection.reason });

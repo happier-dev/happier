@@ -37,7 +37,7 @@ import type { SessionLifecyclePoolSelections } from '@/app/automations/automatio
 export function classifyLayout1SessionCreateThrow(
     error: unknown,
 ): FreshBoundLayout1SessionCreateRejection | null {
-    if (error instanceof SessionCreationOriginError) return { reason: "session-origin-forbidden" };
+    if (error instanceof SessionCreationOriginError) return { reason: error.reason };
     if (error instanceof ManagedCreationBusyError) return { reason: 'session-managed-target-busy' };
     if (error instanceof SessionCreationManagerError) return { reason: "session-manager-invalid", result: error.result };
     if (isSessionCreationPlacementError(error)) return { reason: "invalid-organization-placement" };

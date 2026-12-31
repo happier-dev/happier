@@ -14,7 +14,7 @@ import { RECIPIENT_NOBODY_ID } from '@/components/sessions/agentInput/definition
 import { joinRecipientNames, resolveRecipientNamesLabel } from '@/components/sessions/agentInput/routing/RecipientChip';
 import { t } from '@/text';
 import { readDiscussionMentionParticipant } from './discussionComposerDocument';
-import { labelDiscussionModelParticipant } from './discussionParticipantPresentation';
+import { canRequestDiscussionModelParticipantStart, labelDiscussionModelParticipant } from './discussionParticipantPresentation';
 import type { ComposerStructuredInputMention } from '@/components/sessions/agentInput/structuredInputMentions';
 
 export function discussionRecipientKey(participant: DiscussionDraftRecipientV2): string {
@@ -127,7 +127,9 @@ function readRecipientRoster(roster: DiscussionParticipantRoster | null) {
         } else if ('display' in row) {
             add(row.participant);
             slotNames.set(row.participant.participantSlotId, labelDiscussionModelParticipant(row));
-            waitingSlots.set(row.participant.participantSlotId, row.invitedByAccountId ?? null);
+            if (!canRequestDiscussionModelParticipantStart(row)) {
+                waitingSlots.set(row.participant.participantSlotId, row.invitedByAccountId ?? null);
+            }
         }
     }
     const promote = (recipient: DiscussionDraftRecipientV2): DiscussionDraftRecipientV2 => {
@@ -190,7 +192,7 @@ export function useDiscussionRecipientSelection(input: Readonly<{
                 .some(ref => discussionRecipientKey(ref) === discussionRecipientKey(responder)) ? responder : null;
         const pendingModel = readUnboundDefault(input.roster, activeDefault);
         const waitingDefault: WaitingDefault | undefined = pendingModel ? {
-            kind: 'launch' in pendingModel ? 'startsAtSend' : 'awaitingInviter',
+            kind: canRequestDiscussionModelParticipantStart(pendingModel) ? 'startsAtSend' : 'awaitingInviter',
             participantSlotId: pendingModel.participant.participantSlotId,
             memberName: labelDiscussionModelParticipant(pendingModel),
             inviterName: pendingModel.invitedByAccountId ? input.label({ kind: 'account', accountId: pendingModel.invitedByAccountId })
@@ -306,7 +308,7 @@ export function useDiscussionRecipientSelection(input: Readonly<{
                         if (!roster) return null;
                         if (input.draft.recipients.length === 0) {
                             const pending = readUnboundDefault(roster, responder);
-                            return prepare(pending && 'launch' in pending ? [pending.participant] : []);
+                            return prepare(pending && canRequestDiscussionModelParticipantStart(pending) ? [pending.participant] : []);
                         }
                         const { participants, promote } = readRecipientRoster(roster);
                         return prepare(input.draft.recipients.map(promote).filter(recipient => participants.has(discussionRecipientKey(recipient))));

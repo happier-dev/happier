@@ -439,6 +439,7 @@ export function registerActionSpecRpcHandlers<TActionId extends ActionId = Actio
                 ? { kind: 'machine', machineId: targetMachineId } : undefined;
             let envelopeDefaultSessionId: string | undefined;
             let transportPluginCaller: Parameters<typeof dispatchActionFromRpc>[0]['transportPluginCaller'];
+            let reservedDiscussionParticipantLaunch: ActionExecutorContext['reservedDiscussionParticipantLaunch'];
             let transportInput = mappedRequest.input;
             if (readObjectValue(mappedRequest.input, 'kind') === 'targeted_action_rpc') {
                 const envelope = TargetedActionRpcRequestV1Schema.safeParse(mappedRequest.input);
@@ -447,6 +448,12 @@ export function registerActionSpecRpcHandlers<TActionId extends ActionId = Actio
                         typedActionId,
                         transportFailure(typedActionId, 'invalid_action_transport_input'),
                     );
+                }
+                if (envelope.data.reservedDiscussionParticipantLaunch) {
+                    if (typedActionId !== SESSION_SPAWN_NEW_ACTION_ID_V1 || context?.contentMode !== 'e2ee') {
+                        return unwrapActionResultForRpc(typedActionId, transportFailure(typedActionId, 'invalid_action_transport_input'));
+                    }
+                    reservedDiscussionParticipantLaunch = envelope.data.reservedDiscussionParticipantLaunch;
                 }
                 const target = envelope.data.target;
                 if (target.kind === 'session') {
@@ -526,6 +533,7 @@ export function registerActionSpecRpcHandlers<TActionId extends ActionId = Actio
                     // The caller's invoking Session travels as transport context, never as Action input.
                     ...(envelopeDefaultSessionId ? { defaultSessionId: envelopeDefaultSessionId } : {}),
                     ...(externalActionTarget ? { externalActionTarget } : {}),
+                    ...(reservedDiscussionParticipantLaunch ? { reservedDiscussionParticipantLaunch } : {}),
                     ...(execution.signal ? { signal: execution.signal } : {}),
                     ...(context?.deadlineAtMs === undefined ? {} : { deadlineAtMs: context.deadlineAtMs }),
                     ...(context?.requestStartedAtMs === undefined ? {} : { requestStartedAtMs: context.requestStartedAtMs }),

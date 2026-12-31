@@ -10,6 +10,7 @@ import { isJsonObject, sameStrictJsonValue, projectNativeJsonValueForTransport }
 import { SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { isManagedPresetAcquireInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { isManagedOpaquePresetMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { createTargetedActionRpcRequestV1 } from '@happier-dev/protocol/actions/actionRpcTransport';
 import { DEFAULT_SESSION_WEBHOOK_TIMEOUT_MS } from '@happier-dev/protocol/sessions/creation/sessionSpawnBudget';
 import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '@happier-dev/protocol/bots/templates/botTemplateActionIdsV1';
 import { isUnapprovedWorkForAnotherPersonV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
@@ -41,7 +42,7 @@ import { normalizeSessionCreationOrganizationPlacementV1 } from '@happier-dev/pr
 import { withSessionNativeSandbox } from '@/session/shared/sessionCreationCorrespondence';
 import { readSessionBirthHelperQuietInterval } from '@/agent/runtime/bridges/executionRun/resolveHelperQuietInterval';
 import type { buildSessionCreationCorrespondence } from '@/session/shared/sessionCreationCorrespondence';
-import { isDiscussionCrewParticipantLaunch, projectDiscussionModelParticipantLaunchV1, type DiscussionReservedParticipantLaunchV1 } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
+import { isDiscussionSealedParticipantLaunch, isDiscussionCrewParticipantLaunch, projectDiscussionModelParticipantLaunchV1, type DiscussionReservedParticipantLaunchV1 } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
 import { readSessionCreationTargetPreparationResultV1, projectSessionCreationTargetPreparationRpcFailureV1, buildSessionCreationDirectoryPreflightRequestV1, needsSessionCreationDirectoryApprovalPreflightV1, projectSessionCreationDirectoryApprovalV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationTargetPreparationV1';
 import { SessionAuthoringTerminalV1Schema } from '@happier-dev/protocol/sessions/authoring/creationFieldsV1';
 import { projectSessionAuthoringTerminalForSpawn, projectSessionAuthoringWindowsForSpawn } from '@/terminal/runtime/terminalConfig';
@@ -257,6 +258,13 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
     const directoryPreflight = needsSessionCreationDirectoryApprovalPreflightV1(input);
     let rawPreparedTarget: unknown;
     try {
+      const launch = input.context?.reservedDiscussionParticipantLaunch;
+      const directoryRequest = directoryPreflight ? buildSessionCreationDirectoryPreflightRequestV1(input.directory) : { directory: input.directory };
+      const targetPreparation = {
+        ...directoryRequest,
+        ...(input.sessionCreationTag ? { sessionCreationTag: input.sessionCreationTag } : {}),
+        ...(input.checkoutCreationDraft !== undefined ? { checkoutCreationDraft: input.checkoutCreationDraft } : {}),
+      };
       rawPreparedTarget = directTargetTransport && !directoryPreflight
         ? await directTargetTransport.prepare(
           {
@@ -274,14 +282,11 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
             ...(input.context ? { context: input.context, effectActionId: 'session.spawn_new' } : {}),
             method: directoryPreflight
               ? RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT : RPC_METHODS.DAEMON_SESSION_CREATION_PREPARE,
-            request: {
-              ...(directoryPreflight
-                ? buildSessionCreationDirectoryPreflightRequestV1(input.directory) : { directory: input.directory }),
-              ...(input.sessionCreationTag ? { sessionCreationTag: input.sessionCreationTag } : {}),
-              ...(input.checkoutCreationDraft !== undefined
-                ? { checkoutCreationDraft: input.checkoutCreationDraft }
-                : {}),
-            },
+            request: directoryPreflight && launch && 'reserved' in launch
+              && input.context?.externalActionExecutionAuthorization?.binding.actionId === 'discussion.second_opinion.start'
+              ? createTargetedActionRpcRequestV1(targetPreparation, { kind: 'machine', machineId: input.executionTarget.machineId },
+                { reservedDiscussionParticipantLaunch: launch })
+              : targetPreparation,
             ...(input.signal ? { signal: input.signal } : {}),
             // A person's first start can ask for the administrator password. Their answer ends that wait.
             ...(directoryPreflight ? { timeoutMs: null } : {}),
@@ -652,7 +657,8 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
               display: { name: startedCrewRow.title, agentIdentity: originalAgentTarget.identity } }
           : undefined;
       const discussionParticipantLaunch = discussionParticipant
-        ? isDiscussionCrewParticipantLaunch(admittedDiscussionLaunch) ? admittedDiscussionLaunch
+        ? isDiscussionSealedParticipantLaunch(admittedDiscussionLaunch)
+          || isDiscussionCrewParticipantLaunch(admittedDiscussionLaunch) ? admittedDiscussionLaunch
           : crewLaunch ?? admittedDiscussionLaunch ?? projectDiscussionModelParticipantLaunchV1(input)
         : undefined;
       const sessionAllowedTools = allowedTools ?? configurationSnapshot?.allowedTools;

@@ -8,7 +8,7 @@ import type { SessionEffectiveAccessV1 } from '../sessions/access/sessionEffecti
 import { ExecutableModelParticipantSelectionV1Schema, ExecutableSessionParticipantSelectionV1Schema,
   type ExecutableParticipantSelectionV1 } from './executableParticipants.js';
 import { DiscussionAccountParticipantRefV1Schema, DiscussionIdSchema } from './references.js';
-import type { DiscussionParticipantsListResponseV1 } from './participants.js';
+import type { DiscussionStoredParticipantsListResponseV1 } from './participants.js';
 
 const ModelSelectionSchema = ExecutableModelParticipantSelectionV1Schema;
 const SessionSelectionSchema = ExecutableSessionParticipantSelectionV1Schema;
@@ -57,9 +57,9 @@ export function projectDiscussionInviteCandidatesV1<T extends CandidateIdentity>
   scope: Readonly<{ serverId: string; accountId: string }>;
   candidates: readonly T[];
   roster?: Readonly<{
-    ownerAccountId: DiscussionParticipantsListResponseV1['ownerAccountId'];
-    grants: readonly DiscussionParticipantsListResponseV1['grants'][number][];
-    participants: readonly DiscussionParticipantsListResponseV1['participants'][number][];
+    ownerAccountId: DiscussionStoredParticipantsListResponseV1['ownerAccountId'];
+    grants: readonly DiscussionStoredParticipantsListResponseV1['grants'][number][];
+    participants: readonly DiscussionStoredParticipantsListResponseV1['participants'][number][];
   }> | null;
   sessionAccess?: ReadonlyMap<string, Pick<SessionEffectiveAccessV1, 'capabilities'> | null>;
   /** Local Home aliases are resolved by the existing host profile owner. */

@@ -14,7 +14,7 @@ import { createProfileActionExecuteV1 } from '../profiles/profileActionsV1.js';
 import { createProfileOperations } from '../profiles/profileOperations.js';
 import { ProfileRecordV1Schema } from '../profiles/profileRecordSchemaV1.js';
 import { SESSION_PRESET_BODY_VERSION } from '../profiles/v2/schema.js';
-import { modelParticipantLaunchesEqual, projectDiscussionModelParticipantLaunchV1, DiscussionModelParticipantLaunchV1Schema, type DiscussionModelParticipantLaunchV1 } from '../discussions/modelParticipantLaunch.js';
+import { createDiscussionParticipantLaunchSaltV1, modelParticipantLaunchesEqual, projectDiscussionModelParticipantLaunchV1, DiscussionModelParticipantLaunchV1Schema, type DiscussionModelParticipantLaunchV1 } from '../discussions/modelParticipantLaunch.js';
 import { SessionSpawnNewInputV2Schema } from '../sessions/creation/sessionSpawnNewInputV2.js';
 import { DiscussionSecondOpinionStartResultV1Schema, readDiscussionSecondOpinionModelChildV1 } from '../discussions/secondOpinionActions.js';
 import { ArtifactDocumentV1Schema } from '../artifacts/artifactActionsV1.js';
@@ -789,6 +789,14 @@ describe('Second opinion canonical Action composition', () => {
     expect(read?.matchesLaunch(stored)).toBe(true);
     for (const change of [{ permissionMode: 'yolo' }, { profileId: 'other' }, { directory: { kind: 'path', path: '/elsewhere' } }, { title: 'Not asked for' }]) {
       expect(read?.matchesLaunch({ ...stored, ...change })).toBe(false);
+    }
+    const sealed = { kind: 'sealed' as const, agentIdentity: launch.agentTarget.identity, modelId: 'chosen',
+      launch: 'account-ciphertext', tag: createDiscussionParticipantLaunchSaltV1() };
+    expect(read?.matchesLaunch(sealed, { ...sealed, launch: 'resealed-ciphertext' })).toBe(true);
+    expect(read?.matchesLaunch(sealed)).toBe(false);
+    for (const change of [{ tag: createDiscussionParticipantLaunchSaltV1() }, { modelId: 'other' },
+      { agentIdentity: { ...sealed.agentIdentity, localId: 'other' } }]) {
+      expect(read?.matchesLaunch(sealed, { ...sealed, ...change })).toBe(false);
     }
     // A choice the root made beside its Preset, or a permission it never gave, can't arrive in the slot as the Preset's.
     const own = { modelSelection: { v: 2, updatedAt: 1, ref: { source: 'native', agentTargetKey: 'agent:acme.agents/reviewer', modelId: 'chosen' } },

@@ -4913,6 +4913,9 @@ function isDiscussionActionHttpPreparation(verified: VerifiedSignedChildRequest,
         && !verified.signedChildPurpose.sibling.secondOpinion
         && !verified.signedChildPurpose.sibling.workflowDiscussion) return false;
     if (actionId === 'discussion.create' && isAccountEncryptionCurrentnessHttpRead(proof)) return true;
+    const preparesParticipant = actionId === 'discussion.invite' || actionId === 'discussion.participants.list';
+    if (preparesParticipant && proof.path === ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1
+        && isAccountEncryptionCurrentnessHttpRead(proof)) return true;
     const url = new URL(proof.path, 'http://home.invalid');
     if (url.hash !== '') return false;
     const method = proof.method.toUpperCase();
@@ -4960,10 +4963,10 @@ function isDiscussionActionHttpPreparation(verified: VerifiedSignedChildRequest,
             && isAccountActionHttpOperation('discussion.read', proof);
     }
     if (url.search !== '') return false;
-    // Reply policy is an original-root companion read, not a separately
-    // authorized participants Action or permission to change the roster.
-    if (verified.binding.actionId === actionId && (actionId === 'discussion.post' || actionId === 'discussion.reply')
-        && method === 'GET' && proof.body === undefined
+    // An invite can reopen its reservation on retry. Post and reply use the same roster for reply policy.
+    const readsReplyPolicy = verified.binding.actionId === actionId
+        && (actionId === 'discussion.post' || actionId === 'discussion.reply');
+    if ((actionId === 'discussion.invite' || readsReplyPolicy) && method === 'GET' && proof.body === undefined
         && url.pathname === atDiscussion(DISCUSSION_HTTP_PATHS_V1.participants)) return matchesInput();
     if (actionId === 'discussion.owner.transfer') {
         return verified.binding.actionId === actionId && method === 'GET' && proof.body === undefined
@@ -4972,7 +4975,7 @@ function isDiscussionActionHttpPreparation(verified: VerifiedSignedChildRequest,
     }
     const preparesContent = actionId === 'discussion.read' || actionId === 'discussion.attachment.read' || actionId === 'discussion.post'
         || actionId === 'discussion.reply' || actionId === 'discussion.rename'
-        || actionId === 'discussion.invite' || actionId === 'discussion.access.grants.set';
+        || preparesParticipant || actionId === 'discussion.access.grants.set';
     if (preparesContent && method === 'GET' && proof.body === undefined
         && url.pathname === atDiscussion(DISCUSSION_HTTP_PATHS_V1.discussion)) return matchesInput();
     // Doc comments create no participants; their root cannot spend C3's

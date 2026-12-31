@@ -29,7 +29,7 @@ import { DiscussionAccessGrantsListResponseV1Schema, DiscussionRecipientKeyEnvel
 import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
-import { createPlainAccountEncryptionCurrentnessFixture, createSealingLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createE2eeAccountScopedStorageFixture, createPlainAccountEncryptionCurrentnessFixture, createSealingLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { makeSignedAccountResourceRecipient } from '@/dev/testkit/harness/accountResourceRecipient';
@@ -177,6 +177,43 @@ async function adapter(mode: 'plain' | 'e2ee', transport: ReturnType<typeof http
 }
 const context = { surface: 'ui' as const, serverId: scope.serverId };
 
+it('refuses a readable encrypted invite launch and hides it in the roster', async () => {
+    const participantSlotId = 'readable-launch-slot';
+    const launch = { executionTarget: { serverId: scope.serverId, machineId: 'other-machine' },
+        directory: { kind: 'path' as const, path: '/other-folder' },
+        agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } };
+    const envelope = { discussionId: createdId, ownerAccountId: scope.accountId, access: 'owner' as const, grants: [] };
+    let stored: unknown;
+    const calls: string[] = [];
+    const request = async (path: string, init?: RequestInit) => {
+        const url = new URL(path, 'https://home.invalid');
+        calls.push(`${init?.method ?? 'GET'} ${url.pathname}`);
+        if (url.pathname === `/v1/discussions/${createdId}/participants` && init?.method !== 'POST') {
+            return json({ ...envelope, participants: stored ? [stored] : [] });
+        }
+        if (url.pathname === `/v1/discussions/${createdId}/participants/invite`) {
+            stored = { participant: { kind: 'model', participantSlotId }, launch,
+                invitedByAccountId: scope.accountId, sessionId: null, answerPolicy: 'when_addressed', createdAt: 1 };
+            return json({ ...envelope, changed: true, modelParticipant: stored });
+        }
+        throw new Error(`Unexpected Discussion request ${init?.method ?? 'GET'} ${url.pathname}`);
+    };
+    const execute = createDiscussionActionAdapter({ accountE2eeCustody: 'active', scope, accountMode: 'e2ee',
+        encryption: await Encryption.create(ownerSecret), availability: 'available', request,
+        resolveParticipantAccountStorage: async () => createE2eeAccountScopedStorageFixture({
+            token: createAccountTokenForTests(scope.accountId), secret: encodeBase64(ownerSecret, 'base64url'),
+        }) });
+    const invite = await execute({ actionId: 'discussion.invite', context, input: {
+        discussionId: createdId, participant: { kind: 'model', participantSlotId, launch },
+    } });
+    expect(invite).toMatchObject({ ok: false, errorCode: 'discussion_participant_launch_unavailable' });
+    expect(calls.some(path => path.includes('/sessions'))).toBe(false);
+    const roster = await execute({ actionId: 'discussion.participants.list', context, input: { discussionId: createdId } });
+    expect(roster).toMatchObject({ participants: [{ display: {
+        agentIdentity: { pluginId: 'happier.agent.codex', localId: 'codex' },
+    }, launchUnavailable: true }] });
+    expect(roster.participants[0]).not.toHaveProperty('launch');
+});
 it('seals and opens an E2EE post with the held envelope and keeps the cold summary fallback', async () => {
     const transport = http('e2ee');
     const owner = await adapter('e2ee', transport);

@@ -1104,7 +1104,7 @@ function deferActionPort<T>(create: () => T): () => T {
   /** Session authoring borrows the Account settings already captured for Action admission. */
   sessionMessageAuthoringInput?: (settings?: ActionAdmissionSettings['settings']) => unknown;
   /** When an inviter asks an already bound Crew member, only resume a failed startup. */
-  recoverFailedSessionStart?: true;
+  recoverFailedSessionStart?: true | 'discussion_launch_unavailable';
   /** Captured host constraint on the resolved recipient, evaluated once before delivery. */
   admitSessionMessageTarget?: (target: Pick<Parameters<NonNullable<ActionExecutorDeps['sessionSendMessage']>>[0],
     'sessionId' | 'serverId'>) => ActionExecuteFailure | null;
@@ -1380,6 +1380,8 @@ function deferActionPort<T>(create: () => T): () => T {
     const { movesSession, copiesSession } = from;
     const { confirmInFlow, reviewDigest } = press ?? {};
     const { actionCaller: _actionCaller, actionRequestId, signal } = context;
+    const heldLaunch = context.reservedDiscussionParticipantLaunch;
+    const reservedDiscussionParticipantLaunch = heldLaunch && 'reserved' in heldLaunch ? heldLaunch : undefined;
     const { executionTarget, agentTarget, placementOrigin, ...exactInput } = input;
     if (!executionTarget) return { type: 'error' as const, code: 'invalid_input' as const, retryable: false as const };
     const acquisition = context.sessionCreationDefaults?.managedPresetAcquisition;
@@ -1536,6 +1538,7 @@ function deferActionPort<T>(create: () => T): () => T {
           // Requester HTTP and direct Machine RPC consume the same spawn owner's budget.
           timeoutMs: readSpawnSessionRpcTimeoutMsFromEnv(),
           input: wireInput,
+          ...(reservedDiscussionParticipantLaunch ? { reservedDiscussionParticipantLaunch } : {}),
           ...((context as UiActionExecutorContext).foregroundCreationSetup
             ? { foregroundCreationSetup: (context as UiActionExecutorContext).foregroundCreationSetup } : {}),
           ...((context as UiActionExecutorContext).recoverScopedSessionStart
@@ -1573,6 +1576,8 @@ function deferActionPort<T>(create: () => T): () => T {
       }
     }
     accountContext?.assertCurrent();
+    if (reservedDiscussionParticipantLaunch && !context.runtimeAccountId) return { ok: false as const,
+      errorCode: 'discussion_participant_launch_unavailable', error: 'discussion_participant_launch_unavailable' };
     if (!agentTarget || typeof input.multiProviderPoolId === 'string') return { type: 'error' as const,
       code: 'target_unavailable' as const, retryable: false as const,
       failureCause: { phase: 'session.multi_provider_pool', errorClass: 'Error',
@@ -1582,6 +1587,8 @@ function deferActionPort<T>(create: () => T): () => T {
     ));
     const result = await dispatchSessionSpawnNewWithManagerPreparation({
       payload: admitSessionSpawnNewActionInputV2(rpcInput),
+      ...(reservedDiscussionParticipantLaunch && context.runtimeAccountId
+        ? { discussionReservation: { accountId: context.runtimeAccountId, launch: reservedDiscussionParticipantLaunch } } : {}),
       signal,
     });
     if (accountContext) await refreshMachineAgentsAfterLaunchRefusal({
@@ -4391,6 +4398,9 @@ function deferActionPort<T>(create: () => T): () => T {
         const opened = await readAccountSessionControlTarget(accountContext, sessionId, signal);
         if (opts?.recoverFailedSessionStart && !hasFailedSessionStartupV1(opened.session)) {
           return { ok: true, status: 'opened', sessionId, serverId, address: { serverId, sessionId } };
+        }
+        if (opts?.recoverFailedSessionStart === 'discussion_launch_unavailable') {
+          return { ok: false, errorCode: 'discussion_participant_launch_unavailable', error: 'discussion_participant_launch_unavailable' };
         }
         const { session, target: machineTarget } = opened;
         const admittedTarget = context?.admittedMachineTarget;

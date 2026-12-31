@@ -11,6 +11,7 @@ import { SESSION_BIRTH_LAUNCH_WITNESS_HEADER_V1, SESSION_BIRTH_PROJECT_HEADER_V1
 import { SESSION_CREATION_AUTHORIZATION_HEADER_V1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { classifyHomeDomainHttpMutationFailureV1, readHomeDomainConfirmedRollbackV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { SESSION_MANAGED_TARGET_BUSY_CODE } from '@happier-dev/protocol/spawnSession';
+import { DiscussionSealedParticipantLaunchV1Schema, isDiscussionSealedParticipantLaunch } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
 import type { AccountEncryptionCurrentnessResponse, SessionInitialAccessDraftV1, SessionManagerV1, SessionOrganizationPlacementV1, SessionTeamCredentialBindingIntentListV1, V2SessionByIdResponse } from '@happier-dev/protocol';
 
 import { configuration } from '@/configuration';
@@ -68,6 +69,8 @@ export async function postSessionCreationRequest<T>(params: Readonly<{
   serverUrl: string;
   token: string;
   body: Readonly<Record<string, unknown>>;
+  /** Required for a Discussion origin, whose launch follows the inviter Account's custody. */
+  accountEncryptionMode?: AccountEncryptionCurrentnessResponse['mode'];
   localBirthMachineId?: string;
   launchMachineId?: string;
   launchInstallationId?: string;
@@ -86,6 +89,16 @@ export async function postSessionCreationRequest<T>(params: Readonly<{
   validateStatus?: (status: number) => boolean;
 }>): Promise<AxiosResponse<T>> {
   params.signal?.throwIfAborted();
+  if (params.body.originKind === 'discussion' || params.body.discussionParticipant !== undefined
+    || params.body.discussionParticipantLaunch !== undefined) {
+    const launch = params.body.discussionParticipantLaunch;
+    const valid = params.accountEncryptionMode === 'e2ee'
+      ? DiscussionSealedParticipantLaunchV1Schema.safeParse(launch).success
+      : params.accountEncryptionMode === 'plain' && !isDiscussionSealedParticipantLaunch(launch);
+    if (!valid) {
+      throw createHttpStatusError(409, 'Invite this Agent again', 'discussion_participant_launch_unavailable');
+    }
+  }
   if (params.restrictedSpawn && !params.authorizeRequest) throw new Error('Restricted Session birth requires the admitted Action signer');
   const creationAuthorizationProof = params.restrictedSpawn ? undefined : await params.prepareCreationAuthorizationProof?.(params.body);
   const body = params.restrictedSpawn
@@ -104,6 +117,9 @@ export async function postSessionCreationRequest<T>(params: Readonly<{
   const bindings = params.body.teamCredentialBindings;
   const hasTeamCredentialBindings = Array.isArray(bindings) && bindings.length > 0;
   const refuseConfirmedCreationFailure = (status: number, data: unknown): void => {
+    if (status === 409 && readServerRefusalCode(data) === 'discussion_participant_launch_unavailable') {
+      throw createHttpStatusError(status, 'Invite this Agent again', 'discussion_participant_launch_unavailable');
+    }
     if (status === 409 && readServerRefusalCode(data) === SESSION_RECORD_ASSOCIATION_CONFLICT) {
       throw new SessionCreationCorrespondenceConflictError();
     }
@@ -317,6 +333,7 @@ export async function getOrCreateSessionByTag(params: Readonly<import('@happier-
     response = await postSessionCreationRequest<unknown>({
       serverUrl,
       token: params.credentials.token,
+      accountEncryptionMode: accountEncryptionCurrentness.mode,
       body,
       ...('sharedMetadata' in body ? {
         launchMachineId: params.launchMachineId,

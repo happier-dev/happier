@@ -90,10 +90,13 @@ import { SessionCreationTargetPreparationRequestV1Schema } from '@happier-dev/pr
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { HostReviewedParentV1Schema, type ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
 import type { RequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
-import { AccountEncryptionModeResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
+import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, AccountEncryptionModeResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { createDiscussionActionDeps } from '@/discussions/discussionActionDeps';
+import { DiscussionInviteResultV1Schema } from '@happier-dev/protocol/discussions/actions';
+import { createDiscussionParticipantLaunchSaltV1, discussionParticipantLaunchTagV1,
+  projectDiscussionModelParticipantDisplayV1, type DiscussionSealedParticipantLaunchV1 } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
 import { classifyWorkflowAbort, createWorkflowCoordinator } from './coordinator';
 import { buildWorkflowActionContext } from './daemonRuntime';
 import type { WorkflowActionExecutor } from './coordinator';
@@ -4965,6 +4968,7 @@ describe('workflow Session step executor', () => {
     { denied: false, boundSessionId: 'new-session', policy: 'composed-mixed', surface: 'agent' },
     { denied: false, boundSessionId: 'new-session', policy: 'composed-reclaim', surface: 'agent' },
     { denied: false, boundSessionId: 'new-session', policy: 'composed-claim-loss', surface: 'agent' },
+    { denied: false, boundSessionId: 'new-session', policy: 'composed-sealed-reclaim', surface: 'agent' },
     { denied: false, boundSessionId: 'new-session', policy: 'composed-worker-loss', surface: 'agent' },
     { denied: false, boundSessionId: 'new-session', policy: 'composed-stop', surface: 'agent' },
     { denied: false, boundSessionId: 'new-session', policy: 'composed-unknown', surface: 'agent' },
@@ -4981,6 +4985,7 @@ describe('workflow Session step executor', () => {
     const spawnAdmissions = observeSessionSpawnAdmissions();
     const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'account-1' })).toString('base64url')}.signature`, encryption: null };
     const direct = policy === 'composed-direct';
+    const sealedReclaim = policy === 'composed-sealed-reclaim';
     const runId = direct ? 'e93a7018-ad00-4f90-adcc-11667c87848a' : 'discussion-run';
     const profile = policy === 'composed-profile-reservation' || direct ? LaunchProfileV2Schema.parse({
       v: SESSION_PRESET_BODY_VERSION, id: 'discussion-review-preset', name: 'Discussion review',
@@ -5053,6 +5058,7 @@ describe('workflow Session step executor', () => {
     });
     const originalRequest = readiness.request.getMockImplementation()!;
     readiness.request.mockImplementation(async ({ url, method, data }: { url: string; method: string; data?: string }) => {
+      if (method === 'GET' && url.endsWith(ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1)) return originalGet(url);
       if (url.endsWith('/v1/discussions/discussion-1') && method === 'GET') return { status: 200, data: { discussion: {
         id: 'discussion-1', ownerAccountId: 'account-1', encryptionMode: 'plain', anchor: null, access: 'owner', keyReadiness: true,
         dataEncryptionKey: null, creationLocalId: 'create-1', titleContent: { t: 'plain', v: { v: 1, title: 'Review' } },
@@ -5064,7 +5070,7 @@ describe('workflow Session step executor', () => {
       if (url.endsWith('/v1/discussions/discussion-1/participants/invite') && method === 'POST') {
         const request = JSON.parse(data!);
         reservations.push(request);
-        if (profile) reservedLaunch = request.participant.launch;
+        reservedLaunch = request.participant.launch;
         return denied ? { status: 403, data: { error: 'discussion_access_forbidden' } } : { status: 200, data: {
           discussionId, ownerAccountId: 'account-1', access: 'owner', grants: [], changed: reservations.length === 1,
           modelParticipant: { participant: { kind: 'model', participantSlotId: creationKey }, launch: reservedLaunch ?? launch,
@@ -5123,7 +5129,23 @@ describe('workflow Session step executor', () => {
           expect(launches).toEqual([]);
           expect(births).toEqual([]);
         }
-        stored = ApprovalRequestV2Schema.parse(request);
+        if (sealedReclaim && request.status === 'executed' && request.execution?.ok) {
+          // The inviter's private Artifact survives its Account's switch to plain mode.
+          // This Run must recover that result before Session birth can reject the old reservation.
+          const result = DiscussionInviteResultV1Schema.parse(request.execution.result);
+          const participant = result.modelParticipant;
+          if (!participant) throw new Error('Missing model reservation');
+          const salt = createDiscussionParticipantLaunchSaltV1();
+          const { agentIdentity, modelId } = projectDiscussionModelParticipantDisplayV1(participant.launch);
+          const reserved: DiscussionSealedParticipantLaunchV1 = { kind: 'sealed', agentIdentity,
+            ...(modelId === undefined ? {} : { modelId }), launch: 'opaque-account-envelope',
+            tag: discussionParticipantLaunchTagV1(participant.launch, salt) };
+          stored = ApprovalRequestV2Schema.parse({ ...request, execution: { ...request.execution, result: {
+            ...result, modelParticipant: { ...participant, launchReservation: { launch: participant.launch, reserved, salt } },
+          } } });
+        } else {
+          stored = ApprovalRequestV2Schema.parse(request);
+        }
         return { ok: true };
       },
       // Current host/Account authority is the external replay-currentness boundary.
@@ -5330,7 +5352,7 @@ describe('workflow Session step executor', () => {
           expect(launches).toEqual([]);
           return;
         }
-        if (policy === 'composed-claim-loss' || policy === 'composed-worker-loss') {
+        if (sealedReclaim || policy === 'composed-claim-loss' || policy === 'composed-worker-loss') {
           await vi.waitFor(() => expect(approvalReads).toBeGreaterThan(0));
           lifetime.abort(policy === 'composed-claim-loss' ? new Error('automation_claim_lease_expired') : undefined);
           expect(await running).toMatchObject({ error: expect.any(WorkflowRuntimeInterruption) });
@@ -5376,6 +5398,20 @@ describe('workflow Session step executor', () => {
           expect(reservations).toEqual([]); expect(launches).toEqual([]); expect(births).toEqual([]); expect(inputs).toEqual([]);
           return;
         }
+        if (sealedReclaim) {
+          const publicReceipt = await executor.execute('approval.request.get', { artifactId: 'invitation-approval' },
+            { surface: 'ui', authority: 'present_user', serverId: 'server-1', serverIdentityId: 'srv_home', runtimeAccountId: 'account-1' });
+          expect(publicReceipt).toMatchObject({ ok: true, result: { request: { status: 'executed' } } });
+          expect(publicReceipt).not.toHaveProperty('result.request.execution.result.modelParticipant.launch');
+          expect(publicReceipt).not.toHaveProperty('result.request.execution.result.modelParticipant.launchReservation');
+          expect(await coordinator.run(resumedRun)).toMatchObject({
+            state: 'failed', reason: 'discussion_participant_launch_unavailable',
+          });
+          expect(invitationCards).toBe(1);
+          expect(reservations).toHaveLength(1);
+          expect(launches).toEqual([]); expect(births).toEqual([]); expect(inputs).toEqual([]);
+          return;
+        }
         if (policy === 'composed-reclaim' || policy === 'composed-claim-loss' || policy === 'composed-worker-loss') {
           expect(await (rejoined ?? coordinator.run(resumedRun))).toMatchObject({ state: 'succeeded' });
         }
@@ -5399,7 +5435,8 @@ describe('workflow Session step executor', () => {
       }
       return;
     }
-    const invoke = () => create({ selection: {}, launch, creationKey, ...(frozenRole ? { frozenRole } : {}),
+    const invoke = () => create({ selection: frozenRole ? { workspaceWrites: 'deny' } : {},
+      launch, creationKey, ...(frozenRole ? { frozenRole } : {}),
       origin: { kind: 'direct', actionPolicy: { surface, authority: policy === 'require' ? 'present_user' : 'account_automation',
         actionsSettings: settings, ...(frozenRole ? { approvalProfileId: STORED_APPROVAL_PROFILE.id } : {}) }, authenticatedStarterV1: {
           requestRef: 'authenticated-start', requester: { serverId: 'srv_home', accountId: 'account-1' },
@@ -5461,19 +5498,22 @@ describe('workflow Session step executor', () => {
       await expect(invoke()).resolves.toMatchObject({ sessionId: 'new-session', origin: { kind: 'discussion', discussionParticipant: ref } });
       expect(spawnAdmissions.filter(id => id === 'session.spawn_new')).toHaveLength(1);
       expect(births).toEqual([expect.objectContaining({ originKind: 'discussion', discussionParticipant: ref,
-        discussionParticipantLaunch: launch, ownerMetadata: expect.objectContaining({ v: expect.objectContaining({
+        discussionParticipantLaunch: reservedLaunch, ownerMetadata: expect.objectContaining({ v: expect.objectContaining({
           system: expect.objectContaining({ sessionCreationCorrespondenceV1: expect.objectContaining({ recipe: expect.objectContaining({ discussionParticipant: ref }) }) }),
         }) }) })]);
       expect(births[0]).not.toHaveProperty('originRunId');
       expect(launches).toEqual([expect.objectContaining({ existingSessionId: 'new-session' })]);
       if (frozenRole) {
-        expect(launches[0]).toMatchObject({ permissionMode: 'read-only' });
+        expect(launches[0]).toMatchObject({ permissionMode: 'read-only', workspaceWrites: 'deny' });
+        expect(reservedLaunch).toMatchObject({ configuration: { workspaceWrites: 'deny' } });
         expect(births[0]).toMatchObject({ ownerMetadata: { t: 'plain', v: { work: { sessionRolesV1: {
           roleId: frozenRole.roleId, sessionRoles: { [frozenRole.roleId]: frozenRole },
         } } } } });
       }
     }
-    expect(reservations).toEqual([{ participant: { kind: 'model', participantSlotId: creationKey, launch } }]);
+    expect(reservations).toEqual([{
+      participant: { kind: 'model', participantSlotId: creationKey, launch: expect.objectContaining(launch) },
+    }]);
   });
 
   it('launches the admitted effective Role model and profile with the frozen Team credential choice', async () => {

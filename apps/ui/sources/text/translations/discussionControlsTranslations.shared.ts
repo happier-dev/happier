@@ -101,6 +101,7 @@ export const discussionControlsCopy = {
     crewTheseAnswer: ({ names, count }: Names) => `${names} ${count === 1 ? 'answers' : 'answer'} when addressed`,
     crewTheseRead: ({ names, count }: Names) => `${names} ${count === 1 ? 'reads' : 'read'} only`,
     crewAlreadyIn: 'Already in this Discussion',
+    inviteAgentAgain: 'Invite this Agent again',
     crewInviterFirst: 'This agent hasn’t started yet. Whoever invited it has to ask it first.',
     crewCannotAnswer: {
       setup_is_a_crew: 'Is a crew of its own',
@@ -226,6 +227,7 @@ export const discussionControlsCopy = {
     crewTheseAnswer: ({ names, count }: Names) => `${names} ${count === 1 ? 'respon quan se li adreça un missatge' : 'responen quan se’ls adreça un missatge'}`,
     crewTheseRead: ({ names, count }: Names) => `${names} només ${count === 1 ? 'llegeix' : 'llegeixen'}`,
     crewAlreadyIn: 'Ja és en aquesta discussió',
+    inviteAgentAgain: 'Torna a convidar aquest agent',
     crewInviterFirst: 'Aquest agent encara no ha començat. Qui l’ha convidat li ha de preguntar primer.',
     crewCannotAnswer: {
       setup_is_a_crew: 'És un equip en si mateix',
@@ -351,6 +353,7 @@ export const discussionControlsCopy = {
     crewTheseAnswer: ({ names, count }: Names) => `${names} ${count === 1 ? 'antwortet' : 'antworten'}, wenn angesprochen`,
     crewTheseRead: ({ names, count }: Names) => `${names} ${count === 1 ? 'liest' : 'lesen'} nur mit`,
     crewAlreadyIn: 'Schon in dieser Diskussion',
+    inviteAgentAgain: 'Diesen Agenten erneut einladen',
     crewInviterFirst: 'Dieser Agent ist noch nicht gestartet. Wer ihn eingeladen hat, muss ihn zuerst fragen.',
     crewCannotAnswer: {
       setup_is_a_crew: 'Ist selbst eine Crew',
@@ -476,6 +479,7 @@ export const discussionControlsCopy = {
     crewTheseAnswer: ({ names, count }: Names) => `${names} ${count === 1 ? 'responde cuando se le habla' : 'responden cuando se les habla'}`,
     crewTheseRead: ({ names, count }: Names) => `${names} solo ${count === 1 ? 'lee' : 'leen'}`,
     crewAlreadyIn: 'Ya está en esta conversación',
+    inviteAgentAgain: 'Vuelve a invitar a este agente',
     crewInviterFirst: 'Este agente aún no ha empezado. Quien lo invitó tiene que preguntarle primero.',
     crewCannotAnswer: {
       setup_is_a_crew: 'Es un equipo en sí mismo',
@@ -599,6 +603,7 @@ export const discussionControlsCopy = {
     crewTheseAnswer: ({ names, count }: Names) => `${names} ${count === 1 ? 'répond quand on s’adresse à lui' : 'répondent quand on s’adresse à eux'}`,
     crewTheseRead: ({ names, count }: Names) => `${names} ${count === 1 ? 'lit' : 'lisent'} seulement`,
     crewAlreadyIn: 'Déjà dans cette discussion',
+    inviteAgentAgain: 'Invitez à nouveau cet agent',
     crewInviterFirst: 'Cet agent n’a pas encore démarré. La personne qui l’a invité doit l’interroger en premier.',
     crewCannotAnswer: {
       setup_is_a_crew: 'Est lui-même une équipe',
@@ -724,6 +729,7 @@ export const discussionControlsCopy = {
     crewTheseAnswer: ({ names, count }: Names) => `${names} ${count === 1 ? 'risponde quando viene interpellato' : 'rispondono quando vengono interpellati'}`,
     crewTheseRead: ({ names, count }: Names) => `${names} ${count === 1 ? 'legge' : 'leggono'} soltanto`,
     crewAlreadyIn: 'Già in questa discussione',
+    inviteAgentAgain: 'Invita di nuovo questo agente',
     crewInviterFirst: 'Questo agente non è ancora avviato. Chi l’ha invitato deve fargli la prima domanda.',
     crewCannotAnswer: {
       setup_is_a_crew: 'È a sua volta una squadra',
@@ -844,6 +850,7 @@ export const discussionControlsCopy = {
     crewTheseAnswer: ({ names, count }: Names) => `${names}は宛先になったときに回答`,
     crewTheseRead: ({ names, count }: Names) => `${names}は読むだけ`,
     crewAlreadyIn: 'すでにこのディスカッションに参加しています',
+    inviteAgentAgain: 'このエージェントをもう一度招待してください',
     crewInviterFirst: 'このエージェントはまだ開始していません。最初の質問は招待した人が行う必要があります。',
     crewCannotAnswer: {
       setup_is_a_crew: 'それ自体がクルーです',
@@ -967,6 +974,7 @@ export const discussionControlsCopy = {
     crewTheseAnswer: ({ names, count }: Names) => `${names} ${count === 1 ? 'odpowiada, gdy ktoś się do niego zwróci' : 'odpowiadają, gdy ktoś się do nich zwróci'}`,
     crewTheseRead: ({ names, count }: Names) => `${names} tylko ${count === 1 ? 'czyta' : 'czytają'}`,
     crewAlreadyIn: 'Już w tej dyskusji',
+    inviteAgentAgain: 'Zaproś tego agenta ponownie',
     crewInviterFirst: 'Ten agent jeszcze się nie uruchomił. Pierwsze pytanie musi zadać osoba, która go zaprosiła.',
     crewCannotAnswer: {
       setup_is_a_crew: 'Sam jest załogą',
@@ -1092,6 +1100,7 @@ export const discussionControlsCopy = {
     crewTheseAnswer: ({ names, count }: Names) => `${names} ${count === 1 ? 'responde quando falam com ele' : 'respondem quando falam com eles'}`,
     crewTheseRead: ({ names, count }: Names) => `${names} só ${count === 1 ? 'lê' : 'leem'}`,
     crewAlreadyIn: 'Já está nesta discussão',
+    inviteAgentAgain: 'Convide este agente novamente',
     crewInviterFirst: 'Este agente ainda não iniciou. Quem o convidou precisa perguntar primeiro.',
     crewCannotAnswer: {
       setup_is_a_crew: 'É uma equipe por si só',
@@ -1212,6 +1221,7 @@ export const discussionControlsCopy = {
     crewTheseAnswer: ({ names, count }: Names) => `${names} ${count === 1 ? 'отвечает, когда к нему обращаются' : 'отвечают, когда к ним обращаются'}`,
     crewTheseRead: ({ names, count }: Names) => `${names} только ${count === 1 ? 'читает' : 'читают'}`,
     crewAlreadyIn: 'Уже в этом обсуждении',
+    inviteAgentAgain: 'Пригласите этого агента снова',
     crewInviterFirst: 'Этот агент ещё не запущен. Первый вопрос должен задать тот, кто его пригласил.',
     crewCannotAnswer: {
       setup_is_a_crew: 'Сам является командой',
@@ -1331,6 +1341,7 @@ export const discussionControlsCopy = {
     crewTheseAnswer: ({ names, count }: Names) => `${names} 在被提到时回答`,
     crewTheseRead: ({ names, count }: Names) => `${names} 仅阅读`,
     crewAlreadyIn: '已在此讨论中',
+    inviteAgentAgain: '再次邀请此智能体',
     crewInviterFirst: '此智能体尚未启动，需要由邀请者先提问。',
     crewCannotAnswer: {
       setup_is_a_crew: '本身就是一个小队',
@@ -1450,6 +1461,7 @@ export const discussionControlsCopy = {
     crewTheseAnswer: ({ names, count }: Names) => `${names} 在被提到時回答`,
     crewTheseRead: ({ names, count }: Names) => `${names} 僅閱讀`,
     crewAlreadyIn: '已在此討論中',
+    inviteAgentAgain: '再次邀請此代理程式',
     crewInviterFirst: '此代理程式尚未啟動，需要由邀請者先提問。',
     crewCannotAnswer: {
       setup_is_a_crew: '本身就是一個小隊',

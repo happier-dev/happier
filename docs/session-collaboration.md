@@ -1881,6 +1881,18 @@ launcher; editing or opening/selecting a mention alone does not start it. Ordina
 origin and exact Discussion/slot correspondence. The server validates the
 current reservation, creator and launch selections before committing its backing
 Session. The display title can be assigned at Session birth.
+
+An encrypted inviter's Account seals the saved launch. The roster displays the Agent,
+model and any participant name. Names follow the Discussion's mode, so an encrypted
+Discussion uses its own key and a plain Discussion stores the name as readable content.
+Session Start receives the selected launch and its comparison salt in the encrypted
+Machine request. Session creation gives the Home the sealed reservation. The Home
+compares its tag, Agent and model at repeated invitation and Session birth.
+
+If the inviter's Account changes mode and the reservation cannot be reopened, starting
+or retrying that participant asks the inviter to invite the Agent again. A participant
+that has started keeps its Session and that Session's own launch.
+
 The backing Session belongs to the person adding the model, who retains ordinary
 Session control; the thread owner does not acquire that control through Discussion
 administration. The ordinary launch uses the adding person's execution context and

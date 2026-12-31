@@ -15,7 +15,7 @@ import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
 import { DiscussionIdSchema } from '../discussions/content.js';
 import { DiscussionReplyTargetV1Schema } from '../discussions/replyTargets.js';
-import { DiscussionInviteRequestV1Schema, DiscussionParticipantPolicySetRequestV1Schema, DiscussionOwnerTransferRequestV1Schema, type DiscussionOwnerTransferRequestV1 } from '../discussions/participants.js';
+import { DiscussionStoredInviteRequestV1Schema, DiscussionParticipantPolicySetRequestV1Schema, DiscussionOwnerTransferRequestV1Schema, type DiscussionOwnerTransferRequestV1 } from '../discussions/participants.js';
 import type { DiscussionAccessRecipientCensusResponseV1 } from '../discussions/access.js';
 import { AccountRecipientKeyUnavailableError, requireOwnAccountSealRecipientV1,
   sealAccountRecipientDataKey } from '../teams/resourceRecipientKeyPreparationV1.js';
@@ -72,7 +72,7 @@ const DiscussionRenameHttpWireInputV1Schema = lazyZodSchema(() => z.safeExtend(D
   discussionId: DiscussionIdSchema,
 }));
 const DiscussionInviteHttpWireInputV1Schema = lazyZodSchema(() => z.union(
-  DiscussionInviteRequestV1Schema.def.options.map(schema => z.safeExtend(schema, { discussionId: DiscussionIdSchema })),
+  DiscussionStoredInviteRequestV1Schema.def.options.map(schema => z.safeExtend(schema, { discussionId: DiscussionIdSchema })),
 ));
 const DiscussionParticipantPolicySetHttpWireInputV1Schema = lazyZodSchema(() => z.safeExtend(
   DiscussionParticipantPolicySetRequestV1Schema, { discussionId: DiscussionIdSchema },

@@ -5,7 +5,7 @@ import { readRecord } from '../../inputs/inputRecords.js';
 import { SessionSpawnNewInputV2Schema, SessionSpawnNewActionInputV2BaseSchema, SessionSpawnNewMachineActionInputV2Schema, type SessionSpawnNewActionInputV2 } from '../../sessions/creation/sessionSpawnNewInputV2.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import * as z from '../../zodRuntimePolicy.js';
-import { projectDiscussionModelParticipantLaunchV1, type DiscussionReservedParticipantLaunchV1 } from '../../discussions/modelParticipantLaunch.js';
+import { projectDiscussionModelParticipantLaunchV1, type DiscussionStoredParticipantLaunchV1 } from '../../discussions/modelParticipantLaunch.js';
 import { SessionDiscussionParticipantV1Schema } from '../../sessions/creation/sessionDiscussionParticipantV1.js';
 import { isApiTokenGrantRestrictedV1 } from '../../auth/apiTokenGrantSchemaV1.js';
 import { normalizeId, assignIfDefined } from './inputReading.js';
@@ -231,7 +231,7 @@ export function buildSessionSpawnNewArgs(
     'approvalProfileId' | 'configuration' | 'projectContext' | 'sourceContext'>,
   ctx: ActionExecutorContext,
   legacyMetadataLabel?: string,
-  discussionParticipantLaunch?: DiscussionReservedParticipantLaunchV1,
+  discussionParticipantLaunch?: DiscussionStoredParticipantLaunchV1,
 ): Readonly<{ ok: true; args: SessionSpawnNewArgs }> | ActionExecuteFailure {
   const participant = SessionDiscussionParticipantV1Schema.safeParse(data.discussionParticipant);
   const discussionParticipant = participant.success ? participant.data : null;

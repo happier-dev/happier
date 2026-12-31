@@ -1076,6 +1076,91 @@ describe('Home Discussion resource transport', () => {
       replyTarget: { kind: 'message', messageId: 'question' }, content: { t: 'plain', v: typedContent } });
     expect(axiosRequest.mock.calls.some(([request]) => request.method === 'POST')).toBe(false);
   });
+  it('refuses a readable encrypted invite launch and hides it in the roster', async () => {
+    const participantSlotId = 'readable-launch-slot';
+    const launch = { executionTarget: { serverId: 'server-1', machineId: 'other-machine' },
+      directory: { kind: 'path' as const, path: '/other-folder' },
+      agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } };
+    const envelope = { discussionId, ownerAccountId: 'account-1', access: 'owner' as const, grants: [] };
+    let stored: unknown;
+    const paths: string[] = [];
+    axiosRequest.mockImplementation(async (request: { url: string; method: string; data?: string }) => {
+      const url = new URL(request.url);
+      paths.push(`${request.method} ${url.pathname}`);
+      if (readDiscussionCurrentnessFixture(url)) return { status: 200, data: currentness('e2ee') };
+      if (url.pathname === `/v1/discussions/${discussionId}/participants` && request.method === 'GET') {
+        return { status: 200, data: { ...envelope, participants: stored ? [stored] : [] } };
+      }
+      if (url.pathname === `/v1/discussions/${discussionId}/participants/invite`) {
+        stored = { participant: { kind: 'model', participantSlotId }, launch,
+          invitedByAccountId: 'account-1', sessionId: null, answerPolicy: 'when_addressed', createdAt: 1 };
+        return { status: 200, data: { ...envelope, changed: true, modelParticipant: stored } };
+      }
+      throw new Error(`Unexpected Discussion request ${request.method} ${url.pathname}`);
+    });
+    const dispatch = action({ credentials });
+    const invite = await dispatch({ actionId: 'discussion.invite', context,
+      input: { discussionId, participant: { kind: 'model', participantSlotId, launch } } });
+    expect(invite).toMatchObject({ ok: false, errorCode: 'discussion_participant_launch_unavailable' });
+    expect(paths.some(path => path.includes('/sessions'))).toBe(false);
+    const roster = await dispatch({ actionId: 'discussion.participants.list', input: { discussionId }, context });
+    expect(roster).toMatchObject({ participants: [{ display: {
+      agentIdentity: { pluginId: 'happier.agent.codex', localId: 'codex' },
+    }, launchUnavailable: true }] });
+    expect(roster.participants[0]).not.toHaveProperty('launch');
+  });
+  it('keeps an encrypted inviter’s Crew references out of a plain Discussion and reuses the admitted identity on retry', async () => {
+    const participantSlotId = 'crew-slot';
+    const launch = { kind: 'crew_member' as const, crewId: 'private-crew', crewRowId: 'private-row',
+      display: { name: 'Visible reviewer', agentIdentity: { pluginId: 'happier.agent.claude', localId: 'claude' } } };
+    const envelope = { discussionId, ownerAccountId: 'account-1', access: 'owner', grants: [] };
+    const writes: unknown[] = [];
+    let stored: unknown;
+    axiosRequest.mockImplementation(async (request: { url: string; method: string; data?: string }) => {
+      const url = new URL(request.url);
+      if (readDiscussionCurrentnessFixture(url)) return { status: 200, data: currentness('e2ee') };
+      if (url.pathname === `/v1/discussions/${discussionId}`) return { status: 200, data: { discussion: wireSummary() } };
+      if (url.pathname === `/v1/discussions/${discussionId}/participants`) return { status: 200, data: {
+        ...envelope, participants: stored ? [stored] : [],
+      } };
+      if (url.pathname !== `/v1/discussions/${discussionId}/participants/invite` || !request.data) {
+        throw new Error(`Unexpected Discussion request ${request.method} ${url.pathname}`);
+      }
+      const body = JSON.parse(request.data);
+      writes.push(body.participant.launch);
+      stored ??= { participant: { kind: 'model', participantSlotId }, launch: body.participant.launch,
+        invitedByAccountId: 'account-1', sessionId: null, answerPolicy: 'when_addressed', createdAt: 1 };
+      return { status: 200, data: { ...envelope, changed: writes.length === 1, modelParticipant: stored } };
+    });
+    const dispatch = action({ credentials });
+    const invite = () => dispatch({ actionId: 'discussion.invite', context,
+      input: { discussionId, participant: { kind: 'model', participantSlotId, launch } } });
+    const first = await invite();
+    const retry = await invite();
+    expect(writes).toHaveLength(2);
+    expect(writes[0]).toMatchObject({ kind: 'sealed', crewInvitation: true,
+      name: { t: 'plain', v: launch.display.name }, launch: expect.any(String), tag: expect.any(String) });
+    expect(JSON.stringify(writes)).not.toContain(launch.crewId);
+    expect(JSON.stringify(writes)).not.toContain(launch.crewRowId);
+    expect(first).toMatchObject({ modelParticipant: { launch, launchReservation: { launch, reserved: writes[0] } } });
+    expect(retry).toMatchObject({ modelParticipant: { launch, launchReservation: { launch, reserved: writes[0] } } });
+    expect(writes[1]).toMatchObject({ tag: (writes[0] as { tag: string }).tag });
+
+    stored = { participant: { kind: 'model', participantSlotId }, launch: writes[0],
+      invitedByAccountId: 'account-1', sessionId: 'started-session', answerPolicy: 'when_addressed', createdAt: 1 };
+    await expect(action({ credentials, projectParticipantRosterOnly: true })({
+      actionId: 'discussion.participants.list', input: { discussionId }, context,
+    })).resolves.toMatchObject({ participants: [{ sessionId: 'started-session', display: launch.display }] });
+
+    // Home projects the label when an old reservation can no longer be started.
+    stored = { participant: { kind: 'model', participantSlotId }, display: launch.display,
+      invitedByAccountId: 'account-1', sessionId: null, answerPolicy: 'when_addressed', createdAt: 1 };
+    await expect(invite()).resolves.toMatchObject({ ok: false, errorCode: 'discussion_participant_launch_unavailable' });
+    expect(writes).toHaveLength(2);
+    await expect(dispatch({ actionId: 'discussion.participants.list', input: { discussionId }, context }))
+      .resolves.toMatchObject({ participants: [{ display: launch.display }] });
+  });
+
   it('preserves a definite present-user refusal instead of reporting unknown invitation outcome', async () => {
     axiosRequest.mockImplementation(async (request: { method: string }) => request.method === 'GET'
       ? { status: 200, data: { discussion: wireSummary() } }

@@ -64,6 +64,7 @@ export function discussionFailureLabel(errorCode: string | undefined, inSession 
         case 'discussion_publication_read_only':
         case 'discussion_manage_denied': return t('errors.permissionDenied');
         case 'discussion_invalid_mention': return t('session.collaboration.discussion.invalidMention');
+        case 'discussion_participant_launch_unavailable': return t('session.collaboration.discussion.controls.inviteAgentAgain');
         case 'discussion_participant_start_requires_inviter': return t('session.collaboration.discussion.controls.crewInviterFirst');
         case 'discussion_participant_reads_only': return t('session.collaboration.discussion.controls.crewReadsAlong');
         case 'discussion_invalid_content': return t('session.collaboration.discussion.invalidContent');

@@ -677,6 +677,11 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
     ] },
     inputSchema: DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.invite'],
     outputSchema: DISCUSSION_ACTION_OUTPUT_SCHEMAS_V1['discussion.invite'],
+    projectObservationOutput: output => {
+      const result = readRecord(output);
+      const { launchReservation, launch: _privateLaunch, ...participant } = readRecord(result.modelParticipant);
+      return launchReservation === undefined ? output : { ...result, modelParticipant: participant };
+    },
     cli: { acceptsServerId: true, commands: [{ path: ['discussions', 'invite'], positionals: ['discussionId'], visibility: 'canonical' }] },
   } satisfies PreNormalizedActionSpec,
   {

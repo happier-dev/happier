@@ -58,7 +58,8 @@ export function readSessionCreationTerminalSpawnErrorDetail(
     if (error.code === SESSION_MANAGED_TARGET_BUSY_CODE) {
       return { kind: SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_MANAGED_TARGET_BUSY, code: error.code };
     }
-    if (error.response.status === 409 && error.code === SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE) {
+    if (error.response.status === 409 && (error.code === SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE
+      || error.code === 'discussion_participant_launch_unavailable')) {
       return { kind: SPAWN_SESSION_ERROR_DETAIL_KINDS.LAUNCH_ERROR, code: error.code, message: error.message };
     }
   }

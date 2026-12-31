@@ -50,7 +50,7 @@ import {
   DiscussionParticipantPolicySetRequestV1Schema,
   DiscussionModelParticipantRefV1Schema,
   DiscussionParticipantsListResponseV1Schema,
-  DiscussionInviteResponseV1Schema,
+  DiscussionPreparedInviteResponseV1Schema,
   DiscussionOwnedSessionV1Schema,
   DiscussionRemoveParticipantResponseV1Schema,
   DiscussionReviewedAudienceV1Schema,
@@ -423,7 +423,7 @@ export const DiscussionReadStateResultV1Schema = lazyZodSchema(() => z.strictObj
 export type DiscussionReadStateResultV1 = z.infer<typeof DiscussionReadStateResultV1Schema>;
 
 /** The slot reservation and ordinary Session start remain distinguishable on uncertainty. */
-export const DiscussionInviteResultV1Schema = lazyZodSchema(() => z.extend(DiscussionInviteResponseV1Schema, {
+export const DiscussionInviteResultV1Schema = lazyZodSchema(() => z.extend(DiscussionPreparedInviteResponseV1Schema, {
   sessionStart: z.optional(SessionSpawnNewResultV1Schema),
 }).check(z.refine(value => value.sessionStart?.type !== 'success'
   || value.modelParticipant?.sessionId === value.sessionStart.sessionId, {

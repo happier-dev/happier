@@ -10,7 +10,8 @@ export { DiscussionAccountParticipantRefV1Schema, DiscussionSessionParticipantRe
 export type { DiscussionAccountParticipantRefV1, DiscussionSessionParticipantRefV1, DiscussionParticipantRefV1,
   DiscussionAddressingV1, DiscussionMessageAddressingV1 } from './references.js';
 import { DiscussionAccessGrantsListResponseV1Schema, DiscussionAccessGrantMutationResponseV1Schema } from './access.js';
-import { DiscussionModelParticipantDisplayV1Schema, DiscussionReservedParticipantLaunchV1Schema } from './modelParticipantLaunch.js';
+import { DiscussionModelParticipantDisplayV1Schema, DiscussionParticipantLaunchReservationV1Schema,
+  DiscussionReservedParticipantLaunchV1Schema, DiscussionStoredParticipantLaunchV1Schema } from './modelParticipantLaunch.js';
 import { AuthoredAgentParticipantSelectionV1Schema } from './executableParticipants.js';
 export { DiscussionModelParticipantLaunchV1Schema, projectDiscussionModelParticipantLaunchV1, type DiscussionModelParticipantLaunchV1 } from './modelParticipantLaunch.js';
 
@@ -59,13 +60,29 @@ export const DiscussionModelParticipantV1Schema = lazyZodSchema(() => z.strictOb
 }));
 export type DiscussionModelParticipantV1 = z.infer<typeof DiscussionModelParticipantV1Schema>;
 export const DiscussionSharedModelParticipantV1Schema = lazyZodSchema(() =>
-  z.extend(z.omit(DiscussionModelParticipantV1Schema, { launch: true }), { display: DiscussionModelParticipantDisplayV1Schema }));
+  z.extend(z.omit(DiscussionModelParticipantV1Schema, { launch: true }), {
+    display: DiscussionModelParticipantDisplayV1Schema,
+    launchUnavailable: z.optional(z.literal(true)),
+  }));
+
+export const DiscussionStoredModelParticipantV1Schema = lazyZodSchema(() =>
+  z.extend(DiscussionModelParticipantV1Schema, { launch: exactAnswerPart(DiscussionStoredParticipantLaunchV1Schema) }));
+export type DiscussionStoredModelParticipantV1 = z.infer<typeof DiscussionStoredModelParticipantV1Schema>;
+export const DiscussionStoredSharedModelParticipantV1Schema = lazyZodSchema(() =>
+  z.extend(DiscussionSharedModelParticipantV1Schema, { sealedName: z.optional(z.string().check(z.minLength(1))) }));
+
+const DiscussionPreparedModelParticipantV1Schema = lazyZodSchema(() =>
+  z.extend(DiscussionModelParticipantV1Schema, { launchReservation: z.optional(DiscussionParticipantLaunchReservationV1Schema) }));
 
 export const DiscussionInviteResponseV1Schema = lazyZodSchema(() => z.extend(DiscussionAccessGrantMutationResponseV1Schema, {
-  modelParticipant: z.optional(DiscussionModelParticipantV1Schema),
+  modelParticipant: z.optional(DiscussionStoredModelParticipantV1Schema),
 }));
 export type DiscussionInviteResponseV1 = z.infer<typeof DiscussionInviteResponseV1Schema>;
 export const DiscussionInviteResponseV1Reader = answerReader(DiscussionInviteResponseV1Schema);
+export const DiscussionPreparedInviteResponseV1Schema = lazyZodSchema(() =>
+  z.extend(DiscussionAccessGrantMutationResponseV1Schema, { modelParticipant: z.optional(DiscussionPreparedModelParticipantV1Schema) }));
+export type DiscussionPreparedInviteResponseV1 = z.infer<typeof DiscussionPreparedInviteResponseV1Schema>;
+
 export const DiscussionOwnedSessionV1Schema = lazyZodSchema(() => z.strictObject({
   discussionId: DiscussionIdSchema, participantSlotId: DiscussionIdSchema,
   sessionId: DiscussionSessionParticipantRefV1Schema.shape.sessionId,
@@ -106,6 +123,12 @@ export const DiscussionParticipantsListResponseV1Schema = lazyZodSchema(() => z.
 }));
 export type DiscussionParticipantsListResponseV1 = z.infer<typeof DiscussionParticipantsListResponseV1Schema>;
 
+export const DiscussionStoredParticipantsListResponseV1Schema = lazyZodSchema(() =>
+  z.extend(DiscussionParticipantsListResponseV1Schema, { participants: z.array(z.union([
+    DiscussionSessionParticipantV1Schema, DiscussionStoredModelParticipantV1Schema, DiscussionStoredSharedModelParticipantV1Schema,
+  ])) }));
+export type DiscussionStoredParticipantsListResponseV1 = z.infer<typeof DiscussionStoredParticipantsListResponseV1Schema>;
+
 export const DiscussionInitialSessionParticipantV1Schema = lazyZodSchema(() => z.extend(DiscussionSessionParticipantRefV1Schema, {
   answerPolicy: z.optional(DiscussionRoomReplyPolicyV1Schema),
 }));
@@ -132,6 +155,15 @@ export const DiscussionInviteRequestV1Schema = lazyZodSchema(() => z.union([
     answerPolicy: z.optional(DiscussionAnswerPolicyV1Schema) }),
 ]));
 export type DiscussionInviteRequestV1 = z.infer<typeof DiscussionInviteRequestV1Schema>;
+
+export const DiscussionStoredInviteRequestV1Schema = lazyZodSchema(() => z.union([
+  DiscussionInviteRequestV1Schema.def.options[0],
+  DiscussionInviteRequestV1Schema.def.options[1],
+  z.extend(DiscussionInviteRequestV1Schema.def.options[2], {
+    participant: z.extend(DiscussionModelParticipantRefV1Schema, { launch: DiscussionStoredParticipantLaunchV1Schema }),
+  }),
+]));
+export type DiscussionStoredInviteRequestV1 = z.infer<typeof DiscussionStoredInviteRequestV1Schema>;
 
 export const DiscussionRemoveParticipantRequestV1Schema = lazyZodSchema(() => z.strictObject({
   participant: z.union([DiscussionParticipantRefV1Schema, DiscussionModelParticipantRefV1Schema]),

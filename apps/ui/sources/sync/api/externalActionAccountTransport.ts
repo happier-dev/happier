@@ -906,6 +906,7 @@ type OriginalAccountActionTransportParams = DeploymentReviewTransport & ScopedSe
     handoffAdmission?: ExternalActionRequestEnvelopeV2['handoffAdmission'];
     pluginInvocation?: ExternalActionRequestEnvelopeV2['pluginInvocation'];
     resourceContinuation?: Parameters<typeof sealExternalActionRequestV2>[0]['resourceContinuation'];
+    reservedDiscussionParticipantLaunch?: Parameters<typeof sealExternalActionRequestV2>[0]['reservedDiscussionParticipantLaunch'];
     managedContinuation?: ExternalActionExecutionAuthorizationRequestV1['managedContinuation'];
     /** The requester's evaluated Before rules; the Home signs them into an encrypted Restricted start. */
     restrictedSpawnBeforeActionSelection?: ExternalActionExecutionAuthorizationRequestV1['restrictedSpawnBeforeActionSelection'];
@@ -2303,6 +2304,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     const material = retainedSessionKey ? { type: 'dataKey' as const, machineKey: retainedSessionKey }
         : codecMaterial ?? transportMaterial ?? accountCrypto?.material;
     try {
+    if (params.reservedDiscussionParticipantLaunch && !material) return failure('discussion_participant_launch_unavailable');
     if (custody && !codecMaterial && !plainDeploymentRead && (custody.accountMode === 'e2ee') !== Boolean(material)) return failure('content_unavailable');
     const publicOperands = { ...operands, ...(sessionSpawnAdmission ? { sessionSpawnAdmission } : {}),
         ...(params.pluginInvocation ? { pluginInvocation: params.pluginInvocation } : {}) };
@@ -2392,6 +2394,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 binding, material, writePolicy: accountCrypto?.writePolicy ?? 'invocation', randomBytes: getRandomBytes, input,
                 ...publicOperands, ...(sessionSpawnFirstInputCreationTag ? { sessionSpawnFirstInputCreationTag } : {}),
                 ...(invocationContent ? { invocationContent } : {}),
+                ...(params.reservedDiscussionParticipantLaunch ? { reservedDiscussionParticipantLaunch: params.reservedDiscussionParticipantLaunch } : {}),
                 ...(serviceDatabaseFinding ? { serviceDatabaseFinding } : {}) });
         } catch (error) {
             if (error instanceof AccountScopedContentRootRequiredError) return failure(error.code);
@@ -3803,6 +3806,7 @@ type OriginalAccountMachineActionParams = DeploymentReviewTransport & ScopedSess
     nativeServiceStartApproval?: ActionExecutorContext['nativeServiceStartApproval'];
     reviewedChild?: ReviewedActionChildHttpProofV1;
     resourceContinuation?: Parameters<typeof sealExternalActionRequestV2>[0]['resourceContinuation'];
+    reservedDiscussionParticipantLaunch?: Parameters<typeof sealExternalActionRequestV2>[0]['reservedDiscussionParticipantLaunch'];
     managedContinuation?: ExternalActionExecutionAuthorizationRequestV1['managedContinuation'];
     /** The Discussion of the Run a new round continues; its request names only the Run. */
     reviewDiscussionId?: string;
@@ -4195,6 +4199,7 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
         ...(params.runResumeReceipt ? { runResumeReceipt: params.runResumeReceipt } : {}),
         ...(params.runResumeModelSelection ? { runResumeModelSelection: params.runResumeModelSelection } : {}),
         ...(params.resourceContinuation ? { resourceContinuation: params.resourceContinuation } : {}),
+        ...(params.reservedDiscussionParticipantLaunch ? { reservedDiscussionParticipantLaunch: params.reservedDiscussionParticipantLaunch } : {}),
         ...(params.managedContinuation ? { managedContinuation: params.managedContinuation } : {}),
         ...(params.restrictedSpawnBeforeActionSelection ? { restrictedSpawnBeforeActionSelection: params.restrictedSpawnBeforeActionSelection } : {}),
         ...(params.startsWithoutSignIn ? { startsWithoutSignIn: params.startsWithoutSignIn } : {}),

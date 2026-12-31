@@ -47,6 +47,54 @@ describe('getOrCreateSessionByTag creation placement transport', () => {
     expect(post).toHaveBeenCalledOnce();
   });
 
+  const discussionParticipant = { discussionId: 'discussion-1', participantSlotId: 'reviewer-1' };
+  const agentIdentity = { pluginId: 'happier.agent.claude', localId: 'claude' };
+  const clearLaunch = { kind: 'crew_member', crewId: 'private-crew', crewRowId: 'private-reviewer', display: { agentIdentity } };
+  const sealedLaunch = { kind: 'sealed', agentIdentity, launch: 'sealed-launch', tag: 'A'.repeat(43), crewInvitation: true };
+
+  it.each([
+    { mode: 'e2ee' as const, launch: undefined },
+    { mode: 'e2ee' as const, launch: clearLaunch },
+  ])('refuses a Discussion launch outside encrypted Account custody before posting it ($launch)', async ({ mode, launch }) => {
+    const post = vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: {} });
+    const { postSessionCreationRequest } = await import('./sessionCreation');
+    const request = { serverUrl: 'https://server.example.test', token: 'synthetic', accountEncryptionMode: mode,
+      body: { originKind: 'discussion', discussionParticipant,
+        ...(launch ? { discussionParticipantLaunch: launch } : {}) } };
+
+    const result = await postSessionCreationRequest(request).catch((cause: unknown) => cause);
+    expect(post).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ code: 'discussion_participant_launch_unavailable' });
+  });
+
+  it('carries Home’s Discussion launch refusal into a non-retryable start outcome', async () => {
+    vi.spyOn(axios, 'post').mockResolvedValueOnce({ status: 409, data: { error: 'discussion_participant_launch_unavailable' } });
+    const { postSessionCreationRequest } = await import('./sessionCreation');
+    const { readSessionCreationTerminalSpawnErrorDetail } = await import('@/api/session/sessionCreationTerminalSpawnErrorDetail');
+    const { projectSessionSpawnFailure } = await import('@/session/creation/projectSessionSpawnFailure');
+    const request = { serverUrl: 'https://server.example.test', token: 'synthetic', accountEncryptionMode: 'e2ee' as const,
+      body: { originKind: 'discussion', discussionParticipant, discussionParticipantLaunch: sealedLaunch } };
+
+    const result = await postSessionCreationRequest(request).catch((cause: unknown) => cause);
+    const errorDetail = readSessionCreationTerminalSpawnErrorDetail(result);
+    expect(projectSessionSpawnFailure({ errorCode: 'SPAWN_VALIDATION_FAILED', errorMessage: undefined, errorDetail }))
+      .toMatchObject({ type: 'error',
+        code: 'discussion_participant_launch_unavailable', retryable: false, effectAttempted: false });
+  });
+
+  it.each([
+    { mode: 'plain' as const, launch: clearLaunch },
+    { mode: 'e2ee' as const, launch: sealedLaunch },
+  ])('posts the admitted Discussion launch in $mode Account custody', async ({ mode, launch }) => {
+    const post = vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: {} });
+    const { postSessionCreationRequest } = await import('./sessionCreation');
+    const request = { serverUrl: 'https://server.example.test', token: 'synthetic', accountEncryptionMode: mode,
+      body: { originKind: 'discussion', discussionParticipant, discussionParticipantLaunch: launch } };
+
+    await postSessionCreationRequest(request);
+    expect(post).toHaveBeenCalledWith('https://server.example.test/v1/sessions', request.body, expect.any(Object));
+  });
+
   it.each([true, false, undefined])('retains affirmative creation provenance independently of legacy created semantics (%s)', async created => {
     const features = FeaturesResponseSchema.parse({ features: {}, capabilities: { encryption: {
       storagePolicy: 'optional', defaultAccountMode: 'plain', allowAccountOptOut: true,

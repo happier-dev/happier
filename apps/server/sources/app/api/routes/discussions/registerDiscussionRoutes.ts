@@ -36,7 +36,7 @@ import { z } from "zod/mini";
 import { type Fastify } from "../../types";
 import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
 import { DiscussionAccessGrantsListResponseV1Schema, DiscussionAccessGrantSetRequestV1Schema, DiscussionAccessGrantRemoveRequestV1Schema, DiscussionAccessGrantMutationResponseV1Schema, DiscussionLeaveResponseV1Schema, DiscussionAccessRecipientCensusResponseV1Schema, DiscussionRecipientKeyEnvelopeCommitInputV1Schema, DiscussionRecipientKeyEnvelopeCommitResponseV1Schema } from "@happier-dev/protocol/discussions/access";
-import { DiscussionParticipantsProjectionQueryV1Schema, DISCUSSION_AUDIENCE_ACCEPT_V1, DISCUSSION_REVIEWED_AUDIENCE_HEADER_V1, DiscussionAudiencePreviewV1Schema, DiscussionInviteRequestV1Schema, DiscussionInviteResponseV1Schema, DiscussionRemoveParticipantResponseV1Schema, DiscussionOwnerTransferRequestV1Schema, DiscussionParticipantRouteParamsV1Schema, DiscussionParticipantsListResponseV1Schema, DiscussionRemoveParticipantRequestV1Schema, DiscussionParticipantPolicySetRequestV1Schema } from "@happier-dev/protocol/discussions/participants";
+import { DiscussionParticipantsProjectionQueryV1Schema, DISCUSSION_AUDIENCE_ACCEPT_V1, DISCUSSION_REVIEWED_AUDIENCE_HEADER_V1, DiscussionAudiencePreviewV1Schema, DiscussionStoredInviteRequestV1Schema, DiscussionInviteResponseV1Schema, DiscussionRemoveParticipantResponseV1Schema, DiscussionOwnerTransferRequestV1Schema, DiscussionParticipantRouteParamsV1Schema, DiscussionStoredParticipantsListResponseV1Schema, DiscussionRemoveParticipantRequestV1Schema, DiscussionParticipantPolicySetRequestV1Schema } from "@happier-dev/protocol/discussions/participants";
 import { listDiscussionGrants, setDiscussionGrant, removeDiscussionGrant, listDiscussionParticipants, inviteDiscussionParticipant, removeDiscussionParticipant, setDiscussionParticipantPolicy, leaveDiscussion, transferDiscussionOwner, readDiscussionRecipientCensus, commitDiscussionRecipientKeyEnvelopes } from "@/app/discussions/accessService";
 import { DISCUSSION_SECOND_OPINION_PREVIEW_HTTP_PATH_V1, DiscussionSecondOpinionPreviewInputV1Schema,
     DiscussionSecondOpinionPreviewResponseV1Schema } from '@happier-dev/protocol/discussions/secondOpinion';
@@ -73,6 +73,7 @@ export function statusForDiscussionFailure(error: DiscussionFailureCode): Discus
             return 403;
         case "discussion_archived":
         case "discussion_idempotency_conflict":
+        case "discussion_participant_launch_unavailable":
         case "discussion_audience_changed":
         case "discussion_guest_comment_changed":
         case "discussion_guest_comment_deleted":
@@ -500,7 +501,7 @@ export function registerDiscussionRoutes(app: Fastify) {
 
     discussionsApp.get(DISCUSSION_HTTP_PATHS_V1.participants, {
         preHandler: app.authenticate, config: { allowApiToken: true, rateLimit }, errorHandler: discussionRouteErrorHandler,
-        schema: { params: DiscussionRouteDiscussionParamsV1Schema, querystring: DiscussionParticipantsProjectionQueryV1Schema, response: { 200: DiscussionParticipantsListResponseV1Schema, 304: z.undefined(), ...DiscussionErrorResponses } },
+        schema: { params: DiscussionRouteDiscussionParamsV1Schema, querystring: DiscussionParticipantsProjectionQueryV1Schema, response: { 200: DiscussionStoredParticipantsListResponseV1Schema, 304: z.undefined(), ...DiscussionErrorResponses } },
     }, async (request, reply) => {
         reply.header('Vary', 'Accept');
         const reviewedAudience = request.headers[DISCUSSION_REVIEWED_AUDIENCE_HEADER_V1];
@@ -518,7 +519,7 @@ export function registerDiscussionRoutes(app: Fastify) {
 
     discussionsApp.post(DISCUSSION_HTTP_PATHS_V1.invite, {
         preHandler: [app.authenticate, requireRouteActionAuthority("discussion.invite", "account")], config: { rateLimit }, errorHandler: discussionRouteErrorHandler,
-        schema: { params: DiscussionRouteDiscussionParamsV1Schema, body: DiscussionInviteRequestV1Schema, response: { 200: DiscussionInviteResponseV1Schema, ...PresentUserDiscussionErrorResponses } },
+        schema: { params: DiscussionRouteDiscussionParamsV1Schema, body: DiscussionStoredInviteRequestV1Schema, response: { 200: DiscussionInviteResponseV1Schema, ...PresentUserDiscussionErrorResponses } },
     }, async (request, reply) => {
         const result = await inviteDiscussionParticipant({ actorAccountId: request.userId, discussionId: request.params.discussionId, request: request.body, authentication: readSessionAccessAuthenticationFromRequest(request) });
         if (!result.ok) return reply.code(statusForDiscussionFailure(result.error)).send(discussionFailureBody(result));

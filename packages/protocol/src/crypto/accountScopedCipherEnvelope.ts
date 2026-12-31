@@ -135,7 +135,8 @@ export const ACCOUNT_SCOPED_KIND_BYTE = Object.freeze({
   machine_owner_share_statement: 55,
   deployment_secret_recipients: 56,
   account_encryption_off: 57,
-  account_managed_one_off_setup: 59, // The next free kind byte is 60.
+  account_managed_one_off_setup: 59,
+  discussion_participant_launch: 60, // The next free kind byte is 61.
 } satisfies Record<AccountScopedBlobKind, number>);
 
 /** Signs with a byte from the same table, outside it because it seals no blob. The byte 58 is reserved for signing. */

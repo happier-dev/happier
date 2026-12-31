@@ -1,5 +1,10 @@
 import { collectDiscussionAskedRequestPagesV1, projectDiscussionAskedRequestsV1 } from '@happier-dev/protocol/discussions/askedRequests';
-import { isDiscussionCrewParticipantLaunch, modelParticipantLaunchesEqual } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
+import { createDiscussionParticipantLaunchSaltV1, discussionParticipantLaunchTagV1, DiscussionParticipantLaunchPayloadV1Schema,
+    DiscussionParticipantNamePayloadV1Schema, DiscussionSealedParticipantLaunchV1Schema, isDiscussionCrewParticipantLaunch, isDiscussionSealedParticipantLaunch,
+    matchesDiscussionParticipantLaunchReservationV1, modelParticipantLaunchesEqual, projectDiscussionModelParticipantDisplayV1, type DiscussionParticipantLaunchReservationV1,
+    type DiscussionSealedParticipantLaunchV1 } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
+import { openAccountScopedBlobCiphertextWithHistory, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { resolveAccountScopedStorageContext, type AccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
 import { admitOwnItemPlainMode, isAccountModeDowngradeUnverifiedError, type AccountE2eeCustody } from '@happier-dev/sync-client/account/accountModeAdmission';
 import { readAccountE2eeCustody } from '@/auth/storage/tokenStorage';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
@@ -66,7 +71,7 @@ import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountC
 import { prepareDiscussionExecutableParticipantInvitation, type DiscussionExecutableParticipantInviteInput } from './executableParticipantInvitation';
 import { DISCUSSION_SECOND_OPINION_PREVIEW_HTTP_PATH_V1, DiscussionSecondOpinionPreviewResponseV1Schema } from '@happier-dev/protocol/discussions/secondOpinion';
 import { DiscussionSecondOpinionStartInputV1Schema } from '@happier-dev/protocol/discussions/secondOpinionActions';
-import { bindDiscussionParticipantInvitersPathV1, DISCUSSION_AUDIENCE_ACCEPT_V1, DISCUSSION_REVIEWED_AUDIENCE_HEADER_V1, DiscussionAudiencePreviewV1Schema, DiscussionInitialParticipantsV1Schema, DiscussionInviteResponseV1Reader, DiscussionParticipantsListResponseV1Schema, type DiscussionInitialParticipantV1, type DiscussionParticipantsListResponseV1 } from '@happier-dev/protocol/discussions/participants';
+import { bindDiscussionParticipantInvitersPathV1, DISCUSSION_AUDIENCE_ACCEPT_V1, DISCUSSION_REVIEWED_AUDIENCE_HEADER_V1, DiscussionAudiencePreviewV1Schema, DiscussionInitialParticipantsV1Schema, DiscussionInviteResponseV1Reader, DiscussionStoredInviteRequestV1Schema, DiscussionStoredParticipantsListResponseV1Schema, type DiscussionPreparedInviteResponseV1, type DiscussionInitialParticipantV1, type DiscussionParticipantsListResponseV1 } from '@happier-dev/protocol/discussions/participants';
 import { projectDiscussionSecondOpinionPreviewInputV1 } from '@happier-dev/protocol/actions/executor/discussionSecondOpinion';
 import { DiscussionCandidatesListInputV1Schema, DiscussionCandidatesListResultV1Schema, projectDiscussionInviteCandidatesV1 } from '@happier-dev/protocol/discussions/actions';
 import { bindDiscussionReviewedArtifactPathV1, DiscussionReviewedArtifactResponseV1Schema, DISCUSSION_LIST_ARCHIVE_ACCEPT_V1, DISCUSSION_LIST_DOC_PROPOSAL_ACCEPT_V1, DISCUSSION_MESSAGE_REACTIONS_ACCEPT_V1, DiscussionAttentionResponseV1Schema, DiscussionExactMessagesRequestV1Schema,
@@ -131,6 +136,7 @@ type AdapterOptions = Readonly<{
     encryption: DiscussionAccountEncryption | null;
     resolveEncryption?: () => Promise<DiscussionAccountEncryption | null>;
     resolveCreationCrypto?: () => Promise<CreationCrypto>;
+    resolveParticipantAccountStorage?: (usage: 'identity' | 'fresh-authority') => Promise<AccountScopedStorageContext>;
     readSourceArtifactRecipients?: ReturnType<typeof createArtifactAccessApi>['readRecipients'];
     createTaskOptions?: () => TaskResourceClientOptionsV1;
     /** This person's own record of whom they chose. Read only when somebody still waits for a key. */
@@ -285,6 +291,126 @@ async function readMutationKey(options: MutationAdapterOptions, discussionId: st
     return taskThread ? openDiscussionForMutation(options, taskThread, signal)
         : usable ? resourceKey(options, held)
         : openDiscussionForMutation(options, await getRawDiscussion(options, discussionId, signal), signal);
+}
+
+type StoredRoster = z.infer<typeof DiscussionStoredParticipantsListResponseV1Schema>;
+const PARTICIPANT_LAUNCH_KIND = 'discussion_participant_launch';
+
+async function openParticipantLaunch(options: AdapterOptions, discussionId: string, participantSlotId: string,
+    reserved: DiscussionSealedParticipantLaunchV1, signal?: AbortSignal, held?: AccountScopedStorageContext): Promise<DiscussionParticipantLaunchReservationV1 | null> {
+    try {
+        const account = held ?? await options.resolveParticipantAccountStorage?.('identity');
+        if (account?.mode !== 'e2ee') return null;
+        const opened = await openAccountScopedBlobCiphertextWithHistory({ kind: PARTICIPANT_LAUNCH_KIND,
+            material: account.material, ciphertext: reserved.launch, readPredecessorHistory: account.readPredecessorHistory });
+        const parsed = DiscussionParticipantLaunchPayloadV1Schema.safeParse(opened?.value);
+        if (!parsed.success) return null;
+        const { discussionId: boundDiscussion, participantSlotId: boundSlot, launch, salt } = parsed.data;
+        const reservation = { reserved, launch, salt };
+        return boundDiscussion === discussionId && boundSlot === participantSlotId && matchesDiscussionParticipantLaunchReservationV1(reservation, launch)
+            ? reservation : null;
+    } catch (error) {
+        options.assertCurrent?.();
+        signal?.throwIfAborted();
+        if (isDataKeyOpeningCancelled(error)) throw error;
+        return null;
+    }
+}
+
+async function prepareParticipantReservation(options: MutationAdapterOptions,
+    args: DiscussionActionInputV1ById['discussion.invite'], signal?: AbortSignal) {
+    const { discussionId, participant } = args;
+    if (participant.kind !== 'model') return;
+    const account = await options.resolveParticipantAccountStorage?.('fresh-authority');
+    if (!account || account.mode === 'plain') {
+        if (!account && options.accountMode === 'e2ee') throw refusal('discussion_content_unavailable');
+        return;
+    }
+    const { participantSlotId, launch } = participant;
+    const previous = DiscussionStoredParticipantsListResponseV1Schema.parse(await readJson(options,
+        'discussion.participants.list', { discussionId }, signal));
+    if (previous.discussionId !== discussionId) throw refusal('discussion_not_found');
+    const existing = previous.participants.find(row => row.participant.kind === 'model' && row.participant.participantSlotId === participantSlotId);
+    const sealed = existing && 'launch' in existing && isDiscussionSealedParticipantLaunch(existing.launch) ? existing.launch : null;
+    const retained = sealed ? await openParticipantLaunch(options, discussionId, participantSlotId, sealed, signal, account) : null;
+    if (sealed && !retained) throw refusal('discussion_participant_launch_unavailable');
+    const salt = retained?.salt ?? createDiscussionParticipantLaunchSaltV1();
+    const { name, ...display } = projectDiscussionModelParticipantDisplayV1(launch);
+    let storedName: DiscussionSealedParticipantLaunchV1['name'];
+    if (name !== undefined) {
+        const key = await readMutationKey(options, discussionId, signal);
+        if (!key) throw refusal('discussion_content_unavailable');
+        if (key.mode === 'plain') storedName = { t: 'plain', v: name };
+        else {
+            const sealedName = await sealSessionStoredContent(resourceStoredContentContext(key),
+                DiscussionParticipantNamePayloadV1Schema.parse({ discussionId, participantSlotId, name }));
+            if (sealedName.status !== 'ready' || sealedName.content.t !== 'encrypted') throw refusal('discussion_content_unavailable');
+            storedName = sealedName.content;
+        }
+    }
+    const reserved = DiscussionSealedParticipantLaunchV1Schema.parse({ kind: 'sealed', ...display,
+        launch: sealAccountScopedBlobCiphertext({ kind: PARTICIPANT_LAUNCH_KIND, writePolicy: account.writePolicy,
+            material: account.material, randomBytes: getRandomBytes,
+            payload: DiscussionParticipantLaunchPayloadV1Schema.parse({ discussionId, participantSlotId, launch, salt }) }),
+        tag: discussionParticipantLaunchTagV1(launch, salt), ...(storedName ? { name: storedName } : {}),
+        ...(isDiscussionCrewParticipantLaunch(launch) ? { crewInvitation: true } : {}) });
+    return { account, body: DiscussionStoredInviteRequestV1Schema.parse({ participant: { ...participant, launch: reserved },
+        ...('answerPolicy' in args ? { answerPolicy: args.answerPolicy } : {}) }) };
+}
+
+async function openParticipantRoster(options: MutationAdapterOptions, roster: StoredRoster, signal?: AbortSignal): Promise<DiscussionParticipantsListResponseV1> {
+    const { discussionId } = roster;
+    let heldDiscussionKey: ReturnType<typeof readMutationKey> | undefined;
+    let heldAccount: Promise<AccountScopedStorageContext | undefined> | undefined;
+    const readName = async (participantSlotId: string, content: DiscussionSealedParticipantLaunchV1['name']) => {
+        if (!content || content.t === 'plain') return content?.v;
+        try {
+            const key = await (heldDiscussionKey ??= readMutationKey(options, discussionId, signal));
+            if (!key || key.mode === 'plain') return undefined;
+            const opened = await openSessionStoredContent(resourceStoredContentContext(key), content);
+            const parsed = DiscussionParticipantNamePayloadV1Schema.safeParse(opened.status === 'ready' ? opened.value : null);
+            if (parsed.success && parsed.data.discussionId === discussionId && parsed.data.participantSlotId === participantSlotId) return parsed.data.name;
+        } catch (error) {
+            options.assertCurrent?.();
+            signal?.throwIfAborted();
+            if (isDataKeyOpeningCancelled(error)) throw error;
+        }
+        return undefined;
+    };
+    const participants = await Promise.all(roster.participants.map(async row => {
+        if (!('sessionId' in row)) return row;
+        const participantSlotId = row.participant.participantSlotId;
+        if ('launch' in row) {
+            if (!isDiscussionSealedParticipantLaunch(row.launch)) {
+                const account = await (heldAccount ??= (options.resolveParticipantAccountStorage?.('identity') ?? Promise.resolve(undefined))
+                    .catch(() => undefined));
+                options.assertCurrent?.();
+                signal?.throwIfAborted();
+                if (account?.mode === 'plain') return { ...row, launch: row.launch };
+                const { launch: _stored, ...model } = row;
+                return { ...model, display: projectDiscussionModelParticipantDisplayV1(row.launch), launchUnavailable: true as const };
+            }
+            const sealed = row.launch;
+            const { launch: _stored, ...model } = row;
+            const account = await (heldAccount ??= (options.resolveParticipantAccountStorage?.('identity') ?? Promise.resolve(undefined))
+                .catch(() => undefined));
+            options.assertCurrent?.();
+            signal?.throwIfAborted();
+            const opening = account ? await openParticipantLaunch(options, discussionId, participantSlotId, sealed, signal, account) : null;
+            if (opening) return { ...model, launch: opening.launch };
+            const { agentIdentity, modelId, name: storedName } = sealed;
+            const name = await readName(participantSlotId, storedName);
+            return { ...model, display: { agentIdentity, ...(modelId === undefined ? {} : { modelId }), ...(name === undefined ? {} : { name }) },
+                launchUnavailable: true as const };
+        }
+        const { sealedName, launchUnavailable: _storedUnavailable, ...model } = row;
+        const name = sealedName ? await readName(participantSlotId, { t: 'encrypted', c: sealedName }) : model.display.name;
+        return { ...model, display: { ...model.display, ...(name === undefined ? {} : { name }) },
+            ...(model.invitedByAccountId === options.scope.accountId ? { launchUnavailable: true as const } : {}) };
+    }));
+    options.assertCurrent?.();
+    signal?.throwIfAborted();
+    return { ...roster, participants };
 }
 
 async function openDiscussionArtifactDataKey(encryption: DiscussionAccountEncryption, envelope: string,
@@ -536,8 +662,9 @@ export function createDiscussionActionAdapter(options: MutationAdapterOptions): 
                     ]);
                     assertCurrent();
                     dispatched = true;
-                    const roster = args.discussionId ? DiscussionParticipantsListResponseV1Schema.parse(await readTransportJson(options,
+                    const stored = args.discussionId ? DiscussionStoredParticipantsListResponseV1Schema.parse(await readTransportJson(options,
                         DISCUSSION_HTTP_PATHS_V1.participants.replace(':discussionId', encodeURIComponent(args.discussionId)), 'GET', undefined, signal)) : null;
+                    const roster = stored ? await openParticipantRoster(options, stored, signal) : null;
                     if (roster && roster.discussionId !== args.discussionId) throw refusal('discussion_not_found');
                     const page = await fetchSessionListQueryPageForServerAccountScope({
                         scope: options.scope, query: projectDiscussionCandidateSessionQueryV1(args),
@@ -573,6 +700,7 @@ export function createDiscussionActionAdapter(options: MutationAdapterOptions): 
                     projectDiscussionSecondOpinionPreviewInputV1(args), signal));
             }
             let body: unknown;
+            let participantReservation: Awaited<ReturnType<typeof prepareParticipantReservation>>;
             let byteUpload: ReturnType<typeof prepareDiscussionAttachmentUpload> | undefined;
             let mutationKey: ResourceDataKey | null = null;
             let createdId: string | null = null;
@@ -744,6 +872,11 @@ export function createDiscussionActionAdapter(options: MutationAdapterOptions): 
                 shared = await openForShare(options, DISCUSSION_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input).discussionId, signal);
                 assertCurrent();
             }
+            if (actionId === 'discussion.invite') {
+                participantReservation = await prepareParticipantReservation(options, DISCUSSION_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input), signal);
+                body = participantReservation?.body;
+                assertCurrent();
+            }
             const postAccept = actionId === 'discussion.post' || actionId === 'discussion.reply' ? DISCUSSION_POST_DEFAULT_RESPONDER_NOTICE_ACCEPT_V1 : undefined;
             const dispatchOptions: AdapterOptions = {
                 ...options,
@@ -856,9 +989,31 @@ export function createDiscussionActionAdapter(options: MutationAdapterOptions): 
             }
             if (actionId === 'discussion.read_state.set') return DiscussionReadStateResultV1Schema.parse({ ...envelope, cursor: DiscussionReadResponseV1Schema.parse(payload) });
             if (actionId === 'discussion.invite' || actionId === 'discussion.access.grants.set') {
-                const result = actionId === 'discussion.invite'
-                    ? DiscussionInviteResponseV1Reader.parse(payload)
-                    : DISCUSSION_ACTION_OUTPUT_SCHEMAS_V1[actionId].parse(payload);
+                let result: DiscussionPreparedInviteResponseV1;
+                if (actionId === 'discussion.invite') {
+                    const { modelParticipant, ...reply } = DiscussionInviteResponseV1Reader.parse(payload);
+                    result = reply;
+                    if (modelParticipant) {
+                        const { launch, ...model } = modelParticipant;
+                        const invite = DISCUSSION_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input);
+                        if (invite.discussionId !== result.discussionId || invite.participant.kind !== 'model'
+                            || invite.participant.participantSlotId !== model.participant.participantSlotId) throw refusal('outcome_unknown');
+                        if (isDiscussionSealedParticipantLaunch(launch)) {
+                            const opening = await openParticipantLaunch(options, invite.discussionId, invite.participant.participantSlotId,
+                                launch, signal, participantReservation?.account);
+                            if (!opening) return failure('discussion_participant_launch_unavailable');
+                            options.assertCurrent?.();
+                            signal?.throwIfAborted();
+                            result.modelParticipant = { ...model, launch: opening.launch, launchReservation: opening };
+                        } else if (participantReservation) {
+                            return failure('discussion_participant_launch_unavailable');
+                        } else {
+                            result.modelParticipant = { ...model, launch };
+                        }
+                    }
+                } else {
+                    result = DISCUSSION_ACTION_OUTPUT_SCHEMAS_V1[actionId].parse(payload);
+                }
                 if (shared && result.access !== null) {
                     preparingRecipients = true;
                     await prepareDiscussionRecipients(options, shared.row, shared.key, admitDiscussionRecipientsV1(shares, shared.title), signal);
@@ -873,9 +1028,9 @@ export function createDiscussionActionAdapter(options: MutationAdapterOptions): 
             }
             if (actionId === 'discussion.participants.list') {
                 const args = DISCUSSION_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input);
-                const roster = DiscussionParticipantsListResponseV1Schema.parse(payload);
+                const roster = DiscussionStoredParticipantsListResponseV1Schema.parse(payload);
                 if (roster.discussionId !== args.discussionId) throw refusal('discussion_not_found');
-                return roster;
+                return await openParticipantRoster(options, roster, signal);
             }
             return discussionActionOutputSchemaV1(actionId).parse(payload);
         } catch (error) {
@@ -979,6 +1134,11 @@ export async function executeDiscussionActionInAccountContext(account: LazyActio
             return record.mode === 'e2ee' ? await record.store.read() : null;
         },
         openCommentedArtifact: (artifactId, signal) => openCommentedArtifact(account, artifactId, signal),
+        resolveParticipantAccountStorage: async usage => {
+            const { encryption } = await account.resolveAccountEncryption(args.signal);
+            return resolveAccountScopedStorageContext(account.credentials, { encryption, serverId: account.serverId,
+                serverUrl: account.endpointUrl, request: account.request, signal: args.signal, usage, allowPredecessorHome: true });
+        },
         resolveCreationCrypto: async () => {
             const { accountMode, encryption } = await account.resolveAccountEncryption();
             account.assertCurrent();
@@ -1279,9 +1439,11 @@ function discussionClientFailure(
         ...(refusal?.failureCause === undefined ? {} : { failureCause: refusal.failureCause }) };
 }
 
-/** The Home only projects the launch configuration to this slot's inviter. */
+/** The Home gives the held reservation only to its inviter. */
 export function readInviterCrewSessionId(row: DiscussionParticipantsListResponseV1['participants'][number]): string | null {
-    return 'launch' in row && isDiscussionCrewParticipantLaunch(row.launch) ? row.sessionId : null;
+    if (!('sessionId' in row)) return null;
+    const inviterCrew = 'launch' in row ? isDiscussionCrewParticipantLaunch(row.launch) : row.launchUnavailable && row.crewInvitation;
+    return inviterCrew ? row.sessionId : null;
 }
 
 export function createDiscussionClient(options: Readonly<{ scope: ServerAccountScope; availability: SessionCollaborationAvailability }>) {
@@ -1397,7 +1559,10 @@ export function createDiscussionClient(options: Readonly<{ scope: ServerAccountS
                 const sessionId = readInviterCrewSessionId(row);
                 if (!sessionId || !recoverSessionIds.delete(sessionId)) continue;
                 const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
-                const result = await createDefaultActionExecutor({ recoverFailedSessionStart: true }).execute(
+                const unavailable = 'launchUnavailable' in row && row.launchUnavailable;
+                const result = await createDefaultActionExecutor({
+                    recoverFailedSessionStart: unavailable ? 'discussion_launch_unavailable' : true,
+                }).execute(
                     SESSION_OPEN_ACTION_ID_V1, { sessionId, intent: 'resume' }, {
                         surface: 'ui', serverId: options.scope.serverId, expectedAccountId: options.scope.accountId,
                         ...(signal ? { signal } : {}),

@@ -45,6 +45,7 @@ export const DISCUSSION_ERROR_CODES_V1 = [
   'discussions_unavailable', 'discussion_not_found', 'discussion_creation_required', 'discussion_archived', 'discussion_read_denied',
   'discussion_post_denied', 'discussion_manage_denied', 'discussion_access_forbidden', 'discussion_owner_grant_invalid',
   'discussion_content_unavailable', 'discussion_encryption_mode_mismatch', 'discussion_invalid_content',
+  'discussion_participant_launch_unavailable',
   'discussion_audience_changed', 'discussion_guest_comment_changed', 'discussion_guest_comment_deleted',
   'discussion_guest_pass_on_different_home', 'discussion_invalid_mention', 'discussion_invalid_reply_target', 'discussion_idempotency_conflict',
   'discussion_task_share_required', 'discussion_task_thread_exists',

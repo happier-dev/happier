@@ -1,10 +1,11 @@
-import { REVIEW_NEW_ROUND_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from './actionIds.js';
+import { REVIEW_NEW_ROUND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from './actionIds.js';
 import { doesExternalActionConsumeRequesterAccountContentV1, projectExternalActionMachineRuntimeDemandV1, readExternalActionMachineRuntimeDemandV1 } from './actionSpecs.js';
 import { SETTINGS_GET_ACTION_ID_V1 } from './settingsDeclarationActionIdsV1.js';
 import { HELPER_QUIET_REPORT_SETTING_ANCHOR } from './settingsDeclarationGetInputV1.js';
 import { DATABASE_STATEMENT_RUN_ACTION_ID_V1, TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1 } from './actionIdsDatabaseV1.js';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
 import { DESIGN_BUILD_SAVE_ACTION_REF_V1 } from '../artifacts/artifactDesignBuildActionIdsV1.js';
+import { createDiscussionParticipantLaunchSaltV1, discussionParticipantLaunchTagV1, type DiscussionParticipantLaunchReservationV1, type DiscussionReservedParticipantLaunchV1 } from '../discussions/modelParticipantLaunch.js';
 import { FORGE_REVIEW_PUBLICATION_ACTIONS_V1 } from '../reviews/comments/actions.js';
 import { describe, expect, it } from 'vitest';
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '../crypto/accountScopedCipher.js';
@@ -56,6 +57,30 @@ const binding = {
 const randomBytes = (length: number) => new Uint8Array(length).fill(2);
 
 describe('whole external Action encryption', () => {
+  it('carries the inviter’s retained Crew launch only inside the machine request', () => {
+    const { credentialId: _credentialId, ...root } = binding;
+    const options = { binding: { ...root, actionId: SESSION_SPAWN_NEW_ACTION_ID_V1,
+      authentication: { kind: 'account', tokenEpoch: 1 } } as const, material, randomBytes,
+      projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 };
+    const agentIdentity = { pluginId: 'happier.agent.codex', localId: 'codex' };
+    const launch = { kind: 'crew_member', crewId: 'inviter-private-crew', crewRowId: 'inviter-private-row',
+      display: { agentIdentity, name: 'Private Reviewer' } } satisfies DiscussionReservedParticipantLaunchV1;
+    const salt = createDiscussionParticipantLaunchSaltV1();
+    const sidecar = { launch, salt, reserved: { kind: 'sealed', agentIdentity, crewInvitation: true,
+      launch: 'retained-launch-ciphertext', tag: discussionParticipantLaunchTagV1(launch, salt) } } satisfies DiscussionParticipantLaunchReservationV1;
+    const input = {
+      executionTarget: { serverId: binding.serverIdentityId, machineId: binding.target.machineId },
+      directory: { kind: 'path', path: '/private-workspace' }, agentTarget: { kind: 'agent', identity: agentIdentity },
+    };
+    const request = sealExternalActionRequestV2({ ...options, input, writePolicy: predecessorPolicy,
+      reservedDiscussionParticipantLaunch: sidecar });
+    expect(JSON.stringify(request)).not.toMatch(/inviter-private|retained-launch-ciphertext/);
+    expect(openExternalActionRequestV2({ ...options, envelope: request })).toEqual({
+      input, reservedDiscussionParticipantLaunch: sidecar,
+    });
+    expect(() => sealExternalActionRequestV2({ ...options, binding, input, writePolicy: predecessorPolicy,
+      reservedDiscussionParticipantLaunch: sidecar })).toThrow();
+  });
   it('authenticates the public Save Build destination against the sealed input', () => {
     const { credentialId: _credentialId, ...root } = binding;
     const options = { binding: { ...root, actionId: 'action.invoke', authentication: { kind: 'account', tokenEpoch: 1 } } as const,

@@ -525,6 +525,12 @@ const FROZEN_CANONICAL_ACCOUNT_SCOPED_VECTORS = [
     ciphertext: 'oTkhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzjh5TZvgMsut79WieAOmneB3j/T5rHpz/g+Wf5oJ9BSMPdG9hQg+jdPgK3iHEpDJDgPosPPuSIIeudu1DyXJkTb',
     payload: { slot: 57, source: 'account-encryption-off-v1' },
   },
+  {
+    kind: 'discussion_participant_launch',
+    kindByte: 60,
+    ciphertext: 'oTwhIiMkJSYnKCkqKywtLi8wMTIzNDU2NzgHj4b7rwzu7kVzxDAnYB47ER+WYzwBQyzW8J5ngwqXsPkvGycvTzHill7rowMSSCPW+jREcnay2jz+aEVh+9DzwYwpLmsLSA==',
+    payload: { slot: 60, source: 'discussion-participant-launch-v1' },
+  },
 ] as const;
 
 const TEST_FILE_DIRECTORY = dirname(fileURLToPath(import.meta.url));
@@ -969,6 +975,10 @@ const CURRENT_ACCOUNT_SCOPED_KIND_ROLLBACK_DISPOSITIONS = {
   },
   account_encryption_off: {
     productionOwner: 'Account encryption-off statement envelope',
+    remoteDev165A: 'rollback_blocking',
+  },
+  discussion_participant_launch: {
+    productionOwner: 'Inviter Account Discussion launch envelope',
     remoteDev165A: 'rollback_blocking',
   },
 } as const satisfies Record<AccountScopedBlobKind, AccountScopedKindRollbackDisposition>;
@@ -1500,6 +1510,7 @@ describe('accountScopedCipher', () => {
         // byte 25 was never allocated. Neither is reissued.
         ...Array.from({ length: 24 }, (_, index) => index + 1).filter((byte) => byte !== 16),
         ...Array.from({ length: 32 }, (_, index) => index + 26),
+        60,
       ],
     );
   });

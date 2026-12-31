@@ -41,6 +41,10 @@ function classifySessionSpawnFailure(input: SpawnFailureInput): Extract<SessionS
   if (capacityWait.success) return { type: 'error', code: 'waiting_for_capacity', retryable: true, details: capacityWait.data, effectAttempted: false };
   const normalized = normalizeSpawnSessionNonceResolution({ status: 'error', ...input });
   const creationFailure = SessionCreationTerminalSpawnErrorDetailSchema.safeParse(input.errorDetail);
+  if (creationFailure.success && creationFailure.data.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.LAUNCH_ERROR
+    && creationFailure.data.code === 'discussion_participant_launch_unavailable') {
+    return { type: 'error', code: creationFailure.data.code, retryable: false, effectAttempted: false };
+  }
   if (creationFailure.success && creationFailure.data.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_ACCESS_REFUSED) {
     return { type: 'error', code: creationFailure.data.code, retryable: false };
   }

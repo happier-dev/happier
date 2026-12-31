@@ -754,6 +754,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   let ownEmbedComposerEncryption: NonNullable<StoredCredentials['encryption']> | undefined;
   let openedByRunnerSession = false;
   let hasProtectedLogsOperands = false;
+  let reservedDiscussionParticipantLaunch: NonNullable<ReturnType<typeof openExternalActionRequestV2>>['reservedDiscussionParticipantLaunch'];
   let logsOperands: Pick<NonNullable<ReturnType<typeof openExternalActionRequestV2>>, 'resourceContinuation' | 'machineServiceLogsGeneration'> = {};
   const carriesCollection = Boolean(input.bindActionContinuation && executionAuthorization?.success
     && executionAuthorization.data.binding.accountId !== executionAuthorization.data.binding.custodianAccountId
@@ -894,6 +895,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     }
     openedByRunnerSession = input.receivingCustody.kind === 'encrypted-runner'
       && !limitedToken && resolveEncryption === input.resolveEncryption && input.currentSessionId !== undefined;
+    reservedDiscussionParticipantLaunch = opened.reservedDiscussionParticipantLaunch;
     decodedInput = opened.input;
     decodedWorkflowPreparation = opened.workflowPreparation;
     registryThemeContent = opened.registryThemeContent;
@@ -1804,6 +1806,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     : controllerInvocation?.requesterPolicy && getActionSpec(actionId.data).originalExecution?.requesterCredentials === 'none'
       ? controllerInvocation.requesterPolicy : undefined;
   let context: RpcActionExecutorContext = {
+    ...(reservedDiscussionParticipantLaunch ? { reservedDiscussionParticipantLaunch } : {}),
     ...(keptReviewSession && root ? { openRequesterSessionHere: async (sessionId, signal) =>
       sessionId === keptReviewSession.sessionId ? await input.openRetainedSession?.(root, sessionId, signal) : undefined } : {}),
     ...(admitOpenedManagedPresetShare ? { admitOpenedManagedPresetShare } : {}),

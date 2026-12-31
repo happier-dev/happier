@@ -976,6 +976,30 @@ describe('signed Account Discussion HTTP admission', () => {
         } finally { await f.app.close(); }
     });
 
+    it('admits signed participant preparation only for the selected Discussion', async () => {
+        const f = await fixture(undefined, [], false, undefined, { accountScopedToken: true });
+        try {
+            const invite = await f.mint('discussion.invite', { discussionId,
+                participant: { kind: 'session', sessionId: 'invited-session' } }, true);
+            const list = await f.mint('discussion.participants.list', { discussionId });
+            const detail = bindDiscussionActionHttpRequestV1('discussion.get', { discussionId }).path;
+            const roster = bindDiscussionActionHttpRequestV1('discussion.participants.list', { discussionId }).path;
+            for (const authorization of [invite, list]) {
+                expect(await f.verify(authorization, { method: 'GET', path: ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 })).not.toBeNull();
+                expect(await f.verify(authorization, { method: 'GET', path: detail, routeInput: { discussionId } })).not.toBeNull();
+                expect(await f.verify(authorization, { method: 'GET', path: detail,
+                    routeInput: { discussionId: 'another-discussion' } })).toBeNull();
+                expect(await f.verify(authorization, { method: 'GET', path:
+                    bindDiscussionActionHttpRequestV1('discussion.get', { discussionId: 'another-discussion' }).path })).toBeNull();
+                expect(await f.verify(authorization, { method: 'GET', path: '/v2/account/settings' })).toBeNull();
+            }
+            expect(await f.verify(invite, { method: 'GET', path: roster, routeInput: { discussionId } })).not.toBeNull();
+            expect(await f.verify(invite, { method: 'GET', path: `${roster}?extra=1`, routeInput: { discussionId } })).toBeNull();
+            expect(await f.verify(invite, { method: 'GET', path: roster,
+                routeInput: { discussionId: 'another-discussion' } })).toBeNull();
+        } finally { await f.app.close(); }
+    });
+
     it('spends a Second opinion root only on its consumed preview and Discussion effects', async () => {
         const f = await fixture('discussion.second_opinion.start', ['cmv3sourceopinion']);
         const source = { kind: 'session' as const, message: { kind: 'session' as const,
@@ -1007,6 +1031,14 @@ describe('signed Account Discussion HTTP admission', () => {
                 expect(await f.verify(authorization, { ...request, method: 'DELETE', routeInput: c.wire }, c.effect), c.effect).toBeNull();
             }
             const detail = DISCUSSION_HTTP_PATHS_V1.discussion.replace(':discussionId', discussionId);
+            for (const effect of ['discussion.invite', 'discussion.participants.list']) {
+                expect(await f.verify(authorization, { method: 'GET', path: detail, routeInput: { discussionId } }, effect)).not.toBeNull();
+                expect(await f.verify(authorization, { method: 'GET', path: ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 }, effect)).not.toBeNull();
+            }
+            const roster = bindDiscussionActionHttpRequestV1('discussion.participants.list', { discussionId }).path;
+            expect(await f.verify(authorization, { method: 'GET', path: roster, routeInput: { discussionId } }, 'discussion.invite')).not.toBeNull();
+            expect(await f.verify(authorization, { method: 'GET', path: roster,
+                routeInput: { discussionId: 'another-discussion' } }, 'discussion.invite')).toBeNull();
             for (const effect of ['discussion.rename', 'discussion.access.grants.set', 'discussion.reply', 'artifact.update', 'doc.edit.accept']) {
                 expect(await f.verify(authorization, { method: 'GET', path: detail }, effect), effect).toBeNull();
             }

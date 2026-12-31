@@ -6,7 +6,8 @@ import { DiscussionInitialAccountParticipantsV1Schema } from './participants.js'
 import { SessionSpawnNewInputV2Schema } from '../sessions/creation/sessionSpawnNewInputV2.js';
 import type { AuthoredAgentParticipantSelectionV1 } from './executableParticipants.js';
 import { applyDiscussionProfileSelectionV1, projectDiscussionProfileSelectionV1 } from '../profiles/launchProfileRevisionV1.js';
-import { DiscussionModelParticipantLaunchV1Schema, type DiscussionModelParticipantLaunchV1 } from './modelParticipantLaunch.js';
+import { DiscussionModelParticipantLaunchV1Schema, modelParticipantLaunchesEqual, isDiscussionSealedParticipantLaunch,
+  type DiscussionSealedParticipantLaunchV1, type DiscussionModelParticipantLaunchV1 } from './modelParticipantLaunch.js';
 import { ActionExecuteFailureSchema } from '../actions/actionExecutionResult.js';
 import { actionInputRefinementMessage } from '../actions/executor/actionInputValidation.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
@@ -129,7 +130,10 @@ export function readDiscussionSecondOpinionModelChildV1(rootInput: unknown, mach
   const { executionTarget } = placement;
   if (executionTarget.machineId !== machineId) continue;
   /** The launch this reviewer's slot stored when the root invited it. */
-  const matchesLaunch = (stored: unknown) => matchesDiscussionSecondOpinionReviewerLaunchV1(selection, stored);
+  const matchesLaunch = (stored: unknown, submitted?: DiscussionSealedParticipantLaunchV1) =>
+    isDiscussionSealedParticipantLaunch(stored)
+      ? submitted !== undefined && modelParticipantLaunchesEqual(stored, submitted)
+      : submitted === undefined && matchesDiscussionSecondOpinionReviewerLaunchV1(selection, stored);
   if (method === RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT) {
     const child = SessionCreationTargetPreparationRequestV1Schema.safeParse(childInput);
     if (needsSessionCreationDirectoryApprovalPreflightV1(placement) && child.success

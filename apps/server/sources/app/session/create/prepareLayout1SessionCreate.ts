@@ -53,6 +53,7 @@ export type SessionOrganizationPlacementInput = Readonly<{
 export type Layout1SessionCreateRejection =
     | Readonly<{ reason: "invalid-params" }>
     | Readonly<{ reason: "session-origin-forbidden" }>
+    | Readonly<{ reason: "discussion_participant_launch_unavailable" }>
     | Readonly<{ reason: "credential_scope_denied" }>
     | Readonly<{ reason: "session-manager-invalid"; result: Extract<SessionManagerSetResultV1, { ok: false }> }>
     | Readonly<{ reason: "account-disabled" }>

@@ -146,6 +146,7 @@ import { SECRET_REQUEST_ACTION_ID_V1 } from './actionIds.js';
 import { REVIEW_IMPORT_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1, isWorkflowReviewSessionScopeAction } from './actionIds.js';
 import { SecretRequestInputV1Schema } from './specs/secretRequests.js';
 export { projectApprovalExecutionOriginCaller, buildApprovalExecutionOriginV1, bindPreparedApprovalExecutionOriginInputV1 } from './executor/approvalOrigins.js';
+import { buildQualifiedPluginContributionKey } from '../plugins/contributionKey.js';
 import { materializeSessionCreationActionInput, buildSessionSpawnNewArgs, readCapturedSessionModel, readSessionSpawnConfigurationSource, readSessionSpawnModelChoice, sameSessionCreationDirectoryApproval, selectsNewSessionProject } from './executor/sessionSpawn.js';
 import { getBuiltInApprovalProfileV1, resolveProfiledActionsSettingsV1, type BoundApprovalProfileV1 } from './approvalProfiles.js';
 import { CONNECTED_SERVICES_QUOTA_RESET_ACTION_ID_V1 } from '../connect/configurationActionIdsV1.js';
@@ -581,9 +582,10 @@ import { SessionBoardActionIdV1Schema } from '../sessions/board/actionIds.js';
 import { DiscussionActionIdV1Schema, isDiscussionInviteActionIdV1 } from '../discussions/actionIds.js';
 import { DISCUSSION_ACTION_INPUT_SCHEMAS_V1, DiscussionInviteInputV1Schema, DiscussionReplyInputV1Schema,
   DiscussionParticipantRemoveInputV1Schema, DiscussionDetailsResultV1Schema } from '../discussions/actions.js';
-import { DiscussionInitialParticipantsV1Schema, DiscussionInviteResponseV1Schema, DiscussionRemoveParticipantResponseV1Schema, DiscussionParticipantsListResponseV1Schema,
+import { DiscussionInitialParticipantsV1Schema, DiscussionPreparedInviteResponseV1Schema, DiscussionRemoveParticipantResponseV1Schema, DiscussionParticipantsListResponseV1Schema,
   type DiscussionOwnedSessionV1 } from '../discussions/participants.js';
-import { isDiscussionCrewParticipantLaunch, modelParticipantLaunchesEqual, projectDiscussionModelParticipantLaunchV1, type DiscussionModelParticipantLaunchV1 } from '../discussions/modelParticipantLaunch.js';
+import { isDiscussionCrewParticipantLaunch, matchesDiscussionParticipantLaunchReservationV1, modelParticipantLaunchesEqual,
+  projectDiscussionModelParticipantLaunchV1, type DiscussionModelParticipantLaunchV1, type DiscussionCrewParticipantLaunchV1 } from '../discussions/modelParticipantLaunch.js';
 import { executeDiscussionSecondOpinionV1 } from './executor/discussionSecondOpinion.js';
 import {
   SESSION_BOARD_ACTION_INPUT_SCHEMAS_V1,
@@ -958,6 +960,21 @@ async function readActionBoundApprovalProfile(
     const errorCode = context.signal?.aborted ? 'cancelled' : 'approval_context_unavailable';
     return withActionFailureCauseDiagnostic({ ok: false as const, errorCode, error: errorCode }, error, 'action.approval_profile.read');
   }
+}
+
+function matchesReservedCrewChoices(
+  input: Pick<z.infer<typeof SessionSpawnNewMachineActionInputV2Schema>,
+    'agentTarget' | 'configuration' | 'modelSelection' | 'teamCredentialBindings' | 'modelSelectionInput'>,
+  display: DiscussionCrewParticipantLaunchV1['display'],
+  prepared = false,
+): boolean {
+  if (prepared && !input.agentTarget) return false;
+  if (input.agentTarget && buildQualifiedPluginContributionKey(input.agentTarget.identity) !== buildQualifiedPluginContributionKey(display.agentIdentity)) {
+    return false;
+  }
+  const choice = readSessionSpawnModelChoice(input, input.agentTarget ?? { kind: 'agent', identity: display.agentIdentity });
+  const model = input.modelSelectionInput !== undefined ? input.modelSelectionInput.modelId : choice?.ref.modelId ?? choice;
+  return (prepared && display.modelId === undefined) || model === undefined || (model || undefined) === display.modelId;
 }
 
 export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Readonly<{
@@ -4674,12 +4691,45 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     let sessionStartCaller: Extract<ReturnType<typeof resolveAgentEffectivePermission>, { ok: true }> | undefined;
     let freshSessionSelection: Extract<Awaited<ReturnType<typeof prepareSessionStart>>, { ok: true }>['freshSessionSelection'];
     const homeSpawn = directSessionStart ? SessionSpawnNewHomeActionInputV2Schema.safeParse(parsed.data) : undefined;
+    const carriedParticipantLaunch = ctx.reservedDiscussionParticipantLaunch;
+    const participantReservation = directSessionStart && (hostInternal
+      || readHostAdmittedReviewedChildRoleV1(ctx, actionId, parsed.data) !== null
+      || carriedParticipantLaunch && 'reserved' in carriedParticipantLaunch)
+      ? carriedParticipantLaunch : undefined;
+    if (!existingAdmission && participantReservation && 'reserved' in participantReservation) {
+      const start = SessionSpawnNewMachineActionInputV2Schema.safeParse(parsed.data);
+      if (!start.success || !start.data.discussionParticipant || homeSpawn?.success
+        || start.data.spokenModelName !== undefined
+        || (!isDiscussionCrewParticipantLaunch(participantReservation.launch) && start.data.modelSelectionInput !== undefined)) {
+        return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
+      }
+      try {
+        const crew = isDiscussionCrewParticipantLaunch(participantReservation.launch) ? participantReservation.launch : null;
+        const actual = start.data.crewId || start.data.crewRowId
+          ? start.data.crewId && start.data.crewRowId && crew && matchesReservedCrewChoices(start.data, crew.display)
+            ? { ...crew, crewId: start.data.crewId, crewRowId: start.data.crewRowId }
+            : null
+          : start.data.executionTarget && start.data.agentTarget && start.data.directory
+            ? projectDiscussionModelParticipantLaunchV1(admitSessionSpawnNewActionInputV2(start.data)) : null;
+        if (!actual || !matchesDiscussionParticipantLaunchReservationV1(participantReservation, actual)) {
+          return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
+        }
+      } catch {
+        return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
+      }
+    }
     const startOperand = !existingAdmission && !homeSpawn?.success ? readSessionStartOperandV1(actionId, parsed.data) : undefined;
     if (startOperand) {
       const prepared = await prepareSessionStart(actionId, parsed.data, ctx, startOperand, executeHostChild,
         { hostInternal, approvalReplay: options?.approvalReplay === true,
           ...(options?.retainSessionBirth ? { retainSessionBirth: true } : {}) });
       if (!prepared.ok) return prepared;
+      if (participantReservation && 'reserved' in participantReservation && isDiscussionCrewParticipantLaunch(participantReservation.launch)) {
+        const effective = SessionSpawnNewMachineActionInputV2Schema.safeParse(prepared.input);
+        if (!effective.success || !matchesReservedCrewChoices(effective.data, participantReservation.launch.display, true)) {
+          return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
+        }
+      }
       // The start takes its Role and Preset choices here. A parent's consent moves to that exact input.
       const reviewedInput = readHostAdmittedReviewedChildRoleV1(prepared.context, actionId, parsed.data)
         ? projectNativeJsonValueForTransport(prepared.input) : undefined;
@@ -4704,8 +4754,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       parsed = { success: true as const, data: prepared.input };
     }
     const discussionParticipantLaunch = existingAdmission?.discussionParticipantLaunch
-      ?? (directSessionStart && (hostInternal || readHostAdmittedReviewedChildRoleV1(ctx, actionId, parsed.data) !== null)
-        ? ctx.reservedDiscussionParticipantLaunch : undefined)
+      ?? (participantReservation && 'reserved' in participantReservation ? participantReservation.reserved : participantReservation)
       ?? (actionId === 'session.spawn_new' && readRecord(parsed.data).discussionParticipant !== undefined
         ? projectDiscussionModelParticipantLaunchV1(admitSessionSpawnNewActionInputV2(parsed.data as z.infer<typeof SessionSpawnNewMachineActionInputV2Schema>)) : undefined);
     admittedInput = redactMemoryActionInput(actionId, parsed.data);
@@ -8663,7 +8712,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         if (discussionActionId === 'discussion.invite') {
           const invite = (parsed.data as z.infer<typeof DiscussionInviteInputV1Schema>);
           if (invite.participant.kind === 'model') {
-            const reservation = DiscussionInviteResponseV1Schema.safeParse(result);
+            const reservation = DiscussionPreparedInviteResponseV1Schema.safeParse(result);
             if (!reservation.success) {
               return invalidActionOutputFailure(reservation.success ? undefined : reservation.error);
             }
@@ -8676,12 +8725,13 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             }
             const discussionParticipant = { discussionId: invite.discussionId,
               participantSlotId: modelParticipant.participant.participantSlotId };
-            const launch = modelParticipant.launch;
+            const { launch, launchReservation, ...publicParticipant } = modelParticipant;
+            const publicReservation = { ...reservation.data, modelParticipant: { ...publicParticipant, launch } };
             let startInput: z.infer<typeof SessionSpawnNewMachineActionInputV2Schema>;
             if (isDiscussionCrewParticipantLaunch(launch)) {
               if (!isDiscussionCrewParticipantLaunch(invite.participant.launch)) return invalidActionOutputFailure();
               if (!('startNow' in invite) || invite.startNow !== true || modelParticipant.sessionId !== null) {
-                return { ok: true, result: reservation.data };
+                return { ok: true, result: publicReservation };
               }
               startInput = SessionSpawnNewMachineActionInputV2Schema.parse({
                 crewId: launch.crewId, crewRowId: launch.crewRowId,
@@ -8709,15 +8759,15 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
               }));
             }
             const started = await executeHostChild('session.spawn_new', startInput,
-              { ...ctx, reservedDiscussionParticipantLaunch: launch });
+              { ...ctx, reservedDiscussionParticipantLaunch: launchReservation ?? launch });
             if (!started.ok || isDeferredApprovalResult(started)) return started;
             const sessionStart = SessionSpawnNewMachineActionResultV1Schema.safeParse(started.result);
             if (!sessionStart.success || (sessionStart.data.type === 'success' && modelParticipant.sessionId !== null
               && modelParticipant.sessionId !== sessionStart.data.sessionId)) {
               return invalidActionOutputFailure(sessionStart.success ? undefined : sessionStart.error);
             }
-            return { ok: true, result: { ...reservation.data,
-              modelParticipant: { ...modelParticipant,
+            return { ok: true, result: { ...publicReservation,
+              modelParticipant: { ...publicReservation.modelParticipant,
                 sessionId: sessionStart.data.type === 'success' ? sessionStart.data.sessionId : modelParticipant.sessionId },
               sessionStart: readSessionSpawnNewActionResultV1(sessionStart.data) } };
           }

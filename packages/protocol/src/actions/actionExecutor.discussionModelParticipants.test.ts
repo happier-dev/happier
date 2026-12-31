@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest';
 import { SESSION_PRESET_BODY_VERSION } from '../profiles/v2/schema.js';
 import { buildBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
 import { createActionExecutor } from './actionExecutor.js';
+import { getActionSpec } from './actionSpecs.js';
+import { DiscussionInviteResponseV1Reader } from '../discussions/participants.js';
 import type { ActionExecutorDeps } from './executor/types.js';
 import { DiscussionInviteInputV1Schema, DiscussionParticipantRemoveInputV1Schema, type DiscussionInviteInputV1 } from '../discussions/actions.js';
 import { normalizeActionsSettingsV1 } from './actionSettings.js';
@@ -13,7 +15,8 @@ import { buildCrewArtifactHeaderV1 } from '../sessions/crews/crewArtifactV1.js';
 import { buildManagedSessionDefaultsContext } from '../teams/managedDefaults.js';
 import { projectSessionSpawnStartV1 } from '../sessions/creation/projectSessionSpawnStartV1.js';
 import { ProfileRecordV1Schema } from '../profiles/profileRecordSchemaV1.js';
-import { modelParticipantLaunchesEqual, projectDiscussionModelParticipantLaunchV1 } from '../discussions/modelParticipantLaunch.js';
+import { createDiscussionParticipantLaunchSaltV1, discussionParticipantLaunchTagV1,
+  modelParticipantLaunchesEqual, projectDiscussionModelParticipantLaunchV1 } from '../discussions/modelParticipantLaunch.js';
 import { SessionSpawnNewInputV2Schema } from '../sessions/creation/sessionSpawnNewInputV2.js';
 
 const launch = {
@@ -70,6 +73,56 @@ describe('Discussion model participant Action composition', () => {
         initialTriggers: [],
       });
     }
+  });
+
+  it('starts with the reserved envelope and refuses a different launch before Session creation', async () => {
+    const births: Parameters<NonNullable<ActionExecutorDeps['sessionSpawnNew']>>[0][] = [];
+    const authored = { ...launch, title: 'Private review title' };
+    const salt = createDiscussionParticipantLaunchSaltV1();
+    const reserved = { kind: 'sealed' as const, agentIdentity: launch.agentTarget.identity,
+      launch: 'account-ciphertext', tag: discussionParticipantLaunchTagV1(authored, salt) };
+    let slotLaunch = authored;
+    const executor = createActionExecutor({
+      discussionAction: async () => ({ ...grantResult, modelParticipant: {
+        participant: { kind: 'model', participantSlotId: 'reviewer-slot' },
+        launch: slotLaunch, launchReservation: { launch: authored, reserved, salt },
+        sessionId: null, answerPolicy: 'when_addressed', createdAt: 1,
+      } }),
+      sessionSpawnNew: async args => {
+        births.push(args);
+        return { type: 'pending', retryWithSameCreationKey: true, outcome: 'unknown' };
+      },
+    } as ActionExecutorDeps);
+
+    const invite = { ...request, participant: { ...request.participant, launch: authored } };
+    const start = await executor.execute('discussion.invite', invite, context);
+    expect(start, JSON.stringify(start)).toMatchObject({ ok: true, result: { sessionStart: { type: 'pending' } } });
+    expect(start.ok && start.result).not.toHaveProperty('modelParticipant.launchReservation');
+    expect(births[0]?.discussionParticipantLaunch).toEqual(reserved);
+    slotLaunch = { ...authored, title: 'A different title' };
+    expect(await executor.execute('discussion.invite', invite, context)).toMatchObject({
+      ok: false, errorCode: 'invalid_parameters',
+    });
+    expect(births).toHaveLength(1);
+  });
+
+  it('reads the Home invite with an exact sealed launch and omits the private reservation from Ask observations', () => {
+    const salt = createDiscussionParticipantLaunchSaltV1();
+    const reserved = { kind: 'sealed' as const, agentIdentity: launch.agentTarget.identity,
+      launch: 'account-ciphertext', tag: discussionParticipantLaunchTagV1(launch, salt) };
+    const participant = { participant: { kind: 'model', participantSlotId: 'reviewer-slot' },
+      sessionId: null, answerPolicy: 'when_addressed', createdAt: 1 };
+    const response = { ...grantResult, modelParticipant: { ...participant, launch: reserved } };
+    expect(DiscussionInviteResponseV1Reader.parse({ ...response, futureHomeField: true })).toEqual(response);
+    expect(DiscussionInviteResponseV1Reader.safeParse({
+      ...response, modelParticipant: { ...participant, launch: { ...reserved, futureLaunchField: true } },
+    }).success).toBe(false);
+    const prepared = { ...response, modelParticipant: { ...participant, launch,
+      launchReservation: { launch, reserved, salt } } };
+    const projectOutput = getActionSpec('discussion.invite').projectObservationOutput;
+    expect(projectOutput?.(prepared)).toEqual({ ...response, modelParticipant: participant });
+    expect(projectOutput?.({ ...response, modelParticipant: { ...participant, launch } }))
+      .toEqual({ ...response, modelParticipant: { ...participant, launch } });
   });
 
   it('keeps an ordinary Session invitation independent of model allocation', async () => {
@@ -318,7 +371,11 @@ describe('Crew participant reservation', () => {
     expect(births).toEqual([]);
   });
 
-  it('starts a Crew member read-only in the existing folder from an edit-capable Preset and retains the slot identity on retry', async () => {
+  it.each(['plain', 'sealed'] as const)('starts a Crew member read-only and retains the %s slot on restart', async mode => {
+    const salt = createDiscussionParticipantLaunchSaltV1();
+    const reserved = { kind: 'sealed' as const, agentIdentity: crewLaunch.display.agentIdentity,
+      crewInvitation: true as const, launch: 'account-ciphertext', tag: discussionParticipantLaunchTagV1(crewLaunch, salt) };
+    const launchReservation = { launch: crewLaunch, reserved, salt };
     const targetKey = buildBackendTargetKeyV2(launch.agentTarget);
     const record = ProfileRecordV1Schema.parse({
       v: 1, id: 'release-preset', enabled: true, secretBindings: {},
@@ -349,7 +406,8 @@ describe('Crew participant reservation', () => {
           header: buildCrewArtifactHeaderV1(crew), body: JSON.stringify(crew),
           revision: { headerVersion: 1, bodyVersion: 1 }, seq: 1, createdAt: 1, updatedAt: 1 } };
       },
-      discussionAction: async () => ({ ...grantResult, modelParticipant }),
+      discussionAction: async () => ({ ...grantResult, modelParticipant: mode === 'sealed'
+        ? { ...modelParticipant, launchReservation } : modelParticipant }),
       readSessionStartAgentRouting: routingFor,
       prepareSessionSpawnNewInput: async (input, _context, documents) => {
         const managed = buildManagedSessionDefaultsContext({});
@@ -360,13 +418,31 @@ describe('Crew participant reservation', () => {
       },
       sessionSpawnNew: async input => {
         births.push(input);
+        if (mode === 'sealed' && births.length === 1) return { type: 'error', code: 'agent_cli_not_ready', agentId: 'claude', retryable: false };
         return { type: 'pending', retryWithSameCreationKey: true, outcome: 'unknown' };
       },
     });
-    for (const actionRequestId of ['first', 'retry']) {
-      const result = await executor.execute('discussion.invite', { ...crewInvite, startNow: true },
-        { ...context, runtimeAccountId: 'owner', actionRequestId, actionCaller: { kind: 'host' } });
-      expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { sessionStart: { type: 'pending' } } });
+    const caller = { ...context, runtimeAccountId: 'owner', actionCaller: { kind: 'host' as const } };
+    const invite = { ...crewInvite, startNow: true };
+    const first = await executor.execute('discussion.invite', invite, { ...caller, actionRequestId: 'first' });
+    if (mode === 'sealed') {
+      expect(first, JSON.stringify(first)).toMatchObject({ ok: false, errorCode: 'agent_cli_not_ready' });
+      const start = { crewId: crewLaunch.crewId, crewRowId: crewLaunch.crewRowId, permissionMode: 'read-only',
+        discussionParticipant: { discussionId: 'discussion', participantSlotId: 'crew-slot' }, initialTriggers: [] };
+      const restart = { ...caller, actionRequestId: 'retry', reservedDiscussionParticipantLaunch: launchReservation };
+      expect(await executor.execute('session.spawn_new', { ...start,
+        agentTarget: { ...launch.agentTarget, identity: { ...launch.agentTarget.identity, localId: 'other-agent' } } }, restart))
+        .toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+      expect(await executor.execute('session.spawn_new', { ...start,
+        modelSelectionInput: { modelId: 'other-model', updatedAt: 1 } }, restart))
+        .toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+      const result = await executor.execute('session.spawn_new', start, restart);
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { type: 'pending' } });
+      expect(births.map(birth => birth.discussionParticipantLaunch)).toEqual([reserved, reserved]);
+    } else {
+      expect(first, JSON.stringify(first)).toMatchObject({ ok: true, result: { sessionStart: { type: 'pending' } } });
+      expect(await executor.execute('discussion.invite', invite, { ...caller, actionRequestId: 'retry' }))
+        .toMatchObject({ ok: true, result: { sessionStart: { type: 'pending' } } });
     }
     expect(births).toHaveLength(2);
     for (const birth of births) {

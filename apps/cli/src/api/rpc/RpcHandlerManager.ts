@@ -21,6 +21,7 @@ import type { MachineKeyRefusal } from '@/api/machine/installedMachineKey';
 import { SessionGoalControlFailureV1Schema, type SessionGoalControlFailureV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 import { createHash, randomUUID } from 'node:crypto';
 import { decodeBase64, encodeBase64, encrypt, decrypt } from '@/api/encryption';
+import { TargetedActionRpcRequestV1Schema } from '@happier-dev/protocol/actions/actionRpcTransport';
 import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED, socketRpcCodec, type SocketRpcContent } from '@happier-dev/sync-client';
 import type {
     RpcHandler,
@@ -1518,6 +1519,11 @@ export class RpcHandlerManager {
                         target: execution.target, reviewedChild: execution.reviewedChild };
                     if (childFamily === 'creation') {
                         let refusal: DiscussionSessionCreationRefusal | undefined;
+                        const wrapper = TargetedActionRpcRequestV1Schema.safeParse(decryptedParams);
+                        if (wrapper.success && wrapper.data.reservedDiscussionParticipantLaunch
+                            && (isServerOriginRequest || this.isContentFreeRequest(request) || rpcContent.mode !== 'e2ee')) {
+                            return await deny('discussion_launch');
+                        }
                         const admitted = await readReviewedSessionActionCreation({ ...review,
                             onDiscussionRefused: reason => { refusal = reason; } });
                         if (!admitted) return await deny(refusal ?? 'caller_input_authorization');
@@ -1531,13 +1537,16 @@ export class RpcHandlerManager {
                                 input: admitted.child },
                             context: { signal: controller.signal, runtimeAccountId: binding.accountId,
                                 externalActionTarget: binding.target, externalActionExecutionAuthorization: callerInputAuthorization,
-                                reservedDiscussionParticipantLaunch: admitted.discussionParticipantLaunch },
+                                reservedDiscussionParticipantLaunch: admitted.reservation },
                             ...(machineAdmission?.success ? { receivingAdmission: machineAdmission.data } : {}),
                             reviewAdmitted: true,
                             execute: async (_input, context) => ({ ok: true as const, context }),
                         });
                         if (!issued.ok) return await deny('caller_input_authorization');
                         reviewedChildActionContext = issued.context;
+                        if (wrapper.success && targetMethod === RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT) {
+                            decryptedParams = wrapper.data.input;
+                        }
                     } else if (!await isReviewedMachineRpcChild(childFamily, review)) {
                         return await deny('caller_input_authorization');
                     }

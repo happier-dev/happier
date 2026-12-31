@@ -93,6 +93,7 @@ export type RpcActionDispatchRequest<TActionId extends ActionId = ActionId> = Ho
     defaultSessionId?: string | null;
     serverId?: string | null;
     externalActionTarget?: ActionExecutorContext['externalActionTarget'];
+    reservedDiscussionParticipantLaunch?: ActionExecutorContext['reservedDiscussionParticipantLaunch'];
     signal?: AbortSignal;
     localActionContext?: RpcLocalActionContext;
     callerAuthority?: ActionExecutorContext['authority'];
@@ -115,7 +116,7 @@ function normalizeOptionalString(value: string | null | undefined): string | und
 }
 
 export function buildActionExecutorContextForRpc(
-    params: Pick<RpcActionDispatchRequest, 'defaultSessionId' | 'serverId' | 'externalActionTarget' | 'signal' | 'localActionContext' | 'callerAuthority' | 'transportPluginCaller' | 'sessionActionOrigin' | 'rpcSessionAuthorization' | 'runtimeAccountId' | 'externalActionExecutionAuthorization' | keyof HostRequesterContext>
+    params: Pick<RpcActionDispatchRequest, 'defaultSessionId' | 'serverId' | 'externalActionTarget' | 'signal' | 'localActionContext' | 'callerAuthority' | 'transportPluginCaller' | 'sessionActionOrigin' | 'rpcSessionAuthorization' | 'runtimeAccountId' | 'externalActionExecutionAuthorization' | 'reservedDiscussionParticipantLaunch' | keyof HostRequesterContext>
         & Partial<Pick<RpcActionDispatchRequest, 'actionId'>>,
 ): RpcActionExecutorContext {
     const defaultSessionId = normalizeOptionalString(params.defaultSessionId);
@@ -195,6 +196,7 @@ export function buildActionExecutorContextForRpc(
 
     return {
         ...(params.reviewedChildActionContext ?? localActionContext?.reviewedChildActionContext),
+        ...(params.reservedDiscussionParticipantLaunch ? { reservedDiscussionParticipantLaunch: params.reservedDiscussionParticipantLaunch } : {}),
         ...(params.authorization ? { authorization: params.authorization } : {}),
         ...(params.requesterApprovalDecision ? { requesterApprovalDecision: params.requesterApprovalDecision } : {}),
         ...(params.deadlineAtMs === undefined ? {} : { deadlineAtMs: params.deadlineAtMs }),

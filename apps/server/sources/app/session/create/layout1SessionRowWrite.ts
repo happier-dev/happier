@@ -177,8 +177,8 @@ export class SessionTeamCredentialBindingError extends Error {
 }
 
 export class SessionCreationOriginError extends Error {
-    constructor() {
-        super("session-origin-forbidden");
+    constructor(readonly reason: "session-origin-forbidden" | "discussion_participant_launch_unavailable" = "session-origin-forbidden") {
+        super(reason);
         this.name = "SessionCreationOriginError";
     }
 }
@@ -271,7 +271,9 @@ export async function insertLayout1SessionRowInTx(
             accountId: prepared.accountId, discussionParticipant: prepared.discussionParticipant,
             launch: prepared.discussionParticipantLaunch, authentication: params.authentication,
         });
-        if (!admission.ok || admission.value.sessionId !== null) throw new SessionCreationOriginError();
+        if (!admission.ok) throw new SessionCreationOriginError(
+            admission.error === "discussion_participant_launch_unavailable" ? admission.error : undefined);
+        if (admission.value.sessionId !== null) throw new SessionCreationOriginError();
     }
     const now = new Date();
     const sourceDates = prepared.externalSourceDates;
@@ -473,7 +475,8 @@ export async function insertLayout1SessionRowInTx(
             accountId: prepared.accountId, discussionParticipant: prepared.discussionParticipant,
             launch: prepared.discussionParticipantLaunch, sessionId: session.id, authentication: params.authentication,
         });
-        if (!bound.ok) throw new SessionCreationOriginError();
+        if (!bound.ok) throw new SessionCreationOriginError(
+            bound.error === "discussion_participant_launch_unavailable" ? bound.error : undefined);
     }
     if (prepared.manager) {
         const relation = await attachCreatedSessionManagerInTx(tx, {

@@ -180,7 +180,7 @@ export type SessionCreationAccessRefusedSpawnErrorDetail = z.infer<
 
 /** Exact no-effect creation refusals carried to a daemon spawn waiter. */
 export const SessionCreationTerminalSpawnErrorDetailSchema = lazyZodSchema(() => z.union([
-  z.extend(SessionSpawnLaunchErrorV1Schema, { code: z.enum([SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE, 'recipient_key_unavailable']) }),
+  z.extend(SessionSpawnLaunchErrorV1Schema, { code: z.enum([SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE, 'recipient_key_unavailable', 'discussion_participant_launch_unavailable']) }),
   z.strictObject({
     kind: z.literal(SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_CURRENTNESS_UNAVAILABLE),
     code: z.literal('currentness_unavailable'),

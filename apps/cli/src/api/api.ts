@@ -897,6 +897,7 @@ export class ApiClient {
     const request: Parameters<typeof postSessionCreationRequest<CreateSessionResponse>>[0] = {
       serverUrl: serverBaseUrl,
       token: this.credential.token,
+      accountEncryptionMode: accountEncryptionCurrentness.mode,
       ...((!recipe?.managedCreation || ownerRecipientFingerprint !== undefined) && localBirthMachineId && 'sharedMetadata' in metadataEnvelopeFields
         ? { localBirthMachineId } : {}),
       ...(launchInstallationId && localBirthMachineId ? { launchMachineId: localBirthMachineId, launchInstallationId } : {}),

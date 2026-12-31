@@ -246,13 +246,14 @@ import { ACTION_ID_FAMILIES_V1, ActionIdSchema, SESSION_HANDOFF_ACTION_ID_V1, SE
 import { isScmDiffSummaryRunAction } from '@happier-dev/protocol/actions/actionSpecs';
 import { readDiscussionSecondOpinionModelChildV1 } from '@happier-dev/protocol/discussions/secondOpinionActions';
 import { DiscussionDetailsResponseV1Schema, DiscussionListResponseV1Schema } from '@happier-dev/protocol/discussions/api';
-import { DiscussionParticipantsListResponseV1Schema } from '@happier-dev/protocol/discussions/participants';
+import { DiscussionStoredParticipantsListResponseV1Schema } from '@happier-dev/protocol/discussions/participants';
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import { buildDiscussionModelSessionCreationProofPayloadV1, loadInstallationKeysV1, loadInstallationRecipientV1, readAuthorizationRecipientV1, readBackgroundStartRecipientV1, type SessionCreationAuthorizationV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { deriveSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
-import { isDiscussionCrewParticipantLaunch, modelParticipantLaunchesEqual, type DiscussionModelParticipantLaunchV1 } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
+import { DiscussionSealedParticipantLaunchV1Schema, isDiscussionCrewParticipantLaunch, matchesDiscussionParticipantLaunchReservationV1,
+  modelParticipantLaunchesEqual, type DiscussionParticipantLaunchReservationV1, type DiscussionStoredParticipantLaunchV1 } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
 import { isSessionStopChildRootV1, isSessionStopChildV1 } from '@happier-dev/protocol/actions/sessionFolders';
 import { isDeploymentActionIdV1, isDeploymentBackupEvidenceActionIdV1, deploymentChildEffectActionIdForRootV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { VERIFY_SAVED_SECRET_SOURCE_ACTION_ID_V1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionIdsV1';
@@ -602,6 +603,7 @@ export async function readReviewedSessionActionCreation(input: Readonly<{
   machineId: string; params: unknown; method?: string; signal?: AbortSignal; reviewedChild?: ReviewedActionChildHttpProofV1;
   onRefused?: (reason: DeploymentChildDerivationRefusal) => void;
   onDiscussionRefused?: (reason: DiscussionSessionCreationRefusal) => void;
+  reservedDiscussionParticipantLaunch?: DiscussionParticipantLaunchReservationV1;
 }>) {
   const refuse = (reason: DeploymentChildDerivationRefusal) => { input.onRefused?.(reason); return null; };
   const method = input.method ?? RPC_METHODS.SESSION_SPAWN_NEW;
@@ -610,10 +612,12 @@ export async function readReviewedSessionActionCreation(input: Readonly<{
     { machineId: input.machineId, installationId: binding.installationId }, input.reviewedChild)) return refuse('child_invalid');
   const wrapper = TargetedActionRpcRequestV1Schema.safeParse(input.params);
   const params = wrapper.success ? wrapper.data.input : input.params;
-  const admitted = (root: unknown, child: unknown, discussionParticipantLaunch?: DiscussionModelParticipantLaunchV1) => {
+  const admitted = (root: unknown, child: unknown, discussionParticipantLaunch?: DiscussionStoredParticipantLaunchV1,
+    reservation?: ActionExecutorContext['reservedDiscussionParticipantLaunch']) => {
     const parentInput = projectNativeJsonValueForTransport(root);
     if (!isJsonObject(parentInput)) return null;
-    return { parent: { actionId: binding.actionId, input: parentInput }, child: projectNativeJsonValueForTransport(child), discussionParticipantLaunch };
+    return { parent: { actionId: binding.actionId, input: parentInput }, child: projectNativeJsonValueForTransport(child),
+      discussionParticipantLaunch, reservation };
   };
   if (binding.actionId !== 'discussion.second_opinion.start') {
     const root = DeploymentPrepareInputV1Schema.safeParse(await readReviewedExternalActionInput(input));
@@ -663,14 +667,24 @@ export async function readReviewedSessionActionCreation(input: Readonly<{
     if (!resource.success || resource.data.discussion.id !== discussionId || resource.data.discussion.archivedAt !== null
       || resource.data.discussion.ownerAccountId !== input.authorization.binding.accountId
       || resource.data.discussion.creationLocalId !== derived.root.retry.creationLocalId) return refuseDiscussion('discussion_resource');
-    const roster = DiscussionParticipantsListResponseV1Schema.safeParse(await read(`/v1/discussions/${encodeURIComponent(discussionId)}/participants`));
+    const roster = DiscussionStoredParticipantsListResponseV1Schema.safeParse(await read(`/v1/discussions/${encodeURIComponent(discussionId)}/participants`));
     if (!roster.success || roster.data.discussionId !== discussionId || roster.data.ownerAccountId !== input.authorization.binding.accountId) return refuseDiscussion('discussion_resource');
     const slot = roster.data.participants.find(participant => participant.participant.kind === 'model'
       && participant.participant.participantSlotId === derived.reviewer.participantSlotId);
-    if (!slot || !('launch' in slot) || isDiscussionCrewParticipantLaunch(slot.launch) || slot.answerPolicy !== 'when_addressed') return refuseDiscussion('discussion_slot');
-    return derived.matchesLaunch({ ...slot.launch, executionTarget: { ...slot.launch.executionTarget,
+    if (!slot || !('launch' in slot) || slot.answerPolicy !== 'when_addressed') return refuseDiscussion('discussion_slot');
+    const reservation = input.reservedDiscussionParticipantLaunch
+      ?? (wrapper.success ? wrapper.data.reservedDiscussionParticipantLaunch : undefined);
+    const sealed = DiscussionSealedParticipantLaunchV1Schema.safeParse(slot.launch);
+    const launch = sealed.success ? reservation?.launch : slot.launch;
+    if (!launch || isDiscussionCrewParticipantLaunch(launch) || !('executionTarget' in launch)
+      || (sealed.success
+        ? !reservation || !derived.matchesLaunch(sealed.data, reservation.reserved)
+          || !derived.spawn && !matchesDiscussionParticipantLaunchReservationV1(reservation, launch)
+        : reservation !== undefined)) return refuseDiscussion('discussion_launch');
+    return derived.matchesLaunch({ ...launch, executionTarget: { ...launch.executionTarget,
       serverId: derived.executionTarget.serverId } })
-      && !input.signal?.aborted ? admitted(derived.root, derived.spawn ?? params, slot.launch) : refuseDiscussion('discussion_launch');
+      && !input.signal?.aborted ? admitted(derived.root, derived.spawn ?? params, slot.launch, reservation ?? launch)
+      : refuseDiscussion('discussion_launch');
   } catch (error) { rethrowRequesterHomeReadFailure(error); return null; }
 }
 export async function isReviewedSessionActionCreationChild(input: Parameters<typeof readReviewedSessionActionCreation>[0]): Promise<boolean> {
@@ -778,13 +792,17 @@ export function createReviewedSecondOpinionSessionCreationAuthorization(input: R
     || !sameStrictJsonValue(sourceExecution.externalActionExecution.authorization.binding, authorization.binding)
     || !sameStrictJsonValue(sourceExecution.originalActionEnvelope, input.context.originalActionEnvelope)) return null;
   return { token: authorization.token, prepareRequestProof: async body => {
+    const reservation = input.context.reservedDiscussionParticipantLaunch;
     const admitted = await input.context.verifyMachineAdmissionCurrent!()
       ? await readReviewedSessionActionCreation({ authorization, envelope: input.context.originalActionEnvelope,
         machineId: machineAdmission.machineId, actionId: 'session.spawn_new', params: input.publicInput,
+        ...(reservation && 'reserved' in reservation ? { reservedDiscussionParticipantLaunch: reservation } : {}),
         ...(input.context.signal ? { signal: input.context.signal } : {}) }) : null;
     if (!admitted?.discussionParticipantLaunch
       || body.originKind !== 'discussion' || !sameStrictJsonValue(body.discussionParticipant, ref)
-      || !body.discussionParticipantLaunch || !modelParticipantLaunchesEqual(body.discussionParticipantLaunch, admitted.discussionParticipantLaunch)
+      || !body.discussionParticipantLaunch || !admitted.reservation || ('reserved' in admitted.reservation
+        ? !sameStrictJsonValue(body.discussionParticipantLaunch, admitted.discussionParticipantLaunch)
+        : !modelParticipantLaunchesEqual(body.discussionParticipantLaunch, admitted.reservation))
       || body.tag !== deriveSessionCreationTagV1({ callerCreationNamespace: JSON.stringify(['discussion-participant', ref.discussionId]),
         creationKey: ref.participantSlotId })) throw new Error('discussion_model_creation_authorization_unavailable');
     return { v: 1, sourceExecution, machineAdmission,
@@ -1200,6 +1218,7 @@ type OriginalAccountActionInput = Readonly<{
   copyGuestReplay?: (machineId: string) => Promise<ActionExecuteResult>;
   /** Private operand of this child start, carried only to the scoped seal. */
   copiesSession?: CopiedSessionStart;
+  reservedDiscussionParticipantLaunch?: DiscussionParticipantLaunchReservationV1;
   /** Host provenance retained inside the existing installation-bound private box. */
   invocation?: ExternalActionRequesterInvocationV1;
   /** The requesting CLI owns any Ask after Home admits this exact guest command. */
@@ -2848,10 +2867,14 @@ async function prepareOriginalAccountAction(
       ? projectPresentSessionSpawnFirstInputCreationTagV1(envelopeInput, requestId) : undefined;
     const invocationContent = input.invocation && actionCrypto && actionCrypto.writePolicy !== 'invocation'
       ? splitExternalActionInvocationContentV1(input.invocation).content : undefined;
+    if (input.reservedDiscussionParticipantLaunch && (!binding || !actionCrypto || actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1)) {
+      return fail('discussion_participant_launch_unavailable');
+    }
     originalEnvelope = binding && actionCrypto
       ? sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
           binding, ...actionCrypto, input: envelopeInput, randomBytes,
           ...(sessionSpawnFirstInputCreationTag ? { sessionSpawnFirstInputCreationTag } : {}),
+          ...(input.reservedDiscussionParticipantLaunch ? { reservedDiscussionParticipantLaunch: input.reservedDiscussionParticipantLaunch } : {}),
           ...(invocationContent ? { invocationContent } : {}),
           ...(workflowPreparation ? { workflowPreparation } : {}),
           ...(sessionSpawnAdmission && (sessionSpawnAdmission.machineSetupRequested || sessionPresetAcquisition)

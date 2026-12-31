@@ -1,4 +1,5 @@
-import { discussionParticipantSessionId, resolveDiscussionParticipantPresentation, resolveDiscussionParticipantPresentations } from './discussionParticipantPresentation';
+import { canRequestDiscussionModelParticipantStart, discussionParticipantSessionId, resolveDiscussionParticipantPresentation, resolveDiscussionParticipantPresentations } from './discussionParticipantPresentation';
+import { discussionFailureLabel } from './discussionFailureLabel';
 import { useShareGrantRowPresentation } from '@/components/sharing/sharePresentationHost';
 import { isDiscussionCrewParticipantLaunch } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
 import type { DiscussionParticipantRoster } from './useDiscussionParticipantManagement';
@@ -930,12 +931,12 @@ function DiscussionAgentMenu(
             category,
           }]
         : []),
-      ...(management && unstarted && 'launch' in participant
+      ...(management && unstarted && 'sessionId' in participant && canRequestDiscussionModelParticipantStart(participant)
         ? [{
             id: RESTART_ID,
             testID: `${props.testID}:restart`,
             // A Crew's member may never have started: it waits for its first question.
-            ...(isDiscussionCrewParticipantLaunch(participant.launch)
+            ...(participant.crewInvitation || ('launch' in participant && isDiscussionCrewParticipantLaunch(participant.launch))
               ? { title: t('session.collaboration.discussion.controls.crewStartNow') }
               : { title: t('session.collaboration.discussion.manage.startAgain'),
                   subtitle: t('session.collaboration.discussion.manage.startAgainBody') }),
@@ -999,11 +1000,18 @@ function DiscussionAgentMenu(
           return;
         }
         if (id === RESTART_ID) {
-          if ('launch' in participant)
+          if ('launch' in participant) {
             void management.inviteExecutable(
               { kind: 'model', launch: participant.launch },
               { participantSlotId: participant.participant.participantSlotId, answerPolicy: participant.answerPolicy, startNow: true },
             );
+          } else if ('launchUnavailable' in participant && participant.launchUnavailable) {
+            publishPresentationNotice({
+              key: `discussion-participant-start:${participant.participant.participantSlotId}`,
+              severity: 'error',
+              message: discussionFailureLabel('discussion_participant_launch_unavailable'),
+            });
+          }
           return;
         }
         const next = ANSWER_POLICIES.find((value) => value === id);

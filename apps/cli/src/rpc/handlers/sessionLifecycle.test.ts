@@ -3,6 +3,7 @@ import axios from 'axios';
 
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { proveMachineRpcAccountRequestV1 } from '@happier-dev/protocol/crypto/accountKeyProofV1';
+import { createDiscussionParticipantLaunchSaltV1, discussionParticipantLaunchTagV1 } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
 import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { SessionActionRpcOriginV1Schema } from '@happier-dev/protocol/socketRpc';
 import { TargetedActionRpcRequestV1Schema } from '@happier-dev/protocol/actions/actionRpcTransport';
@@ -77,7 +78,7 @@ const SESSION_LIFECYCLE_RPC_CASES = [
 ] as const;
 
 describe('session lifecycle RPC handlers', () => {
-    it.each(Object.values(PRIVATE_SPAWN_SESSION_RPC_METHODS))('requires the current Account key proof on a released raw %s request before launching', async method => {
+    it.each(Object.values(PRIVATE_SPAWN_SESSION_RPC_METHODS))('requires Account key proof for raw %s resume and rejects a sealed Discussion birth', async method => {
         const { handlers, rpcHandlerManager } = createRpcHarness();
         const launches = createSpawnRequestCoalescer();
         const bothDeliveriesReachedLaunch = Promise.withResolvers<void>();
@@ -122,6 +123,26 @@ describe('session lifecycle RPC handlers', () => {
         const proofWithoutDestination = proveMachineRpcAccountRequestV1({ machineId: '', method }, request, resolveAccountProofKeys(installedCredentials));
         await expect(handle(proofWithoutDestination, { ...context, machineAdmission: undefined })).resolves.toMatchObject({
             type: 'error', errorDetail: { code: 'requester_machine_admission_unavailable' },
+        });
+        expect(launchRunner).not.toHaveBeenCalled();
+        const authoring = {
+            executionTarget: { serverId: 'home', machineId: 'machine' },
+            directory: { kind: 'path' as const, path: '/reserved' },
+            agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+        };
+        const freshDiscussion = {
+            type: 'spawn-in-directory', directory: '/workspace', spawnNonce: 'first-launch',
+            backendTarget: request.backendTarget,
+            originKind: 'discussion',
+            discussionParticipant: { discussionId: 'discussion', participantSlotId: 'slot' },
+            discussionParticipantLaunch: {
+                kind: 'sealed', agentIdentity: authoring.agentTarget.identity, launch: 'opaque-account-envelope',
+                tag: discussionParticipantLaunchTagV1(authoring, createDiscussionParticipantLaunchSaltV1()),
+            },
+        };
+        const freshProof = proveMachineRpcAccountRequestV1({ machineId: 'machine', method }, freshDiscussion, resolveAccountProofKeys(installedCredentials));
+        await expect(handle(freshProof, context)).resolves.toMatchObject({
+            type: 'error', errorDetail: { code: 'discussion_participant_launch_unavailable' },
         });
         expect(launchRunner).not.toHaveBeenCalled();
         const proof = proveMachineRpcAccountRequestV1({ machineId: 'machine', method }, request, resolveAccountProofKeys(installedCredentials));

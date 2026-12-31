@@ -17,7 +17,7 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod/mini';
 import { ApprovalRequestOriginV1Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { buildDiscussionAttachmentBindingsV1, type DiscussionCreateRequestV1 } from '@happier-dev/protocol/discussions/api';
-import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { createAccountScopedCryptoMaterialSnapshotV1, openAccountScopedBlobCiphertextWithHistory, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { bindDiscussionActionHttpRequestV1, discussionActionOutputSchemaV1, hasProtectedDiscussionActionContextV1, prepareDiscussionOwnerTransferRequestV1, projectDiscussionTaskFirstPostV1, readDiscussionCandidatesV1, readDiscussionTaskAnchorV1 } from '@happier-dev/protocol/actions/discussionActionFamily';
 import { internalTaskOwnerAccountIdV1, isInternalTaskReferenceV1 } from '@happier-dev/protocol/tasks/entryRefV1';
@@ -37,7 +37,13 @@ import { DiscussionMessageContentV1StoredSchema, isDiscussionArtifactEditProposa
 import { deriveDiscussionMutationEqualityTagV1, serializeDiscussionMutationEqualityIntentV1 } from '@happier-dev/protocol/discussions/equality';
 import { createDiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
 import { DiscussionAddressingV1Schema } from '@happier-dev/protocol/discussions/references';
-import { DISCUSSION_AUDIENCE_ACCEPT_V1, DiscussionInitialParticipantsV1Schema, DiscussionInviteResponseV1Reader, DiscussionParticipantsListResponseV1Schema } from '@happier-dev/protocol/discussions/participants';
+import { DISCUSSION_AUDIENCE_ACCEPT_V1, DiscussionInitialParticipantsV1Schema, DiscussionInviteResponseV1Reader, DiscussionParticipantsListResponseV1Schema,
+  DiscussionPreparedInviteResponseV1Schema, DiscussionStoredInviteRequestV1Schema, DiscussionStoredParticipantsListResponseV1Schema,
+  type DiscussionStoredParticipantsListResponseV1 } from '@happier-dev/protocol/discussions/participants';
+import { createDiscussionParticipantLaunchSaltV1, discussionParticipantLaunchTagV1, DiscussionParticipantLaunchPayloadV1Schema,
+  DiscussionParticipantNamePayloadV1Schema, DiscussionSealedParticipantLaunchV1Schema, isDiscussionCrewParticipantLaunch, isDiscussionSealedParticipantLaunch,
+  matchesDiscussionParticipantLaunchReservationV1, projectDiscussionModelParticipantDisplayV1,
+  type DiscussionParticipantLaunchReservationV1, type DiscussionSealedParticipantLaunchV1 } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
 import { DiscussionAccessRecipientCensusResponseV1Schema, DiscussionRecipientKeyEnvelopeCommitResponseV1Schema } from '@happier-dev/protocol/discussions/access';
 import { hasResourceAccessLevelV1, type ResourceRecipientKeyEnvelopeCommitInputV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { fetchAccountSealEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
@@ -50,7 +56,7 @@ import { logger } from '@/ui/logger';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { encryptWithDataKey, getRandomBytes } from '@/api/encryption';
 import { createResourceDataKey, readOwnAccountXWingPublicKey, requireOwnAccountSealRecipient, ResourceDataKeyUnavailableError, withResourceContentRoot, type ResourceDataKey, type ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
-import { withCliReadRecoveryHistory } from '@/api/client/accountKvJsonTransport';
+import { resolveCliAccountContentStorageContext, withCliReadRecoveryHistory } from '@/api/client/accountKvJsonTransport';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
@@ -173,6 +179,8 @@ export function createDiscussionAutonomousCheckInReader(options: Parameters<type
  */
 export function createDiscussionActionDeps(options: Readonly<{
   credentials: StoredCredentials;
+  /** Session binding observation only needs the slot identity and Session ID. */
+  projectParticipantRosterOnly?: true;
   /** Process-local byte capture for callers such as the UI that already selected a file. */
   readAttachmentSource?: DiscussionAttachmentSourceReader;
   serverHttpBaseUrl?: string;
@@ -482,6 +490,76 @@ export function createDiscussionActionDeps(options: Readonly<{
     }
     // The record and a Document's own key belong to the Account of these credentials, so they can't answer for another requester.
     const actsForOwnAccount = !signedBinding || signedBinding.accountId === readAccountIdFromToken(options.credentials.token);
+    let accountStorage: ReturnType<typeof resolveCliAccountContentStorageContext> | undefined;
+    function readAccountStorage() {
+      if (!actsForOwnAccount) throw new DiscussionRequestError('discussion_participant_launch_unavailable');
+      accountStorage ??= resolveCliAccountContentStorageContext({
+        credentials: options.credentials, serverBaseUrl: serverUrl, signal,
+        request: () => rawRequest('GET', ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1),
+      }).catch(error => {
+        if (error instanceof Error && 'code' in error && error.code === 'account_storage_currentness_unavailable') {
+          throw new DiscussionRequestError('discussion_participant_launch_unavailable');
+        }
+        throw error;
+      });
+      return accountStorage;
+    }
+    async function openParticipantLaunch(discussionId: string, participantSlotId: string,
+      reserved: DiscussionSealedParticipantLaunchV1): Promise<DiscussionParticipantLaunchReservationV1 | null> {
+      try {
+        const account = await readAccountStorage();
+        if (account.mode !== 'e2ee' || !account.material) return null;
+        const opened = await openAccountScopedBlobCiphertextWithHistory({
+          kind: 'discussion_participant_launch', material: account.material, ciphertext: reserved.launch,
+          readPredecessorHistory: account.readPredecessorHistory,
+        });
+        const parsed = DiscussionParticipantLaunchPayloadV1Schema.safeParse(opened?.value);
+        if (!parsed.success || parsed.data.discussionId !== discussionId || parsed.data.participantSlotId !== participantSlotId) return null;
+        const reservation = { reserved, salt: parsed.data.salt, launch: parsed.data.launch };
+        return matchesDiscussionParticipantLaunchReservationV1(reservation, parsed.data.launch) ? reservation : null;
+      } catch {
+        signal?.throwIfAborted();
+        return null;
+      }
+    }
+    function participantRoster(discussionId: string, value: DiscussionStoredParticipantsListResponseV1) {
+      let discussionKey: Promise<ResourceDataKey | null> | undefined;
+      async function openName(participantSlotId: string, ciphertext: string) {
+        discussionKey ??= getSummary(discussionId).then(row => openKey(row)).catch(() => null);
+        const key = await discussionKey;
+        if (key?.mode !== 'e2ee') return undefined;
+        const parsed = DiscussionParticipantNamePayloadV1Schema.safeParse(openPayload(cryptoContext(key), { t: 'encrypted', c: ciphertext }));
+        return parsed.success && parsed.data.discussionId === discussionId && parsed.data.participantSlotId === participantSlotId
+          ? parsed.data.name : undefined;
+      }
+      return Promise.all(value.participants.map(async slot => {
+        if ('launch' in slot) {
+          if (!isDiscussionSealedParticipantLaunch(slot.launch)) {
+            if (options.projectParticipantRosterOnly) return slot;
+            const account = await readAccountStorage().catch(() => undefined);
+            if (account?.mode === 'plain') return slot;
+            const { launch: _launch, ...identity } = slot;
+            return { ...identity, display: projectDiscussionModelParticipantDisplayV1(slot.launch), launchUnavailable: true as const };
+          }
+          const { participantSlotId } = slot.participant;
+          const { launch: _launch, ...identity } = slot;
+          const { agentIdentity, modelId, name } = slot.launch;
+          const reservation = options.projectParticipantRosterOnly
+            ? null : await openParticipantLaunch(discussionId, participantSlotId, slot.launch);
+          if (reservation) return { ...identity, launch: reservation.launch };
+          const openedName = name?.t === 'plain' ? name.v
+            : name && !options.projectParticipantRosterOnly ? await openName(participantSlotId, name.c) : undefined;
+          return { ...identity, display: { agentIdentity, ...(modelId === undefined ? {} : { modelId }),
+            ...(openedName === undefined ? {} : { name: openedName }) },
+            ...(options.projectParticipantRosterOnly ? {} : { launchUnavailable: true as const }) };
+        }
+        if (!('display' in slot)) return slot;
+        const { sealedName, ...shared } = slot;
+        const name = sealedName && !options.projectParticipantRosterOnly
+          ? await openName(shared.participant.participantSlotId, sealedName) : undefined;
+        return name === undefined ? shared : { ...shared, display: { ...shared.display, name } };
+      }));
+    }
     /** Hands the key to the people this person chose who still wait. Anybody else's own choice stays theirs to deliver. */
     async function deliverRecordedShares(row: DiscussionSummaryV1, key: ResourceDataKey) {
       const title = openTitle(key, row);
@@ -588,9 +666,10 @@ export function createDiscussionActionDeps(options: Readonly<{
 
       if (actionId === 'discussion.participants.list') {
         const args = DISCUSSION_ACTION_INPUT_SCHEMAS_V1[actionId].parse(actionInput);
-        const value = DiscussionParticipantsListResponseV1Schema.parse(await request(bound, undefined, undefined,
+        const value = DiscussionStoredParticipantsListResponseV1Schema.parse(await request(bound, undefined, undefined,
           args.includeAudience ? { accept: DISCUSSION_AUDIENCE_ACCEPT_V1 } : undefined));
-        return value.discussionId === args.discussionId ? value : failure('discussion_not_found');
+        if (value.discussionId !== args.discussionId) return failure('discussion_not_found');
+        return DiscussionParticipantsListResponseV1Schema.parse({ ...value, participants: await participantRoster(args.discussionId, value) });
       }
       if (actionId === 'discussion.list') {
         const value = DiscussionListResponseV1Schema.parse(await request(bound));
@@ -942,10 +1021,68 @@ export function createDiscussionActionDeps(options: Readonly<{
       // envelope; content mutations still require a real opened resource key.
       const shared = needsPreparation && 'discussionId' in parsed.data && typeof parsed.data.discussionId === 'string'
         ? await openForShare(await getSummary(parsed.data.discussionId)) : null;
-      const payload = await request(bound);
+      let preparedInvite: z.infer<typeof DiscussionPreparedInviteResponseV1Schema> | undefined;
+      if (actionId === 'discussion.invite') {
+        const { discussionId, participant, answerPolicy } = DISCUSSION_ACTION_INPUT_SCHEMAS_V1[actionId].parse(actionInput);
+        if (participant.kind === 'model') {
+          const { participantSlotId, launch } = participant;
+          const account = await readAccountStorage();
+          if (account.mode === 'e2ee') {
+            if (!account.material) return failure('discussion_participant_launch_unavailable');
+            const roster = DiscussionStoredParticipantsListResponseV1Schema.parse(await request(
+              bindDiscussionActionHttpRequestV1('discussion.participants.list', { discussionId })));
+            if (roster.discussionId !== discussionId) return failure('discussion_not_found');
+            const existing = roster.participants.find(slot => slot.participant.kind === 'model'
+              && slot.participant.participantSlotId === participantSlotId);
+            let prior: DiscussionParticipantLaunchReservationV1 | null = null;
+            if (existing) {
+              if (!('launch' in existing) || !isDiscussionSealedParticipantLaunch(existing.launch)) {
+                return failure('discussion_participant_launch_unavailable');
+              }
+              prior = await openParticipantLaunch(discussionId, participantSlotId, existing.launch);
+              if (!prior) return failure('discussion_participant_launch_unavailable');
+            }
+            const salt = prior?.salt ?? createDiscussionParticipantLaunchSaltV1();
+            const { name, ...publicSelection } = projectDiscussionModelParticipantDisplayV1(launch);
+            const row = name ? shared?.row ?? await getSummary(discussionId) : undefined;
+            const nameContent = name && row ? row.encryptionMode === 'plain' ? { t: 'plain' as const, v: name }
+              : sealSessionStoredContent({ ...cryptoContext(await openKeyForWrite(row)), payload: { discussionId, participantSlotId, name } })
+              : undefined;
+            const sealed = DiscussionSealedParticipantLaunchV1Schema.parse({
+              kind: 'sealed', ...publicSelection, ...(nameContent ? { name: nameContent } : {}),
+              ...(isDiscussionCrewParticipantLaunch(launch) ? { crewInvitation: true } : {}),
+              launch: sealAccountScopedBlobCiphertext({ kind: 'discussion_participant_launch', material: account.material,
+                writePolicy: account.admittedWritePolicy, randomBytes: getRandomBytes,
+                payload: { discussionId, participantSlotId, salt, launch } }),
+              tag: discussionParticipantLaunchTagV1(launch, salt),
+            });
+            const body = DiscussionStoredInviteRequestV1Schema.parse({
+              participant: { kind: 'model', participantSlotId, launch: sealed }, ...(answerPolicy ? { answerPolicy } : {}),
+            });
+            const acceptedInvite = DiscussionInviteResponseV1Reader.safeParse(await request(bound, body));
+            if (!acceptedInvite.success) return failure('discussion_invalid_content');
+            const value = acceptedInvite.data;
+            if (value.discussionId !== discussionId || value.modelParticipant?.participant.participantSlotId !== participantSlotId) {
+              return failure('discussion_invalid_content');
+            }
+            if (!isDiscussionSealedParticipantLaunch(value.modelParticipant.launch)) {
+              return failure('discussion_participant_launch_unavailable');
+            }
+            const accepted = DiscussionSealedParticipantLaunchV1Schema.safeParse(value.modelParticipant.launch);
+            if (!accepted.success) return failure('discussion_invalid_content');
+            const reservation = { reserved: accepted.data, salt, launch };
+            if (!matchesDiscussionParticipantLaunchReservationV1(reservation, launch)
+              || !sameStrictJsonValue(accepted.data, sealed) && !sameStrictJsonValue(accepted.data, prior?.reserved)) {
+              return failure('discussion_participant_launch_unavailable');
+            }
+            preparedInvite = DiscussionPreparedInviteResponseV1Schema.parse({ ...value,
+              modelParticipant: { ...value.modelParticipant, launch, launchReservation: reservation } });
+          }
+        }
+      }
       const value = actionId === 'discussion.invite'
-        ? DiscussionInviteResponseV1Reader.parse(payload)
-        : discussionActionOutputSchemaV1(actionId).parse(payload);
+        ? preparedInvite ?? DiscussionInviteResponseV1Reader.parse(await request(bound))
+        : discussionActionOutputSchemaV1(actionId).parse(await request(bound));
       if (shared) {
         try { await prepareRecipients(shared.row, shared.key, admitDiscussionRecipientsV1(shares, shared.title)); }
         catch (error) { return { ...failure(projectDiscussionGrantRecipientPreparationFailureV1(error)), effectAttempted: true }; }

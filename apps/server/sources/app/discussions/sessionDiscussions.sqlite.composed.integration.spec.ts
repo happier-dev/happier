@@ -1,11 +1,16 @@
 import { afterAll, beforeAll, describe, expect, it, onTestFailed, onTestFinished, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { createDiscussionParticipantLaunchSaltV1, type DiscussionStoredParticipantLaunchV1 } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
+import { sealFixtureDiscussionParticipantLaunch } from './participantLaunch.testkit';
+import { sealSessionStoredContent } from '../../../../cli/src/session/transport/encryption/sessionStoredContentCodec';
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { prepareVerifiedOtherResourceRecipientEnvelopeV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import Fastify, { type FastifyRequest } from 'fastify';
 import { buildDiscussionWorkflowQuestionLocalId } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
-import { DiscussionInviteResponseV1Schema, DiscussionRemoveParticipantResponseV1Schema, type DiscussionInitialParticipantV1 } from '@happier-dev/protocol/discussions/participants';
+import { DiscussionInviteResponseV1Schema, DiscussionRemoveParticipantResponseV1Schema,
+    DiscussionStoredParticipantsListResponseV1Schema, type DiscussionInitialParticipantV1 } from '@happier-dev/protocol/discussions/participants';
 import { buildDiscussionMutationRequestBodyV1, DiscussionCreateResponseV1Schema, DiscussionDetailsResponseV1Schema, DiscussionPostResponseV1Schema, DiscussionMessagesResponseV1Schema, DiscussionAgentPostResponseV1Schema, DiscussionAgentPublisherResponseV1Schema,
     DISCUSSION_AGENT_POST_EVENT_V1, DISCUSSION_HTTP_PATHS_V1, type DiscussionCreateRequestV1 } from '@happier-dev/protocol/discussions/api';
 import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
@@ -57,6 +62,8 @@ import { TriageEntryRefV1Schema } from '@happier-dev/protocol/tasks/entryRefV1';
 import type { VerifiedEphemeralSessionRunnerPrincipal } from '@happier-dev/protocol/ephemeralRunner/principal';
 import { createMaterializedEphemeralRunnerFixture } from '@/app/ephemeralRunner/materializedRunner.testkit';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { readDiscussionParticipantBirthAdmissionInTx } from './accessService';
+import { migrateDiscussionAccountEncryptionInTx } from './accountEncryptionMigration';
 import { registerSessionArchiveRoutes } from '@/app/api/routes/session/registerSessionArchiveRoutes';
 import { registerSessionListingRoutes } from '@/app/api/routes/session/registerSessionListingRoutes';
 import { registerSessionMessageRoutes } from '@/app/api/routes/session/registerSessionMessageRoutes';
@@ -2079,6 +2086,168 @@ describe('First-class Discussions service (SQLite)', () => {
         expect((await inTx(tx => observePendingSessionFollowForDestinationInTx(tx, { principal: {
             kind: 'destination_runtime', destinationRuntimeAccountId: invitee.id, authentication }, destinationSessionId: receiver.id }))).observations).toEqual([]);
     });
+    it.each(['e2ee', 'plain'] as const)('keeps an encrypted inviter’s model and Crew launch private in a %s Discussion', async mode => {
+        const inviter = await createEnrolledE2eeFixtureAccount();
+        const owner = mode === 'e2ee' ? await createEnrolledE2eeFixtureAccount() : await db.account.create({ data: { encryptionMode: 'plain' } });
+        const dataKey = tweetnacl.randomBytes(32);
+        const sealDiscussion = (payload: Parameters<typeof sealSessionStoredContent>[0]['payload']) => {
+            const sealed = sealSessionStoredContent({ mode: 'e2ee', ctx: { encryptionKey: dataKey, encryptionVariant: 'dataKey' }, payload });
+            if (sealed.t !== 'encrypted') throw new Error('Expected encrypted Discussion content');
+            return sealed;
+        };
+        const keyFor = async (accountId: string) => {
+            const recipient = await inTx(tx => readAccountSealRecipientInTx(tx, accountId));
+            if (recipient.kind !== 'other') throw new Error('Expected a current resource recipient');
+            return prepareVerifiedOtherResourceRecipientEnvelopeV1({ recipient: recipient.recipient,
+                purpose: 'discussion', dataKey, kem: await loadXWingDraft11(), randomBytes: tweetnacl.randomBytes });
+        };
+        const ownerKey = mode === 'e2ee' ? await keyFor(owner.id) : null;
+        const title = { v: 1 as const, title: 'Private review' };
+        const firstMessage = { v: 1 as const, parts: [{ t: 'text' as const, text: 'Check this' }] };
+        const sealedTitle = sealDiscussion(title);
+        const sealedFirstMessage = sealDiscussion(firstMessage);
+        const created = await createDiscussion({ authentication, actorAccountId: owner.id, request: ownerKey ? {
+            creationLocalId: crypto.randomUUID(), creationEqualityEvidenceV1: { kind: 'e2eeTag', tag: 'A'.repeat(43) },
+            dataEncryptionKey: ownerKey.encryptedDataKey, expectedOwnerContentPublicKeyFingerprint: ownerKey.recipientContentPublicKeyFingerprint,
+            titleContent: sealedTitle,
+            firstMessage: { localId: crypto.randomUUID(), content: sealedFirstMessage,
+                requestEqualityEvidenceV1: { kind: 'e2eeTag', tag: 'B'.repeat(43) }, mentionedAccountIds: [] },
+        } : createRequest() });
+        if (!created.ok) throw new Error(created.error);
+        const discussionId = created.value.discussion.id;
+        await makeShareEligibleForTest(owner.id, [inviter.id]);
+        expect(await setDiscussionGrant({ authentication, actorAccountId: owner.id, discussionId,
+            request: { principal: { kind: 'account', accountId: inviter.id }, accessLevel: 'edit' } })).toMatchObject({ ok: true });
+        if (mode === 'e2ee') {
+            const inviterKey = await keyFor(inviter.id);
+            await db.discussionKeyEnvelope.create({ data: { discussionId, recipientAccountId: inviter.id,
+                encryptedDataKey: decodeBase64(inviterKey.encryptedDataKey),
+                recipientContentPublicKeyFingerprint: inviterKey.recipientContentPublicKeyFingerprint } });
+        }
+        const { accountScopedWriteV2At } = await db.account.findUniqueOrThrow({ where: { id: inviter.id } });
+        const writePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: accountScopedWriteV2At?.getTime() ?? null });
+        const agentIdentity = { pluginId: 'happier.agent.codex', localId: 'codex' };
+        const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: inviter.id, metadata: '{}' } });
+        const model = {
+            executionTarget: { serverId: 'home', machineId: machine.id },
+            directory: { kind: 'path' as const, path: '/private/invited-model-folder' },
+            title: 'Private invited model title',
+            checkoutCreationDraft: { kind: 'git_worktree' as const, displayName: 'worktree', baseRef: 'private-model-branch' },
+            agentTarget: { kind: 'agent' as const, identity: agentIdentity },
+        };
+        const crew = { kind: 'crew_member' as const, crewId: 'private-crew-id', crewRowId: 'private-crew-row-id',
+            display: { name: 'Crew review name', agentIdentity, modelId: 'selected-model' } };
+        await withAuthenticatedTestApp(registerDiscussionRoutes, async app => {
+            const slots = [];
+            for (const launch of [model, crew]) {
+                const participantSlotId = crypto.randomUUID();
+                const ref = { discussionId, participantSlotId };
+                const name = launch === crew ? (mode === 'e2ee'
+                    ? sealDiscussion({ ...ref, name: crew.display.name }) : { t: 'plain' as const, v: crew.display.name }) : undefined;
+                const salt = createDiscussionParticipantLaunchSaltV1();
+                const seal = (nextSalt = salt) => sealFixtureDiscussionParticipantLaunch({
+                    ...ref, launch, material: inviter.cliEncryption, writePolicy, salt: nextSalt, name,
+                });
+                const participant = { kind: 'model', participantSlotId };
+                const reserve = (submitted: DiscussionStoredParticipantLaunchV1) => app.inject({ method: 'POST',
+                    url: DISCUSSION_HTTP_PATHS_V1.invite.replace(':discussionId', discussionId), headers: { 'x-test-user-id': inviter.id },
+                    payload: { participant: { ...participant, launch: submitted } } });
+                expect((await reserve(launch)).json()).toEqual({ error: 'discussion_encryption_mode_mismatch' });
+                const sealed = seal();
+                slots.push({ ref, launch, sealed, reserve });
+                expect((await reserve({ ...sealed, launch: model.directory.path })).statusCode).toBe(400);
+                if (name) {
+                    const mismatchedName = mode === 'e2ee' ? { t: 'plain' as const, v: crew.display.name } : sealDiscussion({ ...ref, name: crew.display.name });
+                    expect((await reserve({ ...sealed, name: mismatchedName })).json()).toEqual({ error: 'discussion_encryption_mode_mismatch' });
+                }
+                const reserved = await reserve(sealed);
+                expect(reserved.statusCode, reserved.body).toBe(200);
+                expect(DiscussionInviteResponseV1Schema.parse(reserved.json()))
+                    .toMatchObject({ changed: true, modelParticipant: { participant, launch: sealed } });
+                const retry = seal();
+                expect(retry.launch).not.toBe(sealed.launch);
+                expect((await reserve(retry)).json()).toMatchObject({ changed: false, modelParticipant: { launch: sealed } });
+                expect((await reserve(seal(createDiscussionParticipantLaunchSaltV1()))).json())
+                    .toEqual({ error: 'discussion_idempotency_conflict' });
+                const row = await db.discussionParticipant.findUniqueOrThrow({ where: { discussionId_participantSlotId: ref } });
+                expect(row.modelLaunch).toEqual(sealed);
+                const roster = await app.inject({ method: 'GET', url: DISCUSSION_HTTP_PATHS_V1.participants.replace(':discussionId', discussionId),
+                    headers: { 'x-test-user-id': owner.id } });
+                expect(roster.statusCode, roster.body).toBe(200);
+                const entry = DiscussionStoredParticipantsListResponseV1Schema.parse(roster.json()).participants
+                    .find(slot => slot.participant.kind === 'model' && slot.participant.participantSlotId === participantSlotId);
+                expect(entry).toMatchObject({ display: { agentIdentity, ...(launch === crew ? { modelId: 'selected-model' } : {}),
+                    ...(name?.t === 'plain' ? { name: name.v } : {}) }, ...(name?.t === 'encrypted' ? { sealedName: name.c } : {}) });
+                expect(entry).not.toHaveProperty('launch');
+                if (name?.t === 'encrypted') expect(entry).not.toHaveProperty('display.name');
+                const homeProjection = JSON.stringify([row.modelLaunch, entry]);
+                for (const privateSetting of [machine.id, model.directory.path, model.title, model.checkoutCreationDraft.baseRef,
+                    crew.crewId, crew.crewRowId, ...(mode === 'e2ee' ? [crew.display.name] : [])]) {
+                    expect.soft(homeProjection).not.toContain(privateSetting);
+                }
+            }
+            if (mode === 'plain') {
+                const [previous] = slots;
+                if (!previous) throw new Error('Expected the encrypted reservation');
+                const ownRoster = () => app.inject({ method: 'GET',
+                    url: DISCUSSION_HTTP_PATHS_V1.participants.replace(':discussionId', discussionId),
+                    headers: { 'x-test-user-id': inviter.id } });
+                await db.account.update({ where: { id: inviter.id }, data: { encryptionMode: 'plain' } });
+                expect((await previous.reserve(previous.launch)).json()).toEqual({ error: 'discussion_participant_launch_unavailable' });
+                const retained = DiscussionStoredParticipantsListResponseV1Schema.parse((await ownRoster()).json()).participants;
+                for (const slot of slots) {
+                    const shown = retained.find(item => item.participant.kind === 'model'
+                        && item.participant.participantSlotId === slot.ref.participantSlotId);
+                    expect(shown).toMatchObject({ invitedByAccountId: inviter.id, display: { agentIdentity } });
+                    expect(shown).not.toHaveProperty('launch');
+                }
+                const newSlotId = crypto.randomUUID();
+                const addPlain = (launch: DiscussionStoredParticipantLaunchV1) => app.inject({ method: 'POST',
+                    url: DISCUSSION_HTTP_PATHS_V1.invite.replace(':discussionId', discussionId), headers: { 'x-test-user-id': inviter.id },
+                    payload: { participant: { kind: 'model', participantSlotId: newSlotId, launch } } });
+                expect((await addPlain(model)).statusCode).toBe(200);
+                await db.account.update({ where: { id: inviter.id }, data: { encryptionMode: 'e2ee' } });
+                const newRef = { discussionId, participantSlotId: newSlotId };
+                const current = sealFixtureDiscussionParticipantLaunch({ ...newRef, launch: model, material: inviter.cliEncryption, writePolicy });
+                expect((await addPlain(current)).json()).toEqual({ error: 'discussion_participant_launch_unavailable' });
+                const projected = DiscussionStoredParticipantsListResponseV1Schema.parse((await ownRoster()).json()).participants
+                    .find(slot => slot.participant.kind === 'model' && slot.participant.participantSlotId === newSlotId);
+                expect(projected).toMatchObject({ invitedByAccountId: inviter.id, display: { agentIdentity } });
+                expect(projected).not.toHaveProperty('launch');
+                expect(await inTx(tx => readDiscussionParticipantBirthAdmissionInTx(tx, {
+                    accountId: inviter.id, discussionParticipant: newRef, launch: model, authentication,
+                }))).toEqual({ ok: false, error: 'discussion_participant_launch_unavailable' });
+            } else {
+                const [, crewSlot] = slots;
+                if (!crewSlot || !ownerKey) throw new Error('Expected an encrypted Discussion and Crew reservation');
+                const migrated = await inTx(async tx => {
+                    const result = await migrateDiscussionAccountEncryptionInTx(tx, {
+                        accountId: owner.id, fromMode: 'e2ee', toMode: 'plain', authentication,
+                        directive: { items: [{ discussionId, expectedDataEncryptionKey: ownerKey.encryptedDataKey,
+                            dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, expectedTitleContent: sealedTitle,
+                            titleContent: { t: 'plain', v: title }, recipientKeyEnvelopes: [],
+                            messages: [{ id: created.value.firstMessage.id, expectedContent: sealedFirstMessage,
+                                content: { t: 'plain', v: firstMessage } }],
+                        }] },
+                    });
+                    if (result.status === 'applied') {
+                        await tx.account.update({ where: { id: owner.id }, data: { encryptionMode: 'plain' } });
+                    }
+                    return result;
+                });
+                expect(migrated).toMatchObject({ status: 'applied' });
+                const { name: _staleName, ...stillSealed } = crewSlot.sealed;
+                const retry = await crewSlot.reserve({ ...stillSealed, name: { t: 'plain', v: crew.display.name } });
+                expect(retry.statusCode, retry.body).toBe(200);
+                expect(DiscussionInviteResponseV1Schema.parse(retry.json()))
+                    .toMatchObject({ changed: false, modelParticipant: { launch: stillSealed } });
+                expect(retry.json()).not.toHaveProperty('modelParticipant.launch.name');
+                const retained = await db.discussionParticipant.findUniqueOrThrow({ where: { discussionId_participantSlotId: crewSlot.ref } });
+                expect(retained.modelLaunch).toEqual(crewSlot.sealed);
+            }
+        });
+    });
+
     async function modelDiscussionFixture() {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const { id: discussionId } = await db.discussion.create({ data: {

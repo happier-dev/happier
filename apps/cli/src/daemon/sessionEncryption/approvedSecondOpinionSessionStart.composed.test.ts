@@ -6,7 +6,7 @@ import { createActionExecutor, computeExternalActionRequestEnvelopeDigestV1 } fr
 import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeSchema } from '@happier-dev/protocol/actions/externalActionApi';
 import { ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountSignIns';
 import { DiscussionSecondOpinionStartInputV1Schema } from '@happier-dev/protocol/discussions/secondOpinionActions';
-import { DiscussionModelParticipantLaunchV1Schema, modelParticipantLaunchesEqual } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
+import { DiscussionStoredParticipantLaunchV1Schema, modelParticipantLaunchesEqual } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
 import { decodeBase64 } from 'privacy-kit';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { readReviewedMachineRpcChildFamilyV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/reviewedChildFamilyV1';
@@ -537,7 +537,8 @@ it.each([
           metadata: shared.ciphertext, ownerMetadata, encryptionMode: 'plain', dataEncryptionKey: null };
         expect(Reflect.get(body, 'discussionParticipant')).toMatchObject({ discussionId, participantSlotId: slot });
         // The Home admits only the launch its slot stored.
-        if (!modelParticipantLaunchesEqual(reserved?.launch, Reflect.get(body, 'discussionParticipantLaunch'))) {
+        const launch = DiscussionStoredParticipantLaunchV1Schema.safeParse(Reflect.get(body, 'discussionParticipantLaunch'));
+        if (!launch.success || !modelParticipantLaunchesEqual(reserved?.launch, launch.data)) {
           return { status: 401, data: { error: 'invalid_token' } };
         }
         expect(reserved).not.toBeNull();
@@ -548,7 +549,7 @@ it.each([
               originDiscussionId: discussionId, originDiscussionParticipantSlotId: slot } });
             const bound = await bindDiscussionParticipantSessionInTx(tx, { accountId, sessionId: reviewerSession,
               discussionParticipant: { discussionId, participantSlotId: slot },
-              launch: DiscussionModelParticipantLaunchV1Schema.parse(reserved?.launch),
+              launch: launch.data,
               authentication: createPresentUserSessionAccessAuthentication() });
             expect(bound).toMatchObject({ ok: true });
           }).catch((error: unknown) => {

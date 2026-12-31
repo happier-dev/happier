@@ -1,3 +1,5 @@
+import { createTargetedActionRpcRequestV1 } from '@happier-dev/protocol/actions/actionRpcTransport';
+import type { DiscussionParticipantLaunchReservationV1 } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
 import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { RPC_ERROR_CODES, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { deriveScopedStartSessionIdV1, deriveSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
@@ -412,6 +414,7 @@ export async function joinPendingSessionSpawn({ spawn, operation: address, execu
 export async function dispatchSessionSpawnNewToMachine(params: Readonly<{
     payload: SessionSpawnNewInputV2;
     requesterBootstrap?: SessionRequesterBootstrapV1;
+    discussionReservation?: Readonly<{ accountId: string; launch: DiscussionParticipantLaunchReservationV1 }>;
     signal?: AbortSignal;
 }>): Promise<SessionSpawnNewResultV1> {
     const startedAtMs = Date.now();
@@ -427,15 +430,19 @@ export async function dispatchSessionSpawnNewToMachine(params: Readonly<{
         };
     };
     try {
-        const payload: SessionSpawnNewInputV2 | SessionRequesterBootstrapRpcRequestV1 = params.requesterBootstrap
+        const request: SessionSpawnNewInputV2 | SessionRequesterBootstrapRpcRequestV1 = params.requesterBootstrap
             ? { kind: 'requester_session_bootstrap_v1', input: params.payload, requesterBootstrap: params.requesterBootstrap }
             : params.payload;
+        const payload = params.discussionReservation ? createTargetedActionRpcRequestV1(request,
+            { kind: 'machine', machineId: params.payload.executionTarget.machineId },
+            { reservedDiscussionParticipantLaunch: params.discussionReservation.launch }) : request;
         const result = await machineRpcWithServerScope<SessionSpawnNewResultV1, typeof payload>({
             serverId: params.payload.executionTarget.serverId,
             machineId: params.payload.executionTarget.machineId,
             method: RPC_METHODS.SESSION_SPAWN_NEW,
             payload,
-            ...(params.requesterBootstrap ? {
+            ...(params.discussionReservation ? { accountId: params.discussionReservation.accountId, requireEncryptedPayload: true }
+                : params.requesterBootstrap ? {
                 accountId: parseToken(params.requesterBootstrap.credentials.token),
                 // A Plain Account still has private authentication; the installed
                 // requester wrapper protects it without requiring an Account DEK.
@@ -488,6 +495,7 @@ export async function dispatchSessionSpawnNewToMachine(params: Readonly<{
 export async function dispatchSessionSpawnNewWithManagerPreparation(params: Readonly<{
     payload: SessionSpawnNewInputV2;
     requesterBootstrap?: SessionRequesterBootstrapV1;
+    discussionReservation?: Readonly<{ accountId: string; launch: DiscussionParticipantLaunchReservationV1 }>;
     signal?: AbortSignal;
 }>): Promise<SessionSpawnNewResultV1 | Extract<ActionExecuteResult, Readonly<{ ok: false }>>> {
     const committed = await dispatchSessionSpawnNewToMachine(params);

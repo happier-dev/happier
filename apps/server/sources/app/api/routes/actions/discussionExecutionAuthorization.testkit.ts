@@ -69,6 +69,7 @@ import { encodeBase64 } from 'privacy-kit';
 import { sealSessionStoredContent } from '../../../../../../cli/src/session/transport/encryption/sessionStoredContentCodec';
 import { buildSessionMetadataEnvelopeCreateFields } from '../../../../../../cli/src/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { taskRoutes } from '../todos/taskRoutes';
+import { sealFixtureDiscussionParticipantLaunch } from '@/app/discussions/participantLaunch.testkit';
 
 export async function createSignedDiscussionHttpFixture(allowedActionId?: ActionId, allowedSessionIds: readonly string[] = [], candidateDirectories = false, machineCustodianAccountId?: string,
     options?: Readonly<{ allowedActionIds?: readonly ActionId[]; accountScopedToken?: true; pending?: true; dataKeyEnvelopes?: true; sessionReads?: true; artifactReads?: true; templateCatalogs?: true; machineReads?: true;
@@ -279,9 +280,11 @@ export async function createSignedDiscussionModelBirthFixture(
     expect(created.ok).toBe(true);
     if (!created.ok) throw new Error(created.error);
     const ref = { discussionId: created.value.discussion.id, participantSlotId: 'model-reviewer' };
-    expect(await inviteDiscussionParticipant({ actorAccountId: f.account.id, authentication, discussionId: ref.discussionId,
-        request: { participant: { kind: 'model', participantSlotId: ref.participantSlotId, launch: reviewerLaunch }, answerPolicy: 'when_addressed' } }))
-        .toMatchObject({ ok: true });
+    const reservationLaunch = material ? sealFixtureDiscussionParticipantLaunch({ ...ref, launch: reviewerLaunch, material, writePolicy }) : reviewerLaunch;
+    const reserved = await inviteDiscussionParticipant({ actorAccountId: f.account.id, authentication, discussionId: ref.discussionId,
+        request: { participant: { kind: 'model', participantSlotId: ref.participantSlotId, launch: reservationLaunch }, answerPolicy: 'when_addressed' } });
+    if (!reserved.ok || !reserved.value.modelParticipant) throw new Error('Expected a reserved reviewer');
+    const storedLaunch = reserved.value.modelParticipant.launch;
     // The asker's computer settles the accounts and the place before it sends the start. The slot keeps the launch as asked.
     const publicInput = { ...reviewerLaunch, connectedServices: { v: 2, bindingsByServiceId: {} },
         sessionPlacement: { kind: 'machine', target: launch.executionTarget }, creationKey: ref.participantSlotId, discussionParticipant: ref, initialTriggers: [] };
@@ -313,7 +316,7 @@ export async function createSignedDiscussionModelBirthFixture(
             suite: 'self', purpose: 'session', contentRoot: material.contentRoot,
             dataKey: machineKey.encryptionKey, randomBytes: tweetnacl.randomBytes,
         }), 'base64') : null,
-        originKind: 'discussion', discussionParticipant: ref, discussionParticipantLaunch: reviewerLaunch };
+        originKind: 'discussion', discussionParticipant: ref, discussionParticipantLaunch: storedLaunch };
     const proof = { v: 1 as const, machineAdmission, sourceExecution, proof: signMachineInstallationProof({
         privateKey: targetKeys.secretKey, payload: buildDiscussionModelSessionCreationProofPayloadV1({ machineAdmission, sourceExecution, body }) }) };
     const send = (payload: unknown) => f.app.inject({ method: 'POST', url: '/v1/sessions',

@@ -21,6 +21,7 @@ import { registerActionSpecRpcHandlers, type RegisterActionSpecRpcHandlersParams
 import { normalizeSpawnSessionNonceResolution } from '@happier-dev/protocol/sessions/spawnSessionNonce';
 import { createSessionHandoffTargetSpawnNonce } from '@/session/shared/spawnNonce';
 import { DISCUSSION_SECOND_OPINION_START_ACTION_ID_V1 } from '@happier-dev/protocol/discussions/idsV1';
+import { isDiscussionSealedParticipantLaunch } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
 import { readHostReviewedChildReceivingAdmissionV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SessionHandoffPrepareTargetResponseSchema } from '@happier-dev/protocol/sessions/control/handoff/handoffSchemas';
@@ -29,7 +30,7 @@ import {
     awaitSpawnedSessionId,
     type SpawnSessionNonceResolver,
 } from '@/session/services/awaitSpawnedSessionId';
-import { projectDaemonSpawnUnavailable, projectRequesterSessionCustodyLaunchError, SPAWN_SESSION_ERROR_CODES, type SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
+import { projectDaemonSpawnUnavailable, projectRequesterSessionCustodyLaunchError, projectSpawnValidationFailure, SPAWN_SESSION_ERROR_CODES, type SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
 import { SpawnDaemonSessionRequestSchema, PRIVATE_SPAWN_SESSION_RPC_METHODS } from './spawnSessionOptionsContract';
 import type { SessionLifecycleActionHandler } from '@/session/actions/lifecycle/sessionLifecycleTypes';
 import { startSessionWithOwnRequester } from '@/session/actions/lifecycle/requesterSessionLifecycle';
@@ -826,6 +827,11 @@ export function registerPrivateSpawnSessionRpcHandlers(params: Readonly<{
                 errorMessage: 'Invalid session spawn request',
             };
         }
+        const reopensExistingSession = parsed.data.type === 'resume-session' || parsed.data.existingSessionId !== undefined;
+        // Only the receiving Session Start Action can admit a sealed Discussion launch.
+        if (!reopensExistingSession && isDiscussionSealedParticipantLaunch(parsed.data.discussionParticipantLaunch)) {
+            return projectSpawnValidationFailure('discussion_participant_launch_unavailable', 'Start this Agent from the Discussion.');
+        }
         const binding = context?.callerInputAuthorization?.binding;
         if (binding?.handoffContinuation && (providerSafe || !binding.handoffAdmission
             || (binding.handoffContinuation.holdTarget
@@ -975,7 +981,7 @@ export function registerPrivateSpawnSessionRpcHandlers(params: Readonly<{
         // Resume and seeded-row attach preserve an existing Session identity.
         // Their creator already owns birth settlement; this RPC only launches
         // its runner and must not require a second fresh-create outcome.
-        if (providerSafe || parsed.data.type === 'resume-session' || parsed.data.existingSessionId) {
+        if (providerSafe || reopensExistingSession) {
             return response;
         }
         return await settlePrimaryFreshSpawn(response);
