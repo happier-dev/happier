@@ -14,8 +14,8 @@ describe('readDaemonServiceDefinitionLauncher', () => {
     })).toEqual([SPACED]);
     expect(readDaemonServiceDefinitionLauncher({
       platform: 'linux',
-      contents: renderSystemdServiceUnit({ description: 'Happier', execStart: ['/opt/$app/happier', 'daemon', 'start-sync'] }),
-    })).toEqual(['/opt/$app/happier']);
+      contents: renderSystemdServiceUnit({ description: 'Happier', execStart: ['/opt/$bin/node', '/opt/$app/happier', 'daemon', 'start-sync'] }),
+    })).toEqual(['/opt/$bin/node', '/opt/$app/happier']);
     expect(readDaemonServiceDefinitionLauncher({
       platform: 'darwin',
       contents: buildLaunchdPlistXml({

@@ -19,18 +19,17 @@ function assertSingleLineSystemdField(fieldName: string, value: string): string 
   return s;
 }
 
-function escapeSystemdExecArg(value: string): string {
+function escapeSystemdExecArg(value: string, options?: Readonly<{ escapeDollar?: boolean }>): string {
   const s = String(value ?? '');
   if (/^[A-Za-z0-9_./:@%+=-]+$/.test(s)) return s.includes('%') ? s.replaceAll('%', '%%') : s;
   const escaped = s
     .replaceAll('\\', '\\\\')
     .replaceAll('%', '%%')
-    .replaceAll('$', () => '$$')
     .replaceAll('\r\n', '\n')
     .replaceAll('\r', '\n')
     .replaceAll('\n', '\\n')
     .replaceAll('"', '\\"');
-  return `"${escaped}"`;
+  return `"${options?.escapeDollar === false ? escaped : escaped.replaceAll('$', () => '$$')}"`;
 }
 
 function systemdEnvLines(env: Record<string, string> | undefined): string[] {
@@ -83,7 +82,7 @@ export function renderSystemdServiceUnit(params: Readonly<{
   const runAsUser = assertSingleLineSystemdField('runAsUser', String(params.runAsUser ?? '').trim());
 
   const execStart = Array.isArray(params.execStart)
-    ? params.execStart.map((a) => escapeSystemdExecArg(String(a ?? ''))).join(' ')
+    ? params.execStart.map((a, index) => escapeSystemdExecArg(String(a ?? ''), { escapeDollar: index > 0 })).join(' ')
     : assertSingleLineSystemdField('execStart', String(params.execStart ?? '').trim());
   if (!execStart) {
     throw new Error('execStart is required');
