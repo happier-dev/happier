@@ -19,28 +19,17 @@ import type { UseExternalSessionRuntimeResult } from '@/components/sessions/mode
 import { useSessionExternalSessionRuntime } from '@/components/sessions/model/useSessionExternalSessionRuntime';
 import { useSessionFinishedExecutionRuns, useSessionRunListAnswered, useSessionRunListUnanswered, useSessionRunningExecutionRuns } from './useSessionRunningExecutionRuns';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { retainDeep } from '@/sync/domains/state/structuralSharing';
 
 function normalizeSessionId(sessionId: string): string {
     return String(sessionId ?? '').trim();
 }
 
-function buildStableJsonSignature(value: unknown): string {
-    try {
-        return JSON.stringify(value ?? null) ?? 'null';
-    } catch {
-        return String(value);
-    }
-}
-
-function useStableValueBySignature<T>(value: T, signature: string): T {
-    const ref = React.useRef<{ signature: string; value: T }>({
-        signature,
-        value,
-    });
-    if (ref.current.signature !== signature) {
-        ref.current = { signature, value };
-    }
-    return ref.current.value;
+function useRetainedDeep<T>(value: T): T {
+    const ref = React.useRef<T | undefined>(undefined);
+    const retained = retainDeep(ref.current, value);
+    ref.current = retained;
+    return retained;
 }
 
 export function useSessionSubagents(params: Readonly<{
@@ -70,11 +59,7 @@ export function useSessionSubagents(params: Readonly<{
     const sessionMetadata = params.session
         ? readSessionOwnerMetadataView(params.session)
         : null;
-    const sessionMetadataSignature = React.useMemo(
-        () => buildStableJsonSignature(sessionMetadata),
-        [sessionMetadata],
-    );
-    const stableSessionMetadata = useStableValueBySignature(sessionMetadata, sessionMetadataSignature);
+    const stableSessionMetadata = useRetainedDeep(sessionMetadata);
     const subagentMessages = params.messages;
 
     const executionRunPollingEnabled = React.useMemo(() => {
@@ -116,7 +101,7 @@ export function useSessionSubagents(params: Readonly<{
     const currentOwnWorkEnd = params.session
         ? readSessionOwnWorkEnd(params.session, Math.max(runtimeNowMs, Date.now()))
         : null;
-    const ownWorkEnd = useStableValueBySignature(currentOwnWorkEnd, buildStableJsonSignature(currentOwnWorkEnd));
+    const ownWorkEnd = useRetainedDeep(currentOwnWorkEnd);
     const expirations = params.session ? readSessionRuntimePresentationFreshnessExpirations(params.session, Math.max(runtimeNowMs, Date.now())) : [];
     useSessionListRuntimeWake(expirations.length > 0 ? Math.min(...expirations) : null);
 
@@ -151,29 +136,20 @@ export function useSessionSubagents(params: Readonly<{
         stableSessionMetadata,
         subagentMessages,
     ]);
-    const subagentsSignature = React.useMemo(
-        () => buildStableJsonSignature(derivedSubagents),
-        [derivedSubagents],
-    );
-    const subagents = useStableValueBySignature(derivedSubagents, subagentsSignature);
+    const subagents = useRetainedDeep(derivedSubagents);
 
     const derivedParticipantTargets = React.useMemo(() => {
         return deriveSessionSubagentRecipients(subagents);
     }, [subagents]);
-    const participantTargetsSignature = React.useMemo(
-        () => buildStableJsonSignature(derivedParticipantTargets),
-        [derivedParticipantTargets],
-    );
-    const participantTargets = useStableValueBySignature(derivedParticipantTargets, participantTargetsSignature);
+    const participantTargets = useRetainedDeep(derivedParticipantTargets);
 
     const derivedEndedRecipients = React.useMemo(() => deriveEndedSessionSubagentRecipients(subagents), [subagents]);
-    const endedRecipients = useStableValueBySignature(derivedEndedRecipients, buildStableJsonSignature(derivedEndedRecipients));
+    const endedRecipients = useRetainedDeep(derivedEndedRecipients);
 
     const derivedSidechainIds = React.useMemo(() => {
         return deriveSessionSubagentSidechainIds(subagents);
     }, [subagents]);
-    const sidechainIdsSignature = derivedSidechainIds.join('\0');
-    const sidechainIds = useStableValueBySignature(derivedSidechainIds, sidechainIdsSignature);
+    const sidechainIds = useRetainedDeep(derivedSidechainIds);
 
     return { subagents, ownWorkEnd, runListAnswered, participantTargets, endedRecipients, sidechainIds };
 }

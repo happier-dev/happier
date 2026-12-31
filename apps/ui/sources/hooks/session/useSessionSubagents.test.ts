@@ -266,4 +266,64 @@ describe('useSessionSubagents', () => {
         expect(second.sidechainIds).toBe(first.sidechainIds);
         await hook.unmount();
     });
+
+    it('preserves referential stability without serializing metadata or subagent rosters via JSON.stringify', async () => {
+        const now = Date.now();
+        const messages: readonly any[] = [{
+            kind: 'tool-call',
+            id: 'tool-call-1',
+            localId: null,
+            createdAt: now,
+            tool: {
+                id: 'toolu_run_1',
+                name: 'SubAgentRun',
+                state: 'running',
+                input: { runId: 'run_1' },
+                createdAt: now,
+                startedAt: now,
+                completedAt: null,
+                description: null,
+            },
+            children: [],
+        }];
+        runningExecutionRunsState.current = [{ runId: 'run_1', status: 'running' }];
+        const stringifySpy = vi.spyOn(JSON, 'stringify');
+        try {
+            const hook = await renderHook(
+                (props: { flavor: string; runStatus: string }) => {
+                    runningExecutionRunsState.current = [{ runId: 'run_1', status: props.runStatus }];
+                    return useSessionSubagents({
+                        sessionId: 'session-1',
+                        session: {
+                            id: 'session-1',
+                            metadata: { flavor: props.flavor },
+                        } as any,
+                        messages,
+                        externalSessionRuntime: externalSessionRuntimeState as any,
+                    });
+                },
+                { initialProps: { flavor: 'claude', runStatus: 'running' } },
+            );
+            const first = hook.getCurrent();
+            stringifySpy.mockClear();
+
+            // Rerender with structurally equal cloned metadata and run poll -> 0 JSON.stringify calls, identical refs.
+            await hook.rerender({ flavor: 'claude', runStatus: 'running' });
+            const second = hook.getCurrent();
+            expect(stringifySpy).toHaveBeenCalledTimes(0);
+            expect(second.subagents).toBe(first.subagents);
+            expect(second.ownWorkEnd).toBe(first.ownWorkEnd);
+            expect(second.participantTargets).toBe(first.participantTargets);
+            expect(second.endedRecipients).toBe(first.endedRecipients);
+            expect(second.sidechainIds).toBe(first.sidechainIds);
+
+            // Real change must propagate immediately.
+            await hook.rerender({ flavor: 'claude', runStatus: 'succeeded' });
+            const third = hook.getCurrent();
+            expect(third.subagents).not.toBe(first.subagents);
+            await hook.unmount();
+        } finally {
+            stringifySpy.mockRestore();
+        }
+    });
 });
