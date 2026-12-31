@@ -233,7 +233,7 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
       resolveExecutionSurfaces: async () => executionSurfaces,
     };
     const directory = await mkdtemp(join(tmpdir(), 'happier-run-project-lifetime-'));
-    retainScopedRunSignIns(authorization, { startContent: { kind: 'direct', content: {
+    retainScopedRunSignIns(authorization, { defaultsByAgentTargetKey: {}, accounts: [], startContent: { kind: 'direct', content: {
       project: { directory, grant: { rows: { workspaceRefs: [] } } },
     } } });
     const settings = accountSettingsParse({});
@@ -1562,7 +1562,7 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
     const environment = { ...process.env };
     const sessionRpc = new RpcHandlerManager({ scopePrefix: sessionId, encryptionMode: 'plain', logger: () => {} });
     const registration = hostedSessionScope.run({
-      environment, runtimeConfiguration: new SessionRuntimeConfiguration(environment), termination: undefined, sessionId,
+      environment, runtimeConfiguration: new SessionRuntimeConfiguration(environment), termination: undefined, startupStop: new AbortController(), sessionId,
       protectedRequesterLaunch: { projection: { accountId: 'guest', serverId: 'owner-home', sessionId, versionFloor: 0 } },
     }, () => registerSessionClientRuntimeHandlers({
       rpcHandlerManager: sessionRpc, token, serverId: 'owner-home', serverUrl,
