@@ -88,6 +88,7 @@ export type ProjectSourcesActionInputById = {
         expectedRevision: number;
         patch: {
             sessionDefaults?: ActionDtoShape_036998a2e70a5b0a;
+            requiredReviewerAccountIds?: string[] | undefined;
             name?: string | undefined;
             repository?: null | undefined | ActionDtoShape_261926f8b8fe02dd;
             owner?: ActionDtoShape_7329bd0273040256;
@@ -238,6 +239,7 @@ export type ProjectSourcesActionResultById = {
         canManageOwner?: boolean | undefined;
         canManageSessionDefaults?: boolean | undefined;
         sessionDefaults?: ActionDtoShape_7afd31622efdfc6c;
+        requiredReviewerAccountIds?: string[] | undefined;
         setupLink?: null | string | undefined;
     };
     readonly "projects.sources.setupRequirements": {
@@ -265,6 +267,7 @@ export type ProjectSourcesActionResultById = {
         canManageOwner?: boolean | undefined;
         canManageSessionDefaults?: boolean | undefined;
         sessionDefaults?: ActionDtoShape_7afd31622efdfc6c;
+        requiredReviewerAccountIds?: string[] | undefined;
         setupLink?: null | string | undefined;
     };
     readonly "projects.sources.update": {
@@ -284,6 +287,7 @@ export type ProjectSourcesActionResultById = {
         canManageOwner?: boolean | undefined;
         canManageSessionDefaults?: boolean | undefined;
         sessionDefaults?: ActionDtoShape_7afd31622efdfc6c;
+        requiredReviewerAccountIds?: string[] | undefined;
         setupLink?: null | string | undefined;
     };
     readonly "projects.sources.delete": ActionDtoShape_5a7700d1e792b7e7 | {

@@ -1140,6 +1140,7 @@
 | `./agents` | `readClaudeSettingSourcesV2` | value | any |
 | `./agents` | `readClaudeShellOutputText` | value | any |
 | `./agents` | `readClaudeShellRow` | value | any |
+| `./agents` | `readClaudeTextBlockRun` | value | any |
 | `./agents` | `resolveModelDisplayName` | value | any |
 | `./agents/claude-argv` | `CLAUDE_CLI_DIRECTORY_FLAGS` | value | any |
 | `./agents/runtime` | `ACP_AGENT_CLI_TRANSPORT_TIMEOUTS` | value | daemon |
