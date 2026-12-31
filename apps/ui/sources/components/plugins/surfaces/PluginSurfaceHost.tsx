@@ -176,6 +176,7 @@ import {
 import { getPreferredLanguage, t } from '@/text';
 import { useActiveServerAccountScopeLifetime, useMachineDisplayNamesById, useServerScopedMachine, useServerScopedMachineName } from '@/sync/store/hooks';
 import { useHomeMachineReachability } from '@/sync/domains/machines/reachability/useHomeMachineReachability';
+import { useFeatureDecision } from '@/hooks/server/useFeatureDecision';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
 import { resolvePluginDisplayString } from '@/components/plugins/surfaces/resolvePluginDisplayString';
@@ -2522,6 +2523,9 @@ function PluginSurfaceHostMount(props: Readonly<(
     const daemonSettingsInteraction = usePluginSurfaceDaemonInteraction({
         machineId: props.daemonSettingsTarget?.machineId ?? machineId,
     });
+    const hostedWebFeatureDecision = useFeatureDecision('plugins.ui.hostedWeb', {
+        scopeKind: 'spawn', serverId: serverId ?? accountLifetime?.scope.serverId ?? '',
+    });
     const reactNativeFeatureEnabled = useFeatureEnabled('plugins.ui.reactNativeBundles', {
         scopeKind: 'spawn', serverId: serverId ?? accountLifetime?.scope.serverId ?? '',
     });
@@ -4693,6 +4697,7 @@ function PluginSurfaceHostMount(props: Readonly<(
 
     const renderHostedWeb = (): React.ReactNode => {
         if (renderer.kind !== 'hostedWeb') return null;
+        if (hostedWebFeatureDecision?.state === 'disabled') return renderUnavailable('feature_gate_disabled');
         if (hasEmbeddedRendererMount) {
             if (!mountedRendererArtifact) {
                 return renderUnavailable(composerBinding

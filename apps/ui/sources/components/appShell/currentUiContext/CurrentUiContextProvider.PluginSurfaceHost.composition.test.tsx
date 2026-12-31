@@ -652,10 +652,11 @@ async function establishActiveServer(
             if (path === '/health') return Response.json({ status: 'ok' });
             if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
             if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
-            if (path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse(accountActionBoundary ? {
+            if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse(accountActionBoundary ? {
                 features: { machines: { enabled: true, transfer: { enabled: true, directPeer: { enabled: false }, serverRouted: { enabled: false } } }, plugins: { enabled: true, webhooks: { enabled: false }, ui: { enabled: true,
                     hostedWeb: { enabled: true }, reactNativeBundles: { enabled: true } } } },
-            } : {}));
+            } : { features: { plugins: { enabled: true, webhooks: { enabled: false }, ui: { enabled: true,
+                hostedWeb: { enabled: true }, reactNativeBundles: { enabled: true } } } } }));
             if (path === '/v1/kv/bulk') return Response.json({ values: [] });
             const machineRead = createPlainMachineReadHttpResponseFixture(path, init, accountId, { daemonState: pluginArtifactTransferDaemonState });
             if (machineRead) return machineRead;

@@ -184,7 +184,7 @@ const BASE_ROOT_LAYOUT_FEATURES: RootLayoutFeatures = {
             githubChannelsApp: { enabled: false },
             ui: {
                 enabled: false,
-                hostedWeb: { enabled: false },
+                hostedWeb: { enabled: true },
                 reactNativeBundles: {
                     enabled: false,
                 },

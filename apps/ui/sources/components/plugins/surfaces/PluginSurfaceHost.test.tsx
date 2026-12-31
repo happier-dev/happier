@@ -9514,7 +9514,7 @@ describe('PluginSurfacePlacementHost', () => {
         });
     });
 
-    it('keeps E2EE Account hosted-web adoption independent of a new physical-host feature gate', async () => {
+    it('refuses E2EE Account hosted-web adoption when the Home hosted-web feature is disabled', async () => {
         const fixture = await prepareEncryptedAccountHostedWebFixture({ hostedWebEnabled: false });
         const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
         const features = await getServerFeaturesSnapshot({ serverId: pluginSurfaceAccountLifetime.value!.scope.serverId, force: true });
@@ -9523,11 +9523,66 @@ describe('PluginSurfacePlacementHost', () => {
         expect(readServerEnabledBit(features.features, 'plugins.ui.hostedWeb')).toBe(false);
         const screen = await mountEncryptedAccountHostedWeb(fixture);
         try {
-            await loadCommittedEncryptedAccountHostedWebGuest(screen, fixture);
+            await vi.waitFor(() => expect(screen.findByTestId(
+                'plugin-surface-unavailable-diagnostic-feature_gate_disabled'),
+            surfaceFixtureDiagnostics(screen, fixture.pluginId)).toBeTruthy());
+            expect(screen.root.findAllByType('iframe')).toHaveLength(0);
             expect(pluginDataTransport.request.mock.calls.some(([path]) => path
-                === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.uiArtifact.read'])).toBe(true);
+                === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.uiArtifact.read'])).toBe(false);
             expect(pluginDataTransport.request.mock.calls.some(([path]) => path
                 === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.uiArtifact.browserFrame.issue'])).toBe(false);
+        } finally { await screen.unmount(); }
+    });
+
+    it('keeps hosted-web pages open while the Home feature decision is loading', async () => {
+        const pending = createDeferred<Response>();
+        let bootstrapping = true;
+        await pluginSurfaceAccountLifetime.setScope({ serverId: 'server-a', accountId: 'account-a' }, path => {
+            if (path !== '/v1/features' && path !== '/v1/features/authenticated') return undefined;
+            if (bootstrapping) return Response.json(createRootLayoutFeaturesResponse({ features: {
+                plugins: { enabled: true, ui: { enabled: true, hostedWeb: { enabled: true }, reactNativeBundles: { enabled: true } } },
+            } }));
+            return pending.promise;
+        });
+        bootstrapping = false;
+        const { resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        resetServerFeaturesClientForTests();
+        const fixture = await prepareEncryptedAccountHostedWebFixture({
+            accountEncryptionMode: 'plain', bundled: true, keepAccountLifetime: true,
+        });
+        const screen = await mountEncryptedAccountHostedWeb(fixture);
+        try {
+            await vi.waitFor(() => expect(screen.root.findAllByType('iframe'),
+                surfaceFixtureDiagnostics(screen, fixture.pluginId)).toHaveLength(1));
+            await act(async () => { pending.resolve(Response.json(createRootLayoutFeaturesResponse({ features: {
+                plugins: { enabled: true, ui: { enabled: true, hostedWeb: { enabled: false }, reactNativeBundles: { enabled: true } } },
+            } }))); });
+            await vi.waitFor(() => expect(screen.findByTestId(
+                'plugin-surface-unavailable-diagnostic-feature_gate_disabled'),
+            surfaceFixtureDiagnostics(screen, fixture.pluginId)).toBeTruthy());
+        } finally { await screen.unmount(); }
+    });
+
+    it('keeps hosted-web pages open when the Home feature decision is unreachable', async () => {
+        let bootstrapping = true;
+        await pluginSurfaceAccountLifetime.setScope({ serverId: 'server-a', accountId: 'account-a' }, path => {
+            if (path !== '/v1/features' && path !== '/v1/features/authenticated') return undefined;
+            if (bootstrapping) return Response.json(createRootLayoutFeaturesResponse({ features: {
+                plugins: { enabled: true, ui: { enabled: true, hostedWeb: { enabled: true }, reactNativeBundles: { enabled: true } } },
+            } }));
+            return new Response(null, { status: 503 });
+        });
+        bootstrapping = false;
+        const { resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        resetServerFeaturesClientForTests();
+        const fixture = await prepareEncryptedAccountHostedWebFixture({
+            accountEncryptionMode: 'plain', bundled: true, keepAccountLifetime: true,
+        });
+        const screen = await mountEncryptedAccountHostedWeb(fixture);
+        try {
+            await vi.waitFor(() => expect(screen.root.findAllByType('iframe'),
+                surfaceFixtureDiagnostics(screen, fixture.pluginId)).toHaveLength(1));
+            expect(screen.findByTestId('plugin-surface-unavailable-diagnostic-feature_gate_disabled')).toBeNull();
         } finally { await screen.unmount(); }
     });
 
@@ -9719,7 +9774,7 @@ describe('PluginSurfacePlacementHost', () => {
         } finally { await screen.unmount(); }
     });
 
-    it('keeps the existing plain Account server frame when the hosted-web child bit is false', async () => {
+    it('refuses the existing plain Account server frame when the Home hosted-web feature is disabled', async () => {
         const identities = await import('@/components/plugins/hostApi/createUiSurfaceMountIdentity');
         const mounts = vi.spyOn(identities, 'createUiSurfaceMountIdentity');
         await pluginSurfaceAccountLifetime.setScope({ serverId: 'server-a', accountId: 'account-a' }, { hostedWebEnabled: false });
@@ -9743,22 +9798,15 @@ describe('PluginSurfacePlacementHost', () => {
                 localServicePreviewState={createPreviewState()} platform="web"
             />);
             const mounted = screen;
-            await vi.waitFor(() => expect(mounted.root.findAllByType('iframe'),
-                surfaceFixtureDiagnostics(mounted, 'acme.browser')).toHaveLength(1));
-            expect(mounted.root.findByType('iframe').props.sandbox).toBe('allow-scripts');
-            expect(String(mounted.root.findByType('iframe').props.src)).toContain('/ui-artifacts/browser/hwb1.');
+            await vi.waitFor(() => expect(mounted.findByTestId(
+                'plugin-surface-unavailable-diagnostic-feature_gate_disabled'),
+            surfaceFixtureDiagnostics(mounted, 'acme.browser')).toBeTruthy());
+            expect(mounted.root.findAllByType('iframe')).toHaveLength(0);
             expect(pluginDataTransport.request.mock.calls.some(([path]) => path
-                === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.uiArtifact.browserFrame.issue'])).toBe(true);
+                === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.uiArtifact.browserFrame.issue'])).toBe(false);
             expect(pluginDataTransport.request.mock.calls.some(([path]) => path
                 === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.uiArtifact.read'])).toBe(false);
-            const frame = mounted.root.findByType('iframe');
-            const nonce = mounts.mock.results[0]!.value?.mountNonce;
-            expect(mounts).toHaveBeenCalledTimes(1);
-            await act(async () => { frame.props.onLoad(); });
-            await flushHookEffects({ cycles: 2 });
-            expect(mounts).toHaveBeenCalledTimes(1);
-            expect(mounts.mock.results.map(result => result.value?.mountNonce)).toEqual([nonce]);
-            expect(mounted.root.findByType('iframe')).toBe(frame);
+            expect(mounts).not.toHaveBeenCalled();
         } finally {
             await screen?.unmount();
             mounts.mockRestore();
