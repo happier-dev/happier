@@ -1184,7 +1184,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             },
         };
         deviceDraftBasisRef.current = { key: deviceDraft.key, draft: next };
-        persistDeviceDraft(next);
+        persistDeviceDraft(next, savedDraftRef.current);
         if (basis === undefined && deviceDraft.key !== null && editableDefinitionId === null) {
             destinationInstance?.navigation?.persistDraftPreview?.();
         }
@@ -2033,10 +2033,10 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                                     recovery = { ...basis.draft, baseRevision: result.revision, snapshot: current };
                                 }
                                 const recoveryKey = kind === 'created'
-                                    ? moveDeviceDraft(`saved:${result.definitionId}`, recovery) : basis?.key ?? null;
+                                    ? moveDeviceDraft(`saved:${result.definitionId}`, recovery, acceptedDraft) : basis?.key ?? null;
                                 deviceDraftBasisRef.current = recoveryKey !== null && recovery !== null ? { key: recoveryKey, draft: recovery } : null;
                                 if (kind === 'created') setHandledRecoveryKey(recoveryKey);
-                                else persistDeviceDraft(recovery);
+                                else persistDeviceDraft(recovery, acceptedDraft);
                             }
                             if (copying && kind === 'created') {
                                 savedProjectTargetRef.current = null;
@@ -2870,7 +2870,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         const basis = deviceDraftBasisRef.current;
         const snapshot = snapshotRef.current;
         return saved !== null && basis !== null && basis.key === deviceDraft.key && snapshot !== null
-            && deviceDraft.canRestore({ ...basis.draft, snapshot });
+            && deviceDraft.canRestore({ ...basis.draft, snapshot }, savedDraftRef.current);
     });
     const preparePlacementDeparture = useEventCallback(() => {
         // A partial save can close normally when this exact draft can be recovered
