@@ -25,8 +25,9 @@ export async function readSharedViewChecks(artifactId: string, accountLifetime: 
     try {
         const account = await captureActionAccountTransport(accountLifetime.scope, controller.signal);
         try {
-            const checks = await listSharedChartChecks(account.credentials, artifactId, account, controller.signal);
-            account.assertCurrent();
+            const checks = await listSharedChartChecks(account.credentials, artifactId,
+                { ...account, serverId: accountLifetime.scope.serverId }, controller.signal);
+            controller.signal.throwIfAborted();
             return {
                 checks,
                 readAccess: (check, signal, machineId) => readDataViewCheckAdmission(check.chartRef, { accountLifetime, signal }, machineId),
