@@ -34,6 +34,7 @@ import {
   createOpenAiPcmSessionUpdate,
   createOpenAiToolSessionUpdate,
   encodeOpenAiRealtimeClientEvent,
+  encodeHostedVoiceVisualControl,
   encodeOpenAiInputImage,
   encodeOpenAiToolResult,
   type OpenAiRealtimeClientToolDefinition,
@@ -86,12 +87,17 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
   let activePcmAttemptId: number | null = null;
   let typedTurnsAnswerInText = false;
   let answeringTypedTurn = false;
-  const createReply = () => encodeOpenAiRealtimeClientEvent({ type: 'response.create',
-    ...(answeringTypedTurn ? { response: { output_modalities: ['text'] } } : {}) });
+  const createReply = (answerInText = answeringTypedTurn) => encodeOpenAiRealtimeClientEvent({ type: 'response.create',
+    ...(answerInText ? { response: { output_modalities: ['text'] } } : {}) });
   type ImageRoute = Readonly<{ carrier: 'hosted' | 'user_item'; destination: string }>;
-  let activeImageRoute: Readonly<{ attemptId: number; read: () => ImageRoute | null }> | null = null;
+  let activeImageRoute: Readonly<{
+    attemptId: number;
+    read(): ImageRoute | null;
+    interruptPendingAdmission?(): void;
+  }> | null = null;
   let hostedHostText: ReturnType<typeof createOpenAiHostTextPlayback> | null = null;
   let nextPreparationId = 0;
+  let nextHostedImageEventId = 0;
   const credentialOperations = createOpenAiRealtimeCredentialOperations();
   const mintOfficialAdmission = async (
     accountOperations: VoiceAccountOperationService | null,
@@ -386,7 +392,13 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
         const turn = readCompletedTurn(frame, admission.kind !== 'official');
         if (turn) completedTurns.push(turn);
       };
-      const rememberTypedTurn = (event: VoiceRealtimeJsonValue) => {
+      const rememberSentControl = (event: VoiceRealtimeJsonValue) => {
+        const frame = record(event);
+        if (frame?.type === 'response.create') {
+          // A replacement connection uses the original reply's chosen modality, including after a tool call.
+          const modalities = record(frame.response)?.output_modalities;
+          answeringTypedTurn = Array.isArray(modalities) && modalities.length === 1 && modalities[0] === 'text';
+        }
         // Only a typed turn the transport accepted becomes earlier dialogue.
         const typed = readTypedUserTurn(event);
         if (typed) completedTurns.push({ role: 'user', text: typed });
@@ -395,6 +407,10 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
         const { pcm } = admission;
         let output: PcmMedia | null = null;
         let hostedImageInput = false;
+        type ImageAdmission = 'accepted' | 'closed' | 'interrupted' | Readonly<{ code: string }>;
+        // The media connection serializes control writes. An image write stays
+        // open until the bridge admits that item or the socket closes.
+        let pendingImage: Readonly<{ eventId: string; settle(admission: ImageAdmission): void }> | null = null;
         const driver = createOpenAiPcmDriver({
           endpoint: pcm.endpoint,
           platform: pcm.platform,
@@ -427,6 +443,17 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
                 ...handlers,
                 onControl(event) {
                   const frame = record(event);
+                  if (pendingImage && frame) {
+                    if (frame.type === 'conversation.item.created' && frame.client_event_id === pendingImage.eventId) {
+                      pendingImage.settle('accepted');
+                      return;
+                    }
+                    const error = frame.type === 'error' ? record(frame.error) : null;
+                    if (error?.event_id === pendingImage.eventId && typeof error.code === 'string') {
+                      pendingImage.settle({ code: error.code });
+                      return;
+                    }
+                  }
                   if (admission.kind === 'hosted' && frame?.type === 'session.created') {
                     const declaration = record(frame.session);
                     hostedImageInput = declaration?.happier_image_tool_results === true;
@@ -442,7 +469,12 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
                   }
                   handlers.onTransport(event);
                 },
-                onRemoteClose(...args) { ended(); hostText.cancel(); handlers.onRemoteClose(...args); },
+                onRemoteClose(...args) {
+                  ended();
+                  pendingImage?.settle('closed');
+                  hostText.cancel();
+                  handlers.onRemoteClose(...args);
+                },
               });
               try {
                 await opening;
@@ -457,10 +489,30 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
             },
             onReceived(event) { rememberControl(record(event)); },
             async sendControl(event) {
-              await driver.sendControl(event);
-              rememberTypedTurn(event);
+              const frame = admission.kind === 'hosted' ? record(event) : null;
+              const eventId = frame?.type === 'conversation.item.create' && typeof frame.event_id === 'string'
+                ? frame.event_id : null;
+              if (eventId === null) {
+                await driver.sendControl(event);
+              } else {
+                const accepted = new Promise<ImageAdmission>(settle => { pendingImage = { eventId, settle }; });
+                try {
+                  await driver.sendControl(event);
+                  const result = await accepted;
+                  if (result === 'closed') throw new Error('voice_connection_not_open');
+                  if (result === 'interrupted') throw Object.assign(new Error('turn_aborted'), { code: 'turn_aborted' });
+                  if (result !== 'accepted') throw Object.assign(new Error(result.code), { ...result, effectAttempted: false });
+                } finally {
+                  pendingImage = null;
+                }
+              }
+              rememberSentControl(event);
             },
-            async close(reason) { hostText.cancel(); await driver.close(reason); },
+            async close(reason) {
+              pendingImage?.settle('closed');
+              hostText.cancel();
+              await driver.close(reason);
+            },
           },
           input: { sampleRate: 24_000, chunkMs: 100 },
           output: { sampleRate: 24_000 },
@@ -471,8 +523,11 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
         const route: ImageRoute | null = admission.kind === 'hosted'
           ? { carrier: 'hosted', destination: 'Happier Voice · Gemini' }
           : admission.imageDestination ? { carrier: 'user_item', destination: admission.imageDestination } : null;
-        activeImageRoute = { attemptId, read: () => connection.state() === 'open'
-          && (admission.kind !== 'hosted' || hostedImageInput) ? route : null };
+        activeImageRoute = {
+          attemptId,
+          read: () => connection.state() === 'open' && (admission.kind !== 'hosted' || hostedImageInput) ? route : null,
+          interruptPendingAdmission: () => pendingImage?.settle('interrupted'),
+        };
         return connection;
       }
       const sessionUpdate = createOpenAiToolSessionUpdate(toOpenAiToolDefinitions(tools));
@@ -485,7 +540,7 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
         control: {
           label: 'oai-events',
           onReceived: event => rememberControl(record(event)),
-          onSent: rememberTypedTurn,
+          onSent: rememberSentControl,
           async onOpen({ sendJson }) {
             await sendJson(sessionUpdate);
             for (const turn of earlierTurns()) await sendJson(encodeOpenAiRealtimeClientEvent(encodeOpenAiRealtimeTextTurn(turn)));
@@ -511,7 +566,7 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
         return imageItem ? [output, imageItem] : [output];
       }));
     },
-    encodeToolContinuation: createReply,
+    encodeToolContinuation: () => createReply(),
     // Cancel first, then reconcile the provider's buffered output or history.
     encodePostCancelControls: (playback) => {
       if (activePcmAttemptId !== null) {
@@ -536,23 +591,37 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
     })]),
     readImageTurnDestination: () => activeImageRoute?.read()?.destination ?? null,
     ...(mode === 'hosted' ? {
+      // Stop releases the local admission wait before writing the wire cancellation.
+      beforeInterrupt: () => activeImageRoute?.interruptPendingAdmission?.(),
+      encodeClearSharedImage: () => encodeHostedVoiceVisualControl({ type: 'conversation.image.clear' }),
       playHostText: async (input: Parameters<VoiceHostTextPlayback>[0]): ReturnType<VoiceHostTextPlayback> => !answeringTypedTurn && hostedHostText ? await hostedHostText.play(input)
         : { status: 'unavailable', code: 'host_text_playback_unavailable' },
     } : {}),
     encodeTextTurn: (text, images, turn) => {
-      const route = images?.length ? activeImageRoute?.read() : null;
+      const route = images?.length ? activeImageRoute?.read() ?? null : null;
       if (images?.length && !route) return [];
       // Only a person's typed words belong to replay. Spoken picture guidance follows the image.
-      const imageContext = route?.carrier === 'user_item' && !turn?.typedByPerson;
-      const item = imageContext ? encodeUserTurnItem('', images, text) : encodeUserTurnItem(text, images);
+      const imageContext = route !== null && !turn?.typedByPerson;
+      const item = encodeUserTurnItem(imageContext ? '' : text, images, imageContext ? text : undefined, {
+        ...(route?.carrier === 'hosted' ? { eventId: `happier-image-${++nextHostedImageEventId}` } : {}),
+        ...(mode === 'hosted' && turn?.continuesPersonTurn ? { continuation: true } : {}),
+      });
       if (!item) return [];
-      answeringTypedTurn = typedTurnsAnswerInText && turn?.typedByPerson === true;
-      return Object.freeze([item, createReply()]);
+      const answerInText = typedTurnsAnswerInText && turn?.typedByPerson === true;
+      // Hosted changes the live reply mode when it sends the response control.
+      // A refused picture must leave the current spoken response intact.
+      if (mode === 'external') answeringTypedTurn = answerInText;
+      return Object.freeze([item, createReply(answerInText)]);
     },
   });
 }
 
-function encodeUserTurnItem(text: string, images?: readonly VoiceMediaImagePart[], imageContext?: string): VoiceRealtimeJsonValue | null {
+function encodeUserTurnItem(
+  text: string,
+  images?: readonly VoiceMediaImagePart[],
+  imageContext?: string,
+  hosted?: Readonly<{ eventId?: string; continuation?: true }>,
+): VoiceRealtimeJsonValue | null {
   const content: ({ type: 'input_text'; text: string } | { type: 'input_image'; image_url: string })[] = [];
   if (text || !images?.length) content.push({ type: 'input_text', text });
   for (const image of images ?? []) {
@@ -565,7 +634,12 @@ function encodeUserTurnItem(text: string, images?: readonly VoiceMediaImagePart[
     }
   }
   if (imageContext) content.push({ type: 'input_text', text: imageContext });
-  return encodeOpenAiRealtimeClientEvent({ type: 'conversation.item.create', item: { type: 'message', role: 'user', content } });
+  const event = {
+    type: 'conversation.item.create',
+    ...(hosted?.eventId ? { event_id: hosted.eventId } : {}),
+    item: { type: 'message', role: 'user', content, ...(hosted?.continuation ? { happier_continuation: true } : {}) },
+  };
+  return hosted?.continuation ? encodeHostedVoiceVisualControl(event) : encodeOpenAiRealtimeClientEvent(event);
 }
 
 /** Hosted Voice addresses pictures in 0..1000 per side, for what it reads and for what it clicks. */
@@ -627,7 +701,7 @@ function readTypedUserTurn(event: unknown): string | null {
   const value = record(event);
   const item = record(value?.item);
   if (value?.type !== 'conversation.item.create' || item?.type !== 'message' || item.role !== 'user'
-    || !Array.isArray(item.content)) return null;
+    || item.happier_continuation === true || !Array.isArray(item.content)) return null;
   // A leading image identifies transient picture context. Capture IDs, marks and
   // tool captions follow that image, while typed words precede any attachment.
   const first = record(item.content[0]);

@@ -192,9 +192,22 @@ describe('OpenAI Realtime runtime contribution', () => {
           ] }));
           expect(decoded).toContainEqual({ type: 'assistant_output_stopped', responseId: 'reply' });
         });
-        const speaking = leaf.playHostText!({ text: 'Shall I send it?', signal });
+        const picture = { kind: 'image', mimeType: 'image/png', bytes: new Uint8Array([9]) } as const;
         if (reason === 'initial') {
-          const forced = JSON.parse(String((await once(socket, 'message'))[0])).item;
+          const [typedPicture] = leaf.encodeTextTurn('What is here?', [picture], { typedByPerson: true });
+          const pictureFrame = once(socket, 'message');
+          const refused = expect(driver.sendControl(typedPicture)).rejects.toMatchObject({
+            code: 'voice_image_turn_started', effectAttempted: false,
+          });
+          const { event_id: eventId } = JSON.parse(String((await pictureFrame)[0]));
+          socket.send(JSON.stringify({ type: 'error', error: { event_id: eventId, code: 'voice_image_turn_started' } }));
+          await refused;
+
+          const readoutFrame = once(socket, 'message');
+          const speaking = leaf.playHostText!({ text: 'Shall I send it?', signal });
+          const forced = await Promise.race([
+            readoutFrame.then(([data]) => JSON.parse(String(data)).item), speaking,
+          ]);
           expect(forced).toMatchObject({ type: 'force_message', content: [{ type: 'output_text', text: 'Shall I send it?' }] });
           for (const event of [
             { type: 'response.created', event_id: 'exact-1', response: { id: 'exact' } },
@@ -205,21 +218,29 @@ describe('OpenAI Realtime runtime contribution', () => {
             { type: 'response.done', event_id: 'exact-4', response: { id: 'exact', status: 'completed', output: [] } },
           ]) socket.send(JSON.stringify(event));
           expect(await speaking).toEqual({ status: 'completed' });
-        } else expect(await speaking).toMatchObject({ status: 'unavailable' });
-        const picture = { kind: 'image', mimeType: 'image/png', bytes: new Uint8Array([9]) } as const;
+        } else {
+          await expect(leaf.playHostText!({ text: 'Shall I send it?', signal })).resolves.toMatchObject({ status: 'unavailable' });
+        }
         if (reason === 'initial') {
           expect(leaf.readImageTurnDestination?.()).toBeTruthy();
           const events = leaf.encodeTextTurn('What is here?', [picture]);
           const wire = once(socket, 'message');
-          await driver.sendControl(events[0]);
-          expect(JSON.parse(String((await wire)[0]))).toEqual({ type: 'conversation.item.create', item: {
+          const sentImage = driver.sendControl(events[0]);
+          const [imageFrame] = await wire;
+          const imageEvent = JSON.parse(String(imageFrame));
+          expect(imageEvent).toEqual({ type: 'conversation.item.create', event_id: expect.any(String), item: {
             type: 'message', role: 'user',
-            content: [{ type: 'input_text', text: 'What is here?' }, { type: 'input_image', image_url: 'data:image/png;base64,CQ==' }],
+            content: [{ type: 'input_image', image_url: 'data:image/png;base64,CQ==' }, { type: 'input_text', text: 'What is here?' }],
           } });
+          socket.send(JSON.stringify({ type: 'conversation.item.created', client_event_id: imageEvent.event_id }));
+          await sentImage;
           expect(events[1]).toEqual({ type: 'response.create' });
           // Only words the person typed answer in text. The picture sent along with speech stays spoken, and so do its tools.
           const textReply = { type: 'response.create', response: { output_modalities: ['text'] } };
-          expect(leaf.encodeTextTurn('What is here?', [picture], { typedByPerson: true })[1]).toEqual(textReply);
+          const [typedItem, reply] = leaf.encodeTextTurn('Run the checks.', undefined, { typedByPerson: true });
+          expect(reply).toEqual(textReply);
+          await driver.sendControl(typedItem);
+          await driver.sendControl(reply);
           expect(leaf.encodeToolContinuation('typed')).toEqual(textReply);
           leaf.protocol.decodeControl({ type: 'input_audio_buffer.committed', event_id: 'spoken', item_id: 'spoken' });
           expect(leaf.encodeTextTurn('', [picture])[1]).toEqual({ type: 'response.create' });

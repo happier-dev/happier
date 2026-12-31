@@ -25,7 +25,7 @@ import {
   type VoiceSessionSnapshot,
 } from '@/voice/session/types';
 import type { VoiceConnectionCloseReason } from '@/voice/runtime/connection/VoiceRealtimeConnection';
-import type { VoiceToolFollowUp } from '@/voice/runtime/controller/VoiceConversationController';
+import type { VoiceConversationClientControlInput, VoiceToolFollowUp } from '@/voice/runtime/controller/VoiceConversationController';
 import { VOICE_FINISH_AFTER_READOUT_INSTRUCTION } from '@/voice/context/spokenActionOutcome';
 import { cleanupBoundAgentSessionRealtimeService } from '@/voice/runtime/agentRealtime/createAgentSessionRealtimeService';
 import type {
@@ -43,7 +43,7 @@ import { translateVoiceReadiness } from '@/voice/settings/panels/voiceProviderRe
 import { speakDeviceText } from '@/voice/local/speakDeviceText';
 import { VOICE_RUNTIME_CONFIG_DEFAULTS } from '@/voice/runtime/voiceRuntimeConfigDefaults';
 import { markVoiceConversationAssistantTurnInterrupted } from '@/voice/transcript/voiceTurnInterruption';
-import { appendVoiceConversationNoteText, isCanonicalVoiceTranscriptPersistenceEvent } from '@/voice/transcript/voiceConversationTranscript';
+import { appendVoiceServiceContinuationNotice, isCanonicalVoiceTranscriptPersistenceEvent } from '@/voice/transcript/voiceConversationTranscript';
 import { isPermissionDeniedMicrophoneError } from '@/utils/platform/microphonePermissions';
 import { randomUUID } from '@/platform/randomUUID';
 import type { VoiceVisualFeatureRegistration } from '@/voice/visual/registerVoiceVisualFeature';
@@ -502,10 +502,7 @@ export function createBundledRealtimeProviderRuntime(
       || attempt.releasePromise || !transcript?.conversationSessionId || activeTranscriptAttempt !== transcript
       || !replay?.hadEarlierWords || replay.replayed || attempt.retainedConversationAvailable) return;
     attempt.replayNoteRecorded = true;
-    appendVoiceConversationNoteText({
-      conversationSessionId: transcript.conversationSessionId,
-      text: t('voiceSurface.earlierConversationUnavailable', { service: config.providerTitle }),
-    });
+    appendVoiceServiceContinuationNotice(transcript.conversationSessionId, config.providerTitle);
   };
   const protocol: VoiceRealtimeProtocolAdapter = Object.freeze({
     ...config.protocol,
@@ -1654,8 +1651,16 @@ export function createBundledRealtimeProviderRuntime(
           binding.ready = feature;
           if (!feature?.available || signal.aborted || visualConnection !== binding) return;
           let lastContext: string | null = null;
+          let lastShare: AbortSignal | undefined;
           const publish = () => {
             if (signal.aborted || visualConnection !== binding || connection.state() !== 'open') return;
+            if (config.encodeClearSharedImage) {
+              const share = (feature.readComputerShare() ?? feature.readVoiceVisualSelection(attemptId))?.signal;
+              if (lastShare && lastShare !== share) {
+                fireAndForget(connection.sendControl(config.encodeClearSharedImage()), { tag: 'VoiceConversation.sharedContext' });
+              }
+              lastShare = share;
+            }
             const next = feature.readSharedContext();
             if (next === lastContext) return;
             lastContext = next;
@@ -1747,16 +1752,31 @@ export function createBundledRealtimeProviderRuntime(
 
   const toolNamesByResponseId = new Map<string, readonly string[]>();
   const answeringListeners = new Set<() => void>();
+  let activePictureAdmission: Promise<void> | null = null;
+  const isAnswering = () => activePictureAdmission !== null || runtime?.isAnswering() === true;
   const publishAnswering = () => {
     const attemptId = runtime!.getOwnedAttemptId();
     const attempt = attemptId === null ? undefined : resourceAttempts.get(attemptId);
-    const answering = runtime!.isAnswering();
+    const answering = isAnswering();
     const silentSince = runtime!.silentSince();
     if (!attempt || attempt.answering === answering && attempt.silentSince === silentSince) return;
     attempt.answering = answering;
     attempt.silentSince = silentSince;
     for (const listener of [...answeringListeners]) listener();
   };
+  async function waitForPictureAdmission(write: Promise<void>): Promise<void> {
+    activePictureAdmission = write;
+    publishAnswering();
+    try {
+      await write;
+    } finally {
+      if (activePictureAdmission === write) {
+        activePictureAdmission = null;
+        publishAnswering();
+      }
+    }
+  }
+
   const projectAdapterSnapshot = (snapshot: unknown) => {
     const attemptId = runtime?.getOwnedAttemptId();
     const projected = {
@@ -1767,8 +1787,9 @@ export function createBundledRealtimeProviderRuntime(
       inUseVoice: attemptId != null ? resourceAttempts.get(attemptId)?.inUseVoice : undefined,
       preparedInstructionsFor: attemptId != null ? resourceAttempts.get(attemptId)?.preparedInstructionsFor : undefined,
     };
-    // The machine follows sound; between sounds the reply being made is what Voice is doing.
-    if (projected.status === 'connected' && projected.mode === 'idle' && runtime?.isAnswering()) projected.mode = 'thinking';
+    // A picture awaiting admission is a cancellable turn even while the open mic is listening.
+    if (projected.status === 'connected' && projected.mode !== 'speaking'
+      && (activePictureAdmission !== null || (projected.mode === 'idle' && isAnswering()))) projected.mode = 'thinking';
     // Then it is the person's turn, when their microphone is open. An Agent's own call never reports when it speaks.
     else if (projected.status === 'connected' && projected.mode === 'idle' && attemptId != null
       && !projected.presentationState && projected.micMuted !== true && !isPrivateEntryOpen()
@@ -1792,19 +1813,23 @@ export function createBundledRealtimeProviderRuntime(
     };
   };
 
-  const sendEvents = async (events: readonly VoiceRealtimeJsonValue[], turnOrigin?: SpokenActionTurnOrigin, opensResponse = true, resumesPersonTurn = false): Promise<void> => {
+  const sendEvents = async (events: readonly VoiceRealtimeJsonValue[], turn?: VoiceConversationClientControlInput): Promise<void> => {
     for (const [index, event] of events.entries()) {
-      const sent = await runtime!.sendClientControl(event, turnOrigin && index === 0 ? { turnOrigin, opensResponse, resumesPersonTurn } : undefined).catch((error: unknown) => {
-        // Native SDK exceptions are not a public diagnostic channel. The
-        // failed promise alone cannot prove whether bytes reached the provider,
-        // so retain an ordinary unknown-outcome failure, not before-effect custody.
+      const sent = await runtime!.sendClientControl(event, index === 0 ? turn : undefined).catch((error: unknown) => {
+        // Only explicit provider refusals carry a definite pre-effect outcome.
         const code = readSafeVoiceRuntimeFailureCode(error);
-        if (code) throw Object.assign(new Error(code), { code });
+        if (code) throw Object.assign(new Error(code), { code,
+          ...(readRejectedImageInput(error) ? { effectAttempted: false } : {}) });
         throw new Error('voice_service_unavailable');
       });
       if (sent.status !== 'sent') throw new Error('voice_service_unavailable');
     }
   };
+
+  function readRejectedImageInput(error: unknown): string | null {
+    return error instanceof Error && 'effectAttempted' in error && error.effectAttempted === false
+      ? readSafeVoiceRuntimeFailureCode(error) : null;
+  }
 
   const interruptActiveResponse = async (
     playback?: Parameters<NonNullable<BundledRealtimeProviderRuntimeConfig['encodePostCancelControls']>>[0],
@@ -1875,7 +1900,7 @@ export function createBundledRealtimeProviderRuntime(
     if (isPrivateEntryOpen()) return true;
     const destination = config.readImageTurnDestination?.();
     const binding = visualConnection;
-    if (!binding?.feature || binding.connection !== connection || signal.aborted) return false;
+    if (!destination || !binding?.feature || binding.connection !== connection || signal.aborted) return false;
 
     const turn = new AbortController();
     spokenObservation?.abort();
@@ -1885,9 +1910,7 @@ export function createBundledRealtimeProviderRuntime(
     try {
       const observation = await binding.feature.then(feature => {
         if (!feature?.available || turn.signal.aborted) return null;
-        if (destination) return feature.prepareSharedSpokenTurn(randomUUID(), destination, turn.signal, undefined, reason);
-        return feature.readSharedObservation('Shared visual source')
-          ? { status: 'refused', code: 'observation_unavailable' } as const : null;
+        return feature.prepareSharedSpokenTurn(randomUUID(), destination, turn.signal, undefined, reason);
       }).catch(error => {
         fireAndForget(Promise.reject(error), { tag: 'VoiceConversation.spokenObservation', logError: false });
         return { status: 'refused', code: 'observation_unavailable' } as const;
@@ -1908,14 +1931,25 @@ export function createBundledRealtimeProviderRuntime(
       // The provider's multimodal encoder places user input first, before any response controls.
       const pictureGuidance = observation.result.images
         .flatMap(image => image.annotation?.guidance ?? []).join('\n');
-      const pictures = config.encodeTextTurn(pictureGuidance, observation.result.images);
+      const [picture, ...response] = config.encodeTextTurn(pictureGuidance, observation.result.images);
+      if (!picture) return false;
+      try {
+        const write = connection.sendControl(picture);
+        await (providerId === HAPPIER_HOSTED_VOICE_PROVIDER_ID ? waitForPictureAdmission(write) : write);
+      } catch (error) {
+        if (cancelled()) return true;
+        const refusal = readRejectedImageInput(error);
+        if (!refusal) throw error;
+        noteOnLiveCall(refusal);
+        return false;
+      }
+      if (cancelled()) return true;
+      observation.result.source.didSendImage?.();
       // Only a reply that is really asked for may take its place before the person's next words.
       runtime!.noteResponseRequested();
-      if (pictures.length === 0) return false;
-      for (const [index, event] of pictures.entries()) {
+      for (const event of response) {
         if (cancelled()) return true;
         await connection.sendControl(event);
-        if (index === 0) observation.result.source.didSendImage?.();
       }
       return true;
     } finally {
@@ -2191,7 +2225,7 @@ export function createBundledRealtimeProviderRuntime(
   };
 
   const sendContextEvents = (events: readonly VoiceRealtimeJsonValue[], opensResponse: boolean, resumesPersonTurn = false): void => {
-    void sendEvents(events, 'synthetic', opensResponse, resumesPersonTurn).catch(async () => {
+    void sendEvents(events, { turnOrigin: 'synthetic', opensResponse, resumesPersonTurn }).catch(async () => {
       await runtime!.fail('voice_context_update_failed').catch(() => {});
     });
   };
@@ -2245,9 +2279,10 @@ export function createBundledRealtimeProviderRuntime(
           waitingRequests.splice(waitingRequests.indexOf(next), 1);
           continue;
         }
-        const [first, ...rest] = afterReadout ? config.encodeTextTurn(VOICE_FINISH_AFTER_READOUT_INSTRUCTION)
+        const continuation = { continuesPersonTurn: true } as const;
+        const [first, ...rest] = afterReadout ? config.encodeTextTurn(VOICE_FINISH_AFTER_READOUT_INSTRUCTION, undefined, continuation)
           : result.isOvertaken() && !isAwaitingSessionReplyOnCurrentTurn?.()
-            ? config.encodeTextTurn(askToFinishRequest(toolNames)) : [config.encodeToolContinuation(responseId)];
+            ? config.encodeTextTurn(askToFinishRequest(toolNames), undefined, continuation) : [config.encodeToolContinuation(responseId)];
         if (afterReadout) result.noteTold();
         void runtime!.sendClientControl(first!, { turnOrigin, continuation: true, personTurnSeq, followUp: result }).then(() => sendEvents(rest))
           .catch(async () => { await runtime!.fail('voice_tool_result_delivery_unrecoverable').catch(() => {}); });
@@ -2295,7 +2330,10 @@ export function createBundledRealtimeProviderRuntime(
         }), { tag: 'VoiceConversation.exactAnnouncement' });
         return;
       }
-      const events = [...(next.context === undefined ? [] : config.encodeContextUpdate(next.context)), ...config.encodeTextTurn(text)];
+      const events = [
+        ...(next.context === undefined ? [] : config.encodeContextUpdate(next.context)),
+        ...config.encodeTextTurn(text, undefined, continuesPersonTurn ? { continuesPersonTurn: true } : undefined),
+      ];
       if (events.length === 0) continue;
       sendContextEvents(events, true, continuesPersonTurn);
       return;
@@ -2552,9 +2590,18 @@ export function createBundledRealtimeProviderRuntime(
         // rejection when there was nothing waiting on this barrier.
         void acceptanceBarrier.catch(() => {});
         activeTypedTurnAcceptanceBarrier = acceptanceBarrier;
+        const imageAdmission = providerId === HAPPIER_HOSTED_VOICE_PROVIDER_ID && !!images?.length;
+        const replyControls = events.slice(1);
+        const typedTurn: VoiceConversationClientControlInput = { turnOrigin: 'person', reconnectReplyControls: replyControls };
         try {
           assertCurrentMedia();
-          await sendEvents(events.slice(0, 1), 'person');
+          const write = sendEvents(events.slice(0, 1), imageAdmission ? undefined : typedTurn);
+          await (imageAdmission ? waitForPictureAdmission(write) : write).catch(error => {
+            if (imageAdmission && readRejectedImageInput(error)) {
+              throw createVoiceTextTurnRejectedBeforeEffectError(error, 'provider_rejected_before_acceptance');
+            }
+            throw error;
+          });
           if (images?.length) media?.didSendImage?.();
           if (host.resolveConversationSessionId(controlSessionId, providerId) !== conversationSessionId) {
             throw new Error('voice_transcript_carrier_changed');
@@ -2583,7 +2630,7 @@ export function createBundledRealtimeProviderRuntime(
           ) {
             throw new Error('voice_transcript_attempt_ownership_mismatch');
           }
-          await sendEvents(events.slice(1));
+          await sendEvents(replyControls, imageAdmission ? typedTurn : undefined);
         } catch (error) {
           rejectAcceptanceBarrier(error);
           throw error;

@@ -35,7 +35,7 @@ import {
     type RuntimeTurnPolicyController,
     type RuntimeTurnStatus,
 } from '@/voice/runtime/input/createRuntimeTurnPolicyController';
-import type { VoiceMachineErrorKind } from '@/voice/runtime/machine/voiceConversationRuntimeTypes';
+import type { VoiceMachineError, VoiceMachineErrorKind } from '@/voice/runtime/machine/voiceConversationRuntimeTypes';
 import type { SttController, SttSink } from '@/voice/input/sttController';
 import { presentVoiceCaptureRecovery } from '@/voice/runtime/machine/voiceConversationRuntimeHelpers';
 import { isVoiceBargeInEnabled, resolveLocalVoiceAdapterSettings } from '@/voice/local/localVoiceSettings';
@@ -61,7 +61,7 @@ export type LocalVoiceCaptureProvider = RuntimeTurnCaptureProvider;
 
 export type StopLocalVoiceCaptureResult =
     | Readonly<{ provider: 'recorded_audio'; uri: string | null }>
-    | Readonly<{ provider: 'device' | 'local_neural'; text: string; continueHandsFree: boolean }>;
+    | Readonly<{ provider: 'device' | 'local_neural'; text: string; continueHandsFree: boolean; error?: VoiceMachineError }>;
 
 export type LocalVoiceCaptureOwner = Readonly<{
     /** Whether the session still owns active microphone input. */
@@ -100,6 +100,7 @@ export type LocalVoiceCaptureOwner = Readonly<{
     stopCapture: (args: Readonly<{
         sessionId: string;
         provider: LocalVoiceCaptureProvider;
+        capturePurpose?: 'dictation' | 'conversation';
     }>) => Promise<StopLocalVoiceCaptureResult>;
     stopEndpointDrivenCapture: (args: Readonly<{
         adaptiveConfig: Parameters<RuntimeTurnPolicyController['resolveStoppedCaptureAction']>[0]['adaptiveConfig'];
@@ -731,12 +732,16 @@ export function createLocalVoiceCaptureOwner(
     const stopSttController = async (
         controller: SttController,
         isCurrent: () => boolean,
-    ): Promise<Readonly<{ finalText: string; failed: boolean }>> => {
+        capturePurpose?: 'dictation' | 'conversation',
+    ): Promise<Readonly<{ finalText: string; failed: boolean; error?: VoiceMachineError }>> => {
         if (isCurrent()) activeCaptureStarted = false;
         const result = await controller.stop();
         if (isCurrent()) clearPartialTranscript();
         if ('error' in result) {
             if (isCurrent()) {
+                if (capturePurpose === 'dictation' && result.settledText) {
+                    return { finalText: result.settledText, failed: true, error: result.error };
+                }
                 await failActiveCapture(result.error);
             }
             return { finalText: '', failed: true };
@@ -1034,7 +1039,7 @@ export function createLocalVoiceCaptureOwner(
                 pruneRetiredSttControllers();
             }
         },
-        stopCapture: async ({ sessionId, provider }) => {
+        stopCapture: async ({ sessionId, provider, capturePurpose }) => {
             const normalizedSessionId = normalizeSessionId(sessionId) ?? sessionId;
             const generation = captureLifecycleGeneration;
             clearMicPlateauWatchdog();
@@ -1051,8 +1056,7 @@ export function createLocalVoiceCaptureOwner(
                         provider,
                         sessionId: normalizedSessionId,
                     });
-                    const { finalText, failed } = await stopSttController(controller, isCurrent);
-                    const text = finalText;
+                    const { finalText, failed, error } = await stopSttController(controller, isCurrent, capturePurpose);
                     if (isCurrent()) {
                         activeCaptureProvider = null;
                         activeCaptureSessionId = null;
@@ -1060,8 +1064,9 @@ export function createLocalVoiceCaptureOwner(
                     }
                     return {
                         provider,
-                        text,
+                        text: finalText,
                         continueHandsFree: !failed && continueHandsFree,
+                        ...(error ? { error } : {}),
                     } as const;
                 }
                 case 'local_neural': {

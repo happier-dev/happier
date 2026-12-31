@@ -14,9 +14,12 @@ import { createNativeVoicePcmCaptureHarness } from '@/dev/testkit/harness/native
 
 import { createVoiceDictationController } from './VoiceDictationController';
 
+import { createBrowserAudioRecorderMediaDevices } from '@/dev/testkit/harness/browserAudioRecorder';
+
 const nativeBoundary = vi.hoisted(() => ({
     coordinator: null as VoiceAudioSessionCoordinator | null,
     listeners: {} as Record<string, (event: unknown) => void>,
+    platform: 'ios' as 'ios' | 'android' | 'web',
     recognizerStart: vi.fn(),
     recognizerStop: vi.fn(),
 }));
@@ -35,8 +38,8 @@ vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
     return createReactNativeWebMock({
         Platform: {
-            OS: 'ios',
-            Version: '18.0',
+            get OS() { return nativeBoundary.platform; },
+            get Version() { return nativeBoundary.platform === 'android' ? 33 : '18.0'; },
         },
     });
 });
@@ -181,7 +184,7 @@ function createDeviceDictationHarness(
     }>> = [];
     const captureOwner = createLocalVoiceCaptureOwner({
         getSettings: () => ({}),
-        onCaptureError: vi.fn(),
+        onCaptureError: error => controller.reportCaptureError(error),
         onCaptureStarted: vi.fn(),
     }, {
         createDeviceSttController: (deps) => createDeviceSttController({
@@ -265,6 +268,7 @@ async function proveTerminalLifecycleAndRetry(input: Readonly<{
 
 describe('Dictation native audio lifecycle', () => {
     beforeEach(() => {
+        nativeBoundary.platform = 'ios';
         nativeBoundary.listeners = {};
         nativeBoundary.recognizerStart.mockReset();
         nativeBoundary.recognizerStop.mockReset();
@@ -289,6 +293,66 @@ describe('Dictation native audio lifecycle', () => {
         expect(dictation.recorderStop).toHaveBeenCalledTimes(8);
         expect(native.restore).toHaveBeenCalledTimes(8);
         await native.coordinator.dispose();
+    });
+
+    it.each(['stop', 'network'] as const)('inserts the settled Android Dictation text with a notice after %s', async terminal => {
+        nativeBoundary.platform = 'android';
+        const native = createNativeCoordinatorHarness();
+        nativeBoundary.coordinator = native.coordinator;
+        const { controller } = createDeviceDictationHarness(native.coordinator);
+        nativeBoundary.recognizerStop.mockImplementation(() => nativeBoundary.listeners.end?.({}));
+        try {
+            await expect(controller.toggle('dictation-session')).resolves.toEqual({ kind: 'started' });
+            nativeBoundary.listeners.result?.({ isFinal: true, results: [{ transcript: 'Send it to Cedar' }] });
+            nativeBoundary.listeners.result?.({ isFinal: false, results: [{ transcript: 'no, Willow' }] });
+            if (terminal === 'network') {
+                nativeBoundary.listeners.error?.({ error: 'network' });
+                nativeBoundary.listeners.end?.({});
+            }
+            await expect(controller.toggle('dictation-session')).resolves.toEqual({
+                kind: 'completed',
+                text: 'Send it to Cedar',
+            });
+            expect(controller.getSnapshot().failure).toMatchObject({ reason: 'provider_unavailable' });
+        } finally {
+            await controller.cancel('dictation-session');
+            await native.coordinator.dispose();
+        }
+    });
+
+    it.each(['ios', 'web'] as const)('keeps several settled Dictation segments across %s recognizer restarts', async platform => {
+        nativeBoundary.platform = platform;
+        if (platform === 'web') {
+            vi.stubGlobal('navigator', { mediaDevices: createBrowserAudioRecorderMediaDevices() });
+        }
+        const native = createNativeCoordinatorHarness();
+        nativeBoundary.coordinator = native.coordinator;
+        const { controller } = createDeviceDictationHarness(native.coordinator);
+        nativeBoundary.recognizerStop.mockImplementation(() => nativeBoundary.listeners.end?.({}));
+        const segments = [
+            'The first shipment arrived on Tuesday morning, and the receiving team checked the contents against the order before storing the boxes in the north warehouse.',
+            'On Wednesday the inventory team recorded the new stock and set aside the damaged cartons so the supplier could inspect them at the next scheduled visit.',
+            'Our delivery coordinator confirmed the Friday collection with the driver and sent a separate note to the people waiting for the replacement parts.',
+        ];
+        try {
+            await expect(controller.toggle('dictation-session')).resolves.toEqual({ kind: 'started' });
+            for (const [index, transcript] of segments.entries()) {
+                nativeBoundary.listeners.result?.({ isFinal: true, results: [{ transcript }] });
+                nativeBoundary.listeners.end?.({});
+                expect(nativeBoundary.recognizerStart).toHaveBeenCalledTimes(index + 2);
+            }
+            nativeBoundary.listeners.result?.({ isFinal: false, results: [{ transcript: 'One last thing' }] });
+            nativeBoundary.listeners.end?.({});
+            await expect(controller.toggle('dictation-session')).resolves.toEqual({
+                kind: 'completed',
+                text: segments.join(' '),
+            });
+            expect(controller.getSnapshot().failure).toMatchObject({ reason: 'provider_unavailable' });
+        } finally {
+            await controller.cancel('dictation-session');
+            await native.coordinator.dispose();
+            vi.unstubAllGlobals();
+        }
     });
 
     it('settles Device Dictation on current native terminal facts, ignores stale facts, releases, and retries', async () => {

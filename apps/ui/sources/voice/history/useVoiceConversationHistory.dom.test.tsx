@@ -291,8 +291,8 @@ describe.each([true, false])('Voice conversation History discovery (filtered lis
                 // Unrelated summary windows advance within this Voice page, without a Load more gesture.
                 expect(state.current?.conversations.map(row => row.address.sessionId)).toContain('older-voice');
                 expect(state.current?.conversations).toEqual(expect.arrayContaining([
-                    expect.objectContaining({ address: { serverId, sessionId: 'realtime-history' }, canContinue: false }),
-                    expect.objectContaining({ address: { serverId, sessionId: 'archived-realtime-history' }, canContinue: false }),
+                    expect.objectContaining({ address: { serverId, sessionId: 'realtime-history' }, canContinue: true }),
+                    expect.objectContaining({ address: { serverId, sessionId: 'archived-realtime-history' }, canContinue: true }),
                 ]));
             });
             expect(metadataReads.sort(), 'metadata reads after initial discovery').toEqual(['archived-realtime-history', 'other-hidden', 'realtime-history']);

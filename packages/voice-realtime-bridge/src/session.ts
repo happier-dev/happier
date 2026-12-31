@@ -2,7 +2,9 @@ import { randomUUID } from 'node:crypto';
 import { batchSpeechTextForSynthesis, createStreamingSpeechTextChunker, normalizeVoiceSpeechTextChunk, type VoiceSpeechTextState } from '@happier-dev/protocol/voice/speechText';
 import type { HostedVoiceConversationStopCause, HostedVoicePurpose } from '@happier-dev/protocol/voice/hostedVoice';
 import { VOICE_REALTIME_AWAITING_SESSION_REPLY } from '@happier-dev/protocol/voice/realtime/events';
-import { VOICE_ACTION_EXECUTE_TOOL_NAME } from '@happier-dev/protocol/voice/actions';
+import { materializeActionSpec } from '@happier-dev/protocol/actions/actionSpecNormalization';
+import { SESSION_MESSAGE_ACTION_SPECS } from '@happier-dev/protocol/actions/specs/session/messages';
+import { decodeVoiceActionRequestForSpec, VOICE_ACTION_EXECUTE_TOOL_NAME } from '@happier-dev/protocol/voice/actions';
 import { COMPUTER_NORMALIZED_COORDINATE_SPACE_V1 } from '@happier-dev/protocol/computer/v1';
 import WebSocket from 'ws';
 import { createIngressBudget, geminiHighImageResolution, type VoiceBridgeLimits } from './limits.js';
@@ -12,6 +14,7 @@ import { accumulateLlmUsage, createProviderUsage, providerBudgetRefusal, usedPro
 export type Providers = { stt: Stt; llm: Llm; tts: TtsSession | null };
 type ToolMessage = Extract<Message, { role: 'tool' }>;
 type MediaMessage = Extract<Message, { role: 'user' | 'tool' }>;
+type TurnMedia = Map<MediaMessage, { bytes: number; attachedTextBytes: number; imageTokens: number; queued: boolean }>;
 type Output = { id: string; message: Extract<Message, { role: 'assistant' }>; segments: { endMs?: number; text: string }[] };
 type Send = (type: string, fields?: object) => void;
 
@@ -67,6 +70,20 @@ function encodeToolArguments(call: ToolCall, nativeGemini: boolean): string {
   return args;
 }
 
+function readOrdinarySend(calls: readonly ToolCall[]): ToolCall | undefined {
+  const [call] = calls;
+  if (calls.length !== 1 || !call) return;
+  const [send] = SESSION_MESSAGE_ACTION_SPECS;
+  const action = decodeVoiceActionRequestForSpec(
+    { t: call.function.name, args: call.function.arguments },
+    materializeActionSpec(send),
+  );
+  if ('actionId' in action) {
+    const reply = record(action.input).reply;
+    if (reply === undefined || reply === 'none') return call;
+  }
+}
+
 // {"messages":,"tools":} is 22 ASCII bytes; used for exact byte-length context budgeting.
 const CONTEXT_ENVELOPE_OVERHEAD_BYTES = 22;
 
@@ -118,7 +135,8 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
   let stt: ReturnType<Stt> | undefined;
   let input: { id: string; speaking: boolean; committed: boolean; requested: boolean; partial: string } | undefined;
   const pendingTools = new Map<Message, {
-    responseId: string; calls: ToolCall[]; results: Map<string, ToolMessage>; requested: boolean; mediaRetired: boolean;
+    responseId: string; calls: ToolCall[]; results: Map<string, ToolMessage>; requested: boolean;
+    ordinarySend: ToolCall | undefined; media: TurnMedia;
   }>();
   let closed = false;
   let responseReady = false;
@@ -131,7 +149,8 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
   let uncommittedAudioBytes = 0;
   let pendingContextBytes = 0;
   let pendingHistoryStart = 0; // First queued history item charged to pendingContextBytes.
-  const turnMedia = new Map<MediaMessage, { bytes: number; attachedTextBytes: number; imageTokens: number; queued: boolean }>();
+  let turnMedia: TurnMedia = new Map();
+  let latestPersonQuestion: Message | undefined;
   const admitMessage = createIngressBudget(limits.maxMessagesPerSecond);
   const admitAudio = createIngressBudget(limits.maxAudioBytesPerSecond);
 
@@ -192,16 +211,26 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
       else delete message.parts;
     }
     turnMedia.clear();
+    turnMedia = new Map();
+  }
+
+  function beginPersonQuestion(message: Message, spoken = false) {
+    // A picture queued before the first spoken words still belongs to that question.
+    if (!spoken || ![...turnMedia].every(([item, media]) => item.role === 'user' && media.queued)) {
+      releaseTurnMedia();
+    }
+    latestPersonQuestion = message;
+  }
+
+  function hasPersonQuestionAfter(anchorIndex: number): boolean {
+    return latestPersonQuestion !== undefined && history.indexOf(latestPersonQuestion, anchorIndex + 1) !== -1;
   }
 
   function cancel(responseId?: string, includeQueued = false) {
     if (!responseId || responseId === active?.id) exactSpeech = undefined;
     const id = active?.id ?? playingResponseId;
-    const turnId = active?.id ?? [...pendingTools.values()].at(-1)?.responseId;
-    if (responseId ? responseId === turnId : turnId !== undefined || includeQueued) {
-      for (const group of pendingTools.values()) group.mediaRetired = true;
-      releaseTurnMedia();
-    }
+    const turnId = active?.id ?? [...pendingTools.values()].find(group => group.media === turnMedia)?.responseId;
+    if (responseId ? responseId === turnId : turnId !== undefined || includeQueued) releaseTurnMedia();
     if (!id || (responseId && responseId !== id)) return;
     active?.reserveInterruptedUsage();
     const abort = active?.abort;
@@ -232,19 +261,11 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
     const runningResults = new Map<Message, ToolMessage>();
     for (const [anchor, group] of pendingTools) {
       const historyIndex = history.indexOf(anchor) + 1;
-      const freshQuestion = history.slice(historyIndex).some(message => message.role === 'user');
+      const freshQuestion = hasPersonQuestionAfter(historyIndex - 1);
       const complete = group.results.size === group.calls.length;
       if (!complete) {
-        const [call] = group.calls;
-        let ordinarySend: ToolCall | undefined;
-        if (group.calls.length === 1 && call?.function.name === 'sendSessionMessage') {
-          try {
-            const reply = record(JSON.parse(call.function.arguments)).reply;
-            if (reply == null || reply === 'none') ordinarySend = call;
-          } catch { /* Invalid arguments still use the ordinary tool continuation. */ }
-        }
-        if (freshQuestion && ordinarySend) {
-          runningResults.set(anchor, toolResult(ordinarySend, 'Still running.'));
+        if (freshQuestion && group.ordinarySend) {
+          runningResults.set(anchor, toolResult(group.ordinarySend, 'Still running.'));
           group.requested = false;
           continue;
         }
@@ -341,7 +362,8 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
     if (hasSystem) messages.unshift({ role: 'system', content: session.instructions });
     responseReady = false;
     responseRequested = false;
-    for (const media of turnMedia.values()) media.queued = false;
+    const responseMedia = turnMedia;
+    for (const media of responseMedia.values()) media.queued = false;
     const exact = exactSpeech;
     exactSpeech = undefined;
     const textOnly = textOutputRequested && !exact;
@@ -472,7 +494,8 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
           if ('incomplete' in event) incomplete = event.incomplete;
           if ('finish' in event) finish = event.finish;
         }
-        if (answered || finishedSilently() || attempt === 2 || incomplete || signal.aborted || turn.awaitingUsage || providerBudgetRefusal(usage, budget)
+        if (answered || finishedSilently() || attempt === 2 || incomplete || signal.aborted || turn.awaitingUsage
+          || (hasMedia && responseMedia !== turnMedia) || providerBudgetRefusal(usage, budget)
           || (budget.maxTokens !== undefined && usedProviderTokens(usage) + inputTokens + outputTokens > budget.maxTokens)) break;
         const mediaRefusal = projectedMediaRefusal();
         if (mediaRefusal) {
@@ -508,7 +531,10 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
             return { ...part, text: spoken.text };
           });
         }
-        pendingTools.set(message, { responseId: id, calls, results: new Map(), requested: false, mediaRetired: false });
+        pendingTools.set(message, {
+          responseId: id, calls, results: new Map(), requested: false,
+          ordinarySend: readOrdinarySend(calls), media: responseMedia,
+        });
         active = undefined;
       } else if (!textOnly) {
         chunker.flush().forEach(queueSpeech);
@@ -557,7 +583,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
       if (active === turn) {
         active = undefined;
         // A picture of this turn still belongs to the reply after its tools.
-        if (!exactBeforeTool) releaseTurnMedia();
+        if (!exactBeforeTool && responseMedia === turnMedia) releaseTurnMedia();
       }
       if (responseRequested) void respond();
     }
@@ -605,6 +631,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
       }
       if (event.text) {
         const message = { role: 'user', content: event.text } as const;
+        beginPersonQuestion(message, true);
         if (!queueContextMessage(message)) return;
         responseReady = true;
       }
@@ -626,6 +653,8 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
     const messageParts = !dictation && event?.type === 'conversation.item.create'
       && item.type === 'message' && (item.role === 'user' || item.role === 'system' || item.role === 'assistant')
       && Array.isArray(item.content) ? item.content.map(record) : undefined;
+    const clientEventId = string(event?.event_id);
+    const sendInputError = (code: string) => send('error', { error: { code, ...(clientEventId && { event_id: clientEventId }) } });
     const textOnlyItem = messageParts?.every(part =>
       (part.type === 'input_text' || part.type === 'output_text') && typeof part.text === 'string'
     ) && messageParts.some(part => part.text !== '');
@@ -736,7 +765,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
             if (!group || !call || typeof item.output !== 'string') throw new Error();
             if (group.results.has(callId)) break;
             const message = toolResult(call, item.output);
-            if (item.image !== undefined && !group.mediaRetired) {
+            if (item.image !== undefined && group.media === turnMedia) {
               if (!gemini?.imageInput) {
                 send('error', { error: { code: 'voice_image_input_unavailable' } });
                 return;
@@ -754,22 +783,25 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
             if (group.requested) void respond();
           } else if (messageParts) {
             const parts = messageParts;
-            const hasImage = parts.some(part => part.type === 'input_image');
+            const firstImage = parts.findIndex(part => part.type === 'input_image');
+            const hasImage = firstImage !== -1;
             if (hasImage && (item.role !== 'user' || !gemini?.imageInput)) {
-              send('error', { error: { code: 'voice_image_input_unavailable' } });
+              sendInputError('voice_image_input_unavailable');
               return;
             }
             if (parts.some(part => part.type === 'input_audio')) {
-              send('error', { error: { code: 'voice_audio_input_unavailable' } });
+              sendInputError('voice_audio_input_unavailable');
               return;
             }
-            // Settled tools wait only for the next reply, which this turn asks for.
-            const toolsRunning = [...pendingTools.values()].some(group => group.results.size !== group.calls.length);
-            if (hasImage && (active || toolsRunning)) {
-              send('error', { error: { code: 'voice_image_turn_started' } });
+            // A leading picture is the visual context for the already committed spoken question.
+            const freshQuestion = item.role === 'user' && firstImage !== 0 && item.happier_continuation !== true;
+            if (hasImage && (active || [...pendingTools].some(([anchor, group]) =>
+              group.results.size !== group.calls.length
+              && (!group.ordinarySend || (!freshQuestion && !hasPersonQuestionAfter(history.indexOf(anchor)))),
+            ))) {
+              sendInputError('voice_image_turn_started');
               return;
             }
-            const firstImage = parts.findIndex(part => part.type === 'input_image');
             const spokenParts = firstImage < 0 ? parts : parts.slice(0, firstImage);
             const content = spokenParts.map(part => string(part.text)).filter(Boolean).join(' ');
             if (!content && !hasImage) throw new Error();
@@ -785,8 +817,10 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
                 return text ? [{ type: 'text', text }] : [];
               });
             }
+            if (freshQuestion) beginPersonQuestion(message);
             if (!queueContextMessage(message, attachedTextBytes)) return;
             if (item.role === 'user') responseReady = true;
+            if (hasImage && clientEventId) send('conversation.item.created', { client_event_id: clientEventId });
           } else if (item.type === 'force_message' && providers.tts && !dictation) {
             const text = Array.isArray(item.content) ? item.content.map(part => string(record(part).text)).join('') : '';
             const id = string(item.id);
@@ -796,6 +830,9 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
           } else throw new Error();
           break;
         }
+        case 'conversation.image.clear':
+          releaseTurnMedia();
+          break;
         case 'response.create': {
           textOutputRequested = readTextOutput(record(event.response).output_modalities) ?? sessionTextOutput;
           if (input?.committed) input.requested = true;
@@ -825,7 +862,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
           throw new Error();
       }
     } catch {
-      send('error', { error: { code: 'voice_invalid_event' } });
+      sendInputError('voice_invalid_event');
     }
   });
 

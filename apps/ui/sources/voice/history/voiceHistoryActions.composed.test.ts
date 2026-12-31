@@ -70,7 +70,7 @@ describe('History through the default Action composition', () => {
       serverId, expectedAccountId: account.scope.accountId };
     const listed = await executor.execute('ui.voice_global.conversations.list', {}, context);
     expect(listed, JSON.stringify(listed)).toMatchObject({ ok: true, result: { conversations: [{
-      address: { serverId, sessionId: session.id }, canContinue: false,
+      address: { serverId, sessionId: session.id }, canContinue: true,
     }] } });
     expect(isVoiceTranscriptHistorySession(storage.getState().sessions[session.id])).toBe(true);
     expect(metadataReads).toBe(1);
@@ -84,15 +84,15 @@ describe('History through the default Action composition', () => {
     expect(await executor.execute('ui.voice_global.conversations.list', {
       conversationSessionAddress: { serverId, sessionId: session.id },
     }, context)).toMatchObject({ ok: true, result: { conversations: [{
-      address: { serverId, sessionId: session.id }, canContinue: false,
+      address: { serverId, sessionId: session.id }, canContinue: true,
     }] } });
     expect(bodyReads).toBe(0);
     expect(metadataReads).toBe(1);
-    // Read-only history admission must not make the shared carrier a resumable call.
+    // Continue still needs a configured, ready service.
     const { executeVoiceConversationAction } = await import('@/sync/ops/actions/voiceConversationAction');
     expect(await executeVoiceConversationAction('ui.voice_global.continue_conversation', {
       conversationSessionAddress: { serverId, sessionId: session.id }, expectedAttempt: null,
-    }, { navigate: async () => undefined })).toMatchObject({ status: 'unavailable', code: 'session_unavailable' });
+    }, { navigate: async () => undefined })).toMatchObject({ status: 'unavailable', code: 'voice_start_unavailable' });
     expect(navigations).toHaveLength(1);
   });
   it('settles the initial search while its owner read is pending and publishes a failed read', async () => {

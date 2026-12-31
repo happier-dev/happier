@@ -1639,11 +1639,12 @@ it.each([
   { ok: false, output: '{"ok":false,"errorCode":"target_unavailable"}', readout: 'The message could not be sent.' },
 ])('answers a new question before relaying the pending send result once (ok: $ok)', async ({ ok, output, readout }) => {
   const requests: bridgeModule.Message[][] = [];
+  const args = { message: 'Send the message.', sessionTitle: null, reply: 'none' };
   const call = {
     id: 'send', providerId: 'provider-send', type: 'function' as const,
-    function: { name: 'sendSessionMessage', arguments: '{"reply":"none"}' },
+    function: { name: 'sendSessionMessage', arguments: JSON.stringify(args) },
   };
-  const providerParts = [{ functionCall: { id: call.providerId, name: call.function.name, args: { reply: 'none' } } }];
+  const providerParts = [{ functionCall: { id: call.providerId, name: call.function.name, args } }];
   const send = { ...user, item: { ...user.item, content: [{ type: 'input_text', text: 'Send the message.' }] } };
   const question = { ...user, item: { ...user.item, content: [{ type: 'input_text', text: 'What is the weather like?' }] } };
   const f = await fixture(10_000, false, {}, false, undefined, undefined, false, {
@@ -1706,6 +1707,115 @@ it.each([
       ...requests[1]!.slice(0, 2),
       { ...toolResult, content: output },
       { role: 'user', content: 'What is the weather like?' },
+    ]);
+  } finally {
+    client.ws.close();
+  }
+});
+
+it.each(['sendSessionMessage', 'action_execute'].flatMap(name =>
+  ['plain', 'picture', 'same turn', 'stop sharing'].map(next => ({ name, next })),
+))('scopes a picture across an open $name and the next $next', async ({ name, next }) => {
+  const requests: bridgeModule.Message[][] = [];
+  const input = { message: 'Please run the checks.', sessionTitle: null, reply: 'none' };
+  const args = name === 'action_execute' ? { actionId: 'session.message.send', input } : input;
+  const call = {
+    id: 'send', providerId: 'provider-send', type: 'function' as const,
+    function: { name, arguments: JSON.stringify(args) },
+  };
+  const f = await fixture(10_000, false, {}, false, undefined, undefined, false, {
+    async *mediaModel(messages) {
+      requests.push(structuredClone(messages));
+      if (requests.length === 1) yield { calls: [call], providerParts: [{ functionCall: { id: call.providerId, name, args } }] };
+      else yield { text: 'Here is the answer.' };
+      yield { usage: { input: 20, output: 5, cached: 0 } };
+    },
+  });
+  const imageQuestion = (eventId: string, text: string, image: typeof picture) => ({
+    ...user, event_id: eventId, item: { ...user.item, content: [{ type: 'input_text', text }, image] },
+  });
+  const imagesInRequest = (index: number) => requests[index]?.flatMap(message => message.role === 'user'
+    ? (message.parts ?? []).flatMap(part => part.type === 'image' ? [part.data] : [])
+    : message.role === 'tool' && message.image ? [message.image.data] : []);
+  const client = f.connect();
+  try {
+    await client.event('session.created');
+    client.send({ type: 'session.update', session: { tools: [{ type: 'function', name }] } });
+    client.send(imageQuestion('picture-a', 'Send this.', picture));
+    await client.event('conversation.item.created', event => event.client_event_id === 'picture-a');
+    client.send(create);
+    const sent = await client.event('response.done');
+    expect(sent.response.output).toEqual([expect.objectContaining({ type: 'function_call', call_id: call.id })]);
+    expect(imagesInRequest(0)).toEqual(['AA==']);
+
+    const toolOutput = {
+      type: 'conversation.item.create', item: { type: 'function_call_output', call_id: call.id, output: '{"ok":true}' },
+    };
+    if (next === 'plain' || next === 'picture') {
+      client.send(next === 'plain' ? user : imageQuestion('picture-b', 'What is in this picture?', {
+        ...picture, image_url: 'data:image/png;base64,AQ==',
+      }));
+      if (next === 'picture') await client.event('conversation.item.created', event => event.client_event_id === 'picture-b');
+    } else {
+      if (next === 'same turn') client.send({ ...user, item: { ...user.item, happier_continuation: true } });
+      if (next === 'stop sharing') client.send({ type: 'conversation.image.clear' });
+      client.send(next === 'same turn' ? toolOutput : { ...toolOutput, item: { ...toolOutput.item, image: picture } });
+    }
+    client.send(create);
+    await client.event('response.done', event => event.response.id !== sent.response.id);
+    expect(imagesInRequest(1)).toEqual(next === 'picture' ? ['AQ=='] : next === 'same turn' ? ['AA=='] : []);
+    expect(requests[1]?.filter(message => message.role === 'user').at(-1)?.content).toBe(
+      next === 'plain' ? user.item.content[0]?.text : next === 'picture' ? 'What is in this picture?' : next === 'same turn' ? user.item.content[0]?.text : 'Send this.',
+    );
+    expect(requests[1]?.filter(message => message.role === 'tool')).toEqual([
+      expect.objectContaining({ tool_call_id: call.id, providerId: call.providerId,
+        content: next === 'plain' || next === 'picture' ? 'Still running.' : toolOutput.item.output }),
+    ]);
+    if (next === 'plain' || next === 'picture') client.send(toolOutput);
+    client.send({ type: 'output_audio_buffer.clear' });
+    await client.event('output_audio_buffer.cleared');
+    expect(client.events.filter(event => event.type === 'response.created')).toHaveLength(2);
+    expect(requests).toHaveLength(2);
+  } finally {
+    client.ws.close();
+  }
+});
+
+it.each(['sendSessionMessage', 'action_execute'].flatMap(name =>
+  ['wait', 'return'].map(reply => ({ name, reply })),
+))('refuses the whole picture turn during a $name reply:$reply and accepts a retry after it settles', async ({ name, reply }) => {
+  const requests: bridgeModule.Message[][] = [];
+  const input = { message: 'Please run the checks.', sessionTitle: null, reply };
+  const args = name === 'action_execute' ? { actionId: 'session.message.send', input } : input;
+  const call = { id: 'send', function: { name, arguments: JSON.stringify(args) } };
+  const f = await fixture(10_000, false, {}, false, undefined, undefined, false, {
+    async *mediaModel(messages) {
+      requests.push(structuredClone(messages));
+      if (requests.length === 1) yield { calls: [call] };
+      else yield { text: 'Here is the answer.' };
+      yield { usage: { input: 20, output: 5, cached: 0 } };
+    },
+  });
+  const question = { ...user, item: { ...user.item, content: [{ type: 'input_text', text: 'What is in this picture?' }, picture] } };
+  const client = f.connect();
+  try {
+    await client.event('session.created');
+    client.send({ type: 'session.update', session: { tools: [{ type: 'function', name }] } });
+    client.send(user);
+    client.send(create);
+    const sent = await client.event('response.done');
+    client.send({ ...question, event_id: 'during-wait' });
+    expect((await client.event('error')).error).toMatchObject({ event_id: 'during-wait', code: 'voice_image_turn_started' });
+    expect(requests).toHaveLength(1);
+    client.send({ type: 'conversation.item.create', item: { type: 'function_call_output', call_id: call.id, output: '{"ok":true}' } });
+    client.send({ ...question, event_id: 'retry' });
+    await client.event('conversation.item.created', event => event.client_event_id === 'retry');
+    client.send(create);
+    await client.event('response.done', event => event.response.id !== sent.response.id);
+    expect(requests[1]?.filter(message => message.role === 'user' && message.content === 'What is in this picture?')).toEqual([
+      { role: 'user', content: 'What is in this picture?', parts: [
+        { type: 'text', text: 'What is in this picture?' }, { type: 'image', data: 'AA==', mimeType: 'image/png' },
+      ] },
     ]);
   } finally {
     client.ws.close();

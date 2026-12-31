@@ -19,7 +19,13 @@ class HostedVoiceSocket extends XaiVoiceWebSocket {
 
     override send(frame: string) {
         super.send(frame);
-        if (this.announcedSession || JSON.parse(frame).type !== 'session.update') return;
+        const event = JSON.parse(frame);
+        if (event.type === 'conversation.item.create' && typeof event.event_id === 'string'
+            && event.item?.type === 'message' && event.item.role === 'user'
+            && event.item.content?.some((part: { type: string }) => part.type === 'input_image')) {
+            this.emit('message', { data: JSON.stringify({ type: 'conversation.item.created', client_event_id: event.event_id }) });
+        }
+        if (this.announcedSession || event.type !== 'session.update') return;
         this.announcedSession = true;
         this.emit('message', { data: JSON.stringify({
             type: 'session.created', event_id: 'accepted', session: { id: 'sess_hosted', happier_image_tool_results: true, happier_exact_speech: this.supportsExactSpeech },

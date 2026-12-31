@@ -1780,6 +1780,18 @@ reports final usage to Home as soon as it initiates the WebSocket close. Matchin
 WebSocket close reason. Older readers can still close the connection with their
 generic transport error. The lease callback payload is the same in both cases.
 
+## Hosted Voice picture admission and lifetime (unreleased 0.3)
+
+A Hosted picture item uses the existing client `event_id`. The bridge
+acknowledges admission with `conversation.item.created.client_event_id` or
+refuses the item with `error.event_id`. The App keeps the mark for Retry
+until the bridge accepts the item. The bridge keeps an image within its
+question and clears images on the App’s `conversation.image.clear` control.
+A host-authored continuation can carry `item.happier_continuation` to stay
+within the current question. Deploy the App and bridge together for pictures
+in 0.3 development. Plain turns, earlier stored turns and leases keep their
+formats.
+
 ## Triage Start link receipt (unreleased 0.3)
 
 The closed Triage start result optionally carries the corpus writer’s

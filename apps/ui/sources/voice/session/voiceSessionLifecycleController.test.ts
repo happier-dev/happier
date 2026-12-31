@@ -1792,6 +1792,77 @@ describe('createVoiceSessionLifecycleController', () => {
             } finally { await controller.dispose(); }
         });
 
+        it('continues Hosted History as a fresh Local call without sending its earlier words to the Agent', async () => {
+            const state = await getStorage();
+            const { readLocalConversationVoiceSettings } = await import('@/sync/domains/settings/voiceSettings');
+            const { createVoiceSessionLifecycleController } = await import('./voiceSessionLifecycleController');
+            const { acknowledgeVoiceSessionRuntimeReady, setVoiceSessionLifecycleController } = await import('./voiceSessionLifecycleControllerStore');
+            const { setVoiceSessionSnapshot } = await import('./voiceSessionStore');
+            const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+            const { buildVoiceTranscriptHistorySessionMetadata } = await import('@/voice/persistence/voiceTranscriptHistorySession');
+            const { createPlainSessionCurrentProjectionRecordFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+            const { localVoiceSessionSend, replaceLocalVoiceSessionHttpSeed, setLocalVoiceHttpResponder } = await import('@/voice/local/localVoiceEngine.testHarness');
+            const { selectVoiceTranscriptEntriesForConversationSession } = await import('@/voice/transcript/voiceTranscriptSelectors');
+            const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
+            const { Modal } = await import('@/modal');
+            const { t, tLoose } = await import('@/text');
+            const { createDefaultVoiceProviderRegistry } = await import('@/voice/registry/defaultRegistry');
+            const { resolveVoiceServiceTitle } = await import('@/voice/registry/voiceProviderPresentation');
+            const { createPluginLocalizedTextResolver } = await import('@/sync/domains/plugins/ui/i18n');
+            const settings = state.getState().settings;
+            const config = readLocalConversationVoiceSettings(settings.voice);
+            state.__setState({ settings: { ...settings, voice: { ...settings.voice, providerId: 'local_conversation',
+                providers: { ...settings.voice.providers, local_conversation: { schemaVersion: 1, config: { ...config,
+                    conversationMode: 'agent', agent: { ...config.agent, stayInVoiceHome: true, prewarmOnConnect: false } } } },
+            } } });
+            await loadLocalVoiceEngineWithCompatState();
+            const controller = createVoiceSessionLifecycleController();
+            controller.setConfiguredProviderId('local_conversation');
+            setVoiceSessionLifecycleController(controller);
+            acknowledgeVoiceSessionRuntimeReady(true);
+            const unsubscribe = controller.subscribe(() => setVoiceSessionSnapshot(controller.getSnapshot()));
+            const modalBoundary = createModalModuleMock({ confirmResult: true });
+            const confirm = vi.spyOn(Modal, 'confirm').mockImplementation(modalBoundary.module.Modal.confirm);
+            const show = vi.spyOn(Modal, 'show').mockImplementation(modalBoundary.module.Modal.show);
+            const hosted = { serverId: localVoiceHomeId, sessionId: 'earlier-hosted-voice' };
+            const earlierWords = 'Only Hosted heard these words';
+            replaceLocalVoiceSessionHttpSeed(hosted.sessionId, createPlainSessionCurrentProjectionRecordFixture({
+                id: hosted.sessionId, active: false, seq: 1, metadata: buildVoiceTranscriptHistorySessionMetadata(),
+            }));
+            setLocalVoiceHttpResponder(request => request.path === `/v1/sessions/${hosted.sessionId}/messages`
+                ? Response.json({ messages: [{ id: 'hosted-words', localId: null, seq: 1, createdAt: 1,
+                    content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: earlierWords } } } }],
+                    hasMore: false, nextBeforeSeq: null }) : undefined);
+            try {
+                const executor = createDefaultActionExecutor();
+                const outcome = await executor.execute('ui.voice_global.continue_conversation', {
+                    conversationSessionAddress: hosted, expectedAttempt: null,
+                }, { surface: 'ui', serverId: localVoiceHomeId });
+                expect(outcome).toMatchObject({ ok: true, result: { status: 'completed', voice: {
+                    adapterId: 'local_conversation', status: 'connected',
+                    conversationSessionAddress: { serverId: localVoiceHomeId, sessionId: expect.any(String) },
+                } } });
+                const { voiceSessionBindingStore } = await import('@/voice/binding/voiceConversationBindingStore');
+                const carrier = voiceSessionBindingStore.getState().getByControlSessionId(VOICE_AGENT_GLOBAL_SESSION_ID)?.conversationSessionId;
+                if (!carrier) throw new Error('Local call has no history carrier');
+                expect(carrier).not.toBe(hosted.sessionId);
+                const transcript = selectVoiceTranscriptEntriesForConversationSession(state.getState(), carrier);
+                const service = resolveVoiceServiceTitle(createDefaultVoiceProviderRegistry().get('local_conversation')!,
+                    tLoose, createPluginLocalizedTextResolver({ projection: null }));
+                expect(transcript).toContainEqual(expect.objectContaining({ kind: 'note',
+                    text: t('voiceSurface.earlierConversationUnavailable', { service }),
+                }));
+                expect(JSON.stringify([...machineRpcWithServerScope.mock.calls, ...localVoiceSessionSend.mock.calls])).not.toContain(earlierWords);
+            } finally {
+                setLocalVoiceHttpResponder(null);
+                await controller.dispose();
+                unsubscribe();
+                setVoiceSessionLifecycleController(null);
+                confirm.mockRestore();
+                show.mockRestore();
+            }
+        });
+
         it.each([
             { scenario: 'inactive Home target', stayInVoiceHome: true, archivedAt: null, targetKind: 'global' },
             { scenario: 'archived Home target', stayInVoiceHome: true, archivedAt: 1, targetKind: 'global' },

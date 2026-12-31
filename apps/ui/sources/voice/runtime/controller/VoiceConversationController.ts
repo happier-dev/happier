@@ -186,6 +186,19 @@ export type VoiceConversationControllerDeps = Readonly<{
   connectionReadyTimeoutMs?: number;
 }>;
 
+export type VoiceConversationClientControlInput = Readonly<{
+  turnOrigin: SpokenActionTurnOrigin;
+  continuation?: boolean;
+  opensResponse?: boolean;
+  personTurnSeq?: number;
+  /** The reply controls already encoded for a typed turn. */
+  reconnectReplyControls?: readonly VoiceRealtimeJsonValue[];
+  /** The tool result this reply is asked for. */
+  followUp?: VoiceToolFollowUp;
+  /** The person approved a request of an earlier turn: this reply goes on for their latest one, if there was any. */
+  resumesPersonTurn?: boolean;
+}>;
+
 export type VoiceConversationController = Readonly<{
   start(input: Readonly<{
     controlSessionId: string;
@@ -205,16 +218,7 @@ export type VoiceConversationController = Readonly<{
         code: 'voice_turn_action_unsupported' | 'voice_connection_not_open';
       }>
   >;
-  sendClientControl(event: VoiceRealtimeJsonValue, input?: Readonly<{
-    turnOrigin: SpokenActionTurnOrigin;
-    continuation?: boolean;
-    opensResponse?: boolean;
-    personTurnSeq?: number;
-    /** The tool result this reply is asked for. */
-    followUp?: VoiceToolFollowUp;
-    /** The person approved a request of an earlier turn: this reply goes on for their latest one, if there was any. */
-    resumesPersonTurn?: boolean;
-  }>): Promise<
+  sendClientControl(event: VoiceRealtimeJsonValue, input?: VoiceConversationClientControlInput): Promise<
     | Readonly<{ status: 'sent' }>
     | Readonly<{ status: 'unavailable'; code: 'voice_connection_not_open' }>
   >;
@@ -282,6 +286,7 @@ export type VoiceToolFollowUp = Readonly<{
 }>;
 
 type ResponseInput = { origin: SpokenActionTurnOrigin; audioItemId?: string; speechTurnSeq?: number; personTurnSeq?: number; hasToolCalls?: boolean; stopped?: boolean; followUp?: VoiceToolFollowUp;
+  reconnectReplyControls?: readonly VoiceRealtimeJsonValue[];
   /** Only for a service that doesn't name its replies: see releaseAnsweredTurn. */
   toolsRunning?: number; answered?: boolean; contextAdded?: boolean };
 
@@ -689,10 +694,13 @@ export function createVoiceConversationController(
     void attempt.heldInput?.cancel().catch(() => undefined);
     const previousConnection = attempt.connection;
     const turn = attempt.currentTurnInput;
-    // The OpenAI transports replay the transcript on reconnect. Keep only a spoken turn that
-    // has not begun an answer or admitted any work. The old response ID belongs to the old carrier.
-    const replyControls = reason === 'reconnect' ? deps.adapter.encodePostInputCommitControls?.() : undefined;
-    const unanswered = replyControls?.length && turn?.origin === 'person' && turn.audioItemId !== undefined && !turn.stopped
+    // The OpenAI transports replay the transcript. Ask again for an answer that has not started
+    // or admitted work, using the typed question's original reply controls. The old response ID belongs to the old carrier.
+    const spoken = turn?.audioItemId !== undefined;
+    const replyControls = reason === 'reconnect' && deps.adapter.encodePostInputCommitControls
+      ? (spoken ? deps.adapter.encodePostInputCommitControls() : turn?.reconnectReplyControls)
+      : undefined;
+    const unanswered = replyControls?.length && turn?.origin === 'person' && !turn.stopped
       && !turn.hasToolCalls && ((turn === attempt.pendingResponseInput && attempt.replyAwaited)
         || [...attempt.responseInputs].some(([id, input]) => turn === input && isUnansweredResponse(attempt, id, input)))
       ? turn
@@ -830,7 +838,7 @@ export function createVoiceConversationController(
             signal: attempt.abortController.signal,
           })));
           if (unanswered && !unanswered.stopped && owns(attempt) && deps.isSelectionCurrent()) {
-            const sentObservation = await deps.onInputCommitted?.(nextConnection, attempt.abortController.signal, 'reconnect');
+            const sentObservation = spoken && await deps.onInputCommitted?.(nextConnection, attempt.abortController.signal, 'reconnect');
             if (!sentObservation) {
               for (const event of replyControls ?? []) {
                 if (!owns(attempt) || !deps.isSelectionCurrent() || unanswered.stopped) break;
@@ -1077,7 +1085,9 @@ export function createVoiceConversationController(
           }
           if (event.type === 'assistant_output_started') {
             const responseId = event.responseId ?? attempt.replyIdForReadout;
-            if (responseId) attempt.responseInputs.get(responseId)?.followUp?.noteTold();
+            const input = responseId ? attempt.responseInputs.get(responseId) : undefined;
+            input?.followUp?.noteTold();
+            delete input?.reconnectReplyControls;
             if (attempt.replySign !== 'response') {
               // It was only a pause: the same reply goes on.
               if (attempt.playingReadout) attempt.decisionLedger.takeBackReadoutFinished(attempt.playingReadout, true);
@@ -1113,6 +1123,7 @@ export function createVoiceConversationController(
           if (event.type === 'response_finished') {
             // Decoder order admits this response's tool batch before retirement.
             const input = attempt.responseInputs.get(event.responseId);
+            delete input?.reconnectReplyControls;
             attempt.responseInputs.delete(event.responseId);
             if (input?.personTurnSeq !== undefined && !input.hasToolCalls) {
               deps.onPersonTurnFinished?.(attempt.decisionLedger, input.personTurnSeq);
@@ -1132,6 +1143,7 @@ export function createVoiceConversationController(
             continue;
           }
           if (event.type === 'transcript') {
+            if (event.responseId) delete attempt.responseInputs.get(event.responseId)?.reconnectReplyControls;
             // Speech without words may get no reply at all, and no sign of that either.
             if (userTranscript?.type === 'voice.transcript.final' && !userTranscript.text.trim()
               && userTranscript.itemId === attempt.currentTurnInput?.audioItemId) attempt.replyAwaited = false;
@@ -1609,7 +1621,7 @@ export function createVoiceConversationController(
 
   const sendClientControl = async (
     event: VoiceRealtimeJsonValue,
-    input?: Readonly<{ turnOrigin: SpokenActionTurnOrigin; continuation?: boolean; opensResponse?: boolean; personTurnSeq?: number; followUp?: VoiceToolFollowUp; resumesPersonTurn?: boolean }>,
+    input?: VoiceConversationClientControlInput,
   ): Promise<Readonly<{ status: 'sent' }> | Readonly<{
     status: 'unavailable';
     code: 'voice_connection_not_open';
@@ -1631,8 +1643,11 @@ export function createVoiceConversationController(
         ? input.personTurnSeq ?? (fromPerson ? attempt.currentTurnInput?.personTurnSeq : undefined)
         : fromPerson ? attempt.decisionLedger.beginPersonTurn() : undefined);
       if (personTurnSeq !== undefined && !input.continuation) deps.onPersonTurnAdmitted?.(attempt.decisionLedger, personTurnSeq);
-      recordResponseInput(attempt, { origin: input.turnOrigin, ...(personTurnSeq !== undefined ? { personTurnSeq } : {}) },
-        input.opensResponse !== false, input.continuation);
+      recordResponseInput(attempt, {
+        origin: input.turnOrigin,
+        ...(personTurnSeq !== undefined ? { personTurnSeq } : {}),
+        ...(input.reconnectReplyControls ? { reconnectReplyControls: input.reconnectReplyControls } : {}),
+      }, input.opensResponse !== false, input.continuation);
       // A provider that never shows which reply is which can't say that this one was heard.
       if (attempt.replySign !== 'response') input.followUp?.noteTold();
       else if (input.followUp && attempt.pendingResponseInput) attempt.pendingResponseInput.followUp = input.followUp;
@@ -1651,6 +1666,7 @@ export function createVoiceConversationController(
     if (!current || !owns(current)) return;
     current.responseRequested = true;
     current.replyAwaited = true;
+    deps.onTurnActivity?.();
   };
 
   const captureFollowUp = (responseId: string, personTurnSeq?: number): VoiceToolFollowUp => {
@@ -1714,13 +1730,15 @@ export function createVoiceConversationController(
     };
     for (const id of attempt.responseInputs.keys()) stopReply(id);
     if (attempt.outputResponseId) stopReply(attempt.outputResponseId);
-    if (attempt.responseRequested) {
-      // Speech stop can request a response before the provider identifies its input.
-      if (deps.clientRequestsResponses) attempt.pendingResponseInput ??= { origin: unattendedTurnOrigin(attempt) };
-      if (attempt.pendingResponseInput) {
-        attempt.pendingResponseInput.followUp?.noteTold();
-        attempt.pendingResponseInput.stopped = true;
-      }
+    // Stop can arrive before the provider identifies the reply. A typed turn is
+    // already awaiting its reply without the speech response-request marker.
+    if (attempt.responseRequested && deps.clientRequestsResponses) {
+      attempt.pendingResponseInput ??= { origin: unattendedTurnOrigin(attempt) };
+    }
+    const pending = attempt.pendingResponseInput;
+    if (pending && (attempt.responseRequested || attempt.replyAwaited)) {
+      pending.followUp?.noteTold();
+      pending.stopped = true;
     }
     if (attempt.connection?.kind === 'webrtc' && (attempt.outputResponseId || attempt.pendingResponseInput?.stopped)) {
       attempt.outputStoppedByPerson = true;

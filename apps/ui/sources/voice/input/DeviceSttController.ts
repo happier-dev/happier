@@ -438,7 +438,7 @@ export function createDeviceSttController(deps: CreateDeviceSttControllerDeps): 
     }
 
     const continuous = resolveDeviceContinuousRecognition({ platformOs, isDomRuntime: dom });
-    const rearmAfterFinal = handsFree && !continuous;
+    const rearmAfterFinal = capturePurpose === 'dictation' || (handsFree && !continuous);
     let segmentCountAtRecognizerStart = 0;
 
     const committedTranscript = (): string => nextHandle.finalSegments.join(' ').trim();
@@ -449,14 +449,15 @@ export function createDeviceSttController(deps: CreateDeviceSttControllerDeps): 
         && nextHandle.finalSegments.length === segmentCountAtRecognizerStart;
       const emptyProviderEnd = providerReason !== undefined && isEmptyRecognitionTerminalReason(providerReason);
       const providerFailed = providerReason !== undefined && !emptyProviderEnd;
-      // A newer interim proves speech resumed after rearm, even after a nomatch.
-      if (finalText && !(retainedFinal && (nextHandle.latestInterimText || providerFailed))) return { finalText };
-      if (nextHandle.latestInterimText && (providerReason === undefined || (retainedFinal && emptyProviderEnd))) {
+      // A newer interim is unresolved speech in this recognizer or after a restart.
+      if (finalText && !nextHandle.latestInterimText && !(retainedFinal && providerFailed)) return { finalText };
+      if (nextHandle.latestInterimText && (providerReason === undefined || (finalText && emptyProviderEnd))) {
         return {
           error: createVoiceMachineError({
             kind: 'provider_error',
             reason: 'device_stt_finalization_failed',
           }),
+          ...(finalText ? { settledText: finalText } : {}),
         };
       }
       if (nextHandle.recognizerStopRequested && !providerFailed) return { finalText: '' };
@@ -466,8 +467,16 @@ export function createDeviceSttController(deps: CreateDeviceSttControllerDeps): 
           kind: resolveRecognizerErrorKind(reason, !usesProviderManagedNativeCapture),
           reason,
         }),
+        ...(finalText ? { settledText: finalText } : {}),
       };
     }
+
+    const publishTerminalError = (result: SttStopResult): void => {
+      // Dictation can finish with the committed text. Its error travels with stop().
+      if ('error' in result && (capturePurpose !== 'dictation' || !result.settledText)) {
+        safelyNotifyObserver(() => sink.onError(result.error));
+      }
+    };
 
     const nextHandle: DeviceSttHandle = {
       sessionId: sessionKey,
@@ -646,7 +655,7 @@ export function createDeviceSttController(deps: CreateDeviceSttControllerDeps): 
         // Keep the same turn and endpoint window across single-utterance recognizers.
         const canRearm = rearmAfterFinal && !nextHandle.recognizerStopRequested && !nextHandle.desiredMuted;
         const hasNewFinal = nextHandle.finalSegments.length > segmentCountAtRecognizerStart;
-        if (canRearm && hasNewFinal) {
+        if (canRearm && hasNewFinal && !nextHandle.latestInterimText) {
           try {
             startCapture();
             return;
@@ -676,7 +685,7 @@ export function createDeviceSttController(deps: CreateDeviceSttControllerDeps): 
             if (!shouldPublishTerminalFailure || !terminalResult || !('error' in terminalResult)) {
               return;
             }
-            safelyNotifyObserver(() => sink.onError(terminalResult.error));
+            publishTerminalError(terminalResult);
           });
           nextHandle.resolveEnd();
         }
@@ -703,9 +712,7 @@ export function createDeviceSttController(deps: CreateDeviceSttControllerDeps): 
         nextHandle.terminalResult ??= result;
         void cleanupHandle(nextHandle).catch(() => {}).then(() => {
           nextHandle.resolveEnd();
-          if ('error' in result) {
-            safelyNotifyObserver(() => sink.onError(result.error));
-          }
+          publishTerminalError(result);
         });
       })
     );

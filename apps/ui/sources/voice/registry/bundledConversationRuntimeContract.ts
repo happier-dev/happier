@@ -416,6 +416,7 @@ type BundledRealtimeProviderRuntimeConfigBase = Readonly<{
   encodePostBargeInControls?(): readonly VoiceRealtimeJsonValue[];
   runtimeActions?: Readonly<Record<string, () => Promise<void>>>;
   encodeContextUpdate(text: string): readonly VoiceRealtimeJsonValue[];
+  encodeClearSharedImage?: import('@happier-dev/plugin-sdk/voice/client').RealtimeVoiceProviderRuntime['encodeClearSharedImage'];
   /** Element zero accepts input; remaining controls continue the response. */
   encodeTextTurn: import('@happier-dev/plugin-sdk/voice/client').RealtimeVoiceProviderRuntime['encodeTextTurn'];
   readImageTurnDestination?: import('@happier-dev/plugin-sdk/voice/client').RealtimeVoiceProviderRuntime['readImageTurnDestination'];

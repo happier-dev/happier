@@ -29,6 +29,7 @@ import { resolveVoiceConnectRecoveryTarget } from '@/components/voice/surface/re
 import { projectVoiceAttemptControlSnapshot } from '@/components/voice/attempt/projectVoiceAttemptControlSnapshot';
 import { projectVoiceAttemptPresentation } from '@/components/voice/attempt/projectVoiceAttemptPresentation';
 import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
+import { appendVoiceServiceContinuationNotice } from '@/voice/transcript/voiceConversationTranscript';
 import { resolveVoiceServiceTitle } from '@/voice/registry/voiceProviderPresentation';
 import { createPluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { t, tLoose } from '@/text';
@@ -71,6 +72,8 @@ function readSnapshot(target: VoiceStartIntent | VoiceIdleTarget, snapshot = voi
 
 async function readConversation(ownsVoiceRuntime: boolean, target: VoiceStartIntent = { kind: 'default' }, presentUser = false): Promise<Readonly<{
     voice: VoiceConversationStatus;
+    providerId: string;
+    serviceTitle: string;
     idleTarget: VoiceIdleTarget;
     context: VoiceAttemptRecoveryContext;
     recoveryAction: VoiceMachineRecoveryAction | null;
@@ -163,6 +166,7 @@ async function readConversation(ownsVoiceRuntime: boolean, target: VoiceStartInt
         startAdmitted: ownsVoiceRuntime && voiceEnabled && admission.canStart,
         hasRecovery: ownsVoiceRuntime && recoveryAction !== 'none' && resolveVoiceAttemptRecoveryAvailable(recovery, context, setupIncomplete),
         setupOffered: ownsVoiceRuntime && (idleTarget.kind === 'global' || startAddress !== null) });
+    const serviceTitle = entry ? resolveVoiceServiceTitle(entry, tLoose, createPluginLocalizedTextResolver({ projection: null })) : t('voicePresence.title');
     const voice: VoiceConversationStatus = { attemptId, adapterId: snapshot.adapterId, sessionId: snapshot.sessionId,
         status: snapshot.status, mode: snapshot.mode, target: presentedAttemptId
             ? (visibleEnded?.targetSessionAddress ?? capturedTarget) ? { kind: 'session', sessionAddress: visibleEnded?.targetSessionAddress ?? capturedTarget } : { kind: 'global' }
@@ -186,7 +190,7 @@ async function readConversation(ownsVoiceRuntime: boolean, target: VoiceStartInt
             errorUsageLimit: snapshot.errorUsageLimit,
             errorFailureCause: snapshot.errorFailureCause,
             recoveryAction, recoveryContext: context,
-            serviceTitle: entry ? resolveVoiceServiceTitle(entry, tLoose, createPluginLocalizedTextResolver({ projection: null })) : t('voicePresence.title'),
+            serviceTitle,
             agentTitle: agent ? resolveAgentCatalogTitle(agent.localId) : null,
             agentMachineLabel: presentedAttemptId ? admittedRecovery?.machineLabel ?? null
                 : runtimeRecoveryTarget?.machineId === executionMachine?.machineId ? executionMachine?.machineLabel ?? null : null,
@@ -197,14 +201,14 @@ async function readConversation(ownsVoiceRuntime: boolean, target: VoiceStartInt
     const navigation = navigationBinding ? { href: navigationAddress
         ? buildScopedSessionRouteHref({ sessionId: navigationAddress.sessionId, serverId: navigationAddress.serverId })
         : SETTINGS_ROUTES.voiceHistory } : null;
-    return { voice, idleTarget, context, recoveryAction, errorReason: snapshot.errorMessage, setupIncomplete, capabilities, navigation };
+    return { voice, idleTarget, context, recoveryAction, errorReason: snapshot.errorMessage, setupIncomplete, capabilities, navigation, providerId, serviceTitle };
 }
 
 async function resolveHistoryConversation(
     address: SessionAddress | undefined,
     open: boolean,
     isCurrent?: () => boolean,
-): Promise<Readonly<{ code: string } | { address: SessionAddress; target: VoiceIdleTarget | null }>> {
+): Promise<Readonly<{ code: string } | { address: SessionAddress; target: VoiceIdleTarget | null; kind: 'conversation' | 'transcript_history' }>> {
     if (!address) return { code: 'invalid_voice_action_input' };
     if (isCurrent?.() === false) return { code: 'voice_action_account_changed' };
     if (!areServerProfileIdentifiersEquivalent(address.serverId, getActiveServerSnapshot().serverId)) {
@@ -215,17 +219,17 @@ async function resolveHistoryConversation(
     const state = storage.getState();
     const metadata = readVoiceSessionOwnerMetadataFromState(state, address);
     const isConversation = isVoiceConversationCustodySessionMetadata(metadata);
-    if (open) {
-        return isConversation || isVoiceTranscriptHistorySession({ active: state.sessions[address.sessionId]?.active, metadata })
-            ? { address, target: null } : { code: 'session_unavailable' };
+    if (isVoiceTranscriptHistorySession({ active: state.sessions[address.sessionId]?.active, metadata })) {
+        return { address, target: open ? null : { kind: 'global' }, kind: 'transcript_history' };
     }
+    if (open && isConversation) return { address, target: null, kind: 'conversation' };
     if (!isConversation) return { code: 'session_unavailable' };
     if (!isVoiceConversationSystemSessionMetadata(metadata)) return { code: 'voice_conversation_retired' };
     try {
         const target = resolveHiddenCarrierLogicalTarget(address, metadata);
-        if (target) return { address, target: { kind: 'session', sessionAddress: target } };
+        if (target) return { address, target: { kind: 'session', sessionAddress: target }, kind: 'conversation' };
         if (readVoiceConversationScopeMetadata(metadata)?.kind === 'session_root') return { code: 'session_unavailable' };
-        return { address, target: { kind: 'global' } };
+        return { address, target: { kind: 'global' }, kind: 'conversation' };
     } catch (error) {
         const code = readSafeVoiceRuntimeFailureCode(error);
         if (!code) throw error;
@@ -265,6 +269,8 @@ export async function executeVoiceConversationAction(
     // History is ordinary local navigation. The retained primary owns every Voice runtime effect.
     if (!ownsVoiceRuntime && !opensHistory) return unavailable('voice_presentation_unavailable');
     const value = parsed.data;
+    const continueTranscriptInLocal = history && 'kind' in history && history.kind === 'transcript_history'
+        && current.providerId === 'local_conversation';
     let conversationSelection: VoiceConversationSelection | undefined;
     if (history) {
         if ('code' in history) return unavailable(history.code);
@@ -273,7 +279,9 @@ export async function executeVoiceConversationAction(
             await deps.navigate(buildScopedSessionRouteHref({ sessionId, serverId }));
             return { status: 'completed', voice: current.voice };
         }
-        conversationSelection = { kind: 'continue', conversationSessionAddress: history.address };
+        // Local runs an Agent. Its fresh carrier starts from the selected history without passing its words to the Agent.
+        conversationSelection = continueTranscriptInLocal ? { kind: 'new', creationKey: createUiSessionSpawnUserAttemptId() }
+            : { kind: 'continue', conversationSessionAddress: history.address };
     }
     if (actionId === 'ui.voice_global.get') return { status: 'completed', voice: current.voice };
     if (actionId === 'ui.voice_global.setup.microphone.permission.request') {
@@ -518,6 +526,9 @@ export async function executeVoiceConversationAction(
             || (holdAttemptId && holdAttemptId !== resultVoice.attemptId)) return unavailable('stale_voice_attempt');
         if (admittedHold && deps.voiceHold && 'admit' in deps.voiceHold) deps.voiceHold.admit(admittedHold);
         keepHold = true;
+        if (continueTranscriptInLocal && started && resultVoice.status === 'connected' && resultVoice.conversationSessionAddress) {
+            appendVoiceServiceContinuationNotice(resultVoice.conversationSessionAddress.sessionId, current.serviceTitle);
+        }
         return startFailureCode
             ? { status: 'unavailable', code: startFailureCode, voice: resultVoice }
             : { status: 'completed', voice: resultVoice };

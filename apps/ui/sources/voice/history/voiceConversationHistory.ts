@@ -22,6 +22,7 @@ export function readVoiceConversationHistory(state: Pick<StorageState, 'sessions
         serverId: string;
         coverageComplete?: boolean;
         sessionIds?: ReadonlySet<string>;
+        nativeCarrierOnly?: boolean;
         isSessionVisible?: SessionRecordingVisibility;
         runningOnly?: boolean;
     }>) {
@@ -46,11 +47,13 @@ export function readVoiceConversationHistory(state: Pick<StorageState, 'sessions
             const metadata = isVoiceConversationHistorySessionMetadata(row.metadata) ? row.metadata
                 : readVoiceSessionOwnerMetadataFromState(state, address);
             if (!isVoiceConversationHistorySessionMetadata(metadata)) continue;
+            const transcriptHistory = isVoiceTranscriptHistorySessionMetadata(metadata);
+            if (transcriptHistory && options?.nativeCarrierOnly) continue;
             if (options?.isSessionVisible && !options.isSessionVisible(address)) continue;
             conversations.set(sessionAddressKey(address), { address, title: getSessionName(row, serverId, { snapshotOnly: true }),
                 lastActivityAt: deriveSessionListMeaningfulActivityAt({ sessionMeaningfulActivityAt: row.meaningfulActivityAt,
                     sessionCreatedAt: row.createdAt, latestCommittedMessageCreatedAt: null, latestPendingMessageCreatedAt: null }) ?? row.createdAt,
-                canContinue: isVoiceTranscriptHistorySessionMetadata(metadata) ? false
+                canContinue: transcriptHistory ? row.active === false
                     : readSystemSessionMetadataFromMetadata({ metadata: row.metadata })
                         ? isVoiceConversationSystemSessionMetadata(row.metadata) : null,
                 hasBlockedInputs: (row.pendingBlockedCount ?? 0) > 0, pendingInputs: [] });
@@ -71,7 +74,8 @@ export function readVoiceConversationHistory(state: Pick<StorageState, 'sessions
             continue;
         }
         const metadata = readSessionOwnerMetadataView(session);
-        if (!isVoiceConversationHistorySessionMetadata(metadata)) {
+        const transcriptHistory = isVoiceTranscriptHistorySessionMetadata(metadata);
+        if (!isVoiceConversationHistorySessionMetadata(metadata) || (transcriptHistory && options?.nativeCarrierOnly)) {
             conversations.delete(sessionAddressKey(address));
             continue;
         }
@@ -81,7 +85,8 @@ export function readVoiceConversationHistory(state: Pick<StorageState, 'sessions
         conversations.set(sessionAddressKey(address), { address, title: getSessionName(session, address.serverId),
             lastActivityAt: deriveSessionListMeaningfulActivityAt({ sessionMeaningfulActivityAt: session.meaningfulActivityAt,
                 sessionCreatedAt: session.createdAt, latestCommittedMessageCreatedAt: null, latestPendingMessageCreatedAt: null }) ?? session.createdAt,
-            canContinue: isVoiceConversationSystemSessionMetadata(metadata) && !shouldRetireLegacyVoiceConversationSession({ metadata }),
+            canContinue: transcriptHistory ? session.active === false
+                : isVoiceConversationSystemSessionMetadata(metadata) && !shouldRetireLegacyVoiceConversationSession({ metadata }),
             hasBlockedInputs: conversations.get(sessionAddressKey(address))?.hasBlockedInputs === true
                 || pendingInputs.length > 0 || readVoiceHistoryPendingRecovery(address, session) !== null, pendingInputs });
     }

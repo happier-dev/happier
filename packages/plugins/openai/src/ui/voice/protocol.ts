@@ -44,7 +44,7 @@ type OpenAiDecodedMediaEvent =
   | Readonly<{ type: 'conversation.item.input_audio_transcription.completed'; item_id: string; transcript: string }>
   | Readonly<{ type: 'response.output_audio_transcript.delta'; response_id?: string; item_id: string; delta: string }>
   | Readonly<{ type: 'response.output_audio_transcript.done'; response_id?: string; item_id: string; transcript: string }>
-  | Readonly<{ type: 'response.output_text.delta' | 'response.output_text.done'; item_id: string; text: string }>;
+  | Readonly<{ type: 'response.output_text.delta' | 'response.output_text.done'; response_id?: string; item_id: string; text: string }>;
 
 function nonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0;
@@ -86,7 +86,9 @@ function decodeOpenAiMediaEvent(
     case 'response.output_text.done': {
       const itemId = candidate.item_id;
       const value = type === 'response.output_text.delta' ? candidate.delta : candidate.text;
-      return nonEmptyString(itemId) && typeof value === 'string' ? { type, item_id: itemId, text: value } : null;
+      if (!nonEmptyString(itemId) || typeof value !== 'string') return null;
+      const responseId = candidate.response_id;
+      return { type, item_id: itemId, text: value, ...(nonEmptyString(responseId) ? { response_id: responseId } : {}) };
     }
     case 'response.output_audio_transcript.delta': {
       const itemId = candidate.item_id;
@@ -157,32 +159,43 @@ const OpenAiOutputTextContentSchema = zStrictObject({
   type: zLiteral('output_text'),
   text: zString().check(zMinLength(1)),
 });
+const OpenAiUserMessageItemShape = {
+  type: zLiteral('message'),
+  role: zLiteral('user'),
+  content: zArray(zUnion([OpenAiInputTextContentSchema, OpenAiInputImageContentSchema])).check(zMinLength(1)),
+};
 const OpenAiMessageItemSchema = zDiscriminatedUnion('role', [
   zStrictObject({
     type: zLiteral('message'),
     role: zLiteral('system'),
     content: zArray(OpenAiInputTextContentSchema).check(zMinLength(1)),
   }),
-  zStrictObject({
-    type: zLiteral('message'),
-    role: zLiteral('user'),
-    content: zArray(zUnion([OpenAiInputTextContentSchema, OpenAiInputImageContentSchema])).check(zMinLength(1)),
-  }),
+  zStrictObject(OpenAiUserMessageItemShape),
   zStrictObject({
     type: zLiteral('message'),
     role: zLiteral('assistant'),
     content: zArray(OpenAiOutputTextContentSchema).check(zMinLength(1)),
   }),
 ]);
-const OpenAiConversationItemCreateEventSchema = zStrictObject({
+const OpenAiConversationItemCreateEventShape = {
   type: zLiteral('conversation.item.create'),
   event_id: zOptional(OpenAiIdSchema),
   previous_item_id: zOptional(OpenAiIdSchema),
+};
+const OpenAiConversationItemCreateEventSchema = zStrictObject({
+  ...OpenAiConversationItemCreateEventShape,
   item: zUnion([
     OpenAiFunctionCallOutputItemSchema,
     OpenAiMessageItemSchema,
   ]),
 });
+const HostedVoiceVisualControlSchema = zUnion([
+  zStrictObject({ type: zLiteral('conversation.image.clear') }),
+  zStrictObject({
+    ...OpenAiConversationItemCreateEventShape,
+    item: zStrictObject({ ...OpenAiUserMessageItemShape, happier_continuation: zLiteral(true) }),
+  }),
+]);
 const OpenAiResponseCancelEventSchema = zStrictObject({
   type: zLiteral('response.cancel'),
   event_id: zOptional(OpenAiIdSchema),
@@ -245,6 +258,10 @@ export type OpenAiRealtimeClientToolDefinition = Readonly<{
 
 export function encodeOpenAiRealtimeClientEvent(value: unknown): VoiceRealtimeJsonValue {
   return OpenAiJsonValueSchema.parse(OpenAiClientEventSchema.parse(value));
+}
+
+export function encodeHostedVoiceVisualControl(value: unknown): VoiceRealtimeJsonValue {
+  return OpenAiJsonValueSchema.parse(HostedVoiceVisualControlSchema.parse(value));
 }
 
 /**
@@ -335,7 +352,7 @@ export function createOpenAiRealtimeProtocolAdapter(input: Readonly<{
 
   const transcriptEvent = (
     observation: VoiceTranscriptLadderObservation,
-  ): VoiceRealtimeCanonicalEvent | null => {
+  ): Extract<VoiceRealtimeCanonicalEvent, { type: 'transcript' }> | null => {
     const event = transcriptLadder.map(observation);
     return event ? { type: 'transcript', event } : null;
   };
@@ -470,7 +487,9 @@ export function createOpenAiRealtimeProtocolAdapter(input: Readonly<{
         const mode = event.type === 'response.output_text.delta' ? 'delta' : 'final';
         const mapped = transcriptEvent({ itemId: event.item_id, eventId, role: 'assistant',
           incoming: mode === 'delta' ? event.text : text(event.text), mode });
-        if (mapped) result.push(mapped);
+        if (mapped) {
+          result.push(event.response_id && mapped.event.text.length > 0 ? { ...mapped, responseId: event.response_id } : mapped);
+        }
       } else if (event.type === 'response.output_audio_transcript.delta') {
         const mapped = transcriptEvent({ itemId: event.item_id, eventId, role: 'assistant', incoming: event.delta, mode: 'delta' });
         if (mapped) {

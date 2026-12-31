@@ -18,7 +18,7 @@ function readLastVoiceConversation(machineId?: string, runningOnly?: boolean) {
     const scope = getActiveServerAccountScope();
     if (!scope) return null;
     const state = storage.getState();
-    return readVoiceConversationHistory(state, { serverId: scope.serverId, runningOnly })
+    return readVoiceConversationHistory(state, { serverId: scope.serverId, nativeCarrierOnly: true, runningOnly })
         .conversations.find(conversation => conversation.canContinue !== false
             && (machineId === undefined
                 // A row that was never on screen names its Machine only in its opened owner display.
@@ -44,7 +44,7 @@ async function loadLastVoiceConversationAddress(
     const readLast = () => {
         if (typeof target === 'string') return readLastVoiceConversation(target, runningOnly);
         const state = storage.getState();
-        return readVoiceConversationHistory(state, { serverId: target.serverId }).conversations.find(conversation => {
+        return readVoiceConversationHistory(state, { serverId: target.serverId, nativeCarrierOnly: true }).conversations.find(conversation => {
             if (conversation.canContinue === false) return false;
             const metadata = readVoiceSessionOwnerMetadataFromState(state, conversation.address);
             return metadata

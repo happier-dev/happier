@@ -161,13 +161,21 @@ export function resolveVoiceActionRoute(
   parameters: unknown,
   transport: VoiceActionTransport = 'mounted_client',
 ) {
-  const catalog = loadVoiceActionSpecsSync();
+  return resolveVoiceActionRouteWith(name, parameters, (identity, wrapped) => {
+    const catalog = loadVoiceActionSpecsSync();
+    return wrapped
+      ? catalog.findVoiceExecutionActionSpec(identity, transport)
+      : catalog.findVoiceExecutionActionSpecByName(identity, transport);
+  });
+}
+
+type FindVoiceActionSpec = (identity: string, wrapped: boolean) => ActionSpec | undefined;
+
+function resolveVoiceActionRouteWith(name: string, parameters: unknown, findSpec: FindVoiceActionSpec) {
   const wrapped = name === VOICE_ACTION_EXECUTE_TOOL_NAME;
   const envelope = wrapped ? VoiceActionExecuteInputSchema.safeParse(parameters) : undefined;
   if (envelope?.success === false) return actionInputValidationFailure(envelope.error);
-  const spec = envelope
-    ? catalog.findVoiceExecutionActionSpec(envelope.data.actionId, transport)
-    : catalog.findVoiceExecutionActionSpecByName(name, transport);
+  const spec = findSpec(envelope?.data.actionId ?? name, wrapped);
   if (!spec) return actionInputIssueFailure({ code: 'unknown_action', path: wrapped ? ['actionId'] : ['t'] });
   const toolName = spec.bindings?.voiceClientToolName;
   const rawInput = envelope ? envelope.data.input : parameters;
@@ -249,12 +257,31 @@ function readTransportArguments(value: unknown): unknown {
 export function decodeVoiceActionRequest(
   rawAction: unknown,
   transport: VoiceActionTransport = 'mounted_client',
+) {
+  return decodeWithVoiceActionRoute(rawAction, (name, input) => resolveVoiceActionRoute(name, input, transport));
+}
+
+/** Classify a request against an already selected Voice Action without loading the complete catalog. */
+export function decodeVoiceActionRequestForSpec(rawAction: unknown, spec: ActionSpec) {
+  return decodeWithVoiceActionRoute(rawAction, (name, input) => resolveVoiceActionRouteWith(
+    name,
+    input,
+    (identity, wrapped) => spec.surfaces.voice
+      && (identity === spec.id || (!wrapped && identity === getVoiceActionToolName(spec)))
+      ? spec
+      : undefined,
+  ));
+}
+
+function decodeWithVoiceActionRoute(
+  rawAction: unknown,
+  resolveRoute: (name: string, input: unknown) => ReturnType<typeof resolveVoiceActionRouteWith>,
 ): Readonly<{ actionId: ActionId; input: unknown; action: VoiceAssistantAction }> | VoiceActionInputFailure {
   const name = rawAction && typeof rawAction === 'object' && 't' in rawAction && typeof rawAction.t === 'string'
     ? rawAction.t.trim() : '';
   const rawArgs = rawAction && typeof rawAction === 'object' && 'args' in rawAction ? rawAction.args : undefined;
   // Some providers JSON-encode the argument object within the call envelope.
-  const route = resolveVoiceActionRoute(name, readTransportArguments(rawArgs), transport);
+  const route = resolveRoute(name, readTransportArguments(rawArgs));
   if (!route.ok) return route;
   const inputSchema = readVoiceActionInputSchema(route.spec);
   const requested = route.wrapped && route.toolName ? readTransportArguments(route.input) : route.input;

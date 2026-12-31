@@ -53,6 +53,8 @@ export type SttStopResult =
     }>
     | Readonly<{
         error: VoiceMachineError;
+        /** Committed segments available to Dictation even when the utterance failed. */
+        settledText?: string;
     }>;
 
 /**

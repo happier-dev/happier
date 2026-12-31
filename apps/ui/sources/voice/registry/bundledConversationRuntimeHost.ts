@@ -136,6 +136,7 @@ import {
   runVoiceTranscriptHistoryCarrierOperation,
   VOICE_TRANSCRIPT_HISTORY_SYSTEM_SESSION_TAG,
 } from '@/voice/persistence/voiceTranscriptHistorySession';
+import { isVoiceConversationSystemSessionMetadata, shouldRetireLegacyVoiceConversationSession } from '@/voice/persistence/voiceConversationSystemSessionLookup';
 import { readVoiceSessionOwnerMetadataFromState } from '@/voice/shared/readVoiceSessionOwnerMetadata';
 import {
   ensureVoiceConversationSessionForVoiceHome,
@@ -623,6 +624,16 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
     drain !== undefined
     && retiringDirectMediaTranscriptDrains.has(drain as object)
   );
+  const isAvailableHistoryCarrier = (address: SessionAddress): boolean => {
+    const state = storage.getState();
+    const session = state.sessions[address.sessionId];
+    if (!session) return false;
+    const metadata = readVoiceSessionOwnerMetadataFromState(state, address);
+    if (isVoiceConversationSystemSessionMetadata(metadata)) {
+      return !shouldRetireLegacyVoiceConversationSession({ metadata });
+    }
+    return isVoiceTranscriptHistorySession({ active: session.active, metadata });
+  };
   const bindCurrentDirectMediaConversation = (input: Readonly<{
     adapterId: string;
     controlSessionId: string;
@@ -949,18 +960,13 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
       const targetCarrierAddress = resolveVoiceExecutionRoot(requestedTargetSessionAddress);
       const { continuationSessionAddress } = input;
       const exactCarrierAddress = continuationSessionAddress ?? targetCarrierAddress;
-      if (continuationSessionAddress && (continuationSessionAddress.serverId !== getActiveServerAccountScope()?.serverId
-        || (targetCarrierAddress && !areSessionAddressesEqual(continuationSessionAddress, targetCarrierAddress)))) {
+      if (continuationSessionAddress && continuationSessionAddress.serverId !== getActiveServerAccountScope()?.serverId) {
         throw Object.assign(new Error('session_unavailable'), { code: 'session_unavailable' });
       }
       const ownsCarrier = (address: SessionAddress): boolean => {
         if (exactCarrierAddress && !areSessionAddressesEqual(address, exactCarrierAddress)) return false;
-        if (targetCarrierAddress) return true;
-        const session = storage.getState().sessions[address.sessionId];
-        return isVoiceTranscriptHistorySession(session ? {
-          active: session.active,
-          metadata: readVoiceSessionOwnerMetadataFromState(storage.getState(), address),
-        } : null);
+        if (targetCarrierAddress && (!continuationSessionAddress || areSessionAddressesEqual(address, targetCarrierAddress))) return true;
+        return isAvailableHistoryCarrier(address);
       };
       const acquire = async () => {
         const existing = voiceSessionBindingStore.getState().getByControlSessionId(
@@ -1128,23 +1134,8 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
         adapterId,
       });
       if (!binding) return null;
-      if (
-        binding.lifetime === 'runtime_attempt'
-        && binding.targetSessionAddress === null
-      ) {
-        const session = storage.getState().sessions[binding.conversationSessionId] ?? null;
-        if (!isVoiceTranscriptHistorySession(session
-          ? {
-              active: session.active,
-              metadata: readVoiceSessionOwnerMetadataFromState(
-                storage.getState(),
-                binding.conversationSessionId,
-              ),
-            }
-          : null)) {
-          return null;
-        }
-      }
+      if (binding.lifetime === 'runtime_attempt' && binding.targetSessionAddress === null
+        && !isAvailableHistoryCarrier(binding.conversationSessionAddress)) return null;
       return binding.conversationSessionId;
     },
     canPersistProviderConversationState,

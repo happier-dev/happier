@@ -90,6 +90,23 @@ export type VoiceDictationSnapshot = Readonly<{
     failure?: VoiceDictationFailure;
 }>;
 
+function resolveDictationCaptureFailure(
+    error: Pick<VoiceDictationCaptureError, 'kind' | 'reason'>,
+): Pick<VoiceDictationFailure, 'kind' | 'reason'> {
+    let reason: VoiceDictationFailureReason = 'capture_failed';
+    if (isHostedVoiceStopCause(error.reason) || isHostedVoiceStartFailure(error.reason)
+        || error.reason === SERVER_UNREACHABLE_ERROR_CODE || error.reason === 'model_incompatible'
+        || error.reason === 'runtime_unavailable' || error.reason === 'stt_language_unavailable') {
+        reason = error.reason;
+    } else if (error.kind === 'mic_ended' || error.kind === 'mic_permission_revoked'
+        || error.kind === 'speech_recognition_unavailable') {
+        reason = error.kind;
+    } else if (error.kind === 'provider_error') {
+        reason = 'provider_unavailable';
+    }
+    return { kind: error.kind, reason };
+}
+
 function resolveDictationTranscriptionFailureReason(
     error: unknown,
 ): VoiceDictationFailureReason {
@@ -149,7 +166,7 @@ export type DictationCaptureOwner = Readonly<{
         provider: DictationCaptureProvider;
         transcriptionSessionId?: string | null;
     }>): Promise<void>;
-    stopCapture(args: { sessionId: string; provider: DictationCaptureProvider }): Promise<
+    stopCapture(args: { sessionId: string; provider: DictationCaptureProvider; capturePurpose: 'dictation' }): Promise<
         StopLocalVoiceCaptureResult | Readonly<{ provider: 'hosted'; text: string | null }>
     >;
     stopSession: LocalVoiceCaptureOwner['stopSession'];
@@ -258,6 +275,7 @@ export function createVoiceDictationController(deps: Readonly<{
         attempt.stopCapturePromise ??= deps.captureOwner.stopCapture({
             sessionId: attempt.sessionId,
             provider: attempt.provider,
+            capturePurpose: 'dictation',
         }).then((stopped) => {
             if (stopped.provider === 'recorded_audio') {
                 attempt.recordedAudioCleanup.admit(stopped.uri);
@@ -508,6 +526,8 @@ export function createVoiceDictationController(deps: Readonly<{
                     return { kind: 'cancelled' } as const;
                 }
                 const text = normalizeRecognizedTranscriptText(rawText);
+                const captureError = stopped.provider === 'device' ? stopped.error : undefined;
+                const completed = { kind: 'completed', text, captureError } as const;
                 if (text && deps.cleanupFinalizedText) {
                     try {
                         const cleanup = deps.cleanupFinalizedText({ text, sessionId: attempt.transcriptionSessionId,
@@ -516,14 +536,14 @@ export function createVoiceDictationController(deps: Readonly<{
                             void stopSessionAfterCapture(attempt);
                             const cleaned = await cleanup;
                             return cleaned !== null && typeof cleaned !== 'string'
-                                ? { kind: 'completed', text, cleanupFailure: cleaned } as const
-                                : { kind: 'completed', text: cleaned?.trim() || text } as const;
+                                ? { ...completed, cleanupFailure: cleaned }
+                                : { ...completed, text: cleaned?.trim() || text };
                         }
                     } catch {
                         // The finalized original is still usable if the optional Run fails.
                     }
                 }
-                return { kind: 'completed', text } as const;
+                return completed;
             });
             if (result === TRANSCRIPTION_CANCELLED) {
                 return { kind: 'cancelled' };
@@ -535,7 +555,10 @@ export function createVoiceDictationController(deps: Readonly<{
             ) {
                 return { kind: 'cancelled' };
             }
-            return result;
+            if (result.kind === 'cancelled') return result;
+            const { captureError, ...completed } = result;
+            if (captureError) failAttempt(attempt, resolveDictationCaptureFailure(captureError));
+            return completed;
         } catch (error) {
             if (
                 attempt.cancelled
@@ -766,18 +789,7 @@ export function createVoiceDictationController(deps: Readonly<{
             if (!attempt || !sessionId || attempt.sessionId !== sessionId) {
                 return;
             }
-            let reason: VoiceDictationFailureReason = 'capture_failed';
-            if (isHostedVoiceStopCause(error.reason) || isHostedVoiceStartFailure(error.reason)
-                || error.reason === SERVER_UNREACHABLE_ERROR_CODE || error.reason === 'model_incompatible'
-                || error.reason === 'runtime_unavailable' || error.reason === 'stt_language_unavailable') {
-                reason = error.reason;
-            } else if (error.kind === 'mic_ended' || error.kind === 'mic_permission_revoked'
-                || error.kind === 'speech_recognition_unavailable') {
-                reason = error.kind;
-            } else if (error.kind === 'provider_error') {
-                reason = 'provider_unavailable';
-            }
-            if (!failAttempt(attempt, { kind: error.kind, reason })) return;
+            if (!failAttempt(attempt, resolveDictationCaptureFailure(error))) return;
             void cleanup(attempt);
         },
         getPartialTranscript: sessionId => partialSessionId === sessionId ? partialTranscript : null,
