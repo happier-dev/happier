@@ -6715,6 +6715,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             projectFilesOverride: projectFilesPlacement.projectFilesOverride,
             projectFilesOutcome: projectFilesPlacement.projectFilesOutcome,
             onProjectFilesChange: projectFilesPlacement.onProjectFilesChange,
+            retainedCopyLookup,
             placementPreset: managedMachineSelection?.selection.kind === 'preset' ? { presetId: managedMachineSelection.selection.id,
                 name: readManagedMachineSelectionName(managedMachineSelection) } : null,
             remoteWorkspace: remoteWorkspacePlacement.outcome,

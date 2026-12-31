@@ -1,5 +1,6 @@
 import type { MachineIsolationPolicyV1 } from '@happier-dev/protocol/machines/machineIsolationV1';
 import type { MachineIsolationGetResultV1 } from '@happier-dev/protocol/machines/machineIsolationPolicyV1';
+import type { SessionRetainedCopyLookupResultV1 } from '@happier-dev/protocol/sessions/creation/sessionRetainedCopyLookupV1';
 
 import { t } from '@/text';
 import type { RequesterDisclosureModel } from '@/components/machines/managed/requesterDisclosureNotice';
@@ -7,7 +8,7 @@ import type { MachineIsolationPresentationV1, proposeMachineIsolationOutcome } f
 import type { MachineManagedPresence } from '@/utils/sessions/machinePresenceLine';
 import type { ConfiguredSandboxSelection } from './configuredSandboxMachineChoices';
 import type { NewSessionLaunchApprovalNoticeState } from '../components/NewSessionLaunchApprovalNotice';
-import { describeRemoteWorkspaceOutcome, type RemoteWorkspaceOutcomeProps } from './remoteWorkspacePlacementPresentation';
+import { describeRemoteWorkspaceOutcome, describeRetainedCopy, type RemoteWorkspaceOutcomeProps } from './remoteWorkspacePlacementPresentation';
 
 type PolicyProposal = ReturnType<typeof proposeMachineIsolationOutcome>;
 type UnavailableReason = Exclude<MachineIsolationGetResultV1['status'], 'ready'>
@@ -25,6 +26,8 @@ export type SessionIsolationOutcomeInput = Readonly<{
     placementPreset?: Readonly<{ presetId: string; /** The name the draft holds, until the preset is read. */ name?: string }> | null;
     configuredSandbox?: ConfiguredSandboxSelection;
     remoteWorkspace?: RemoteWorkspaceOutcomeProps | null;
+    /** Whether the chosen Machine already holds a copy of this Project; absent where nobody asked. */
+    retainedCopyLookup?: SessionRetainedCopyLookupResultV1;
     agentEnvironment?: Readonly<{ text: string; textOnlyReason?: string }>;
     sharedMachine?: Pick<RequesterDisclosureModel, 'owner' | 'machine'>;
     approval?: NewSessionLaunchApprovalNoticeState | null;
@@ -41,7 +44,9 @@ type SpokenOutcome =
     | { kind: 'refused'; text: string }
     | { kind: 'directOnce'; machine: string }
     | { kind: 'unavailable'; machine: string; reason: UnavailableReason }
-    | { kind: 'remote'; remote: RemoteWorkspaceOutcomeProps; description: RemoteDescription }
+    | { kind: 'remote'; remote: RemoteWorkspaceOutcomeProps; description: RemoteDescription;
+        /** Present where a copy may be reused; `text` stays null until one is found. */
+        existingCopy?: Readonly<{ text: string | null }> }
     | { kind: 'newMachine'; presetId: string; name?: string }
     | { kind: 'sandbox'; machine: string; presetId?: string; fresh: boolean }
     | { kind: 'worktree'; worktree: NonNullable<SessionIsolationOutcomeInput['worktree']> };
@@ -74,7 +79,11 @@ export function describeSessionIsolationOutcome(input: SessionIsolationOutcomeIn
             const execution = describeMachineIsolationOutcome(input, remoteWorkspace.controllerName, offlineLabel);
             if (execution.speaks) return { ...execution, copy: description };
         }
-        return { speaks: true, kind: 'remote', remote: remoteWorkspace, description };
+        // A sandbox keeps its own copies, and only Copy once goes on in the one the Machine holds.
+        const lookup = remoteWorkspace.placement === 'copy' && (remoteWorkspace.copyOptionId ?? 'copy_once') === 'copy_once'
+            ? input.retainedCopyLookup : undefined;
+        return { speaks: true, kind: 'remote', remote: remoteWorkspace, description,
+            ...(lookup ? { existingCopy: { text: lookup.kind === 'copy' ? describeRetainedCopy(lookup.retainedCopy) : null } } : {}) };
     }
     return describeMachineIsolationOutcome(input, machineName, offlineLabel);
 }

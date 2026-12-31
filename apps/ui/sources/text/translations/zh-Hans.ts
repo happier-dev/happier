@@ -9223,6 +9223,8 @@ export const zhHans: TranslationStructure = {
         `将 ${path} 单向同步到 ${machine} 的副本中`,
       outcomeTwoWaySync: ({ path, machine }: { path: string; machine: string }) =>
         `将 ${path} 与 ${machine} 的副本双向同步`,
+      existingCopy: '使用现有副本',
+      existingCopyMayDiffer: '可能与源文件不同',
     },
     terminalHostUnavailableTitle: "终端宿主不可用",
     terminalHostUnavailableBody: ({ host }: { host: string }) => `请在此机器上安装或更新 ${host} 并重启其服务器，或选择其他终端宿主。草稿已保留。`,

@@ -16,6 +16,7 @@ import { NewSessionLaunchApprovalNotice } from '../components/NewSessionLaunchAp
 import { bringsProjectFiles, ProjectFilesOutcomeChoice } from './ProjectFilesOutcomeChoice';
 import { RemoteWorkspaceAgentChoice } from './RemoteWorkspaceAgentChoice';
 import { RemoteWorkspaceProviderMark } from './RemoteWorkspaceProviderMark';
+import { describeRetainedCopy } from './remoteWorkspacePlacementPresentation';
 import type { SessionIsolationOutcome } from './sessionIsolationOutcome';
 
 export function SessionIsolationOutcomeLine(
@@ -40,6 +41,8 @@ export function SessionIsolationOutcomeLine(
       <SessionIsolationOutcomeContent {...props} outcome={outcome} />
       {outcome.copy ? <OutcomeRow testID={`${props.testID ?? 'session-isolation-outcome'}.copy`}
         glyph={outcome.copy.glyph} text={outcome.copy.text} link={null} /> : null}
+      {outcome.kind === 'remote' && outcome.existingCopy
+        ? <ExistingCopyRow testID={props.testID ?? 'session-isolation-outcome'} text={outcome.existingCopy.text} /> : null}
     </>
   ) : null;
   // Keep the Agent choice's clearance reserved for remote workspaces.
@@ -48,6 +51,22 @@ export function SessionIsolationOutcomeLine(
   return props.reserveSpace
     ? <View testID="session-isolation-outcome-slot" style={[styles.slot, remote ? styles.slotWithControl : null]}>{content}</View>
     : content;
+}
+
+/** The answer comes after the first paint: the longest sentence holds its place unseen, so the composer never moves. */
+function ExistingCopyRow(props: Readonly<{ testID: string; text: string | null }>) {
+  return (
+    <View>
+      <View style={styles.placeholder} aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+        <OutcomeRow testID={`${props.testID}.place-for-copy`} glyph="copy" text={describeRetainedCopy({ localChangeCount: 999 })} link={null} />
+      </View>
+      {props.text === null ? null : (
+        <View style={styles.overPlaceholder}>
+          <OutcomeRow testID={`${props.testID}.existing-copy`} glyph="copy" text={props.text} link={null} />
+        </View>
+      )}
+    </View>
+  );
 }
 
 function SessionIsolationOutcomeContent(props: Omit<React.ComponentProps<typeof SessionIsolationOutcomeLine>, 'outcome'> & Readonly<{
@@ -215,6 +234,8 @@ export function OutcomeRow(
 const styles = StyleSheet.create((theme) => ({
   slot: resolveNewSessionOutcomeSlotStyle(theme),
   slotWithControl: { minHeight: COMPACT_SEGMENTED_TRACK_PX + theme.space.s8 },
+  placeholder: { opacity: 0 },
+  overPlaceholder: { position: 'absolute', top: 0, left: 0, right: 0 },
   row: {
     flexDirection: 'row',
     alignItems: 'flex-start',

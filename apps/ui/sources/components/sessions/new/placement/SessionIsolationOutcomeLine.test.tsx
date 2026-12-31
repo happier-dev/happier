@@ -306,6 +306,42 @@ describe('session isolation outcome line', () => {
             .toEqual({ kind: 'workspace', name: 'api-dev' });
     });
 
+    it('says that a start goes on in an existing copy, and keeps its place while that is not known', async () => {
+        const { SessionIsolationOutcomeLine } = await import('./SessionIsolationOutcomeLine');
+        const remoteWorkspace = {
+            workspaceName: 'api-dev', controllerName: 'devbox', rootPath: '/home/dev/api', providerTitle: null,
+            providerPluginId: null, isSsh: true, providerGlyph: 'hard-drives' as const,
+            placement: 'copy' as const, agent: 'controller' as const, copyOptionId: 'copy_once' as const,
+        };
+        const found = (localChangeCount: number | null) => ({ kind: 'copy' as const, retainedCopy: {
+            folder: '/home/dev/.happier/workspaces/8f3a', revision: null, localChangeCount, observedAtMs: 1,
+            seededAtMs: null, origin: null, comparison: 'unknown' as const } });
+        const row = async (input: Partial<SessionIsolationOutcomeInput>) => {
+            const screen = await renderScreen(<SessionIsolationOutcomeLine serverId={null} outcome={describeSessionIsolationOutcome({
+                machineName: 'devbox', snapshot: unset, remoteWorkspace, ...input })} />);
+            return { text: screen.findByTestId('session-isolation-outcome.existing-copy')?.findAllByType(Text as never).map(node => String(node.props.children)).join(' ') ?? null,
+                held: screen.findByTestId('session-isolation-outcome.place-for-copy') !== null };
+        };
+        const counted = await row({ retainedCopyLookup: found(3) });
+        expect(counted.text).toContain('newSession.remoteWorkspaceWhere.existingCopy');
+        expect(counted.text).toContain('projects.localChanges.filesNotCommitted');
+        expect(counted.text).toContain('newSession.remoteWorkspaceWhere.existingCopyMayDiffer');
+        expect(counted.text).not.toContain('8f3a');
+        expect((await row({ retainedCopyLookup: found(null) })).text).not.toContain('filesNotCommitted');
+        for (const kind of ['none', 'not_known'] as const) {
+            expect(await row({ retainedCopyLookup: { kind } })).toEqual({ text: null, held: true });
+        }
+        // Nobody asked, a sandbox with its own copies, and a way that makes a new copy or keeps one in sync say nothing.
+        const silent = { text: null, held: false };
+        expect(await row({})).toEqual(silent);
+        expect(await row({ retainedCopyLookup: found(3), snapshot: stored,
+            outcome: proposeMachineIsolationOutcome(stored, 'sessions') ?? undefined })).toEqual(silent);
+        for (const copyOptionId of ['git_clone', 'keep_synced'] as const) {
+            expect(await row({ retainedCopyLookup: found(3), remoteWorkspace: { ...remoteWorkspace, copyOptionId } })).toEqual(silent);
+        }
+        expect(await row({ retainedCopyLookup: found(3), offline: true })).toEqual(silent);
+    });
+
     it('renders Coder and SSH default remote workspace outcomes and all four controller-copy mode consequences', async () => {
         const coderBase = {
             workspaceName: 'qa-rws-workspace',

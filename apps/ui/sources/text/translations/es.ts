@@ -9503,6 +9503,8 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
         `Sincroniza ${path} en un sentido hacia una copia en ${machine}`,
       outcomeTwoWaySync: ({ path, machine }: { path: string; machine: string }) =>
         `Sincroniza ${path} en ambos sentidos con una copia en ${machine}`,
+      existingCopy: 'Usa la copia existente',
+      existingCopyMayDiffer: 'puede diferir del origen',
     },
     reviewPresetToStart: ({ name }: { name: string }) => `Revisa ${name} para iniciar la sesión`,
     terminalHostUnavailableTitle: "Host de terminal no disponible",

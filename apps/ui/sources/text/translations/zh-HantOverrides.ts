@@ -8195,6 +8195,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         `將 ${path} 單向同步到 ${machine} 的副本中`,
       outcomeTwoWaySync: ({ path, machine }: { path: string; machine: string }) =>
         `將 ${path} 與 ${machine} 的副本雙向同步`,
+      existingCopy: '使用現有副本',
+      existingCopyMayDiffer: '可能與來源檔案不同',
     },
 
     actionDefault: newSessionActionDefaultTranslations['zh-Hant'],    terminalHostUnavailableTitle: '終端宿主無法使用',

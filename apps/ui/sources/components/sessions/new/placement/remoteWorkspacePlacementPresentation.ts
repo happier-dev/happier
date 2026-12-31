@@ -1,3 +1,5 @@
+import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
+import type { SessionRetainedCopyFactV1 } from '@happier-dev/protocol/sessions/creation/sessionRetainedCopyV1';
 import type { AgentSessionCloudLaunchV1 } from '@happier-dev/protocol/runtime/agentSessionConfigurationV1';
 import type { AgentControllerWorkspaceSupport } from '@/agents/backendCatalog/currentAgentCapabilities';
 import type { IconName } from '@/components/ui/icons/Icon';
@@ -91,6 +93,13 @@ export function formatRemoteWorkspaceChipLabel(input: Readonly<{
         return `${input.controllerName} · ${t(COPY_CHIP_LABEL_KEYS[optionId] as never)}`;
     }
     return input.workspaceName?.trim() || null;
+}
+
+/** What an existing copy holds. Its freshness can't be proven, and its folder name is a digest nobody could read. */
+export function describeRetainedCopy(copy: Pick<SessionRetainedCopyFactV1, 'localChangeCount'>): string {
+    return joinHappierFacts(t('newSession.remoteWorkspaceWhere.existingCopy'),
+        copy.localChangeCount === null ? null : t('projects.localChanges.filesNotCommitted', { count: copy.localChangeCount }),
+        t('newSession.remoteWorkspaceWhere.existingCopyMayDiffer'));
 }
 
 /** Consequence sentence and glyph for the closed outcome line under a remote workspace composer. */
