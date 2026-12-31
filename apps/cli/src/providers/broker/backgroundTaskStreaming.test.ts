@@ -8,7 +8,7 @@ import { parseProviderCatalogResponse } from '@happier-dev/protocol/providers/ca
 import { projectProviderCatalogProbeModelDescriptorV1 } from '@happier-dev/protocol/providers/catalog/merge';
 
 import { DEFAULT_AGENT_ID } from '@happier-dev/protocol/agents/defaultAgent';
-import { VOICE_ACTION_FUNCTION_NAME } from '@happier-dev/protocol/voice/actions';
+import { decodeVoiceAssistantActions, VOICE_ACTION_FUNCTION_NAME } from '@happier-dev/protocol/voice/actions';
 import { formatVoiceToolResultsFollowUp, formatVoiceTurnContext } from '@happier-dev/protocol/voice/toolResultsChannel';
 
 import { VoiceAgentManager } from '@/agent/voice/agent/VoiceAgentManager';
@@ -209,6 +209,56 @@ describe('Broker streaming generation', () => {
             }
         });
     });
+
+    it.each(['identical', 'changed'] as const)(
+        'settles a rejected Action batch based on whether the next attempt is %s', async scenario => {
+            const invalid = { t: 'listSessions', args: { limit: 'not-a-number', query: 'open' } };
+            const next = { args: { query: 'open', limit: scenario === 'identical' ? 'not-a-number' : 'still-not-a-number' }, t: invalid.t };
+            const requests: { messages: { role: string; tool_call_id?: string; content: string }[] }[] = [];
+            await withUpstream(async (req, res) => {
+                const bytes: Buffer[] = [];
+                for await (const chunk of req) bytes.push(chunk);
+                requests.push(JSON.parse(Buffer.concat(bytes).toString()));
+                res.writeHead(200, { 'content-type': 'text/event-stream' });
+                if (requests.at(-1)?.messages.at(-1)?.content === 'Try something else.') {
+                    res.end(sse(chat({ content: 'Ready again.' }, 'stop')) + sse('[DONE]'));
+                } else if (requests.length <= 6) {
+                    const action = requests.length === 1 ? invalid : next;
+                    res.end([
+                        chat({ tool_calls: [{ index: 0, id: `list-${requests.length}`, type: 'function', function: {
+                            name: VOICE_ACTION_FUNCTION_NAME, arguments: JSON.stringify(action),
+                        } }] }),
+                        chat({}, 'tool_calls'),
+                        '[DONE]' as const,
+                    ].map(sse).join(''));
+                } else {
+                    res.end(sse(chat({ content: 'The model kept retrying.' }, 'stop')) + sse('[DONE]'));
+                }
+            }, async endpointUrl => {
+                const send = bindDirectVoiceTurn(tools => bindBackgroundTaskStreamingGeneration({
+                    route: readProviderBrokerGenerationRouteV1('openai-chat')!,
+                    modelId: 'selected-model',
+                    request: bindBackgroundTaskBrokerRequest({ endpointUrl, credentialHeader: 'authorization', credentialValue: 'Bearer fixture' }),
+                    tools,
+                }));
+                const { text, actions } = await send({
+                    userText: 'List the open Sessions.', prompt: 'List the open Sessions.', signal: new AbortController().signal,
+                });
+                const attemptedRounds = scenario === 'identical' ? 2 : 3;
+                expect(requests.map(({ messages }) => messages.length)).toEqual(
+                    Array.from({ length: attemptedRounds }, (_, index) => 1 + index * 3),
+                );
+                expect(actions).toEqual([]);
+                expect(text).toBe(decodeVoiceAssistantActions([invalid]).assistantText);
+                const repairs = requests.slice(1).map(({ messages }) => messages.filter(message => message.role === 'tool').at(-1));
+                expect(repairs).toEqual(requests.slice(1).map((_, index) => expect.objectContaining({ tool_call_id: `list-${index + 1}` })));
+
+                const recovery = await send({ userText: 'Try something else.', prompt: 'Try something else.', signal: new AbortController().signal });
+                expect(recovery).toMatchObject({ text: 'Ready again.', actions: [] });
+                expect(requests.at(-1)?.messages.at(-1)).toEqual({ role: 'user', content: 'Try something else.' });
+            });
+        },
+    );
 
     it.each(['invalid last', 'invalid first', 'invalid alone', 'valid batch', 'silent after send', 'stop during repair'] as const)(
         'handles a direct Voice batch through the manager and broker (%s)', async scenario => {

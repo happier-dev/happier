@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util';
+
 import { decodeVoiceAssistantActions, getVoiceActionFunctionTools, VOICE_ACTION_FUNCTION_NAME, type VoiceAssistantAction } from '@happier-dev/protocol/voice/actions';
 import { parseVoiceToolResultsFollowUp, VOICE_TOOL_RESULT_INSTRUCTIONS_PREFIX } from '@happier-dev/protocol/voice/toolResultsChannel';
 
@@ -60,6 +62,7 @@ export function bindDirectVoiceTurn(
       pending = undefined;
     }
     const sentPreparedPrompt = 'text' in turn;
+    let lastRejectedBatch: readonly { name: string; args: unknown }[] | undefined;
     while (true) {
       const result = await stream(turn).catch(error => {
         if (signal.aborted) pending = undefined;
@@ -80,6 +83,13 @@ export function bindDirectVoiceTurn(
       // No Action of a refused answer reaches the App. Reply to every provider
       // call before allowing the model to send a repaired answer.
       pending = undefined;
+      // Provider call IDs can change even when a repair repeats the same inputs.
+      const rejectedBatch = result.toolCalls.map(({ name, args }) => ({ name, args }));
+      if (isDeepStrictEqual(rejectedBatch, lastRejectedBatch)) {
+        onTextDelta?.(decoded.assistantText);
+        return { text: decoded.assistantText, actions: decoded.actions, sentPreparedPrompt };
+      }
+      lastRejectedBatch = rejectedBatch;
       const toolResults = result.toolCalls.map(({ id }, index) => ({
         id,
         output: JSON.stringify(decoded.callFailures[index] ?? {
