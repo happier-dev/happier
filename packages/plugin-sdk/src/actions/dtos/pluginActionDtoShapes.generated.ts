@@ -55406,12 +55406,6 @@ export type ActionDtoShape_ccf20ba5b622c473 = [
         exclude: ActionDtoShape_417781669d9be000[];
     }
 ][0];
-export type ActionDtoShape_ccf94d7180d4fd79 = [
-    {
-        kind: 'repo';
-        workflow: string;
-    }
-][0];
 export type ActionDtoShape_cd0492c308166e7c = [
     undefined | ActionDtoShape_91395a901866cd6b | ActionDtoShape_724747620ac494eb
 ][0];
@@ -65155,6 +65149,13 @@ export type ActionDtoShape_f2eaeb76393148e1 = [
     {
         purpose: 'onboarding_task';
         ref: ActionDtoShape_9b9f60af09b99657;
+    }
+][0];
+export type ActionDtoShape_f2effc99b5868947 = [
+    {
+        kind: 'repo';
+        workflow: string;
+        locatorRepairDigests?: Record<string, string> | undefined;
     }
 ][0];
 export type ActionDtoShape_f2f70d9f0a599f30 = [
