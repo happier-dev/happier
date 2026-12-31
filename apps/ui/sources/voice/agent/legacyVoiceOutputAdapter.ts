@@ -34,7 +34,7 @@ export function createLegacyVoiceOutputAdapter(input: Readonly<{ streamId: strin
     const output: VoiceAgentOutputEventV1[] = [];
     while (speechBuffer) {
       const length = resolveVoiceAgentOutputSpeechSegmentLength(speechBuffer, {
-        force, firstSegment: segmentIndex === 0, targetChars: input.speechSegmentTargetChars,
+        force, firstSegment: segmentIndex === 0, targetChars: input.speechSegmentTargetChars, firstClauseTargetChars: 1,
       });
       if (length === 0) break;
       const candidate = {

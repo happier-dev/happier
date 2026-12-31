@@ -49,7 +49,7 @@ function flushVoiceAgentStreamingSpeech(
   force = false,
 ): void {
   while (stream.outputSpeechBuffer) {
-    const segmentLength = resolveVoiceAgentOutputSpeechSegmentLength(stream.outputSpeechBuffer, { force, firstSegment: stream.outputSegmentIndex === 0, targetChars: stream.targetChars });
+    const segmentLength = resolveVoiceAgentOutputSpeechSegmentLength(stream.outputSpeechBuffer, { force, firstSegment: stream.outputSegmentIndex === 0, targetChars: stream.targetChars, firstClauseTargetChars: 1 });
     if (segmentLength === 0) return;
     const candidateText = stream.outputSpeechBuffer.slice(0, segmentLength);
     patch({ outputSpeechBuffer: stream.outputSpeechBuffer.slice(segmentLength) });
