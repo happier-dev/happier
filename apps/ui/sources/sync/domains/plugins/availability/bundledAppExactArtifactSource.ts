@@ -1,12 +1,20 @@
 import { DOCUMENT_PREVIEWS_PLUGIN_ID } from '@happier-dev/plugins-document-previews/action-ids';
 
+import { isAppServerBundledAssetGone } from '@/utils/assets/readBundledAssetBytes';
+
 import { readBundledPluginUiAppArtifactAssetBytes } from './bundledPluginUiArtifactAssetReader';
 import type {
     BundledPluginUiAppArtifact,
     BundledPluginUiAppArtifactInventory,
 } from './bundledPluginUiArtifactInventory';
 import { loadBundledPluginUiArtifacts } from './bundledPluginUiArtifactsLoader';
-import type { PluginArtifactSourceCandidate, PluginBundledArtifactDirectory, PluginSelectedArtifactIdentity } from './artifactLease';
+import {
+    APP_EXACT_ASSET_GONE,
+    PluginArtifactSourceError,
+    type PluginArtifactSourceCandidate,
+    type PluginBundledArtifactDirectory,
+    type PluginSelectedArtifactIdentity,
+} from './artifactLease';
 
 export type { BundledPluginUiAppArtifactInventory } from './bundledPluginUiArtifactInventory';
 
@@ -42,6 +50,21 @@ function findExactArtifact(
     return inventory.find((candidate) => candidate.digest === artifact.digest) ?? null;
 }
 
+async function readExactArtifactAsset(
+    candidate: BundledPluginUiAppArtifact,
+    readAssetBytes: ReadBundledAssetBytes,
+    asset: BundledPluginUiAppArtifact['files'][number]['asset'],
+): Promise<Uint8Array | null> {
+    try {
+        return await readAssetBytes(asset);
+    } catch (error) {
+        if (candidate.tier === 'hostedWeb' && isAppServerBundledAssetGone(error)) {
+            throw new PluginArtifactSourceError(APP_EXACT_ASSET_GONE);
+        }
+        throw error;
+    }
+}
+
 function openExactArtifactFiles(
     candidate: BundledPluginUiAppArtifact,
     readAssetBytes: ReadBundledAssetBytes,
@@ -54,7 +77,7 @@ function openExactArtifactFiles(
         files: candidate.artifactGraph.files,
         readFile: async (relativePath: string) => {
             const asset = assets.get(relativePath);
-            return asset === undefined ? null : readAssetBytes(asset);
+            return asset === undefined ? null : readExactArtifactAsset(candidate, readAssetBytes, asset);
         },
     });
 }
@@ -65,7 +88,7 @@ async function readExactArtifactFiles(
 ): Promise<Map<string, Uint8Array> | null> {
     if (candidate.files.length === 0) return null;
     const entries = await Promise.all(
-        candidate.files.map(async (file) => [file.relativePath, await readAssetBytes(file.asset)] as const),
+        candidate.files.map(async (file) => [file.relativePath, await readExactArtifactAsset(candidate, readAssetBytes, file.asset)] as const),
     );
     const files = new Map<string, Uint8Array>();
     for (const [relativePath, bytes] of entries) {

@@ -30,6 +30,7 @@ import {
     type PluginSurfaceStatePresentation,
 } from '@/sync/domains/surfaces/copy';
 import { t } from '@/text';
+import { reload } from '@/updates/useWebUiDeploymentFreshness';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 
@@ -98,6 +99,9 @@ export function resolvePluginSurfaceStateAction(input: Readonly<{
     }
     if (semantic.kind === 'retry') {
         return input.onRetry ? { label: semantic.label, onPress: input.onRetry } : undefined;
+    }
+    if (semantic.kind === 'reloadApp') {
+        return { label: semantic.label, onPress: reload };
     }
     if (semantic.kind === 'install') {
         return input.onInstall ? { label: semantic.label, onPress: input.onInstall } : undefined;

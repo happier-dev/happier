@@ -18901,6 +18901,7 @@ settingsSession: {
       responseInvalid: "此外掛檢視收到無效回應。請嘗試重新載入。",
       transportUnavailable: "Happier 無法連線到此檢視的來源。請檢查連線後再試。",
       sourceUnavailable: "所選外掛檢視的檔案無法使用。請嘗試重新載入。",
+      appExactAssetGone: "Happier 已更新。重新載入後即可開啟此頁面。",
       viewNotCurrent: "所選外掛檢視已不是目前版本。請重新開啟頁面、在執行它的機器上更新外掛，或選擇另一台機器。",
       telegramChatMismatch: "此機器人已連結到另一個 Telegram 聊天，或僅連結到一個主題。請使用它連結的聊天，或連接其他機器人。",
       unavailableGeneric: '可能仍在啟動。',

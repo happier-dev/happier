@@ -2424,6 +2424,7 @@ async function prepareEncryptedAccountHostedWebFixture(input: Readonly<{
     accountId?: 'account-a' | 'account-b';
     accountEncryptionMode?: 'plain' | 'e2ee';
     bundled?: boolean;
+    appServerAssets?: boolean;
     pluginId?: string;
     keepAccountLifetime?: boolean;
     version?: string;
@@ -2559,14 +2560,19 @@ async function prepareEncryptedAccountHostedWebFixture(input: Readonly<{
         const { File } = await import('expo-file-system');
         const packagedFiles = files.map((file, index) => {
             const asset = 121400 + index;
-            const uri = `file:///hosted-fixture-${asset}.js`;
-            const localFile = new File(uri);
-            localFile.writeSync(file.bytes);
-            onTestFinished(() => localFile.delete());
+            const uri = input.appServerAssets
+                ? `https://host.happier.test/app-assets/${asset}.js`
+                : `file:///hosted-fixture-${asset}.js`;
+            if (!input.appServerAssets) {
+                const localFile = new File(uri);
+                localFile.writeSync(file.bytes);
+                onTestFinished(() => localFile.delete());
+            }
             return { relativePath: file.relativePath, asset, uri };
         });
         onTestFinished(assets.installBundledPluginUiArtifactsForTests([{ pluginId, artifactId: graph.artifactId,
-            tier: graph.tier, digest: graph.digest, releaseVersion: version, artifactGraph: graph, files: packagedFiles }]));
+            tier: graph.tier, digest: graph.digest, releaseVersion: version, artifactGraph: graph, files: packagedFiles,
+            ...(input.appServerAssets ? { pinToApp: true } : {}) }]));
         // Substitute only the physical Expo package boundary; the app-exact
         // source, digest verification, acquisition and document mount stay real.
         const fromModule = Asset.fromModule;
@@ -9126,6 +9132,85 @@ describe('PluginSurfacePlacementHost', () => {
                 expect(screen.root.findAllByType('iframe')).toContain(guest.frame);
             } finally { await screen.unmount(); }
         });
+
+        it.each([404, 410])('offers Reload when a pinned App asset returns %i and respects dirty work', async (status) => {
+            const fixture = await prepareEncryptedAccountHostedWebFixture({
+                bundled: true, accountEncryptionMode: 'plain', appServerAssets: true,
+            });
+            const request = globalThis.fetch;
+            const assetFetch = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+                const url = String(input);
+                if (!url.startsWith('https://host.happier.test/app-assets/')) return request(input, init);
+                const response = new Response(null, { status });
+                Object.defineProperty(response, 'url', { value: url });
+                return Promise.resolve(response);
+            });
+            onTestFinished(() => assetFetch.mockRestore());
+            const screen = await mountEncryptedAccountHostedWeb(fixture);
+            onTestFinished(() => screen.unmount());
+            const { installPageUnloadGuard } = await import('@/utils/navigation/pageUnloadGuard');
+            let dirty = true;
+            onTestFinished(installPageUnloadGuard(() => dirty));
+            const commitReload = vi.fn();
+            const unload = vi.fn(() => {
+                // Model the browser's cancelable unload at its Location boundary.
+                if (window.dispatchEvent(new Event('beforeunload', { cancelable: true }))) commitReload();
+            });
+            Object.assign(window.location, { reload: unload });
+
+            const action = 'plugin-hosted-web-unavailable-action';
+            await vi.waitFor(() => expect(screen.findByTestId(action), surfaceFixtureDiagnostics(screen, fixture.pluginId)).toBeTruthy());
+            const requestsBeforeReload = assetFetch.mock.calls.length;
+            expect(unload).not.toHaveBeenCalled();
+            await screen.pressByTestIdAsync(action);
+            expect(unload).toHaveBeenCalledOnce();
+            expect(commitReload).not.toHaveBeenCalled();
+            expect(screen.getTextContent()).toContain(t('updates.action.reload'));
+
+            dirty = false;
+            await screen.pressByTestIdAsync(action);
+            expect(commitReload).toHaveBeenCalledOnce();
+            expect(assetFetch).toHaveBeenCalledTimes(requestsBeforeReload);
+        });
+
+        it.each(['network error', 'another server returning 404', 'App server returning 503'] as const)(
+            'reacquires pinned App assets on one Retry after %s', async (failure) => {
+                const fixture = await prepareEncryptedAccountHostedWebFixture({
+                    bundled: true, accountEncryptionMode: 'plain', appServerAssets: true,
+                });
+                let assetsAvailable = false;
+                const request = globalThis.fetch;
+                const assetFetch = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+                    const url = String(input);
+                    const match = /^https:\/\/host\.happier\.test\/app-assets\/(\d+)\.js$/.exec(url);
+                    if (!match) return request(input, init);
+                    if (!assetsAvailable && failure === 'network error') return Promise.reject(new TypeError('Network error'));
+                    const response = assetsAvailable
+                        ? new Response(new Uint8Array(bundledHostedWebFixture.files[Number(match[1]) - 121400]!.bytes))
+                        : new Response(null, { status: failure === 'another server returning 404' ? 404 : 503 });
+                    Object.defineProperty(response, 'url', {
+                        value: !assetsAvailable && failure === 'another server returning 404'
+                            ? url.replace('host.happier.test', 'assets.example.test')
+                            : url,
+                    });
+                    return Promise.resolve(response);
+                });
+                onTestFinished(() => assetFetch.mockRestore());
+                const screen = await mountEncryptedAccountHostedWeb(fixture);
+                onTestFinished(() => screen.unmount());
+                const reload = vi.fn();
+                Object.assign(window.location, { reload });
+                const action = 'plugin-hosted-web-unavailable-action';
+                await vi.waitFor(() => expect(screen.findByTestId(action), surfaceFixtureDiagnostics(screen, fixture.pluginId)).toBeTruthy());
+                expect(screen.getTextContent()).toContain(t('common.retry'));
+                expect(screen.getTextContent()).toContain(t('pluginRuntime.sourceUnavailable'));
+
+                assetsAvailable = true;
+                await screen.pressByTestIdAsync(action);
+                await loadCommittedEncryptedAccountHostedWebGuest(screen, fixture);
+                expect(reload).not.toHaveBeenCalled();
+            },
+        );
 
         it('renders verified App-pinned bytes on plain web after quick preview and without issuing an Account browser frame', async () => {
             const fixture = await prepareEncryptedAccountHostedWebFixture({ accountEncryptionMode: 'plain', quickPreview: true });

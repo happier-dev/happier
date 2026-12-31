@@ -27072,6 +27072,7 @@ const enPluginRuntime = {
   responseInvalid: "This plugin view received an invalid response. Try loading it again.",
   transportUnavailable: "Happier could not reach the source for this plugin view. Check the connection and try again.",
   sourceUnavailable: "The selected plugin view’s files are unavailable. Try loading it again.",
+  appExactAssetGone: "Happier was updated. Reload it to open this page.",
   viewNotCurrent: "This plugin’s selected view is no longer current. Reopen the page, update the plugin on its machine, or choose another machine.",
   telegramChatMismatch: "This bot is linked to a different Telegram chat, or to a single topic. Use the chat it’s linked to, or connect another bot.",
   unavailableGeneric: 'It may still be starting.',

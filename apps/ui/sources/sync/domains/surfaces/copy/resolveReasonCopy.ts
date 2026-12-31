@@ -3,6 +3,7 @@ import { TELEMETRY_COLLECTOR_OWNER_OPEN_REQUIRED_V1 } from '@happier-dev/protoco
 import type { BrowserSurfaceUnavailableReason } from '@/components/browser/surfaces/BrowserSurfaceFallback';
 import type { BrowserAdapterUnavailableReasonCode } from '@/sync/domains/browser/adapters/availability';
 import type { BrowserPreviewRefusalReasonCode } from '@/sync/domains/browser/adapters/targets/localPreview';
+import { APP_EXACT_ASSET_GONE } from '@/sync/domains/plugins/availability/artifactLease';
 import { t } from '@/text';
 import { describeMachineOwnerShareRequired } from '@/utils/sessions/machineDisplayNames';
 import { ActionRefusalDiagnosticV1Schema } from '@happier-dev/protocol/actions/actionRefusalDiagnostic';
@@ -110,7 +111,7 @@ export type PluginSurfaceStatePresentation = Readonly<{
     }> | null;
     /** Semantic next step only; the route or renderer still owns the callback. */
     recoveryAction: Readonly<{
-        kind: 'retry' | 'repair' | 'updateCompatible' | 'managePlugin' | 'enable' | 'install';
+        kind: 'retry' | 'reloadApp' | 'repair' | 'updateCompatible' | 'managePlugin' | 'enable' | 'install';
         label: string;
         /** An acquisition refusal retries the Account owner before a renderer retries its mount. */
         retryTarget?: 'accountAvailability';
@@ -524,6 +525,7 @@ const PLUGIN_RUNTIME_KEYS = {
     targeted_contributions_timeout: 'pluginRuntime.transportUnavailable',
     targeted_contributions_error: 'pluginRuntime.transportUnavailable',
     artifact_source_unavailable: 'pluginRuntime.sourceUnavailable',
+    [APP_EXACT_ASSET_GONE]: 'pluginRuntime.appExactAssetGone',
     [SAVED_CONTENT_AUTHORSHIP_REQUIRED]: 'errors.pluginArchiveAuthorshipRequired',
     stale_surface: 'pluginRuntime.viewNotCurrent',
     artifact_not_current: 'pluginRuntime.viewNotCurrent',
@@ -822,6 +824,7 @@ export function describePluginExecutionOriginRefusal(params: Readonly<{
  * - `retry`: transient — asking again can change the answer (transport,
  *   timeouts, a daemon projection error). Only offered when the caller owns a
  *   real retry path for the failing phase.
+ * - `reloadApp`: the loaded App addresses a hosted asset its server no longer serves.
  * - `repair` / `updateCompatible` / `managePlugin` / `enable`: configuration —
  *   the fix lives on the plugin's own management page.
  * - `install`: only another person has the plugin; the Store is where this one gets it.
@@ -838,6 +841,8 @@ function resolvePluginSurfaceRecoveryAction(
             // An explicit Retry asks for fresh bytes. Invalid bytes still do not
             // acquire an automatic retry loop in the Availability queue.
             return Object.freeze({ kind: 'retry', label: t('common.retry'), retryTarget: 'accountAvailability' });
+        case APP_EXACT_ASSET_GONE:
+            return Object.freeze({ kind: 'reloadApp', label: t('updates.action.reload') });
         case 'targeted_contributions_error':
         case 'targeted_contributions_timeout':
         case 'hosted_web_bridge_timeout':

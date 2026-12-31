@@ -24325,6 +24325,7 @@ settingsSession: {
         responseInvalid: "Ten widok wtyczki otrzymał nieprawidłową odpowiedź. Spróbuj załadować go ponownie.",
         transportUnavailable: "Happier nie mógł połączyć się ze źródłem tego widoku. Sprawdź połączenie i spróbuj ponownie.",
         sourceUnavailable: "Pliki wybranego widoku wtyczki są niedostępne. Spróbuj załadować go ponownie.",
+        appExactAssetGone: "Happier został zaktualizowany. Wczytaj go ponownie, aby otworzyć tę stronę.",
         viewNotCurrent: "Wybrany widok tej wtyczki jest nieaktualny. Otwórz stronę ponownie, zaktualizuj wtyczkę na jej komputerze lub wybierz inny komputer.",
         telegramChatMismatch: "Ten bot jest połączony z innym czatem Telegrama albo z jednym tematem. Użyj czatu, z którym jest połączony, lub połącz innego bota.",
         unavailableGeneric: 'Może jeszcze się uruchamia.',

@@ -24133,6 +24133,7 @@ settingsSession: {
         responseInvalid: "此插件视图收到无效响应。请尝试重新加载。",
         transportUnavailable: "Happier 无法连接到此视图的来源。请检查连接后重试。",
         sourceUnavailable: "所选插件视图的文件不可用。请尝试重新加载。",
+        appExactAssetGone: "Happier 已更新。重新加载后即可打开此页面。",
         viewNotCurrent: "所选插件视图已不是当前版本。请重新打开页面、在运行它的机器上更新插件，或选择另一台机器。",
         telegramChatMismatch: "此机器人已关联到另一个 Telegram 聊天，或仅关联到一个话题。请使用它关联的聊天，或连接其他机器人。",
         unavailableGeneric: '可能仍在启动。',

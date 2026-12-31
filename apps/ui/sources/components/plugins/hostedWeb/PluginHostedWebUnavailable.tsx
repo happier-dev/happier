@@ -3,6 +3,7 @@ import { SAVED_CONTENT_AUTHORSHIP_REQUIRED } from '@happier-dev/protocol/actions
 
 import { resolvePluginSurfaceStateAction } from '@/components/sessions/panes/PluginSurfaceFallback';
 import { SurfaceStateCard, type SurfaceStateAction } from '@/components/ui/surfaces/SurfaceStateCard';
+import { APP_EXACT_ASSET_GONE } from '@/sync/domains/plugins/availability/artifactLease';
 import { isPluginSurfaceCodeUnreachable, resolvePluginSurfaceStatePresentation } from '@/sync/domains/surfaces/copy';
 import { t } from '@/text';
 
@@ -36,6 +37,7 @@ export type PluginHostedWebUnavailableDiagnosticCode =
     | 'artifact_source_ambiguous'
     | 'artifact_source_integrity_invalid'
     | 'artifact_source_unavailable'
+    | typeof APP_EXACT_ASSET_GONE
     | typeof SAVED_CONTENT_AUTHORSHIP_REQUIRED
     | 'plugin_ui_artifact_hosting_not_opted_in'
     | 'plugin_ui_artifact_hosting_unsupported'
@@ -112,6 +114,7 @@ export function readPluginHostedWebUnavailableDiagnosticCode(
         case 'artifact_source_ambiguous':
         case 'artifact_source_integrity_invalid':
         case 'artifact_source_unavailable':
+        case APP_EXACT_ASSET_GONE:
         case SAVED_CONTENT_AUTHORSHIP_REQUIRED:
         case 'plugin_ui_artifact_hosting_not_opted_in':
         case 'plugin_ui_artifact_hosting_unsupported':
@@ -188,11 +191,12 @@ export function PluginHostedWebUnavailable(props: Readonly<{
         && isPluginSurfaceCodeUnreachable(props.diagnosticCode);
     const title = codeOnOfflineMachine ? offlineNotice.title : card.title;
     usePublishPluginSurfaceStateTitle(title);
+    const recoveryAction = presentation.recoveryAction;
     const action = (props.diagnosticCode === DESKTOP_HOSTED_ARTIFACT_WAYLAND_UNAVAILABLE && props.webRecoveryAction)
         || resolvePluginSurfaceStateAction({
-            recoveryAction: props.preferRetry && presentation.recoveryAction?.kind !== 'retry'
+            recoveryAction: props.preferRetry && recoveryAction?.kind !== 'retry' && recoveryAction?.kind !== 'reloadApp'
                 ? null
-                : presentation.recoveryAction,
+                : recoveryAction,
             onRetry: props.onRetry,
             manageAction: props.recoveryAction,
         });

@@ -24388,6 +24388,7 @@ settingsSession: {
         responseInvalid: "Cette vue du plugin a reçu une réponse invalide. Essaie de la recharger.",
         transportUnavailable: "Happier n’a pas pu joindre la source de cette vue. Vérifie la connexion et réessaie.",
         sourceUnavailable: "Les fichiers de la vue sélectionnée ne sont pas disponibles. Essaie de la recharger.",
+        appExactAssetGone: "Happier a été mis à jour. Rechargez-le pour ouvrir cette page.",
         viewNotCurrent: "La vue sélectionnée de ce plugin n’est plus à jour. Rouvre la page, mets le plugin à jour sur sa machine ou choisis une autre machine.",
         telegramChatMismatch: "Ce bot est lié à une autre discussion Telegram ou à un seul sujet. Utilise la discussion à laquelle il est lié ou connecte un autre bot.",
         unavailableGeneric: 'Elle est peut-être encore en cours de démarrage.',
