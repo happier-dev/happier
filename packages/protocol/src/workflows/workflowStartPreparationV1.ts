@@ -1,5 +1,6 @@
-import { WorkflowVisitorAddressInputV1Schema, WorkflowVisitorComparisonV1Schema,
+import { findWorkflowVisitorGoalMeasureV1, WorkflowVisitorAddressInputV1Schema, WorkflowVisitorComparisonV1Schema,
   WorkflowVisitorSharesV1Schema, WorkflowVisitorTimingV1Schema } from './workflowVisitorReleaseV1.js';
+import { WorkflowGoalConditionWithoutSourceV1Schema } from './workflowGoalConditionsV1.js';
 import { planWorkflowVisitorTimingV1 } from './workflowVisitorRoundsV1.js';
 import { IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN } from './workflowStarterOriginV1.js';
 import { WorkflowCommittedRevisionV1Schema } from './workflowWorkspaceV1.js';
@@ -509,7 +510,16 @@ export function resolveWorkflowRunStartInputsV1(definition: Pick<WorkflowDefinit
     } else {
       if (!WorkflowVisitorAddressInputV1Schema.safeParse(inputs.answer).success) throw workflowInputErrorV1('answer', 'invalid_input');
       if (!WorkflowVisitorSharesV1Schema.safeParse(inputs.shares).success) throw workflowInputErrorV1('shares', 'invalid_input');
-      if (!WorkflowVisitorComparisonV1Schema.safeParse(inputs.comparison).success) throw workflowInputErrorV1('comparison', 'invalid_input');
+      const comparison = WorkflowVisitorComparisonV1Schema.safeParse(inputs.comparison);
+      if (!comparison.success) throw workflowInputErrorV1('comparison', 'invalid_input');
+      if (inputs.goodEnough != null) {
+        const measures = [comparison.data.goal, ...comparison.data.furtherGoals];
+        if (!findWorkflowVisitorGoalMeasureV1(WorkflowGoalConditionWithoutSourceV1Schema.safeParse(inputs.goodEnough).data, measures)) {
+          throw new WorkflowInputErrorV1('goodEnough', 'invalid_input', { blockId: 'visitor-plan',
+            message: `goodEnough must be a measure with proof "self" that names what the site counts, in its own unit: ${
+              measures.map(({ id, unit }) => `measure "${id}", unit "${unit}"`).join(' or ')}. A rate is a share from 0 to 1.` });
+        }
+      }
       if (typeof inputs.maxRounds !== 'number' || !Number.isSafeInteger(inputs.maxRounds) || inputs.maxRounds < 1) {
         throw workflowInputErrorV1('maxRounds', 'invalid_input');
       }

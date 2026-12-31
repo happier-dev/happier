@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest';
+import { z } from 'zod/mini';
 import { WorkflowRunAcceptedContextV1Schema, WorkflowRunStartRequestV1Schema } from './actionsV1.js';
 import { validateWorkflowDefinition } from './workflowValidationV1.js';
 import { prepareWorkflowRunStartV1, resolveWorkflowContextInputsV1 } from './workflowStartPreparationV1.js';
@@ -10,6 +11,7 @@ import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { buildReviewStepsWorkflowV1 } from './builtins/reviewAndConverge.js';
 import { ReviewStartInputSchema } from '../reviews/reviewStart.js';
 import { ActionIdSchema } from '../actions/actionIds.js';
+import { IMPROVE_THROUGH_EXPERIMENTS_WORKFLOW_V1 } from './builtins/improveThroughExperiments.js';
 
 it.each(['report', 'fix'] as const)('reads the settled Review only when the next action needs findings (%s)', then => {
   const reviewers = [{ kind: 'engine' as const, engineId: 'codex' }];
@@ -198,4 +200,22 @@ it('re-admits the reviewed Machine and reports offline/removed hosts without sil
   }
   expect(preparation.admitCombinedActionWorkflowHostV1({ machineId: 'reviewed',
     machines: [{ machineId: 'reviewed', online: true }] })).toMatchObject({ kind: 'ready', machineId: 'reviewed' });
+});
+
+it('starts a visitors’ experiment only with a goal that the site can count', () => {
+  const day = 86_400_000;
+  const signup = { id: 'signup', unit: 'rate', direction: 'higher', kind: 'rate', windowMs: day, step: { event: 'signup' } };
+  const goodEnough = { kind: 'measure', id: 'goal', name: 'Sign-ups', mustStay: false, proof: 'self', measure: 'signup',
+    subject: 'start page', unit: 'rate', comparator: 'gte', target: '0.1', precision: 4 };
+  const start = (goal: unknown) => preparation.resolveWorkflowRunStartInputsV1(IMPROVE_THROUGH_EXPERIMENTS_WORKFLOW_V1, z.record(z.string(), StrictJsonValueSchema).parse({
+    objective: 'More sign-ups', conditions: [], mode: 'keep_trying', maxTries: 3, maxElapsedMs: day, answer: { kind: 'visitors', serverId: 'home', environmentId: 'site', key: 'signup' },
+    comparison: { goal: signup, furtherGoals: [], limits: [] }, shares: [50, 25, 25], maxRounds: 3,
+    roundDays: 2, readingAfterDays: 1, endsAtMs: Date.now() + 20 * day, goodEnough: goal,
+  }));
+  expect(start(goodEnough).goodEnough).toEqual(goodEnough);
+  expect(start(null).goodEnough).toBeNull();
+  for (const wrong of [{ ...goodEnough, unit: 'of 100', target: '10' }, { ...goodEnough, measure: 'Sign-ups' }]) {
+    expect(() => start(wrong)).toThrow(expect.objectContaining({ code: 'invalid_input',
+      issues: [expect.objectContaining({ path: '/inputs/goodEnough', message: expect.stringContaining('measure "signup", unit "rate"') })] }));
+  }
 });

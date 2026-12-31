@@ -202,14 +202,22 @@ type ReadRelease = (input: {
     serverId: string; environmentId: string; projectSourceId: string; sessionId: string; prRef: { url: string };
 }) => Promise<PullRequestDeploymentEvidenceV1>;
 
+/** The measure of the site that says whether a visitors' experiment is good enough: the same one in the same unit, or none. */
+export function findWorkflowVisitorGoalMeasureV1<M extends Readonly<{ id: string; unit: string }>>(
+    condition: z.infer<typeof WorkflowGoalConditionWithoutSourceV1Schema> | null | undefined, measures: readonly M[],
+): M | undefined {
+    if (condition?.kind !== 'measure' || condition.proof !== 'self' || condition.caseIds) return undefined;
+    return measures.find(measure => measure.id === condition.measure && measure.unit === condition.unit);
+}
+
 function visitorGoalMet(
     condition: z.infer<typeof WorkflowGoalConditionWithoutSourceV1Schema> | null | undefined,
     reading: Extract<ReturnType<typeof readWorkflowVisitorRoundV1>, { state: 'settled' }>['reading'],
     baselineVersionId: string,
 ) {
-    if (condition?.kind !== 'measure' || condition.proof !== 'self' || condition.caseIds) return;
-    const goal = reading.result.goals.find(measure => measure.id === condition.measure && measure.unit === condition.unit);
-    const value = goal?.versions.find(version => version.version === (reading.result.keepVersion ?? baselineVersionId))?.value;
+    const goal = findWorkflowVisitorGoalMeasureV1(condition, reading.result.goals);
+    if (condition?.kind !== 'measure' || !goal) return;
+    const value = goal.versions.find(version => version.version === (reading.result.keepVersion ?? baselineVersionId))?.value;
     if (value == null) return;
     const operands = [String(value), condition.target].map(text =>
         atWorkflowDecimalPrecision(parseWorkflowMeasurementDecimal(text), condition.precision));
