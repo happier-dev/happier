@@ -67,7 +67,8 @@ import { ParticipantExecutionRunRecipientRoutingIdentityV1Schema, normalizeParti
 import { SessionExecutionRunPendingEnqueueRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingExecutionRunMachineAdmissionV2';
 import { projectUsageSessionMessageTimingV1 } from '@happier-dev/protocol/usage/usageWorkEvidence';
 import { normalizePendingDeliveryStatusV1, parsePendingDeliveryStatusV1, shouldExposePendingDeliveryInDiscardedHistoryV1, PendingDeliveryRecoveryV1Schema, PendingDeliveryFailureV1Schema, type PendingDeliveryFailureCauseV1, type PendingDeliveryStatusV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
-import { isContinuationLocalId, readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
+import { readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
+import { readHostContinuationInput } from '@happier-dev/session-core/messages';
 import { normalizePendingDeliveryBlockedReason, type PendingDeliveryBlockedReason } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { PendingMessageRequestedActionV1Schema, PendingRequestedActionV1Schema, PendingRequestedActionV1StoredSchema, PendingResetStartSetResultV1Schema, DEFAULT_PENDING_REQUESTED_ACTION_V1, PENDING_NATIVE_ANSWER_REQUESTED_ACTION, PendingNativeAnswerMethodV1Schema, PendingNativeAnswerRefusalV1Schema, type PendingMessageRequestedActionV1, type PendingRequestedActionV1, type PendingResetStartSetResultV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { AutonomousExchangeRootV1Schema } from '@happier-dev/protocol/sessions/messages/autonomousExchangeV1';
@@ -2517,7 +2518,7 @@ async function fetchAndApplyPendingMessagesV2Owned(
     // Older servers may still return the original send-as-new row. It remains persisted only
     // for idempotent retry and late-settlement evidence, not as user-visible discarded work.
     const discarded = rows
-        .filter((r) => shouldExposePendingDeliveryInDiscardedHistoryV1(r.deliveryStatus) && !isContinuationLocalId(r.localId))
+        .filter((r) => shouldExposePendingDeliveryInDiscardedHistoryV1(r.deliveryStatus))
         .filter((r) => r.requestedAction?.kind !== PENDING_NATIVE_ANSWER_REQUESTED_ACTION.kind
             || PendingNativeAnswerRefusalV1Schema.safeParse(r.discardedReason).success)
         // A withdrawn Session notice is nobody's lost message. Home still lists it: the Session's host reads its status.
@@ -2604,6 +2605,11 @@ async function fetchAndApplyPendingMessagesV2Owned(
             sessionContentBlocked,
             nativeAnswerSessionId: isNativeAnswer ? sessionId : undefined,
         });
+        const coerced = decrypted.kind === 'ok' && !isNativeAnswer
+            ? coercePendingUserTextRecord(decrypted.value, { sessionId, envelope: r.content?.t })
+            : null;
+        if (readHostContinuationInput({ localId: r.localId, accountActor: r.accountActor, meta: coerced?.rawRecord.meta, pendingSentWithLimitedAccess: r.sentWithLimitedAccess },
+            scopedSession?.ownerAccountId) === true) continue;
         if (decrypted.kind !== 'ok') {
             discardedMessages.push({
                 ...(isNativeAnswer ? withPendingDeliveryState(r, decrypted.message) : decrypted.message),
@@ -2618,7 +2624,6 @@ async function fetchAndApplyPendingMessagesV2Owned(
         }
 
         if (isSessionOpenRequestV1(decrypted.value)) continue;
-        const coerced = coercePendingUserTextRecord(decrypted.value, { sessionId, envelope: r.content?.t });
         if (!coerced) {
             discardedMessages.push({
                 ...buildPendingUndecryptedMessage({ row: r, kind: 'decrypt_failed' }),

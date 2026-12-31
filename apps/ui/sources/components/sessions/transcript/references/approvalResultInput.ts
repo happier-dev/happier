@@ -1,4 +1,4 @@
-import { readSessionMessageProvenance } from '@happier-dev/protocol/sessions/messages/sessionMessageProvenanceV1';
+import { readHostApprovalResultArtifactId } from '@happier-dev/session-core/messages';
 import { APPROVAL_RESULT_LOCAL_ID_PREFIX, ApprovalExecutionV2Schema, ApprovalRequestV2StatusSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { readActionFailurePresentationV1 } from '@happier-dev/protocol/actions/actionFailurePresentation';
 import { formatApprovalStatusLabel } from '@/components/approvals/approvalStatusLabel';
@@ -9,16 +9,6 @@ export function approvalResultLocalId(artifactId: string): string {
   return `${APPROVAL_RESULT_LOCAL_ID_PREFIX}${artifactId}`;
 }
 
-export function readApprovalResultArtifactId(
-  message: Readonly<{ localId?: string | null; meta?: unknown }>,
-): string | null {
-  if (!message.localId?.startsWith(APPROVAL_RESULT_LOCAL_ID_PREFIX))
-    return null;
-  if (readSessionMessageProvenance(message.meta, 'stored')?.kind !== 'host')
-    return null;
-  return message.localId.slice(APPROVAL_RESULT_LOCAL_ID_PREFIX.length);
-}
-
 /**
  * The Agent reads the result payload. The transcript and queued row use the receipt text.
  * A successful execution also carries its Action's output for the transcript result card.
@@ -27,10 +17,11 @@ export function readApprovalResultArtifactId(
  * Null for every other message, including a person's own words that happen to look like a payload.
  */
 export function readApprovalResultReceipt(
-  message: Readonly<{ localId?: string | null; text: string; meta?: unknown }>,
+  message: Parameters<typeof readHostApprovalResultArtifactId>[0] & Readonly<{ text: string }>,
   presentDeclineReason: (reason: string | null | undefined) => string | null,
+  ownerAccountId: string | undefined,
 ) {
-  const artifactId = readApprovalResultArtifactId(message);
+  const artifactId = readHostApprovalResultArtifactId(message, ownerAccountId);
   if (artifactId === null) return null;
   let payload: { actionId?: unknown; status?: unknown; execution?: unknown } | null;
   try {

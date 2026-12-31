@@ -56,7 +56,7 @@ it('offers only a trailing request in the final answer and reads it again from t
     const transcript = Object.freeze([Object.freeze(finalMessage)]);
     const expected = { state: 'needsCode', wish: 'Build a server endpoint.', answer: 'I can explain the change.' };
     expect(readPageEditorSessionTurn(completed, transcript)).toMatchObject(expected);
-    expect(prepareTranscriptMessageBody(finalMessage).text).toBe('I can explain the change.\n\nBuild a server endpoint.');
+    expect(prepareTranscriptMessageBody(finalMessage, { ownerAccountId: undefined }).text).toBe('I can explain the change.\n\nBuild a server endpoint.');
     const next = { ...session, latestTurnId: 'new-turn', sessionTurns: { ...session.sessionTurns, latestTurnId: 'new-turn',
         turns: [...session.sessionTurns.turns, { turnId: 'new-turn', agentId: 'codex', status: 'in_progress', startedAt: 21, updatedAt: 21 }] } } as const;
     expect(readPageEditorSessionTurn(next, transcript)).toMatchObject({ state: 'working', answer: null });

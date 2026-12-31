@@ -180,7 +180,7 @@ function element(kind: 'user-text' | 'agent-text', overrides: Partial<typeof set
         messageActionReference: { v: 1, sessionId: 's1', messageId: committedMessageId, observedRevision: 'r1' } };
     const content = <InjectedAuthProvider credentials={credentials}><TranscriptMessageSelectionProvider sessionId="s1" eligibleMessageIdsInOrder={[id]}>
         <CommittedMessageActions message={message} sessionId="s1" serverId={serverId}
-            selectableText={resolveSelectableMessageText({ message, isStructuredOnly: structured, hasAttachmentBlockToStrip: true })}
+            selectableText={resolveSelectableMessageText({ ownerAccountId: undefined, message, isStructuredOnly: structured, hasAttachmentBlockToStrip: true })}
             copyText={message.text} isStructuredOnly={structured} hasUnsupportedContent={unsupported}
             canFork forkCommon={forkCommon} isForkAllowed={() => true}
             settings={{ ...settingsDefaults, ...overrides, workspacePath: null, debugInformationEnabled: false }}

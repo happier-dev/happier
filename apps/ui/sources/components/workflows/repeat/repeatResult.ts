@@ -32,6 +32,7 @@ import { buildSimpleScheduleCron } from '../triggers/triggerSchedule';
 import { workflowCloudProject, type WorkflowPresetPlacement } from '@/sync/domains/workflows/workflowProjectTarget';
 
 export type RepeatResultSession = Readonly<{
+    ownerAccountId?: string;
     serverId: string;
     sessionId: string;
     turns: readonly SessionTurnV1[];
@@ -158,7 +159,7 @@ function readSavedInTurn(
 export function findRepeatResultTurn(result: RepeatResultSubject, session?: RepeatResultSession): SessionTurnV1 | null {
     if (result.returned.by.kind !== 'session' || !session
         || result.serverId !== session.serverId || result.returned.by.id !== session.sessionId) return null;
-    const approvals = readAnswerApprovalSaves(session.messages);
+    const approvals = readAnswerApprovalSaves(session.messages, session.ownerAccountId);
     return session.turns.find(turn => readSavedInTurn(turn, session, approvals)
         .some(saved => saved.artifactId === result.artifact.id && saved.bodyVersion === result.returnedVersion)) ?? null;
 }
@@ -320,7 +321,7 @@ export function readRepeatResultRunOutcome(runId: string, results: readonly Retu
     saved: readonly AnswerResult[];
 }> {
     const turns = session?.turns.filter(turn => turn.workflowInvocation?.runId === runId) ?? [];
-    const approvals = session && turns.length > 0 ? readAnswerApprovalSaves(session.messages) : null;
+    const approvals = session && turns.length > 0 ? readAnswerApprovalSaves(session.messages, session.ownerAccountId) : null;
     return {
         results: results.filter(row => readReturnedRunId(row) === runId),
         turnIds: turns.map(turn => turn.turnId),
@@ -334,7 +335,7 @@ export function readRepeatMadeRunIds(session: RepeatResultSession, results: read
     let approvals: ReturnType<typeof readAnswerApprovalSaves> | undefined;
     for (const turn of session.turns) {
         if (!turn.workflowInvocation) continue;
-        approvals ??= readAnswerApprovalSaves(session.messages);
+        approvals ??= readAnswerApprovalSaves(session.messages, session.ownerAccountId);
         if (readSavedInTurn(turn, session, approvals).length > 0) runIds.add(turn.workflowInvocation.runId);
     }
     return [...runIds];

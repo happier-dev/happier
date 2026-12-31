@@ -11,6 +11,7 @@ export type ToolDisplayTextBlock = Readonly<{
     kind: 'toolTitle' | 'toolBody';
 }>;
 export type ToolDisplayTextContext = Readonly<{
+    ownerAccountId?: string;
     messages?: readonly Message[];
     workflowRun?: SessionWorkflowRunSnapshotV1 | null;
     accountScope?: ServerAccountScope | null;

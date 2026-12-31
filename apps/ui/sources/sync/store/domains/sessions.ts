@@ -633,6 +633,7 @@ function resolveOrderedSessionApply(
     if (incomingSession.hasOtherNamedCollaborator === undefined && previousSession.hasOtherNamedCollaborator !== undefined) {
         applyPatch({ hasOtherNamedCollaborator: previousSession.hasOtherNamedCollaborator });
     }
+    if (incomingSession.ownerAccountId === undefined && previousSession.ownerAccountId !== undefined) applyPatch({ ownerAccountId: previousSession.ownerAccountId });
 
     return nextSession;
 }
@@ -1760,7 +1761,7 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
                     if (updated.messageChanges.length > 0) messageChanges.set(session.id, updated.messageChanges);
                     didToolMessagesChange ||= hasSessionMessageToolChanges(updated.messageChanges);
                     updatedSessionUserMessageHistory = applySessionUserMessageHistory(
-                        updatedSessionUserMessageHistory, session.id, updated.sessionMessages, updated.messageChanges,
+                        updatedSessionUserMessageHistory, session.id, updated.sessionMessages, updated.messageChanges, session.ownerAccountId,
                     );
                     let nextSessionMessagesEntry = existingSessionMessages;
                     if (updated.sessionMessages !== existingSessionMessages) {

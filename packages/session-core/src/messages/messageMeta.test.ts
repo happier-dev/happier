@@ -23,8 +23,8 @@ describe('host-authored input', () => {
 
     it('recognizes the real manager notice with its waiting request or delivered authority', () => {
         for (const meta of [pending.meta, deliveredMeta]) {
-            expect(isHostSentInput({ localId, meta })).toBe(true);
-            expect(isHostWrittenInput({ localId, meta })).toBe(true);
+            expect(isHostSentInput({ localId, meta }, undefined)).toBe(true);
+            expect(isHostWrittenInput({ localId, meta }, undefined, undefined)).toBe(true);
         }
     });
 

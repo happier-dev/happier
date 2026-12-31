@@ -6,6 +6,9 @@ import { flushHookEffects, renderHook as renderBaseHook, standardCleanup, create
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import type { Message, MessageMeta } from "@happier-dev/session-core/messages";
 import type { SessionMessageHistoryRemoteRow } from '@/sync/engine/sessions/fetchUserMessageHistoryPage';
+import { deriveManagerNoticeLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
+import { buildTrustedHostSessionInputAdmissionV1, SESSION_MESSAGE_PROVENANCE_META_KEY, withSessionInputAuthorityV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { t } from '@/text';
 import { resetUserMessageHistoryRemoteEntriesForTests } from '@/hooks/session/useUserMessageHistory';
 
 vi.mock('react-native', async () => {
@@ -46,10 +49,11 @@ const transcriptState = vi.hoisted(() => ({
     messagesById: {} as Record<string, Message>,
 }));
 
-function renderHook<Result>(hook: () => Result, readPresented = () => true) {
+function renderHook<Result>(hook: () => Result, readPresented = () => true, ownerAccountId?: string) {
     const source = createTestSessionTranscriptSource({
         sessionId: 'session-1', messages: transcriptState.ids.flatMap((id) => transcriptState.messagesById[id] ?? []),
         history: { useState: () => ({ isLoaded: true, hasOlder: true, isLoadingOlder: false }) },
+        authorship: { viewerScope: null, hasOtherNamedCollaborator: true, ownerAccountId },
     });
     return renderBaseHook(hook, {
         wrapper: ({ children }) => wrapWithSessionTranscriptSource(
@@ -173,6 +177,25 @@ describe('useSessionTranscriptNavigationEntries', () => {
         ]);
         expect(entries[0]?.responsePreview).toBe('Project is ready');
         expect(rendered.getCurrent().isLoaded).toBe(true);
+    });
+
+    it('keeps the manager notice preview when the Session owner is its recorded writer', async () => {
+        const { provenance, request } = buildTrustedHostSessionInputAdmissionV1('agent');
+        const meta = {
+            ...withSessionInputAuthorityV1({}, { ...request, permission: { admittedPermissionCeiling: 'default' } }),
+            [SESSION_MESSAGE_PROVENANCE_META_KEY]: provenance,
+            sentFrom: 'cli' as const,
+        };
+        const notice = {
+            kind: 'user-text', id: 'notice', seq: 1, createdAt: 1, text: 'Review the latest notes.',
+            localId: deriveManagerNoticeLocalId({ sessionId: 'session-1', version: 'relation-2', managerSessionId: null }),
+            accountActor: { v: 1, accountId: 'owner', serverId: 'home', profile: null },
+            meta,
+        } satisfies Message;
+        seedTranscript([notice]);
+        const { useSessionTranscriptNavigationEntries } = await import('./useSessionTranscriptNavigationEntries');
+        const rendered = await renderHook(() => useSessionTranscriptNavigationEntries('session-1'), () => true, 'owner');
+        expect(rendered.getCurrent().transcriptNavigationEntries[0]?.promptPreview).toBe(t('message.managerRemoved'));
     });
 
     it('can continue paging the transcript after the server rejects the turn projection', async () => {

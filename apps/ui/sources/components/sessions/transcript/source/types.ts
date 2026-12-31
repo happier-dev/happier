@@ -11,7 +11,7 @@ import type { PendingRequestOccurrenceFacts, SessionPendingRequestLists } from '
 import type { SessionAwarenessProjectionV1} from '@happier-dev/protocol/sessions/awareness/projectionV1';
 import type { SessionPermissionRespondRpcParamsV1, SessionUserActionResponseRpcParamsV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import type { SessionTurnV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import type { SessionMessageAuthorshipScope } from '../useSessionMessageAuthorshipScope';
 import type { SessionForkSupportSource } from '@/sync/domains/sessionFork/forkUiSupport';
 import type { TranscriptInteraction } from '@/utils/sessions/deriveTranscriptInteraction';
 import type { sync } from '@/sync/sync';
@@ -96,7 +96,7 @@ export type SessionTranscriptSource = Readonly<{
     useRetainedAnswer?(request: SessionAnswerRequest | null): RetainedSessionAnswer | null;
     useWorkspacePath(): string | null;
     useForkSupportSource(): SessionForkSupportSource | null;
-    useAuthorship(): Readonly<{ viewerScope: ServerAccountScope | null; hasOtherNamedCollaborator: boolean }>;
+    useAuthorship(): SessionMessageAuthorshipScope;
     usePendingRequests(enabled?: boolean): SessionPendingRequestLists;
     /** Narrow subscription for one pending permission request; returns null when absent or not requested. */
     usePendingPermissionRequest?(requestId: string | null): SessionPendingRequestLists['permissionRequests'][number] | null;

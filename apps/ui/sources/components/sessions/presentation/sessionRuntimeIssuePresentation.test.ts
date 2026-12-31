@@ -372,7 +372,7 @@ it.each([
     const historyRow = (text: string, native = false) => resolveTranscriptMessageDisplayText({
         kind: 'agent-text', id: 'm1', localId: null, createdAt: 1, text,
         meta: { source: 'runtime', runtimeIssueV1, ...(native ? { runtimeIssueHasNativeReason: true } : {}) },
-    }).text;
+    }, { ownerAccountId: undefined }).text;
     expect(historyRow(failure.sanitizedPreview)).toBe(sentence);
     const runError = { code: failure.code, runtimeIssueV1 };
     expect(presentExecutionRunFailure(runError)?.message).toBe(sentence);
@@ -397,7 +397,7 @@ it.each([
     const sessionText = resolveTranscriptMessageDisplayText({
         kind: 'agent-text', id: 'm1', localId: null, createdAt: 1, text: failure.sanitizedPreview,
         meta: { source: 'runtime', runtimeIssueV1 },
-    }).text;
+    }, { ownerAccountId: undefined }).text;
 
     expect(sessionText).toBe(t('errors.agentStoppedWithError'));
     expect(presentExecutionRunFailure(runError)?.message).toBe(sessionText);
@@ -420,7 +420,7 @@ it('keeps the Codex startup diagnostic behind Details in saved Session history',
     const presented = resolveTranscriptMessageDisplayText({
         kind: 'agent-text', id: 'm1', localId: null, createdAt: 1, text: diagnostic,
         meta: { source: 'runtime', runtimeIssueV1: runtimeIssue, runtimeIssueHasNativeReason: true },
-    });
+    }, { ownerAccountId: undefined });
     expect(presented.text).toBe("Codex couldn't connect to the reports tool server, so it didn't start. Try again.");
     expect(presentSessionRuntimeIssue(runtimeIssue, { failureText: diagnostic }).technicalLines)
         .toEqual(expect.arrayContaining([expect.objectContaining({ key: 'output', value: diagnostic })]));
@@ -1000,7 +1000,7 @@ describe('closed startup-failure recovery copy', () => {
             expect(resolveSessionStartFailureNotice({ issue: failure, sessionActive: false })?.message).toBe(t(key));
             expect(resolveTranscriptMessageDisplayText({ kind: 'agent-text', id: 'failure', localId: null, createdAt: 1,
                 text: 'OpenCode turn failed: Provider dependency failed',
-                meta: { source: 'runtime', runtimeIssueCode: code, runtimeIssueSource: 'dependency_failure', runtimeIssueV1: failure } }).text).toBe(t(key));
+                meta: { source: 'runtime', runtimeIssueCode: code, runtimeIssueSource: 'dependency_failure', runtimeIssueV1: failure } }, { ownerAccountId: undefined }).text).toBe(t(key));
             expect(presented.technicalLines.map(line => line.value)).toContain(preparationCode);
         }
     });

@@ -644,7 +644,7 @@ export const voiceHooks = {
       const filtered = filterMessagesForVoiceUpdate(messages, policy);
       const summary = summarizeMessagesForVoiceHuman(filtered, getVoiceContextPrefs(address));
       if (summary) {
-        const update = formatNewMessages(address, filtered, getVoiceContextPrefs(address));
+        const update = formatNewMessages(address, filtered, getVoiceContextPrefs(address), resolveVoiceContextSessionFromState(address, storage.getState())?.ownerAccountId);
         if (alreadyThere || toldByWatch || filtered.some(message => message.kind === 'agent-text')) {
           reportContextualUpdate(sink, sessionId, update, 'session_context');
           return;
@@ -672,7 +672,8 @@ export const voiceHooks = {
       return;
     }
 
-    reportContextualUpdate(sink, sessionId, formatNewMessages(address, filtered, getVoiceContextPrefs(address)), 'session_context');
+    reportContextualUpdate(sink, sessionId, formatNewMessages(address, filtered, getVoiceContextPrefs(address),
+      resolveVoiceContextSessionFromState(address, storage.getState())?.ownerAccountId), 'session_context');
   },
 
   /**

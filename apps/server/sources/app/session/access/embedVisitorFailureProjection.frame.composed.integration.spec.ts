@@ -87,7 +87,7 @@ describe("what the frame knows from a visitor's reduced answer", () => {
                 if (row.kind === 'agent-event') return { kind: row.kind, event: row.event };
                 if (row.kind === 'tool-call') return { kind: row.kind, name: row.tool.name };
                 if (row.kind !== 'user-text' && row.kind !== 'agent-text') return { kind: row.kind };
-                return { kind: row.kind, text: resolveTranscriptMessageDisplayText(row, {}).text,
+                return { kind: row.kind, text: resolveTranscriptMessageDisplayText(row, { ownerAccountId: undefined }).text,
                     refusal: row.kind === 'user-text' ? presentNotDeliveredMessage(row) : null };
             });
             const [pending] = payload.pending;

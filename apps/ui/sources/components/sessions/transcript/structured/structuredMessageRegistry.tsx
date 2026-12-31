@@ -58,6 +58,7 @@ export type StructuredMessageKind =
     | 'scm_diff_summary.v1';
 
 export type StructuredMessageRendererParams = Readonly<{
+    ownerAccountId?: string;
     sessionId: string;
     serverId?: string | null;
     message: Message;
@@ -92,7 +93,7 @@ function renderUserTextStructuredCard(
     params: StructuredMessageRendererParams,
     renderCard: (messageText: string) => React.ReactElement,
 ): React.ReactElement | null {
-    const messageText = readStructuredUserMessageText(params.message);
+    const messageText = readStructuredUserMessageText(params.message, params.ownerAccountId);
     if (!messageText) return null;
     return renderCard(messageText);
 }
@@ -136,7 +137,7 @@ const structuredMessageRegistryEntries: readonly (StructuredMessageRegistryEntry
             <ParticipantMessageCard payload={payload} messageText={messageText} />
         )),
         projectFindText: (payload, params) => {
-            const text = readStructuredUserMessageText(params.message);
+            const text = readStructuredUserMessageText(params.message, params.ownerAccountId);
             return text ? projectParticipantMessageFindText(payload, text, params.sessionMessages) : null;
         },
     },
@@ -147,7 +148,7 @@ const structuredMessageRegistryEntries: readonly (StructuredMessageRegistryEntry
             <SubagentLaunchMessageCard payload={payload} messageText={messageText} />
         )),
         projectFindText: (payload, params) => {
-            const text = readStructuredUserMessageText(params.message);
+            const text = readStructuredUserMessageText(params.message, params.ownerAccountId);
             return text ? projectSubagentLaunchFindText(payload, text) : null;
         },
     },
@@ -158,7 +159,7 @@ const structuredMessageRegistryEntries: readonly (StructuredMessageRegistryEntry
             <SubagentCommandMessageCard payload={payload} messageText={messageText} />
         )),
         projectFindText: (payload, params) => {
-            const text = readStructuredUserMessageText(params.message);
+            const text = readStructuredUserMessageText(params.message, params.ownerAccountId);
             return text ? projectSubagentCommandFindText(payload, text) : null;
         },
     },

@@ -7,7 +7,7 @@ import {
   buildRuntimeAuthSignInRecoveredLocalId,
   buildRuntimeAuthSignInReportId,
 } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
-import { readHostFollowInputMeta, type Message } from '@happier-dev/session-core/messages';
+import { readHostFollowInput, type Message } from '@happier-dev/session-core/messages';
 import { isPersonWroteFollowInput } from '@/sync/domains/session/input/hostAuthoredInput';
 import { isWithdrawnAssistantRow } from '@/sync/domains/messages/isWithdrawnAssistantRow';
 import type { TranscriptWorkflowRunStarts } from '@/sync/store/latestWorkerUpdates';
@@ -39,6 +39,7 @@ type CachedTranscriptVisibilityProjection = Readonly<{
   messageIdsOldestFirst: readonly string[];
   workflowRunStarts: TranscriptWorkflowRunStarts | undefined;
   pendingMessages: readonly PendingMessage[] | undefined;
+  ownerAccountId: string | undefined;
   visible: string[];
   counts: TranscriptRuntimeIssueRepeatCountByMessageId;
 }>;
@@ -82,8 +83,8 @@ function readRuntimeIssueRepeatKey(
   ]);
 }
 
-function isPersonWroteNotice(message: Message | undefined): boolean {
-  return message?.kind === 'user-text' && isPersonWroteFollowInput(readHostFollowInputMeta(message.meta));
+function isPersonWroteNotice(message: Message | undefined, ownerAccountId: string | undefined): boolean {
+  return message?.kind === 'user-text' && isPersonWroteFollowInput(readHostFollowInput(message, undefined, ownerAccountId));
 }
 
 /** The limit's own line and the card above the composer say that the Session waits, and until when. An embed has no card. */
@@ -155,7 +156,8 @@ function collectHiddenTranscriptRows(
   visibleMessageIdsOldestFirst: readonly string[],
   messagesById: Readonly<Record<string, Message>>,
   embed: boolean,
-  workflowRunStarts?: TranscriptWorkflowRunStarts,
+  workflowRunStarts: TranscriptWorkflowRunStarts | undefined,
+  ownerAccountId: string | undefined,
 ): Readonly<{
   hidden: ReadonlySet<string>;
   counts: TranscriptRuntimeIssueRepeatCountByMessageId;
@@ -177,7 +179,7 @@ function collectHiddenTranscriptRows(
     const replacedLimitLine = embed ? null : readUsageLimitLine(messageId, message);
     if (replacedLimitLine !== null) (hidden ??= new Set()).add(replacedLimitLine);
     if (replacedLimitLine === messageId) continue;
-    if (isWithdrawnAssistantRow(message) || isPersonWroteNotice(message)
+    if (isWithdrawnAssistantRow(message) || isPersonWroteNotice(message, ownerAccountId)
       || isWorkflowRunNoticeRepresentedByStart(message, workflowRunStarts, messagesById)) {
       (hidden ??= new Set()).add(messageId);
     }
@@ -205,6 +207,7 @@ function resolveTranscriptVisibilityProjection(
   messagesById: Readonly<Record<string, Message>>,
   workflowRunStarts?: TranscriptWorkflowRunStarts,
   pendingMessages?: readonly PendingMessage[] | null,
+  ownerAccountId?: string,
 ): CachedTranscriptVisibilityProjection {
   const embed = isEmbedWindowContext();
   const visitorPending = embed && pendingMessages?.length ? pendingMessages : undefined;
@@ -214,6 +217,7 @@ function resolveTranscriptVisibilityProjection(
     && cached.messageIdsOldestFirst === messageIdsOldestFirst
     && cached.workflowRunStarts === workflowRunStarts
     && cached.pendingMessages === visitorPending
+    && cached.ownerAccountId === ownerAccountId
   ) {
     return cached;
   }
@@ -257,7 +261,7 @@ function resolveTranscriptVisibilityProjection(
     const replacedLimitLine = embed ? null : readUsageLimitLine(messageId, message);
     if (replacedLimitLine !== null) (hidden ??= new Set()).add(replacedLimitLine);
     if (replacedLimitLine === messageId) continue;
-    if (isWithdrawnAssistantRow(message) || isPersonWroteNotice(message)
+    if (isWithdrawnAssistantRow(message) || isPersonWroteNotice(message, ownerAccountId)
       || isWorkflowRunNoticeRepresentedByStart(message, workflowRunStarts, messagesById)) {
       (hidden ??= new Set()).add(messageId);
     }
@@ -285,7 +289,7 @@ function resolveTranscriptVisibilityProjection(
       candidateIds,
       messagesById,
     );
-    const runs = collectHiddenTranscriptRows(compactionVisible, messagesById, embed, workflowRunStarts);
+    const runs = collectHiddenTranscriptRows(compactionVisible, messagesById, embed, workflowRunStarts, ownerAccountId);
     visible = runs
       ? compactionVisible.filter((messageId) => !runs.hidden.has(messageId))
       : compactionVisible;
@@ -301,6 +305,7 @@ function resolveTranscriptVisibilityProjection(
     messageIdsOldestFirst,
     workflowRunStarts,
     pendingMessages: visitorPending,
+    ownerAccountId,
     visible,
     counts: resolvedCounts,
   };
@@ -314,12 +319,14 @@ export function filterVisibleTranscriptMessageIds(
   messagesById: Readonly<Record<string, Message>>,
   workflowRunStarts?: TranscriptWorkflowRunStarts,
   pendingMessages?: readonly PendingMessage[] | null,
+  ownerAccountId?: string,
 ): string[] {
   return resolveTranscriptVisibilityProjection(
     messageIdsOldestFirst,
     messagesById,
     workflowRunStarts,
     pendingMessages,
+    ownerAccountId,
   ).visible;
 }
 
@@ -330,6 +337,7 @@ export function resolveTranscriptRuntimeIssueRepeatCountByMessageId(
     messagesById: Readonly<Record<string, Message>>;
     workflowRunStarts?: TranscriptWorkflowRunStarts;
     pendingMessages?: readonly PendingMessage[];
+    ownerAccountId?: string;
   }>,
 ): TranscriptRuntimeIssueRepeatCountByMessageId {
   return resolveTranscriptVisibilityProjection(
@@ -337,6 +345,7 @@ export function resolveTranscriptRuntimeIssueRepeatCountByMessageId(
     input.messagesById,
     input.workflowRunStarts,
     input.pendingMessages,
+    input.ownerAccountId,
   ).counts;
 }
 

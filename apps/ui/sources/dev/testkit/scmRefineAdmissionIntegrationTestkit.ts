@@ -4,3 +4,4 @@ export { createUiAccountActionTransport } from '@/sync/ops/actions/accountAction
 export { resolveExecutionRunVisibleMessages } from '@/sync/domains/session/subagents/visibleMessages/resolveSessionSubagentVisibleMessages';
 export { resolvePendingMessageContentPresentation } from '@/components/sessions/pending/pendingMessageVisualState';
 export { createPendingMessageFixture } from '@/dev/testkit/fixtures/transcriptFixtures';
+export { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';

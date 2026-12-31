@@ -36,7 +36,7 @@ export const QuietWorkflowTurn = React.memo(function QuietWorkflowTurn(props: Re
     const sessionRestart = useOptionalSessionTranscriptSource()?.useSessionRestart?.();
     const reply = props.messages.find((message) => message.kind === 'agent-text' && !message.isThinking);
     const firstLine = reply?.kind === 'agent-text'
-        ? (readWorkflowStepReport(reply)?.summary ?? resolveTranscriptMessageDisplayText(reply, { sessionRestart }).text ?? '').split(/\r?\n/, 1)[0] : '';
+        ? (readWorkflowStepReport(reply)?.summary ?? resolveTranscriptMessageDisplayText(reply, { sessionRestart, ownerAccountId: undefined }).text ?? '').split(/\r?\n/, 1)[0] : '';
     const createdAt = reply?.createdAt ?? props.userMessage.createdAt;
     const timestamp = formatTranscriptMessageTimestamp(createdAt);
     const time = timestamp ? formatWithCachedDateTimeFormatter(new Date(createdAt), undefined, { timeStyle: 'short' }) : null;

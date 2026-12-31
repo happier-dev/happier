@@ -1,5 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { deriveManagerNoticeLocalId, deriveRestrictedSessionContinuationLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
+import { APPROVAL_RESULT_LOCAL_ID_PREFIX } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { SESSION_REACTION_WAKE_LOCAL_ID_PREFIX_V1 } from '@happier-dev/protocol/sessions/messages/sessionReactionWakeV1';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
@@ -21,7 +24,8 @@ import { preparePlainAccountApiTokenLabel } from '@/testkit/privateLabelFixture'
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 
 import { sessionPendingRoutes } from './pendingRoutes';
-import { registerHomeSessionInputPictureRoutes } from './registerHomeSessionInputPictureRoutes';
+import { registerSessionMessageRoutes } from './registerSessionMessageRoutes';
+import { currentAccountStoredContentCompatibilityHeaders } from '@/app/api/testkit/accountStoredContentCompatibility';
 import { registerSessionDeleteRoute } from './registerSessionDeleteRoute';
 
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0AAAAABJRU5ErkJggg==', 'base64');
@@ -63,9 +67,9 @@ describe('Home Session picture upload admission and custody', () => {
     let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
     const withApp = (run: Parameters<typeof withAuthenticatedTestApp>[1]) =>
         withAuthenticatedTestApp(app => {
-            registerHomeSessionInputPictureRoutes(app);
             registerSessionDeleteRoute(app);
             sessionPendingRoutes(app);
+            registerSessionMessageRoutes(app);
         }, run, { authentication: 'real' });
 
     beforeAll(async () => {
@@ -243,6 +247,50 @@ describe('Home Session picture upload admission and custody', () => {
             const removed = await discard(uploader.token);
             expect(removed.statusCode, removed.body).toBe(204);
             await expect(readPrivateFile(row.path)).rejects.toThrow();
+        });
+    });
+
+    it.each(['pending', 'messages'] as const)('reserves host input IDs for the %s route', async route => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const sessionId = await createHomeSession(owner.id);
+        const label = await preparePlainAccountApiTokenLabel(owner.id, 'Session access');
+        const grant = { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: [SESSION_MESSAGE_SEND_ACTION_ID_V1] },
+            targets: { sessions: [sessionId], machines: [] } };
+        const embed = await auth.createApiToken({
+            accountId: owner.id, tokenId: randomUUID(), label, grant,
+            embedConfig: { v: 1, ui: { attachments: true }, newChat: null,
+                organization: { folderId: null, tagIds: [] }, style: null },
+        });
+        const visitor = await auth.createApiToken({
+            accountId: owner.id, tokenId: randomUUID(), parentTokenId: embed.tokenId, label, grant,
+            expiresAt: new Date(Date.now() + 60_000),
+        });
+        const ownerToken = await personToken(owner.id);
+        await withApp(async app => {
+            const post = (token: string, localId: string) => app.inject({
+                method: 'POST', url: `/v2/sessions/${sessionId}/${route}`,
+                headers: { authorization: `Bearer ${token}`, ...currentAccountStoredContentCompatibilityHeaders },
+                payload: { localId, content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Check the notes' } } } },
+            });
+            const reservedIds = [
+                deriveRestrictedSessionContinuationLocalId(sessionId, randomUUID(), randomUUID()),
+                deriveManagerNoticeLocalId({ sessionId, version: 1, managerSessionId: null }),
+                APPROVAL_RESULT_LOCAL_ID_PREFIX + randomUUID(),
+            ];
+            const reactionId = SESSION_REACTION_WAKE_LOCAL_ID_PREFIX_V1 + randomUUID();
+            const visitorResponse = await post(visitor.token, randomUUID());
+            expect(visitorResponse.statusCode, visitorResponse.body).toBe(200);
+            for (const localId of [...reservedIds, reactionId]) {
+                const response = await post(visitor.token, localId);
+                expect.soft(response.statusCode).toBe(400);
+                expect.soft(response.json()).toEqual(route === 'pending'
+                    ? { error: 'invalid-params' }
+                    : { error: 'Invalid parameters', code: 'session_message_reserved_local_id' });
+            }
+            for (const localId of reservedIds) {
+                const response = await post(ownerToken, localId);
+                expect.soft(response.statusCode, response.body).toBe(200);
+            }
         });
     });
 

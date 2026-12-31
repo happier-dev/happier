@@ -103,7 +103,7 @@ describe('The answer of a Workflow step that returned files', () => {
 
     it('gives the same words to a copy, to Find and to a folded turn', async () => {
         const messages = [asked, answer(reportText)];
-        expect(resolveTranscriptSelectionToolbarMessages(messages).at(-1)?.text)
+        expect(resolveTranscriptSelectionToolbarMessages(messages, undefined, undefined, undefined, undefined).at(-1)?.text)
             .toBe('The stock list is ready.\n\nCounted twice.\n\nOrder more tea.\n\nStock list\ntwo.md');
         expect(projectTranscriptFindText(messages[1]!, { workflowStepReport: readWorkflowStepReportAt(messages, 1)! }).map(({ text }) => text))
             .toEqual(['The stock list is ready.', 'Counted twice.', 'Order more tea.']);

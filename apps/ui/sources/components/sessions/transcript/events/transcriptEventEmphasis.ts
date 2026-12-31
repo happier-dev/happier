@@ -1,6 +1,6 @@
 import type { Message } from "@happier-dev/session-core/messages";
 import { isSessionFollowWakeEventLocalId } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
-import { readHostFollowInputMeta } from '@/sync/domains/session/input/hostAuthoredInput';
+import { readHostFollowInput } from '@/sync/domains/session/input/hostAuthoredInput';
 
 export {
     resolveTranscriptEventEmphasisByMessageId,
@@ -13,6 +13,7 @@ export type TranscriptHostWakeCountByMessageId = Readonly<Record<string, number>
 const EMPTY_TRANSCRIPT_HOST_WAKE_COUNT_BY_MESSAGE_ID: TranscriptHostWakeCountByMessageId = Object.freeze({});
 
 type CachedHostWakeScan = {
+    ownerAccountId: string | undefined;
     messages: (Message | undefined)[];
     relevant: Uint8Array;
     result: TranscriptHostWakeCountByMessageId;
@@ -20,12 +21,12 @@ type CachedHostWakeScan = {
 
 const hostWakeCacheByIds = new WeakMap<readonly string[], CachedHostWakeScan>();
 
-function isHostWakeRelevantMessage(message: Message | undefined): boolean {
+function isHostWakeRelevantMessage(message: Message | undefined, ownerAccountId: string | undefined): boolean {
     if (!message) return false;
     if (message.kind === 'agent-event') return true;
     return message.kind === 'user-text'
         && message.followDeliveryProjection?.status === 'woke'
-        && Boolean(readHostFollowInputMeta(message.meta));
+        && Boolean(readHostFollowInput(message, undefined, ownerAccountId));
 }
 
 /**
@@ -36,18 +37,19 @@ function isHostWakeRelevantMessage(message: Message | undefined): boolean {
 export function resolveTranscriptHostWakeCountByMessageId(input: Readonly<{
     messageIdsOldestFirst: readonly string[];
     messagesById: Readonly<Record<string, Message>>;
+    ownerAccountId?: string;
 }>): TranscriptHostWakeCountByMessageId {
     const len = input.messageIdsOldestFirst.length;
     if (len === 0) return EMPTY_TRANSCRIPT_HOST_WAKE_COUNT_BY_MESSAGE_ID;
 
     const cached = hostWakeCacheByIds.get(input.messageIdsOldestFirst);
-    if (cached && cached.messages.length === len) {
+    if (cached && cached.messages.length === len && cached.ownerAccountId === input.ownerAccountId) {
         let relevantChanged = false;
         for (let i = 0; i < len; i += 1) {
             const message = input.messagesById[input.messageIdsOldestFirst[i]!];
             if (message === cached.messages[i]) continue;
             const prevRelevant = cached.relevant[i] === 1;
-            const nextRelevant = isHostWakeRelevantMessage(message);
+            const nextRelevant = isHostWakeRelevantMessage(message, input.ownerAccountId);
             cached.messages[i] = message;
             cached.relevant[i] = nextRelevant ? 1 : 0;
             if (prevRelevant || nextRelevant) {
@@ -71,7 +73,7 @@ export function resolveTranscriptHostWakeCountByMessageId(input: Readonly<{
         const messageId = input.messageIdsOldestFirst[index]!;
         const message = input.messagesById[messageId];
         messages[index] = message;
-        if (isHostWakeRelevantMessage(message)) relevant[index] = 1;
+        if (isHostWakeRelevantMessage(message, input.ownerAccountId)) relevant[index] = 1;
         if (!message) {
             if (currentRun) {
                 (originalRuns ??= []).push(currentRun);
@@ -108,11 +110,7 @@ export function resolveTranscriptHostWakeCountByMessageId(input: Readonly<{
             continue;
         }
 
-        if (
-            message.kind === 'user-text'
-            && message.followDeliveryProjection?.status === 'woke'
-            && readHostFollowInputMeta(message.meta)
-        ) {
+        if (message.kind === 'user-text' && relevant[index] === 1) {
             (currentRun ??= []).push(message);
             continue;
         }
@@ -131,6 +129,7 @@ export function resolveTranscriptHostWakeCountByMessageId(input: Readonly<{
         hostWakeCacheByIds.set(input.messageIdsOldestFirst, {
             messages,
             relevant,
+            ownerAccountId: input.ownerAccountId,
             result: EMPTY_TRANSCRIPT_HOST_WAKE_COUNT_BY_MESSAGE_ID,
         });
         return EMPTY_TRANSCRIPT_HOST_WAKE_COUNT_BY_MESSAGE_ID;
@@ -176,6 +175,7 @@ export function resolveTranscriptHostWakeCountByMessageId(input: Readonly<{
     hostWakeCacheByIds.set(input.messageIdsOldestFirst, {
         messages,
         relevant,
+        ownerAccountId: input.ownerAccountId,
         result: finalResult,
     });
     return finalResult;

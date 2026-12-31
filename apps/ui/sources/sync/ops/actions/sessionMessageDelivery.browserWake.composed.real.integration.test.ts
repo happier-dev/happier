@@ -1434,7 +1434,7 @@ it.each([
     });
     const queue = storage.getState().sessionPending[sessionId];
     expect(queue?.messages.filter(row => row.localId === localId)).toMatchObject([{ source: 'server_pending', localId }]);
-    const waiting = readWaitingMessagesForNewSession(queue, scope.accountLifetime.scope);
+    const waiting = readWaitingMessagesForNewSession(queue, scope.accountLifetime.scope, undefined);
     expect(waiting.messages).toEqual([{ localId, text }]);
     const next = await openNewSessionSourceContextNavigation({
         sourceSessionId: sessionId, forkPoint: { type: 'latest' }, serverId, accountLifetime: scope.accountLifetime,

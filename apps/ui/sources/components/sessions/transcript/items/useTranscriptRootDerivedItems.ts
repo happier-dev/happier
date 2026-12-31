@@ -54,6 +54,7 @@ export function useTranscriptRootDerivedItems(params: Readonly<{
     messageIdsOldestFirst: readonly string[];
     messagesById: Record<string, Message>;
     pendingMessages: BuildChatListItemsOptions['pendingMessages'];
+    ownerAccountId?: string;
     pendingUserActionRequests: NonNullable<BuildChatListItemsOptions['pendingUserActionRequests']>;
     /** The Session's computer is out of reach, so a message still in delivery waits for it. */
     computerUnreachable?: boolean;
@@ -89,6 +90,7 @@ export function useTranscriptRootDerivedItems(params: Readonly<{
         messageIdsOldestFirst,
         messagesById,
         pendingMessages,
+        ownerAccountId,
         pendingUserActionRequests,
         computerUnreachable,
         externalSessionOperationPresentation,
@@ -148,6 +150,7 @@ export function useTranscriptRootDerivedItems(params: Readonly<{
                 messageIdsOldestFirst,
                 messagesById,
                 pendingMessages,
+                ownerAccountId,
                 discardedMessages: discardedPendingMessages,
                 groupToolCalls,
                 toolCallsGroupStrategy,
@@ -170,6 +173,7 @@ export function useTranscriptRootDerivedItems(params: Readonly<{
         messageIdsOldestFirst,
         messagesById,
         pendingMessages,
+        ownerAccountId,
         toolCallsGroupStrategy,
         workflowOriginRunMembersByMessageId,
         workflowRunStarts,
@@ -198,6 +202,7 @@ export function useTranscriptRootDerivedItems(params: Readonly<{
                 messageIdsOldestFirst,
                 messagesById,
                 pendingMessages,
+                ownerAccountId,
                 discardedMessages: discardedPendingMessages,
                 pendingUserActionRequests,
                 computerUnreachable,
@@ -217,6 +222,7 @@ export function useTranscriptRootDerivedItems(params: Readonly<{
         messageIdsOldestFirst,
         messagesById,
         pendingMessages,
+        ownerAccountId,
         pendingUserActionRequests,
         computerUnreachable,
         workflowRunStarts,
@@ -235,12 +241,13 @@ export function useTranscriptRootDerivedItems(params: Readonly<{
             messageIdsOldestFirst,
             messagesById,
             pendingMessages,
+            ownerAccountId,
             discardedMessages: discardedPendingMessages,
             pendingUserActionRequests,
             computerUnreachable,
         }),
         workflowOriginRunMembership,
-    ) as ForkDividerTranscriptItem[], [computerUnreachable, discardedPendingMessages, groupingMode, messageIdsOldestFirst, messagesById, pendingMessages, pendingUserActionRequests, turnsCache?.turns, workflowOriginRunMembership]);
+    ) as ForkDividerTranscriptItem[], [computerUnreachable, discardedPendingMessages, groupingMode, messageIdsOldestFirst, messagesById, pendingMessages, ownerAccountId, pendingUserActionRequests, turnsCache?.turns, workflowOriginRunMembership]);
 
     const groupedItems = React.useMemo<ChatTranscriptListItem[]>(() => {
         return measureTranscriptDerivation('ui.sessions.transcript.derived.groupedItems', () => ({
@@ -255,6 +262,7 @@ export function useTranscriptRootDerivedItems(params: Readonly<{
                     messageIdsOldestFirst,
                     messagesById,
                     pendingMessages,
+                    ownerAccountId,
                     discardedMessages: discardedPendingMessages,
                     pendingUserActionRequests,
                     computerUnreachable,
@@ -323,6 +331,7 @@ export function useTranscriptRootDerivedItems(params: Readonly<{
         messageIdsOldestFirst,
         messagesById,
         pendingMessages,
+        ownerAccountId,
         pendingUserActionRequests,
         pluginTranscriptActivities,
         dismissedPluginTranscriptActivityIds,

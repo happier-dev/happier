@@ -19,7 +19,7 @@ export function usePinnedDesktopOverlayConversation(params: Readonly<{
     const selected = useStorage(state => {
         const transcript = params.hidden ? undefined : readStoredSessionTranscriptForAddress(state, params.target) ?? undefined;
         const loaded = transcript?.isLoaded === true;
-        return { loaded, messages: readRecentActivityMessages(loaded ? transcript : undefined, params.hidden) };
+        return { loaded, messages: readRecentActivityMessages(loaded ? transcript : undefined, params.hidden, transcript ? state.sessions[sessionId]?.ownerAccountId : undefined) };
     }, { sessions: [sessionId], sessionMessages: [sessionId] }, sameStrictJsonValue);
     const [load, setLoad] = React.useState(() => ({ serverId, accountId, sessionId, inFlight: !params.hidden && !selected.loaded }));
     React.useEffect(() => {

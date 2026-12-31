@@ -114,7 +114,8 @@ function setupAnswerTransport(mode: 'plain' | 'e2ee', readPending?: () => Readon
 }
 
 async function deliverAnswer(mode: 'plain' | 'e2ee', requestId: string,
-    answered: Readonly<{ answers: Record<string, string[]>; answerDetails?: Record<string, { freeText?: string; note?: string }> }>) {
+    answered: Readonly<{ answers: Record<string, string[]>; answerDetails?: Record<string, { freeText?: string; note?: string }> }>,
+    workflowAnswer?: Readonly<{ v: 2; kind: 'workflow_invocation'; runId: string; invocationRecordId: string }>) {
     const { credentials, open, crypto } = setupAnswerTransport(mode);
     let answer: ((dispatch: Dispatch) => Promise<boolean>) | undefined;
     const admitted: Parameters<NonNullable<Delivery['machineAdmissionTransport']>>[0][] = [];
@@ -126,11 +127,21 @@ async function deliverAnswer(mode: 'plain' | 'e2ee', requestId: string,
     });
     await expect(answer!({ requestId, responseTarget: { kind: 'session_question_answer', sessionId },
         completedRequest: { tool: 'AskUserQuestion', kind: 'user_action', arguments: question, questionV1: context, status: 'approved', turnId: 'turn-answered', createdAt: 123,
-            structuredAnswersV1: answered.answers, answerDetails: answered.answerDetails, answeredBy: { kind: 'person', accountId: 'ana' },
+            structuredAnswersV1: answered.answers, answerDetails: answered.answerDetails,
+            ...(workflowAnswer ? { answeredBy: { kind: 'automation' }, answeredByWorkflow: workflowAnswer }
+                : { answeredBy: { kind: 'person', accountId: 'ana' } }),
         } } as unknown as Dispatch)).resolves.toBe(true);
     const request = admitted[0]!;
     return { request, open, crypto };
 }
+
+it('delivers the readable answer and the Workflow step that answered', async () => {
+    const answeredBy = { v: 2, kind: 'workflow_invocation', runId: 'release-review', invocationRecordId: 'review-step' } as const;
+    const { request, open } = await deliverAnswer('plain', 'question-1', { answers: { plan: ['fix'] } }, answeredBy);
+    const answer = open(request.content);
+    expect(answer.meta.displayText).toBe('How should I go on?\nFix total() too\n\nWhat should I run?\n-');
+    expect(readSessionInputRequest(answer.meta, 'stored')?.returnedAnswer?.answeredBy).toEqual(answeredBy);
+});
 
 describe.each(['plain', 'e2ee'] as const)('a person\'s answer to the Agent\'s question (%s)', mode => {
     it.each([
@@ -156,8 +167,8 @@ describe.each(['plain', 'e2ee'] as const)('a person\'s answer to the Agent\'s qu
             request: async () => Response.json({ pending: [{ localId: request.localId, messageRole: 'user', content: request.content,
                 status: 'queued', position: 0, createdAt: 1, updatedAt: 1 }] }) });
         const row = storage.getState().sessionPending[sessionId]!.messages[0]!;
-        expect(prepareUserTextMessageBody(pendingMessageAsUserText(row)).text).toBe(shown);
-        expect(resolvePendingMessageContentPresentation(row).returnedAnswer).toBe(true);
+        expect(prepareUserTextMessageBody(pendingMessageAsUserText(row), { ownerAccountId: undefined }).text).toBe(shown);
+        expect(resolvePendingMessageContentPresentation(row, undefined).returnedAnswer).toBe(true);
 
         // Delivered: the Session's host replaces the request with its authority and stores the message again.
         const protectedRequest = readSessionInputRequest(waiting.meta, 'stored')!;
@@ -171,7 +182,7 @@ describe.each(['plain', 'e2ee'] as const)('a person\'s answer to the Agent\'s qu
             const [message] = reducer(createReducer(), normalizeRawMessages([
                 { id: 'message-1', localId: request.localId, seq: 4, createdAt: 2, raw: open(JSON.parse(JSON.stringify(stored))) as never }])).messages;
             if (message?.kind !== 'user-text') throw new Error('Expected the delivered answer');
-            expect(prepareUserTextMessageBody(message).text).toBe(shown);
+            expect(prepareUserTextMessageBody(message, { ownerAccountId: undefined }).text).toBe(shown);
             // Message box history, rewind and the public link share this reader; fork and export have their own.
             expect(readMessageDisplayText(message)).toBe(shown);
             expect(resolveForkFromMessageSemantics({ message, messageSeqInclusive: 4 }).restoredDraftText).toBe(shown);

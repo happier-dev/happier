@@ -5326,11 +5326,11 @@ export function useSessionComposerController({
             accountLifetime: sessionAccountLifetime,
             continuation: true,
             restoredDraftText,
-            waitingMessages: readWaitingMessagesForNewSession(storage.getState().sessionPending[sessionId], sessionAccountScope),
+            waitingMessages: readWaitingMessagesForNewSession(storage.getState().sessionPending[sessionId], sessionAccountScope, session.ownerAccountId),
             navigateToNewSession: route => router.push(route),
         });
         return outcome.kind === 'opened';
-    }, [router, sessionAccountLifetime, sessionAccountScope, sessionId, sessionRouteServerId]);
+    }, [router, session.ownerAccountId, sessionAccountLifetime, sessionAccountScope, sessionId, sessionRouteServerId]);
     // The one tap that continues with history: a failed Resume's alert and a start failure whose
     // conversation is gone both open this same continuation, so its approval rows always move.
     const openHistoryContinuation = React.useCallback((restoredDraftText?: string) => {
@@ -6776,11 +6776,11 @@ export function useSessionComposerController({
             () => pendingMessages.filter((message) => isPendingMessageForRecipient(message, undefined)
                 // An answer the Home keeps stands on its request's own row.
                 && !message.pendingNativeAnswer
-                && !isPendingToldElsewhere(message)
+                && !isPendingToldElsewhere(message, session.ownerAccountId)
                 && !isUnacknowledgedLocalPendingMessage(message)
                 && !isPendingTerminalTeamRefusal(message.pendingDeliveryStatus, message.pendingDeliveryBlockedReason)
                 && !isLaunchOwnedPendingMessage(message) && !isPendingMessageInDelivery(message)),
-            [pendingMessages],
+            [pendingMessages, session.ownerAccountId],
         );
         const mainPendingCount = mainQueuedMessages.length;
         const pendingQueueLine = React.useMemo<SessionViewPendingQueueLine | null>(() => {
@@ -6860,8 +6860,8 @@ export function useSessionComposerController({
         // Its first message states the launch outcome (a Bot's quiet first-run seed does not).
         const launchOutcomeShown = React.useMemo(
             () => pendingMessages.some((message) => isLaunchOwnedPendingMessage(message)
-                && !resolvePendingMessageContentPresentation(message).hostOnboarding),
-            [pendingMessages],
+                && !resolvePendingMessageContentPresentation(message, session.ownerAccountId).hostOnboarding),
+            [pendingMessages, session.ownerAccountId],
         );
         // Only host updates in the queue (a worker's finish, told quietly): they wait for the next turn, not for a send.
         const queuedAreNextTurnUpdates = React.useMemo(

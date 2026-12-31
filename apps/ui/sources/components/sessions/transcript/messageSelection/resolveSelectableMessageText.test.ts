@@ -29,7 +29,7 @@ function createAgentMessage(overrides: Partial<AgentTextMessage> = {}): AgentTex
 
 describe('resolveSelectableMessageText', () => {
     it('resolves user-text messages as user entries', () => {
-        expect(resolveSelectableMessageText({
+        expect(resolveSelectableMessageText({ ownerAccountId: undefined,
             message: createUserMessage({ text: 'User body' }),
             isStructuredOnly: false,
             hasAttachmentBlockToStrip: false,
@@ -37,7 +37,7 @@ describe('resolveSelectableMessageText', () => {
     });
 
     it('prefers displayText for user-text messages', () => {
-        expect(resolveSelectableMessageText({
+        expect(resolveSelectableMessageText({ ownerAccountId: undefined,
             message: createUserMessage({ text: 'Raw body', displayText: 'Displayed body' }),
             isStructuredOnly: false,
             hasAttachmentBlockToStrip: false,
@@ -58,7 +58,7 @@ describe('resolveSelectableMessageText', () => {
             ].join('\n'),
         });
 
-        expect(resolveSelectableMessageText({
+        expect(resolveSelectableMessageText({ ownerAccountId: undefined,
             message,
             isStructuredOnly: false,
             hasAttachmentBlockToStrip: true,
@@ -84,7 +84,7 @@ describe('resolveSelectableMessageText', () => {
             },
         });
 
-        expect(resolveSelectableMessageText({
+        expect(resolveSelectableMessageText({ ownerAccountId: undefined,
             message,
             isStructuredOnly: false,
             hasAttachmentBlockToStrip: false,
@@ -92,7 +92,7 @@ describe('resolveSelectableMessageText', () => {
     });
 
     it('resolves agent-text messages as assistant entries', () => {
-        expect(resolveSelectableMessageText({
+        expect(resolveSelectableMessageText({ ownerAccountId: undefined,
             message: createAgentMessage({ text: 'Assistant body' }),
             isStructuredOnly: false,
             hasAttachmentBlockToStrip: false,
@@ -116,7 +116,7 @@ describe('resolveSelectableMessageText', () => {
                 } as unknown as AgentTextMessage['meta'],
             });
 
-            expect(resolveSelectableMessageText({
+            expect(resolveSelectableMessageText({ ownerAccountId: undefined,
                 message,
                 isStructuredOnly: false,
                 hasAttachmentBlockToStrip: false,
@@ -139,7 +139,7 @@ describe('resolveSelectableMessageText', () => {
             },
         });
 
-        expect(resolveSelectableMessageText({
+        expect(resolveSelectableMessageText({ ownerAccountId: undefined,
             message,
             isStructuredOnly: false,
             hasAttachmentBlockToStrip: false,
@@ -147,7 +147,7 @@ describe('resolveSelectableMessageText', () => {
     });
 
     it('unwraps settled legacy thinking wrappers', () => {
-        expect(resolveSelectableMessageText({
+        expect(resolveSelectableMessageText({ ownerAccountId: undefined,
             message: createAgentMessage({ isThinking: true, text: '*Thinking...*\n\n*Reasoning body*' }),
             isStructuredOnly: false,
             hasAttachmentBlockToStrip: false,
@@ -155,13 +155,13 @@ describe('resolveSelectableMessageText', () => {
     });
 
     it('uses raw text for structured-only user and assistant messages', () => {
-        expect(resolveSelectableMessageText({
+        expect(resolveSelectableMessageText({ ownerAccountId: undefined,
             message: createUserMessage({ text: '{"kind":"structured"}', displayText: 'Rendered text' }),
             isStructuredOnly: true,
             hasAttachmentBlockToStrip: true,
         })).toEqual({ role: 'user', text: '{"kind":"structured"}' });
 
-        expect(resolveSelectableMessageText({
+        expect(resolveSelectableMessageText({ ownerAccountId: undefined,
             message: createAgentMessage({ text: '{"kind":"structured"}' }),
             isStructuredOnly: true,
             hasAttachmentBlockToStrip: false,
@@ -186,12 +186,12 @@ describe('resolveSelectableMessageText', () => {
             children: [],
         };
 
-        expect(resolveSelectableMessageText({
+        expect(resolveSelectableMessageText({ ownerAccountId: undefined,
             message: toolMessage,
             isStructuredOnly: false,
             hasAttachmentBlockToStrip: false,
         })).toBeNull();
-        expect(resolveSelectableMessageText({
+        expect(resolveSelectableMessageText({ ownerAccountId: undefined,
             message: createUserMessage({ text: '   \n\t' }),
             isStructuredOnly: false,
             hasAttachmentBlockToStrip: false,

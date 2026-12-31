@@ -1119,6 +1119,7 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
     const readFindOpen = React.useCallback(() => transcriptFind.getSnapshot().open, [transcriptFind]);
     const findActive = React.useSyncExternalStore(transcriptFind.subscribe, readFindOpen, () => false);
     const itemsPipeline = useTranscriptItemsPipeline({
+        ownerAccountId: props.messageDisplayCommon?.ownerAccountId,
         findActive,
         groupThinking: props.messageDisplayCommon?.sessionThinkingDisplayMode === 'inline',
         rollbackActionsByMessageId: props.rollbackActionsByMessageId,

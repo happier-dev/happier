@@ -16,13 +16,31 @@ import { ACCOUNT_API_TOKEN_CHILDREN_CREATE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_UPDA
 import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema, isPermissionModeGrantedV1, type ApiTokenGrantV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
 import { deriveSessionCreationTagV1 } from "@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1";
 import { buildSessionSpawnInitialInputLocalIdV1 } from "@happier-dev/protocol/sessions/messages/spawnedFirstTurn";
+import { readTranscriptAccountActorMetadata } from '@happier-dev/session-core/messages';
+import { createReducer, normalizeRawMessage, reducer } from '@happier-dev/session-core';
+import { APPROVAL_RESULT_LOCAL_ID_PREFIX } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { buildSessionHostOnboardingInputV1 } from '@happier-dev/protocol/sessions/creation/sessionPreparedBirthV1';
+import { deriveManagerNoticeLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
+import { buildProtectedSessionInputTextRecordV1, buildTrustedHostSessionInputAdmissionV1, projectSettledSessionInputMeta, readSessionInputRequest, readSessionMessageProvenance, settleSessionInputRequest } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { buildActivityLocalNotificationContent } from '../../../../../ui/sources/activity/notifications/buildActivityLocalNotificationContent';
+import { pendingMessageAsUserText } from '../../../../../ui/sources/components/sessions/pending/pendingMessageUserText';
+import { resolvePendingMessageContentPresentation } from '../../../../../ui/sources/components/sessions/pending/pendingMessageVisualState';
+import { readWaitingMessagesForNewSession } from '../../../../../ui/sources/components/sessions/pending/waitingMessagesForNewSession';
+import { prepareUserTextMessageBody, formatManagerNoticeDisplayText } from '../../../../../ui/sources/components/sessions/transcript/userMessageDisplayText';
+import { resolveTranscriptSelectionToolbarMessages } from '../../../../../ui/sources/components/sessions/transcript/messageSelection/resolveTranscriptSelectionToolbarMessages';
+import { createSessionFixture } from '../../../../../ui/sources/dev/testkit/fixtures/sessionFixtures';
+import { activateStorageAccountScope } from '../../../../../ui/sources/dev/testkit/runtime/storageRuntime';
+import { storage } from '../../../../../ui/sources/sync/domains/state/storage';
+import { resolveExecutionRunVisibleMessages } from '../../../../../ui/sources/sync/domains/session/subagents/visibleMessages/resolveSessionSubagentVisibleMessages';
+import { fetchAndApplyPendingMessagesV2 } from '../../../../../ui/sources/sync/engine/pending/pendingQueueV2';
+import { formatSessionFull } from '../../../../../ui/sources/voice/context/contextFormatters';
 import { readSessionInputAuthority } from "@happier-dev/protocol/sessions/messages/sessionInputAdmission";
 
 import { registerAccountApiTokenManagementRoutes } from "@/app/api/routes/auth/registerAccountApiTokenManagementRoutes";
 import { sessionPendingRoutes } from "@/app/api/routes/session/pendingRoutes";
 import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
 import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
-import { listPendingMessages, materializeNextPendingMessage, resolveAcceptedPendingDelivery, settlePendingInputAdmission } from "./pendingMessageService";
+import { enqueuePendingMessage, listPendingMessages, materializeNextPendingMessage, resolveAcceptedPendingDelivery, settlePendingInputAdmission } from "./pendingMessageService";
 import { createSessionPublisherPresence } from "@/app/presence/sessionPublisherPresence";
 import { sessionRoutes } from "@/app/api/routes/session/sessionRoutes";
 import { machineUpdateHandler } from "@/app/api/socket/machineUpdateHandler";
@@ -131,8 +149,218 @@ describe("whose request a message is, by the sign-in it came with", () => {
             await db.sessionMessage.create({ data: { sessionId: session.id, seq, localId: message.localId!, messageRole: "user", content: pending.content as never,
                 authorAccountId: pending.authorAccountId, inputAdmissionReceipt: pending.inputAdmissionReceipt as never } });
         };
-        return { id: session.id, tag: session.tag, ownerId: owner.id, person, token, sends, visitor, send, startProcess, refusals, store, home };
+        return { serverId, id: session.id, tag: session.tag, ownerId: owner.id, person, token, sends, visitor, send, startProcess, refusals, store, home };
     }
+
+    async function withAuthorshipFixture(run: (fixture: Awaited<ReturnType<typeof authorshipFixture>>) => Promise<void>) {
+        const fixture = await authorshipFixture();
+        try { await run(fixture); }
+        finally {
+            fixture.scope.dispose();
+            await fixture.session.home.close();
+        }
+    }
+
+    async function authorshipFixture() {
+        const session = await open();
+        const ownerAccountId = session.ownerId;
+        const outboxScope = { serverId: session.serverId, accountId: ownerAccountId };
+        const scope = await activateStorageAccountScope(outboxScope);
+        const appSession = createSessionFixture({ id: session.id, serverId: session.serverId, ownerAccountId, encryptionMode: 'plain' });
+        storage.getState().applySessions([appSession]);
+        const editor = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain', name: 'Bob' } });
+        await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: session.id, createdByAccountId: ownerAccountId,
+            accountId: editor.id, accessLevel: 'edit', canApprovePermissions: false } });
+        const editorToken = await auth.createToken(editor.id, undefined, { signIn: { replaces: { tokenEpoch: 0 } }, kind: 'account', authority: 'present_user' });
+        const headers = (credential: string) => ({
+            authorization: `Bearer ${credential}`, 'x-happier-account-stored-content-protocol': '2',
+        });
+        const send = async (route: 'pending' | 'messages', localId: string, credential: string,
+            record: ReturnType<typeof buildProtectedSessionInputTextRecordV1>, sendNow = false) => {
+            const response = await session.home.inject({ method: 'POST', url: `/v2/sessions/${session.id}/${route}`,
+                headers: headers(credential), payload: { localId, messageRole: 'user', content: { t: 'plain', v: record },
+                    ...(sendNow ? { requestedAction: { v: 1, kind: 'send_now' } } : {}) } });
+            expect(response.statusCode, response.body).toBe(200);
+            return response.json();
+        };
+        const readPending = async () => {
+            await fetchAndApplyPendingMessagesV2({ sessionId: session.id, encryption: null, outboxScope,
+                request: async (path) => {
+                    const response = await session.home.inject({ method: 'GET', url: path, headers: headers(session.person) });
+                    return new Response(response.body, { status: response.statusCode });
+                } });
+            const pending = storage.getState().sessionPending[session.id];
+            if (!pending) throw new Error('Pending receipt did not reach the App');
+            return pending;
+        };
+        const readDelivered = async (localId: string) => {
+            const response = await session.home.inject({ method: 'GET', url: `/v1/sessions/${session.id}/messages`, headers: headers(session.person) });
+            expect(response.statusCode, response.body).toBe(200);
+            const row = response.json().messages.find((message: { localId: string }) => message.localId === localId);
+            expect(row).toMatchObject({ content: { t: 'plain' } });
+            const normalized = normalizeRawMessage(row.id, row.localId, row.createdAt, row.content.v, {
+                seq: row.seq, messageRole: row.messageRole,
+            });
+            const message = normalized && reducer(createReducer(), [{ ...normalized, ...readTranscriptAccountActorMetadata(row.accountActor, session.serverId) }]).messages[0];
+            if (!message || message.kind !== 'user-text') throw new Error('Home input did not reach the App transcript');
+            return message;
+        };
+        const host = (text: string) => buildProtectedSessionInputTextRecordV1({ text, admission: buildTrustedHostSessionInputAdmissionV1('agent') });
+        const managerId = deriveManagerNoticeLocalId({ sessionId: session.id, version: 1, managerSessionId: null });
+        const manager = host('Your immediate manager is now Session private-agent-id');
+        const readManager = async () => {
+            await send('pending', managerId, session.person, manager, true);
+            await settleQueuedInput({ ownerAccountId, session }, managerId);
+            const message = await readDelivered(managerId);
+            expect(message.accountActor?.accountId).toBe(ownerAccountId);
+            return message;
+        };
+        return { session, scope, outboxScope, appSession, ownerAccountId, editor, editorToken, send, readPending, readDelivered,
+            host, managerId, manager, readManager };
+    }
+
+    it('keeps the Home-settled manager notice out of the new Session Composer', () => withAuthorshipFixture(async f => {
+        await f.send('pending', f.managerId, f.session.person, f.manager);
+        await f.send('pending', randomUUID(), f.session.person, { role: 'user', content: { type: 'text', text: 'My follow-up' } });
+        const pending = await f.readPending();
+        expect(pending.messages.find(row => row.localId === f.managerId)?.accountActor?.accountId).toBe(f.ownerAccountId);
+        expect(readWaitingMessagesForNewSession(pending, f.outboxScope, f.ownerAccountId).document.text).toBe('My follow-up');
+    }));
+
+    const managerWords = () => formatManagerNoticeDisplayText({ managerSessionId: null });
+
+    it('uses the owner’s Home-settled manager notice wording in a notification', () => withAuthorshipFixture(async f => {
+        const message = await f.readManager();
+        const result = buildActivityLocalNotificationContent({
+            event: { kind: 'session-update', event: 'human_message', address: { serverId: f.outboxScope.serverId, sessionId: f.session.id }, messages: [message] },
+            session: f.appSession, serverUrl: ORIGIN, previewBehavior: 'include_preview',
+        });
+        expect(result.body).toBe(managerWords());
+    }));
+
+    it('uses the owner’s Home-settled manager notice wording in Voice', () => withAuthorshipFixture(async f => {
+        const message = await f.readManager();
+        const context = formatSessionFull(f.appSession, [message], { voiceShareRecentMessages: true, voiceRecentMessagesCount: 1 });
+        expect(context).toContain(managerWords());
+        expect(context).not.toContain('private-agent-id');
+    }));
+
+    it('copies the owner’s Home-settled manager notice wording', () => withAuthorshipFixture(async f => {
+        const message = await f.readManager();
+        expect(resolveTranscriptSelectionToolbarMessages([message], null, null, undefined, f.ownerAccountId))
+            .toMatchObject([{ text: managerWords() }]);
+    }));
+
+    it('keeps an editor’s approval and first-run shaped words while waiting and delivered', async () => {
+        for (const kind of ['approval', 'firstRun'] as const) {
+            await withAuthorshipFixture(async f => {
+                const seed = buildSessionHostOnboardingInputV1({ templateName: 'Sample Bot', templateVersion: '1' });
+                const localId = kind === 'approval' ? APPROVAL_RESULT_LOCAL_ID_PREFIX + randomUUID() : randomUUID();
+                const record = kind === 'approval'
+                    ? f.host('{"actionId":"session.archive","status":"approved","note":"my words"}')
+                    : buildProtectedSessionInputTextRecordV1({ text: 'My first-run words', admission: seed.inputAdmission, meta: seed.meta });
+                await f.send('pending', localId, f.editorToken, record, true);
+                const pending = await f.readPending();
+                const waiting = pending.messages.find(row => row.localId === localId);
+                if (!waiting) throw new Error('Editor input did not reach the App queue');
+                expect(waiting.accountActor?.accountId).toBe(f.editor.id);
+                expect.soft(resolvePendingMessageContentPresentation(waiting, f.ownerAccountId))
+                    .toMatchObject({ isHostInput: false, approvalResult: false, hostOnboarding: false });
+                expect.soft(prepareUserTextMessageBody(pendingMessageAsUserText(waiting), { ownerAccountId: f.ownerAccountId }).text).toBe(record.content.text);
+                await settleQueuedInput(f, localId);
+                const delivered = await f.readDelivered(localId);
+                expect(delivered.accountActor?.accountId).toBe(f.editor.id);
+                expect.soft(prepareUserTextMessageBody(delivered, { ownerAccountId: f.ownerAccountId }).text).toBe(record.content.text);
+            });
+        }
+    });
+
+    async function settleQueuedInput(f: Pick<Awaited<ReturnType<typeof authorshipFixture>>, 'ownerAccountId' | 'session'>, localId: string) {
+        const machine = await db.machine.create({ data: { id: randomUUID(), accountId: f.ownerAccountId, installationId: randomUUID(),
+            metadata: encodePlainMachineStoredContent({ host: 'host', platform: 'linux', happyCliVersion: 'test',
+                homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
+            dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
+            operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2] } }, operationProtocolCapabilitiesRevision: 1 } });
+        const binding = { accountId: f.ownerAccountId, sessionId: f.session.id, machineId: machine.id };
+        await db.accessKey.create({ data: { ...binding, data: 'private-key-ciphertext' } });
+        await db.session.update({ where: { id: f.session.id }, data: { active: true, runtimeMachineTarget: {
+            ...binding, installationId: machine.installationId, homeId: f.session.serverId,
+        } } });
+        const publisher = await createSessionPublisherPresence().registerPublisher({ socket: createFakeSocket() as unknown as Socket,
+            binding, completeActivitySnapshot: { state: 'idle', activeCount: 0 } });
+        if (publisher.status !== 'registered') throw new Error('Home did not register the Session publisher');
+        const publisherAuthority = { ...binding, committedFence: publisher.committedFence };
+        const target = { actorUserId: f.ownerAccountId, sessionId: f.session.id, publisherAuthority };
+        const claimed = await materializeNextPendingMessage({ ...target, deliveryState: 'provider',
+            deliveryTiming: 'after_foreground_ready', foregroundState: 'ready' });
+        if (!claimed.ok || !claimed.didMaterialize || claimed.message.content.t !== 'plain') throw new Error('Home did not claim the queued input');
+        const raw = claimed.message.content.v as ReturnType<typeof buildProtectedSessionInputTextRecordV1>;
+        const request = readSessionInputRequest(raw.meta);
+        if (!request) throw new Error('Claimed input lacks its request');
+        const inputAdmissionReceipt = claimed.message.inputAdmissionReceipt;
+        const authority = settleSessionInputRequest({ request, currentSessionPermissionCeiling: 'default', inputAdmissionReceipt });
+        const meta = projectSettledSessionInputMeta({ meta: raw.meta, request, authority, inputAdmissionReceipt });
+        expect(await settlePendingInputAdmission({ ...target, localId,
+            decision: { kind: 'admit', finalContent: { t: 'plain', v: { ...raw, meta } } } }))
+            .toMatchObject({ ok: true, result: { status: 'accepted' } });
+    }
+
+    it('keeps ordinary visitor input out of Home’s host line presentation', () => withAuthorshipFixture(async f => {
+        const visitor = await f.session.visitor();
+        const record = f.host('Look at my notes');
+        const localId = randomUUID();
+        await f.send('pending', localId, visitor, record, true);
+        const waiting = (await f.readPending()).messages.find(row => row.localId === localId);
+        if (!waiting) throw new Error('Visitor input did not reach the App queue');
+        expect(waiting.pendingSentWithLimitedAccess).toBe(true);
+        expect.soft(resolvePendingMessageContentPresentation(waiting, f.ownerAccountId).isHostInput).toBe(false);
+        await settleQueuedInput(f, localId);
+        const delivered = await f.readDelivered(localId);
+        expect.soft(readSessionMessageProvenance(delivered.meta, 'stored')?.kind).not.toBe('host');
+        expect(prepareUserTextMessageBody(delivered, { ownerAccountId: f.ownerAccountId }).text).toBe(record.content.text);
+    }));
+
+    it('shows a direct visitor first-run-shaped message as the visitor wrote it', () => withAuthorshipFixture(async f => {
+        const visitor = await f.session.visitor();
+        const seed = buildSessionHostOnboardingInputV1({ templateName: 'Sample Bot', templateVersion: '1' });
+        const record = buildProtectedSessionInputTextRecordV1({ text: 'My first-run words', admission: seed.inputAdmission, meta: seed.meta });
+        const localId = randomUUID();
+        const ownerLocalId = randomUUID();
+        await f.send('messages', ownerLocalId, f.session.person, { role: 'user', content: { type: 'text', text: 'My note' } });
+        const ownerMessage = await f.readDelivered(ownerLocalId);
+        expect(ownerMessage.accountActor?.accountId).toBe(f.ownerAccountId);
+        expect(prepareUserTextMessageBody(ownerMessage, { ownerAccountId: f.ownerAccountId }).text).toBe('My note');
+        expect(prepareUserTextMessageBody(await f.readManager(), { ownerAccountId: f.ownerAccountId }).text).toBe(managerWords());
+
+        const write = await f.send('messages', localId, visitor, record);
+        const delivered = await f.readDelivered(localId);
+        expect(prepareUserTextMessageBody(delivered, { ownerAccountId: f.ownerAccountId }).text).toBe(record.content.text);
+        expect(readSessionMessageProvenance(delivered.meta, 'stored')).toMatchObject({
+            kind: 'happierApp', actor: { kind: 'sharedCollaborator' },
+        });
+
+        expect(await f.send('messages', localId, visitor, record)).toEqual({ didWrite: false, message: write.message });
+    }));
+
+    it('keeps an editor’s Home-settled line on the Run transcript', () => withAuthorshipFixture(async f => {
+        const localId = randomUUID();
+        const record = f.host('Check my Run notes');
+        const enqueued = await enqueuePendingMessage({ actorUserId: f.editor.id, sessionId: f.session.id,
+            authentication: createPresentUserSessionAccessAuthentication(f.editor.id), localId, messageRole: 'user',
+            requestedAction: { v: 1, kind: 'send_now' }, content: { t: 'plain', v: record } });
+        expect(enqueued).toMatchObject({ ok: true, didWrite: true });
+        await settleQueuedInput(f, localId);
+        const message = await f.readDelivered(localId);
+        expect(message.accountActor?.accountId).toBe(f.editor.id);
+        expect(resolveExecutionRunVisibleMessages({ runId: 'run', messages: [], focusedMessages: [message], ownerAccountId: f.ownerAccountId }))
+            .toEqual([message]);
+    }));
+
+    it('withholds the owner’s Home-settled Agent prompt from a Run summary before ownership loads', () => withAuthorshipFixture(async f => {
+        const message = await f.readManager();
+        expect(resolveExecutionRunVisibleMessages({ runId: 'run', messages: [], focusedMessages: [message], ownerAccountId: undefined }))
+            .toEqual([]);
+    }));
 
     const refused = { account: true, hosting: true, commitName: true };
     const open_ = { account: false, hosting: false, commitName: false };

@@ -14,6 +14,7 @@ import {
 import { SubAgentSummarySection, projectSubAgentSummaryDisplayText } from './SubAgentSummarySection';
 import { ToolFindText, useToolFindState } from '../core/ToolFindText';
 import { t } from '@/text';
+import { useSessionSelector } from '@/sync/domains/state/storage';
 import { toolTextBlock, type ToolDisplayTextProjector } from '../core/toolDisplayTextTypes';
 import { resolveExecutionRunVisibleMessages } from '@/sync/domains/session/subagents/visibleMessages/resolveSessionSubagentVisibleMessages';
 import { readExecutionRunIdFromToolPayload } from '@/sync/domains/session/participants/deriveExecutionRunPollingRefreshKey';
@@ -71,13 +72,13 @@ function readString(value: unknown, key: string): string | null {
     return typeof text === 'string' ? text : null;
 }
 
-function resolveRunThreadMessages(tool: ToolViewProps['tool'], messages: readonly Message[]): readonly Message[] {
+function resolveRunThreadMessages(tool: ToolViewProps['tool'], messages: readonly Message[], ownerAccountId: string | undefined): readonly Message[] {
     const runId = readExecutionRunIdFromToolPayload(tool);
-    return runId ? resolveExecutionRunVisibleMessages({ runId, messages: [], focusedMessages: messages }) : messages;
+    return runId ? resolveExecutionRunVisibleMessages({ runId, ownerAccountId, messages: [], focusedMessages: messages }) : messages;
 }
 
 export const projectSubAgentRunDisplayText: ToolDisplayTextProjector = (tool, _metadata, context) => {
-    const messages = resolveRunThreadMessages(tool, context?.messages ?? []);
+    const messages = resolveRunThreadMessages(tool, context?.messages ?? [], context?.ownerAccountId);
     const visibleContext = { ...context, messages };
     if (tool.state === 'running') return projectSubAgentSummaryDisplayText(tool, null, visibleContext);
     if (shouldRenderInterruptedSidechain(tool, messages)) {
@@ -105,7 +106,8 @@ export const projectSubAgentRunDisplayText: ToolDisplayTextProjector = (tool, _m
 
 export const SubAgentRunView = React.memo<ToolViewProps>(({ tool, messages: rawMessages, detailLevel, sessionId, serverId, messageId, interaction }) => {
     const find = useToolFindState(messageId);
-    const messages = resolveRunThreadMessages(tool, rawMessages ?? []);
+    const ownerAccountId = useSessionSelector(sessionId ?? '', serverId, session => session?.ownerAccountId);
+    const messages = resolveRunThreadMessages(tool, rawMessages ?? [], ownerAccountId);
     if (tool.state === 'running') {
         return (
             <SubAgentSummarySection

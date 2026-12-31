@@ -373,7 +373,7 @@ describe('W44-C storageStore cycle break & lazy leaf boundaries (P03 #5)', () =>
             },
         };
         expect(stripLegacyAttachmentsBlock(attachmentMsg.text)).toBe('Fix the parser');
-        expect(prepareUserTextMessageBody(attachmentMsg).text).toBe('Fix the parser');
+        expect(prepareUserTextMessageBody(attachmentMsg, { ownerAccountId: undefined }).text).toBe('Fix the parser');
         expect(readSessionDisplayTitleField({ metadata: { path: '/repo' } }, { messages: [attachmentMsg] }).value)
             .toBe('Fix the parser');
         expect(readableMessageText('Check [a.ts](happier-ref:file:src/a.ts)')).toBe('Check a.ts');

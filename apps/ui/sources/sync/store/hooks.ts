@@ -3087,7 +3087,7 @@ export function useSessionStatusPendingFacts(sessionId: string, session: Session
       .filter(message => isPendingMessageForRecipient(message, undefined));
     const requests = session?.active ? readStoredTranscriptRequestStatesCache(state.sessionMessages[id], session) : undefined;
     const pending = session ? readPendingRequestSummaryFromSession(session, requests) : null;
-    const nextTurnInputs = countNextTurnHostInputs(messages);
+    const nextTurnInputs = countNextTurnHostInputs(messages, session?.ownerAccountId);
     return {
       hasPendingUserMessages: messages.length > nextTurnInputs,
       nextTurnInputs,

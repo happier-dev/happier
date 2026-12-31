@@ -6,7 +6,7 @@ import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/use
 import { useExecutionRunHeaders } from '@/hooks/session/useExecutionRunHeaders';
 import { useEnsureSidechainsLoaded } from '@/hooks/session/useEnsureSidechainsLoaded';
 import { createDiscussionClient } from '@/sync/api/discussions/discussionActions';
-import { useActiveServerAccountScope, useSessionSidechainMessages } from '@/sync/domains/state/storage';
+import { useActiveServerAccountScope, useSessionSelector, useSessionSidechainMessages } from '@/sync/domains/state/storage';
 import { readPrivateSideQuestionAnswer, readSideQuestionAnswer } from '@/sync/domains/session/subagents/sideQuestions/sessionSideQuestionActions';
 import { resolveSideQuestionStatus } from '@/sync/domains/session/subagents/sideQuestions/sideQuestionStatus';
 import { getDiscussionRepository } from '@/sync/ops/discussions/discussionRepositoryRegistry';
@@ -100,10 +100,11 @@ export function useConsultationAdvice(consultation: Consultation | null, target?
     const hostedCurrent = Boolean(hosted && lifetime?.isCurrent() && areServerAccountScopesEqual(scope, activeScope));
     const sidechainIds = useMemo(() => hosted ? [hosted.sidechainId] : noSidechains, [hosted]);
     useEnsureSidechainsLoaded({ enabled: hostedCurrent, sessionId: hosted?.sessionId ?? '', sidechainIds });
+    const ownerAccountId = useSessionSelector(hostedCurrent ? hosted?.sessionId ?? '' : '', hosted?.serverId, session => session?.ownerAccountId);
     const sidechain = useSessionSidechainMessages(hostedCurrent ? hosted?.sessionId ?? '' : '', hostedCurrent ? hosted?.sidechainId ?? null : null);
     const hostedAnswer = useMemo(() => hosted && runStatus.phase === 'answered' ? readSideQuestionAnswer(resolveExecutionRunVisibleMessages({
-        runId: hosted.runId, messages: [], focusedMessages: sidechain,
-    })) : '', [hosted, runStatus.phase, sidechain]);
+        runId: hosted.runId, ownerAccountId, messages: [], focusedMessages: sidechain,
+    })) : '', [hosted, ownerAccountId, runStatus.phase, sidechain]);
     const [privateAnswer, setPrivateAnswer] = useState<{ route: typeof run; text?: string; failure?: ConsultationFailure } | null>(null);
     useEffect(() => {
         if (!run?.machineId || !lifetime || runStatus.phase !== 'answered') return;

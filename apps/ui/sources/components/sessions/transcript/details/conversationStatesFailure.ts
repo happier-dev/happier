@@ -7,6 +7,6 @@ import { resolveTranscriptMessageDisplayText } from '@/components/sessions/trans
 export function conversationStatesFailure(messages: readonly Message[], failure: string | null): boolean {
     const last = messages.at(-1);
     if (failure === null || last?.kind !== 'agent-text') return false;
-    const text = resolveTranscriptMessageDisplayText(last).text;
+    const text = resolveTranscriptMessageDisplayText(last, { ownerAccountId: undefined }).text;
     return text === failure || isRuntimeIssueMessageMeta(last.meta) && text?.includes(failure) === true;
 }

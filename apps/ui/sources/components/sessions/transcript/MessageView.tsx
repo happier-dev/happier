@@ -1,3 +1,4 @@
+import { isContinuationLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { TRANSCRIPT_STREAMING_SETTLE_DELAY_MS } from './transcriptSessionCommon';
 import { useOptionalSessionTranscriptSource, useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import { useTranscriptWorkflowRunAnswer } from '@/components/sessions/transcript/source/TranscriptWorkflowRunAnswer';
@@ -58,7 +59,7 @@ import { useOptionalTranscriptSelectionRow } from '@/components/sessions/transcr
 import {
   resolveSelectableMessageText,
 } from '@/components/sessions/transcript/messageSelection/resolveSelectableMessageText';
-import { prepareTranscriptMessageBody, readableMessageText, readTranscriptAttachmentsMeta, resolveTranscriptMessageDisplayText } from '@/components/sessions/transcript/messageDisplayText';
+import { prepareTranscriptMessageBody, readTranscriptAttachmentsMeta, resolveTranscriptMessageDisplayText } from '@/components/sessions/transcript/messageDisplayText';
 import { renderStructuredMessage } from '@/components/sessions/transcript/structured/StructuredMessageBlock';
 import { WorkflowStepAnswer, type WorkflowStepAnswerReport } from '@/components/sessions/transcript/workflowStep/WorkflowStepAnswer';
 import { mayBeWorkflowStepReport } from '@/components/sessions/transcript/workflowStep/workflowStepReport';
@@ -102,7 +103,8 @@ import { resolveSessionProviderRecoveryTarget } from '@/providers/connection/rec
 import { AgentAuthRequiredRecovery } from '@/components/sessions/transcript/events/AgentAuthRequiredRecovery';
 import { VisibleSessionStartFailureContext } from '@/components/sessions/startFailure/sessionStartFailureNotice';
 import { useTranscriptRuntimeIssueRepeatCount } from '@/components/sessions/transcript/events/runtimeIssueRepeatProjection';
-import { isAgentSentInput, isHostOnboardingInputMeta, isHostWrittenInput, readDiscussionInputOrigin, readHostDiscussionInputMeta, readHostFollowInputMeta } from '@/sync/domains/session/input/hostAuthoredInput';
+import { isAgentSentInput, isHostOnboardingInput, isHostWrittenInput, readDiscussionInputOrigin } from '@/sync/domains/session/input/hostAuthoredInput';
+import { readHostFollowInput } from '@happier-dev/session-core/messages';
 import { useDiscussionTitles } from '@/components/discussions/useDiscussionTitles';
 import type { AgentEvent } from "@happier-dev/session-core/raw";
 import { useTranscriptMarkdownTextStyle } from '@/components/sessions/transcript/transcriptMarkdownTypography';
@@ -226,10 +228,10 @@ function resolveMessageUnsupportedContentPresentation(
   return kind ? resolveUnsupportedContentPresentation({ kind, debugInformationEnabled }) : null;
 }
 
-function shouldHideVoiceAgentTurnMessage(message: Message): boolean {
+function shouldHideVoiceAgentTurnMessage(message: Message, ownerAccountId: string | undefined): boolean {
     if (message.kind !== 'user-text' && message.kind !== 'agent-text') return false;
     if (message.kind === 'user-text' && message.displayText !== undefined) return false;
-    const prepared = prepareTranscriptMessageBody(message);
+    const prepared = prepareTranscriptMessageBody(message, { ownerAccountId });
     return prepared.isVoiceAgentTurn && (prepared.text == null || prepared.text.trim().length === 0);
 }
 
@@ -519,6 +521,7 @@ function DiscussionMessageProvenanceAttribution(props: DiscussionMessageProvenan
 /** Names the producer of input its person did not type, on the committed message and while it still waits. */
 export function MessageProvenanceAttribution(props: Readonly<{
   message: Message;
+  ownerAccountId: string | undefined;
   serverId?: string | null;
   returnedAnswer?: ReturnType<typeof readReturnedAnswer>;
 }>) {
@@ -530,7 +533,7 @@ export function MessageProvenanceAttribution(props: Readonly<{
   // independent: producer metadata never invents or suppresses a human actor.
   // Input the person typed (in the app, the CLI or by voice) or a host relayed carries no origin label;
   // only a producer that is not the person (a Workflow, an Automation, a Session, a plugin) is named.
-  const discussion = !props.returnedAnswer && props.message.kind === 'user-text' ? readDiscussionInputOrigin(props.message.meta) : null;
+  const discussion = !props.returnedAnswer && props.message.kind === 'user-text' ? readDiscussionInputOrigin(props.message, props.ownerAccountId) : null;
   if (discussion) {
     return <DiscussionMessageProvenanceAttribution messageId={props.message.id}
       discussionId={discussion.discussionId} senderSessionId={discussion.senderSessionId} serverId={props.serverId} />;
@@ -708,7 +711,7 @@ export const MessageViewWithSessionCommon = React.memo(function MessageViewWithS
   // Recognized returns use the quote even when the host delivered the input.
   // Carry this one classification into rendering and attribution.
   const returnedAnswer = React.useMemo(() => readReturnedAnswer(props.message), [props.message]);
-  if (shouldHideVoiceAgentTurnMessage(props.message)) return null;
+  if (shouldHideVoiceAgentTurnMessage(props.message, props.messageDisplayCommon.ownerAccountId)) return null;
   // Placeholders for content we could not render are dropped here rather than inside the message
   // blocks, so toggling developer diagnostics never changes the hook order of a mounted row.
   if (resolveMessageUnsupportedContentPresentation(
@@ -717,18 +720,19 @@ export const MessageViewWithSessionCommon = React.memo(function MessageViewWithS
   ) === 'hidden') return null;
   const reactionWake = props.message.kind === 'user-text' ? props.message.admittedReactionWake ?? null : null;
   const sentByAgent = props.message.kind === 'user-text' && isAgentSentInput(props.message);
-  const isHostFollowInput = props.message.kind === 'user-text' && isHostWrittenInput(props.message);
+  const isHostFollowInput = props.message.kind === 'user-text'
+    && isHostWrittenInput(props.message, undefined, props.messageDisplayCommon.ownerAccountId);
+  const isHostContinuation = isHostFollowInput && isContinuationLocalId(props.message.localId);
   // An exact correlated card already presents this source. Otherwise keep the
   // admitted source visible, even when historical acceptance is unknown.
   if (props.message.kind === 'user-text' && !returnedAnswer
-    && readHostFollowInputMeta(props.message.meta) && !props.hostWakeCount
+    && readHostFollowInput(props.message, undefined, props.messageDisplayCommon.ownerAccountId) && !props.hostWakeCount
     && props.message.localId && props.toolRouteCommon.followWorkerCardsByInputLocalId?.has(props.message.localId)) return null;
   return (
     <View style={messageContentStyle} renderToHardwareTextureAndroid={true}>
         <RecoveredHistoryIndicator message={props.message} />
         {/* A relayed Discussion message is written by the host's Account; its Discussion names the origin. */}
-        {/* Host-sent words (a continuation) never announce the viewer, but another Account that sent them stays named. */}
-        {props.message.kind === 'user-text' && !readHostFollowInputMeta(props.message.meta) && !reactionWake && !readHostDiscussionInputMeta(props.message.meta) && (
+        {props.message.kind === 'user-text' && !isHostContinuation && !readHostFollowInput(props.message, undefined, props.messageDisplayCommon.ownerAccountId) && !reactionWake && readDiscussionInputOrigin(props.message, props.messageDisplayCommon.ownerAccountId)?.senderSessionId !== null && (
           <SessionMessageAccountByline
             messageId={props.message.id}
             actor={props.message.accountActor}
@@ -740,6 +744,7 @@ export const MessageViewWithSessionCommon = React.memo(function MessageViewWithS
         {!props.hideProvenanceAttribution && <MessageProvenanceAttribution
           message={props.message}
           returnedAnswer={returnedAnswer}
+          ownerAccountId={props.messageDisplayCommon.ownerAccountId}
           serverId={resolveTranscriptMessageServerId(props.sessionId, props.serverId, props.forkCommon.sessionForkSupportSource?.serverId)}
         />}
         <RenderBlock
@@ -791,9 +796,8 @@ function HostOnboardingNotice(props: Readonly<{
   const source = useSessionTranscriptSource();
   const canSend = source.useInteraction().canSendMessages && props.canSendMessages && source.actions !== null;
   const facts = readSessionHostOnboardingPresentationV1(props.message.meta);
-  const displayText = readableMessageText(props.message.text, props.message.meta);
   return <View style={styles.hostOnboarding}>
-    <TranscriptTextNoticeRow message={props.message} sessionId={props.sessionId} serverId={props.serverId} displayText={displayText} />
+    <TranscriptTextNoticeRow message={props.message} sessionId={props.sessionId} serverId={props.serverId} />
     {facts?.firstTask ? <View style={styles.hostOnboardingTask}>
       <RoundButton testID="bot-template-first-task-chip" title={facts.firstTask} titleNumberOfLines="complete" style={styles.hostOnboardingTaskChip} size="small" display="secondary" disabled={!canSend}
         onPress={() => {
@@ -856,12 +860,12 @@ function RenderBlock(props: {
           </>} />;
       }
       // What a worker brought back is drawn as its card, never as the line written for the Agent.
-      if (props.isHostFollowInput && !props.returnedAnswer && !readWorkerUpdateInput(props.message)) {
-        if (isHostOnboardingInputMeta(props.message.meta)) {
+      if (props.isHostFollowInput && !props.returnedAnswer && !readWorkerUpdateInput(props.message, props.messageDisplayCommon.ownerAccountId)) {
+        if (isHostOnboardingInput(props.message, props.messageDisplayCommon.ownerAccountId)) {
           return <HostOnboardingNotice message={props.message} sessionId={props.sessionId} serverId={props.serverId}
             canSendMessages={props.interaction.canSendMessages === true} />;
         }
-        const followInput = readHostFollowInputMeta(props.message.meta);
+        const followInput = readHostFollowInput(props.message, undefined, props.messageDisplayCommon.ownerAccountId);
         if (followInput) {
           return <>
             {props.hostWakeCount ? <TranscriptHostWakeNotice count={props.hostWakeCount} /> : null}
@@ -869,11 +873,11 @@ function RenderBlock(props: {
               serverId={props.serverId} messageId={props.message.id} createdAt={props.message.createdAt} />
           </>;
         }
-        const managerNotice = readHostManagerNotice(props.message);
+        const managerNotice = readHostManagerNotice(props.message, props.messageDisplayCommon.ownerAccountId);
         if (managerNotice) {
           return <ManagerNoticeRow notice={managerNotice} message={props.message} sessionId={props.sessionId} serverId={props.serverId} />;
         }
-        const receipt = readApprovalResultReceipt(props.message, presentAutomaticCheckReason);
+        const receipt = readApprovalResultReceipt(props.message, presentAutomaticCheckReason, props.messageDisplayCommon.ownerAccountId);
         const actionResult = receipt && 'actionResult' in receipt ? receipt.actionResult : null;
         if (actionResult?.actionId === WORKFLOW_TRIGGER_ADD_ACTION_ID) {
           const draft = readSavedAutomationDraft(actionResult.result);
@@ -1070,9 +1074,11 @@ function TranscriptTextNoticeRow(props: Readonly<{
     localResetAtMs !== null && localResetAtMs > now ? localResetAtMs : null, [localResetAtMs]);
   const localNowMs = useSessionListRuntimeDeadlineNowMs(readResetWake, localResetAtMs !== null && localResetAtMs > Date.now());
   // The row reads what Find and copy read: the display owner's text (a decided approval reads as its receipt).
+  const { ownerAccountId } = transcriptSource.useAuthorship();
   const presentation = props.displayText === undefined ? resolveTranscriptMessageDisplayText(props.message, {
     accountActorViewerScope: props.accountActorViewerScope,
     sessionRestart,
+    ownerAccountId,
     nowMs: localNowMs + serverOffsetMs,
   }) : null;
   const messageText = props.displayText ?? presentation?.text ?? '';
@@ -1178,7 +1184,8 @@ function UserTextBlock(props: {
   const messageDisplay = React.useMemo(() => resolveTranscriptMessageDisplayText(props.message, {
     debugInformationEnabled: props.messageDisplayCommon.debugInformationEnabled,
     preserveInlineReferences: true,
-  }), [props.message, props.messageDisplayCommon.debugInformationEnabled]);
+    ownerAccountId: props.messageDisplayCommon.ownerAccountId,
+  }), [props.message, props.messageDisplayCommon.debugInformationEnabled, props.messageDisplayCommon.ownerAccountId]);
   const isVoiceAgentTurn = messageDisplay.isVoiceAgentTurn;
   // An answer another session returned here is quoted as information, not drawn as the person's bubble.
   const returnedAnswer = props.returnedAnswer;
@@ -1196,8 +1203,9 @@ function UserTextBlock(props: {
     interaction: props.interaction,
     onJumpToAnchor: handleJumpToAnchor,
     debugInformationEnabled: props.messageDisplayCommon.debugInformationEnabled,
+    ownerAccountId: props.messageDisplayCommon.ownerAccountId,
   }), [props.message, props.sessionId, props.serverId, props.interaction, handleJumpToAnchor,
-    props.messageDisplayCommon.debugInformationEnabled]);
+    props.messageDisplayCommon.debugInformationEnabled, props.messageDisplayCommon.ownerAccountId]);
   const sessionMediaMeta = React.useMemo(() => readTranscriptDisplaySessionMediaMeta(props.message.meta, 'user'), [props.message.meta]);
   const homePictureRefs = props.message.meta?.[HOME_PICTURE_UPLOAD_IDS_META_KEY];
   const homePictureServerId = transcriptSource.sessionId === props.sessionId ? transcriptSource.serverId ?? props.serverId : null;
@@ -1225,7 +1233,7 @@ function UserTextBlock(props: {
   );
   const unsupportedContentText = messageDisplay.unsupportedContentText;
   const markdownText = messageDisplay.text;
-  const renderedMarkdownText = markdownText ?? props.message.displayText ?? props.message.text;
+  const renderedMarkdownText = markdownText ?? '';
   const passageSource = React.useMemo(() => resolveTranscriptPassageSource({ message: props.message,
     sessionId: props.sessionId, serverId: props.serverId ?? transcriptSource.serverId,
     canSendMessages: transcriptSource.kind === 'app' && props.canSendMessages && sourceCanSendMessages,
@@ -1291,9 +1299,10 @@ function UserTextBlock(props: {
       message: props.message,
       isStructuredOnly,
       hasAttachmentBlockToStrip: attachmentsMeta != null,
+      ownerAccountId: props.messageDisplayCommon.ownerAccountId,
     });
     return base && unsupportedContentText != null ? { ...base, text: unsupportedContentText } : base;
-  }, [attachmentsMeta, isDiscarded, isStructuredOnly, props.message, props.messageRevision, unsupportedContentText]);
+  }, [attachmentsMeta, isDiscarded, isStructuredOnly, props.message, props.messageRevision, props.messageDisplayCommon.ownerAccountId, unsupportedContentText]);
   const selectionEnabled = props.messageDisplayCommon.transcriptMessageSelectionEnabled === true && selectableMessage != null;
   const selectionRow = useOptionalTranscriptSelectionRow(props.message.id);
   const selectionModeActionsVisible = selectionEnabled && selectionRow.isSelectionMode;
@@ -1324,7 +1333,7 @@ function UserTextBlock(props: {
     ...rowActionVisibilityInput,
     pinned: messagePinAvailability.status === 'available' && messagePinAvailability.pinned,
   });
-  const copyText = selectableMessage?.text ?? (isStructuredOnly ? props.message.text : (markdownText ?? props.message.displayText ?? props.message.text));
+  const copyText = selectableMessage?.text ?? markdownText ?? '';
   const timestampPresentation = resolveMessageTimestampPresentation({
     displayMode: props.messageDisplayCommon.transcriptMessageTimestampDisplayMode,
     isWeb,
@@ -1652,12 +1661,14 @@ function AgentTextBlock(props: {
   });
   const messageDisplay = React.useMemo(() => resolveTranscriptMessageDisplayText(props.message, {
     debugInformationEnabled: props.messageDisplayCommon.debugInformationEnabled,
+    ownerAccountId: undefined,
     thinkingDisplayMode: props.messageDisplayCommon.sessionThinkingDisplayMode,
   }), [props.message, props.messageDisplayCommon.debugInformationEnabled, props.messageDisplayCommon.sessionThinkingDisplayMode]);
   // While the message streams the row holds it (`holdsStreamedAgentTextDelta`): the text leaf follows the
   // streamed text, and Copy reads the message that leaf last drew.
   const resolveMarkdown = React.useCallback((message: AgentTextMessage) => resolveTranscriptMessageDisplayText(message, {
     debugInformationEnabled: props.messageDisplayCommon.debugInformationEnabled,
+    ownerAccountId: undefined,
     thinkingDisplayMode: props.messageDisplayCommon.sessionThinkingDisplayMode,
   }).text ?? message.text, [props.messageDisplayCommon.debugInformationEnabled, props.messageDisplayCommon.sessionThinkingDisplayMode]);
   const streamedMessageRef = React.useRef<AgentTextMessage | null>(null);
@@ -1702,6 +1713,7 @@ function AgentTextBlock(props: {
   const resolveSelectableText = (message: AgentTextMessage) => {
     const base = resolveSelectableMessageText({
       message,
+      ownerAccountId: undefined,
       isStructuredOnly,
       hasAttachmentBlockToStrip: false,
     });

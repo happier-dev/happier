@@ -71,7 +71,7 @@ function isUnavailableStructuredTranscriptRecord(
 }
 
 /** One admission/selection owner for both the rendered card and pre-mount Find. */
-function resolveStructuredMessagePresentation(message: Message, debugInformationEnabled = false) {
+function resolveStructuredMessagePresentation(message: Message, debugInformationEnabled = false, ownerAccountId?: string) {
     if (message.kind === 'user-text') {
         const evidence = readSessionInputForgeEvidenceV1(message.meta);
         if (evidence) return { kind: 'forge-evidence' as const, evidence };
@@ -85,7 +85,7 @@ function resolveStructuredMessagePresentation(message: Message, debugInformation
     const envelope = readMessageHappierMetaEnvelope(message);
     if (!envelope || NON_STRUCTURED_HAPPIER_META_KINDS.has(envelope.kind)) return null;
     // Only the host's own input is a worker's return; a message that merely says so stays its sender's.
-    if (envelope.kind === WORKER_UPDATE_META_KIND_V1 && (message.kind !== 'user-text' || !readWorkerUpdateInput(message))) return null;
+    if (envelope.kind === WORKER_UPDATE_META_KIND_V1 && (message.kind !== 'user-text' || !readWorkerUpdateInput(message, ownerAccountId))) return null;
     const entry = findBuiltInStructuredMessageEntry(envelope.kind);
     if (!entry) return { kind: 'unavailable' as const };
     const parsed = entry.schema.safeParse(envelope.payload);
@@ -102,7 +102,7 @@ function StructuredUnavailableMessage() {
 
 /** null follows the incumbent ordinary-Markdown fallback; [] is a replacing card with no text. */
 export function projectStructuredMessageFindText(message: Message, context: StructuredFindTextContext = {}): readonly StructuredFindTextBlock[] | null {
-    const presentation = resolveStructuredMessagePresentation(message, context.debugInformationEnabled);
+    const presentation = resolveStructuredMessagePresentation(message, context.debugInformationEnabled, context.ownerAccountId);
     if (!presentation) return null;
     if (presentation.kind === 'persisted') return projectDeclarativeStructuredFindText(presentation.message.structuredPresentation.snapshot);
     if (presentation.kind === 'unavailable') return projectPluginSurfaceFallbackFindText();
@@ -196,8 +196,9 @@ export function renderStructuredMessage(params: {
     interaction: TranscriptInteraction;
     onJumpToAnchor: StructuredMessageRendererParams['onJumpToAnchor'];
     debugInformationEnabled?: boolean;
+    ownerAccountId?: string;
 }): React.ReactElement | null {
-    const presentation = resolveStructuredMessagePresentation(params.message, params.debugInformationEnabled);
+    const presentation = resolveStructuredMessagePresentation(params.message, params.debugInformationEnabled, params.ownerAccountId);
     if (!presentation) return null;
     const rendered = presentation.kind === 'persisted'
         ? <PersistedPluginStructuredMessage message={presentation.message} interaction={params.interaction} />
@@ -222,6 +223,7 @@ export const StructuredMessageBlock = React.memo(function StructuredMessageBlock
     interaction?: TranscriptInteraction;
     onJumpToAnchor: StructuredMessageRendererParams['onJumpToAnchor'];
     debugInformationEnabled?: boolean;
+    ownerAccountId?: string;
 }): React.ReactElement | null {
     return renderStructuredMessage({
         ...props,

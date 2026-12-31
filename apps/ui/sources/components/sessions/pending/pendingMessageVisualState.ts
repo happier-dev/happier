@@ -15,7 +15,7 @@ import { DEFAULT_PENDING_REQUESTED_ACTION_V1, PENDING_NATIVE_ANSWER_REQUESTED_AC
 import { runtimeFailureDiagnosticLocalId } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { isPendingTerminalTeamRefusal, normalizePendingDeliveryBlockedReason, PROVIDER_REJECTED_BEFORE_ACCEPTANCE } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { readSessionInputAuthority, type SessionInputReturnedAnswerV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { followInputNeedsYou, isAgentSentInput, isHostOnboardingInputMeta, isHostWrittenInput, isNextTurnReturnedAnswer, readHostFollowInputMeta } from '@/sync/domains/session/input/hostAuthoredInput';
+import { followInputNeedsYou, isAgentSentInput, isHostOnboardingInput, isHostWrittenInput, isNextTurnReturnedAnswer } from '@/sync/domains/session/input/hostAuthoredInput';
 import { followNoticeSourceKey, groupFollowNoticesBySource } from './followNoticeGroups';
 import type { SessionFollowInputV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import { isSessionSharedModelAccessRemoved, isUsageLimitedRuntimeIssue, presentExecutionRunFailureSummary, presentProjectRequesterSignInFailure, presentSessionActivationFailure, presentSessionContinuationFailure, presentSessionRuntimeIssue, presentSessionStartupFailureCause, presentSessionTeamCredentialBindingRejection, resolveRuntimeConfigBlockedLabelKey, type SessionActivationFailurePresentation } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
@@ -23,7 +23,7 @@ import { isTemporaryThrottleIssue } from '@/components/sessions/usageLimitRecove
 import { readConversationGoneIssue, resolveSessionStartFailureNotice } from '@/components/sessions/startFailure/sessionStartFailureNotice';
 import { readLatestLocalOutboundPendingUserMessageAt } from '@/sync/domains/messages/outgoingUserMessageActivity';
 import { isSessionMachineAccessRemoved } from '@/components/sessions/access/sessionMachineAccessRemoved';
-import { readApprovalResultArtifactId } from '@/components/sessions/transcript/references/approvalResultInput';
+import { readHostApprovalResultArtifactId, readHostFollowInput } from '@happier-dev/session-core/messages';
 import { readPendingReturnedAnswer } from '@/sync/domains/session/input/returnedAnswer';
 import { readWorkerUpdateInput } from '@/sync/domains/session/input/workerUpdateInput';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -218,23 +218,25 @@ export function isPendingNativeAnswer(message: PendingMessage): boolean {
     return isPendingNativeAnswerAction(message.pendingRequestedAction);
 }
 
-export function resolvePendingMessageContentPresentation(message: PendingMessage): PendingMessageContentPresentation {
+export function resolvePendingMessageContentPresentation(message: PendingMessage, ownerAccountId: string | undefined): PendingMessageContentPresentation {
     const contentOpen = message.pendingDecryptFailure?.kind !== 'decrypt_failed' && message.pendingDecryption?.kind !== 'loading';
-    const followInput = contentOpen ? readHostFollowInputMeta(message.rawRecord?.meta, message.pendingHostFollowInput) : null;
-    const hostOnboarding = contentOpen && isHostOnboardingInputMeta(message.rawRecord?.meta);
-    const approvalResult = contentOpen
-        && readApprovalResultArtifactId({ localId: message.localId, meta: message.rawRecord?.meta }) !== null;
+    const input = { localId: message.localId, meta: message.rawRecord?.meta, accountActor: message.accountActor,
+        pendingSentWithLimitedAccess: message.pendingSentWithLimitedAccess };
+    const followInput = contentOpen ? readHostFollowInput(input, message.pendingHostFollowInput, ownerAccountId) : null;
+    const hostOnboarding = contentOpen && isHostOnboardingInput(input, ownerAccountId);
+    const approvalResult = contentOpen && readHostApprovalResultArtifactId(input, ownerAccountId) !== null;
     const reactionWake = contentOpen ? message.admittedReactionWake : undefined;
     const answer = readPendingReturnedAnswer(message);
-    const sentByAgent = contentOpen && isAgentSentInput({ localId: message.localId, meta: message.rawRecord?.meta });
+    const sentByAgent = contentOpen && isAgentSentInput(input);
     const quotedAnswer = answer && (answer.senderSessionId || answer.sourceMessageRef) ? answer : null;
-    const workerUpdate = contentOpen && readWorkerUpdateInput({ localId: message.localId, meta: message.rawRecord?.meta }) !== null;
+    const workerUpdate = contentOpen && readWorkerUpdateInput(input, ownerAccountId) !== null;
     return {
         // A decided approval's result is host input too: its pending record carries host provenance before any
         // Home authority, and its receipt ("Failed · <Action>") is never drawn as the person's own message.
         // A reaction wake is similarly presented as a compact event row rather than a user bubble.
-        isHostInput: hostOnboarding || reactionWake !== undefined || approvalResult
-            || (contentOpen && !quotedAnswer && !workerUpdate && isHostWrittenInput({ localId: message.localId, meta: message.rawRecord?.meta }, message.pendingHostFollowInput)),
+        isHostInput: reactionWake !== undefined
+            || (contentOpen && !quotedAnswer && !workerUpdate
+                && isHostWrittenInput(input, message.pendingHostFollowInput, ownerAccountId)),
         sentByAgent,
         approvalResult,
         returnedAnswer: answer?.outcome === 'answer' || quotedAnswer !== null || workerUpdate,
@@ -253,6 +255,7 @@ export function resolvePendingMessagesPresentation(
     options?: Readonly<{ materializingLocalIds?: ReadonlySet<string>; visibleMessageIds?: ReadonlySet<string>;
         /** The complete queue resolved once by the transcript projection, shared across its row hosts. */
         queueContext?: PendingMessagesPresentation;
+        ownerAccountId?: string;
     }> & Pick<PendingMessageQueuedStateOptions, 'session' | 'machineAccessRemoved'>,
 ): PendingMessagesPresentation {
     if (options?.queueContext) {
@@ -278,7 +281,7 @@ export function resolvePendingMessagesPresentation(
     const hasProviderDeliveryInFlight = messages.some(isPendingMessageProviderDeliveryInFlight);
     const inputs = messages.map((message, index) => {
         const visualState = getPendingMessageVisualState(message, { ...options, hasProviderDeliveryInFlight });
-        return { message, index, visualState, ...resolvePendingMessageContentPresentation(message) };
+        return { message, index, visualState, ...resolvePendingMessageContentPresentation(message, options?.ownerAccountId) };
     });
     const groups = groupFollowNoticesBySource(inputs.map(row => ({ id: row.message.id, followInput: row.followInput,
         foldable: row.visualState.kind === 'queued' || row.visualState.kind === 'delivering' })));
@@ -321,6 +324,7 @@ export function resolvePendingMessagesPresentation(
 /** Main and execution-run queues have independent predecessors and reorder scopes. */
 export function resolvePendingMessagesPresentationByRecipient(
     messages: readonly PendingMessage[],
+    ownerAccountId?: string,
 ): PendingMessagesPresentationByRecipient {
     const queues = new Map<string | undefined, PendingMessage[]>();
     for (const message of messages) {
@@ -329,15 +333,16 @@ export function resolvePendingMessagesPresentationByRecipient(
         if (queue) queue.push(message);
         else queues.set(key, [message]);
     }
-    return new Map(Array.from(queues, ([key, queue]) => [key, resolvePendingMessagesPresentation(queue)]));
+    return new Map(Array.from(queues, ([key, queue]) => [key, resolvePendingMessagesPresentation(queue, { ownerAccountId })]));
 }
 
 /** The record-derived paint for measurement, without resolving the queue again at each slot. */
 export function resolvePendingMessageRowsForTranscript(
     messages: readonly PendingMessage[],
-    queueContexts?: PendingMessagesPresentationByRecipient,
+    queueContexts: PendingMessagesPresentationByRecipient | undefined,
+    ownerAccountId: string | undefined,
 ): readonly PendingMessagePresentation[] {
-    if (!queueContexts) return resolvePendingMessagesPresentation(messages).shownRows;
+    if (!queueContexts) return resolvePendingMessagesPresentation(messages, { ownerAccountId }).shownRows;
     return messages.flatMap((message) => {
         const row = queueContexts.get(message.recipient?.runId)?.rowsById.get(message.id);
         return row && !row.folded ? [row] : [];

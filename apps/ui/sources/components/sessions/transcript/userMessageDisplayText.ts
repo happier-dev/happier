@@ -1,4 +1,4 @@
-import { readHostManagerNotice, type HostManagerNotice, type TranscriptAccountActor, type UserTextMessage } from '@happier-dev/session-core/messages';
+import { isHostOnboardingInput, isUnattributedHostInput, readHostFollowInput, readHostManagerNotice, type HostManagerNotice, type TranscriptAccountActor, type UserTextMessage } from '@happier-dev/session-core/messages';
 import { normalizeVoiceAgentTurnTranscriptText } from '@happier-dev/agents';
 import { readConversationTurnOriginV1FromMessageMeta } from '@happier-dev/protocol/messages/structured/conversationTurnOriginV1';
 import { readSessionMessageProvenance } from '@happier-dev/protocol/sessions/messages/sessionMessageProvenanceV1';
@@ -21,8 +21,11 @@ import { readInvestigationText } from '@/components/inbox/investigation/investig
 import { readChangedPlanWords } from '@/components/sessions/plans/changedPlanText';
 
 export type UserTextMessageDisplayOptions = Readonly<{
+    ownerAccountId: string | undefined;
     /** Selection callers already know whether an attachment row replaced the legacy suffix. */
     hasAttachmentBlockToStrip?: boolean;
+    /** Structured-only selection keeps the original text of a person’s input. */
+    preferRawAuthorText?: boolean;
     /** Only the Markdown chip renderer consumes the token-bearing source. */
     preserveInlineReferences?: boolean;
     accountActorViewerScope?: ServerAccountScope | null;
@@ -59,9 +62,7 @@ export function registerDeclineReasonPresenter(present: PresentDeclineReason): v
     presentDeclineReason = present;
 }
 
-function readHostOnboardingDisplayText(meta: unknown): string | null {
-    const provenance = readSessionMessageProvenance(meta, 'stored');
-    if (provenance?.kind !== 'host' || provenance.producer !== 'hostOnboarding') return null;
+function formatHostOnboardingDisplayText(meta: unknown): string {
     const facts = readSessionHostOnboardingPresentationV1(meta);
     return facts
         ? `${facts.authorDisplayName ? t('botTemplates.firstRunFromAuthor', { name: facts.authorDisplayName })
@@ -80,7 +81,7 @@ export function formatManagerNoticeDisplayText(notice: HostManagerNotice): strin
  */
 export function prepareUserTextMessageBody(
     message: UserTextMessage,
-    options: UserTextMessageDisplayOptions = {},
+    options: UserTextMessageDisplayOptions,
 ): PreparedTranscriptMessageBody {
     const isLegacyVoiceAgentTurn = parseHappierMetaEnvelope(message.meta)?.kind === 'voice_agent_turn.v1';
     const origin = readConversationTurnOriginV1FromMessageMeta(message.meta);
@@ -93,17 +94,21 @@ export function prepareUserTextMessageBody(
             isVoiceAgentTurn,
         };
     }
-    const hostOnboarding = readHostOnboardingDisplayText(message.meta);
-    if (hostOnboarding !== null) return { text: hostOnboarding, isVoiceAgentTurn };
-    const managerNotice = readHostManagerNotice(message);
+    if (isHostOnboardingInput(message, options.ownerAccountId)) {
+        return { text: formatHostOnboardingDisplayText(message.meta), isVoiceAgentTurn };
+    }
+    const managerNotice = readHostManagerNotice(message, options.ownerAccountId);
     if (managerNotice !== null) return { text: formatManagerNoticeDisplayText(managerNotice), isVoiceAgentTurn };
-    const workerUpdate = readWorkerUpdateInput(message);
+    const workerUpdate = readWorkerUpdateInput(message, options.ownerAccountId);
     if (workerUpdate !== null) return { text: workerUpdate.result ?? workerUpdate.headline, isVoiceAgentTurn };
     // A decided approval's result is the Agent's input; the person reads a receipt, never its payload.
-    const approvalReceipt = readApprovalResultReceiptText(message, presentDeclineReason);
+    const approvalReceipt = readApprovalResultReceiptText(message, presentDeclineReason, options.ownerAccountId);
     if (approvalReceipt !== null) return { text: approvalReceipt, isVoiceAgentTurn };
     let text: string | null;
-    if (message.displayText !== undefined) text = message.displayText;
+    if (isUnattributedHostInput(message, options.ownerAccountId)) text = null;
+    else if (message.displayText !== undefined && !options.preferRawAuthorText) text = message.displayText;
+    // Follow lines carry context for the Agent. Other quiet host lines can carry their own visible words.
+    else if (readHostFollowInput(message, undefined, options.ownerAccountId) !== null) text = null;
     else if (isLegacyVoiceAgentTurn) text = normalizeVoiceAgentTurnTranscriptText(message.text);
     else if (options.hasAttachmentBlockToStrip ?? readTranscriptAttachmentsMeta(message.meta) !== null) {
         text = stripLegacyAttachmentsBlock(message.text);
@@ -116,8 +121,6 @@ export function prepareUserTextMessageBody(
 
 /** Human readers never disclose token syntax; only typed message records supply markers. */
 export function readableMessageText(text: string, meta?: unknown): string {
-    const hostOnboarding = readHostOnboardingDisplayText(meta);
-    if (hostOnboarding !== null) return hostOnboarding;
     const investigation = readInvestigationText(text);
     if (investigation !== null) return investigation;
     const changedPlan = readChangedPlanWords(text);

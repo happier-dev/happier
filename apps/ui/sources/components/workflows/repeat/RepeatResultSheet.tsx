@@ -66,7 +66,7 @@ export function showRepeatResultSheet(row: ReturnedResultRow): void {
 export function readRepeatSession(serverId: string, sessionId: string): RepeatResultSession {
     const state = getStorage().getState();
     const held = state.sessionMessages[sessionId];
-    return { serverId, sessionId, turns: state.sessions[sessionId]?.sessionTurns?.turns ?? [],
+    return { serverId, sessionId, ownerAccountId: state.sessions[sessionId]?.ownerAccountId, turns: state.sessions[sessionId]?.sessionTurns?.turns ?? [],
         messages: held ? readSessionMessagesSnapshot(sessionId, held.messageIdsOldestFirst, held.messagesById, held.messagesVersion, held.isLoaded) : [] };
 }
 

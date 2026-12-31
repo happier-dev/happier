@@ -372,8 +372,8 @@ const PENDING_QUEUE_SCROLL_MAX_HEIGHT_PX = PENDING_QUEUE_MAX_HEIGHT_PX;
 /** `transcriptPendingMessageCollapsedLines` account default — the clamp a tombstone always paints. */
 const PENDING_QUEUE_COLLAPSED_LINES = PENDING_MESSAGE_COLLAPSED_LINES;
 
-function readEstimatedPendingText(message: PendingMessage): string {
-    return prepareUserTextMessageBody(pendingMessageAsUserText(message)).text ?? '';
+function readEstimatedPendingText(message: PendingMessage, ownerAccountId: string | undefined): string {
+    return prepareUserTextMessageBody(pendingMessageAsUserText(message), { ownerAccountId }).text ?? '';
 }
 
 function estimatePendingQueueTextPx(text: string, textLineHeightPx: number, maxLines?: number): number {
@@ -404,7 +404,7 @@ function estimatePendingQueueRowPx(
     textLineHeightPx: number,
 ): number {
     let scrollContentPx = PENDING_QUEUE_SCROLL_PADDING_TOP_PX;
-    const pendingRows = resolvePendingMessageRowsForTranscript(item.pendingMessages, item.pendingQueueContexts);
+    const pendingRows = resolvePendingMessageRowsForTranscript(item.pendingMessages, item.pendingQueueContexts, item.ownerAccountId);
     for (const [index, row] of pendingRows.entries()) {
         const pendingMessage = row.message;
         scrollContentPx += resolvePendingMessageGapPx({
@@ -415,7 +415,7 @@ function estimatePendingQueueRowPx(
             scrollContentPx += estimatePendingFollowNoticeHeightPx(row, platformIsWeb, row.queueLength > 1)
                 + (lines - 1) * HAPPIER_TYPE_SCALE.label.lineHeight;
         } else {
-            const text = readEstimatedPendingText(pendingMessage);
+            const text = readEstimatedPendingText(pendingMessage, item.ownerAccountId);
             // A worker's card folds its result at the same six lines the head paints.
             const maxLines = row.workerUpdate ? PENDING_QUEUE_HEAD_MAX_LINES : shouldClipPendingMessageText(row, index, text) ? PENDING_QUEUE_COLLAPSED_LINES : undefined;
             scrollContentPx += (row.workerUpdate ? PENDING_WORKER_CARD_CHROME_PX : PENDING_QUEUE_MESSAGE_BUBBLE_PADDING_PX)
@@ -431,10 +431,10 @@ function estimatePendingQueueRowPx(
     if (item.discardedMessages.length > 0) {
         scrollContentPx += PENDING_QUEUE_DISCARDED_SECTION_PX;
         for (const [discardedIndex, discardedMessage] of item.discardedMessages.entries()) {
-            const content = resolvePendingMessageContentPresentation(discardedMessage);
+            const content = resolvePendingMessageContentPresentation(discardedMessage, item.ownerAccountId);
             scrollContentPx += (content.isHostInput ? estimatePendingFollowNoticeBodyHeightPx(content.needsYou)
                 + (content.followInput ? 0 : (estimateWrappedLineCount((discardedMessage.displayText ?? discardedMessage.text) ?? '') - 1) * HAPPIER_TYPE_SCALE.label.lineHeight)
-                : PENDING_QUEUE_MESSAGE_BUBBLE_PADDING_PX + estimatePendingQueueTextPx(readEstimatedPendingText(discardedMessage), textLineHeightPx, PENDING_QUEUE_COLLAPSED_LINES)
+                : PENDING_QUEUE_MESSAGE_BUBBLE_PADDING_PX + estimatePendingQueueTextPx(readEstimatedPendingText(discardedMessage, item.ownerAccountId), textLineHeightPx, PENDING_QUEUE_COLLAPSED_LINES)
                     + estimatePendingQueueMediaPx(discardedMessage))
                 + resolvePendingMessageGapPx({
                     isLastInScrollContent: discardedIndex === item.discardedMessages.length - 1,

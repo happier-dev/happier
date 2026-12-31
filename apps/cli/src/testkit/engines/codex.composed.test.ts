@@ -1641,7 +1641,7 @@ describe('Codex provider failure previews', () => {
           const failure = messages.find(row => row.kind === 'agent-text' && row.meta?.runtimeIssueV1?.source === 'usage_limit');
           expect(failure?.kind, surface).toBe('agent-text');
           if (failure?.kind !== 'agent-text') throw new Error('Missing Session failure row');
-          expect(prepareTranscriptMessageBody(failure).text).toContain(expected);
+          expect(prepareTranscriptMessageBody(failure, { ownerAccountId: undefined }).text).toContain(expected);
           expect(JSON.stringify(failure.meta)).not.toContain(message);
         }
       } finally { await conversation.dispose(); }

@@ -339,9 +339,9 @@ describe('Plan E Session reaction page clearing and wake event presentation', ()
         const ordinary = messages.get('ordinary');
         const reaction = messages.get('reaction');
         if (ordinary?.kind !== 'user-text' || reaction?.kind !== 'user-text') throw new Error('Missing transcript rows');
-        expect(prepareUserTextMessageBody(ordinary).text).toBe('Keep my note');
-        expect(prepareUserTextMessageBody(reaction).text).toContain('Ship it?');
-        const copyText = (message: Message) => resolveSelectableMessageText({
+        expect(prepareUserTextMessageBody(ordinary, { ownerAccountId: undefined }).text).toBe('Keep my note');
+        expect(prepareUserTextMessageBody(reaction, { ownerAccountId: undefined }).text).toContain('Ship it?');
+        const copyText = (message: Message) => resolveSelectableMessageText({ ownerAccountId: undefined,
             message, isStructuredOnly: false, hasAttachmentBlockToStrip: false,
         })?.text;
         expect(copyText(ordinary)).toBe('Keep my note');

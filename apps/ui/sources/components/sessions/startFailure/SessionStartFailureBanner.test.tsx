@@ -178,7 +178,7 @@ describe('SessionStartFailureBanner', () => {
                 const row = Object.values(history?.messagesById ?? {}).find(message =>
                     message.kind === 'agent-text' && message.meta?.runtimeIssueHasNativeReason);
                 if (row?.kind !== 'agent-text') throw new Error('Expected the stored startup failure row');
-                const historyText = resolveTranscriptMessageDisplayText(row).text;
+                const historyText = resolveTranscriptMessageDisplayText(row, { ownerAccountId: undefined }).text;
                 expect(historyText).toContain(summary);
                 expect(historyText).not.toContain(output);
             } finally { await screen.unmount(); }

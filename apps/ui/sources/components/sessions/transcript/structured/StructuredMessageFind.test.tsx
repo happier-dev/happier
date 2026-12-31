@@ -45,7 +45,7 @@ describe('Structured transcript Find', () => {
         if (!normalized) throw new Error('Canonical Voice record must normalize');
         const message = reducer(createReducer(), [normalized]).messages[0]!;
         if (message.kind !== 'user-text' && message.kind !== 'agent-text') throw new Error('Voice turn must remain text');
-        expect.soft(resolveTranscriptMessageDisplayText(message)).toMatchObject({ text, isVoiceAgentTurn: true });
+        expect.soft(resolveTranscriptMessageDisplayText(message, { ownerAccountId: undefined })).toMatchObject({ text, isVoiceAgentTurn: true });
         expect.soft(projectStructuredMessageFindText(message)).toBeNull();
         expect.soft(renderStructuredMessage({ message, sessionId: 's1', interaction: { canSendMessages: false, canApprovePermissions: false }, onJumpToAnchor: undefined })).toBeNull();
     });

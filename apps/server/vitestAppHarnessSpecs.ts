@@ -16,6 +16,7 @@ export const appHarnessSpecs = [
     'sources/app/integrations/github/githubBrokeredApp.sqlite.composed.integration.spec.ts',
     'sources/app/session/access/embedVisitorFailureProjection.frame.composed.integration.spec.ts',
     'sources/app/session/pending/pendingTeamWithdrawal.app.composed.integration.spec.ts',
+    'sources/app/session/pending/embedVisitorInput.sqlite.composed.integration.spec.ts',
     'sources/app/api/routes/share/publicShareGuestReactions.sqlite.composed.integration.spec.ts',
     'sources/app/reviews/comments/scopeAttribution.sqlite.composed.integration.spec.ts',
     'sources/app/api/routes/actions/sessionOrganizationAppearance.sqlite.composed.integration.spec.ts',

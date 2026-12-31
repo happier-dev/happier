@@ -167,6 +167,7 @@ export type DefaultVoiceHistoryRuntime = Readonly<{
     authority: ServerAccountRequestAuthority,
   ): Promise<VoiceHistoryPageResult>;
   readMessages(sessionId: string): readonly Message[];
+  readOwnerAccountId?(sessionId: string): string | undefined;
   readMessagesRevision(sessionId: string): number;
   subscribeMessages(listener: () => void, sessionId: string | null): () => void;
   retireLocalSession(sessionId: string, serverId: string | null): void;
@@ -220,6 +221,7 @@ export function createDefaultVoiceHistoryConsumerFromRuntime(
     loadOlderMessages: (sessionId, scope) =>
       runtime.loadOlderMessages(sessionId, scope.authority),
     readMessages: runtime.readMessages,
+    readOwnerAccountId: runtime.readOwnerAccountId,
     readMessagesRevision: runtime.readMessagesRevision,
     readProjectionRevision: () => providerRegistry.getRevision?.() ?? 0,
     subscribeHistorySources: (listener, sessionId) => {
@@ -271,13 +273,14 @@ export function createDefaultVoiceHistoryConsumer() {
       sync.loadOlderMessages(sessionId, { authority }),
     readMessages: (sessionId) =>
       readStoredSessionMessages(storage.getState(), sessionId),
+    readOwnerAccountId: sessionId => storage.getState().sessions[sessionId]?.ownerAccountId,
     // The canonical per-session message revision the transcript hooks already
     // subscribe to. History keys its projection on this instead of the identity
     // of `readStoredSessionMessages`, which materializes a new array per call.
     readMessagesRevision: (sessionId) =>
       storage.getState().sessionMessages[sessionId]?.messagesVersion ?? 0,
     subscribeMessages: (listener, sessionId) => storage.subscribe(() => { listener(); }, {
-      sessionMessages: sessionId ? [sessionId] : [], profileScope: true,
+      sessionMessages: sessionId ? [sessionId] : [], sessions: sessionId ? [sessionId] : [], profileScope: true,
     }),
     retireLocalSession: (sessionId, serverId) => sync.retireLocalSession(sessionId, serverId),
   };

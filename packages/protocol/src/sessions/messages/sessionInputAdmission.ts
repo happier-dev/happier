@@ -1194,16 +1194,38 @@ function isRequestedProvenanceForSessionInputV1(
  * Reconciles descriptive provenance beside protected authority. Only an
  * authenticated Account receipt may decide owner versus collaborator.
  */
-export function settleSessionMessageProvenanceV1(params: Readonly<{
+type PendingSessionMessageProvenanceV1 = Readonly<{
   request: SessionInputRequestV1;
   requestedProvenance: unknown;
   inputAdmissionReceipt: unknown;
-}>): SessionMessageProvenanceV1 {
+}>;
+
+type DirectSessionMessageProvenanceV1 = Readonly<{
+  directInputAdmissionReceipt: SessionInputAdmissionReceiptV1 | null | undefined;
+}>;
+
+function readPendingSessionMessageProvenanceContextV1(params: PendingSessionMessageProvenanceV1) {
   const request = SessionInputRequestV1Schema.parse(params.request);
   const inputAdmissionReceipt = assertSessionInputAdmissionReceiptForRequestV1({
     request,
     inputAdmissionReceipt: params.inputAdmissionReceipt,
   });
+  return { request, inputAdmissionReceipt, requestedProvenance: params.requestedProvenance };
+}
+
+export function settleSessionMessageProvenanceV1(params: PendingSessionMessageProvenanceV1): SessionMessageProvenanceV1;
+export function settleSessionMessageProvenanceV1(params: DirectSessionMessageProvenanceV1): SessionMessageProvenanceV1 | undefined;
+export function settleSessionMessageProvenanceV1(
+  params: PendingSessionMessageProvenanceV1 | DirectSessionMessageProvenanceV1,
+): SessionMessageProvenanceV1 | undefined {
+  const settlement = 'request' in params
+    ? readPendingSessionMessageProvenanceContextV1(params)
+    : { request: null, inputAdmissionReceipt: params.directInputAdmissionReceipt };
+  if (settlement.inputAdmissionReceipt?.sentByEmbedVisitor) {
+    return { v: 1, kind: 'happierApp', actor: { kind: 'sharedCollaborator' } };
+  }
+  if (settlement.request === null) return undefined;
+  const { request, inputAdmissionReceipt, requestedProvenance: requested } = settlement;
   if (request.producer === 'happierApp') {
     // Machine transport does not turn the original protected UI requester into
     // host prose. This describes the person, without asserting a relationship.
@@ -1224,7 +1246,7 @@ export function settleSessionMessageProvenanceV1(params: Readonly<{
           : { v: 1, kind: 'host', producer: 'happierApp' },
     );
   }
-  const requestedProvenance = SessionMessageProvenanceV1Schema.safeParse(params.requestedProvenance);
+  const requestedProvenance = SessionMessageProvenanceV1Schema.safeParse(requested);
   return requestedProvenance.success
     && isRequestedProvenanceForSessionInputV1(request, requestedProvenance.data)
     ? requestedProvenance.data

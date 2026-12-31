@@ -403,7 +403,7 @@ describe('voice context privacy (opt-out defaults)', () => {
       const message = messages[index]!;
       for (const [shareToolArgs, shareFilePaths] of [[false, false], [true, false], [true, true]] as const) {
         const automatic = formatMessage(message, prefs({ voiceShareToolArgs: shareToolArgs, voiceShareFilePaths: shareFilePaths })) ?? '';
-        const lookedUp = toRoleAndText(message, { shareToolNames: true, shareToolArgs, shareFilePaths }).text ?? '';
+        const lookedUp = toRoleAndText(message, { shareToolNames: true, shareToolArgs, shareFilePaths }, undefined).text ?? '';
 
         for (const [text, heading] of [[automatic, `Coding assistant is using ${name}`], [lookedUp, `Tool: ${name}`]]) {
           const descriptionLine = text.split('\n').find(line => line.includes(heading));

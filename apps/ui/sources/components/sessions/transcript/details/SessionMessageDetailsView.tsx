@@ -389,7 +389,10 @@ export const SessionMessageDetailsView = React.memo((props: Readonly<{
                     />
                 ) : props.message.kind === 'agent-text' || props.message.kind === 'user-text' ? (
                     <ConversationDetailsFrame cleared={props.bottomCleared === true}>
-                        <TextFullView text={prepareTranscriptMessageBody(props.message, { sessionRestart: readSessionRestart(props.session) }).text ?? ''} />
+                        <TextFullView text={prepareTranscriptMessageBody(props.message, {
+                            sessionRestart: readSessionRestart(props.session),
+                            ownerAccountId: props.session.ownerAccountId,
+                        }).text ?? ''} />
                     </ConversationDetailsFrame>
                 ) : null}
             </Deferred>

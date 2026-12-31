@@ -115,6 +115,7 @@ describe('pending queue authorship is decided by the exact Home', () => {
         storage.getState().applySessions([createSessionFixture({
             id: SHARED_SESSION_ID,
             serverId: homeA,
+            ownerAccountId: 'alice',
             hasOtherNamedCollaborator: false,
         })]);
         storage.getState().applyServerScopedSessionListRows(homeB, [createSessionListRenderableSessionFixture({
@@ -189,6 +190,61 @@ describe('pending queue authorship is decided by the exact Home', () => {
         expect(screen.findHostByTestId('transcript-account-attribution:notice')).toBeNull();
     });
 
+    it.each(['continuation', 'manager notice', 'worker update', 'notice'] as const)(
+        'keeps the recorded editor’s words and byline on waiting %s input', async kind => {
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const { fetchAndApplyPendingMessagesV2 } = await import('@/sync/engine/pending/pendingQueueV2');
+        const { PendingMessagesTranscriptBlock } = await import('./PendingMessagesTranscriptBlock');
+        const sessionId = 'shared-continuation';
+        storage.getState().applySessions([createSessionFixture({
+            id: sessionId, serverId: homeA, ownerAccountId: 'alice', hasOtherNamedCollaborator: true,
+        })]);
+        const editorId = kind === 'continuation' ? `${CONTINUATION_LOCAL_ID_PREFIX}editor`
+            : kind === 'manager notice' ? deriveManagerNoticeLocalId({ sessionId, version: 1, managerSessionId: null })
+                : 'editor-message';
+        const ownerId = `${CONTINUATION_LOCAL_ID_PREFIX}owner`;
+        const words = 'Please check the latest changes';
+        const { serverId: _bobHome, ...editor } = actor(homeA, 'bob', 'Bob');
+        const { serverId: _aliceHome, ...owner } = actor(homeA, 'alice', 'Alice');
+        await fetchAndApplyPendingMessagesV2({
+            sessionId, encryption: null, outboxScope: { serverId: homeA, accountId: 'alice' },
+            request: async () => Response.json({
+                pendingVersion: 1,
+                pending: [
+                    { localId: editorId, accountActor: editor, text: words },
+                    { localId: ownerId, accountActor: owner, text: 'Continue where you left off' },
+                ].map(({ localId, accountActor, text }, position) => ({
+                    localId, position, accountActor, status: 'queued', createdAt: 1, updatedAt: 1, messageRole: 'user',
+                    content: { t: 'plain', v: buildProtectedSessionInputTextRecordV1({
+                        text, admission: buildTrustedHostSessionInputAdmissionV1('agent'),
+                        ...(localId === editorId && kind === 'worker update' ? { meta: { happier: {
+                            kind: 'worker_update.v1', payload: {
+                                v: 1, workerKind: 'session', workerId: 'worker', ownerState: 'settled', wake: 'finished',
+                                canInspect: false, headline: 'Review complete',
+                            },
+                        } } } : {}),
+                    }) },
+                })),
+            }),
+        });
+
+        const queue = storage.getState().sessionPending[sessionId];
+        const { renderWithSessionTranscriptSource, createTestSessionTranscriptSource } = await import('@/dev/testkit/sessionTranscriptSource');
+        const screen = await renderWithSessionTranscriptSource(<PendingMessagesTranscriptBlock
+            sessionId={sessionId} serverId={homeA} pendingMessages={queue?.messages ?? []} discardedMessages={[]}
+        />,
+            createTestSessionTranscriptSource({ sessionId, serverId: homeA }));
+        expect(screen.findByTestId(`transcript-account-attribution:${editorId}`)?.props.children).toBe('Bob');
+        expect(screen.findAllByType('MarkdownView').map((view) => view.props.markdown)).toContain(words);
+        expect(screen.getTextContent()).toContain('Continue where you left off');
+        expect(screen.findHostByTestId(`transcript-account-attribution:${ownerId}`)).toBeNull();
+        const { UserMessageBubble } = await import('../transcript/UserMessageBubble');
+        expect(screen.findAllByType(UserMessageBubble).map((bubble) => bubble.props.testID))
+            .toContain(`pendingMessages.bubble:${editorId}`);
+        expect(screen.findAllByType(UserMessageBubble).map((bubble) => bubble.props.testID))
+            .not.toContain(`pendingMessages.bubble:${ownerId}`);
+    });
+
     it('shows the shared approver without waiting-message controls after Home accepts the answer', async () => {
         const { storage } = await import('@/sync/domains/state/storageStore');
         const { fetchAndApplyPendingMessagesV2 } = await import('@/sync/engine/pending/pendingQueueV2');
@@ -254,7 +310,7 @@ describe('pending queue authorship is decided by the exact Home', () => {
         const personMessageId = 'stopped-follow-up';
         const { serverId: _aliceHome, ...accountActor } = actor(homeA, 'alice', 'Alice');
         storage.getState().applySessions([createSessionFixture({
-            id: sessionId, serverId: homeA, hasOtherNamedCollaborator: true,
+            id: sessionId, serverId: homeA, ownerAccountId: 'alice', hasOtherNamedCollaborator: true,
         })]);
 
         await fetchAndApplyPendingMessagesV2({

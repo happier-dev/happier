@@ -5,7 +5,7 @@ import { PendingRequestedActionV1Schema } from '@happier-dev/protocol/sessions/p
 import { SessionInputMachineTargetV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SessionFollowInputV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import { buildSessionInputAdmissionReceipt } from '../../../../../server/sources/app/session/messages/sessionInputAdmission';
-import { isHostAuthoredInputMeta, readHostFollowInputMeta } from '@/sync/domains/session/input/hostAuthoredInput';
+import { isHostAuthoredInput, readHostFollowInput } from '@/sync/domains/session/input/hostAuthoredInput';
 import { pendingDeliveryStatusV1ToPersistedFields } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { SessionMessageReplyProgressV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { createLightSqliteHarness, type LightSqliteHarness } from '../../../../../server/sources/testkit/lightSqliteHarness';
@@ -197,8 +197,8 @@ it('projects real pending receipts and retains external enqueue custody until ac
         await refresh();
         const host = storage.getState().sessionPending[session.id]?.messages.find(message => message.localId === hostLocalId);
         expect(host?.pendingHostFollowInput).toEqual(follow);
-        expect(isHostAuthoredInputMeta(host?.rawRecord.meta, host?.pendingHostFollowInput)).toBe(true);
-        expect(readHostFollowInputMeta(host?.rawRecord.meta, host?.pendingHostFollowInput)).toEqual(follow);
+        expect(isHostAuthoredInput({ ...host, meta: host?.rawRecord.meta }, host?.pendingHostFollowInput, undefined)).toBe(true);
+        expect(readHostFollowInput({ meta: host?.rawRecord.meta }, host?.pendingHostFollowInput, undefined)).toEqual(follow);
         const pendingRead = await request(`/v2/sessions/${session.id}/pending`);
         const pendingBody = await pendingRead.json() as { pending: unknown[] };
         expect(pendingBody.pending.find(row => typeof row === 'object' && row !== null && 'localId' in row && row.localId === hostLocalId))

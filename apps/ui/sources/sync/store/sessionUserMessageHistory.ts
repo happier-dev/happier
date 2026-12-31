@@ -19,10 +19,14 @@ export type SessionUserMessageHistory = Readonly<Record<string, Readonly<Record<
 export const EMPTY_SESSION_USER_MESSAGE_HISTORY: SessionUserMessageHistory = Object.freeze({});
 export const EMPTY_USER_MESSAGE_HISTORY: Readonly<Record<string, UserMessageHistoryFact>> = Object.freeze({});
 
-function projectHistoryFact(message: Extract<Message, { kind: 'user-text' }>, previous?: UserMessageHistoryFact): UserMessageHistoryFact {
+function projectHistoryFact(
+    message: Extract<Message, { kind: 'user-text' }>,
+    previous: UserMessageHistoryFact | undefined,
+    ownerAccountId: string | undefined,
+): UserMessageHistoryFact {
     const text = readMessageDisplayText(message);
     const realID = message.realID ?? null;
-    const hostWritten = isHostWrittenInput(message);
+    const hostWritten = isHostWrittenInput(message, undefined, ownerAccountId);
     if (previous && previous.text === text && previous.hostWritten === (hostWritten || undefined) && previous.realID === realID && previous.seq === message.seq
         && previous.transcriptBlockIndex === message.transcriptBlockIndex && previous.createdAt === message.createdAt) return previous;
     return { kind: 'user-text', id: message.id, realID, seq: message.seq,
@@ -36,6 +40,7 @@ export function applySessionUserMessageHistory(
     sessionId: string,
     transcript: OrderedTranscript,
     changes: readonly SessionMessageChange[] | null,
+    ownerAccountId?: string,
 ): SessionUserMessageHistory {
     const history = previous ?? EMPTY_SESSION_USER_MESSAGE_HISTORY;
     const before = history[sessionId];
@@ -46,7 +51,7 @@ export function applySessionUserMessageHistory(
         : changes.map(change => change.next);
     for (const message of messages) {
         if (message.kind === 'user-text') {
-            const fact = projectHistoryFact(message, before?.[message.id]);
+            const fact = projectHistoryFact(message, before?.[message.id], ownerAccountId);
             if (rows[message.id] === fact) continue;
             if (rows === before) rows = { ...before };
             rows[message.id] = fact;

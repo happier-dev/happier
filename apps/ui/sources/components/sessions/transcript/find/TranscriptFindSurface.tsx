@@ -214,7 +214,7 @@ function TranscriptFindActive(props: Props & Readonly<{
     const ids = props.source.useMessageIdsOldestFirst();
     const byId = props.source.useMessagesById();
     const metadata = props.source.useMetadata();
-    const { viewerScope: accountScope } = props.source.useAuthorship();
+    const { viewerScope: accountScope, ownerAccountId } = props.source.useAuthorship();
     const { permissionDisabledReason, canSendMessages, canOpenFiles } = props.source.useInteraction();
     const workspacePath = props.source.useWorkspacePath();
     const attribution = useSessionTranscriptAgentAttributionIndex();
@@ -269,7 +269,7 @@ function TranscriptFindActive(props: Props & Readonly<{
             const usesSessionMessages = structuredMessageFindUsesSessionMessages(message, debugInformationEnabled);
             const detail = workflowDetails.get(message.id);
             const context: TranscriptFindTextContext = {
-                thinkingDisplayMode, debugInformationEnabled, accountActorViewerScope: accountScope,
+                thinkingDisplayMode, debugInformationEnabled, accountActorViewerScope: accountScope, ownerAccountId,
                 sessionRestart,
                 sessionId: props.sessionId, serverId: props.serverId,
                 canNavigate: props.source.navigate !== null, canSendMessages, canOpenFiles: canOpenFiles === true,
@@ -291,7 +291,7 @@ function TranscriptFindActive(props: Props & Readonly<{
         }
         return next;
     }, [messages, thinkingDisplayMode, debugInformationEnabled, sessionRestart, props.sessionId, props.serverId, props.source.navigate,
-        canSendMessages, canOpenFiles, workspacePath, readReviewComments, workflowDetails, metadata, accountScope,
+        canSendMessages, canOpenFiles, workspacePath, readReviewComments, workflowDetails, metadata, accountScope, ownerAccountId,
         permissionDisabledReason, attribution, props.forkMessageMetadataById, toolViewTimelineChromeMode, workflowCards.titlesByMessageId, outputScope, loadedOutputSnapshot]);
     const corpus = React.useMemo<TranscriptFindCorpus>(() => ({
         messages, history, displayContexts,

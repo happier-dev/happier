@@ -23,7 +23,7 @@ describe('a failed turn in the owner\'s app', () => {
         const row = resolveTranscriptMessageDisplayText({
             kind: 'agent-text', id: 'a', localId: null, createdAt: 1, text: 'Provider request failed',
             meta: { source: 'runtime', runtimeIssueV1: issue },
-        });
+        }, { ownerAccountId: undefined });
         const runError = { code: issue.code, runtimeIssueV1: issue };
         expect(row.text).toContain('Try again shortly');
         expect(presentExecutionRunFailure(runError)?.message).toBe(row.text);
@@ -60,12 +60,12 @@ describe('a failed turn in the owner\'s app', () => {
             kind: 'agent-text' as const, id: 'a', localId: null, createdAt: 1, text: failureCause.providerErrorMessage,
             meta: { source: 'runtime' as const, runtimeIssueHasNativeReason: true as const, runtimeIssueV1: issue },
         };
-        const displayed = resolveTranscriptMessageDisplayText(row).text;
+        const displayed = resolveTranscriptMessageDisplayText(row, { ownerAccountId: undefined }).text;
         expect(displayed).toContain(failureCause.providerErrorMessage);
         expect(displayed).toContain('Conversation only');
         expect(displayed).toContain('start a new Session');
         expect(displayed).toContain('without the attachment');
-        expect(resolveTranscriptMessageDisplayText(row, { sessionRestart: 'unavailable' }).text)
+        expect(resolveTranscriptMessageDisplayText(row, { ownerAccountId: undefined, sessionRestart: 'unavailable' }).text)
             .not.toContain('Conversation only');
     });
 
@@ -84,7 +84,7 @@ describe('a failed turn in the owner\'s app', () => {
             text: `Test Agent turn failed: ${reason}`,
             meta: { source: 'runtime' as const, runtimeIssueHasNativeReason: true as const, runtimeIssueV1: issue },
         };
-        const displayed = resolveTranscriptMessageDisplayText(row).text;
+        const displayed = resolveTranscriptMessageDisplayText(row, { ownerAccountId: undefined }).text;
         expect(displayed).toContain(reason);
         expect(displayed).toContain('Choose a model that can read pictures');
         expect(displayed).toContain('Rewind → Conversation only on the message with the picture, if available.');
@@ -92,7 +92,7 @@ describe('a failed turn in the owner\'s app', () => {
         expect(resolveTranscriptMessageDisplayText({
             ...row,
             meta: { ...row.meta, runtimeIssueV1: { ...issue, inputRejected: true } },
-        }).text).not.toContain('Choose a model that can read pictures');
+        }, { ownerAccountId: undefined }).text).not.toContain('Choose a model that can read pictures');
     });
 
     it('explains when a shared connection cannot apply its reasoning limits in the transcript row', () => {
@@ -104,7 +104,7 @@ describe('a failed turn in the owner\'s app', () => {
         expect(readRuntimeIssueMessageMeta(meta)?.teamCredential?.reasonCode).toBe(code);
         const row = resolveTranscriptMessageDisplayText({
             kind: 'agent-text', id: 'a', localId: null, createdAt: 1, text: 'Agent request failed', meta,
-        });
+        }, { ownerAccountId: undefined });
         expect(row.text).toMatch(/can.t apply its reasoning limits to the request.s reasoning settings/i);
     });
 
@@ -115,7 +115,7 @@ describe('a failed turn in the owner\'s app', () => {
         const billing = 'The provider refused this for billing. Add credit there, or choose another model.';
         const meta = { source: 'runtime' as const, runtimeIssueV1: issue };
         expect(readRuntimeIssueMessageMeta(meta)).toBe(issue);
-        expect(resolveTranscriptMessageDisplayText({ kind: 'agent-text', id: 'a', localId: null, createdAt: 1, text: 'raw', meta }).text).toBe(billing);
+        expect(resolveTranscriptMessageDisplayText({ kind: 'agent-text', id: 'a', localId: null, createdAt: 1, text: 'raw', meta }, { ownerAccountId: undefined }).text).toBe(billing);
         expect(presentSessionRuntimeIssue(issue).technicalLines.map(line => line.key)).toEqual(['output', 'code', 'phase', 'http-status']);
         storage.getState().applySessions([{ ...createSessionFixture({ id: 's1' }), latestTurnStatus: 'failed', lastRuntimeIssue: issue }]);
         expect(storage.getState().sessions.s1?.lastRuntimeIssue).toEqual(issue);

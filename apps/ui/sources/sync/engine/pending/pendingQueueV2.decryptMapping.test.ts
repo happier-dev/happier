@@ -17,7 +17,7 @@ import { SESSION_OPEN_REQUEST_V1 } from '@happier-dev/protocol/sessions/pending/
 import { t } from '@/text';
 import { deriveSessionFollowInputLocalIdV1, SessionFollowInputV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import { renderSessionInputContextPromptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
-import { isHostAuthoredInputMeta, readHostFollowInputMeta } from '@/sync/domains/session/input/hostAuthoredInput';
+import { isHostAuthoredInput, readHostFollowInput } from '@/sync/domains/session/input/hostAuthoredInput';
 
 import {
     fetchAndApplyPendingMessagesV2 as fetchAndApplyPendingMessagesV2Impl,
@@ -60,7 +60,7 @@ describe('pendingQueueV2 decrypt mapping', () => {
         }) });
         const rows = storage.getState().sessionPending[sessionId]?.messages ?? [];
         expect(rows.map(message => message.localId)).toEqual(['ordinary', 'reaction:admitted']);
-        const text = rows.map(message => prepareUserTextMessageBody(pendingMessageAsUserText(message)).text);
+        const text = rows.map(message => prepareUserTextMessageBody(pendingMessageAsUserText(message), { ownerAccountId: undefined }).text);
         expect(text[0]).toBe('Keep my note');
         expect(text[1]).toContain('Ship it?');
     });
@@ -91,7 +91,7 @@ describe('pendingQueueV2 decrypt mapping', () => {
             pendingDeliveryStatus: 'blocked', pendingDeliveryBlockedReason: 'host_retired_before_dispatch', pendingHostFollowInput: follow });
         expect(message).not.toHaveProperty('pendingDecryptFailure');
         expect(message).toBeDefined();
-        expect(resolvePendingMessageContentPresentation(message!)).toMatchObject({ isHostInput: true, followInput: follow });
+        expect(resolvePendingMessageContentPresentation(message!, undefined)).toMatchObject({ isHostInput: true, followInput: follow });
         expect(SessionFollowInputV1Schema.safeParse(follow).success).toBe(false);
     });
 
@@ -147,9 +147,9 @@ describe('pendingQueueV2 decrypt mapping', () => {
                     content, hostFollowInput, status: 'queued', position: 0, createdAt: 1, updatedAt: 1 }] }) });
             const message = storage.getState().sessionPending[sessionId]?.messages[0];
             expect(message?.text).toBe('Followed source changed');
-            expect(isHostAuthoredInputMeta(message?.rawRecord.meta, message?.pendingHostFollowInput))
+            expect(isHostAuthoredInput({ ...message, meta: message?.rawRecord.meta }, message?.pendingHostFollowInput, undefined))
                 .toBe(hostFollowInput === follow);
-            expect(readHostFollowInputMeta(message?.rawRecord.meta, message?.pendingHostFollowInput))
+            expect(readHostFollowInput({ meta: message?.rawRecord.meta }, message?.pendingHostFollowInput, undefined))
                 .toEqual(hostFollowInput === follow ? follow : null);
         }
     });

@@ -92,6 +92,7 @@ export type TranscriptItemsPipelineDeps = Readonly<{
     activeThinkingMessageId: string | null;
     canonicalWindowedItemsRef: Ref<readonly ChatTranscriptListItem[]>;
     committedMessagesCount: number;
+    ownerAccountId?: string;
     expandedToolCallsAnchorMessageIds: ReadonlySet<string>;
     toolCalls?: TranscriptToolCalls;
     shownToolStepsTurnIds?: ReadonlySet<string>;
@@ -290,7 +291,7 @@ export function useTranscriptItemsPipeline(deps: TranscriptItemsPipelineDeps) {
             latestNonRenderableSeq,
             isSeqRangeLoaded,
         });
-        const withResults = placeAnswerResults({ items, rows: marked, getMessageById: getTurnMessageById });
+        const withResults = placeAnswerResults({ items, rows: marked, getMessageById: getTurnMessageById, ownerAccountId: deps.ownerAccountId });
         const withLetters = groupRows ? groupAdjacentAnswerLetters(withResults) : withResults;
         const grouped = groupThinking ? groupAdjacentThinkingRows({
             items: withLetters,
@@ -303,6 +304,7 @@ export function useTranscriptItemsPipeline(deps: TranscriptItemsPipelineDeps) {
     }, [
         groupRows,
         groupThinking,
+        deps.ownerAccountId,
         deps.rollbackActionsByMessageId,
         deps.toolCalls,
         deps.shownToolStepsTurnIds,

@@ -81,6 +81,7 @@ export function useSessionTranscriptNavigationEntriesFromMessages(params: Readon
     const transcriptSource = useSessionTranscriptSource();
     const transcriptHistory = transcriptSource.history.useState();
     const sessionRestart = transcriptSource.useSessionRestart?.();
+    const { ownerAccountId } = transcriptSource.useAuthorship();
     const {
         activeServerAccountScope,
         forkedTranscriptEnabled,
@@ -125,8 +126,9 @@ export function useSessionTranscriptNavigationEntriesFromMessages(params: Readon
             forkMetadataByMessageId,
             sessionId,
             sessionRestart,
+            ownerAccountId,
         })
-    ), [forkMetadataByMessageId, messageIdsOldestFirst, messagesById, sessionId, sessionRestart, transcriptNavigationLoadedMessagesCache]);
+    ), [forkMetadataByMessageId, messageIdsOldestFirst, messagesById, ownerAccountId, sessionId, sessionRestart, transcriptNavigationLoadedMessagesCache]);
     /**
      * Cursor for the backfill: the oldest seq the loaded window already holds, so paging resumes
      * below it instead of re-downloading it.

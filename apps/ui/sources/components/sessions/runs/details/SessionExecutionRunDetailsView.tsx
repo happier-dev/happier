@@ -848,7 +848,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     const hasDetachedTranscript = Boolean(detachedTranscriptRows?.length || detachedTranscript?.hasMore);
     const runTranscriptMessages = React.useMemo(() => {
         if (props.sessionId !== null) return [...resolveExecutionRunVisibleMessages({
-            runId: props.runId, messages: sessionMessages, focusedMessages: runSidechainMessages,
+            runId: props.runId, ownerAccountId: session?.ownerAccountId, messages: sessionMessages, focusedMessages: runSidechainMessages,
         })];
         if (!detachedTranscriptRows?.length) return NO_TRANSCRIPT_MESSAGES;
         const normalized = normalizeRawMessages(detachedTranscriptRows.flatMap(row => row.content.t === 'plain' ? [{
@@ -856,7 +856,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
             messageRole: row.messageRole, sidechainId: row.sidechainId, raw: row.content.v,
         }] : []));
         return reducer(createReducer(), normalized).messages;
-    }, [props.runId, props.sessionId, sessionMessages, runSidechainMessages, detachedTranscriptRows]);
+    }, [props.runId, props.sessionId, session?.ownerAccountId, sessionMessages, runSidechainMessages, detachedTranscriptRows]);
     // The Run can be admitted before its transcript marker is materialized. Keep
     // this brief state visible until the canonical sidechain/pending projections
     // provide content; do not infer a timer, queue, or producer-owned lifecycle.
@@ -1448,7 +1448,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     const latestResultText = typeof latestResult === 'string' ? latestResult.trim() : null;
     const latestResultSaysNothingNew = latestResult === null || latestResultText === ''
         || latestResultText !== null && showsConversation && findLast(runTranscriptMessages, message => message.kind === 'agent-text'
-            && message.isThinking !== true && resolveTranscriptMessageDisplayText(message).text?.trim() === latestResultText) !== undefined;
+            && message.isThinking !== true && resolveTranscriptMessageDisplayText(message, { ownerAccountId: undefined }).text?.trim() === latestResultText) !== undefined;
 
     const startContentNotice = modelRun?.startContentOmissions ? (
         <SurfaceStateCard testID="session-run-start-content-warning" size="line" kind="warning"

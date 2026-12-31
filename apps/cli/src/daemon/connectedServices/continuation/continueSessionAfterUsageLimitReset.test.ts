@@ -1,3 +1,5 @@
+import '../../../../../ui/sources/dev/vitestSetup';
+import { isHostWrittenInput } from '@happier-dev/session-core/messages';
 import { join } from 'node:path';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol';
 import { createDaemonControlApp } from '@/daemon/controlServer';
@@ -14,6 +16,11 @@ import { deriveSessionInputActionRequestAttributionV1, readAccountChangeRefusalV
 import type { CallerInputConstraintsV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import type { AgentPermissionIntentV1 } from '@happier-dev/protocol/runtime/permissionIntentV1';
 import { buildTrustedHostSessionInputAdmissionV1, projectSettledSessionInputMeta, readSessionInputAuthority, readSessionInputRequest, SessionInputAdmissionReceiptV1Schema, settleSessionInputRequest } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { normalizeRawMessage } from '@happier-dev/session-core/raw';
+import { createReducer, reducer } from '@happier-dev/session-core/reducer';
+import { createPendingMessageFixture } from '../../../../../ui/sources/dev/testkit/fixtures/transcriptFixtures';
+import { pendingMessageAsUserText } from '../../../../../ui/sources/components/sessions/pending/pendingMessageUserText';
+import { prepareUserTextMessageBody } from '../../../../../ui/sources/components/sessions/transcript/messageDisplayText';
 import type { SessionMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { configuration } from '@/configuration';
 import { installDaemonMachineAdmissionTransport } from '@/daemon/machineAdmissionTransport';
@@ -632,6 +639,10 @@ describe('continueSessionAfterUsageLimitReset', () => {
         } }) },
       }), expect.anything());
     expect(http.post).toHaveBeenCalledOnce();
+    const [, sent] = http.post.mock.calls[0]!;
+    expect(isHostWrittenInput({
+      localId: sent.localId, meta: sent.content.v.meta, accountActor: { accountId: ownerAccountId },
+    }, undefined, ownerAccountId)).toBe(true);
   });
 
   describe('whose turn stopped', () => {
@@ -973,6 +984,19 @@ describe('continueSessionAfterUsageLimitReset', () => {
       return http.post.mock.calls.map(([, body]) => body);
     };
     const pool = selection({ source: 'connected', selection: 'group', groupId: 'pool-1' });
+
+    it('shows the recovery prompt while queued and after the Session records it', async () => {
+      const [sent] = await signInAgain();
+      const { localId, content: { v: record } } = sent;
+      const pending = createPendingMessageFixture({ id: 'queued-recovery', localId, text: record.content.text, rawRecord: record });
+      const normalized = normalizeRawMessage('committed-recovery', localId, 1, record);
+      if (!normalized) throw new Error('Expected the recovery input to normalize');
+      const [committed] = reducer(createReducer(), [normalized]).messages;
+      if (committed?.kind !== 'user-text') throw new Error('Expected a committed user message');
+      for (const message of [pendingMessageAsUserText(pending), committed]) {
+        expect(prepareUserTextMessageBody(message, { ownerAccountId }).text).toBe('Continue where you left off');
+      }
+    });
 
     it('goes on once, with the account itself and with the pool it came from', async () => {
       const [sent, ...more] = await signInAgain();

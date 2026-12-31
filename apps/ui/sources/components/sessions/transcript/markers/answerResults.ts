@@ -33,19 +33,19 @@ function readSavedVersion(actionId: SavingActionId, output: unknown): SavedVersi
   return saved.success ? { artifactId: saved.data.artifactId, bodyVersion: saved.data.revision.bodyVersion } : null;
 }
 
-function readApprovalSave(message: Message): ApprovalSaveEntry | null {
+function readApprovalSave(message: Message, ownerAccountId: string | undefined): ApprovalSaveEntry | null {
   if (message.kind !== 'user-text') return null;
-  const receipt = readApprovalResultReceipt(message, () => null);
+  const receipt = readApprovalResultReceipt(message, () => null, ownerAccountId);
   const output = receipt?.actionResult;
   if (!receipt || !output || !isSavingActionId(output.actionId)) return null;
   const version = readSavedVersion(output.actionId, output.result);
   return version ? [receipt.artifactId, { actionId: output.actionId, version }] : null;
 }
 
-export function readAnswerApprovalSaves(messages: readonly Message[]): ReadonlyMap<string, ApprovedSave> {
+export function readAnswerApprovalSaves(messages: readonly Message[], ownerAccountId: string | undefined): ReadonlyMap<string, ApprovedSave> {
   const approvals = new Map<string, ApprovedSave>();
   for (const message of messages) {
-    const saved = readApprovalSave(message);
+    const saved = readApprovalSave(message, ownerAccountId);
     if (saved) approvals.set(...saved);
   }
   return approvals;
@@ -108,13 +108,14 @@ export function readSavedResults(message: Message, approvals: ReadonlyMap<string
 type SavingStep = Readonly<{ messageId: string; seq: number | null; saves: readonly SavedByCall[] }>;
 /** `calls`: the steps that can still save something. A source keeps its identity while it is unchanged, so its other rows are read once. */
 type ItemSaves = Readonly<{
-  prompt: boolean; calls: readonly string[]; steps: readonly SavingStep[]; approvals?: readonly ApprovalSaveEntry[];
+  ownerAccountId: string | undefined; prompt: boolean; calls: readonly string[]; steps: readonly SavingStep[]; approvals?: readonly ApprovalSaveEntry[];
 }>;
 const savesByItem = new WeakMap<object, ItemSaves>();
 
-function readItem(item: TranscriptRowShellItem, getMessageById: (messageId: string) => Message | null): ItemSaves {
+function readItem(item: TranscriptRowShellItem, getMessageById: (messageId: string) => Message | null, ownerAccountId: string | undefined): ItemSaves {
   const key = item.kind === 'turn' ? item.turn : item;
-  const known = savesByItem.get(key);
+  const cached = savesByItem.get(key);
+  const known = cached?.ownerAccountId === ownerAccountId ? cached : undefined;
   if (known?.calls.length === 0) return known;
   let prompt = known?.prompt ?? item.kind === 'turn';
   let missing = false;
@@ -127,7 +128,7 @@ function readItem(item: TranscriptRowShellItem, getMessageById: (messageId: stri
     if (!message) { missing = true; continue; }
     if (message.kind === 'user-text') {
       prompt = true;
-      const approved = readApprovalSave(message);
+      const approved = readApprovalSave(message, ownerAccountId);
       if (approved) (approvals ??= []).push(approved);
     }
     if (message.kind !== 'tool-call') continue;
@@ -137,7 +138,7 @@ function readItem(item: TranscriptRowShellItem, getMessageById: (messageId: stri
     settled &&= read.settled;
     if (read.saves.length > 0) steps.push({ messageId, seq: message.seq ?? null, saves: read.saves });
   }
-  const saves = { prompt, calls: settled ? [] : calls, steps, approvals: approvals ?? known?.approvals };
+  const saves = { ownerAccountId, prompt, calls: settled ? [] : calls, steps, approvals: approvals ?? known?.approvals };
   if (!missing) savesByItem.set(key, saves);
   return saves;
 }
@@ -170,13 +171,14 @@ export function placeAnswerResults(params: Readonly<{
   items: readonly TranscriptRowShellItem[];
   rows: readonly TranscriptRowShellItem[];
   getMessageById: (messageId: string) => Message | null;
+  ownerAccountId?: string;
 }>): readonly TranscriptRowShellItem[] {
   const { items, rows, getMessageById } = params;
   const answers: Answer[] = [];
   let open: Answer | null = null;
   const approvals = new Map<string, ApprovedSave>();
   const itemSaves = items.map(item => {
-    const saved = readItem(item, getMessageById);
+    const saved = readItem(item, getMessageById, params.ownerAccountId);
     if (saved.approvals) for (const entry of saved.approvals) approvals.set(...entry);
     return saved;
   });

@@ -174,34 +174,35 @@ function PendingHostInputRow(props: Readonly<{ notice: HostManagerNotice | null;
 }
 
 /** A worker's return while it waits: the card its committed message is, drawn by the same owner. */
-function PendingWorkerUpdate(props: Readonly<{ message: PendingMessage | DiscardedPendingMessage; sessionId: string; serverId?: string | null }>) {
+function PendingWorkerUpdate(props: Readonly<{ message: PendingMessage | DiscardedPendingMessage;
+    sessionId: string; serverId?: string | null; ownerAccountId?: string }>) {
     const interaction = useSessionTranscriptSource().useInteraction();
     const message = React.useMemo(() => pendingMessageAsUserText(props.message), [props.message]);
     return <StructuredMessageBlock message={message} sessionId={props.sessionId} serverId={props.serverId}
-        interaction={interaction} onJumpToAnchor={undefined} />;
+        interaction={interaction} onJumpToAnchor={undefined} ownerAccountId={props.ownerAccountId} />;
 }
 
-function getPendingText(message: PendingMessage | DiscardedPendingMessage, viewerScope: ServerAccountScope | null): string {
-    return prepareUserTextMessageBody(pendingMessageAsUserText(message), { accountActorViewerScope: viewerScope }).text ?? '';
+function getPendingText(message: PendingMessage | DiscardedPendingMessage, viewerScope: ServerAccountScope | null, ownerAccountId?: string): string {
+    return prepareUserTextMessageBody(pendingMessageAsUserText(message), { accountActorViewerScope: viewerScope, ownerAccountId }).text ?? '';
 }
 
 /** The words with their reference tokens, which only the chip renderer reads; null when they place none. */
-function getPendingReferenceSource(message: PendingMessage): string | null {
-    const source = prepareUserTextMessageBody(pendingMessageAsUserText(message), { preserveInlineReferences: true }).text?.trim();
+function getPendingReferenceSource(message: PendingMessage, ownerAccountId?: string): string | null {
+    const source = prepareUserTextMessageBody(pendingMessageAsUserText(message), { preserveInlineReferences: true, ownerAccountId }).text?.trim();
     return source && scanInlineReferenceTokensV1(source).length > 0 ? source : null;
 }
 
 /** The opening words of a pending message, enough to name it (one line, cut at a word). */
-function excerptPendingText(message: PendingMessage, viewerScope: ServerAccountScope | null): string {
-    const text = getPendingText(message, viewerScope).replace(/\s+/g, ' ').trim();
+function excerptPendingText(message: PendingMessage, viewerScope: ServerAccountScope | null, ownerAccountId?: string): string {
+    const text = getPendingText(message, viewerScope, ownerAccountId).replace(/\s+/g, ' ').trim();
     if (text.length <= 48) return text;
     const cut = text.slice(0, 48);
     const atWord = cut.lastIndexOf(' ');
     return `${(atWord > 24 ? cut.slice(0, atWord) : cut).trimEnd()}…`;
 }
 
-async function copyPendingMessageText(message: PendingMessage | DiscardedPendingMessage, writeClipboard: (text: string) => Promise<boolean>, viewerScope: ServerAccountScope | null): Promise<boolean> {
-    const text = getPendingText(message, viewerScope).trim();
+async function copyPendingMessageText(message: PendingMessage | DiscardedPendingMessage, writeClipboard: (text: string) => Promise<boolean>, viewerScope: ServerAccountScope | null, ownerAccountId?: string): Promise<boolean> {
+    const text = getPendingText(message, viewerScope, ownerAccountId).trim();
     if (!text) return false;
     try {
         const copied = await writeClipboard(text);
@@ -330,15 +331,15 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
     // so a queued utterance and the committed message it becomes cannot disagree
     // about who authored it or whether this Session has another named collaborator.
     const authorship = useSessionMessageAuthorshipScope(props.sessionId, props.serverId);
-    const accountActorViewerScope = authorship.viewerScope;
+    const { viewerScope: accountActorViewerScope, ownerAccountId } = authorship;
     const writeClipboard = useClipboardWrite(accountActorViewerScope);
     const pendingRecoveryExecutor = React.useMemo(() => createDefaultActionExecutor(), []);
     const queueContext = React.useMemo(() => {
         const context = props.pendingQueueContexts?.get(props.recipient?.runId);
         const messages = context?.messages ?? props.pendingMessages.filter((message) => isPendingMessageForRecipient(message, props.recipient));
         const readable = messages.filter((message) => isReadablePendingMessage(message, messages, accountActorViewerScope));
-        return context && readable.length === messages.length ? context : resolvePendingMessagesPresentation(readable);
-    }, [accountActorViewerScope, props.pendingQueueContexts, props.pendingMessages, props.recipient]);
+        return context && readable.length === messages.length ? context : resolvePendingMessagesPresentation(readable, { ownerAccountId });
+    }, [accountActorViewerScope, ownerAccountId, props.pendingQueueContexts, props.pendingMessages, props.recipient]);
     const pendingMessages = queueContext.messages;
     const visiblePendingMessageIds = React.useMemo(() => new Set(props.pendingMessages
         .filter((message) => isReadablePendingMessage(message, props.pendingMessages, accountActorViewerScope))
@@ -369,7 +370,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
             const row = rowId ? transcript.messagesById[rowId] : undefined;
             if (row?.kind !== 'agent-text' || row.isThinking
                 || readRuntimeIssueMessageMeta(row.meta)?.failureCause?.phase !== 'client_start') continue;
-            const text = prepareTranscriptMessageBody(row).text;
+            const text = prepareTranscriptMessageBody(row, { ownerAccountId }).text;
             if (text) diagnostics[owner] = text;
         }
         return diagnostics;
@@ -488,20 +489,20 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
     const sessionLastRuntimeIssue = session?.lastRuntimeIssue;
     const pendingActivationAuthorization = session?.pendingActivationAuthorization;
     const pendingActivationFailureDetails = session?.pendingActivationFailureDetails;
-    const pendingPresentation = React.useMemo(() => resolvePendingMessagesPresentation(pendingMessages, { materializingLocalIds, machineAccessRemoved, visibleMessageIds: visiblePendingMessageIds, queueContext,
+    const pendingPresentation = React.useMemo(() => resolvePendingMessagesPresentation(pendingMessages, { materializingLocalIds, machineAccessRemoved, visibleMessageIds: visiblePendingMessageIds, queueContext, ownerAccountId,
         // The failed start's issue lets a row the start-failure banner states keep only its state (one voice).
         session: pendingActivationActiveAt === undefined ? null : { activeAt: pendingActivationActiveAt,
             pendingActivationAuthorization, pendingActivationFailureDetails, active: sessionActive, lastRuntimeIssue: sessionLastRuntimeIssue,
             access: sessionAccess, accessLevel: sessionAccessLevel } }),
         [materializingLocalIds, pendingMessages, pendingActivationActiveAt, pendingActivationAuthorization, pendingActivationFailureDetails,
-            sessionActive, sessionLastRuntimeIssue, sessionAccess, sessionAccessLevel, machineAccessRemoved, visiblePendingMessageIds, queueContext]);
+            sessionActive, sessionLastRuntimeIssue, sessionAccess, sessionAccessLevel, machineAccessRemoved, visiblePendingMessageIds, queueContext, ownerAccountId]);
     // The Session's wait for a usage limit holds its own queue, never an execution run's.
     const sessionMetadata = session?.metadata;
     const usageLimitWait = React.useMemo(() => {
         const wait = props.recipient ? null : readSessionUsageLimitWaitFromMetadata(sessionMetadata);
         return wait && doesUsageLimitWaitHoldMessagesV1({ armed: isPendingUsageLimitRecoveryStatus(wait.status), dueAtMs: wait.nextCheckAtMs }) ? wait : null;
     }, [props.recipient, sessionMetadata]);
-    const blockedPendingExcerpt = pendingPresentation.blockedMessage ? excerptPendingText(pendingPresentation.blockedMessage, accountActorViewerScope) : '';
+    const blockedPendingExcerpt = pendingPresentation.blockedMessage ? excerptPendingText(pendingPresentation.blockedMessage, accountActorViewerScope, ownerAccountId) : '';
     const lastShownPendingIndex = pendingPresentation.shownRows.at(-1)?.index ?? -1;
     const notifyLayoutMutation = useTranscriptRowLayoutMutation();
     // Local materialization can unfold notices, and a stated reason can wrap, without a new queue item/signature.
@@ -770,7 +771,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
         }
         const presentation = pendingPresentation.rowsById.get(message.id)!;
         if (presentation.folded) return null;
-        const text = getPendingText(message, accountActorViewerScope).trim();
+        const text = getPendingText(message, accountActorViewerScope, ownerAccountId).trim();
         const { quotedAnswer, workerUpdate } = presentation;
         const fillsRow = quotedAnswer !== null || workerUpdate;
         // The head is the next message to be processed: it keeps the shape it will cross over in.
@@ -782,7 +783,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
             isLastInScrollContent: index === lastShownPendingIndex && discardedCount === 0,
         });
 	        const isExpanded = expandedMessageIds[message.id] === true || !isCollapsible;
-        const referenceSource = isExpanded && !presentation.isHostInput ? getPendingReferenceSource(message) : null;
+        const referenceSource = isExpanded && !presentation.isHostInput ? getPendingReferenceSource(message, ownerAccountId) : null;
 
 	        const menuKey = `active:${message.id}`;
 	        const menuOpen = openMenuKey === menuKey;
@@ -791,8 +792,10 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
         // nothing that reads or delivers the content is offered until the real text arrives.
         const isContentLoading = message.pendingDecryption?.kind === 'loading';
         const isHostFollowInput = presentation.isHostInput;
-        const managerNotice = isHostFollowInput ? readHostManagerNotice({ localId: message.localId, meta: readPendingMessageMeta(message) }) : null;
-        const isHostNotice = managerNotice !== null || isContinuationLocalId(message.localId);
+        const managerNotice = isHostFollowInput ? readHostManagerNotice({ localId: message.localId, meta: readPendingMessageMeta(message), accountActor: message.accountActor,
+            pendingSentWithLimitedAccess: message.pendingSentWithLimitedAccess }, ownerAccountId) : null;
+        const isHostContinuation = isHostFollowInput && isContinuationLocalId(message.localId);
+        const isHostNotice = managerNotice !== null || isHostContinuation;
         const hostStatusInline = hostStatusReadsInline(presentation, phone);
         // A new Bot's first-run seed is the host's line: the person never copies, edits or resends it as their words,
         // and a delivery that cannot run is the Session's failure, said once by its delivery presenter.
@@ -873,7 +876,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                 && (!providerDeliveryLabelKey || providerDeliveryLabelKey === 'session.pendingMessages.deliveryStatus.nextTurn')
                 ? t('session.pendingMessages.badgeLabel', { count: 0 })
                 : visualState.kind === 'delivering'
-                ? t(providerDeliveryLabelKey ?? (isNextTurnHostInput(message)
+                ? t(providerDeliveryLabelKey ?? (isNextTurnHostInput(message, ownerAccountId)
                     ? 'session.pendingMessages.deliveryStatus.nextTurn' : 'session.pendingMessages.deliveryStatus.delivering'))
                 : visualState.kind === 'held' || visualState.deliveryBlockedPresentation?.heldByWithdrawal
                     ? t('session.pendingMessages.deliveryStatus.held')
@@ -1089,7 +1092,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                 return;
             }
             if (itemId === 'copy') {
-                await copyPendingMessageText(message, writeClipboard, accountActorViewerScope);
+                await copyPendingMessageText(message, writeClipboard, accountActorViewerScope, ownerAccountId);
                 return;
             }
             if (!canManageQueue) return;
@@ -1137,6 +1140,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                     message={message}
                     writeClipboard={writeClipboard}
                     viewerScope={accountActorViewerScope}
+                    ownerAccountId={ownerAccountId}
                     onAction={runRowAction}
                     afterCopy={paintsReorderHandle ? (
                         renderDragHandle({
@@ -1218,14 +1222,14 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                             }
                             : null)}
                     >
-                        {!fillsRow && (!isHostFollowInput || isHostOnboarding || isHostNotice) && <SessionMessageAccountByline
+                        {!fillsRow && (!isHostFollowInput || isHostOnboarding || managerNotice !== null) && <SessionMessageAccountByline
                             messageId={message.id}
                             actor={message.accountActor}
                             viewerScope={accountActorViewerScope}
                             hasOtherNamedCollaborator={authorship.hasOtherNamedCollaborator && !isHostNotice}
                             sentByAgent={presentation.sentByAgent}
                         />}
-                        {presentation.returnedAnswer ? null : <MessageProvenanceAttribution message={pendingMessageAsUserText(message)} serverId={props.serverId} />}
+                        {presentation.returnedAnswer ? null : <MessageProvenanceAttribution ownerAccountId={ownerAccountId} message={pendingMessageAsUserText(message)} serverId={props.serverId} />}
                         {/* The bubble is the committed prompt's own surface (`UserMessageBubble`), not a
                             button: its message opens the menu and its "View more" toggles the clamp, side by
                             side, so the web never nests one <button> inside another. Full opacity, like the
@@ -1301,7 +1305,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                                     <PendingHostInputRow notice={managerNotice} text={text}
                                         messageId={message.id} sessionId={props.sessionId} serverId={props.serverId} createdAt={message.createdAt} />
                                 ) : workerUpdate ? (
-                                    <PendingWorkerUpdate message={message} sessionId={props.sessionId} serverId={props.serverId} />
+                                    <PendingWorkerUpdate message={message} sessionId={props.sessionId} serverId={props.serverId} ownerAccountId={ownerAccountId} />
                                 ) : isExpanded ? (
                                     <PendingMessageMarkdown text={text}
                                         referenceSource={referenceSource === null ? null : { text: referenceSource, meta: readPendingMessageMeta(message) }}
@@ -1389,6 +1393,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
         accountActorViewerScope,
         writeClipboard,
         authorship.hasOtherNamedCollaborator,
+        ownerAccountId,
         canManageQueue,
         canOpenFiles,
         canPreviewMedia,
@@ -1462,10 +1467,12 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                 ? resolveActionExecutionErrorMessage({ code: refusal.data }, `${t('errors.operationFailed')} ${t('errors.tryAgain')}`)
                 : refused?.anotherAnswerFirst ? t('tools.askUserQuestion.anotherAnswerFirst') : outcomeLabel), refused);
         }
-        const text = getPendingText(message, accountActorViewerScope).trim();
-        const { isHostInput: isHostFollowInput, followInput, returnedAnswer, quotedAnswer, workerUpdate, sentByAgent } = resolvePendingMessageContentPresentation(message);
-        const managerNotice = isHostFollowInput ? readHostManagerNotice({ localId: message.localId, meta: readPendingMessageMeta(message) }) : null;
-        const isHostNotice = managerNotice !== null || isContinuationLocalId(message.localId);
+        const text = getPendingText(message, accountActorViewerScope, ownerAccountId).trim();
+        const { isHostInput: isHostFollowInput, followInput, returnedAnswer, quotedAnswer, workerUpdate, sentByAgent } = resolvePendingMessageContentPresentation(message, ownerAccountId);
+        const managerNotice = isHostFollowInput ? readHostManagerNotice({ localId: message.localId, meta: readPendingMessageMeta(message), accountActor: message.accountActor,
+            pendingSentWithLimitedAccess: message.pendingSentWithLimitedAccess }, ownerAccountId) : null;
+        const isHostContinuation = isHostFollowInput && isContinuationLocalId(message.localId);
+        const isHostNotice = managerNotice !== null || isHostContinuation;
         const fillsRow = quotedAnswer !== null || workerUpdate;
         const menuKey = `discarded:${message.id}`;
         const menuOpen = openMenuKey === menuKey;
@@ -1524,7 +1531,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                 onSelect={async (itemId, selection) => {
                     setOpenMenuKey(null);
                     if (itemId === 'copy') {
-                        await copyPendingMessageText(message, writeClipboard, accountActorViewerScope);
+                        await copyPendingMessageText(message, writeClipboard, accountActorViewerScope, ownerAccountId);
                         return;
                     }
                     if (!canManageDiscarded) return;
@@ -1555,14 +1562,14 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                             }
                             : null)}
                     >
-                        {!fillsRow && (!isHostFollowInput || isHostNotice) && <SessionMessageAccountByline
+                        {!fillsRow && (!isHostFollowInput || managerNotice !== null) && <SessionMessageAccountByline
                             messageId={message.id}
                             actor={message.accountActor}
                             viewerScope={accountActorViewerScope}
                             hasOtherNamedCollaborator={authorship.hasOtherNamedCollaborator && !isHostNotice}
                             sentByAgent={sentByAgent}
                         />}
-                        {returnedAnswer ? null : <MessageProvenanceAttribution message={pendingMessageAsUserText(message)} serverId={props.serverId} />}
+                        {returnedAnswer ? null : <MessageProvenanceAttribution ownerAccountId={ownerAccountId} message={pendingMessageAsUserText(message)} serverId={props.serverId} />}
                         {followInput || isHostFollowInput ? null : (
                             <PendingMessageMedia
                                 part="pictures"
@@ -1604,7 +1611,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                                 messageId={message.id} sessionId={props.sessionId} serverId={props.serverId} createdAt={message.createdAt} />
                                 : isHostFollowInput ? <PendingHostInputRow notice={managerNotice} text={text}
                                 messageId={message.id} sessionId={props.sessionId} serverId={props.serverId} createdAt={message.createdAt} />
-                                : workerUpdate ? <PendingWorkerUpdate message={message} sessionId={props.sessionId} serverId={props.serverId} /> : <Text numberOfLines={collapsedLines} style={{ color: theme.colors.text.primary, ...Typography.default() }}>
+                                : workerUpdate ? <PendingWorkerUpdate message={message} sessionId={props.sessionId} serverId={props.serverId} ownerAccountId={ownerAccountId} /> : <Text numberOfLines={collapsedLines} style={{ color: theme.colors.text.primary, ...Typography.default() }}>
                                 {text}
                             </Text>}
                             {!causeSaidBySession && !wasNotSent ? <Text style={[
@@ -1661,6 +1668,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                                     <PendingMessageCopyAction
                                         writeClipboard={writeClipboard}
                                         viewerScope={accountActorViewerScope}
+                                        ownerAccountId={ownerAccountId}
                                         testID={`pendingMessages.discarded.copy:${message.id}`}
                                         message={message}
                                     />
@@ -1699,6 +1707,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
         accountActorViewerScope,
         writeClipboard,
         authorship.hasOtherNamedCollaborator,
+        ownerAccountId,
         canManageQueue,
         canOpenFiles,
         canPreviewMedia,
@@ -1906,6 +1915,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
 
                         <View style={{ position: 'relative' }}>
                             <PendingMessagesDragReorderList
+                                ownerAccountId={ownerAccountId}
                                 scope={canManageQueue ? accountActorViewerScope : null}
                                 sessionId={props.sessionId}
                                 recipient={props.recipient ?? null}
@@ -1962,15 +1972,16 @@ const PendingMessageCopyAction = React.memo(function PendingMessageCopyAction(pr
     message: PendingMessage | DiscardedPendingMessage;
     writeClipboard: (text: string) => Promise<boolean>;
     viewerScope: ServerAccountScope | null;
+    ownerAccountId?: string;
     testID: string;
 }) {
     const { markCopied, isCopied } = useHappierCopyFeedback();
     const copied = isCopied();
     const handlePress = React.useCallback(async () => {
-        if (await copyPendingMessageText(props.message, props.writeClipboard, props.viewerScope)) {
+        if (await copyPendingMessageText(props.message, props.writeClipboard, props.viewerScope, props.ownerAccountId)) {
             markCopied();
         }
-    }, [markCopied, props.message, props.viewerScope, props.writeClipboard]);
+    }, [markCopied, props.message, props.ownerAccountId, props.viewerScope, props.writeClipboard]);
 
     return (
         <IconAction
@@ -2012,6 +2023,7 @@ function PendingRowActionStrip(props: Readonly<{
     message: PendingMessage;
     writeClipboard: (text: string) => Promise<boolean>;
     viewerScope: ServerAccountScope | null;
+    ownerAccountId?: string;
     onAction: (id: string, primaryModifier?: boolean) => void | Promise<void>;
     /** Drawn right after Copy (the reorder handle), or first when there is no Copy. */
     afterCopy?: React.ReactNode;
@@ -2023,6 +2035,7 @@ function PendingRowActionStrip(props: Readonly<{
                 <PendingMessageCopyAction
                     writeClipboard={props.writeClipboard}
                     viewerScope={props.viewerScope}
+                    ownerAccountId={props.ownerAccountId}
                     testID={`pendingMessages.copy:${props.message.id}`}
                     message={props.message}
                 />

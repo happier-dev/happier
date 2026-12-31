@@ -24,7 +24,7 @@ export type TranscriptFindTextBlock = FindDisplayText & Readonly<{
     sourceText: string;
 }>;
 
-export type TranscriptFindTextContext = ToolFindTextContext & TranscriptMessageDisplayOptions & StructuredFindTextContext & Readonly<{
+export type TranscriptFindTextContext = ToolFindTextContext & Omit<TranscriptMessageDisplayOptions, 'ownerAccountId'> & StructuredFindTextContext & Readonly<{
     workflowRunCardTitle?: string;
     /** The report a Workflow step's row shows in place of its text. */
     workflowStepReport?: SessionUpdatePostInputV1;
@@ -44,7 +44,7 @@ export function projectTranscriptFindText(message: Message, context?: Transcript
     if (message.kind === 'user-text' || message.kind === 'agent-text') {
         // Find keeps renderer-source offsets; its Markdown projection removes destinations.
         const report = context?.workflowStepReport;
-        const { text } = resolveTranscriptMessageDisplayText(report ? { ...message, text: report.summary } : message, { ...context, preserveInlineReferences: true });
+        const { text } = resolveTranscriptMessageDisplayText(report ? { ...message, text: report.summary } : message, { ...context, ownerAccountId: context?.ownerAccountId, preserveInlineReferences: true });
         if (text === null) return [];
         const structured = projectStructuredMessageFindText(message, context);
         if (structured !== null) return projectStructuredBlocks(structured);

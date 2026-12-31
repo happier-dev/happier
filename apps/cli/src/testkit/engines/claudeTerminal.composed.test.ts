@@ -97,13 +97,14 @@ vi.mock('react-native-typography', async () => (
 const uiRoot = new URL('../../../../ui/sources/', import.meta.url).href;
 const assets = registerHooks({
   resolve(specifier, context, next) {
-    if (context.parentURL?.startsWith(uiRoot) && /^@\/assets\/images\/gradients\/\d+\.png$/u.test(specifier)) {
-      return { url: 'test-asset:gradient', format: 'commonjs', shortCircuit: true };
+    if (context.parentURL?.startsWith(uiRoot)
+      && /^@\/assets\/(?:images\/gradients\/\d+\.png|pets\/[^/]+\/spritesheet\.webp)$/u.test(specifier)) {
+      return { url: 'test-asset:metro-image', format: 'commonjs', shortCircuit: true };
     }
     return next(specifier, context);
   },
   load(url, context, next) {
-    if (url === 'test-asset:gradient') return { format: 'commonjs', source: 'module.exports = 1;', shortCircuit: true };
+    if (url === 'test-asset:metro-image') return { format: 'commonjs', source: 'module.exports = 1;', shortCircuit: true };
     return next(url, context);
   },
 });
@@ -1046,7 +1047,7 @@ it.each([
         if (reason) expect(rows.some(row => row.meta?.runtimeIssueV1?.failureCause?.providerErrorMessage === reason)).toBe(true);
         const { messages } = reducer(createReducer(), rows, agentState, [], { mainHistoryStartLoaded: true });
         const bodies = messages.flatMap(message => message.kind === 'agent-text'
-          ? [prepareTranscriptMessageBody(message).text] : []);
+          ? [prepareTranscriptMessageBody(message, { ownerAccountId: undefined }).text] : []);
         expect(bodies).toEqual([expect.stringContaining(reason ?? text)]);
         if (reason === oversizedImageRefusal) {
           expect(bodies[0]).toContain('Use Rewind \u2192 Conversation only');

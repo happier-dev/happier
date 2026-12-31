@@ -556,7 +556,7 @@ export function useSessionWorkSourcesOwner(params: Readonly<{
             // A report kept for the lead's next turn is no message that waits for it.
             { hasPendingUserMessages: hasPendingUserMessagesFromSource(record,
                 countNextTurnHostInputs((state.sessionPending[params.sessionId]?.messages ?? []).filter(message =>
-                    isPendingOutboxProjectionVisible(message, params.accountScope)))) })),
+                    isPendingOutboxProjectionVisible(message, params.accountScope)), record.ownerAccountId)) })),
         });
     }), leadSessionScope);
     const leadCanWrite = useStorage((state) => {

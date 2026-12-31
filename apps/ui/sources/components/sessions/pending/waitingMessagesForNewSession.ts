@@ -1,5 +1,5 @@
 import { MENTION_BOUNDS } from '@happier-dev/protocol/runtime/input/mentionRefV1';
-import { readMessageDisplayText } from '@happier-dev/session-core/messages';
+import { isUnattributedHostInput, readMessageDisplayText } from '@happier-dev/session-core/messages';
 
 import { joinSubmittedComposerDocument, type ComposerDraftDocument } from '@/components/sessions/composer/composerDocumentOwner';
 import { composerStructuredMentionsFromReferences, normalizeComposerDraftReferenceTokens } from '@/components/sessions/composer/composerScopeAdapters';
@@ -9,6 +9,7 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import type { DiscardedPendingMessage, PendingMessage } from '@/sync/domains/state/storageTypes';
 import type { SessionPending } from '@/sync/store/domains/pending';
 
+import { pendingMessageAsUserText } from './pendingMessageUserText';
 import { getPendingMessageVisualState, isAcceptedLocalPendingProjection, isPendingMessageReturnableTo, resolvePendingMessageContentPresentation } from './pendingMessageVisualState';
 
 export type WaitingMessagesForNewSession = Readonly<{
@@ -30,14 +31,16 @@ export function isRetainedContinuationRefusal(message: DiscardedPendingMessage):
 export function readWaitingMessagesForNewSession(
     queue: Pick<SessionPending, 'messages' | 'discarded'> | undefined,
     viewer: ServerAccountScope | null,
+    ownerAccountId: string | undefined,
 ): WaitingMessagesForNewSession {
     let document: ComposerDraftDocument = { text: '', structuredInputMentions: [], composerAttachments: [] };
     const moved: WaitingMessagesForNewSession['messages'][number][] = [];
     let someStay = false;
     const retained = queue?.discarded.filter(isRetainedContinuationRefusal) ?? [];
     for (const message of [...(queue?.messages ?? []), ...retained]) {
-        const content = resolvePendingMessageContentPresentation(message);
-        if (content.isHostInput || content.sentByAgent || content.workerUpdate || isAcceptedLocalPendingProjection(message)
+        const content = resolvePendingMessageContentPresentation(message, ownerAccountId);
+        if (content.isHostInput || isUnattributedHostInput(pendingMessageAsUserText(message), ownerAccountId, message.pendingHostFollowInput)
+            || content.sentByAgent || content.workerUpdate || isAcceptedLocalPendingProjection(message)
             || !isPendingMessageReturnableTo(message, viewer)) continue;
         const next = appendMessage(document, message);
         if (next === null) { someStay = true; continue; }

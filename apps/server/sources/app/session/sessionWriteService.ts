@@ -77,7 +77,12 @@ import { sanitizeSessionRuntimeIssueV1, type PrimaryTurnStatusV1, type SessionRu
 import { parseSessionRuntimeActivityProjectionFields, sessionRuntimeScheduledWakesEqual, SessionRuntimeActivitySnapshotSchema, SessionRuntimeScheduledWakeSchema, type SessionRuntimeScheduledWakeOutcome, type SessionRuntimeActivityState, type SessionRuntimeScheduledWake } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
 import { SessionTranscriptObservationProvenanceV1Schema, isRecoveredHistoryTranscriptObservationProvenance, type SessionTranscriptObservationProvenanceV1 } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
 import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
-import type { SessionInputAdmissionReceiptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import {
+    SESSION_MESSAGE_PROVENANCE_META_KEY,
+    settleSessionMessageProvenanceV1,
+    stripSessionInputProtectedMeta,
+    type SessionInputAdmissionReceiptV1,
+} from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { deriveSessionMessageAuthorAccountIdV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageAccountActorV1';
 import { createPlainSessionOwnerMetadataEnvelopeV1, createSessionOwnerMetadataV1, projectSessionSharedMetadataV1, validateAdmittedSessionOwnerMetadataEnvelopeForAccountModeV1, SessionSharedMetadataV1Schema, SessionMetadataTuplePatchV1Schema, SessionMetadataInactiveModelIntentOwnerPatchV1Schema, SESSION_METADATA_LAYOUT_VERSION_V1, type SessionMetadataInactiveModelIntentExpectationV1, type SessionOwnerMetadataEnvelopeV1, type SessionMetadataOwnerMigrationPatchV1, type SessionMetadataOwnerPatchV1, type SessionMetadataInactiveModelIntentOwnerPatchV1, type SessionMetadataPublisherPreconditionV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { SessionUserActionRequiredOccurrenceV1Schema, type SessionNewAgentRequestV1, type SessionUserActionRequiredOccurrenceV1 } from '@happier-dev/protocol/sessions/userActionRequiredOccurrenceV1';
@@ -1901,6 +1906,27 @@ async function reconcileExistingTrustedLocalIdInTx(params: Readonly<{
     };
 }
 
+function settleDirectMessageContent(
+    content: PrismaJson.SessionMessageContent,
+    receipt: SessionInputAdmissionReceiptV1 | null | undefined,
+): PrismaJson.SessionMessageContent {
+    if (content.t !== "plain" || !receipt) return content;
+    const body = content.v;
+    if (!body || typeof body !== "object" || Array.isArray(body)) return content;
+    const provenance = settleSessionMessageProvenanceV1({ directInputAdmissionReceipt: receipt });
+    if (!provenance) return content;
+    const meta = 'meta' in body && body.meta && typeof body.meta === "object" && !Array.isArray(body.meta)
+        ? body.meta
+        : undefined;
+    return {
+        t: "plain",
+        v: {
+            ...body,
+            meta: { ...stripSessionInputProtectedMeta(meta), [SESSION_MESSAGE_PROVENANCE_META_KEY]: provenance },
+        },
+    };
+}
+
 export async function createSessionMessage(params: CreateSessionMessageParams): Promise<CreateSessionMessageResult> {
     return await createSessionMessageAttempt(params, true);
 }
@@ -1982,6 +2008,19 @@ async function createSessionMessageAttempt(
     const content = normalizeSessionMessageContentForStorage(stripUnboundHomePictureCustody(rawContent));
     if (!content) return { ok: false, error: "invalid-params" };
     const readPlainRecord = createPlainTranscriptRecordReader(content);
+    const admitDirectInput = (access: SuccessfulSessionEditAccess, role: SessionMessageRole | null) => {
+        // A collaborator's declared transcript role cannot establish the role of opaque input.
+        if (params.inputAdmission !== "authenticatedAccount" || hasTrustedProvenance
+            || (role !== "user" && access.access.level === "owner" && params.authentication.sentByEmbedVisitor === undefined)) {
+            return undefined;
+        }
+        return buildSessionInputAdmissionReceipt({
+            issuer: "authenticatedAccount",
+            access: access.access,
+            sentByEmbedVisitor: params.authentication.sentByEmbedVisitor,
+            callerInputConstraints: params.authentication.callerInputConstraints ?? params.authentication.apiTokenGrant,
+        });
+    };
 
     const encryptionPolicy = readEncryptionFeatureEnv(process.env);
 
@@ -2104,6 +2143,7 @@ async function createSessionMessageAttempt(
             // One Follow read serves the writer's read-state stamping and the alert decision below.
             const followCandidates = access.followCandidates
                 ?? await readSessionFollowCandidatesInTx(tx, { sessionId, ownerAccountId: access.sessionOwnerId });
+            const inputAdmissionReceipt = admitDirectInput(access, resolvedRole);
             const persisted = await writeSessionTranscriptMessageInTx(tx, {
                 usageTimingV1: params.usageTimingV1,
                 sessionId,
@@ -2113,20 +2153,14 @@ async function createSessionMessageAttempt(
                 writeAuthority: "hosted",
                 sessionEncryptionMode: access.sessionEncryptionMode,
                 storagePolicy: encryptionPolicy.storagePolicy,
-                content,
+                content: settleDirectMessageContent(content, inputAdmissionReceipt),
                 attentionImpact,
                 localId,
                 sidechainId,
                 messageRole: resolvedRole,
                 surfaceItemReference: params.trustedSurfaceItemReference,
                 toolOutputPart: params.trustedToolOutputPart,
-                // A collaborator's declared transcript role cannot establish the role of opaque input.
-                ...(params.inputAdmission === "authenticatedAccount" && !hasTrustedProvenance
-                    && (resolvedRole === "user" || access.access.level !== "owner" || params.authentication.sentByEmbedVisitor !== undefined)
-                    ? { inputAdmissionReceipt: buildSessionInputAdmissionReceipt({ issuer: "authenticatedAccount", access: access.access,
-                        sentByEmbedVisitor: params.authentication.sentByEmbedVisitor,
-                            callerInputConstraints: params.authentication.callerInputConstraints ?? params.authentication.apiTokenGrant }) }
-                    : {}),
+                inputAdmissionReceipt,
                 knownAuthorAccountProfile: access.sessionOwnerAccountProfile,
                 ...(sourceCreatedAt ? { sourceCreatedAt } : {}),
                 ...(sourceUpdatedAt ? { sourceUpdatedAt } : {}),
@@ -2385,12 +2419,7 @@ async function createSessionMessageAttempt(
                     const resolvedRole = resolveRoleForStorageMode(access.sessionEncryptionMode, access.sessionOwnerId);
                     const storedReceipt = existing.inputAdmissionReceipt == null ? null
                         : readStoredSessionInputAdmissionReceipt(existing.inputAdmissionReceipt);
-                    const admittedReceipt = params.inputAdmission === "authenticatedAccount"
-                        && (resolvedRole === "user" || access.access.level !== "owner" || params.authentication.sentByEmbedVisitor !== undefined)
-                        ? buildSessionInputAdmissionReceipt({ issuer: "authenticatedAccount", access: access.access,
-                            sentByEmbedVisitor: params.authentication.sentByEmbedVisitor,
-                            callerInputConstraints: params.authentication.callerInputConstraints ?? params.authentication.apiTokenGrant })
-                        : null;
+                    const admittedReceipt = admitDirectInput(access, resolvedRole) ?? null;
                     if (storedReceipt !== null && (!storedReceipt
                         || admittedReceipt !== null && !isSameSessionInputAdmissionIssuer(storedReceipt, admittedReceipt))) {
                         return { ok: false as const, error: "local-id-conflict" as const };
@@ -2402,6 +2431,7 @@ async function createSessionMessageAttempt(
                         return { ok: false as const, error: "local-id-conflict" as const };
                     }
                     const settledReceipt = storedReceipt ?? admittedReceipt;
+                    const settledContent = settleDirectMessageContent(content, settledReceipt);
                     const derivedAuthor = deriveSessionMessageAuthorAccountIdV1({
                         messageRole: parseSessionMessageRole(existing.messageRole) ?? resolvedRole,
                         inputAdmissionReceipt: settledReceipt,
@@ -2429,7 +2459,7 @@ async function createSessionMessageAttempt(
                     });
                     const contentRoleComparison = compareSessionMessageContentAndRole({
                         existing,
-                        candidate: { content, messageRole: resolvedRole },
+                        candidate: { content: settledContent, messageRole: resolvedRole },
                     });
                     if (requiresIdenticalLocalId) {
                         if (contentRoleComparison.kind === "match" && !contentRoleComparison.backfillsRole && !needsAdmissionBackfill) {
@@ -2481,7 +2511,7 @@ async function createSessionMessageAttempt(
                     }
 
                     const duplicateStorageAdmission = validateSessionTranscriptStoredContent({
-                        content,
+                        content: settledContent,
                         sessionEncryptionMode: access.sessionEncryptionMode,
                         storagePolicy: encryptionPolicy.storagePolicy,
                     });
@@ -2527,7 +2557,7 @@ async function createSessionMessageAttempt(
                                 rowRevision: { increment: BigInt(1) },
                             }
                             : {
-                                content,
+                                content: settledContent,
                                 usageTimingV1: params.usageTimingV1 ?? prismaRuntime.DbNull,
                                 sidechainId,
                                 messageRole: resolvedRole,

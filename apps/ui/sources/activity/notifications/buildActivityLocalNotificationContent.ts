@@ -130,7 +130,7 @@ export function buildActivityLocalNotificationContent(params: Readonly<{
         const preview = previewBehavior === 'include_preview'
             ? event.event === 'human_message'
                 ? event.messages?.filter((message) => message.kind === 'user-text')
-                    .map((message) => normalizeActivityPreviewText(prepareTranscriptMessageBody(message).text ?? '')).filter(Boolean).join(' ')
+                    .map((message) => normalizeActivityPreviewText(prepareTranscriptMessageBody(message, { ownerAccountId: params.session?.ownerAccountId }).text ?? '')).filter(Boolean).join(' ')
                 : buildActivityPreviewText({ messages: event.messages })
             : null;
         const fallback = event.event === 'failed' ? t('session.follow.notificationBody.failed')

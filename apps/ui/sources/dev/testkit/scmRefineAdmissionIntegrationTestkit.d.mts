@@ -6,19 +6,25 @@ import type { ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/
 import type { Message } from '@happier-dev/session-core/messages';
 
 export function resolveExecutionRunVisibleMessages(params: Readonly<{
-  runId: string; messages: readonly Message[]; focusedMessages: readonly Message[];
+  runId: string;
+  ownerAccountId: string | undefined;
+  messages: readonly Message[];
+  focusedMessages: readonly Message[];
 }>): readonly Message[];
 
 type PendingFixture = Readonly<{ id: string; localId: string; text: string; displayText?: string; rawRecord: unknown }>;
 export function createPendingMessageFixture(overrides: PendingFixture): PendingFixture;
-export function resolvePendingMessageContentPresentation(message: PendingFixture): Readonly<{ isHostInput: boolean }>;
+export function resolvePendingMessageContentPresentation(message: PendingFixture, ownerAccountId: string | undefined): Readonly<{ isHostInput: boolean }>;
+
+type TestActionExecute = (actionId: ActionId, input: unknown, context?: ActionExecutorContext) => Promise<ActionExecuteResult>;
+type TestFrontDoor = TestActionExecute & Readonly<{ confirmed: TestActionExecute }>;
+export function createFrontDoorActionExecute(executor: Readonly<{ execute: TestActionExecute }>): TestFrontDoor;
 
 // A typed cross-app test boundary avoids merging UI/CLI @/* aliases into one
 // TypeScript program; the UI project checks the real exported owners.
 export function createScmDiffSummaryResultOperations(params: Readonly<{
   machineId: string; serverId: string; accountId: string; shouldContinue: () => boolean;
-  actionExecutor: Readonly<{ execute: (actionId: ActionId, input: unknown,
-    context?: ActionExecutorContext) => Promise<ActionExecuteResult> }>;
+  actionExecutor: TestFrontDoor;
 }>): Readonly<{ refine(input: ScmDiffSummaryRefineInput): Promise<unknown> }>;
 
 export function createUiAccountActionTransport(params: Readonly<{

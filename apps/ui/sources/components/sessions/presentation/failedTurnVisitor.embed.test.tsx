@@ -58,7 +58,7 @@ describe('a failed turn in a visitor\'s frame', () => {
     ] as const)('says that it failed and whether writing again can help, in the row and the status line (%s)', async (kind, words) => {
         const row: AgentTextMessage = { kind: 'agent-text', id: 'a', localId: null, createdAt: 1, text: `codex turn failed: ${OWNER_WORDS}`,
             meta: { source: 'runtime', runtimeIssueV1: issues[kind] } };
-        expect(resolveTranscriptMessageDisplayText(row).text).toBe(words);
+        expect(resolveTranscriptMessageDisplayText(row, { ownerAccountId: undefined }).text).toBe(words);
         const screen = await renderScreen(<TranscriptFailureNotice text={words} issue={readRuntimeIssueMessageMeta(row.meta)} agentText={row.text} />);
         expect(screen.findByTestId('transcript-event-runtime-issue-details-toggle')).toBeNull();
         expect(screen.getTextContent()).not.toMatch(OWNER_FACTS);
@@ -81,7 +81,7 @@ describe('a failed turn in a visitor\'s frame', () => {
             meta: { source: 'runtime', runtimeIssueV1: reduced } });
         expect(readRuntimeIssueMessageMeta(stored?.meta)).toEqual(reduced);
         const words = (issue: SessionRuntimeIssueV1) => resolveTranscriptMessageDisplayText({ kind: 'agent-text', id: 'a', localId: null, createdAt: 1,
-            text: 'x', meta: { source: 'runtime', runtimeIssueV1: issue } }).text;
+            text: 'x', meta: { source: 'runtime', runtimeIssueV1: issue } }, { ownerAccountId: undefined }).text;
         expect(words(reduced)).toBe(words(issues[kind]));
         storage.getState().applySessions([{ ...createSessionFixture({ id: 's1' }), latestTurnStatus: 'failed', lastRuntimeIssue: reduced }]);
         expect(storage.getState().sessions.s1?.lastRuntimeIssue).toEqual(reduced);
@@ -89,7 +89,7 @@ describe('a failed turn in a visitor\'s frame', () => {
 
     it('reads an older failure row, which has only a code, as a failed answer', () => {
         expect(resolveTranscriptMessageDisplayText({ kind: 'agent-text', id: 'a', localId: null, createdAt: 1, text: `codex turn failed: ${OWNER_WORDS}`,
-            meta: { source: 'runtime', runtimeIssueCode: 'provider_error' } }).text).toBe(AGAIN);
+            meta: { source: 'runtime', runtimeIssueCode: 'provider_error' } }, { ownerAccountId: undefined }).text).toBe(AGAIN);
     });
 
     it('shows the owner-repair queue state for the matching input and keeps a separate input rejection visible', () => {
@@ -115,6 +115,6 @@ describe('a failed turn in a visitor\'s frame', () => {
     });
 
     it('keeps what the Agent itself wrote', () => {
-        expect(resolveTranscriptMessageDisplayText({ kind: 'agent-text', id: 'a', localId: null, createdAt: 1, text: OWNER_WORDS }).text).toBe(OWNER_WORDS);
+        expect(resolveTranscriptMessageDisplayText({ kind: 'agent-text', id: 'a', localId: null, createdAt: 1, text: OWNER_WORDS }, { ownerAccountId: undefined }).text).toBe(OWNER_WORDS);
     });
 });

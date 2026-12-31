@@ -1558,7 +1558,7 @@ describe('sync socket offline tracking', () => {
       useEnsureSidechainsLoaded({ enabled: true, sessionId, sidechainIds });
       const { messages } = useSessionMessages(sessionId, { textUpdates: false });
       const focusedMessages = useSessionSidechainMessages(sessionId, runSidechain);
-      return resolveExecutionRunVisibleMessages({ runId: runSidechain, messages, focusedMessages });
+      return resolveExecutionRunVisibleMessages({ ownerAccountId: undefined, runId: runSidechain, messages, focusedMessages });
     });
     let run = await mountRun();
     try {

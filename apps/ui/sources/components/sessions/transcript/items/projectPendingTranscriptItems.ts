@@ -58,6 +58,7 @@ export function projectPendingTranscriptItems<T extends ChatListItem | WorkflowT
     messageIdsOldestFirst: readonly string[];
     messagesById: Readonly<Record<string, Message>>;
     pendingMessages: readonly PendingMessage[];
+    ownerAccountId?: string;
     discardedMessages?: readonly DiscardedPendingMessage[] | null;
     pendingUserActionRequests?: readonly PendingPermissionRequest[] | null;
     /** The Session's computer is out of reach, so a message still in delivery waits for it. */
@@ -112,7 +113,7 @@ export function projectPendingTranscriptItems<T extends ChatListItem | WorkflowT
         && cardRequests.get(message.pendingNativeAnswer.id)?.some(request => matchesRetainedSessionAnswer(message, request));
     // A kept handover answers nothing; the question itself names who holds it.
     const pending = params.pendingMessages.filter((message) => !answerHasCard(message)
-        && !(message.pendingNativeAnswer && 'disposition' in message.pendingNativeAnswer) && !isPendingToldElsewhere(message)
+        && !(message.pendingNativeAnswer && 'disposition' in message.pendingNativeAnswer) && !isPendingToldElsewhere(message, params.ownerAccountId)
         && !isPendingTranscriptMessageHiddenByCrossover(message, crossover));
     const discarded = (params.discardedMessages ?? []).filter((message) => !answerHasCard(message)
         && !isPendingTranscriptMessageHiddenByCrossover(message, crossover));
@@ -135,8 +136,8 @@ export function projectPendingTranscriptItems<T extends ChatListItem | WorkflowT
         }
     }
     if (pending.length > 0 || discarded.length > 0) {
-        items.push({ kind: 'pending-queue', id: 'pending-queue', pendingMessages: pending,
-            pendingQueueContexts: resolvePendingMessagesPresentationByRecipient(pending), discardedMessages: discarded });
+        items.push({ kind: 'pending-queue', id: 'pending-queue', pendingMessages: pending, ownerAccountId: params.ownerAccountId,
+            pendingQueueContexts: resolvePendingMessagesPresentationByRecipient(pending, params.ownerAccountId), discardedMessages: discarded });
     }
     items.push(...pendingUserActions);
     return items;

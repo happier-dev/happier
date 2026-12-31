@@ -25,7 +25,7 @@ describe('resolveTranscriptSelectionToolbarMessages', () => {
             message({ id: 'tool', kind: 'tool-call', text: 'ignored' }),
             message({ id: 'u1', kind: 'user-text', text: 'hello' }),
             message({ id: 'a1', kind: 'agent-text', text: 'hi' }),
-        ]);
+        ], undefined, undefined, undefined, undefined);
 
         expect(resolved).toEqual([
             { id: 'u1', role: 'user', text: 'hello' },
@@ -47,8 +47,8 @@ describe('resolveTranscriptSelectionToolbarMessages', () => {
             id: 'prompt', kind: 'user-text', localId: null, createdAt: 1, text: `Read this\n\n${instructions}`, meta,
         };
         const attachmentOnly: UserTextMessage = { ...prompt, id: 'attachment', text: instructions };
-        expect(prepareTranscriptMessageBody(prompt).text).toBe('Read this');
-        expect(resolveTranscriptSelectionToolbarMessages([prompt, attachmentOnly])).toEqual([
+        expect(prepareTranscriptMessageBody(prompt, { ownerAccountId: undefined }).text).toBe('Read this');
+        expect(resolveTranscriptSelectionToolbarMessages([prompt, attachmentOnly], undefined, undefined, undefined, undefined)).toEqual([
             { id: 'prompt', role: 'user', text: 'Read this' },
         ]);
     });
@@ -57,7 +57,7 @@ describe('resolveTranscriptSelectionToolbarMessages', () => {
         const resolved = resolveTranscriptSelectionToolbarMessages([
             message({ id: 'thinking', kind: 'agent-text', text: '*Thinking...*\n\n*private reasoning*', isThinking: true }),
             message({ id: 'answer', kind: 'agent-text', text: 'done' }),
-        ], null, { sessionThinkingDisplayMode: 'hidden' });
+        ], null, { sessionThinkingDisplayMode: 'hidden' }, undefined, undefined);
 
         expect(resolved).toEqual([{ id: 'answer', role: 'assistant', text: 'done' }]);
     });
@@ -67,7 +67,7 @@ describe('resolveTranscriptSelectionToolbarMessages', () => {
             message({ id: 'discarded', kind: 'user-text', text: 'discarded', localId: 'local-discarded' }),
             message({ id: 'streaming', kind: 'agent-text', text: 'partial', meta: { happierStreamSegmentV1: { v: 1, segmentKind: 'assistant', segmentState: 'streaming', segmentLocalId: 'seg-1', updatedAtMs: 1 } } }),
             message({ id: 'done', kind: 'agent-text', text: 'complete' }),
-        ], { path: '/', host: 'localhost', discardedCommittedMessageLocalIds: ['local-discarded'] } as Metadata);
+        ], { path: '/', host: 'localhost', discardedCommittedMessageLocalIds: ['local-discarded'] } as Metadata, undefined, undefined, undefined);
 
         expect(resolved).toEqual([{ id: 'done', role: 'assistant', text: 'complete' }]);
     });
@@ -81,7 +81,7 @@ describe('resolveTranscriptSelectionToolbarMessages', () => {
                 meta: { happierUnsupportedContentV1: 'unsupported-agent-output' } as never,
             }),
             message({ id: 'answer', kind: 'agent-text', text: 'done' }),
-        ]);
+        ], undefined, undefined, undefined, undefined);
 
         expect(resolved.map((entry) => entry.id)).toEqual(['answer']);
     });
@@ -94,7 +94,7 @@ describe('resolveTranscriptSelectionToolbarMessages', () => {
                 text: '[Unsupported agent output: future-type]',
                 meta: { happierUnsupportedContentV1: 'unsupported-agent-output' } as never,
             }),
-        ], null, { debugInformationEnabled: true });
+        ], null, { debugInformationEnabled: true }, undefined, undefined);
 
         expect(resolved[0]?.text).toBe('[Unsupported agent output: future-type]');
     });

@@ -15,9 +15,10 @@ import {
 
 export function resolveTranscriptSelectionToolbarMessages(
     messagesInOrder: ReadonlyArray<Message>,
-    metadata?: Metadata | null,
-    visibilityOptions?: TranscriptSelectionMessageVisibilityOptions | null,
-    sessionRestart?: 'unavailable',
+    metadata: Metadata | null | undefined,
+    visibilityOptions: TranscriptSelectionMessageVisibilityOptions | null | undefined,
+    sessionRestart: 'unavailable' | undefined,
+    ownerAccountId: string | undefined,
 ): ReadonlyArray<TranscriptSelectionToolbarMessage> {
     const selectableMessages: TranscriptSelectionToolbarMessage[] = [];
     for (const [index, message] of messagesInOrder.entries()) {
@@ -28,6 +29,7 @@ export function resolveTranscriptSelectionToolbarMessages(
             message,
             isStructuredOnly: false,
             sessionRestart,
+            ownerAccountId,
         });
         if (!selectable) continue;
         const unsupportedContentMeta = readUnsupportedContentMeta(message.meta);

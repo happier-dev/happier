@@ -16,7 +16,13 @@ import { formatInlineReferenceTokenV1 } from '@happier-dev/protocol/runtime/inpu
 import { encodeSessionTeamCredentialSlotKeyV1 } from '@happier-dev/protocol/teams';
 import { createPlannedSessionTeamCredentialFixture } from '@/app/teams/credentials/sessionBinding.testkit';
 import { readSessionMemoryPushedFactsV1 } from '@happier-dev/protocol/changes';
-import { CONTINUATION_LOCAL_ID_PREFIX } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
+import { isHostSentInput, isHostWrittenInput } from '@happier-dev/session-core/messages';
+import { CONTINUATION_LOCAL_ID_PREFIX, deriveManagerNoticeLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
+import {
+    buildProtectedSessionInputTextRecordV1, buildTrustedHostSessionInputAdmissionV1, projectSettledSessionInputMeta,
+    readSessionInputRequest, settleSessionInputRequest,
+} from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { WorkerUpdateV1Schema } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import { db, getActivePrismaRuntime } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
@@ -247,6 +253,72 @@ describe('pending pipeline operations per turn event (real SQLite)', () => {
             accountId: editor.id, accessLevel: 'edit', canApprovePermissions: false } });
         return editor.id;
     }
+
+    it.each(['continuation', 'manager notice', 'worker update', 'notice'] as const)(
+        'keeps the recorded editor and text on %s input while waiting and after delivery', async kind => {
+        const { owner, machine, session } = await placedSession();
+        const editor = await inviteEditor(owner.id, session.id);
+        await db.account.update({ where: { id: editor }, data: { name: 'Bob' } });
+        const context = { actorUserId: owner.id, sessionId: session.id };
+        const localId = kind === 'continuation' ? CONTINUATION_LOCAL_ID_PREFIX + randomUUID()
+            : kind === 'manager notice' ? deriveManagerNoticeLocalId({ sessionId: session.id, version: 1, managerSessionId: null })
+                : randomUUID();
+        const words = 'Please check the latest changes';
+        const workerUpdate = kind === 'worker update' ? WorkerUpdateV1Schema.parse({
+            v: 1, workerKind: 'session', workerId: session.id, ownerState: 'settled', wake: 'finished',
+            headline: 'Review complete', canInspect: false,
+        }) : undefined;
+        const content = { t: 'plain', v: buildProtectedSessionInputTextRecordV1({
+            text: words, admission: buildTrustedHostSessionInputAdmissionV1('agent'),
+            ...(workerUpdate ? { meta: { happier: { kind: WORKER_UPDATE_META_KIND_V1, payload: workerUpdate } } } : {}),
+        }) } as const;
+
+        expect(await enqueuePendingMessage({ ...context, actorUserId: editor, authentication, localId,
+            messageRole: 'user', requestedAction: { v: 1, kind: 'send_now' }, content })).toMatchObject({ ok: true, didWrite: true });
+
+        const waiting = await listPendingMessages({ ...context, authentication });
+        expect(waiting).toMatchObject({ ok: true, pending: [expect.objectContaining({ localId })] });
+        if (!waiting.ok) throw new Error('Pending list unavailable');
+        const assertEditorLine = (row: typeof waiting.pending[number]) => {
+            expect(row).toMatchObject({ localId, content: { t: 'plain', v: { content: { text: words } } },
+                accountActor: { accountId: editor, profile: { firstName: 'Bob' } } });
+            if (row.content.t !== 'plain') throw new Error('Expected plaintext input');
+            const { meta } = row.content.v as typeof content.v;
+            const message = { localId: row.localId, meta, accountActor: row.accountActor };
+            expect.soft(isHostSentInput(message, owner.id)).toBe(false);
+            expect.soft(isHostWrittenInput(message, undefined, owner.id)).toBe(false);
+        };
+        assertEditorLine(waiting.pending[0]!);
+
+        const binding = { accountId: owner.id, sessionId: session.id, machineId: machine.id };
+        const registered = await createSessionPublisherPresence().registerPublisher({ socket: createFakeSocket() as unknown as Socket,
+            binding, completeActivitySnapshot: { state: 'idle', activeCount: 0 } });
+        if (registered.status !== 'registered') throw new Error('Expected the placed publisher to be admitted');
+        const publisherAuthority = { ...binding, committedFence: registered.committedFence };
+        const claimed = await materializeNextPendingMessage({ ...context, publisherAuthority, deliveryState: 'provider',
+            deliveryTiming: 'after_foreground_ready', foregroundState: 'ready' });
+        if (!claimed.ok || !claimed.didMaterialize || claimed.message.content.t !== 'plain') {
+            throw new Error('Expected the waiting input to be claimed');
+        }
+        const claimedRecord = claimed.message.content.v as typeof content.v;
+        const request = readSessionInputRequest(claimedRecord.meta);
+        if (!request) throw new Error('Expected the claimed input to carry its protected request');
+        const inputAdmissionReceipt = claimed.message.inputAdmissionReceipt;
+        const authority = settleSessionInputRequest({ request, currentSessionPermissionCeiling: 'default', inputAdmissionReceipt });
+        const meta = projectSettledSessionInputMeta({ meta: claimedRecord.meta, request, authority, inputAdmissionReceipt });
+        expect(await settlePendingInputAdmission({ ...context, publisherAuthority, localId,
+            decision: { kind: 'admit', finalContent: { t: 'plain', v: { ...claimedRecord, meta } } } })).toMatchObject({
+            ok: true, result: { status: 'accepted' },
+        });
+        await withAuthenticatedTestApp(registerSessionMessageRoutes, async app => {
+            const response = await app.inject({ method: 'GET', url: `/v1/sessions/${session.id}/messages`,
+                headers: { 'x-test-user-id': owner.id, ...currentAccountStoredContentCompatibilityHeaders } });
+            expect(response.statusCode).toBe(200);
+            const { messages } = response.json();
+            expect(messages).toHaveLength(1);
+            assertEditorLine(messages[0]);
+        });
+    });
 
     function beginMutation(sessionId: string, turnId: string = randomUUID(), startingInputId?: string) {
         return { v: 1, action: 'begin', sessionId, turnId, startingInputId, mutationId: randomUUID(), observedAt: Date.now() } as const;

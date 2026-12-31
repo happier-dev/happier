@@ -53,7 +53,7 @@ export type TranscriptMessageDisplayText = Readonly<{
 
 export function resolveTranscriptMessageDisplayText(
     message: UserTextMessage | AgentTextMessage,
-    options: TranscriptMessageDisplayOptions = {},
+    options: TranscriptMessageDisplayOptions,
 ): TranscriptMessageDisplayText {
     const prepared = prepareTranscriptMessageBody(message, options);
     const { isVoiceAgentTurn } = prepared;
@@ -80,7 +80,7 @@ function rowSaysOnlyTheCode(issue: SessionRuntimeIssueV1, text: string): boolean
 /** Body preprocessing is shared with copy selection, which has its own eligibility contract. */
 export function prepareTranscriptMessageBody(
     message: UserTextMessage | AgentTextMessage,
-    options: TranscriptMessageBodyOptions = {},
+    options: TranscriptMessageBodyOptions,
 ): Pick<TranscriptMessageDisplayText, 'text' | 'isVoiceAgentTurn' | 'providerKeyError'> {
     if (message.kind === 'user-text') {
         return prepareUserTextMessageBody(message, options);

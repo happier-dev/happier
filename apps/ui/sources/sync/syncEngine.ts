@@ -9867,6 +9867,8 @@ class Sync {
         if (!session || !read.pageOptions.isCurrent()) return { status: 'not_ready' };
         const result = await fetchUserMessageHistoryPage({
             sessionId: normalizedSessionId,
+            serverId: read.serverId,
+            ownerAccountId: session.ownerAccountId,
             beforeSeq: opts.beforeSeq,
             limit: opts.limit,
             ...(opts.turnProjection === true ? { turnProjection: true } : {}),

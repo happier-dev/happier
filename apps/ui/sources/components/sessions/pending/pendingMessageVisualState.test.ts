@@ -22,7 +22,7 @@ import { INPUT_STOPPED_BEFORE_READ, PENDING_DELIVERY_BLOCKED_REASONS } from '@ha
 import { buildSessionHostOnboardingInputV1 } from '@happier-dev/protocol/sessions';
 import { deriveManagerNoticeLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { buildProtectedSessionInputTextRecordV1, buildTrustedHostSessionInputAdmissionV1, SESSION_INPUT_REQUEST_META_KEY, SESSION_MESSAGE_PROVENANCE_META_KEY } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { isHostAuthoredInputMeta } from '@/sync/domains/session/input/hostAuthoredInput';
+import { isHostAuthoredInput } from '@/sync/domains/session/input/hostAuthoredInput';
 import { writeSessionExplicitStopV1ToMetadata } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { createSessionAccessFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { presentExecutionRunFailureSummary } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
@@ -871,7 +871,7 @@ describe('a new Bot\'s first-run seed while it is pending', () => {
         // DESIGN-ACCEPT-152 #5/#43: "Failed · Open a page in the Browser" was drawn as the person's own queued message.
         // The queued record carries host provenance but no Home authority yet, so the host-authored predicate alone says no.
         const meta = { [SESSION_MESSAGE_PROVENANCE_META_KEY]: buildTrustedHostSessionInputAdmissionV1('mcp').provenance };
-        expect(isHostAuthoredInputMeta(meta)).toBe(false);
+        expect(isHostAuthoredInput({ meta }, undefined, undefined)).toBe(false);
         const [row] = resolvePendingMessagesPresentation([pendingMessage({
             localId: 'approval-result:artifact-1',
             text: JSON.stringify({ actionId: 'browser.open', status: 'executed', execution: { executedAtMs: 1, ok: false, errorCode: 'browser_unavailable' } }),

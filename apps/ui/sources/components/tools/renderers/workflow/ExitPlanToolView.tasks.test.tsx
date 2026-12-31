@@ -1066,7 +1066,7 @@ it.each([true, false])('shows a changed plan sent as a message in the person’s
     const text = changedPlanAnswer('ExitPlanMode', { plan: 'Check tablets too', tasks: [{ id: 'a', title: 'Borrow a tablet', details: 'The old one' }] });
     const shown = 'session.planOutput.changedInChat\n\nCheck tablets too\n\n1. Borrow a tablet: The old one';
     const message = { kind: 'user-text' as const, id: 'change', localId: 'change', createdAt: 1, text };
-    expect(prepareUserTextMessageBody(message, { preserveInlineReferences }).text).toBe(shown);
+    expect(prepareUserTextMessageBody(message, { ownerAccountId: undefined, preserveInlineReferences }).text).toBe(shown);
     expect(readableMessageText(text)).toBe(shown);
     // Words that only begin like it are somebody's own.
     expect(readableMessageText('The person changed your plan. Use tablets.')).toBe('The person changed your plan. Use tablets.');

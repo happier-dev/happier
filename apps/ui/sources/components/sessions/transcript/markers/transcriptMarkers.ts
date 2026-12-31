@@ -1,10 +1,9 @@
-import type { Message, TranscriptAccountActor } from '@happier-dev/session-core/messages';
+import { readHostContinuationInput, type Message, type TranscriptAccountActor } from '@happier-dev/session-core/messages';
 import { readTurnChangeToolMetadataFromToolCall } from '@happier-dev/protocol/sessions/messages/canonicalTurnDiffTool';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { readSessionStopTranscriptRecordV1 } from '@happier-dev/protocol/machines/guard/sessionGuardStateV1';
 import { isSessionTurnEndNoticeIssueCode, SESSION_CLOUD_ANSWER_SAVE_FAILED_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
-import { isContinuationLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import type { SessionTurnV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 
 import type { TranscriptMarker } from '@/components/sessions/chatListItems';
@@ -79,6 +78,7 @@ export function projectRecoveredTranscriptTurnIds(
   turns: readonly SessionTurnV1[] | null | undefined,
   messageIds: readonly string[],
   getMessageById: (id: string) => Message | undefined,
+  ownerAccountId?: string,
 ): ReadonlySet<string> | undefined {
   if (!turns) return;
   let hasUsageFailure = false;
@@ -108,7 +108,7 @@ export function projectRecoveredTranscriptTurnIds(
     }
     if (!hasUsageFailure || message?.seq === undefined) continue;
     if (message.kind === 'user-text') {
-      if (isContinuationLocalId(message.localId)) interruptionBeforeContinuation.set(message.seq, lastInterruption);
+      if (readHostContinuationInput(message, ownerAccountId)) interruptionBeforeContinuation.set(message.seq, lastInterruption);
       else lastInterruption = message.seq;
     } else if (isStopRecord(message) || (message.kind === 'agent-event' && readSessionStopTranscriptRecordV1(message.event))) {
       lastInterruption = message.seq;

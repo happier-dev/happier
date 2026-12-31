@@ -402,10 +402,10 @@ export function formatMessage(message: Message, prefs?: VoiceContextFormatterPre
 }
 
 function formatMessageWithPrefs(message: Message, prefs?: VoiceContextFormatterPrefs): string | null {
-    return formatMessageWithResolvedPrefs(message, resolvePrefs(prefs));
+    return formatMessageWithResolvedPrefs(message, resolvePrefs(prefs), undefined);
 }
 
-function formatMessageWithResolvedPrefs(message: Message, resolved: ResolvedVoiceContextFormatterPrefs, sessionRestart?: 'unavailable'): string | null {
+function formatMessageWithResolvedPrefs(message: Message, resolved: ResolvedVoiceContextFormatterPrefs, ownerAccountId: string | undefined, sessionRestart?: 'unavailable'): string | null {
     // Startup/reconnect context and live snippets describe the coding thread,
     // never the Voice conversation persisted alongside it.
     if (!isAgentThreadTextConversationTurnMeta('meta' in message ? message.meta : undefined)) return null;
@@ -413,13 +413,14 @@ function formatMessageWithResolvedPrefs(message: Message, resolved: ResolvedVoic
     // Lines
     let lines: string[] = [];
     if (message.kind === 'agent-text') {
-        const readable = readWorkerAnswerPreviewTextV1(prepareTranscriptMessageBody(message, { sessionRestart }).text ?? '');
+        const readable = readWorkerAnswerPreviewTextV1(prepareTranscriptMessageBody(message, { sessionRestart, ownerAccountId: undefined }).text ?? '');
         const text = resolved.voiceShareFilePaths ? readable : redactVoicePathLikeString(readable);
         lines.push(message.peer
             ? `${message.peer.handback ? 'Sub-agent report' : 'Agent message'} from ${JSON.stringify(message.peer.name ?? 'another agent')} to the coding assistant: \n${JSON.stringify(text)}`
             : `Coding assistant: \n${JSON.stringify(text)}`);
     } else if (message.kind === 'user-text') {
-        const readable = prepareTranscriptMessageBody(message).text ?? '';
+        const readable = prepareTranscriptMessageBody(message, { ownerAccountId }).text;
+        if (readable === null) return null;
         const text = resolved.voiceShareFilePaths ? readable : redactVoicePathLikeString(readable);
         const author = message.accountActor
             ? resolveAccountActorPresentation(message.accountActor, storage.getState().settingsScope)
@@ -463,7 +464,7 @@ export function formatNewSingleMessage(sessionId: string, message: Message, pref
     return `New message in ${formatSessionReference(sessionId, resolved)}\n\n${formatted}`;
 }
 
-export function formatNewMessages(sessionId: SessionAddress | string, messages: Message[], prefs?: VoiceContextFormatterPrefs): string | null {
+export function formatNewMessages(sessionId: SessionAddress | string, messages: Message[], prefs: VoiceContextFormatterPrefs | undefined, ownerAccountId: string | undefined): string | null {
     if (messages.length === 0) return null;
     const resolved = resolvePrefs(prefs);
     let ordered = messages;
@@ -475,7 +476,7 @@ export function formatNewMessages(sessionId: SessionAddress | string, messages: 
     }
     const formatted: string[] = [];
     for (let index = 0; index < ordered.length; index += 1) {
-        const line = formatMessageWithResolvedPrefs(ordered[index]!, resolved);
+        const line = formatMessageWithResolvedPrefs(ordered[index]!, resolved, ownerAccountId);
         if (line) formatted.push(line);
     }
     if (formatted.length === 0) {
@@ -484,7 +485,7 @@ export function formatNewMessages(sessionId: SessionAddress | string, messages: 
     return `New messages in ${formatSessionReference(sessionId, resolved)}\n\n${formatted.join('\n\n')}`;
 }
 
-function formatRecentMessages(sessionId: SessionAddress | string, messages: Message[], prefs?: VoiceContextFormatterPrefs, sessionRestart?: 'unavailable'): string | null {
+function formatRecentMessages(sessionId: SessionAddress | string, messages: Message[], prefs: VoiceContextFormatterPrefs | undefined, ownerAccountId: string | undefined, sessionRestart?: 'unavailable'): string | null {
     const resolved = resolvePrefs(prefs);
     if (!resolved.voiceShareRecentMessages) return null;
     if (resolved.voiceRecentMessagesCount <= 0) return null;
@@ -498,7 +499,7 @@ function formatRecentMessages(sessionId: SessionAddress | string, messages: Mess
     }
     const formatted: string[] = [];
     for (let index = sorted.length - 1; index >= 0 && formatted.length < resolved.voiceRecentMessagesCount; index -= 1) {
-        const line = formatMessageWithResolvedPrefs(sorted[index]!, resolved, sessionRestart);
+        const line = formatMessageWithResolvedPrefs(sorted[index]!, resolved, ownerAccountId, sessionRestart);
         if (line) formatted.push(line);
     }
     if (formatted.length === 0) return null;
@@ -578,7 +579,7 @@ export function formatSessionFull(session: Session, messages: Message[], prefs?:
         }
     }
 
-    const recent = formatRecentMessages(target, messages, prefs, readSessionRestart(session));
+    const recent = formatRecentMessages(target, messages, prefs, session.ownerAccountId, readSessionRestart(session));
     if (recent) {
         lines.push('## Recent Messages');
         lines.push(recent);

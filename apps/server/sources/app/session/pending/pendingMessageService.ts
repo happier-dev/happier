@@ -1428,7 +1428,10 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
     // for that Session. `invalid-params` is the already-understood typed
     // failure — the HTTP adapter answers 400 `invalid-params` and the Machine
     // adapter answers `rejected`/`session_input_invalid`.
-    if (isSessionAgentTransitionDividerLocalId(localId) || (!eventKind && isSessionReactionWakeLocalIdV1(localId))) {
+    const sentByEmbedVisitor = admission.kind === "account"
+        ? admission.authentication.sentByEmbedVisitor : admission.inputAdmissionReceipt.sentByEmbedVisitor;
+    if (isSessionAgentTransitionDividerLocalId(localId) || (!eventKind && isSessionReactionWakeLocalIdV1(localId))
+        || (sentByEmbedVisitor && (isHostSentLocalId(localId) || isApprovalResultLocalIdV1(localId)))) {
         return { ok: false, error: "invalid-params" };
     }
     const continuation = isContinuationLocalId(localId);
