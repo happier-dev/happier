@@ -3,7 +3,7 @@ import {
 } from '@happier-dev/protocol/browser/automation/locators';
 import { browserSensitiveFieldMarkers, isSensitiveElement } from '@happier-dev/protocol/browser/context/sensitiveFieldRule';
 
-import { pageUrl, resolvePageTarget } from '../../../../../../../packages/visitor-script/src/pageEditDom';
+import { pageUrl, resolvePageTarget } from '@happier-dev/visitor-script/pageEditDom';
 import { pageEditorStyleProperties, type PageEditorListedPart, type PageEditorPartKind, type PageEditorPartReference, type PageEditorPoint } from './types';
 import type { PageEditorPreviewReply } from './preview';
 

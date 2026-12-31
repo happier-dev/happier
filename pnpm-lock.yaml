@@ -1975,6 +1975,9 @@ importers:
       '@happier-dev/triage-protocol':
         specifier: 0.0.0
         version: link:../../packages/triage-protocol
+      '@happier-dev/visitor-script':
+        specifier: 0.0.0
+        version: link:../../packages/visitor-script
       '@hugeicons/core-free-icons':
         specifier: ^4.2.3
         version: 4.2.3

@@ -3,6 +3,18 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
+  "exports": {
+    "./pageEditDom": {
+      "happier-source": "./src/pageEditDom.ts",
+      "types": "./src/pageEditDom.ts",
+      "default": "./src/pageEditDom.ts"
+    },
+    "./pageEdits": {
+      "happier-source": "./src/pageEdits.ts",
+      "types": "./src/pageEdits.ts",
+      "default": "./src/pageEdits.ts"
+    }
+  },
   "scripts": {
     "test": "../../apps/stack/bin/hstack-exec --script=test:local",
     "test:local": "vitest run --config ./vitest.config.ts",

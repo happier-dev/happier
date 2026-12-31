@@ -1,4 +1,4 @@
-import { createPageEditLoader, type PageEditResult, type PageEditSelection } from '../../../../../../../packages/visitor-script/src/pageEdits';
+import { createPageEditLoader, type PageEditResult, type PageEditSelection } from '@happier-dev/visitor-script/pageEdits';
 import { createPageHover } from './hoverPage';
 import { createPageSelectionRect } from './selectionRectPage';
 import { createPageWriting } from './writeOnPage';
