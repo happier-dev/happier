@@ -639,7 +639,9 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
     let encryption: AdmittedAutomationAccountEncryptionV1 | null;
     try {
       encryption = await resolve(signal);
-    } catch {
+    } catch (cause) {
+      // Admission preparation can distinguish a failed fresh read before dispatch.
+      if (resolve !== params.resolveAccountEncryption) throw cause;
       return null;
     }
     if (encryption === null || !isOccurrenceCurrent(signal)) return null;

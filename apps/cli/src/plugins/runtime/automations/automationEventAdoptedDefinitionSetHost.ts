@@ -385,12 +385,16 @@ export function createAutomationEventAdoptedDefinitionSetHostV1(params: Readonly
   // only the currentness source differs between reads and admission.
   const resolveAccountEncryptionFrom = (
     readCurrentness: typeof resolveAccountEncryptionCurrentness,
+    preserveReadFailure = false,
   ) => async (signal?: AbortSignal): Promise<AdmittedAutomationAccountEncryptionV1 | null> => {
     const accountEncryption = await resolveValidatedAutomationAccountEncryptionV1({
       signal: signal ?? createEmptySignal(),
       resolveAccountEncryptionCurrentness: readCurrentness,
       resolveAccountEncryptionMaterial,
     });
+    if (preserveReadFailure && accountEncryption.kind === 'unavailable' && accountEncryption.cause !== undefined) {
+      throw accountEncryption.cause;
+    }
     return accountEncryption.kind === 'available' ? accountEncryption : null;
   };
   const resolveAccountEncryption = resolveAccountEncryptionFrom(resolveAccountEncryptionCurrentness);
@@ -422,7 +426,10 @@ export function createAutomationEventAdoptedDefinitionSetHostV1(params: Readonly
     },
     writeInstallationEvidence: createAutomationTriggerInstallationEvidenceWriter(params.credentials),
     resolveAdmissionAccountEncryption: (mode, signal) =>
-      resolveAccountEncryptionFrom((currentnessSignal) => resolveAdmissionAccountEncryptionCurrentness(mode, currentnessSignal))(signal),
+      resolveAccountEncryptionFrom(
+        (currentnessSignal) => resolveAdmissionAccountEncryptionCurrentness(mode, currentnessSignal),
+        mode === 'plain',
+      )(signal),
     readStoredDefinitions: async (request) => {
       if (params.beforeReadStoredDefinitions) {
         await params.beforeReadStoredDefinitions(request.signal);

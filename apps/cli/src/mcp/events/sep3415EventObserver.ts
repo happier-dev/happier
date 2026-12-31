@@ -335,9 +335,6 @@ export function createMcpClientSep3415Transport(client: Client, outputRedaction?
           truncated: params?.truncated,
           heartbeatMs: params?.heartbeatMs,
         });
-        if (params?.truncated) {
-          stream.onTruncated?.(projectCursor(params.cursor) ?? null);
-        }
       }
     });
     client.setNotificationHandler(McpEventsHeartbeatNotificationSchema.shape.method.value, { params: McpEventsHeartbeatNotificationSchema.shape.params }, async (params) => {
@@ -910,9 +907,11 @@ export function createSep3415EventObserverManager(
       if (status.admissionStatus && pendingGapStatus) {
         return pendingGapStatus.catch(() => undefined).then(() => reportStatus(status));
       }
-      pendingGapStatus ??= Promise.resolve(options.onStatus?.({
+      const gapStatus = {
         ...source, ...status, state: 'attention', code: 'historyGap', observedAt: historyGapAt, cursor: lastCursor,
-      }, signal)).finally(() => { pendingGapStatus = undefined; });
+      } as const;
+      pendingGapStatus ??= Promise.resolve().then(() => options.onStatus?.(gapStatus, signal))
+        .finally(() => { pendingGapStatus = undefined; });
       return pendingGapStatus;
     }
     function reportObservationFailure(
@@ -932,7 +931,9 @@ export function createSep3415EventObserverManager(
       // still needs to acknowledge the missing history.
       if (acknowledgement) {
         gapDuringAcknowledgement ??= now();
-        return;
+        return acknowledgement.catch(() => undefined).then(() => (
+          reportStatus({ state: 'attention', code: 'historyGap', cursor: lastCursor })
+        ));
       }
       historyGapAt ??= now();
       return reportStatus({ state: 'attention', code: 'historyGap', cursor: lastCursor });
@@ -1143,7 +1144,7 @@ export function createSep3415EventObserverManager(
             pendingStreamWork = tracked;
             return run;
           };
-          const persistWatermarkCursor = async (cursor: string | null | undefined): Promise<void> => {
+          const persistWatermarkCursor = async (cursor: string | null | undefined, truncated?: boolean): Promise<void> => {
             if (
               streamCursorHalt
               || signal.aborted
@@ -1154,16 +1155,28 @@ export function createSep3415EventObserverManager(
             }
             await options.checkpointStore.saveCursor(spec.subscriptionId, cursor);
             lastCursor = cursor;
-            await clearStreamWarning();
+            if (!truncated) await clearStreamWarning();
           };
 
-          let receivedStreamActivity = false;
-          function observing(truncated?: boolean) {
-            if (ended || streamCursorHalt || pendingStreamWarning || receivedStreamActivity) return;
-            receivedStreamActivity = true;
-            if (!truncated) {
-              void reportStatus({ state: 'observing', cursor: lastCursor });
+          async function reportStreamHistoryGap(): Promise<void> {
+            try {
+              await reportHistoryGap();
+            } catch {
+              streamCursorHalt ??= { kind: 'unsettled', reason: 'temporarily_unavailable' };
+              endStream();
             }
+          }
+
+          let receivedStreamActivity = false;
+          function observing(): Promise<void> | undefined {
+            if (streamCursorHalt || receivedStreamActivity) return;
+            if (historyGapAt !== null) {
+              receivedStreamActivity = true;
+              return reportStreamHistoryGap();
+            }
+            if (ended || pendingStreamWarning) return;
+            receivedStreamActivity = true;
+            void reportStatus({ state: 'observing', cursor: lastCursor });
           }
 
           async function clearStreamWarning(admissionStatus?: AdmissionSourceStatus): Promise<void> {
@@ -1177,7 +1190,7 @@ export function createSep3415EventObserverManager(
               });
               return;
             }
-            observing();
+            await observing();
           }
 
           let refusal: AdmissionSourceStatus['code'] | undefined;
@@ -1196,7 +1209,8 @@ export function createSep3415EventObserverManager(
                   if (!event) return;
                   armHeartbeatWatchdog();
                   return enqueueStreamWork(async () => {
-                    observing();
+                    const gapReport = observing();
+                    if (gapReport) await gapReport;
                     const recovering = pendingStreamWarning !== undefined && !streamCursorHalt;
                     const disposition = await processInboundEvent(event, {
                       cursorHalt: streamCursorHalt,
@@ -1222,8 +1236,14 @@ export function createSep3415EventObserverManager(
                   }
                   armHeartbeatWatchdog();
                   return enqueueStreamWork(async () => {
-                    observing(active.truncated);
-                    if (!active.truncated) await persistWatermarkCursor(active.cursor);
+                    if (active.truncated) {
+                      receivedStreamActivity = true;
+                      await reportStreamHistoryGap();
+                    } else {
+                      const gapReport = observing();
+                      if (gapReport) await gapReport;
+                    }
+                    await persistWatermarkCursor(active.cursor, active.truncated);
                   });
                 },
                 onHeartbeat: (heartbeat) => {
@@ -1232,7 +1252,8 @@ export function createSep3415EventObserverManager(
                   resetBackoff();
                   armHeartbeatWatchdog();
                   return enqueueStreamWork(async () => {
-                    observing();
+                    const gapReport = observing();
+                    if (gapReport) await gapReport;
                     await persistWatermarkCursor(heartbeat?.cursor);
                   });
                 },
@@ -1244,7 +1265,7 @@ export function createSep3415EventObserverManager(
                   }
                   : {}),
                 onTruncated: () => {
-                  void reportHistoryGap();
+                  void enqueueStreamWork(reportStreamHistoryGap);
                 },
                 onRecoverableError: (error) => {
                   armHeartbeatWatchdog();
@@ -1292,7 +1313,7 @@ export function createSep3415EventObserverManager(
           if (signal.aborted) break;
           if (refusal || (!pendingStreamWarning?.admissionStatus && pendingStreamWarning?.reason !== 'mcp_event_payload_too_large')) {
             void reportObservationFailure(refusal, pendingStreamWarning?.reason === 'temporarily_unavailable' || !positionLoaded
-              ? 'admissionUnavailable' : MCP_EVENT_SOURCE_UNAVAILABLE);
+              ? 'admissionUnavailable' : MCP_EVENT_SOURCE_UNAVAILABLE)?.catch(() => undefined);
           }
           await abortableDelay(backoffMs, signal);
           backoffMs = Math.min(maxBackoffMs, backoffMs * 2);
@@ -1376,10 +1397,11 @@ export function createSep3415EventObserverManager(
               }
 
               const cursorAdvanced = lastCursor !== requestedCursor;
-              const pollMadeNoProgress = !batchHandledEvent && !cursorAdvanced;
-              const nextDelayMs = batchCheckpointSafe && result.hasMore
+              // New IDs can drive immediate draining for cursorless sources. A replayable backlog must move its cursor.
+              const pollMadeNoProgress = !cursorAdvanced && (!batchHandledEvent || (result.hasMore && requestedCursor !== null));
+              const nextDelayMs = batchCheckpointSafe && result.hasMore && !pollMadeNoProgress
                 // A page larger than the remembered occurrences can't tell its own repeats from new events.
-                && ((batchHandledEvent && result.events.length <= MAX_RECENT_OCCURRENCES) || cursorAdvanced)
+                && (cursorAdvanced || result.events.length <= MAX_RECENT_OCCURRENCES)
                 ? 0
                 : (typeof result.nextPollMs === 'number' && Number.isFinite(result.nextPollMs) && result.nextPollMs >= 0
                     && (result.nextPollMs > 0 || !pollMadeNoProgress)
@@ -1432,7 +1454,7 @@ export function createSep3415EventObserverManager(
           if (gapDuringAcknowledgement !== null) {
             historyGapAt ??= gapDuringAcknowledgement;
             gapDuringAcknowledgement = null;
-            void reportHistoryGap();
+            void reportHistoryGap()?.catch(() => undefined);
           }
         }
       },

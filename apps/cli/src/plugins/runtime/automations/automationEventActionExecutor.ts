@@ -26,6 +26,7 @@ import {
   admissionKey as automationEventAdmissionSelectorKey,
   type AutomationEventAdoptedDefinitionSetV1,
 } from '@/plugins/runtime/automations/automationEventAdoptedDefinitionSet';
+import { isRetryableAccountEncryptionCurrentnessError } from '@/api/client/accountEncryptionCurrentness';
 import type { StoredCredentials } from '@/persistence';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import { resolveServerHttpBaseUrl } from '@/session/transport/http/serverHttpBaseUrl';
@@ -565,14 +566,13 @@ export function createAutomationEventActionExecutor(params: Readonly<{
           ? admissionInput.data
           : { ...admissionInput.data, definitions: preparedDefinitions };
         const mergedResults: AutomationEventAdmitItemResultV1[] = [];
+        const unavailableAdmission = {
+          kind: 'blocked', reason: 'temporarilyUnavailable', checkpointSafe: false,
+        } satisfies AutomationEventAdmitItemResultV1;
         const appendUnavailableTail = () => {
           mergedResults.push(...Array.from(
             { length: preparedInput.definitions.length - mergedResults.length },
-            (): AutomationEventAdmitItemResultV1 => ({
-              kind: 'blocked',
-              reason: 'temporarilyUnavailable',
-              checkpointSafe: false,
-            }),
+            () => unavailableAdmission,
           ));
         };
         let prepared;
@@ -584,7 +584,10 @@ export function createAutomationEventActionExecutor(params: Readonly<{
             randomBytes,
             signal,
           }) ?? null;
-        } catch {
+        } catch (cause) {
+          if (!signal.aborted && isRetryableAccountEncryptionCurrentnessError(cause)) {
+            return { results: requestedDefinitions.map(() => unavailableAdmission) } satisfies AutomationEventAdmitResultV1;
+          }
           prepared = null;
         }
         if (prepared === null) {
