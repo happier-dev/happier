@@ -13,6 +13,7 @@ import { redactTranscriptSecrets } from '@/api/session/client/transport/transcri
 import type { ExecutionRunBackendController } from '@/agent/executionRuns/controllers/types';
 import type { CommittedTranscriptAdmission, CommittedTranscriptMessageOptions, TranscriptSessionPort } from '@/api/session/transcriptPort';
 import type { ToolNormalizationSourceV3 } from '@happier-dev/protocol/tools/v2/meta';
+import type { ExecutionRunProjectLaunchContext } from '@/agent/runtime/registry/engineRegistryTypes';
 import type { ExecutionRunIntentProfile } from '@/agent/executionRuns/profiles/ExecutionRunIntentProfile';
 import type { ExecutionRunStartResult, ExecutionRunState } from './executionRunTypes';
 import type { ExecutionRunLaunchOrigin } from '@happier-dev/protocol';
@@ -37,6 +38,17 @@ export type ExecutionRunTranscriptPublisher = (
 ) => Promise<void>;
 
 export type DetachedExecutionRunTranscriptChanged = (runId: string, executionAuthorizationToken?: string) => void | Promise<void>;
+
+export type ReadDetachedExecutionRunTranscriptPublisher = (
+  run: ExecutionRunState,
+  profile: ExecutionRunIntentProfile,
+  launch?: ExecutionRunProjectLaunchContext,
+) => ExecutionRunTranscriptPublisher | undefined;
+
+/** A replay of a submitted input keeps its answer's place in the retained conversation. */
+export function detachedExecutionRunAnswerId(inputId: string | undefined, occurrenceId: string, turnId: string): string {
+  return inputId ? `answer:input:${inputId}` : `answer:turn:${occurrenceId}:${turnId}`;
+}
 
 /** Uses the Session row codec at the same committed publication boundary. */
 export function createDetachedExecutionRunTranscriptPublisher(

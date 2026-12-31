@@ -1,4 +1,5 @@
 import { ExecutionRunRetentionPolicySchema } from '@happier-dev/protocol';
+import { ExecutionRunGetResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { openFiniteConversationFixture } from '../../../../../../../packages/plugin-sdk/src/testing/finiteConversationFixture.js';
 import { createFixtureConversationOpener } from '@/testkit/backends/createFixtureConversationOpener';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -4199,6 +4200,75 @@ describe('ExecutionRunManager (long-lived runs)', () => {
       { resumeSupported: true, providerSessionId: 'vendor_echo_session' },
     );
   }
+
+  it.each([false, true])('returns a detached follow-up in execution.run.get (restart: %s)', async (restart) => {
+    const attribution = { accountId: managerFixtureAccountId, machineId: 'machine', serverId: 'home', installationId: 'installation' };
+    const initialAnswer = 'Initial retained answer';
+    const followUpAnswer = 'Follow-up retained answer';
+    const openHost = () => createExecutionRunManager({
+      parentProvider: TEST_PRIMARY_BACKEND_ID, cwd: process.cwd(), runtimeAccountId: attribution.accountId,
+      sendAcp: async () => {},
+      createRuntime: () => createPromptRuntime((runtime, _sessionId, prompt) => {
+        runtime.emitMessage({ type: 'model-output', fullText: prompt.includes('Read the next page') ? followUpAnswer : initialAnswer });
+      }, { resumeSupported: true, providerSessionId: 'retained-transcript-session' }),
+    });
+    const first = openHost();
+    let active = first;
+    const readTranscript = async (runId: string, marker: string) => {
+      const { executionRunGet } = createExecutionRunRpcActionDeps({
+        manager: active, context: { sessionId: null, cwd: process.cwd(), runtimeAccountId: attribution.accountId },
+        policy: resolveExecutionRunPolicy({ defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null } }),
+        isExecutionRunsEnabled: () => true,
+      });
+      const result = await executionRunGet!(null, { runId, transcript: {} }, { requesterWorkAttributionV1: attribution });
+      expect(result).toHaveProperty('transcript.messages');
+      return (ExecutionRunGetResponseSchema.parse(result).transcript?.messages ?? [])
+        .filter(row => JSON.stringify(row.content).includes(marker));
+    };
+
+    try {
+      const { runId } = await first.start({
+        sessionId: null, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: TEST_PRIMARY_BACKEND_ID },
+        instructions: 'Read the first page', permissionMode: 'read_only', retentionPolicy: 'resumable',
+        runClass: 'long_lived', ioMode: 'streaming',
+        requesterWorkAttributionV1: attribution, admittedAccountId: attribution.accountId,
+      });
+      await vi.waitFor(async () => {
+        expect((await readRetainedExecutionRunRecord(runId))?.state).toMatchObject({
+          turnInFlight: false, publishedTurn: { status: 'succeeded' }, latestToolResult: initialAnswer,
+        });
+      });
+      if (restart) {
+        await first.dispose('host_shutdown');
+        active = openHost();
+        await active.recoverRetainedRuns();
+      }
+
+      const input = { message: 'Read the next page', localInputId: 'next-page' };
+      await expect(active.send(runId, input)).resolves.toMatchObject({ ok: true });
+      const completed = await vi.waitFor(async () => {
+        const state = (await readRetainedExecutionRunRecord(runId))?.state;
+        expect(state).toMatchObject({ turnInFlight: false, latestToolResult: followUpAnswer,
+          inputTurns: { last: { state: 'completed', inputIds: [input.localInputId] } } });
+        return state?.publishedTurn?.turnId;
+      });
+      const rows = await readTranscript(runId, followUpAnswer);
+      expect(rows).toHaveLength(1);
+      expect(await readTranscript(runId, initialAnswer)).toHaveLength(1);
+
+      await expect(active.send(runId, input)).resolves.toMatchObject({ ok: true });
+      await vi.waitFor(async () => {
+        const state = (await readRetainedExecutionRunRecord(runId))?.state;
+        expect(state?.turnInFlight).toBe(false);
+        expect(state?.publishedTurn?.turnId).toBeDefined();
+        expect(state?.publishedTurn?.turnId).not.toBe(completed);
+      });
+      expect((await readTranscript(runId, followUpAnswer)).map(row => row.id)).toEqual(rows.map(row => row.id));
+    } finally {
+      await active.dispose();
+      if (active !== first) await first.dispose();
+    }
+  });
 
   it('publishes the retained text result that a detached Agent produces on each input', async () => {
     const replies = ['Previous reply', 'New reply'];

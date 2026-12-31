@@ -16,7 +16,7 @@ import {
 import { createExecutionRunResumeMaterialization, resumeBackendControllerForResumableRun, type ExecutionRunResumeMaterializationHooks } from './resumeBackendController';
 import type { ACPMessageData, ACPProvider } from '@/api/session/sessionMessageTypes';
 import type { StreamedTranscriptWriterSession } from '@/api/session/streamedTranscriptWriter';
-import type { DetachedExecutionRunTranscriptChanged, ExecutionRunTranscriptPublisher } from './executionRunTranscriptPublisher';
+import type { ReadDetachedExecutionRunTranscriptPublisher, ExecutionRunTranscriptPublisher } from './executionRunTranscriptPublisher';
 import type { ExecutionRunHostRuntime } from './executionRunHostRuntime';
 import type { RegisterExecutionRunOccurrence } from './runOccurrenceWitness';
 import type { ExecutionRunPermissionRequestStoreProvider } from './executionRunPermissionResponseTarget';
@@ -45,8 +45,7 @@ export type ExecutionRunEnsureResult =
 
 export async function ensureExecutionRun(args: Readonly<{
   runId: string;
-  installedAccountId?: string;
-  onDetachedRunTranscriptChanged?: DetachedExecutionRunTranscriptChanged;
+  readDetachedTranscriptPublisher?: ReadDetachedExecutionRunTranscriptPublisher;
   params: Readonly<{
     projectLaunchContext?: import('@/agent/runtime/registry/engineRegistryTypes').ExecutionRunProjectLaunchContext;
     actionInvocation?: ExecutionRunState['actionInvocation'];
@@ -383,8 +382,7 @@ export async function ensureExecutionRun(args: Readonly<{
   const resumed = await resumeBackendControllerForResumableRun({
     runId: args.runId,
     run,
-    installedAccountId: args.installedAccountId,
-    onDetachedRunTranscriptChanged: args.onDetachedRunTranscriptChanged,
+    readDetachedTranscriptPublisher: args.readDetachedTranscriptPublisher,
     runs: args.runs,
     controllers: args.controllers,
     budgetRegistry: args.budgetRegistry,

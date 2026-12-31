@@ -30,7 +30,7 @@ import {
 import type { AgentStateResponseTargetHandler } from '@/agent/permissions/agentStateRequestStore';
 import { resolveExecutionRunIntentProfile, resolveExecutionRunIntentProfileFromCatalog, type ExecutionRunProfileContributionCatalog } from '@/agent/executionRuns/profiles/intentRegistry';
 import type { ExecutionRunTranscriptPublisher } from '../executionRunTranscriptPublisher';
-import { isExecutionRunTranscriptCustodyError } from '../executionRunTranscriptPublisher';
+import { detachedExecutionRunAnswerId, isExecutionRunTranscriptCustodyError } from '../executionRunTranscriptPublisher';
 import { isExecutionRunControllerCurrent, settleExecutionRunController } from '../settleExecutionRunController';
 import { createExecutionRunDiagnosticError, createExecutionRunRefusedToolDiagnostic, ExecutionRunTurnCancelledError, projectExecutionRunError, readExecutionRunRefusedTool } from '../errors';
 import { buildExecutionRunResultContractPrompt } from '@happier-dev/protocol/execution/runs/resultContract';
@@ -40,7 +40,7 @@ import { publishExecutionRunTurn } from '../publishExecutionRunTurn';
 import type { ReviewRunCommentService } from '@/agent/executionRuns/profiles/review/reviewComments';
 import { readRuntimeTurnFailureAlreadySurfacedEvent } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import { resolveExecutionRunInputAuthority } from '@/agent/executionRuns/policy/executionRunPermissionDecision';
-import { projectExecutionRunInputTurn } from '../runOccurrenceWitness';
+import { projectExecutionRunInputTurn, readExecutionRunInputOccurrenceId } from '../runOccurrenceWitness';
 import { readExecutionRunTurnResult, readUnfinishedExecutionRunTurnResult } from '../turnResult';
 import { logger } from '@/ui/logger';
 import type { createDirectCredentialWithdrawalError } from '@/session/services/sessionTeamCredentialLaunchError';
@@ -562,7 +562,9 @@ export async function sendBackendLongLivedRun(args: Readonly<{
         Boolean(ctrl2.streamWriter) && ctrl2.sidechainStreamBuffer.trim().length > 0;
       // The retained Session may have written this turn's answer already.
       if (!structuredPublished && !streamed && !observedTurn?.committedResultLocalId && rawText.length > 0) {
-        const localId = randomUUID();
+        const localId = run.sessionId === null
+          ? detachedExecutionRunAnswerId(nativeInputId ?? undefined, readExecutionRunInputOccurrenceId(ctrl2), completedTurnId)
+          : randomUUID();
         // The retained Session may finish this turn later. It finds the answer noted here and doesn't write it again.
         const completedTurn = ctrl2.lastInputTurn;
         const openTurn = ctrl2.currentInputTurn;

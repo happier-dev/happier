@@ -124,7 +124,7 @@ import {
   type ExecutionRunState,
 } from './executionRunTypes';
 import { reviewScopeForInput } from '@happier-dev/protocol/reviews/reviewEngines';
-import type { ExecutionRunProfilePrepareStartParams, ExecutionRunStructuredMeta } from '@/agent/executionRuns/profiles/ExecutionRunIntentProfile';
+import type { ExecutionRunIntentProfile, ExecutionRunProfilePrepareStartParams, ExecutionRunStructuredMeta } from '@/agent/executionRuns/profiles/ExecutionRunIntentProfile';
 import type { ExecutionRunBackendStartContext } from '@/agent/executionRuns/registry/executionRunBackendTypes';
 import type { ExecutionRunBackendController, ExecutionRunController } from '@/agent/executionRuns/controllers/types';
 import { readBackendResumableRuntimeId } from '@/agent/executionRuns/controllers/types';
@@ -184,6 +184,7 @@ import { createNativeProcessCustodyForHost } from '@/plugins/runtime/invocation/
 import {
   createExecutionRunOccurrenceWitnessRegistry,
   projectExecutionRunInputTurns,
+  readExecutionRunInputOccurrenceId,
   type ExecutionRunOccurrenceWitnessReaderV1,
   type RegisterExecutionRunOccurrence,
 } from './runOccurrenceWitness';
@@ -200,7 +201,7 @@ import { createRuntimeFailureTranscriptProjector } from '@/agent/runtime/session
 import { commitRuntimeTurnCancellationMarker, commitRuntimeTurnFailureMarker, projectRuntimeTranscriptEvent } from '@/agent/runtime/session/transcripts/projectRuntimeTranscriptEvent';
 import { isSessionScopedRuntimeTranscriptEvent } from '@happier-dev/agent-session-host/runtimeTranscriptScope';
 import { buildExecutionRunResultContractPrompt } from '@happier-dev/protocol/execution/runs/resultContract';
-import { projectExecutionRunTranscriptBody } from './sidechainStreamText';
+import { projectExecutionRunTranscriptBody, resolveExecutionRunPageOutput } from './sidechainStreamText';
 import {
   acknowledgeExecutionRunWorkerUpdate,
   deleteRetainedExecutionRunHistory,
@@ -225,7 +226,7 @@ import type {
 import { deriveExecutionRunIdFromActionRequestId, omitExecutionRunRoleCompositionContext, projectExistingExecutionRunStartResult, resolveExecutionRunNotifyParent, startExecutionRun } from './startExecutionRun';
 import { cancelCurrentExecutionRunTurn } from './cancelCurrentExecutionRunTurn';
 import type { DetachedExecutionRunTranscriptChanged, ExecutionRunTranscriptPublisher } from './executionRunTranscriptPublisher';
-import { buildExecutionRunTranscriptCall, buildRetainedExecutionRunTranscriptResult, shouldPublishExecutionRunTranscriptMarker } from './executionRunTranscriptPublisher';
+import { buildExecutionRunTranscriptCall, buildRetainedExecutionRunTranscriptResult, createDetachedExecutionRunTranscriptPublisher, detachedExecutionRunAnswerId, shouldPublishExecutionRunTranscriptMarker } from './executionRunTranscriptPublisher';
 import { readNativeRuntimeActivity } from '@/agent/runtime/session/activity/createHostRuntimeActivityProjection';
 import { enqueueExecutionRunMarkerWrite, writeExecutionRunActivityMarker, type ExecutionRunActivityMarkerOptions } from './activityMarkers';
 import type { ExecutionRunHostBridgeContract, ExecutionRunHostDisposeReason, ExecutionRunIngressStartParams, ExecutionRunRequestedStartParams, ExecutionRunStartCaller } from './executionRunBridgeContract';
@@ -726,6 +727,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   private workerUpdateAcknowledgements: Promise<void> = Promise.resolve();
   private readonly getPermissionRequestStore: ExecutionRunPermissionRequestStoreProvider | null;
   private readonly runs = new Map<string, ExecutionRunState>();
+  private readonly detachedTranscriptPublishers = new Map<string, ExecutionRunTranscriptPublisher>();
   private readonly unsubscribeRetainedRunExpiry: () => void;
   private readonly unsubscribeHomeConnection: (() => void) | undefined;
   /** The Home refused this process's sign-in for good, so a finished answer has no receipt to wait for. */
@@ -1263,7 +1265,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       const published = !cancelled && await publishExecutionRunTurn({
         ...turn, runId, controller, runs: this.runs, controllers: this.controllers,
         profileCatalog: controller.profileCatalog ?? this.executionRunProfileCatalog,
-        parentProvider: this.parentProvider, sendAcp: this.sendAcp,
+        parentProvider: this.parentProvider, sendAcp: this.readRunTranscriptPublisher(runId),
         ...(failure ? { diagnostic: failure.diagnostic } : {}),
         onPublicStateUpdated: id => this.emitPublicStateUpdated(id),
       });
@@ -1271,8 +1273,12 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       if (published || current?.status !== 'running' || !isExecutionRunControllerCurrent({ runId, controller, controllers: this.controllers })) return;
       const report = redactTranscriptSecrets(turn.rawText.trim());
       if (report) {
-        await this.sendAcp(this.parentProvider, { type: 'message', message: report, sidechainId: current.sidechainId },
-          { meta: { runtimeTurnId: turn.turnId } });
+        await this.readRunTranscriptPublisher(runId)(this.parentProvider, {
+          type: 'message', message: report, sidechainId: current.sidechainId,
+        }, {
+          localId: detachedExecutionRunAnswerId(turn.inputIds?.at(-1), readExecutionRunInputOccurrenceId(controller), turn.turnId),
+          meta: { runtimeTurnId: turn.turnId },
+        });
       }
       if (failure) {
         const error = projectExecutionRunError(createExecutionRunDiagnosticError(
@@ -3289,6 +3295,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
 
   private removeRunProjection(runId: string): void {
     this.runs.delete(runId);
+    this.detachedTranscriptPublishers.delete(runId);
     this.runTranscriptSecrets.delete(runId);
     this.runTranscriptTargets.delete(runId);
     this.terminalMarkerWritePromises.delete(runId);
@@ -3410,7 +3417,10 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       },
     });
     if (record === 'unavailable') {
-      if (!this.controllers.has(runId)) this.runs.delete(runId);
+      if (!this.controllers.has(runId)) {
+        this.runs.delete(runId);
+        this.detachedTranscriptPublishers.delete(runId);
+      }
     } else if (record) {
       await this.settleRecoveredRunRequests(record.state);
     }
@@ -3546,7 +3556,10 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     if (this.controllers.has(runId) || this.restoredRunWaits.has(runId)) return;
     // A live foreign owner may have resumed a previously recovered terminal Run.
     if (record.state.status === 'running' && !restingWithoutHost) {
-      if (record.ownerPid !== process.pid) this.runs.delete(runId);
+      if (record.ownerPid !== process.pid) {
+        this.runs.delete(runId);
+        this.detachedTranscriptPublishers.delete(runId);
+      }
       return;
     }
     // The record carries no setup operation and no usage; a Run that waited for Project setup stays listed after it ends,
@@ -4567,6 +4580,30 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     return await this.startWithRetainedRuntime({ ...params, requestedBy }, undefined, undefined, startCaller);
   }
 
+  private readDetachedTranscriptPublisher(
+    run: ExecutionRunState,
+    profile?: ExecutionRunIntentProfile,
+    launch?: ExecutionRunProjectLaunchContext,
+  ): ExecutionRunTranscriptPublisher | undefined {
+    if (run.sessionId !== null) return undefined;
+    const existing = this.detachedTranscriptPublishers.get(run.runId);
+    if (existing) return existing;
+    const admittedProfile = profile ?? resolveExecutionRunIntentProfileFromCatalog(
+      this.readRunProfileCatalog(run.runId), run.intent, run.profileId, run.profileSourceCustody,
+    );
+    if (!resolveExecutionRunPageOutput(admittedProfile, run).journalsDetached) return undefined;
+    const publish = createDetachedExecutionRunTranscriptPublisher(run.runId, run.sidechainId, {
+      run, launch, installedAccountId: this.runtimeAccountId, onTranscriptChanged: this.onDetachedRunTranscriptChanged,
+    });
+    this.detachedTranscriptPublishers.set(run.runId, publish);
+    return publish;
+  }
+
+  private readRunTranscriptPublisher(runId: string): ExecutionRunTranscriptPublisher {
+    const run = this.runs.get(runId);
+    return (run && this.readDetachedTranscriptPublisher(run)) ?? this.sendAcp;
+  }
+
   /** The Run's store, created once; a start binds the store its launch already registered into. */
   private readRunTranscriptSecrets(runId: string, startStore?: Map<string, number>): Map<string, number> {
     let secrets = this.runTranscriptSecrets.get(runId);
@@ -4983,7 +5020,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         admitStart: admitStart ? runId => admitStart(runId, preparedParams) : undefined,
         onUncreatedRunStartEnded: settleWorker,
         runtimeAccountId: this.runtimeAccountId,
-        onDetachedRunTranscriptChanged: this.onDetachedRunTranscriptChanged,
+        readDetachedTranscriptPublisher: this.readDetachedTranscriptPublisher.bind(this),
         requestedByOwner: requestedBy === 'account_owner',
         recoverRetainedRun: retained ? undefined : async runId => {
           if (runId !== recoveredRunId) await this.recoverRetainedRun(runId);
@@ -5339,7 +5376,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       controllers: this.controllers,
       runs: this.runs,
       installedAccountId: this.runtimeAccountId,
-      sendAcp: this.sendAcp,
+      sendAcp: this.readRunTranscriptPublisher(runId),
       parentProvider: this.parentProvider,
       getNowMs: this.getNowMs,
       boundedTimeoutMs: this.resolveBoundedTimeoutMs(args.params),
@@ -5748,7 +5785,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         runId, controller, error, { priorStatus: run.status, retryable },
       ),
       finishRun: this.finishRun.bind(this),
-      sendAcp: this.sendAcp,
+      sendAcp: (provider, body, options) => this.readRunTranscriptPublisher(runId)(provider, body, options),
       parentProvider: this.parentProvider,
       writeActivityMarker: this.writeActivityMarker.bind(this),
       ...(run.sessionId === null && run.retentionPolicy === 'resumable' ? {
@@ -5852,8 +5889,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     try {
       const ensured = await ensureExecutionRun({
         runId,
-        installedAccountId: this.runtimeAccountId,
-        onDetachedRunTranscriptChanged: this.onDetachedRunTranscriptChanged,
+        readDetachedTranscriptPublisher: this.readDetachedTranscriptPublisher.bind(this),
         params,
         runs: this.runs,
         controllers: this.controllers,
@@ -6640,7 +6676,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       };
     }
     try {
-      await this.sendAcp(this.parentProvider, {
+      await this.readRunTranscriptPublisher(runId)(this.parentProvider, {
         type: 'permission-response',
         permissionId: params.requestId,
         approved: params.approved,
@@ -7021,7 +7057,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
               try { await publishExecutionRunTurn({ runId: id, turnId: inputId ?? `review-narration-failed:${id}`, ...(inputId ? { inputIds: [inputId] } : {}),
                 rawText: '', finishedAtMs: this.getNowMs(), diagnostic: { code, message }, controller,
                 controllers: this.controllers, runs: this.runs, profileCatalog: publication.profileCatalog,
-                sendAcp: this.sendAcp, parentProvider: this.parentProvider,
+                sendAcp: this.readRunTranscriptPublisher(id), parentProvider: this.parentProvider,
                 reviewComments: this.reviewComments,
                 onPublicStateUpdated: (updatedId) => this.emitPublicStateUpdated(updatedId) });
               } finally { await publication.release?.(); }

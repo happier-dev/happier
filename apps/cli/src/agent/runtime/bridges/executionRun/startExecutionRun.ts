@@ -113,8 +113,8 @@ import { resolveExecutionRunRuntimeSettings } from './runtimeSettings';
 import { executionRunPermissionIntentV1 as permissionMode } from '@happier-dev/protocol/actions/executionRunActionPermissionMode';
 import { resolveExecutionRunInputAuthority } from '@/agent/executionRuns/policy/executionRunPermissionDecision';
 import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
-import type { DetachedExecutionRunTranscriptChanged, ExecutionRunTranscriptPublisher } from './executionRunTranscriptPublisher';
-import { createDetachedExecutionRunTranscriptPublisher, buildExecutionRunTranscriptCall, shouldPublishExecutionRunTranscriptMarker } from './executionRunTranscriptPublisher';
+import type { ReadDetachedExecutionRunTranscriptPublisher, ExecutionRunTranscriptPublisher } from './executionRunTranscriptPublisher';
+import { buildExecutionRunTranscriptCall, shouldPublishExecutionRunTranscriptMarker } from './executionRunTranscriptPublisher';
 import { isExecutionRunControllerCurrent, settleExecutionRunController } from './settleExecutionRunController';
 import { createExactTurnUsageAccumulator } from '@/usage/exactTurnUsage';
 import { usesExecutionRunProviderModel, readExecutionRunOfferedModel, readExecutionRunSelectedModelStructuredOutputSupport } from './structuredOutputAdmission';
@@ -449,7 +449,7 @@ type StartExecutionRunArgs = Readonly<{
   }>) => Promise<SessionInputAdmissionResultV1>;
   voiceAgentManager: VoiceAgentManager;
   onPublicStateUpdated?: NotifyExecutionRunPublicStateUpdate;
-  onDetachedRunTranscriptChanged?: DetachedExecutionRunTranscriptChanged;
+  readDetachedTranscriptPublisher?: ReadDetachedExecutionRunTranscriptPublisher;
   /**
    * Attach this exact retained Run occurrence to canonical target-aware Session
    * input. The bridge owns the composition; start only knows when a retained
@@ -960,14 +960,6 @@ async function startAdmittedExecutionRunInWorkspace(
   const controllerOccurrenceId = randomUUID();
   const callId = formatExecutionRunTranscriptCallId(args.params.intent, randomUUID());
   const sidechainId = callId;
-  const publishDetachedRunTranscript = pageOutput.journalsDetached
-    ? createDetachedExecutionRunTranscriptPublisher(runId, sidechainId, {
-        run: { ...args.params, executionAuthorization },
-        launch: args.params.projectLaunchContext,
-        installedAccountId: args.runtimeAccountId,
-        onTranscriptChanged: args.onDetachedRunTranscriptChanged,
-      }) : undefined;
-  const sendAcp: ExecutionRunTranscriptPublisher = publishDetachedRunTranscript ?? (pageOutput.writesSteps ? args.sendAcp : async () => {});
   const requestedConfiguration = projectExecutionRunRequestedConfiguration({
     modelId: args.params.teamCredentialModel?.modelId ?? args.params.modelSelection?.modelId ?? args.params.modelId,
     sessionConfigOptionOverrides: args.params.sessionConfigOptionOverrides,
@@ -1156,6 +1148,10 @@ async function startAdmittedExecutionRunInWorkspace(
       startedAtMs,
       resumeHandle: null,
     });
+    const publishDetachedRunTranscript = args.readDetachedTranscriptPublisher?.(
+      args.runs.get(runId)!, profile, args.params.projectLaunchContext,
+    );
+    const sendAcp: ExecutionRunTranscriptPublisher = publishDetachedRunTranscript ?? (pageOutput.writesSteps ? args.sendAcp : async () => {});
     args.onPublicStateUpdated?.(runId);
 
     // Checkpoint the admitted launch and publish its machine marker before provider effects.

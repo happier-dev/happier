@@ -17,6 +17,7 @@ import { ScmDiffSummaryResultErrorCodeSchema, ScmDiffSummaryPublicationReceiptSc
 import { readReviewNarration } from '@/agent/executionRuns/profiles/review/reviewWalkthroughTurn';
 import { readScmDiffSummaryIntent } from './kinds/scmDiffSummary/readScmDiffSummaryIntent';
 import { buildExecutionRunProfileStartParams } from './profileStart';
+import { detachedExecutionRunAnswerId } from './executionRunTranscriptPublisher';
 import { readExecutionRunInputOccurrenceId } from './runOccurrenceWitness';
 import type { AgentRuntimeDiagnosticDataV1 } from '@happier-dev/protocol/runtime/agentRuntimeDiagnosticV1';
 import { createExecutionRunDiagnosticError, projectExecutionRunError, readExecutionRunErrorMessage } from './errors';
@@ -129,11 +130,16 @@ export async function publishExecutionRunTurn(args: Readonly<{
   if (profile.transcriptMaterialization !== 'none' && completion.transcriptMaterialization !== 'none' && !answerAlreadyCommitted) {
     await args.sendAcp(args.parentProvider, {
       type: 'message', message: completion.summary, sidechainId: run.sidechainId,
-    }, { meta: {
-      ...(!args.started ? { runtimeTurnId: args.turnId } : {}),
-      ...(completion.toolResultMeta ?? {}),
-      ...(completion.structuredMeta ? { happier: completion.structuredMeta } : {}),
-    } });
+    }, {
+      ...(run.sessionId === null && !args.started ? {
+        localId: detachedExecutionRunAnswerId(params.inputIds?.at(-1), readExecutionRunInputOccurrenceId(args.controller), args.turnId),
+      } : {}),
+      meta: {
+        ...(!args.started ? { runtimeTurnId: args.turnId } : {}),
+        ...(completion.toolResultMeta ?? {}),
+        ...(completion.structuredMeta ? { happier: completion.structuredMeta } : {}),
+      },
+    });
   }
   const latest = args.runs.get(args.runId);
   if (!latest || latest.status !== 'running' || !current()) return false;

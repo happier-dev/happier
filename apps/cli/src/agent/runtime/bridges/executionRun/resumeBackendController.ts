@@ -19,7 +19,7 @@ import {
 } from '@/agent/executionRuns/profiles/intentRegistry';
 import { createExecutionRunSidechainStreamText, resolveExecutionRunPageOutput } from './sidechainStreamText';
 import { createStreamedTranscriptWriter, type StreamedTranscriptWriterSession } from '@/api/session/streamedTranscriptWriter';
-import { createDetachedExecutionRunTranscriptPublisher, type DetachedExecutionRunTranscriptChanged, type ExecutionRunTranscriptPublisher } from './executionRunTranscriptPublisher';
+import type { ReadDetachedExecutionRunTranscriptPublisher, ExecutionRunTranscriptPublisher } from './executionRunTranscriptPublisher';
 import type { ExecutionRunHostRuntime } from './executionRunHostRuntime';
 import type { ExecutionRunPermissionRequestStoreProvider } from './executionRunPermissionResponseTarget';
 import { cancelExecutionRunController, isExecutionRunControllerCurrent, settleExecutionRunController } from './settleExecutionRunController';
@@ -122,8 +122,7 @@ export function createExecutionRunResumeMaterialization(args: Readonly<{
 export async function resumeBackendControllerForResumableRun(args: Readonly<{
   runId: string;
   run: ExecutionRunState;
-  installedAccountId?: string;
-  onDetachedRunTranscriptChanged?: DetachedExecutionRunTranscriptChanged;
+  readDetachedTranscriptPublisher?: ReadDetachedExecutionRunTranscriptPublisher;
   runs: Map<string, ExecutionRunState>;
   controllers: Map<string, ExecutionRunController>;
   budgetRegistry: ExecutionBudgetRegistry | null;
@@ -234,11 +233,7 @@ export async function resumeBackendControllerForResumableRun(args: Readonly<{
     return resumeFailure(error, projectResumeFailure(error));
   }
   const pageOutput = resolveExecutionRunPageOutput(profile, args.run);
-  const publishDetachedRunTranscript = pageOutput.journalsDetached
-    ? createDetachedExecutionRunTranscriptPublisher(args.runId, args.run.sidechainId, {
-        run: args.run, launch: args.projectLaunchContext, installedAccountId: args.installedAccountId,
-        onTranscriptChanged: args.onDetachedRunTranscriptChanged,
-      }) : undefined;
+  const publishDetachedRunTranscript = args.readDetachedTranscriptPublisher?.(args.run, profile, args.projectLaunchContext);
   args.budgetRegistry?.tryAcquireExecutionRun(args.runId, args.run.intent, args.run.requesterWorkAttributionV1);
 
   let backend: ExecutionRunHostRuntime;
