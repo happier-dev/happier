@@ -29,7 +29,10 @@ export type RunBrowserFilm = RunFilmFailure | Readonly<{
   chapters: readonly BrowserRecordingActionChapterV1[];
   discard(): Promise<void>;
 }>;
-export type RunBrowserFilmHandle = Readonly<{ finish(): Promise<RunBrowserFilm> }>;
+export type RunBrowserFilmHandle = Readonly<{
+  finish(): Promise<RunBrowserFilm>;
+  discard(): Promise<void>;
+}>;
 
 export type BrowserRecordingRoutes = Readonly<{
   beginRunFilm?(start: DaemonBrowserRecordingStartInputV1, requesterAccountId: string): Promise<RunBrowserFilmHandle>;
@@ -76,7 +79,7 @@ export function createBrowserRecordingRoutes(input: Readonly<{
 
     async beginRunFilm(start, requesterAccountId) {
       const started = await startRecording(start, undefined, requesterAccountId);
-      if (started.status !== 'started') return { finish: async () => captureUnavailable };
+      if (started.status !== 'started') return { finish: async () => captureUnavailable, discard: async () => {} };
       const { recordingId } = started.recording;
       const finish = async (): Promise<RunBrowserFilm> => {
         const result = await input.service.stopRecording({ recordingId, automatic: true });
@@ -88,7 +91,9 @@ export function createBrowserRecordingRoutes(input: Readonly<{
         return { kind: 'captured', recordingId, path: storage.path, mime: recording.mimeType,
           chapters: recording.actionChapters, discard: () => input.service.discardStorageRecording({ recordingId }) };
       };
-      return { finish };
+      return { finish, discard: async () => {
+        await input.service.cancelRecording({ recordingId, reason: 'user_discarded' });
+      } };
     },
 
     async stopRecording(rawStopInput, context) {

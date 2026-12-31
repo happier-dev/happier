@@ -110,6 +110,9 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
     })({ machineId: 'machine' });
     let beforeSaveRecording: (() => void) | undefined;
     let finishFilm: (() => Promise<{ kind: 'unavailable'; reason: 'capture_unavailable' }>) | undefined;
+    let discardFilm: () => Promise<void> = async () => {};
+    let keepPassedTestFilms = false;
+    const publishedFilms: boolean[] = [];
     let retainedRecording: Recording | undefined;
     let observeRecording = false;
     const start = async () => {
@@ -123,7 +126,7 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
           return writeReviewedHar({ ...review, rootPath: root, signal: context.signal });
         } });
       return { runtime: { ...runtime, requestRules: runtime.requestRules }, execute: createBrowserDaemonRuntimeActionExecutor({ control, featureGate: { isEnabled: () => true, refresh: async () => {} },
-        resolveRunFilmRecorder: () => finishFilm && (async () => ({ finish: finishFilm! })) }) };
+        resolveRunFilmRecorder: () => finishFilm && (async () => ({ finish: finishFilm!, discard: discardFilm })) }) };
     };
     let { runtime, execute } = await start();
     const rules = { v: 1, services: [{ id: 'outside', name: 'Payments', mode: 'answers', origins: [address], answers: [
@@ -182,7 +185,10 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
     let verifyMiss = false;
     const agentInputs: string[] = [];
     const coordinator = (s: WorkflowCoordinatorStore = store, rootInvocationRecordId?: string, observeApproval?: NonNullable<Parameters<typeof createWorkflowCoordinator>[0]['action']>['observeApproval'], retainAnswerRecording?: (recording: Recording) => void) => createWorkflowCoordinator({
-      ...(finishFilm ? { publishTestFilm: async () => {} } : {}),
+      ...(finishFilm ? {
+        keepPassedTestFilms,
+        publishTestFilm: async ({ keep }) => { publishedFilms.push(keep); },
+      } : {}),
       store: s, rootInvocationRecordId, retainAnswerRecording, browserAccountId: approvalDeps ? 'account' : 'workflow-requester',
       onInvocationSettled: async ({ invocation }) => {
         if (verifyMiss && invocation.blockId === 'firstOpen') {
@@ -245,7 +251,12 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
       beforeSaveRecording: (before: () => void) => { beforeSaveRecording = before; },
       observeRecording: () => { observeRecording = true; },
       recording: () => retainedRecording,
-      recordFilms: (finish: NonNullable<typeof finishFilm>) => { finishFilm = finish; },
+      publishedFilms,
+      recordFilms: (finish: NonNullable<typeof finishFilm>, discard: typeof discardFilm, keep = false) => {
+        finishFilm = finish;
+        discardFilm = discard;
+        keepPassedTestFilms = keep;
+      },
       beforeOpenView: (inspect: NonNullable<typeof beforeOpen>) => { beforeOpen = inspect; }, inspectOpenView: (inspect: NonNullable<typeof inspectView>) => { inspectView = inspect; }, requestMissing, missDuringNextList: (path = '/missing-image') => { missesOnList.push(path); }, readBody, expectMissBeforeQuestion: () => { verifyMiss = true; }, leaked, get execute() { return execute; }, get runtime() { return runtime; }, rules, open, set, wait, msg, leaf, sent, store, coordinator, accept, answer, def, rows, childRef, address,
       restart: async () => { await runtime.dispose?.(); ({ runtime, execute } = await start()); },
       close: async () => { await runtime.dispose?.(); await new Promise<void>(r => sealed.close(() => r())); vi.unstubAllEnvs(); await rm(root, { recursive: true, force: true }); } };
@@ -1155,7 +1166,7 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
             await new Promise(resolve => setTimeout(resolve, 1_000));
             finishedFilms.push('film');
             return { kind: 'unavailable', reason: 'capture_unavailable' };
-          });
+          }, async () => {}, true);
         }
         const open = t.open();
         const target = (path: string) => ({ ...open.target, url: t.address + '/profile/' + path });
@@ -1251,6 +1262,78 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
         if (prepared) expect(t.leaked).toEqual([]);
       } finally { await t.close(); }
     });
+
+  it('discards each passing unwrapped test film before the next Browser opens', async () => {
+    const t = await setup();
+    try {
+      const browser = automaticBrowserActions(t);
+      const child = t.def([browser.open, browser.list], { purpose: 'test' });
+      const sibling = { id: randomUUID(), definition: child };
+      const definition = t.def([
+        { kind: 'workflow', id: 'first', workflowRef: t.childRef, input: {} },
+        { kind: 'workflow', id: 'second', workflowRef: sibling.id, input: {} },
+      ], { purpose: 'suite' });
+      const films: string[] = [];
+      t.recordFilms(async () => {
+        films.push('finish');
+        return { kind: 'unavailable', reason: 'capture_unavailable' };
+      }, async () => { films.push('discard'); });
+      let previousBrowser: string | undefined;
+      t.beforeOpenView(async () => {
+        if (previousBrowser) expect(t.runtime.adapter.listViews?.(previousBrowser)).toEqual([]);
+      });
+      t.inspectOpenView(async browserId => { previousBrowser = browserId; });
+      const accepted = await t.accept(definition, child, sibling);
+      const result = await t.coordinator().run({ ...accepted, runId: randomUUID(), observesRunFromStart: true });
+      expect(result.state).toBe('succeeded');
+      expect(films).toEqual(['discard', 'discard']);
+      expect(t.publishedFilms).toEqual([false, false]);
+    } finally { await t.close(); }
+  });
+
+  it.each(['passed', 'failed', 'kept', 'pending rules', 'wrapped after failure', 'resumed'] as const)(
+    'settles a Browser film with the test verdict (%s)', async scenario => {
+      const t = await setup();
+      try {
+        const browser = automaticBrowserActions(t);
+        const failure: WorkflowActionLeafV1 = { ...browser.open, id: 'failedOpen',
+          input: { ...browser.open.input, profileId: { kind: 'literal', value: 'film-missing-profile' } } };
+        const child = t.def([
+          ...(scenario === 'resumed' ? [t.wait] : []),
+          ...(scenario === 'pending rules' ? [browser.set] : []),
+          browser.open, browser.list,
+          ...(scenario === 'failed' ? [failure] : []),
+        ], { purpose: 'test' });
+        const wrapped = scenario === 'wrapped after failure';
+        const definition = wrapped ? t.def([{
+          kind: 'group', id: 'wrapper', body: [
+            { kind: 'workflow', id: 'member', workflowRef: t.childRef, input: {}, onFailure: { then: 'continue' } },
+          ], always: [failure],
+        }], { purpose: 'suite' }) : child;
+        const films: string[] = [];
+        t.recordFilms(async () => {
+          films.push('finish');
+          return { kind: 'unavailable', reason: 'capture_unavailable' };
+        }, async () => { films.push('discard'); }, scenario === 'kept');
+        const accepted = await t.accept(definition, wrapped ? child : undefined);
+        const run = { ...accepted, runId: randomUUID(), observesRunFromStart: true };
+        let result = await t.coordinator().run(run);
+        if (scenario === 'resumed') {
+          expect(result.state).toBe('waiting_for_review');
+          expect(films).toEqual([]);
+          expect(t.publishedFilms.splice(0)).toEqual([true]);
+          await t.answer();
+          result = await t.coordinator().run({ ...run, observesRunFromStart: false });
+        }
+        if (scenario === 'failed' || wrapped) {
+          expect(t.rows()).toContainEqual(['failedOpen', 'failed', 'profile_policy_denied']);
+        }
+        if (!wrapped) expect(result.state).toBe(scenario === 'failed' ? 'failed' : 'succeeded');
+        expect(films).toEqual([scenario === 'passed' ? 'discard' : 'finish']);
+        expect(t.publishedFilms).toEqual([scenario === 'failed' || wrapped || scenario === 'kept']);
+      } finally { await t.close(); }
+    },
+  );
 
   it('reports an occupied suite sign-in as Not set up for the competing saved test', async () => {
     const t = await setup();

@@ -360,7 +360,10 @@ async function executeBrowserControlAction(
       captureKind: 'cdpScreencast', fidelity: 'cdp', navigationGeneration: view.navigationGeneration ?? 0,
       mimeType: RECORDING_VIDEO_MIME_TYPE, retentionClass: 'preSend',
     }, film.requesterAccountId)).catch(() => undefined);
-    film.retainFinish(async () => (await handle)?.finish() ?? { kind: 'unavailable', reason: 'capture_unavailable' });
+    film.retainFinish({
+      finish: async () => (await handle)?.finish() ?? { kind: 'unavailable', reason: 'capture_unavailable' },
+      discard: async () => (await handle)?.discard(),
+    });
     return result;
   });
   automatic.pendingOpens.add(pending);

@@ -42,3 +42,22 @@ it.each(['saved', 'quota_exceeded'] as const)('publishes the retained capture as
     } else expect(writes).toHaveLength(2);
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
+
+it('publishes dropped/passed when the recorder discarded the test capture', async () => {
+  const binding = { v: 1, purpose: 'invocation_film', accountId: 'requester', runId: 'run',
+    recordId: '2a43c257-b58f-4fa9-9ff6-933c4be8035c' } as const;
+  const crypto = { mode: 'plain' } as const;
+  const writes: Parameters<WorkflowRunStorageClient['writeFilm']>[] = [];
+  await publisher.publishWorkflowTestFilm({
+    accountId: binding.accountId, runId: binding.runId, invocationId: binding.recordId, parentAttempt: 1, crypto,
+    writeFilm: async (...args) => { writes.push(args); return 'saved'; },
+    keep: false,
+    capture: Promise.resolve({ kind: 'unavailable', reason: 'capture_unavailable' }),
+  });
+  const [, [, dropped, bytes]] = writes;
+  expect(dropped.previousEnvelope).toBe(writes[0][1].filmEnvelope);
+  expect(openWorkflowInvocationFilmStoredEnvelopeV1({ ...crypto, binding,
+    envelope: parseWorkflowStoredContentEnvelopeV1(dropped.filmEnvelope) }))
+    .toMatchObject({ kind: 'available', content: { status: 'dropped', reason: 'passed' } });
+  expect(bytes).toBeUndefined();
+});

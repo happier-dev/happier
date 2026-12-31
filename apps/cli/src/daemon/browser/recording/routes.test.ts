@@ -1,6 +1,9 @@
+import { EventEmitter } from 'node:events';
+import { writeFileSync } from 'node:fs';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { PassThrough } from 'node:stream';
 import type {
   BrowserEvidenceSessionMediaReferenceV1,
   BrowserRecordingCapabilities,
@@ -88,6 +91,62 @@ describe('browser recording daemon routes', () => {
       expect(service.readRetainedCaptureForRequester(film.recordingId, 'installed-account')).toBeNull();
       expect(await readFile(film.path)).toEqual(bytes);
       await film.discard();
+      await expect(readFile(path)).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      await service.dispose();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('discards an active Run film by stopping capture and canceling its encoder', async () => {
+    const { createMachineLiveStreamCaptureRegistry } = await import('../../peer/mediation/stream/captureRegistry');
+    const { createFfmpegBrowserRecordingStreamFrameEncoderFactory } = await import('../../recording/ffmpegStreamEncoder');
+    const { createBrowserRecordingStreamFrameCaptureAdapter } = await import('../../recording/stream');
+    const { createBrowserRecordingDaemonService } = await import('./service');
+    const { createBrowserRecordingRoutes } = await import('./routes');
+    const directory = await mkdtemp(join(tmpdir(), 'happier-workflow-film-discard-'));
+    const start = { ...createStartInput(), recordingId: 'run_captured_film' };
+    const { sourceId, streamFamily } = start.captureSource;
+    const stopCapture = vi.fn(async () => {});
+    const registry = createMachineLiveStreamCaptureRegistry();
+    registry.register({
+      sourceId,
+      streamFamily,
+      capabilities: { v: 1, sourceId, sourceKind: 'simulator', supportedCodecs: ['h264.avcc'],
+        maxFramesPerSecond: 12, inputMode: 'none', sidebands: [], health: { status: 'available' } },
+      adapter: { start: async () => ({ ok: true, session: { stop: stopCapture } }) },
+    });
+    let path: string | undefined;
+    const child = Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(),
+      kill: vi.fn(() => {
+        queueMicrotask(() => child.emit('close', null, 'SIGKILL'));
+        return true;
+      }),
+    });
+    const encoderFactory = createFfmpegBrowserRecordingStreamFrameEncoderFactory({
+      workingDirectory: directory,
+      resolveFfmpegBinaryPath: async () => 'fixture-ffmpeg',
+      spawnFfmpeg: (_binary, args) => {
+        path = args.at(-1)!;
+        writeFileSync(path, 'partial output from encoder process');
+        queueMicrotask(() => child.emit('spawn'));
+        return child;
+      },
+    });
+    const service = createBrowserRecordingDaemonService({
+      captureAdapters: [createBrowserRecordingStreamFrameCaptureAdapter({ captureRegistry: registry, encoderFactory })],
+      mediaWriter: { persistRecording: async () => { throw new Error('Unexpected Session media save'); }, discardRecording: async () => {} },
+    });
+    try {
+      const routes = createBrowserRecordingRoutes({ service, resolveStartContext: () => ({ browserRecordingEnabled: true, recordingCapabilities }) });
+      const handle = await routes.beginRunFilm!(start, 'admitted-requester');
+      if (!path) throw new Error('Expected the encoder to create a partial recording');
+      await expect(readFile(path, 'utf8')).resolves.toBe('partial output from encoder process');
+      await handle.discard();
+      expect(stopCapture).toHaveBeenCalledOnce();
+      expect(child.kill).toHaveBeenCalledOnce();
+      expect(service.getRecordingStatus(start.recordingId)).toMatchObject({ status: 'discarded', outcomeReason: 'user_discarded' });
       await expect(readFile(path)).rejects.toMatchObject({ code: 'ENOENT' });
     } finally {
       await service.dispose();

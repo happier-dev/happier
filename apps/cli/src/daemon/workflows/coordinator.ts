@@ -1817,7 +1817,9 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
         // even when that input was the last leaf in the definition.
         assertWorkflowAbortSignal(runContext);
         if (seed && !await seed.readSelected()) throw new WorkflowExecutionSeedError('workflow_seed_cut_invalid');
-        const browserFailure = await settlePreparedBrowsers(browserRun);
+        const deferFilmSettlement = frontier.nextBlockOrdinal === 0 && observesRunFromStart !== false
+          && !seed && !definition.finalOutput && canDeferTestFilmSettlement(browserRun, deps);
+        const browserFailure = deferFilmSettlement ? undefined : await settlePreparedBrowsers(browserRun);
         const failure = settlePurposeFailure ? await settlePurposeFailure({ browserFailure }) : browserFailure;
         if (failure) return { state: 'failed', ...failure };
         if (definition.purpose) {
@@ -1845,6 +1847,7 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
           : createWorkflowFinalResult(selectedStep, selectedOutput, finalProducer, runId, reportText);
         const completedWithFailures = root.collectedFailures || await hasCurrentWorkflowFailure(context.runId, context.deps.store);
         fullyPassed = !completedWithFailures;
+        if (deferFilmSettlement) await settlePreparedBrowsers(browserRun, fullyPassed);
         if (recording && retainAnswerRecording && !completedWithFailures && !signal?.aborted) {
           retainAnswerRecording(recording);
           handedOverRecording = true;
@@ -2003,11 +2006,11 @@ function createWorkflowBrowserRun(invocationId: string, test?: WorkflowCoordinat
   const automatic: NonNullable<WorkflowBrowserActionContext['automaticBrowser']> = { pendingOpens: new Set() };
   const rulesFinishes: RetainedWorkflowBrowserRules = new Map();
   const film: {
-    finish?: () => TestFilmCapture;
+    handle?: Parameters<NonNullable<typeof automatic.film>['retainFinish']>[0];
     capture?: TestFilmCapture;
   } = {};
   if (test?.publishTestFilm && test.browserAccountId) {
-    automatic.film = { requesterAccountId: test.browserAccountId, retainFinish: finish => { film.finish = finish; } };
+    automatic.film = { requesterAccountId: test.browserAccountId, retainFinish: handle => { film.handle = handle; } };
   }
   return { invocationId, automatic, rulesFinishes, film };
 }
@@ -2024,7 +2027,12 @@ function readSuiteTestFilmSink(context: ExecutionContext, parentKey: string | un
   return sink && sink.parentKey === parentKey && sink.blockId === blockId ? sink.retain : undefined;
 }
 
-async function settlePreparedBrowsers(browser: ExecutionContext['browserRun']) {
+function canDeferTestFilmSettlement(browser: ExecutionContext['browserRun'], deps: WorkflowCoordinatorDependencies) {
+  // A deferred rule result can still change the verdict, so it must settle first.
+  return browser.film.handle !== undefined && deps.keepPassedTestFilms !== true && browser.rulesFinishes.size === 0;
+}
+
+async function settlePreparedBrowsers(browser: ExecutionContext['browserRun'], discardFilm = false) {
   const finish = browser.automatic.finish;
   browser.automatic.finish = undefined;
   if (finish) {
@@ -2033,10 +2041,16 @@ async function settlePreparedBrowsers(browser: ExecutionContext['browserRun']) {
       try { await finish(); }
       catch { logger.warn('[workflows] Automatic Browser cleanup failed.'); }
     };
-    if (browser.film.finish) {
-      // The capture source stays alive until Recorder has saved its final frames.
-      browser.film.capture = Promise.resolve().then(browser.film.finish).catch(() => unavailableTestFilm);
-      await browser.film.capture;
+    const film = browser.film.handle;
+    if (film) {
+      if (discardFilm) {
+        try { await film.discard(); }
+        catch { logger.warn('[workflows] Local test film cleanup failed.'); }
+      } else {
+        // The capture source stays alive until Recorder has saved its final frames.
+        browser.film.capture = Promise.resolve().then(film.finish).catch(() => unavailableTestFilm);
+        await browser.film.capture;
+      }
     }
     // The next test can need this sign-in or this Browser place. Only the film's upload may outlast the test.
     await close();
@@ -5932,6 +5946,8 @@ async function executeWorkflowBlock(
     let finalContainer: WorkflowContainerProgressV1 | undefined;
     let browserFailure: Awaited<ReturnType<typeof settlePreparedBrowsers>>;
     let fullyPassed = false;
+    let deferFilmSettlement = false;
+    const retain = readSuiteTestFilmSink(context, parentKey, leaf.id);
     try {
       try {
         await executeWorkflowBody(childFrame, childContext, async () => {
@@ -5946,8 +5962,12 @@ async function executeWorkflowBlock(
               await context.deps.store.commitFact({ key, lifecycle: 'running', container });
             }
           }
+        }).then(() => {
+          deferFilmSettlement = ownBrowser && nextBlockOrdinal === 0 && !retain && !context.seed && !child.finalOutput
+            && (!current || current.lifecycle === 'pending' || current.lifecycle === 'waiting_for_capacity')
+            && canDeferTestFilmSettlement(childContext.browserRun, childContext.deps);
         }).finally(async () => {
-          if (ownBrowser) browserFailure = await settlePreparedBrowsers(childContext.browserRun);
+          if (ownBrowser && !deferFilmSettlement) browserFailure = await settlePreparedBrowsers(childContext.browserRun);
         });
       } catch (error) {
         if (childPurpose && !childContext.signal?.aborted) {
@@ -5973,9 +5993,9 @@ async function executeWorkflowBlock(
       fullyPassed = !childFrame.collectedFailures;
       return finalContainer;
     } finally {
+      if (deferFilmSettlement) await settlePreparedBrowsers(childContext.browserRun, fullyPassed && !childContext.signal?.aborted);
       if (ownBrowser && childContext.browserRun.automatic.film) {
         const occurrence = { invocationId: row.recordId, fullyPassed, capture: childContext.browserRun.film.capture };
-        const retain = readSuiteTestFilmSink(context, parentKey, leaf.id);
         if (retain) retain(occurrence);
         else publishTestFilm(context.deps, occurrence);
       }
