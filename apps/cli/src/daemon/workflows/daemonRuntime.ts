@@ -387,6 +387,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
       machineActionDirectTargetTransport: import('@/session/actions/createCliActionDeps').MachineActionDirectTargetTransport;
       runActionOperation?: import('@happier-dev/protocol').ActionExecutorDeps['runActionOperation'];
       resolveActionRequesterContext?: ReturnType<typeof import('./workflowMachineTransport').createWorkflowRunMachineTransport>['resolveActionRequesterContext'];
+      cloneEnrolledRepository?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['cloneEnrolledRepository'];
       invokeProjectFilesSource?: ReturnType<typeof import('./workflowMachineTransport').createWorkflowRunMachineTransport>['invokeProjectFilesSource'];
       enrolledRunAdmission?: import('./heldWorkflowAction').EnrolledRunAdmission;
       managedMachineAction?: import('@happier-dev/protocol').ActionExecutorDeps['managedMachineAction'];
@@ -663,6 +664,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
             ...(savedSecretOperationContext ? { requesterOperationContext: savedSecretOperationContext } : {}),
           }) } : {}),
         ...(input.copyScheduledProjectFiles ? { copyScheduledProjectFiles: input.copyScheduledProjectFiles } : {}),
+        ...(input.cloneEnrolledRepository ? { cloneEnrolledRepository: input.cloneEnrolledRepository } : {}),
         ...(input.invokeProjectFilesSource ? { openTriggeredRepository: input.invokeProjectFilesSource } : {}),
         ...(params.machineOwnRuntime && !pressed && !input.homeMadeOwnComputer
           ? { readGithubPullRequestForAdmission, readGithubPullRequestChangedFilesForAdmission } : {}),

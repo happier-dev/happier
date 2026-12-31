@@ -34,8 +34,8 @@ export const requesterToken = (sub: string) => `e30.${Buffer.from(JSON.stringify
   provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`;
 
 /** GitHub on the network boundary; without `accepts` the repository is public. Its two branches hold different markers. */
-export async function startRunRepositoryForge(accepts?: string) {
-  const networkFetch = globalThis.fetch;
+export async function startRunRepositoryForge(accepts?: string, networkFetch = globalThis.fetch) {
+  const fetchHome = globalThis.fetch;
   const forge = await startGitSmartHttpFixture({ branch: RUN_REPOSITORY.branch,
     ...(accepts ? { authorization: `Basic ${Buffer.from(`x-access-token:${accepts}`).toString('base64')}` } : {}),
     handleRequest: (request, response) => {
@@ -50,7 +50,7 @@ export async function startRunRepositoryForge(accepts?: string) {
     const url = String(resource instanceof Request ? resource.url : resource);
     if (url.startsWith(`${CLONE_URL}/`)) return networkFetch(url.replace(CLONE_URL, forge.url), init);
     if (url.startsWith(`${FORGE_API}/`)) return networkFetch(new URL('/api' + url.slice(FORGE_API.length), forge.url), init);
-    return networkFetch(resource, init);
+    return fetchHome(resource, init);
   });
   return forge;
 }

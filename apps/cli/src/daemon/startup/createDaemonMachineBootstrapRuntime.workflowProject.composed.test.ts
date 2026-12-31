@@ -883,3 +883,230 @@ it.each(['direct', 'held', 'refused'] as const)('hands a settled red suite to th
   expect(marker?.occurrences).toHaveLength(2);
   expect(search.operations().filter(operation => operation === 'admit')).toHaveLength(1);
 }, 120_000);
+
+it.each(['code', 'session', 'carried-sign-in', 'missing-sign-in', 'shared', 'app'] as const)('opens the enrolled Run repository (%s)', async (scenario) => {
+  const { randomUUID } = await import('node:crypto');
+  const { writeFile } = await import('node:fs/promises');
+  const { AccountSettingsSchema, AutomationRunCauseSchema, AutomationStoredWorkflowDefinitionV2Schema } = await import('@happier-dev/protocol');
+  const { AutomationKeptStartClaimV1Schema } = await import('@happier-dev/protocol/automations/automationApiV3');
+  const { prepareAutomationKeptStartGrantV1 } = await import('@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1');
+  const { createXWingDraft11Recipient } = await import('@happier-dev/protocol/crypto/xWingDraft11');
+  const { RUN_REPOSITORY, createRunRepositoryAccounts, requesterToken, startRunRepositoryForge } = await import('@/daemon/workflows/runRepository.testkit');
+  const { createProductionDaemonWorkflowRuntime } = await import('@/daemon/workflows/daemonRuntime');
+  const { createWorkflowAccountRunActionOwner } = await import('@happier-dev/protocol');
+  const { isWorkflowActionApprovalInvocationV1 } = await import('@happier-dev/protocol/workflows/workflowRunStorageV1');
+  const { WorkflowRunAcceptedContentV1Schema } = await import('@happier-dev/protocol/workflows/workflowDefinitionV1');
+  const { deriveServerIdFromUrl } = await import('@/server/serverId');
+  const { reloadConfiguration } = await import('@/configuration');
+  const networkFetch = globalThis.fetch;
+  const serverUrl = 'https://session-home.test';
+  const serverId = deriveServerIdFromUrl(serverUrl);
+  const homeId = 'srv_enrolled-workflow-repository';
+  const machineId = 'machine';
+  const accountId = 'workflow-requester';
+  const custodianAccountId = scenario === 'shared' ? 'installed-account' : accountId;
+  vi.stubEnv('HAPPIER_PUBLIC_SERVER_URL', serverUrl);
+  vi.stubEnv('HAPPIER_LOCAL_SERVER_URL', serverUrl);
+  const h = await createInstalledProjectAgentLaunchFixture({ serverId, serverUrl, homeServerIdentityId: homeId,
+    accountActionCredentials: { token: requesterToken(custodianAccountId), encryption: null },
+    machineAccess: { custodianAccountId, role: 'manage' } });
+  reloadConfiguration();
+  const hostSignInsUsed: string[] = [];
+  const connectedAccounts = createRunRepositoryAccounts(['owner-default'], hostSignInsUsed);
+  retireWithCase(await createAdmittedPluginRuntimeFixture({ happyHomeDir: h.f.directory,
+    controller: pluginReloadController, runtimeOptions: { pluginIds: [...RUN_REPOSITORY.pluginIds, 'happier.agent.kilo'], connectedAccounts } }));
+  vi.stubEnv('HAPPIER_KILO_PATH', process.execPath);
+  const carriedToken = 'github_pat_fixture';
+  const carriedAccount = { service: RUN_REPOSITORY.service, accountId: 'run-brought' };
+  const forge = await startRunRepositoryForge(scenario === 'carried-sign-in' ? carriedToken
+    : scenario === 'missing-sign-in' ? 'private-token' : undefined, networkFetch);
+  // Git's fixture has binary.bin only on the selected branch. The computer's
+  // home has its own marker, so neither home nor the default branch qualifies.
+  vi.stubEnv('HOME', h.cwd);
+  await writeFile(join(h.cwd, 'sentinel.txt'), 'computer home');
+  const branchOnly = 'binary.bin';
+  const { installationId } = h.f.installation;
+  const installed = { token: `e30.${Buffer.from(JSON.stringify({ sub: custodianAccountId, sid: 'installed-only',
+    provenance: { v: 1, kind: 'restricted_machine', authority: 'account_automation' },
+    restrictedMachine: { v: 1, homeId, machineId, installationId },
+  })).toString('base64url')}.fixture`, encryption: null };
+  const automationId = 'saved-automation';
+  const armingGrantId = randomUUID();
+  const machineAdmission = { actorAccountId: accountId, custodianAccountId, machineId, installationId, role: scenario === 'shared' ? 'use' as const : 'manage' as const,
+    encryptionMode: 'plain' as const };
+  const accountCurrentness = { mode: 'plain' as const, version: 1, contentKeyFingerprint: null };
+  const definition = AutomationStoredWorkflowDefinitionV2Schema.parse({
+    inlineDefinition: { version: 1, inputs: [],
+      defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.kilo', localId: 'kilo' } } },
+      blocks: scenario === 'session' || scenario === 'carried-sign-in' ? [{
+        kind: 'step', id: 'check-branch', input: [], result: { kind: 'text' },
+        document: { text: 'Read binary.bin', references: [], attachments: [] },
+        execution: { executionTarget: { kind: 'session' } },
+      }] : [
+      { kind: 'code', id: 'check-branch', input: [], code: `
+        const { copyFile } = await import('node:fs/promises');
+        await copyFile(${JSON.stringify(branchOnly)}, 'first-step.txt');
+        return { outcome: 'continue' };
+      ` },
+      { kind: 'code', id: 'follow-up', input: [], code: `
+        const { copyFile } = await import('node:fs/promises');
+        await copyFile('first-step.txt', 'second-step.txt');
+        return { outcome: 'continue' };
+      ` },
+    ] },
+    workspace: { directory: '~', sessionPlacement: { kind: 'preset', homeId, presetId: 'repository-preset',
+      projectFiles: { kind: 'git_clone', source: RUN_REPOSITORY.source, branch: forge.branch, ...(scenario === 'missing-sign-in' ? {
+        gitAccount: { service: RUN_REPOSITORY.service, accountId: 'owner-default' },
+      } : scenario === 'carried-sign-in' ? { gitAccount: carriedAccount }
+        : scenario === 'app' ? { gitHubApp: RUN_REPOSITORY.app } : {}) } } },
+    executionTarget: { kind: 'session' },
+  });
+  const recipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(7));
+  const { keptMaterial, stepActionIds } = await prepareAutomationKeptStartGrantV1({ mode: 'plain', armingGrantId,
+    settings: AccountSettingsSchema.parse({}), keepStartContent: false,
+    computer: { homeId, accountId, automationId, machineId, installationId,
+      installationXWingPublicKey: Buffer.from(recipient.publicKey).toString('base64url') },
+    start: { automationId, templateVersion: 4, content: definition, workflowCopy: { children: {} },
+      ...(scenario === 'carried-sign-in' ? { signIns: { defaultsByAgentTargetKey: {}, accounts: [{
+        account: carriedAccount, content: { kind: 'connectedService' as const, authenticationModeId: 'fine-grained-pat',
+          credentialRevision: 'csr_abcdefghijklmnopqrstuv', payload: { v: 1, values: { token: carriedToken } } },
+      }] } } : {}) },
+  });
+  const cause = AutomationRunCauseSchema.parse({ kind: 'manual', invokedAt: Date.now() });
+  const queued = Array.from({ length: scenario === 'code' ? 2 : 1 }, () => {
+    const runId = randomUUID();
+    const storage = createWorkflowRunStorageTestkit({ runId, accountId, machineId, state: 'claimed',
+      origin: { kind: 'automation', automationId, cause } });
+    return { runId, storage, completion: Promise.withResolvers<unknown>(), report: Promise.withResolvers<string>(),
+      claim: AutomationV3WorkerClaimResponseSchema.parse({
+        run: { id: runId, automationId, recipeKind: 'workflow-v2', leaseExpiresAt: Date.now() + 120_000,
+          attempt: 1, revision: 0, triggerId: null, triggerRetired: false, cause, causeWorkDepth: 0,
+          machineAdmission, automationEvidenceEnvelope: null, executionInputEnvelope: JSON.stringify({ t: 'plain', v: definition }) },
+        automation: { id: automationId, name: 'Repository', enabled: true }, accountCurrentness,
+        keptStart: AutomationKeptStartClaimV1Schema.parse({ v: 1, runId, homeId, automationId, templateVersion: 4,
+          ...machineAdmission, armingGrantId, tokenEpoch: 0, stepActionIds, keptMaterial }),
+      }) };
+  });
+  const awaiting = [...queued];
+  const basePost = vi.mocked(axios.post).getMockImplementation()!;
+  vi.spyOn(axios, 'post').mockImplementation(async (url, body, options) => {
+    const path = new URL(String(url)).pathname;
+    if (path.endsWith('/runs/claim')) {
+      expect(options?.headers?.Authorization).toBe(`Bearer ${installed.token}`);
+      return { status: 200, data: awaiting.shift()?.claim ?? { run: null, automation: null, accountCurrentness: null } };
+    }
+    if (path === WORKFLOW_RUN_STORAGE_HTTP_PATH) {
+      expect(options?.headers?.Authorization).toBe(`Bearer ${installed.token}`);
+      const operation = WorkflowRunStorageHttpOperationSchema.parse(JSON.parse(JSON.stringify(body)));
+      const pending = 'runId' in operation && queued.find(item => item.runId === operation.runId);
+      if (!pending) throw new Error(`Unexpected storage operation ${operation.operation}`);
+      return { status: 200, data: await pending.storage.execute(operation) };
+    }
+    if (path.endsWith('/heartbeat')) return { status: 200, data: { ok: true, leaseExpiresAt: Date.now() + 120_000 } };
+    if (path.endsWith('/fail')) {
+      expect(options?.headers?.Authorization).toBe(`Bearer ${installed.token}`);
+      const pending = queued.find(item => path.endsWith(`/${item.runId}/fail`));
+      if (!pending) throw new Error(`Unexpected worker failure path ${path}`);
+      pending.report.resolve(AutomationV3WorkerFailRequestSchema.parse(body).errorCode);
+      return { status: 200, data: { ok: true } };
+    }
+    return await basePost(url, body, options);
+  });
+  const api = await ApiClient.create(h.installedCredentials!);
+  vi.spyOn(api, 'machineSyncClient').mockReturnValue(h.machine);
+  const bootstrap = createDaemonMachineBootstrapRuntime({ api, credentials: installed, controlPort: 43129, requesterServerId: serverId,
+    resolveCurrentServerIdentityId: () => homeId, runtimeId: 'workflow-repository', publicReleaseChannel: 'dev',
+    startupSource: 'manual', serviceLabel: undefined, transferRuntimeStatePublisher: null,
+    spawnSessionForInternalResume: async () => { throw new Error('Unexpected Session'); },
+    spawnSession: async () => { throw new Error('Unexpected Session'); }, stopSession: async () => true,
+    awaitAgentSessionOpen: async () => { throw new Error('Unexpected Session'); }, isSessionAlreadyRunning: async () => false,
+    loadLocalSessionMetadataForHandoff: async () => null, beforeShutdown: async () => {}, requestShutdown() {},
+    agentIsolation: { read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }) },
+    directPeerServerLifecycle: null, directTransferRegistryHost: {} as never, daemonServerWorkScheduler: {} as never,
+    setDaemonServerWorkOnline() {}, onMachineConnectionOnline: async () => {}, reconcileConnectedServicesProjection: async () => {},
+    isShuttingDown: () => false,
+    async createWorkflowRunCoordinatorForMachine(input) {
+      const runtime = createProductionDaemonWorkflowRuntime({ credentials: input.runCredentials.credentials, accountId, serverId });
+      const coordinate = runtime.createCoordinatorForMachine({ ...input, serverIdentityId: homeId });
+      return async claim => {
+        const pending = queued.find(item => item.runId === claim.runId)!;
+        expect(input.requesterWorkAttributionV1?.accountId).toBe(accountId);
+        try {
+          let result = await coordinate(claim);
+          if (scenario === 'code' && result.state === 'waiting_for_review') {
+            const storage = pending.storage;
+            const owner = createWorkflowAccountRunActionOwner({ resolveAccountId: async () => accountId, storage,
+              definitions: { get: async () => { throw new Error('Unexpected definition read'); } },
+              resolveEncryption: async () => ({ kind: 'available', witness: accountCurrentness }),
+              normalizeAbsolutePath: path => path,
+              randomBytes: () => { throw new Error('Plain Account needs no key'); },
+            });
+            // A kept-start claim carries this same accepted snapshot on reentry.
+            const { restrictedFirstStart: _firstStart, ...continuation } = claim;
+            for (const step of ['check-branch', 'follow-up']) {
+              if (result.state === 'succeeded') break;
+              expect(result.state, JSON.stringify({ step, result, rows: storage.rows().map(({ index }) => index) })).toBe('waiting_for_review');
+              const hold = storage.rows().find(row => row.index.lifecycle === 'waiting_for_review'
+                && isWorkflowActionApprovalInvocationV1(row.index));
+              if (!hold) throw new Error('Missing Code approval');
+              const reviewed = await owner.execute({
+                actionId: 'workflow.run.invocations.complete_review',
+                input: { runId: claim.runId, invocation: { recordId: hold.index.id },
+                  expectedContentRevision: hold.index.contentRevision, mode: 'use_result', value: 'allow' },
+                context: { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+                  runtimeAccountId: accountId, callerPermissionMode: 'yolo' },
+              });
+              expect(reviewed).toMatchObject({ disposition: 'completed' });
+              result = await coordinate({ ...continuation, acceptedEnvelope: storage.acceptedEnvelope()!,
+                expectedRevision: storage.run().revision });
+            }
+          }
+          pending.completion.resolve(result);
+          return result;
+        } catch (error) {
+          pending.completion.reject(error);
+          throw error;
+        }
+      };
+    },
+  });
+  await bootstrap.createConnectedApiMachine({ id: machineId, encryptionMode: 'plain', metadata: null, metadataVersion: 0,
+    daemonState: null, daemonStateVersion: 0, dataEncryptionKey: 'plain' });
+  const worker = await bootstrap.startAutomationWorkerForMachine(machineId);
+  if (!worker) throw new Error('Expected the installed first-start worker');
+  onTestFinished(() => worker.stop());
+  await worker.catchUp();
+  const results = await Promise.all(queued.map(({ completion }) => completion.promise));
+  const clones = forge.requests.filter(request => request.method === 'GET'
+    && request.path.endsWith('/info/refs') && request.status === 200);
+  expect(hostSignInsUsed).toEqual([]);
+  expect(forge.requests.every(request => request.hadAuthorizationHeader === (scenario === 'carried-sign-in'))).toBe(true);
+  if (scenario === 'missing-sign-in' || scenario === 'shared' || scenario === 'app') {
+    const reason = scenario === 'shared' ? 'workspace_private_checkout_required'
+      : scenario === 'app' ? 'requester_unavailable' : 'workflow_repository_sign_in_required';
+    expect(results).toEqual([expect.objectContaining({ state: 'failed', reason })]);
+    expect(forge.requests).toEqual([]);
+    if (scenario === 'missing-sign-in') expect(await queued[0]!.report.promise).toBe(reason);
+    return;
+  }
+  expect(clones, JSON.stringify({ results, requests: forge.requests }, null, 2)).toHaveLength(queued.length);
+  const directories = new Set<string>();
+  for (const { storage } of queued) {
+    const accepted = WorkflowRunAcceptedContentV1Schema.parse(JSON.parse(storage.acceptedEnvelope()!).v.content);
+    const project = accepted.workspaceTarget.project;
+    expect(accepted.workspaceTarget).toMatchObject({ projectFiles: { kind: 'none' },
+      sessionPlacement: { kind: 'machine', projectFiles: { kind: 'none' } } });
+    expect(project.directory).not.toBe(h.cwd);
+    directories.add(project.directory);
+    const branchFile = await readFile(join(project.directory, branchOnly));
+    expect(branchFile).toHaveLength(131072);
+    if (scenario === 'code') {
+      expect(await readFile(join(project.directory, 'first-step.txt'))).toEqual(branchFile);
+      expect(await readFile(join(project.directory, 'second-step.txt'))).toEqual(branchFile);
+    }
+  }
+  expect(directories.size).toBe(queued.length);
+  if (scenario === 'code') {
+    expect(results).toEqual(queued.map(() => expect.objectContaining({ state: 'succeeded' })));
+  }
+}, 45_000);

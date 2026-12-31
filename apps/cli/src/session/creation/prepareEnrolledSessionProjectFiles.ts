@@ -133,6 +133,21 @@ export async function prepareSessionProjectFilesTarget(input: Readonly<{
     invokeReviewedChild: input.invokeReviewedChild, signal: input.signal });
 }
 
+export function buildSessionRepositoryCloneRequest(
+  choice: Extract<ResolvedSessionProjectFilesV1, { kind: 'git_clone' }>,
+  executionTarget: SessionExecutionTargetV1,
+  targetDirectory: string,
+) {
+  return {
+    ...executionTarget, source: { kind: 'repository', selector: { ...choice.source, protocol: 'https' } },
+    materialization: { kind: 'clone', destinationParentPath: targetDirectory, destinationDirectoryName: 'repository',
+      initialCheckout: { branch: choice.branch }, managedSessionCheckout: true,
+      ...(choice.gitAccount || choice.gitHubApp ? { authentication: 'connected_account' as const } : {}),
+      ...(choice.gitAccount ? { gitAccount: choice.gitAccount } : {}),
+      ...(choice.gitHubApp ? { gitHubApp: choice.gitHubApp } : {}) },
+  } as const satisfies OpenProjectInputV1;
+}
+
 /** Remote Session preparation consumes Project Open's source admission, transfer and clone owners. */
 export async function prepareEnrolledSessionProjectFiles(input: Readonly<{
   placement?: SessionPlacementSelectionV1;
@@ -153,16 +168,9 @@ export async function prepareEnrolledSessionProjectFiles(input: Readonly<{
   const choice = resolved.projectFiles;
   if (choice.kind === 'none') return { ok: true, directory: input.targetDirectory };
   if (choice.kind === 'git_clone') {
-    const cloned = await open(OpenProjectInputV1Schema.parse({
-      ...input.executionTarget, source: { kind: 'repository', selector: { ...choice.source, protocol: 'https' } },
-      materialization: { kind: 'clone', destinationParentPath: input.targetDirectory,
-        destinationDirectoryName: 'repository', initialCheckout: { branch: choice.branch },
-        // Only a chosen account is demanded. Otherwise the person's default signs in, and a public repository needs none.
-        ...(choice.gitAccount || choice.gitHubApp ? { authentication: 'connected_account' } : {}),
-        managedSessionCheckout: true,
-        ...(choice.gitAccount ? { gitAccount: choice.gitAccount } : {}),
-        ...(choice.gitHubApp ? { gitHubApp: choice.gitHubApp } : {}) },
-    }), SESSION_PROJECT_FILES_OPEN_CHILDREN_V1.target.role);
+    const cloned = await open(OpenProjectInputV1Schema.parse(
+      buildSessionRepositoryCloneRequest(choice, input.executionTarget, input.targetDirectory),
+    ), SESSION_PROJECT_FILES_OPEN_CHILDREN_V1.target.role);
     if (!cloned.ok) return cloned;
     const repository = readScmHostingRepositoryIdentity({ ...choice.source.provider,
       nameWithOwner: choice.source.repository.nameWithOwner });

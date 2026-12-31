@@ -2,6 +2,7 @@ import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import {
   createConnectedAccountEstablishedRuntimeOwner,
   createConnectedAccountPurposeMaterializer,
+  createConnectedAccountPurposeTargetAccountListing,
   type ConnectedAccountEstablishedRuntimeRegistry,
   type ConnectedAccountRuntimeQuotaBase,
 } from '@happier-dev/cli-common/connectedAccounts';
@@ -105,6 +106,17 @@ export function createSessionGrantConnectedAccounts<TRegistry extends ConnectedA
   const findGrant = (account: QualifiedConnectedAccountRef) =>
     grants.find(grant => sameQualifiedConnectedAccountRef(grant.account, account));
   const established = createSessionGrantConnectedAccountRuntime(findGrant, input.reloadController);
+  const listing = createConnectedAccountPurposeTargetAccountListing({
+    async readTargetAccountInventory({ target, signal }) {
+      signal.throwIfAborted();
+      const grant = target.kind === 'account' ? findGrant(target.account) : undefined;
+      // This inventory can only describe the exact sign-in already lent to this work.
+      return { entries: grant ? [{
+        account: grant.account, displayName: grant.account.accountId, state: 'connected',
+      }] : [] };
+    },
+    resolveConnectedAccountEndpoints: established.readConfiguredEndpoints,
+  });
   const owner = createConnectedAccountPurposeBindingOwner({
     // The lender's own computer renews and pauses a granted account.
     readAccountRuntime: () => null,
@@ -129,7 +141,7 @@ export function createSessionGrantConnectedAccounts<TRegistry extends ConnectedA
       return admitOpenedTeamDirectMaterial({ establishedRuntimeOwner: established, account,
         opened: { ok: true, payload: grant.content.payload } });
     },
-    async projectTargetAccounts() { throw outOfScope(); },
+    projectTargetAccounts: listing.projectTargetAccounts,
     async assertTargetAccountMaterializable() { throw outOfScope(); },
     async resolveCredentialRevision(account) {
       return findGrant(account)?.content.credentialRevision ?? null;

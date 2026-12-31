@@ -22,7 +22,7 @@ import { SESSION_AGENT_TRANSITION_ACTION_ID_V1 } from '@happier-dev/protocol/act
 import { MACHINE_SETUP_UPDATES_ROLLOUT_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import type { SessionProjectFilesV1 } from '@happier-dev/protocol/machines/machineIsolationV1';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
-import { prepareWorkflowRunRepository, workflowRunRepositoryFiles } from './workflowRunRepository';
+import { prepareWorkflowRunRepository, workflowRunRepositoryFiles, type EnrolledWorkflowRepositoryClone } from './workflowRunRepository';
 import { deserializeUsageCostUsd, remainingUsageCostUsd, subtractUsageMoney, usageMoneyFromNumber, usageMoneyToNumber } from '@happier-dev/protocol/usage/usageMoney';
 import { DatabaseOperationResultV1Schema, DatabaseStatementCostV1ProtocolSchema, type DatabaseStatementCostV1 } from '@happier-dev/plugin-sdk/database';
 import type { AccountSettings } from '@happier-dev/protocol/account/settings/accountSettings';
@@ -2643,6 +2643,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
   prepareAcceptedWorkspaceTarget?: typeof prepareWorkflowAcceptedWorkspaceTarget;
   copyScheduledProjectFiles?: (claim: WorkflowClaimForCoordination,
     copy: Parameters<import('./resolveWorkflowWorkspace').CopyScheduledProjectFiles>[0]) => ReturnType<import('./resolveWorkflowWorkspace').CopyScheduledProjectFiles>;
+  cloneEnrolledRepository?: EnrolledWorkflowRepositoryClone;
   /** Project Open on this computer, for the claimed Run's requester. */
   openTriggeredRepository?: ReturnType<typeof import('./workflowMachineTransport').createWorkflowRunMachineTransport>['invokeProjectFilesSource'];
   restoreManagedWorkspaceSource?: import('./resolveWorkflowWorkspace').RestoreManagedWorkflowWorkspaceSource;
@@ -3452,7 +3453,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
             }
           }
         }
-        const openTriggeredRepository = params.openTriggeredRepository;
+        const { openTriggeredRepository, cloneEnrolledRepository } = params;
         const executionTarget = { serverId: workspaceServerId, machineId: params.machineId };
         const poolProject = sessionPlacement?.kind === 'pool' ? placeWorkflowPoolRunV1(executionTarget, sessionPlacement) : undefined;
         let projectTarget = poolProject && unused === undefined ? poolProject
@@ -3464,13 +3465,18 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         // A named repository is opened once on the enrolled computer for the whole Run.
         // The attempt names the folder: a claim that ended before its Run was accepted leaves an unfinished one behind.
         const projectFiles = workflowRunRepositoryFiles(repositoryFiles);
-        if (openTriggeredRepository && !unused && projectFiles) {
+        if (!unused && projectFiles) {
           const signal = claim.signal ?? new AbortController().signal;
-          const files = await prepareWorkflowRunRepository({ projectFiles, executionTarget, runId: claim.runId,
-            attempt: claim.attempt, invokeReviewedChild: child => openTriggeredRepository(child, signal), signal });
-          if (!files.ok) return { ok: false, code: files.errorCode, message: files.error } as const;
-          projectTarget = { machineId: executionTarget.machineId, directory: files.directory,
-            sessionPlacement: { kind: 'machine', target: executionTarget, projectFiles: { kind: 'none' } } };
+          const openRepository = openTriggeredRepository
+            ? { invokeReviewedChild: (child: Parameters<typeof openTriggeredRepository>[0]) => openTriggeredRepository(child, signal) }
+            : cloneEnrolledRepository ? { cloneEnrolledRepository } : undefined;
+          if (openRepository) {
+            const files = await prepareWorkflowRunRepository({ ...openRepository,
+              projectFiles, executionTarget, runId: claim.runId, attempt: claim.attempt, signal });
+            if (!files.ok) return { ok: false, code: files.errorCode, message: files.error } as const;
+            projectTarget = { machineId: executionTarget.machineId, directory: files.directory,
+              sessionPlacement: { kind: 'machine', target: executionTarget, projectFiles: { kind: 'none' } } };
+          }
         }
         return await (params.prepareAcceptedWorkspaceTarget ?? prepareWorkflowAcceptedWorkspaceTarget)({
           projectTarget,

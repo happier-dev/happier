@@ -394,6 +394,7 @@ export function createDaemonMachineBootstrapRuntime(
       machineActionDirectTargetTransport: import('@/session/actions/createCliActionDeps').MachineActionDirectTargetTransport;
       runActionOperation?: import('@happier-dev/protocol').ActionExecutorDeps['runActionOperation'];
       resolveActionRequesterContext?: ReturnType<typeof createWorkflowRunMachineTransport>['resolveActionRequesterContext'];
+      cloneEnrolledRepository?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['cloneEnrolledRepository'];
       invokeProjectFilesSource?: ReturnType<typeof createWorkflowRunMachineTransport>['invokeProjectFilesSource'];
       enrolledRunAdmission?: import('../workflows/heldWorkflowAction').EnrolledRunAdmission;
     }>) => ReturnType<typeof createProductionWorkflowRunCoordinator> | Promise<ReturnType<typeof createProductionWorkflowRunCoordinator>>;
@@ -916,6 +917,12 @@ export function createDaemonMachineBootstrapRuntime(
             machineAdmission: enrolledRunAdmission.machineAdmission,
             verifyMachineAdmissionCurrent: enrolledRunAdmission.verifyMachineAdmissionCurrent,
           }),
+          cloneEnrolledRepository: async (project, signal) => {
+            const { cloneEnrolledWorkflowRepository } = await import('../workflows/cloneEnrolledWorkflowRepository');
+            return await cloneEnrolledWorkflowRepository({ project, signal, runId: claim.runId,
+              credentials: runCredentials.credentials, admission: enrolledRunAdmission,
+              homeId: await params.resolveCurrentServerIdentityId?.() ?? null, machineId: runtimeMachineId });
+          },
           ...options, onCommittedTransition: releaseCompletedWorkflowRuns, runCredentials,
           machineAdmissionTransport: (request, requestOptions) => automationApiMachine.enqueueSessionPendingByMachine(request, requestOptions),
           machineActionDirectTargetTransport: {
