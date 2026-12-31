@@ -3,7 +3,7 @@ import { useContainingGlassSurfaceGroup } from '@/components/ui/glass/GlassSurfa
 import * as React from 'react';
 import { Platform, View, type LayoutChangeEvent, type StyleProp, type TextStyle } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { HappierBreadcrumb, HappierPressable, HAPPIER_COLLECTION_LIST_METRICS, HAPPIER_PAGE_METRICS, HAPPIER_PAGE_TEXT, HAPPIER_PRESS_FEEDBACK_V1, happierPageTextMetrics, useHappierMaterialColorResolver, useHappierTextPresentation, type HappierDetailPlaceItem } from '@happier-dev/plugin-ui/presentation';
+import { HappierBreadcrumb, HappierPressable, HAPPIER_COLLECTION_LIST_METRICS, HAPPIER_PAGE_METRICS, HAPPIER_PAGE_TEXT, HAPPIER_PRESS_FEEDBACK_V1, happierPageTextMetrics, useHappierMaterialColorResolver, useHappierTextPresentation, type HappierBreadcrumbItem } from '@happier-dev/plugin-ui/presentation';
 import type { PluginUiDetailsPanePresentation } from '@happier-dev/plugin-ui/advanced';
 
 import { IconButton } from '@/components/ui/buttons/IconButton';
@@ -351,7 +351,7 @@ export type PaneHeaderProps = PaneHeaderContent & Readonly<{
      * beneath it. Without it, and beside main, the header is its title alone. A page of its own has no main to restore
      * (`mainRestoreChip` unset), and its items are the whole way there.
      */
-    path?: Readonly<{ items: readonly HappierDetailPlaceItem[]; ruled: boolean }>;
+    path?: Readonly<{ items: readonly HappierBreadcrumbItem[]; ruled: boolean }>;
     /**
      * `band` (default): the side pane's header, in the session header's band. `large`: a phone
      * screen's large title over the same live line, below the navigation bar.
