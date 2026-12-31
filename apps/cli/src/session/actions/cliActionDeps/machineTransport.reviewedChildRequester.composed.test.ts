@@ -16,6 +16,10 @@ import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { ScmStatusSnapshotResponseSchema } from '@happier-dev/protocol/scm';
 import { ScmComparisonCaptureOutputSchema } from '@happier-dev/protocol/scm/diffSummary';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { FeaturesResponseSchema } from '@happier-dev/protocol/features';
+import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { authorizeMachineRpcRequest } from '@/api/machine/machineRpcAuthorization';
 import { projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
@@ -36,8 +40,10 @@ import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { reloadConfiguration } from '@/configuration';
 import { executeScmActionOperation } from '@/scm/actions/executeScmActionOperation';
 import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
-import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessRequestFixture, createCurrentSessionProjectionRecordFixture, createEncryptedSessionContentFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { createCliSessionActionTransport } from '@/session/transport/cliActionTransport';
+import { createSessionBoundScmAction } from '@/scm/actions/sessionBoundAction';
 
 const token = `e30.${Buffer.from(
   JSON.stringify({
@@ -49,14 +55,20 @@ const token = `e30.${Buffer.from(
 const sessionId = 'c222222222222222222222222';
 
 const mountedNativeReviewCases = [
-  'mounted-capture', 'mounted-status', 'mounted-foreign-requester', 'mounted-wrong-method',
+  'mounted-capture', 'mounted-status', 'mounted-foreign-requester', 'mounted-can-use-guest',
+  'mounted-withdrawn-share', 'mounted-wrong-method',
 ] as const;
 type MountedNativeReviewCase = typeof mountedNativeReviewCases[number];
+
+function isMountedNativeReviewCase(source: string): source is MountedNativeReviewCase {
+  return mountedNativeReviewCases.some(value => value === source);
+}
 
 async function expectMountedNativeReviewScm(
   source: MountedNativeReviewCase,
   rpc: RpcHandlerManager,
   repository: ReturnType<typeof createLocalScmRepositoryFixture>,
+  logger: ReturnType<typeof vi.fn>,
 ) {
   const { projectExternalActionRequesterHttpAuthorization } = await import('@/api/externalActionExecutionAuthorization');
   const { default: nacl } = await import('tweetnacl');
@@ -64,7 +76,8 @@ async function expectMountedNativeReviewScm(
   const installationId = 'installation';
   const serverIdentityId = 'home';
   const serverHttpBaseUrl = 'https://home.test';
-  const accountId = source === 'mounted-foreign-requester' ? 'non-member' : 'owner';
+  const canUseGuest = source === 'mounted-can-use-guest' || source === 'mounted-withdrawn-share';
+  const accountId = source === 'mounted-foreign-requester' ? 'non-member' : canUseGuest ? 'guest' : 'owner';
   const requesterToken = `e30.${Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 0,
     provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.fixture`;
   // The hosted UI signs Start on the selected Machine. The daemon keeps the
@@ -75,10 +88,12 @@ async function expectMountedNativeReviewScm(
     v: 1,
     token: 'home-admitted-mounted-review',
     binding: { accountId, custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 0 },
-      accountEncryptionMode: 'plain', serverIdentityId, machineId, installationId, admittedMachineRole: 'use',
+      accountEncryptionMode: 'plain', serverIdentityId, machineId, installationId,
+      ...(source === 'mounted-foreign-requester' ? {} : { admittedMachineRole: 'use' }),
       actionId: 'review.start', requestId: 'mounted-review', requestEnvelopeDigest: 'a'.repeat(43), target },
   });
-  const isCurrent = async () => true;
+  let shareCurrent = true;
+  const isCurrent = async () => shareCurrent;
   const admitted = await projectRequesterAccountActionAuthorization({
     authorization, serverIdentityId,
     bootstrap: { credentials: { token: requesterToken, encryption: null },
@@ -108,16 +123,26 @@ async function expectMountedNativeReviewScm(
     ? { cwd: repository.rootPath, detail: 'facts', outcomeVersion: 1, operationStateVersion: 1 }
     : { cwd: repository.rootPath, sessionId, source: { kind: 'workingTree' }, projection: { kind: 'index' } },
   { kind: 'machine', machineId, project: { machineId, directory: repository.rootPath } }, context);
+  if (source === 'mounted-withdrawn-share') shareCurrent = false;
   const call = transport.callMachineAction({
     machineId, method, request, context, exactMachine: true,
     effectActionId: source === 'mounted-wrong-method' ? RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE : method,
     authorization: { kind: 'session.write', sessionId },
-    ...(accountId === 'owner' ? { scmSessionWorkspace: { sessionId, access: 'owner' } as const } : {}),
+    ...(accountId === 'owner' ? { scmSessionWorkspace: { sessionId, access: 'owner' } as const }
+      : canUseGuest ? { scmSessionWorkspace: { sessionId, access: source === 'mounted-withdrawn-share' ? 'owner' : 'edit' } as const } : {}),
   });
   if (source === 'mounted-wrong-method') {
     await expect(call).rejects.toMatchObject({ code: 'machine_target_not_current', reason: 'child_not_derived' });
-  } else if (source === 'mounted-foreign-requester') {
-    await expect(call).rejects.toMatchObject({ rpcErrorCode: RPC_ERROR_CODES.FORBIDDEN, effectAttempted: false });
+  } else if (source === 'mounted-foreign-requester' || canUseGuest) {
+    const admissionPredicate = source === 'mounted-withdrawn-share' ? 'machine_currentness' : 'requester_workspace_placement';
+    const failureCause = { phase: `rpc.admission.${admissionPredicate}` };
+    await expect(call).rejects.toMatchObject({ rpcErrorCode: RPC_ERROR_CODES.FORBIDDEN, effectAttempted: false, failureCause });
+    expect(logger).toHaveBeenCalledWith('[RPC] Request completed', expect.objectContaining({
+      method: 'scm.diffSummary.capture',
+      admissionPredicate,
+      failureCause,
+      effectAttempted: false,
+    }));
   } else if (status) {
     const received = await call.catch((error: unknown) => error);
     expect(received).toMatchObject({ success: true, snapshot: { repo: { rootPath: repository.rootPath, isRepo: true } } });
@@ -139,6 +164,7 @@ it.each([
   'owner-person', 'owner-automation', 'unretained', 'copied-authorization', 'other-machine', 'foreign-home', 'non-member',
   'owner-comparison', 'unretained-comparison', 'non-member-comparison',
   'prepare-status', 'prepare-comparison', 'prepare-wrong-effect',
+  'plain-session-comparison', 'encrypted-session-comparison',
   'approved-formal-comparison', 'foreign-approved-formal-comparison', 'unreviewed-formal-comparison',
   ...mountedNativeReviewCases,
 ] as const)(
@@ -154,31 +180,48 @@ it.each([
       env.patch({ HAPPIER_HOME_DIR: repository.rootPath, HAPPIER_ACTIVE_SERVER_ID: 'home' });
       reloadConfiguration();
       try {
+        const sessionComparison = source === 'plain-session-comparison' || source === 'encrypted-session-comparison';
+        const mode = source === 'encrypted-session-comparison' ? 'e2ee' : 'plain';
+        const secret = mode === 'e2ee' ? new Uint8Array(32).fill(17) : null;
+        const credentials = { token, encryption: secret ? { type: 'legacy' as const, secret } : null };
+        const metadata = { path: repository.rootPath, machineId: 'machine' };
+        const storedContent = secret ? createEncryptedSessionContentFixture({
+          sessionId, metadata, machineKey: resolveAccountContentSecretKey({ type: 'legacy', secret }),
+          contentRoot: deriveAccountContentRootV2(secret), keyMadeByAccount: true,
+        }) : { encryptionMode: 'plain' as const, metadata: JSON.stringify(metadata) };
+        const readCurrentness = createAccountEncryptionCurrentnessRequestFixture(credentials);
         // Home HTTP is the boundary: the fixture owns this selected Session.
         vi.spyOn(axios, 'get').mockImplementation(async url => {
-          const path = new URL(String(url)).pathname;
-          if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
-            mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
-          } };
-          if (path === '/v1/account/profile') return { status: 200, data: { id: 'owner' } };
-          if (path.endsWith(`/sessions/${sessionId}`)) return { status: 200, data: {
-            session: createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain', machineId: 'machine',
-              metadata: JSON.stringify({ path: repository.rootPath }), share: null }),
-          } };
+          const request = new URL(String(url));
+          if (request.pathname === '/v1/account/encryption/currentness') return await readCurrentness();
+          if (request.pathname === '/v1/account/profile') return { status: 200, data: { id: 'owner' } };
+          if (request.pathname.endsWith(`/sessions/${sessionId}`)) {
+            const row = { id: sessionId, ...storedContent, machineId: 'machine', share: null, ownerAccountId: 'owner' };
+            const session = request.searchParams.get('accessProjectionVersion') === '1'
+              ? createCurrentSessionProjectionRecordFixture({ ...row, effectiveAccess: {
+                v: 1, level: 'owner', sources: [{ kind: 'owner' }],
+                capabilities: projectSessionAccessCapabilitiesV1({ owner: true, grants: [] }),
+              } })
+              : createSessionRecordFixture(row);
+            return { status: 200, data: { session } };
+          }
           return { status: 404, data: {} };
         });
+        const logger = vi.fn();
+        const authorizeRequest = vi.fn((request: Parameters<typeof authorizeMachineRpcRequest>[0]) =>
+          authorizeMachineRpcRequest(request, {
+            machineId: 'machine',
+            resolveHomeServerIdentityId: async () => 'home',
+            resolveCustodianAccountId: async () => 'owner',
+            resolveInstallationId: () => 'installation',
+            verifyMachineAdmission: async () => false,
+          }));
         const rpc = new RpcHandlerManager({
           scopePrefix: 'machine',
-          encryptionMode: 'plain',
-          logger: () => {},
-          authorizeRequest: (request) =>
-            authorizeMachineRpcRequest(request, {
-              machineId: 'machine',
-              resolveHomeServerIdentityId: async () => 'home',
-              resolveCustodianAccountId: async () => 'owner',
-              resolveInstallationId: () => 'installation',
-              verifyMachineAdmission: async () => false,
-            }),
+          encryptionMode: mode,
+          ...(secret ? { encryptionKey: secret, encryptionVariant: 'legacy' as const } : {}),
+          logger,
+          authorizeRequest,
         });
         const filesystem = createFilesystemEffectAdmission({
           resolveHomeServerIdentityId: async () => 'home',
@@ -205,9 +248,8 @@ it.each([
           admitWorkspaceSource: filesystem.rpc,
           resolveRequester: filesystem.resolveRpcRequester,
         });
-        if (source === 'mounted-capture' || source === 'mounted-status' || source === 'mounted-foreign-requester'
-          || source === 'mounted-wrong-method') {
-          return await expectMountedNativeReviewScm(source, rpc, repository);
+        if (isMountedNativeReviewCase(source)) {
+          return await expectMountedNativeReviewScm(source, rpc, repository, logger);
         }
         const target = { kind: 'machine', machineId: 'machine' } as const;
         const formalComparison = source === 'approved-formal-comparison' || source === 'foreign-approved-formal-comparison'
@@ -224,7 +266,8 @@ it.each([
             accountId,
             custodianAccountId: 'owner',
             authentication: { kind: 'account', tokenEpoch: 0 },
-            accountEncryptionMode: 'plain',
+            accountEncryptionMode: mode,
+            ...(sessionComparison ? { admittedMachineRole: 'manage' } : {}),
             serverIdentityId,
             machineId: 'machine',
             installationId: 'installation',
@@ -237,7 +280,7 @@ it.each([
         const admitted = await projectRequesterAccountActionAuthorization({
           authorization: wireAuthorization, serverIdentityId,
           bootstrap: {
-            credentials: { token, encryption: null },
+            credentials,
             attribution: { accountId, serverId: serverIdentityId, machineId: 'machine', installationId: 'installation' },
             serverHttpBaseUrl: 'https://home.test', isCurrent: async () => true,
           },
@@ -266,6 +309,7 @@ it.each([
         const root: ActionExecutorContext = {
           surface: 'plugin',
           authority,
+          ...(sessionComparison ? { defaultSessionId: sessionId, defaultSessionMachineId: 'machine' } : {}),
           runtimeAccountId: accountId,
           actionRequestId: 'review-start',
           externalActionExecutionAuthorization: authorization,
@@ -285,14 +329,32 @@ it.each([
           throw new Error(
             `Expected the reviewed child: ${JSON.stringify(reviewed)}`,
           );
-        const transport = createCliMachineActionTransport({
-          credentials: { token, encryption: null },
+        const params = {
+          token, credentials, sessionId: '', mode, ctx: null,
           externalActionMachineInstallationId: 'installation',
           externalActionMachineRequestPrivateKey: privateKey,
           machineActionDirectTargetTransport: {
             machineId: 'machine',
             invoke: rpc.invokeLocal.bind(rpc),
           },
+        } as const;
+        const transport = createCliMachineActionTransport(params);
+        const sessionDeps = {
+          callMachineAction: transport.callMachineAction,
+          normalizeStringValue: (value: unknown) => typeof value === 'string' && value.trim() ? value.trim() : null,
+          readCurrentSessionMetadata: async () => null,
+          readServerFeaturesSnapshot: async () => sessionComparison ? { status: 'ready' as const,
+            features: FeaturesResponseSchema.parse({ features: { sharing: { session: { enabled: true } } } }),
+          } : undefined,
+          resolveCurrentSessionValue: async () => null,
+          resolveServerRequestHeaders: () => ({ Authorization: `Bearer ${token}` }),
+          withProjectHome: <T>(run: () => Promise<T>) => run(),
+        };
+        const executeSessionScm = createSessionBoundScmAction(params, {
+          ...sessionDeps,
+          ...createCliSessionActionTransport(params, sessionDeps),
+          isMachineActionServerScopeCurrent: transport.isMachineActionServerScopeCurrent,
+          invokeSessionPullRequestBinding: async () => { throw new Error('Unexpected Session binding'); },
         });
         const machineId = source === 'other-machine' ? 'another-machine' : 'machine';
         const comparison = source === 'owner-comparison' || source === 'unretained-comparison'
@@ -357,6 +419,11 @@ it.each([
                 expect(readContextRetainedVerifiedExternalActionRequester(context)?.authorization)
                   .toBe(source === 'unretained-comparison' ? undefined : authorization);
               }
+              if (sessionComparison) {
+                call = executeSessionScm({ actionId, input, context,
+                  executeCanonicalAction: async () => { throw new Error('Unexpected SCM continuation'); } });
+                return await call;
+              }
               const request = actionId === RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE ? input
                 : { cwd: repository.rootPath, detail: 'facts', outcomeVersion: 1, operationStateVersion: 1 };
               call = callScm(actionId, request, context);
@@ -371,7 +438,7 @@ it.each([
         } } as const;
         // Triage Prepare uses the plugin Actions service before a native Review exists.
         // Keep the native Review Start arms as controls for its nested host child.
-        const operation = source === 'prepare-comparison'
+        const operation = source === 'prepare-comparison' || sessionComparison
           ? service.execute('scm.diffSummary.capture', { sessionId, cwd: repository.rootPath, source: comparisonSource })
           : source === 'prepare-status' || source === 'prepare-wrong-effect'
             ? service.execute('scm.status.snapshot', { sessionId, detail: 'facts' })
@@ -384,8 +451,14 @@ it.each([
             });
         const review = await operation.catch((error: unknown) => error);
         if (!call) throw new Error('Review Start did not reach its SCM read', { cause: review });
-        if (source === 'owner-comparison' || source === 'prepare-comparison' || source === 'approved-formal-comparison') {
+        if (source === 'owner-comparison' || source === 'prepare-comparison' || source === 'approved-formal-comparison' || sessionComparison) {
           const output = await call;
+          expect(output, JSON.stringify(output)).toMatchObject({ success: true });
+          if (sessionComparison) {
+            const admission = authorizeRequest.mock.calls.find(([request]) => request.method === `machine:${RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE}`)?.[0];
+            expect(admission?.localActionContext?.externalActionExecutionAuthorization).toBe(authorization);
+            expect(admission?.localActionContext?.scmSessionWorkspace).toEqual({ sessionId, access: 'owner' });
+          }
           const result = ScmComparisonCaptureOutputSchema.parse(output);
           expect(result, JSON.stringify(result)).toMatchObject({
             success: true,
@@ -405,7 +478,10 @@ it.each([
           });
         } else if (source === 'prepare-wrong-effect' || source === 'unreviewed-formal-comparison') {
           await expect(call).rejects.toMatchObject({ code: 'machine_target_not_current' });
-        } else if (source === 'foreign-home' || foreignRequester) {
+        } else if (source === 'foreign-home') {
+          await expect(call).rejects.toMatchObject({ rpcErrorCode: RPC_ERROR_CODES.FORBIDDEN, effectAttempted: false,
+            failureCause: { phase: 'rpc.admission.requester_authority_unavailable' } });
+        } else if (foreignRequester) {
           await expect(call).rejects.toMatchObject({ rpcErrorCode: RPC_ERROR_CODES.FORBIDDEN, effectAttempted: false });
         } else {
           await expect(call).rejects.toMatchObject({

@@ -1940,9 +1940,12 @@ export class RpcHandlerManager {
                     signal,
                 });
                 signal.throwIfAborted();
-                if (!authorization.ok) return { error: authorization.error,
-                    ...(authorization.errorCode ? { errorCode: authorization.errorCode } : {}),
-                    ...(authorization.failureCause ? { failureCause: authorization.failureCause } : {}), effectAttempted: false };
+                if (!authorization.ok) {
+                    if (authorization.admissionPredicate) this.reportAdmissionDenial(diagnostic, authorization.admissionPredicate);
+                    return { error: authorization.error,
+                        ...(authorization.errorCode ? { errorCode: authorization.errorCode } : {}),
+                        ...(authorization.failureCause ? { failureCause: authorization.failureCause } : {}), effectAttempted: false };
+                }
                 directWorkspaceRequester = authorization.directWorkspaceRequester;
                 localSessionAuthorization = authorization.localSessionAuthorization;
                 machineAdmission = authorization.machineAdmission ?? machineAdmission;

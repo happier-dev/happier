@@ -1345,6 +1345,15 @@ function forbidden(
   };
 }
 
+function refuseLocalRequester(
+  predicate: RpcAdmissionPredicate,
+): Extract<RpcAuthorizationResult, { ok: false }> {
+  return {
+    ...forbidden(predicate),
+    failureCause: projectActionFailureCauseV1({ code: RPC_ERROR_CODES.FORBIDDEN }, `rpc.admission.${predicate}`),
+  };
+}
+
 export { readWorkspaceSyncTargetMethodV1 as readWorkspaceSyncTargetMethod } from '@happier-dev/protocol/socketRpc';
 
 /**
@@ -2176,19 +2185,20 @@ async function authorizeMachineRpcRoute(
         }, hostHomeServerIdentityId: homeServerIdentityId,
           hostCustodianAccountId: custodianAccountId,
           hostExecutionTarget: installationId ? { machineId: machine.machineId, installationId } : undefined });
-        if (identity.kind === 'unknown') return forbidden('machine_admission');
+        if (identity.kind === 'unknown') return refuseLocalRequester(identity.reason);
         const placement = selectRequesterWorkspacePlacement(identity, method, ownedCapture ? 'owned_session'
           : role === 'use' && localRepositoryRead ? session ? 'editable_session' : 'member_folder'
           : 'owner_only', custodianAccountId, machine.readAgentIsolation);
-        if (placement === 'custodian_only') return forbidden('machine_custodian');
-        if (placement === 'unavailable') return forbidden('machine_admission');
-        if (request.signal?.aborted || (retainedRequester && !await retainedRequester.isCurrent())) return forbidden('request_cancelled');
+        if (placement === 'custodian_only') return refuseLocalRequester('machine_custodian');
+        if (placement === 'unavailable') return refuseLocalRequester('requester_workspace_placement');
+        if (request.signal?.aborted) return refuseLocalRequester('request_cancelled');
+        if (retainedRequester && !await retainedRequester.isCurrent()) return refuseLocalRequester('machine_currentness');
         authorized = {
           ok: true,
           directWorkspaceRequester: placement === 'member' ? { ...identity, scmPlacement: 'member' } : identity,
           ...(ownedCapture ? { localSessionAuthorization: { kind: 'session.write', sessionId: ownedCapture.sessionId } } : {}),
         };
-      } catch { return forbidden('authorization_unavailable'); }
+      } catch { return refuseLocalRequester('authorization_unavailable'); }
     }
   }
   if (request.machineAdmission !== undefined && !authorized.localSessionAuthorization) {
