@@ -33,7 +33,7 @@ function createSessionAuthoringActionSpecs() {
     outputSchema: SessionAuthoringOpenResultV1Schema,
   } satisfies PreNormalizedActionSpec,
   {
-    id: SESSION_INPUT_HANDOFF_ACTION_ID_V1, approval: { result: 'required' },
+    id: SESSION_INPUT_HANDOFF_ACTION_ID_V1, approval: { result: 'required' }, approvalPresentation: { leadInputPaths: ['input.text'] },
     title: 'Hand input to a Session',
     description: 'Resolve configured, existing or new Session delivery through the shared Session host. Explicit New opens an editable draft without starting or sending. Existing sends retain ordinary Pending admission and the supplied intent key.',
     sideEffectClass: 'write', changesAccount: (input: unknown) => containsStartThatChangesAccount([readRecord(input).defaults, readRecord(input).newSession]), safety: 'safe', executionPlacement: 'account',

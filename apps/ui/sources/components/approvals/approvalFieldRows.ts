@@ -38,6 +38,7 @@ import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import type { ApprovalPresentationOrigin } from './actionApprovalPresentation';
 import { isPermissionModeFieldPath, readApprovalChoiceLabels, type ApprovalActionFieldsPresentation } from './approvalFieldValues';
 import type { ApprovalReferenceReading } from './approvalReferenceReading';
+import { HANDOFF_SESSION_FIELD_PATH } from './sessionInputHandoffApprovalFields';
 
 /** Presentation needs the carried review, not an Artifact or an approval decision record. */
 export type ApprovalFieldsRequest = Pick<ApprovalRequest, 'actionId' | 'actionArgs' | 'preview'> & Partial<Pick<ApprovalRequest, 'status'>>
@@ -48,12 +49,13 @@ export type ApprovalFieldsRequest = Pick<ApprovalRequest, 'actionId' | 'actionAr
 /**
  * The Session that asked is already said where the fields are read (its own transcript, the page's Requested by), so
  * an ordinary same-Session target keeps only its exact id, in Technical details, and the changed value leads. A
- * destructive target stays readable before the person acts, and so does the Session a Discussion takes in or loses:
- * that is what the person decides.
+ * destructive target stays readable before the person acts, and so do the Session a Discussion takes in or loses and
+ * the Session handed an input: that is what the person decides.
  */
 export function demoteAskingSessionTarget(presentation: ApprovalFieldsPresentation, askingSessionId: string | null | undefined): ApprovalFieldsPresentation {
     if (!askingSessionId) return presentation;
-    const isAskingTarget = (row: ApprovalFieldRow) => row.kind === 'value' && !row.technical && row.path !== 'participant' && row.reference?.kind === 'session'
+    const isAskingTarget = (row: ApprovalFieldRow) => row.kind === 'value' && !row.technical && row.path !== 'participant'
+        && !row.path.startsWith(HANDOFF_SESSION_FIELD_PATH) && row.reference?.kind === 'session'
         && row.reference.id === askingSessionId && row.reference.presentation !== 'destructive_target';
     if (!presentation.rows.some(isAskingTarget)) return presentation;
     return { ...presentation, rows: presentation.rows.map(row => isAskingTarget(row) ? { ...row, technical: true as const } : row) };
@@ -213,6 +215,9 @@ export function readableApprovalReferenceText(reference: ApprovalReference | und
 
 function scopeApprovalReferenceToHome(reference: ApprovalReference, serverId: string | null,
     homeAlias: string | null | undefined): ApprovalReference {
+    // A Session address may carry its Home's other identifier; on the approval's own Home the row is read by this one.
+    if (serverId && reference.kind === 'session' && reference.serverId && (reference.serverId === homeAlias
+        || areServerProfileIdentifiersEquivalent(reference.serverId, serverId))) return { ...reference, serverId };
     if (!serverId || !homeAlias || homeAlias === serverId) return reference;
     if (reference.kind === 'home' && reference.id === homeAlias) return { ...reference, id: serverId };
     if (reference.kind === 'machine' && reference.serverId === homeAlias) return { ...reference, serverId };

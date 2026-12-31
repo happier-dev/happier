@@ -22,7 +22,7 @@ import { isActionPolicyActionId } from '@happier-dev/protocol/actions/actionPoli
 import {
     WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_REMOVE_ACTION_ID, WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID,
 } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
-import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, SESSION_INPUT_HANDOFF_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { ActionInvokeInputSchema } from '@happier-dev/protocol/actions/actionInvokeInput';
 import { SKILL_ACTION_IDS_V1 } from '@happier-dev/protocol/prompts/library/skills/skillActionIdsV1';
@@ -50,6 +50,7 @@ import { readContributedActionTitle } from '@/components/tools/renderers/system/
 import { formatTriggerSummary } from '@/components/workflows/triggers/formatTriggerSummary';
 import { deploymentBackupCredentialLabel } from '@/components/projects/deployments/deploymentPresentation';
 import { presentDesignBuildReview } from './designBuildReview';
+import { presentSessionInputHandoffFields } from './sessionInputHandoffApprovalFields';
 import { getTranslationValue, t, tLoose } from '@/text';
 import { resolveActionTitleKey } from '@/text/translations/actionTitleKeys';
 import { resolveActionTitle, resolveApprovalPhrase } from '@/text/actionTitles';
@@ -304,7 +305,8 @@ export function readApprovalChoiceLabels(row: Pick<Extract<ApprovalActionFieldsP
 }
 
 /** Use the App vocabulary for host fields, including labels inferred from structured input. */
-function localizeHostApprovalFieldTitles(actionId: string, presentation: ApprovalActionFieldsPresentation): ApprovalActionFieldsPresentation {
+function localizeHostApprovalFieldTitles(actionId: string, actionArgs: unknown, described: ApprovalActionFieldsPresentation): ApprovalActionFieldsPresentation {
+    const presentation = actionId === SESSION_INPUT_HANDOFF_ACTION_ID_V1 ? presentSessionInputHandoffFields(described, actionArgs) : described;
     if (actionId === ACTION_INVOKE_ACTION_ID_V1 || presentation.rows.length === 0) return presentation;
     const spec = findActionSpec(actionId);
     const fields = [...(spec?.inputHints?.fields ?? []), ...(spec?.approvalPresentation?.inputHints?.fields ?? [])];
@@ -380,7 +382,7 @@ export function describeApprovalActionFields(input: Parameters<typeof describePr
         phrase: resolveApprovalPhrase, localizeFieldChoice: readBuiltinInputFieldTitle,
         readSettingDeclaration: readVoiceSettingsDeclaration,
         formatDataBytes: formatHappierDataBytes, workflowTriggerLabels: workflowTriggerLabels() } });
-    return localizeHostApprovalFieldTitles(input.actionId, presentation);
+    return localizeHostApprovalFieldTitles(input.actionId, input.actionArgs, presentation);
 }
 
 /** Immediate and retained reviews disclose the same evaluated facts with the UI's quantity formatter. */
@@ -397,7 +399,7 @@ export function describeApprovalRequestFields(input: Parameters<typeof describeP
         formatDataBytes: formatHappierDataBytes, workflowTriggerLabels: workflowTriggerLabels(environmentName),
     });
     const localized = typeof actionId === 'string'
-        ? localizeHostApprovalFieldTitles(actionId, presentation)
+        ? localizeHostApprovalFieldTitles(actionId, 'actionArgs' in input ? input.actionArgs : undefined, presentation)
         : localizeTargetActionFields(presentation);
     return presentTriggerUpdateAutomationName(localized, automationName);
 }
@@ -415,7 +417,7 @@ export function resolveApprovalRequestApproveAdmission(request: ApprovalRequest 
         targetActionFieldPresentation, readSettingDeclaration: readVoiceSettingsDeclaration, workflowTriggerLabels: workflowTriggerLabels() });
     if (!('actionId' in request)) return { ...admission, presentation: request.designBuildReview
         ? presentDesignBuildReview(request.designBuildReview).fields : localizeTargetActionFields(admission.presentation) };
-    const presentation = localizeHostApprovalFieldTitles(request.actionId, admission.presentation);
+    const presentation = localizeHostApprovalFieldTitles(request.actionId, request.actionArgs, admission.presentation);
     return presentation === admission.presentation ? admission : { ...admission, presentation };
 }
 

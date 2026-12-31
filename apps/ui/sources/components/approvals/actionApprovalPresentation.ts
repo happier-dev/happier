@@ -48,6 +48,7 @@ import { resolveActionConfirmVerb, resolveActionSummary, resolveActionTitle, res
 import { formatFieldChoice } from './approvalFieldValues';
 import { describeMachineAccessApproval, readMachineAccessApprovalLevel, type MachineAccessApprovalNames } from './machineAccessApproval';
 import { literalApprovalValue, readApprovalFieldLabel } from './approvalFieldRows';
+import { describeApprovalActionFields as describeReviewedActionFields } from './approvalFieldValues';
 import { isWorkflowActionLiteralFieldV1 } from '@happier-dev/protocol/workflows/stepActionsV1';
 import { getTranslationValue, t } from '@/text';
 import { describeRemovedAccountKey } from '@/components/account/removedAccountKey';
@@ -211,7 +212,7 @@ export function readApprovalLead(request: Pick<ApprovalRequest, 'actionId' | 'ac
     const actionId = ActionIdSchema.safeParse(request.actionId);
     const paths = actionId.success ? getActionSpec(actionId.data).approvalPresentation?.leadInputPaths : undefined;
     if (!paths) return null;
-    const { rows } = describeApprovalActionFields(request);
+    const { rows } = describeReviewedActionFields(request);
     for (const path of paths) {
         const row = rows.find(candidate => candidate.path === path || path.startsWith(`${candidate.path}.`));
         if (row?.kind !== 'value' || row.technical || row.reference) continue;
