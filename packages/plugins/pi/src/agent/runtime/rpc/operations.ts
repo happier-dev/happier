@@ -86,6 +86,7 @@ import {
 } from './turnRollback.js';
 import {
   buildPiProviderFailureLogEvidence,
+  projectSettledPiProviderFailure,
   readPiProviderFailureDiagnostic,
   readPiPromptRejectionDiagnostic,
   type PiProviderFailureDiagnostic,
@@ -811,7 +812,7 @@ function createRuntimeOperations(params: Readonly<{
       kind: 'turn-failed',
       turnId: turn.turnId,
       ...(agentTurnId ? { agentTurnId } : {}),
-      diagnostic: providerFailure ? projectPiRuntimeFailureDiagnostic(providerFailure.diagnostic)
+      diagnostic: providerFailure ? projectPiRuntimeFailureDiagnostic(projectSettledPiProviderFailure(providerFailure.diagnostic))
         : {
           ...diagnostic('pi_empty_provider_response', settledTurnFailure.message),
           details: { failureCause: {

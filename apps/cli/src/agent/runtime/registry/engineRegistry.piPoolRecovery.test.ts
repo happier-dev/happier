@@ -37,7 +37,7 @@ import { createDaemonControlApp } from '@/daemon/controlServer';
 import { SessionMessageContentSchema, UserMessageSchema } from '@/api/types';
 import type { enqueuePendingQueueV2MessageViaHttp } from '@/api/session/pendingQueueV2Transport';
 import { continueSingleAccountUsageLimitReset } from '@/daemon/connectedServices/continuation/continueSessionAfterUsageLimitReset';
-import { USAGE_LIMIT_CONTINUATION_RESUME_PROMPT } from '@/daemon/connectedServices/continuation/continuationResumePrompt';
+import { GENERIC_CONTINUATION_RESUME_PROMPT, USAGE_LIMIT_CONTINUATION_RESUME_PROMPT } from '@/daemon/connectedServices/continuation/continuationResumePrompt';
 import { answerLatestTurnInputsRead, createTurnInputFixture } from '@/testkit/backends/latestTurnInputs';
 import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createConnectedServiceContinuationMessageDispatcher } from '@/daemon/connectedServices/continuation/createConnectedServiceContinuationMessageDispatcher';
@@ -81,13 +81,18 @@ it.each([
   { scope: 'session', status: 429, solo: false, control: 'check', reverseBindings: true },
   { scope: 'session', status: 429, solo: false, control: 'resume', reverseBindings: true },
   { scope: 'session', status: 429, solo: false, timed: true },
+  { scope: 'session', status: 429, solo: false, timed: true, oneMemberPool: true },
+  { scope: 'session', status: 429, solo: false, timed: true, oneMemberPool: true, duringWait: 'new input' },
+  { scope: 'session', status: 429, solo: false, timed: true, oneMemberPool: true, duringWait: 'stop' },
   { scope: 'session', status: 429, solo: true, timed: true },
   { scope: 'session', status: 429, solo: false, shortThrottle: true },
   { scope: 'session', status: 429, solo: false, subscription: true, reverseBindings: true },
-] as const)('recovers a Pi $scope after HTTP $status (single account: $solo, control: $control, timed: $timed, subscription: $subscription, reverse bindings: $reverseBindings, short throttle: $shortThrottle)', async row => {
+] as const)('recovers a Pi $scope after HTTP $status (single account: $solo, control: $control, timed: $timed, one-member pool: $oneMemberPool, during wait: $duringWait, subscription: $subscription, reverse bindings: $reverseBindings, short throttle: $shortThrottle)', async row => {
   const { scope, status, solo } = row;
   const control = 'control' in row ? row.control : undefined;
   const timed = 'timed' in row && row.timed;
+  const oneMemberPool = 'oneMemberPool' in row && row.oneMemberPool;
+  const duringWait = 'duringWait' in row ? row.duringWait : undefined;
   const shortThrottle = 'shortThrottle' in row && row.shortThrottle;
   const simulateTime = timed || shortThrottle;
   const subscription = 'subscription' in row && row.subscription;
@@ -103,31 +108,38 @@ it.each([
   const runId = 'pi-pool-run';
   const groupId = 'openai-pool';
   const nowMs = control || simulateTime ? () => Date.now() : () => 1_000;
-  const retrySeconds = 5_394;
+  const retrySeconds = 75;
+  const revision = 'csr_abcdefghijklmnopqrstuv';
   let expectedResetAtMs: number | undefined;
   let pool: ConnectedServiceAuthGroupSwitchState = {
     serviceId, groupId, activeProfileId: 'primary', generation: 1,
+    ...(oneMemberPool ? { credentialRevision: revision } : {}),
     policy: { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, strategy: 'priority', autoSwitch: true },
-    members: ['primary', 'backup'].map((profileId, priority) => ({ profileId, priority, enabled: true, createdAtMs: 1 })),
+    members: (oneMemberPool ? ['primary'] : ['primary', 'backup'])
+      .map((profileId, priority) => ({ profileId, priority, enabled: true, createdAtMs: 1 })),
     memberStatesByProfileId: new Map(),
   };
   const coordinator = new ConnectedServiceAuthGroupSwitchCoordinator({
     leases: new InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry(),
     nowMs, loadState: async () => pool,
-    ...(control ? { recordObservedFailureState: async failure => {
+    ...(oneMemberPool ? { probeQuotaSnapshotsForGroup: async ({ profileIds }) => ({
+      status: 'complete' as const, requestedProfileCount: profileIds.length,
+      completedProfileCount: profileIds.length, readProfileCount: 0, profilesWithoutQuotaReader: profileIds,
+    }) } : {}),
+    ...(control || oneMemberPool ? { recordObservedFailureState: async failure => {
       const profileId = failure.observedProfileId;
       if (!profileId) throw new Error('Missing refused pool member');
       const observed = buildConnectedServiceAuthGroupObservedFailureMemberState({
         ...failure, existing: pool.memberStatesByProfileId.get(profileId) ?? {},
-        cooldownMs: pool.policy.cooldownMs, planType: failure.planType, observedAtMs: nowMs(),
+        cooldownMs: pool.policy.cooldownMs, planType: failure.planType,
+        observedAtMs: failure.replayedFailureObservedAtMs ?? nowMs(),
       });
       pool = { ...pool, memberStatesByProfileId: new Map(pool.memberStatesByProfileId).set(profileId, observed) };
     } } : {}),
     commitSwitch: async ({ toProfileId }) => (pool = { ...pool, activeProfileId: toProfileId, generation: pool.generation + 1 }),
     applyGeneration: async () => ({ ok: true, mode: 'restart_resume' }),
   });
-  const revision = 'csr_abcdefghijklmnopqrstuv';
-  const selection = { kind: 'group', serviceId, groupId, activeProfileId: 'primary', fallbackProfileId: 'backup',
+  const selection = { kind: 'group', serviceId, groupId, activeProfileId: 'primary', fallbackProfileId: oneMemberPool ? 'primary' : 'backup',
     generation: 1, policy: null, credentialRevision: revision } as const;
   const singleSelection = { kind: 'profile', serviceId, profileId: 'primary', credentialRevision: revision } as const;
   const otherSelection = { ...selection, serviceId: otherServiceId, groupId: 'unrelated-pool' };
@@ -181,7 +193,7 @@ it.each([
     const message = {
       role: 'assistant', provider, model, content: [], stopReason: 'error',
       errorMessage: `429 ${JSON.stringify({
-        error: { code: 'rate_limit_exceeded', message: `Rate limit reached for gpt-4.1 on requests per day. Please try again in ${remainingSeconds}s.` },
+        error: { code: 'rate_limit_exceeded', message: `Rate limit reached for gpt-4.1 on requests per minute. Please try again in ${remainingSeconds}s.` },
         headers: { 'retry-after': String(remainingSeconds) },
       })}`,
     };
@@ -212,6 +224,7 @@ it.each([
     }
     expect(notify).not.toHaveBeenCalled();
     await process.emit({ type: 'auto_retry_end', success: false });
+    expect(notify).not.toHaveBeenCalled();
     await process.emit({ type: 'agent_settled' });
   }
   async function answer(process: ReturnType<typeof hostBoundaries>, text = 'backup answered') {
@@ -318,6 +331,7 @@ it.each([
       let storedMetadata = { ...createMetadata(), machineId: 'machine', path: cwd, happyHomeDir: cwd, connectedServices };
       const recordedWaits: SessionUsageLimitRecoveryV1[] = [];
       let latestFailure: SessionRuntimeIssueV1 | undefined;
+      let latestCompletedTurnAtMs: number | null = null;
       const observeMetadata = (metadata: typeof storedMetadata) => {
         storedMetadata = metadata;
         const wait = storedMetadata.sessionUsageLimitRecoveryV1;
@@ -333,10 +347,11 @@ it.each([
       async function startSession(native: Awaited<ReturnType<typeof open>>, sendText: string, userMessageSeq: number, localId = `pi-input-${userMessageSeq}`) {
         const base = createLifecycleParams({ sessionId, policyAgentId: 'pi', runPermissionModePromptLoopFn: runPermissionModePromptLoop });
         const metadata = storedMetadata;
-        if (waitRuntime) vi.mocked(base.session.enqueueSessionTurnMutation!).mockImplementation(async mutation => {
+        if (waitRuntime || duringWait === 'new input') vi.mocked(base.session.enqueueSessionTurnMutation!).mockImplementation(async mutation => {
+          if (mutation.action === 'complete') latestCompletedTurnAtMs = mutation.observedAt;
           if (mutation.action !== 'fail') return;
           latestFailure = mutation.issue;
-          await waitRuntime.observeFailure(mutation.issue);
+          await waitRuntime?.observeFailure(mutation.issue);
         });
         base.session.getProjectKey = () => null;
         const operations = createNativeAgentSessionInteractionOperations({
@@ -367,14 +382,21 @@ it.each([
         }));
         void running.catch(error => ready.reject(error));
         const stop = await ready.promise;
-        base.permissionModeState.messageQueue.push({ text: sendText,
-          localId, userMessageSeq }, { permissionMode: 'default' });
-        return { transcript, mutations: vi.mocked(base.session.enqueueSessionTurnMutation!), async stop() { stop(); await running; await operations.resetOrDisposeRuntime(); } };
+        const send = (text: string, seq: number, inputId = `pi-input-${seq}`) => {
+          base.permissionModeState.messageQueue.push({ text, localId: inputId, userMessageSeq: seq }, { permissionMode: 'default' });
+        };
+        send(sendText, userMessageSeq, localId);
+        return { send, transcript, mutations: vi.mocked(base.session.enqueueSessionTurnMutation!), async stop() { stop(); await running; await operations.resetOrDisposeRuntime(); } };
       }
-      async function expectAnswer(running: Awaited<ReturnType<typeof startSession>>, process: ReturnType<typeof hostBoundaries>, text = 'backup answered') {
+      async function expectAnswer(
+        running: Awaited<ReturnType<typeof startSession>>,
+        process: ReturnType<typeof hostBoundaries>,
+        text = 'backup answered',
+        transcriptStart = 0,
+      ) {
         await answer(process, text);
         await expect.poll(() => running.mutations.mock.calls.filter(([mutation]) => mutation.action === 'complete')).toHaveLength(1);
-        const replies = new Map(running.transcript.mock.calls.flatMap(([, message, options]) =>
+        const replies = new Map(running.transcript.mock.calls.slice(transcriptStart).flatMap(([, message, options]) =>
           message.type === 'message' ? [[options.localId, message.message] as const] : []));
         expect([...replies.values()]).toEqual([text]);
       }
@@ -391,8 +413,14 @@ it.each([
           credentials,
           sendMessage: async ({ message, localId }) => {
             if (!localId) throw new Error('Missing Pending identity');
-            dispatchedInputs.push({ text: message, localId });
-            pending.resolve({ text: message, localId });
+            // Home admits each Pending local ID once, including retries of the same continuation.
+            const admitted = dispatchedInputs.find(input => input.localId === localId);
+            if (admitted) {
+              expect(admitted.text).toBe(message);
+            } else {
+              dispatchedInputs.push({ text: message, localId });
+              pending.resolve({ text: message, localId });
+            }
             return { ok: true, sessionId, localId, waited: false };
           },
         });
@@ -417,6 +445,8 @@ it.each([
         const resetContinuations: Array<Awaited<ReturnType<typeof continueSingleAccountUsageLimitReset>>> = [];
         const scheduler: RuntimeAuthRecoveryScheduler = new RuntimeAuthRecoveryScheduler({
           nowMs, recover: handleFailure,
+          // Home projects completed turns from the runner's published turn mutations.
+          ...(duringWait === 'new input' ? { readLatestCompletedTurnAtMs: async () => latestCompletedTurnAtMs } : {}),
           ...(timed && solo ? {
             continueAfterUsageLimitReset: async (intent, context) => {
               const result = await continueSingleAccountUsageLimitReset({
@@ -561,6 +591,68 @@ it.each([
           expect(promptRecords(first.process)).toEqual(['Start']);
           return;
         }
+        if (oneMemberPool) {
+          await expect(notify.mock.results.at(-1)?.value).resolves.toMatchObject({
+            result: { status: 'switch_attempted', result: { status: 'no_eligible_member' } },
+          });
+          expect(scheduler.read(sessionId)).toMatchObject({
+            status: 'waiting', groupId, profileId: 'primary', nextRetryAtMs: expectedResetAtMs,
+          });
+          expect(storedMetadata.sessionUsageLimitRecoveryV1).toMatchObject({
+            status: 'waiting', selectedAuth: { kind: 'group', serviceId, groupId, profileId: 'primary' },
+            nextCheckAtMs: expectedResetAtMs,
+          });
+          const resetAtMs = expectedResetAtMs!;
+          vi.setSystemTime(resetAtMs - 1);
+          await scheduler.wake({ sessionId, reason: 'timer' });
+          expect(dispatchedInputs).toEqual([]);
+
+          if (duringWait === 'stop') {
+            await expect(scheduler.cancel({ sessionId, reason: 'session_stopped' })).resolves.toMatchObject({ status: 'cancelled' });
+            await primary.stop();
+            dispose = undefined;
+            vi.setSystemTime(resetAtMs);
+            await scheduler.wake({ sessionId, reason: 'timer' });
+            expect(continuationProfiles).toEqual([]);
+            expect(dispatchedInputs).toEqual([]);
+            expect(promptRecords(first.process)).toEqual(['Start']);
+            expect(processes).toHaveLength(1);
+            return;
+          }
+
+          if (duringWait === 'new input') {
+            primary.send('A new question', 2);
+            await expect.poll(() => promptRecords(first.process)).toEqual(['Start', 'A new question']);
+            vi.setSystemTime(resetAtMs);
+            await expectAnswer(primary, first.process, 'The new answer', primary.transcript.mock.calls.length);
+            await scheduler.wake({ sessionId, reason: 'timer' });
+            await scheduler.wake({ sessionId, reason: 'timer' });
+            expect(continuationProfiles).toEqual([]);
+            expect(dispatchedInputs).toEqual([]);
+            expect(promptRecords(first.process)).toEqual(['Start', 'A new question']);
+            expect(processes).toHaveLength(1);
+            return;
+          }
+
+          vi.setSystemTime(resetAtMs);
+          await scheduler.wake({ sessionId, reason: 'timer' });
+          await scheduler.wake({ sessionId, reason: 'timer' });
+          expect(new Set(continuationProfiles)).toEqual(new Set(['primary']));
+          expect(dispatchedInputs).toEqual([{ text: GENERIC_CONTINUATION_RESUME_PROMPT, localId: expect.any(String) }]);
+
+          await primary.stop();
+          const restored = await open({ ...request, kind: 'resume', providerSessionId });
+          expectResumedLaunch(restored.process, 'primary');
+          const input = dispatchedInputs[0]!;
+          const resumed = await startSession(restored, input.text, 2, input.localId);
+          dispose = resumed.stop;
+          await expect.poll(() => promptRecords(restored.process)).toEqual([GENERIC_CONTINUATION_RESUME_PROMPT]);
+          await expectAnswer(resumed, restored.process, 'primary answered');
+          expect(pool).toMatchObject({ activeProfileId: 'primary', generation: 1 });
+          expect(processes).toHaveLength(2);
+          expect(promptRecords(first.process)).toEqual(['Start']);
+          return;
+        }
         await expect.poll(() => pool.activeProfileId).toBe('backup');
         await expect(notify.mock.results.at(-1)?.value).resolves.toMatchObject({
           result: { status: 'switch_attempted', result: { status: 'switched' } },
@@ -573,6 +665,7 @@ it.each([
         dispose = async () => { waitRuntime && waitRuntime.dispose(); await replacement.stop(); };
         await expect.poll(() => promptRecords(backup.process)).toEqual(['Continue where you left off']);
         if (timed) {
+          expect(nowMs()).toBeLessThan(expectedResetAtMs!);
           await expectAnswer(replacement, backup.process);
           expect(continuationProfiles).toEqual(['backup']);
           expect(dispatchedInputs).toHaveLength(1);

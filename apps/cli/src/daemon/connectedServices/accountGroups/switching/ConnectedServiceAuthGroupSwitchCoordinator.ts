@@ -311,8 +311,8 @@ export type ConnectedServiceAuthGroupSwitchResult =
         activeProfileId: string | null;
         generation: number;
         credentialRevision?: ConnectedServiceCredentialRevisionV1 | null;
-        /** The live broker can retry the same loan after its reported reset. */
-        retryBorrowedProfile?: true;
+        /** The installed credential can be retried after its reported reset. */
+        retryCurrentProfile?: true;
         /** Producer attaches only after canonical selection proves fresh usable quota on this profile. */
         quotaRecovery?: Readonly<{
             receipt?: ConnectedServiceQuotaRecoveryCreditConsumeReceiptV1;
@@ -1033,12 +1033,14 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
         allowCurrentProfileRetry?: boolean;
         requireFreshQuotaEvidence?: boolean;
         quotaProbeIsAdvisory?: boolean;
+        activeProfileWithoutQuotaReader?: Readonly<{ profileId: string; generation: number; credentialRevision: string | null }>;
         overrides?: ReadonlyArray<ConnectedServiceAuthGroupMemberRuntimeStateOverride>;
     }>): Promise<Readonly<{
         loaded: ConnectedServiceAuthGroupSwitchState<TServiceIdentity>;
         selected: ReturnType<typeof selectConnectedServiceAuthGroupCandidate>;
         quotaRecovery: Extract<ConnectedServiceAuthGroupSwitchResult, { status: 'observed_generation' }>['quotaRecovery'];
         policyResult: ConnectedServiceAuthGroupSwitchResult | null;
+        retryCurrentProfile: boolean;
     }>> {
         let loaded = input.loaded;
         const { usageLimitRecoveryStartedAtMs, allowUnprovenUsageLimitRetry } = input.request;
@@ -1049,12 +1051,24 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
             usageLimitRecoveryStartedAtMs,
             reason: input.request.reason, allowCurrentProfileRetry: input.allowCurrentProfileRetry,
             providerLimitId: input.request.providerLimitId });
+        let unmeteredRetrySelection: typeof selected | undefined;
+        const keepDatedRetryIfNoReplacement = (
+            current: typeof selected,
+            replacement: typeof selected,
+        ): typeof selected => {
+            const unmetered = input.activeProfileWithoutQuotaReader;
+            if (replacement.selected || !unmetered || current.selected?.profileId !== unmetered.profileId
+                || loaded.activeProfileId !== unmetered.profileId || loaded.generation !== unmetered.generation
+                || (loaded.credentialRevision ?? null) !== unmetered.credentialRevision) return replacement;
+            unmeteredRetrySelection = current;
+            return current;
+        };
         let quotaRecovery = input.allowCurrentProfileRetry === true
             ? resolveCurrentProfileQuotaRecoveryProof({ selected, loaded, request: input.request })
             : undefined;
         if (selected.selected?.profileId === loaded.activeProfileId && !quotaRecovery && !allowUnprovenUsageLimitRetry
             && !(input.trigger === 'pre_turn' && input.allowCurrentProfileRetry === true)) {
-            selected = await this.selectPreparedCandidate({
+            selected = keepDatedRetryIfNoReplacement(selected, await this.selectPreparedCandidate({
                 modelId: input.request.modelId,
                 requireFreshQuotaEvidence: input.requireFreshQuotaEvidence,
                 quotaProbeIsAdvisory: input.quotaProbeIsAdvisory,
@@ -1064,7 +1078,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
                 usageLimitRecoveryStartedAtMs,
                 reason: input.request.reason,
                 providerLimitId: input.request.providerLimitId,
-            });
+            }));
         }
         let policyResult: ConnectedServiceAuthGroupSwitchResult | null = null;
         const unavailableProfileIds = new Set(selected.excluded.filter((entry) => entry.reason === 'credential_unavailable').map((entry) => entry.profileId));
@@ -1098,12 +1112,12 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
                 ...(receipt ? { receipt } : {}),
             });
             if (chosen?.profileId === loaded.activeProfileId && !quotaRecovery && !allowUnprovenUsageLimitRetry) {
-                selected = await this.selectPreparedCandidate({ modelId: input.request.modelId, state: loaded, activeProfileId: loaded.activeProfileId,
+                selected = keepDatedRetryIfNoReplacement(selected, await this.selectPreparedCandidate({ modelId: input.request.modelId, state: loaded, activeProfileId: loaded.activeProfileId,
                     requireFreshQuotaEvidence: input.requireFreshQuotaEvidence,
                     quotaProbeIsAdvisory: input.quotaProbeIsAdvisory,
                     signal: input.request.signal,
                     reason: input.request.reason, unavailableProfileIds, usageLimitRecoveryStartedAtMs,
-                    providerLimitId: input.request.providerLimitId });
+                    providerLimitId: input.request.providerLimitId }));
             }
         };
         // Banked free resets outrank paid credits, so a credits-only pick still tries them first.
@@ -1144,7 +1158,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
                 break;
             }
         }
-        return { loaded, selected, quotaRecovery, policyResult };
+        return { loaded, selected, quotaRecovery, policyResult, retryCurrentProfile: selected === unmeteredRetrySelection };
     }
 
     private isExpectedFailureSourceCurrent(input: Readonly<{
@@ -2028,6 +2042,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
                 && activeProfileId && (!reportedProfileId || activeProfileId === reportedProfileId)
                 ? input.refusalObservedAtMs : undefined;
             let quotaProvedExhaustedProfileId: string | null = null;
+            let activeProfileWithoutQuotaReader: Readonly<{ profileId: string; generation: number; credentialRevision: string | null }> | undefined;
             if (datedActiveUsageRefusalAtMs !== undefined && loaded.activeProfileId) {
                 const profileId = loaded.activeProfileId;
                 const activeSinceMs = loaded.activeSince?.accountId === profileId ? loaded.activeSince.atMs : loaded.lastSwitchAt;
@@ -2062,7 +2077,12 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
                             lease.completeResult(result, loaded);
                             return result;
                         }
-                        if (probe?.status === 'complete' && probe.readProfileCount === 1) quota = readQuota();
+                        if (probe?.status === 'complete') {
+                            if (probe.readProfileCount === 1) quota = readQuota();
+                            if (quota === undefined && probe.profilesWithoutQuotaReader?.includes(profileId)) {
+                                activeProfileWithoutQuotaReader = { profileId, generation, credentialRevision: credentialRevision ?? null };
+                            }
+                        }
                     }
                     if (quota === 'exhausted') quotaProvedExhaustedProfileId = profileId;
                     if (quota && quota !== 'exhausted') {
@@ -2263,7 +2283,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
                 if (retryAtMs !== null && retryAtMs <= this.deps.nowMs()) {
                     // Its broker route is already installed. Let the next request check the lender's live quota.
                     const result = { status: 'observed_generation', activeProfileId: refusedUsageLimitAccount,
-                        generation: loaded.generation, retryBorrowedProfile: true } as const;
+                        generation: loaded.generation, retryCurrentProfile: true } as const;
                     this.emitSwitchResult({ request: input, loaded, resultStatus: result.status,
                         toProfileId: result.activeProfileId, toGeneration: result.generation, success: true, startedAtMs });
                     lease.completeResult(result, loaded);
@@ -2314,7 +2334,14 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
             }
             const requireFreshQuotaEvidence = !refusedAccount && !input.allowUnprovenUsageLimitRetry
                 && probeResult?.status === 'incomplete';
+            const retryAtMs = resolvePolicyRecoveryWaitRetryAtMs(input);
+            // Once the reported reset is due, a key with no quota reader can ask its vendor again.
+            const dueDatedRetryProfile = waitForClassifiedFailure && input.allowCurrentProfileRetry === true
+                && input.replayedFailureObservedAtMs !== undefined && refusedAccount === loaded.activeProfileId
+                && typeof input.resetsAtMs === 'number' && Number.isFinite(input.resetsAtMs)
+                && retryAtMs !== null && retryAtMs <= this.deps.nowMs() ? activeProfileWithoutQuotaReader : undefined;
             const recovery = await this.selectWithQuotaRecovery({
+                activeProfileWithoutQuotaReader: dueDatedRetryProfile,
                 trigger, request: input, overrides: input.memberStateOverridesByProfileId, activeProfileId: selectionActiveProfileId,
                 loaded: retryOnlyProfileId === null ? loaded : {
                     ...loaded,
@@ -2347,6 +2374,15 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
                     diagnostics: buildSwitchDecisionDiagnostics({ decisionTrace: selected.decisionTrace }) };
                 this.emitSwitchResult({ request: input, loaded, resultStatus: result.status,
                     toProfileId: loaded.activeProfileId, toGeneration: loaded.generation, success: false, startedAtMs,
+                    decisionTrace: selected.decisionTrace });
+                lease.completeResult(result, loaded);
+                return result;
+            }
+            if (recovery.retryCurrentProfile) {
+                const result = { status: 'observed_generation', activeProfileId: loaded.activeProfileId,
+                    generation: loaded.generation, credentialRevision: loaded.credentialRevision ?? null, retryCurrentProfile: true } as const;
+                this.emitSwitchResult({ request: input, loaded, resultStatus: result.status,
+                    toProfileId: result.activeProfileId, toGeneration: result.generation, success: true, startedAtMs,
                     decisionTrace: selected.decisionTrace });
                 lease.completeResult(result, loaded);
                 return result;

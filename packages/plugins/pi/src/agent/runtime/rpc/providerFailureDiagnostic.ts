@@ -246,34 +246,60 @@ function projectDecodedProviderFailureCause(
   return cause && fields.reason && cause.phase !== 'authentication' ? { ...cause, providerErrorMessage: fields.reason } : cause;
 }
 
+type PiUsageLimitProjection = Pick<PiProviderFailureDiagnostic, 'usageLimit' | 'usageLimitEvidence'>;
+
+function promoteDatedPiRateLimit(
+  limit: PiUsageLimitProjection['usageLimit'],
+): PiUsageLimitProjection['usageLimit'] {
+  if (limit?.limitCategory !== 'rate_limit' || limit.resetAtMs === null) return undefined;
+  return {
+    ...limit,
+    limitCategory: 'usage_limit',
+    quotaScope: limit.quotaScope === 'unknown' ? 'account' : limit.quotaScope,
+  };
+}
+
+export function projectSettledPiProviderFailure(diagnostic: PiProviderFailureDiagnostic): PiProviderFailureDiagnostic {
+  const usageLimit = promoteDatedPiRateLimit(diagnostic.usageLimit);
+  if (!usageLimit) return diagnostic;
+  const { usageLimitEvidence: _evidence, ...failure } = diagnostic;
+  return { ...failure, usageLimit };
+}
+
 function projectPiUsageLimit(
   fields: ReturnType<typeof readProviderFailureFields>,
   { category, quotaScope, provenance }: ReturnType<typeof classifyProviderLimitEvidence>,
   serviceId?: ConnectedAccountServiceKey,
   resetText?: string,
-): Pick<PiProviderFailureDiagnostic, 'usageLimit' | 'usageLimitEvidence'> {
+  datedRateLimitOnly = false,
+): PiUsageLimitProjection {
   if (category !== 'usage_limit' && category !== 'rate_limit') return {};
+  if (datedRateLimitOnly && category !== 'rate_limit') return {};
   const nowMs = Date.now();
   const timing = parseProviderResetAt({
     body: fields.parsed ?? resetText ?? fields.message,
     headers: fields.parsed?.headers,
     nowMs,
   });
-  const longerThanNativeRetry = category === 'rate_limit' && serviceId !== undefined
-    && isLongProviderRateLimitWait(timing.retryAfterMs);
+  const resetAtMs = timing.resetAtMs ?? (category === 'rate_limit' && timing.retryAfterMs !== null
+    ? addSafeEpochMilliseconds(nowMs, timing.retryAfterMs) : null);
+  if (datedRateLimitOnly && resetAtMs === null) return {};
+  const usageLimit: NonNullable<PiUsageLimitProjection['usageLimit']> = {
+    v: 1,
+    ...timing,
+    resetAtMs,
+    limitCategory: category,
+    quotaScope: quotaScope === 'project' ? 'workspace' : quotaScope,
+    recoverability: 'wait',
+    ...(serviceId ? { connectedService: { serviceId, profileId: null, groupId: null } } : {}),
+  };
+  if (serviceId && isLongProviderRateLimitWait(timing.retryAfterMs)) {
+    const promoted = promoteDatedPiRateLimit(usageLimit);
+    if (promoted) return { usageLimit: promoted };
+  }
   return {
-    usageLimit: {
-      v: 1,
-      ...timing,
-      resetAtMs: timing.resetAtMs ?? (longerThanNativeRetry && timing.retryAfterMs !== null
-        ? addSafeEpochMilliseconds(nowMs, timing.retryAfterMs) : null),
-      limitCategory: longerThanNativeRetry ? 'usage_limit' : category,
-      quotaScope: longerThanNativeRetry && quotaScope === 'unknown'
-        ? 'account' : quotaScope === 'project' ? 'workspace' : quotaScope,
-      recoverability: 'wait',
-      ...(serviceId ? { connectedService: { serviceId, profileId: null, groupId: null } } : {}),
-    },
-    ...(!longerThanNativeRetry && provenance.kind === 'stableProviderMessage' ? { usageLimitEvidence: 'terminal_text' as const } : {}),
+    usageLimit,
+    ...(provenance.kind === 'stableProviderMessage' ? { usageLimitEvidence: 'terminal_text' as const } : {}),
   };
 }
 
@@ -320,7 +346,7 @@ export function readPiProviderFailureDiagnostic(
     code,
     sanitizedPreview,
     failureCause: projectDecodedProviderFailureCause(record, fields, 'turn', piRetryable),
-    ...(serviceId ? projectPiUsageLimit(fields, limitEvidence, serviceId, subscriptionRefusal) : {}),
+    ...projectPiUsageLimit(fields, limitEvidence, serviceId, subscriptionRefusal, serviceId === undefined),
     piRetryable,
   });
 }
