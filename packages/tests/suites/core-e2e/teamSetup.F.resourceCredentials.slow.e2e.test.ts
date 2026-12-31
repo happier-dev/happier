@@ -1,19 +1,16 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { mkdtemp } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { DiscussionCreateResultV1Schema, DiscussionListResultV1Schema } from '@happier-dev/protocol/discussions/actions';
 import { SharedSavedSecretListOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
-import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
-import { sealLegacySavedSecretResourceRecipientEnvelopeFixtureV1 } from '@happier-dev/protocol/testing/savedSecretResourceRecipientEnvelopeFixture';
+import { sealSavedSecretResourceRecipientEnvelopesV1, sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 import { readOwnAccountXWingPublicKey } from '../../../../apps/cli/src/api/encryption/resourceDataKey';
-import { prepareCliPrivateLabels } from '../../../../apps/cli/src/api/privateLabels';
+import { prepareCliPrivateLabels, requestCliPrivateLabelRecipientCensus } from '../../../../apps/cli/src/api/privateLabels';
 import { teamGroupLabelBinding } from '@happier-dev/protocol/teams/groupLabel';
+import { createRunDirs } from '../../src/testkit/runDir';
 import { fetchAccountId } from '../../src/testkit/socialFriends';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { startTeamSetupFFixture, type TeamSetupFFixture } from '../../src/testkit/teamSetupF';
@@ -31,10 +28,11 @@ describe('Team setup F: credential and conversation discovery', () => {
   let groupId: string;
 
   beforeAll(async () => {
-    fixture = await startTeamSetupFFixture({ testDir: await mkdtemp(join(tmpdir(), 'team-setup-f-credentials-')) });
+    fixture = await startTeamSetupFFixture({ testDir: createRunDirs({ runLabel: 'core' }).testDir('team-setup-f-credentials') });
+  });
+
+  beforeAll(async () => {
     owner = await fixture.createAccount('resource-credentials-owner');
-    machine = await fixture.enrollDaemon(owner);
-    await fixture.assertKnownGoodSessionControl(owner, machine);
     expect((await fixture.claimHomeOwner(owner)).result.status).toBe('claimed');
     const team = await owner.executeReviewed('teams.create', { v: 1, name: 'F Credential resources', requestKey: randomUUID(),
       initialOwnerAccountId: readAccountIdFromToken(owner.credentials.token) });
@@ -70,11 +68,6 @@ describe('Team setup F: credential and conversation discovery', () => {
       if (!groupMember.ok) throw new Error(`Group membership refused (${groupMember.errorCode})`);
       expect(groupMember.ok).toBe(true);
     }
-    const contentPublicKey = ({ credentials }: typeof owner) => {
-      const { encryption } = credentials;
-      if (encryption?.type !== 'dataKey') throw new Error('Saved Secret fixture requires Account content keys');
-      return encryption.publicKey;
-    };
     // Team ownership does not make the viewer a member of this Group.
     for (const scope of ['team', 'private', 'group'] as const) {
       const shared = scope === 'team';
@@ -100,26 +93,30 @@ describe('Team setup F: credential and conversation discovery', () => {
       if (shared) sharedSecretId = resourceId;
       const resourceDataKey = Uint8Array.from(randomBytes(32));
       const displayName = `${scope} saved secret`;
+      const audience = await requestCliPrivateLabelRecipientCensus({
+        endpoint: fixture.server.baseUrl, token: writer.credentials.token, owner: { kind: 'account', accountId: writerId },
+        recipientCensusPath: PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH,
+      });
+      const keyEnvelopes = await sealSavedSecretResourceRecipientEnvelopesV1({
+        recipients: audience.recipients, resourceDataKey, purpose: 'saved-secret', homeId: fixture.serverId,
+        freshKey: true, actor: { accountId: writerId, readXWingPublicKey: () => readOwnAccountXWingPublicKey(writer.credentials) },
+        admits: () => false, randomBytes,
+      });
       const secret = await writer.executeReviewed('secrets.shared.create', { resourceId, displayName, kind: 'token',
         encryptionMode: 'e2ee', teamGrants: shared ? [teamId] : [], groupGrants: scope !== 'private' ? [groupId] : [],
         storedContent: sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'e2ee', resourceDataKey,
           content: { v: 1, name: displayName, kind: 'token', value: 'F_RESOURCE_SECRET_SENTINEL' }, randomBytes }),
-        keyEnvelopes: [{ recipientAccountId: writerId, ...sealLegacySavedSecretResourceRecipientEnvelopeFixtureV1({
-          resourceDataKey, recipientContentPublicKey: contentPublicKey(writer), randomBytes,
-        }) }, ...(shared ? [{ recipientAccountId: authorId, ...sealLegacySavedSecretResourceRecipientEnvelopeFixtureV1({
-          resourceDataKey, recipientContentPublicKey: contentPublicKey(author), randomBytes,
-        }) }] : []), ...(scope !== 'private' ? [{ recipientAccountId: groupReaderId,
-          ...sealLegacySavedSecretResourceRecipientEnvelopeFixtureV1({ resourceDataKey,
-            recipientContentPublicKey: contentPublicKey(groupReader), randomBytes }),
-        }] : []), ...(shared ? [{ recipientAccountId: teamOnlyReaderId,
-          ...sealLegacySavedSecretResourceRecipientEnvelopeFixtureV1({ resourceDataKey,
-            recipientContentPublicKey: contentPublicKey(teamOnlyReader), randomBytes }),
-        }] : [])],
+        keyEnvelopes,
       });
       if (!secret.ok) throw new Error(`Saved Secret creation refused (${secret.errorCode})`);
       expect(secret.ok).toBe(true);
     }
   });
+
+  beforeAll(async () => {
+    machine = await fixture.enrollDaemon(owner);
+  });
+
   afterAll(async () => { await fixture?.stop(); });
 
   it('TS.F.kindPaging keeps unrelated owned discussions outside the selected Team', async () => {
