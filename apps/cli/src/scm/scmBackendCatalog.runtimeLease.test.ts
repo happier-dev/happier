@@ -1,3 +1,6 @@
+import { mkdtemp, mkdir, rm, symlink } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 
@@ -5,6 +8,10 @@ import type { ResolvedContributionRegistry } from '@/plugins/projection/registry
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import type { ScmBackendPluginRuntimeRegistry } from './pluginBackends/runtimeRegistry';
+import { readCurrentHostingProviderRuntimeServices } from '@happier-dev/plugin-sdk/scm/hosting/runtime';
+import { localWorkspaceSource } from '@/workspaces/source/localWorkspaceSource';
+import { runWithWorkspaceSource } from '@/workspaces/source/workspaceSource';
+import { GIT_SCM_BACKEND_CONTRIBUTION } from '../../../../packages/plugins/scm-git/src/manifest';
 
 import {
   runWithScmBackendRegistryLease,
@@ -194,7 +201,7 @@ describe('SCM backend registry runtime lease convergence', () => {
     expect(releaseLeaseMock).toHaveBeenCalledTimes(1);
   });
 
-  it('skips hosting-provider activation on ordinary workspace location probes and activates them when includeRepositoryIdentity is true', async () => {
+  it('defers hosting-provider activation on workspace location probes until a backend resolves remotes', async () => {
     const contributes = {
       ...createContributionRegistry(),
       scmBackends: Object.freeze([{
@@ -224,15 +231,204 @@ describe('SCM backend registry runtime lease convergence', () => {
       { pluginId: 'acme.scm', family: 'scmBackends', localId: 'git-like' },
     ]);
 
-    // Accepted checkout registration requests repository identity -> activates hosting providers first.
+    // Accepted checkout registration requests repository identity -> defers hosting providers
+    // until a backend actually resolves remotes, rather than activating all forges up front.
     demand.mockClear();
     await inspectWorkspaceLocationOutcome({ candidatePath: process.cwd(), includeRepositoryIdentity: true });
-    expect(demand).toHaveBeenCalledTimes(2);
-    expect(demand).toHaveBeenNthCalledWith(1, [
-      { pluginId: 'acme.hosting', family: 'scmHostingProviders', localId: 'forge' },
-    ]);
-    expect(demand).toHaveBeenNthCalledWith(2, [
+    expect(demand).toHaveBeenCalledTimes(1);
+    expect(demand).toHaveBeenCalledWith([
       { pluginId: 'acme.scm', family: 'scmBackends', localId: 'git-like' },
     ]);
+  });
+
+  it('activates only marker-matching local SCM backends for a cwd and activates hosting providers lazily when remotes are resolved', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-scm-cwd-probe-'));
+    try {
+      const gitDir = join(root, 'git-repo', 'nested');
+      const symlinkedGitDir = join(root, 'linked-nested');
+      const slDir = join(root, 'sl-repo', 'nested');
+      const plainDir = join(root, 'plain');
+      await mkdir(join(root, 'git-repo', '.git'), { recursive: true });
+      await mkdir(gitDir, { recursive: true });
+      await symlink(gitDir, symlinkedGitDir);
+      await mkdir(join(root, 'sl-repo', '.sl'), { recursive: true });
+      await mkdir(slDir, { recursive: true });
+      await mkdir(plainDir, { recursive: true });
+
+      const contributes = {
+        ...createContributionRegistry(),
+        scmBackends: Object.freeze([
+          { pluginId: 'happier.scm.git', definition: GIT_SCM_BACKEND_CONTRIBUTION },
+          { pluginId: 'happier.scm.sapling', definition: { id: 'sapling', kind: 'sapling' } },
+          { pluginId: 'acme.scm.custom', definition: { id: 'custom-vcs', kind: 'custom' } },
+        ]),
+        scmHostingProviders: Object.freeze([
+          {
+            pluginId: 'happier.scm.github',
+            definition: { id: 'github', kind: 'github', title: 'GitHub', capabilities: ['detect'] },
+          },
+        ]),
+      } as unknown as ResolvedContributionRegistry;
+
+      const makeRuntime = () => {
+        const hostingMap = new Map<string, any>();
+        const runtime = {
+          contributes,
+          scmHostingProvidersById: hostingMap,
+          scmBackendsById: new Map(),
+          scmBackendRegistrations: Object.freeze([{
+            pluginId: 'happier.scm.git',
+            registration: {
+              id: 'git',
+              runtime: {
+                repoModes: ['.git'],
+                capabilities: {
+                  detection: { repository: { support: 'supported' } },
+                  read: {},
+                  changeSet: { model: 'index', diffAreas: ['included', 'pending'] },
+                  commit: {},
+                  remote: {},
+                  branch: {},
+                  worktree: {},
+                  lifecycle: {},
+                  hosting: {},
+                  checkpoints: {},
+                  workspaceIntegration: {},
+                  tooling: {},
+                  freshness: {},
+                },
+                commands: [],
+              },
+              handlers: {
+                detection: {
+                  detectRepo: async () => {
+                    const services = readCurrentHostingProviderRuntimeServices();
+                    const hostingRegistry = await services?.resolveScmHostingProviderRegistry?.({
+                      statusRemotes: [{ remoteName: 'origin', remoteUrl: 'https://github.com/org/repo.git' }],
+                    });
+                    const detected = hostingRegistry?.detectRemote({
+                      remoteName: 'origin',
+                      remoteUrl: 'https://github.com/org/repo.git',
+                    });
+                    return {
+                      isRepo: detected?.kind === 'resolved',
+                      rootPath: join(root, 'git-repo'),
+                      mode: '.git' as const,
+                    };
+                  },
+                },
+              },
+            },
+          }]),
+          activateContributionsOnDemand: vi.fn(async (demands: readonly { family: string; pluginId: string; localId: string }[]) => {
+            for (const entry of demands) {
+              if (entry.family === 'scmHostingProviders' && entry.localId === 'github') {
+                hostingMap.set('happier.scm.github/github', {
+                  pluginId: 'happier.scm.github',
+                  occurrenceId: 'occ-1',
+                  registration: {
+                    id: 'github',
+                    adapter: {
+                      routing: {
+                        detectRemote: () => ({
+                          id: 'happier.scm.github/github',
+                          kind: 'github',
+                          displayName: 'GitHub',
+                          baseUrl: 'https://github.com',
+                          urlSafety: { allowedSchemes: ['https:'] },
+                        }),
+                      },
+                    },
+                  },
+                });
+              }
+            }
+            return [];
+          }),
+        } as unknown as ScmBackendPluginRuntimeRegistry & Pick<ResolvedExecutablePluginRuntimeRegistry, 'activateContributionsOnDemand'>;
+        return runtime;
+      };
+
+      // Confine marker probes to `root` so ambient ancestor markers (e.g. `/tmp/.git`) never leak into the test.
+      const realRoot = await localWorkspaceSource.realpath(root);
+      const confinedLocalSource = {
+        ...localWorkspaceSource,
+        lstat: async (targetPath: string) => {
+          if (targetPath !== realRoot && !targetPath.startsWith(`${realRoot}/`)) {
+            throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+          }
+          return await localWorkspaceSource.lstat(targetPath);
+        },
+      };
+
+      await runWithWorkspaceSource(confinedLocalSource, async () => {
+        // 1. Git repo: activates git + custom, skips sapling and defers hosting providers until resolveScmHostingProviderRegistry runs.
+        const gitRuntime = makeRuntime();
+        acquireAuthoritativePluginRuntimeRegistryLeaseMock.mockResolvedValue({
+          registry: gitRuntime, source: 'active', release: releaseLeaseMock,
+        });
+        await runWithScmBackendRegistryLease(undefined, async (registry) => {
+          expect(gitRuntime.activateContributionsOnDemand).toHaveBeenCalledTimes(1);
+          expect(gitRuntime.activateContributionsOnDemand).toHaveBeenCalledWith([
+            { pluginId: 'happier.scm.git', family: 'scmBackends', localId: 'git' },
+            { pluginId: 'acme.scm.custom', family: 'scmBackends', localId: 'custom-vcs' },
+          ]);
+          const selected = await registry.selectBackend({ cwd: gitDir, workingDirectory: gitDir });
+          expect(selected?.backend.id).toBe('happier.scm.git/git');
+          expect(gitRuntime.activateContributionsOnDemand).toHaveBeenCalledTimes(2);
+          expect(gitRuntime.activateContributionsOnDemand).toHaveBeenNthCalledWith(2, [
+            { pluginId: 'happier.scm.github', family: 'scmHostingProviders', localId: 'github' },
+          ]);
+        }, { cwd: gitDir, includeHostingProviders: true });
+
+        // 1b. Symlinked subdir inside Git repo follows realpath and still activates git.
+        const symlinkRuntime = makeRuntime();
+        acquireAuthoritativePluginRuntimeRegistryLeaseMock.mockResolvedValue({
+          registry: symlinkRuntime, source: 'active', release: releaseLeaseMock,
+        });
+        await runWithScmBackendRegistryLease(undefined, async () => undefined, { cwd: symlinkedGitDir, includeHostingProviders: true });
+        expect(symlinkRuntime.activateContributionsOnDemand).toHaveBeenCalledWith([
+          { pluginId: 'happier.scm.git', family: 'scmBackends', localId: 'git' },
+          { pluginId: 'acme.scm.custom', family: 'scmBackends', localId: 'custom-vcs' },
+        ]);
+
+        // 2. Sapling repo: activates sapling + custom, skips git and hosting providers up front.
+        const slRuntime = makeRuntime();
+        acquireAuthoritativePluginRuntimeRegistryLeaseMock.mockResolvedValue({
+          registry: slRuntime, source: 'active', release: releaseLeaseMock,
+        });
+        await runWithScmBackendRegistryLease(undefined, async () => undefined, { cwd: slDir, includeHostingProviders: true });
+        expect(slRuntime.activateContributionsOnDemand).toHaveBeenCalledTimes(1);
+        expect(slRuntime.activateContributionsOnDemand).toHaveBeenCalledWith([
+          { pluginId: 'happier.scm.sapling', family: 'scmBackends', localId: 'sapling' },
+          { pluginId: 'acme.scm.custom', family: 'scmBackends', localId: 'custom-vcs' },
+        ]);
+
+        // 3. Non-repo directory: skips both git and sapling, keeps custom third-party backend.
+        const plainRuntime = makeRuntime();
+        acquireAuthoritativePluginRuntimeRegistryLeaseMock.mockResolvedValue({
+          registry: plainRuntime, source: 'active', release: releaseLeaseMock,
+        });
+        await runWithScmBackendRegistryLease(undefined, async () => undefined, { cwd: plainDir, includeHostingProviders: true });
+        expect(plainRuntime.activateContributionsOnDemand).toHaveBeenCalledTimes(1);
+        expect(plainRuntime.activateContributionsOnDemand).toHaveBeenCalledWith([
+          { pluginId: 'acme.scm.custom', family: 'scmBackends', localId: 'custom-vcs' },
+        ]);
+
+        // 4. Custom registry scmCommandRunner (e.g. agent isolation): fails open and activates all backends.
+        const isolatedRuntime = { ...makeRuntime(), scmCommandRunner: vi.fn() } as unknown as ReturnType<typeof makeRuntime>;
+        acquireAuthoritativePluginRuntimeRegistryLeaseMock.mockResolvedValue({
+          registry: isolatedRuntime, source: 'active', release: releaseLeaseMock,
+        });
+        await runWithScmBackendRegistryLease(undefined, async () => undefined, { cwd: plainDir, includeHostingProviders: true });
+        expect(isolatedRuntime.activateContributionsOnDemand).toHaveBeenCalledWith([
+          { pluginId: 'happier.scm.git', family: 'scmBackends', localId: 'git' },
+          { pluginId: 'happier.scm.sapling', family: 'scmBackends', localId: 'sapling' },
+          { pluginId: 'acme.scm.custom', family: 'scmBackends', localId: 'custom-vcs' },
+        ]);
+      });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });

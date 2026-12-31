@@ -27,14 +27,20 @@ export type ScmBackendPluginRuntimeRegistry = Readonly<{
     scmBackendRegistrations?: ResolvedExecutablePluginRuntimeRegistry['scmBackendRegistrations'];
 }>;
 
+export type CreatePluginScmBackendRegistryOptions = Readonly<{
+    ensureHostingProvidersActivated?: () => Promise<void>;
+}>;
+
 export function createPluginScmBackendsFromRuntimeRegistry(
     runtimeRegistry: ScmBackendPluginRuntimeRegistry,
+    options?: CreatePluginScmBackendRegistryOptions,
 ): readonly ScmBackend[] {
-    return createPluginScmBackendRegistryFromRuntimeRegistry(runtimeRegistry).backends;
+    return createPluginScmBackendRegistryFromRuntimeRegistry(runtimeRegistry, options).backends;
 }
 
 export function createPluginScmBackendRegistryFromRuntimeRegistry(
     runtimeRegistry: ScmBackendPluginRuntimeRegistry,
+    options?: CreatePluginScmBackendRegistryOptions,
 ): Readonly<{
     backends: readonly ScmBackend[];
     diagnostics: readonly PluginCompatibilityDiagnostic[];
@@ -66,6 +72,9 @@ export function createPluginScmBackendRegistryFromRuntimeRegistry(
         hostingProviderRuntimeServices: createHostScmHostingProviderRuntimeServices({
             contributes: runtimeRegistry.contributes,
             scmHostingProvidersById: runtimeRegistry.scmHostingProvidersById ?? new Map(),
+            ...(options?.ensureHostingProvidersActivated
+                ? { ensureHostingProvidersActivated: options.ensureHostingProvidersActivated }
+                : {}),
             envAllowedNamesByPluginId: runtimeRegistry.envAllowedNamesByPluginId,
             resolveConnectedAccountPurposeBindingOwner:
                 runtimeRegistry.resolveConnectedAccountPurposeBindingOwner,

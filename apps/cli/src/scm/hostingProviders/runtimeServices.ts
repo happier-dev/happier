@@ -56,6 +56,7 @@ type ScmHostingProviderRuntimeRegistryInput = Readonly<{
         actionsById?: ResolvedExecutablePluginRuntimeRegistry['contributes']['actionsById'];
     }>;
     scmHostingProvidersById: ResolvedExecutablePluginRuntimeRegistry['scmHostingProvidersById'];
+    ensureHostingProvidersActivated?: () => Promise<void>;
     envAllowedNamesByPluginId?: ResolvedExecutablePluginRuntimeRegistry['envAllowedNamesByPluginId'];
     managedDependencies?: Pick<StablePluginManagedDependenciesHost, 'resolveExecutable'>;
     resolveConnectedAccountPurposeBindingOwner?: () => (
@@ -346,6 +347,30 @@ export function createHostScmHostingProviderRuntimeServices(
         options?: RegistryOptions,
     ): Promise<ResolvedScmHostingProviderRegistry> => {
         const signal = options?.signal ?? new AbortController().signal;
+        signal.throwIfAborted();
+        if (input.ensureHostingProvidersActivated) {
+            const activation = input.ensureHostingProvidersActivated();
+            await new Promise<void>((resolveActivation, rejectActivation) => {
+                const onAbort = () => rejectActivation(signal.reason ?? new Error('Aborted'));
+                if (signal.aborted) {
+                    void activation.catch(() => undefined);
+                    onAbort();
+                    return;
+                }
+                signal.addEventListener('abort', onAbort, { once: true });
+                activation.then(
+                    () => {
+                        signal.removeEventListener('abort', onAbort);
+                        resolveActivation();
+                    },
+                    (error) => {
+                        signal.removeEventListener('abort', onAbort);
+                        rejectActivation(error);
+                    },
+                );
+            });
+            signal.throwIfAborted();
+        }
         const deploys = resolveScmHostingDeploymentReads(input, signal);
         const registry = async (includeConfigured: boolean) => createHostScmHostingProviderOperationRegistry(
             input, await deploys.read(includeConfigured), signal, services,
