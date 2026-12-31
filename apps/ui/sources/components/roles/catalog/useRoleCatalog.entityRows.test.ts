@@ -75,11 +75,19 @@ describe('Role override catalog projection', () => {
 
         const unrelatedKey = buildPromptLibraryPhysicalKeyV1('skill-rules');
         const roleKey = buildPromptLibraryPhysicalKeyV1('role-overrides');
+        await act(async () => {
+            publishHomeAccountChange(scope.serverId, [unrelatedKey], {
+                changeKinds: ['account'], feedPageConsumed: true, entityRevisions: { [unrelatedKey]: 12 },
+            });
+        });
+        expect(requests).toEqual([rolePath]);
+
         revision++;
         instructionsOverride = 'Changed on another client';
         await act(async () => {
-            publishHomeAccountChange(scope.serverId, [unrelatedKey], { entityRevisions: { [unrelatedKey]: 12 } });
-            publishHomeAccountChange(scope.serverId, [roleKey], { entityRevisions: { [roleKey]: revision } });
+            publishHomeAccountChange(scope.serverId, [roleKey], {
+                changeKinds: ['account'], feedPageConsumed: true, entityRevisions: { [roleKey]: revision },
+            });
         });
         await vi.waitFor(() => expect(entry()?.role.instructions).toEqual(roleInstructionsFromTextV1('Changed on another client')));
         expect(requests).toEqual([rolePath, rolePath]);

@@ -622,6 +622,10 @@ function rendersExpectedMissingRecord(route: string, params: Readonly<Record<str
         case 'settings/connected-services/oauth':
             return content.includes(t('connectedServices.detail.unknownService'));
         // A deep link needs an address no story record carries: the owner names the unusable address.
+        case 'monitoring/check':
+            return params.automation === undefined && params.trigger === undefined
+                && body.querySelector('[data-testid="number-check.missing"]') !== null
+                && content.includes(t('projects.deployments.services.checkMissingTitle'));
         case 'bot-template':
             return content.includes(t('botTemplates.unavailable'));
         case 'files/captured':

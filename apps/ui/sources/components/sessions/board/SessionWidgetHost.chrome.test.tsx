@@ -11,6 +11,7 @@ import {
 import { HAPPIER_WIDGET_FRAME_METRICS, HappierDataChart } from '@happier-dev/plugin-ui/presentation';
 import { findGestureByKind } from '@/dev/testkit/mocks/gestureHandler';
 import { renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { seedAdmittedArtifactRows } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { projectSessionBoard, type SessionBoardItemProjection } from '@/sync/domains/session/board';
 import { useEntityDragDropRuntime } from '@/components/ui/treeDragDrop';
 import type { SessionSurfaceEntityBinding } from './SessionSurfaceEntityDrag';
@@ -530,9 +531,23 @@ describe('SessionWidgetHost chrome', () => {
     it('offers "Tell me when…" on a number that can be read again, and on no note, posted snapshot or preview', async () => {
         const { ANALYTICS_VIEWS_PLUGIN_ID, ANALYTICS_VIEW_WIDGET_ID } = await import('@happier-dev/protocol/artifacts/artifactActionIdsV1');
         const { getStorage } = await import('@/sync/domains/state/storage');
-        const previous = getStorage().getState();
-        onTestFinished(() => getStorage().setState(previous));
-        getStorage().setState({ profileScope: SCOPE });
+        const { encodeAnalyticsViewArtifact } = await import('@happier-dev/database-protocol/v1');
+        const storage = getStorage();
+        const previous = storage.getState();
+        onTestFinished(() => storage.setState(previous));
+        storage.setState({ profileScope: SCOPE });
+        seedAdmittedArtifactRows([{
+            ...encodeAnalyticsViewArtifact({
+                title: 'Orders',
+                source: { kind: 'product-analytics', query: { operation: 'trend', input: {
+                    serverId: SCOPE.serverId, environmentId: 'prod', since: 0, until: 3_600_000, bucketMs: 3_600_000,
+                } } },
+                presentation: { kind: 'chart', measure: 'events' },
+            }),
+            id: 'daily-orders', title: 'Orders', ownerAccountId: SCOPE.accountId, sourceServerId: SCOPE.serverId,
+            access: 'owner', publicAudience: 'none', isDecrypted: true,
+            seq: 1, headerVersion: 1, bodyVersion: 1, createdAt: 1, updatedAt: 1,
+        }], storage);
         const number: Partial<SessionSurfaceItemV1> = { title: 'Orders', source: { kind: 'widget', instance: { v: 1, id: 'orders',
             definition: { kind: 'installed', surface: { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_WIDGET_ID } },
             bindings: { artifactId: { kind: 'value', value: 'daily-orders' } } } } };

@@ -26,7 +26,6 @@ import { SESSION_BOARD_SEMANTIC_HEIGHTS } from './sessionBoardItemHeight';
 import type { SessionBoardItemProjection, SessionBoardMountHost } from '@/sync/domains/session/board';
 
 const state = vi.hoisted(() => ({
-    frames: [] as Record<string, unknown>[],
     openedExternalUrls: [] as string[],
     physicalMounts: 0,
 }));
@@ -45,8 +44,9 @@ vi.mock('@/components/browser/frame/BrowserViewFrame.web', () => ({
     BrowserViewFrame: (props: Readonly<{ engine: Record<string, unknown> }>) => {
         const [count, setCount] = React.useState(0);
         React.useEffect(() => { state.physicalMounts += 1; }, []);
-        state.frames.push(props.engine);
-        return React.createElement('BrowserViewFrame', { count, increment: () => setCount(value => value + 1) });
+        return React.createElement('BrowserViewFrame', {
+            engine: props.engine, count, increment: () => setCount(value => value + 1),
+        });
     },
 }));
 
@@ -125,6 +125,10 @@ function readFrameBridge(frame: Record<string, unknown>) {
     return { identity: config.identity, bootstrap: config, onMessage };
 }
 
+function mountedFrameEngine(screen: Awaited<ReturnType<typeof renderScreen>>): Record<string, unknown> {
+    return screen.tree.root.findByType('BrowserViewFrame').props.engine;
+}
+
 async function awaitHostedBodies(screen: Awaited<ReturnType<typeof renderScreen>>, count = 1) {
     await vi.waitFor(async () => {
         await flushHookEffects();
@@ -173,7 +177,6 @@ describe('SessionWidgetHost caller-authored hosted HTML', () => {
             await loadPluginUiHostSupport();
             await import('@/components/plugins/hostedWeb/guestBootstrap.generated');
         });
-        state.frames = [];
         state.physicalMounts = 0;
         state.openedExternalUrls = [];
         storage.setState({ profileScope: { serverId: 'home-a', accountId: 'account-a' } });
@@ -220,7 +223,7 @@ describe('SessionWidgetHost caller-authored hosted HTML', () => {
             host="details" density="full" canEdit callerHostedHtmlRuntime={runtime('session-1', 'server-identity-a', execute)}
             resolveSourceAvailability={() => ({ kind: 'available' })} />);
         await awaitHostedBodies(screen);
-        const bridge = readFrameBridge(state.frames.at(-1)!);
+        const bridge = readFrameBridge(mountedFrameEngine(screen));
         await bridge.onMessage({ version: 1, identity: bridge.identity, sequence: 1, kind: 'ready', payload: { ready: true } });
         await bridge.onMessage({ version: 1, identity: bridge.identity, sequence: 2, kind: 'hostApi',
             payload: { wireVersion: 1, kind: 'negotiate', identity: bridge.identity, apiRange: '^1.0.0' } });
@@ -242,7 +245,7 @@ describe('SessionWidgetHost caller-authored hosted HTML', () => {
             resolveSourceAvailability={() => ({ kind: 'available' })} testID="caller-widget" />);
         await awaitHostedBodies(screen);
         expect(screen.findByType(WidgetFrame).props.viewportHeight).toBe(SESSION_BOARD_SEMANTIC_HEIGHTS.regular);
-        const frame = readFrameBridge(state.frames.at(-1)!);
+        const frame = readFrameBridge(mountedFrameEngine(screen));
         await act(async () => {
             await frame.onMessage({ version: 1, identity: frame.identity, sequence: 1, kind: 'ready', payload: { ready: true } });
             await frame.onMessage({ version: 1, identity: frame.identity, sequence: 2, kind: 'heightChanged', payload: { height: 2400 } });
@@ -265,7 +268,7 @@ describe('SessionWidgetHost caller-authored hosted HTML', () => {
         await awaitHostedBodies(screen);
         const frame = () => screen.tree.findByType('BrowserViewFrame');
         await act(async () => { frame().props.increment(); });
-        const identity = readFrameBridge(state.frames.at(-1)!).identity;
+        const identity = readFrameBridge(mountedFrameEngine(screen)).identity;
 
         for (const [width, nextTheme] of [[1440, darkTheme], [390, darkTheme], [390, lightTheme], [1440, lightTheme]] as const) {
             theme.mockReturnValue({ ...originalTheme, theme: nextTheme });
@@ -276,7 +279,7 @@ describe('SessionWidgetHost caller-authored hosted HTML', () => {
             await act(async () => { host.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width, height: 300 } } }); });
             expect(frame().props.count).toBe(1);
             expect(state.physicalMounts).toBe(1);
-            expect(readFrameBridge(state.frames.at(-1)!).identity).toEqual(identity);
+            expect(readFrameBridge(mountedFrameEngine(screen)).identity).toEqual(identity);
         }
     });
 
@@ -292,7 +295,7 @@ describe('SessionWidgetHost caller-authored hosted HTML', () => {
         expect(state.physicalMounts).toBe(2);
         const frames = screen.tree.root.findAllByType('BrowserViewFrame');
         expect(frames).toHaveLength(2);
-        const identities = state.frames.map(frame => readFrameBridge(frame).identity);
+        const identities = frames.map(frame => readFrameBridge(frame.props.engine).identity);
         expect(identities[0]).not.toEqual(identities[1]);
         await act(async () => { frames[0]!.props.increment(); });
         expect(frames[0]!.props.count).toBe(1);
@@ -301,9 +304,9 @@ describe('SessionWidgetHost caller-authored hosted HTML', () => {
     });
 
     it('mounts the neutral hosted frame with revision-bound lifecycle and the stored reduced API', async () => {
-        await renderPlacement('details');
-        expect(state.frames).toHaveLength(1);
-        const first = state.frames[0]!;
+        const screen = await renderPlacement('details');
+        expect(state.physicalMounts).toBe(1);
+        const first = mountedFrameEngine(screen);
         expect(first).toMatchObject({
             kind: 'webIframe',
             title: 'Caller card',
@@ -383,13 +386,11 @@ describe('SessionWidgetHost caller-authored hosted HTML', () => {
         });
 
         standardCleanup();
-        state.frames = [];
-        await renderPlacement('inlineTranscript', item, false);
-        expect(state.frames).toHaveLength(0);
+        const inline = await renderPlacement('inlineTranscript', item, false);
+        expect(inline.tree.root.findAllByType('BrowserViewFrame')).toHaveLength(0);
 
-        await renderPlacement('sidebar');
-        expect(state.frames).toHaveLength(1);
-        const secondBridge = readFrameBridge(state.frames[0]!);
+        const sidebar = await renderPlacement('sidebar');
+        const secondBridge = readFrameBridge(mountedFrameEngine(sidebar));
         expect(secondBridge.identity).not.toEqual(bridge.identity);
     });
 
@@ -412,12 +413,11 @@ describe('SessionWidgetHost caller-authored hosted HTML', () => {
         );
         const screen = await renderScreen(renderWidget());
         await awaitHostedBodies(screen);
-        expect(state.frames).toHaveLength(1);
-        const generationG = readFrameBridge(state.frames[0]!);
+        const generationG = readFrameBridge(mountedFrameEngine(screen));
 
         await act(async () => { screen.tree.findByType('BrowserViewFrame').props.increment(); });
         await screen.update(renderWidget({ ...item }));
-        expect(readFrameBridge(state.frames.at(-1)!).identity).toEqual(generationG.identity);
+        expect(readFrameBridge(mountedFrameEngine(screen)).identity).toEqual(generationG.identity);
         expect(screen.tree.findByType('BrowserViewFrame').props.count).toBe(1);
         expect(state.physicalMounts).toBe(1);
 
@@ -434,10 +434,8 @@ describe('SessionWidgetHost caller-authored hosted HTML', () => {
             payload: { code: 'stale_surface' },
         });
 
-        state.frames = [];
         await screen.update(renderWidget());
-        expect(state.frames).toHaveLength(1);
-        const generationH = readFrameBridge(state.frames[0]!);
+        const generationH = readFrameBridge(mountedFrameEngine(screen));
         expect(generationH.identity).not.toEqual(generationG.identity);
 
         if (item.state.kind !== 'ready' || item.state.item.source.kind !== 'hostedHtml') {
@@ -460,10 +458,8 @@ describe('SessionWidgetHost caller-authored hosted HTML', () => {
                 },
             },
         } satisfies SessionBoardItemProjection;
-        state.frames = [];
         await screen.update(renderWidget(changedCapabilities));
-        expect(state.frames).toHaveLength(1);
-        const generationI = readFrameBridge(state.frames[0]!);
+        const generationI = readFrameBridge(mountedFrameEngine(screen));
         expect(generationI.identity).not.toEqual(generationH.identity);
         await expect(generationH.onMessage({
             version: 1,
@@ -497,11 +493,11 @@ describe('SessionWidgetHost caller-authored hosted HTML', () => {
             />
         );
         const screen = await renderScreen(renderWidget('session-1', item));
-        const first = readFrameBridge(state.frames.at(-1)!);
+        const first = readFrameBridge(mountedFrameEngine(screen));
 
         const nextItem = { ...item, itemId: 'caller-widget-2' } satisfies SessionBoardItemProjection;
         await screen.update(renderWidget('session-1', nextItem));
-        const second = readFrameBridge(state.frames.at(-1)!);
+        const second = readFrameBridge(mountedFrameEngine(screen));
         expect(second.identity).not.toEqual(first.identity);
         await expect(first.onMessage({
             version: 1,
@@ -514,7 +510,7 @@ describe('SessionWidgetHost caller-authored hosted HTML', () => {
         storage.getState().applySessions([createSessionFixture({ id: 'session-2', serverId: 'home-a' })]);
         const nextHomeRuntime = runtime('session-2', 'server-identity-b');
         await screen.update(renderWidget('session-2', nextItem, nextHomeRuntime));
-        const third = readFrameBridge(state.frames.at(-1)!);
+        const third = readFrameBridge(mountedFrameEngine(screen));
         expect(third.identity).not.toEqual(second.identity);
         await expect(second.onMessage({
             version: 1,
@@ -548,9 +544,8 @@ describe('SessionWidgetHost caller-authored hosted HTML', () => {
 
         const screen = await renderPlacement('details', unavailableCapability);
 
-        expect(screen.tree.root.findAllByType('BrowserViewFrame')).toHaveLength(1);
         expect(screen.findByTestId('caller-widget-hosted-html-unavailable')).toBeNull();
-        const frame = readFrameBridge(state.frames.at(-1)!);
+        const frame = readFrameBridge(mountedFrameEngine(screen));
         await act(async () => {
             await frame.onMessage({ version: 1, identity: frame.identity, sequence: 1, kind: 'ready', payload: { ready: true } });
             await frame.onMessage({ version: 1, identity: frame.identity, sequence: 2, kind: 'hostApi', payload: {
@@ -582,16 +577,14 @@ describe('SessionWidgetHost caller-authored hosted HTML', () => {
         );
 
         const screen = await renderScreen(renderWidget(item));
-        expect(state.frames).toHaveLength(1);
-        const firstBridge = readFrameBridge(state.frames[0]!);
+        const firstBridge = readFrameBridge(mountedFrameEngine(screen));
 
         randomUuidSpy.mockImplementation(() => {
             throw new Error('secure_entropy_unavailable');
         });
-        state.frames = [];
         await screen.update(renderWidget({ ...item, revision: 'revision-entropy-failure' }));
 
-        expect(state.frames).toHaveLength(0);
+        expect(screen.tree.root.findAllByType('BrowserViewFrame')).toHaveLength(0);
         expect(screen.findByTestId('caller-widget-hosted-html-unavailable')).not.toBeNull();
         expect(screen.findByTestId(
             'caller-widget-hosted-html-unavailable-diagnostic-hosted_web_profile_isolation_unavailable',
@@ -605,18 +598,16 @@ describe('SessionWidgetHost caller-authored hosted HTML', () => {
         })).resolves.toMatchObject({ kind: 'error', payload: { code: 'stale_surface' } });
 
         randomUuidSpy.mockImplementation(randomUUID);
-        state.frames = [];
         await screen.update(renderWidget({ ...item, revision: 'revision-entropy-recovered' }));
 
-        expect(state.frames).toHaveLength(1);
-        const recoveredBridge = readFrameBridge(state.frames[0]!);
+        const recoveredBridge = readFrameBridge(mountedFrameEngine(screen));
         expect(recoveredBridge.identity).not.toEqual(firstBridge.identity);
         randomUuidSpy.mockRestore();
     });
 
     it('retires guest, load, and unexpected-navigation failures into typed Reload with a fresh mount identity', async () => {
         const screen = await renderPlacement('details');
-        const firstFrame = state.frames.at(-1)!;
+        const firstFrame = mountedFrameEngine(screen);
         const firstBridge = readFrameBridge(firstFrame);
 
         await act(async () => {
@@ -626,9 +617,8 @@ describe('SessionWidgetHost caller-authored hosted HTML', () => {
         expect(screen.findByTestId('caller-widget-hosted-html-error')).not.toBeNull();
         expect(screen.findByTestId('caller-widget-hosted-html-error-action')).not.toBeNull();
 
-        state.frames = [];
         await act(async () => { await screen.pressByTestId('caller-widget-hosted-html-error-action'); });
-        const reloadedFrame = state.frames.at(-1)!;
+        const reloadedFrame = mountedFrameEngine(screen);
         const reloadedBridge = readFrameBridge(reloadedFrame);
         expect(reloadedBridge.identity.instanceId).toBe(firstBridge.identity.instanceId);
         expect(reloadedBridge.identity.mountNonce).not.toBe(firstBridge.identity.mountNonce);
@@ -651,17 +641,15 @@ describe('SessionWidgetHost caller-authored hosted HTML', () => {
         });
         expect(screen.findByTestId('caller-widget-hosted-html-error')).not.toBeNull();
 
-        state.frames = [];
         await act(async () => { await screen.pressByTestId('caller-widget-hosted-html-error-action'); });
         await act(async () => {
-            (state.frames.at(-1)?.onError as (() => void) | undefined)?.();
+            (mountedFrameEngine(screen).onError as (() => void) | undefined)?.();
         });
         expect(screen.findByTestId('caller-widget-hosted-html-error')).not.toBeNull();
 
-        state.frames = [];
         await act(async () => { await screen.pressByTestId('caller-widget-hosted-html-error-action'); });
         await act(async () => {
-            (state.frames.at(-1)?.onUnexpectedNavigation as (() => void) | undefined)?.();
+            (mountedFrameEngine(screen).onUnexpectedNavigation as (() => void) | undefined)?.();
         });
         expect(screen.findByTestId('caller-widget-hosted-html-error')).not.toBeNull();
     });
@@ -686,7 +674,7 @@ describe('SessionWidgetHost caller-authored hosted HTML', () => {
             />
         );
         const screen = await renderScreen(renderWidget(item));
-        const firstFrame = state.frames.at(-1)!;
+        const firstFrame = mountedFrameEngine(screen);
         const firstBridge = readFrameBridge(firstFrame);
         await act(async () => {
             (firstFrame.onLoad as (() => void) | undefined)?.();
@@ -713,9 +701,8 @@ describe('SessionWidgetHost caller-authored hosted HTML', () => {
                 },
             },
         } satisfies SessionBoardItemProjection;
-        state.frames = [];
         await screen.update(renderWidget(changedSource));
-        const replacementFrame = state.frames.at(-1)!;
+        const replacementFrame = mountedFrameEngine(screen);
         const replacementBridge = readFrameBridge(replacementFrame);
         expect(replacementBridge.identity).not.toEqual(firstBridge.identity);
 
@@ -726,7 +713,7 @@ describe('SessionWidgetHost caller-authored hosted HTML', () => {
             await vi.advanceTimersByTimeAsync(30_000);
         });
         expect(screen.findByTestId('caller-widget-hosted-html-error')).toBeNull();
-        expect(readFrameBridge(state.frames.at(-1)!).identity).toEqual(replacementBridge.identity);
+        expect(readFrameBridge(mountedFrameEngine(screen)).identity).toEqual(replacementBridge.identity);
         await act(async () => {
             await replacementBridge.onMessage({ version: 1, identity: replacementBridge.identity, sequence: 1,
                 kind: 'ready', payload: { ready: true } });
@@ -742,8 +729,8 @@ describe('SessionWidgetHost caller-authored hosted HTML', () => {
     });
 
     it('opens trusted external links through the shared frame without adding Host API grants', async () => {
-        await renderPlacement('details');
-        const frame = state.frames.at(-1)!;
+        const screen = await renderPlacement('details');
+        const frame = mountedFrameEngine(screen);
         const bridge = readFrameBridge(frame);
         await expect(bridge.onMessage({
             version: 1,
