@@ -14,7 +14,8 @@ import { createExecutionRunLauncherDetailsTab, resolveExecutionRunLauncherIntent
 export type ExecutionRunLauncherDraftSeed = Readonly<{ scope: ServerAccountScope }> & (
     /** `input` prefills the form. A seed without instructions keeps the person's draft text. */
     | Readonly<{ sessionId: string; actionId: ActionId; input?: Record<string, unknown>; appendInstructions?: true }>
-    | Readonly<{ sessionId: null; actionId: 'review.start'; input: Record<string, unknown> }>
+    | Readonly<{ sessionId: null; actionId: 'review.start'; input: Record<string, unknown>;
+        workspace?: Readonly<{ machineId: string; cwd: string; workspaceId?: string }> }>
 );
 
 /** The Review start sheet with no Session: what every global "Start a review" entry opens. */

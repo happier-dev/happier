@@ -141,6 +141,7 @@ import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentU
 import type { CurrentUiContextVoiceInvocationOutcome } from '@/components/appShell/currentUiContext/currentUiContextVoiceToolPort';
 import type { ComposerRefV1 } from '@happier-dev/protocol/plugins/ui/composerRef';
 import { useDiscussionWorkflowProject } from '@/components/discussions/useDiscussionWorkflowProject';
+import { useProjectAccountWorkspaceRef } from '@/sync/domains/workspaces/projectAccountRows';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { useExecutionRunLaunchContext } from './useExecutionRunLaunchContext';
 import { useExactModelChoice } from '@/components/sessions/modelPicker/useExactModelChoice';
@@ -316,7 +317,7 @@ const stylesheet = StyleSheet.create((theme) => ({
 
 export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readonly<{
     sessionId: string | null;
-    workspace?: Readonly<{ machineId: string; cwd: string }>;
+    workspace?: Readonly<{ machineId: string; cwd: string; workspaceId?: string }>;
     serverId?: string | null;
     onRunStarted: (
         runId: string,
@@ -1366,7 +1367,8 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
         : null,
     [hasSelectedBackend, inheritedModelSelection, inheritedTeamCredentialModel, inheritedRoutePresentation, intent, options.targetMatchesParent, resolveInheritedModelLabel, routeFollowed]);
 
-    const capturedScopeLabel = props.comparisonReview?.scopeLabel ?? props.capturedSubjectLabel;
+    const seededProject = useProjectAccountWorkspaceRef(workspace?.workspaceId ?? null, serverId ?? undefined);
+    const capturedScopeLabel = props.comparisonReview?.scopeLabel ?? props.capturedSubjectLabel ?? seededProject?.label ?? undefined;
     const reviewScopeField = intent === 'review' && capturedScopeLabel === undefined && actionInput.scope !== 'repository'
         ? options.fields.find(field => field.path === 'changeType') : undefined;
 

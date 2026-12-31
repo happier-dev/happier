@@ -119,6 +119,7 @@ import { useReviewNewRound } from './useReviewNewRound';
 import type { ReviewRoundChoice } from './ReviewRoundPicker';
 import { projectTryItExpectations, testersOf, type TryItSelection } from '../tryIt/tryItReport';
 import { tryItFact } from '../tryIt/tryItWords';
+import { AppMapReview } from '../tryIt/appMap/AppMapReview';
 import { presentRequiredPeopleWaiting } from './reviewRequiredPeople';
 import { presentReviewFindingCheck, reviewFindingChecksFact, type ReviewFindingCheckView } from './reviewFindingCheckWords';
 import { projectReviewGlance, reviewHeadFacts, type ReviewRoundCounts } from './reviewGlance';
@@ -1894,6 +1895,22 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   // page's bottom; applying the decided fixes stays the header's primary, and the rare actions wait under "…".
   const bulkBar = canEdit && !comments.cursor ? <ReviewFindingBulkBar store={selectionStore} pending={comments.pending}
     scope={scope} onDecide={findings.onDecideMany} onCreateTask={findings.createTask} /> : null;
+  const runStop = stopTargetKey && stoppableWorkflowRunId
+      ? <ReviewRunStop key={stopTargetKey} runId={stoppableWorkflowRunId} title={stopTitle} sourceServerId={artifact.sourceServerId} onAction={setStopAction}
+        // Only the first round is surely its requester's own, so only there does an unknown Workflow run mean there is none.
+        ownRun={runningWorkflowRunId !== null && round?.ordinal === 1 && requesterAccountId !== null && requesterAccountId === scope?.accountId}
+        round={record && runningWorkflowRunId !== null && round?.ordinal === lastOrdinal ? { reviewId: record.reviewId, roundOrdinal: round.ordinal, runs: round.runs } : null} />
+      : stopTargetKey && stoppableDirectRun && binding
+        ? <ReviewExecutionRunStop key={stopTargetKey} run={stoppableDirectRun} title={stopTitle} lifetime={binding} onAction={setStopAction} />
+        : stopTargetKey && roundAbandoned && binding && record && round
+          ? <ReviewRoundClose key={stopTargetKey} title={stopTitle} round={{ reviewId: record.reviewId, roundOrdinal: round.ordinal, runs: round.runs }}
+            scope={binding.scope} onAction={setStopAction} />
+          : null;
+  // Only a round of nothing but testers can go through a whole app, and a link into its report opens the report.
+  const mayExplore = !embedded && !isDocumentReview && !capture && !focusedStep && round !== undefined
+    && round.reviewerIds.length > 0 && round.reviewerIds.every(id => round.tryItReviewerIds?.includes(id));
+  const explorationEnd = !round || !glance || round.state === 'running' || round.state === 'completed' ? null
+    : round.state === 'partial' ? reviewRoundFailureReason(selectedRoundProjection?.reviewers) ?? glance.sentence : joinHappierFacts(glance.sentence, ...glance.facts);
   return (
     <ReviewArtifactPageContent artifact={artifact} addressedScope={props.addressedScope} onDeleted={props.onDeleted}
       reviewId={artifact.id} serverId={artifact.sourceServerId ?? scope?.serverId ?? null}
@@ -1932,6 +1949,10 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     <View style={{ flex: 1 }}>
     {canEdit && scope && activeTab === 'findings' && openFinding != null
       ? <ReviewFindingTaskProjectionDemand scope={scope} /> : null}
+    <AppMapReview enabled={mayExplore} active={presented} lifetime={binding} reviewId={artifact.id} title={record.title || t('detailsSurface.review.title')} round={round}
+      workflowRunId={round ? reviewRoundWorkflowRunId(round, detail.data?.review.workflowRunId ?? null) : null}
+      nameOf={id => selectedRoundProjection?.reviewers.find(reviewer => reviewer.reviewerId === id)?.name ?? ''}
+      stop={stopAction} stopWatch={runStop} stopped={explorationEnd}>
     <ReviewDetailView
       title={record.title || t('detailsSurface.review.title')}
       subjectIcon={review ? reviewSubjectIcon(review, record.rounds.at(-1)?.comparisonCapture?.input.source.kind) : undefined}
@@ -1964,17 +1985,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
         testID="review-detail:new-round-approval" message={t('approvals.title')}
         onOpenApproval={() => router.push(`/inbox/approvals/${encodeURIComponent(newRound.approval.approvalId!)}?serverId=${encodeURIComponent(scope.serverId)}`)} /> : null}
         {peopleApprovalNotice}
-        {stopTargetKey && stoppableWorkflowRunId
-          ? <ReviewRunStop key={stopTargetKey} runId={stoppableWorkflowRunId} title={stopTitle} sourceServerId={artifact.sourceServerId} onAction={setStopAction}
-            // Only the first round is surely its requester's own, so only there does an unknown Workflow run mean there is none.
-            ownRun={runningWorkflowRunId !== null && round?.ordinal === 1 && requesterAccountId !== null && requesterAccountId === scope?.accountId}
-            round={record && runningWorkflowRunId !== null && round?.ordinal === lastOrdinal ? { reviewId: record.reviewId, roundOrdinal: round.ordinal, runs: round.runs } : null} />
-          : stopTargetKey && stoppableDirectRun && binding
-            ? <ReviewExecutionRunStop key={stopTargetKey} run={stoppableDirectRun} title={stopTitle} lifetime={binding} onAction={setStopAction} />
-            : stopTargetKey && roundAbandoned && binding && record && round
-              ? <ReviewRoundClose key={stopTargetKey} title={stopTitle} round={{ reviewId: record.reviewId, roundOrdinal: round.ordinal, runs: round.runs }}
-                scope={binding.scope} onAction={setStopAction} />
-              : null}</>}
+        {runStop}</>}
       menu={headerMenu}
       detailPending={personPending}
       glance={glance!}
@@ -2067,6 +2078,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
         {commentReadControls}
       </React.Suspense> : null}
     </ReviewDetailView>
+    </AppMapReview>
     {activeTab === 'findings' ? bulkBar : null}
     {phone ? <PagePinnedBarHost slot={pinnedBar} testID="review-detail:pinned-bar" /> : null}
     {implementationComposer}

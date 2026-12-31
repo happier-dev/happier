@@ -13,6 +13,9 @@ import { useAppMap } from './useAppMap.js';
 /** The agent's instruction. The person's own sentence follows it and stays theirs to change before they send it. */
 const TRY_PROMPT = 'Try this in the running app once and tell me what you saw. When it works, save the steps as a Workflow with the purpose test in this repository, so it can run again without you.\n\nThis should always work: ';
 
+/** What the request of an exploration says first. The skill carries the rules; this is the person's own part. */
+const EXPLORE_PROMPT = 'Go through this app and find out what it can do.';
+
 /** The same for a feature of the app, in the words of its page. */
 const TRY_FEATURE_PROMPT = 'Try this in the running app once and tell me what you saw.';
 const makeTestPrompt = ({ page }: AppFeature) => 'Try this in the running app once and tell me what you saw. When it works, save it as a test of this feature: '
@@ -98,6 +101,21 @@ function QaPage({ subPath, signal }: RenderContext) {
         }
     };
 
+    /** Going through the whole app is a Review of its own; the person sees its request before it starts. */
+    const explore = async (project: QaProject) => {
+        const place = project.target?.kind === 'machine' ? project.target.project : undefined;
+        if (!place || serverId === undefined) return;
+        setOpenFailed(false);
+        try {
+            await hostApi.openNewSession({
+                exploreApp: { workspaceId: project.workspaceId },
+                prompt: EXPLORE_PROMPT,
+                placement: { kind: 'exactTarget', serverId, machineId: place.machineId, directory: place.directory },
+            });
+        } catch {
+            setOpenFailed(true);
+        }
+    };
     // A list of Projects that can't be read for a moment takes no map away.
     const listed = useRef(NO_PROJECTS);
     if (overview.projects?.value) listed.current = overview.projects.value;
@@ -155,6 +173,7 @@ function QaPage({ subPath, signal }: RenderContext) {
                 if (name === null) void navigate(map, '');
                 else void navigate(`${map}/${encodeURIComponent(name)}.md`, map);
             },
+            ...(serverId === undefined ? {} : { onMakeMap: () => void explore(project), onGoAgain: () => void explore(project) }),
             read: project.offline ? 'offline' : unavailable ? (unavailable.code ? 'not_answered' : unavailable.reason) : mapOf ? 'ready' : 'loading',
             onRetry: () => { setReading(count => count + 1); retry(); },
             onTryNow: feature => start(`${TRY_FEATURE_PROMPT}\n\n${featureWords(feature)}`, feature.project),

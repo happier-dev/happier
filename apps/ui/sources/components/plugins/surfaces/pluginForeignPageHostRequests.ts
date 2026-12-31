@@ -11,8 +11,11 @@ const always: Reach = () => true;
 const isHere = (sessionId: unknown, page: ForeignPage) => typeof sessionId === 'string'
     && Boolean(page.machineId) && page.readSessionMachineId(sessionId) === page.machineId;
 const session: Reach = ({ sessionId }, page) => isHere(sessionId, page);
-/** A new Session starts from a Session on that computer or from none. */
-const seed: Reach = ({ teamModelFromSessionId }, page) => teamModelFromSessionId === undefined || isHere(teamModelFromSessionId, page);
+/** Review exploration selects the page's computer. A Session seed may borrow a Session there. */
+const seed: Reach = ({ teamModelFromSessionId, exploreApp, placement }, page) => {
+    if (exploreApp !== undefined && (!page.machineId || readRecord(placement).machineId !== page.machineId)) return false;
+    return teamModelFromSessionId === undefined || isHere(teamModelFromSessionId, page);
+};
 /** A message box of a Session there, or the new Session draft the page is shown in. */
 const composer: Reach = (payload, page, mountedComposer) => {
     const ref = ComposerRefV1Schema.safeParse(payload.ref);

@@ -13,11 +13,13 @@ import {
   WorkflowRunIdV1Schema,
 } from '../../workflows/workflowIdsV1.js';
 import { WorkflowRunStateV1Schema } from '../../workflows/workflowRunStateV1.js';
+import { AppFeaturePageV1Schema } from '../../qa/appFeaturePageV1.js';
 import { ReturnedCheckV1Schema } from '../../artifacts/artifactReturnedV1.js';
 import { ExecutionRunIdSchema, SessionIdSchema } from '../idsV1.js';
 import { SessionRuntimeIssueV1Schema } from '../control/runtimeIssueV1.js';
 import type { FollowEventV1 } from '../follow/sessionFollowPolicyV1.js';
 import { SessionSourceRequestIdentityFieldsV1 } from '../follow/sessionFollowSourceOccurrenceV1.js';
+import { ImageRectV1Schema } from '../media/imageMarksV1.js';
 import { PendingLocalIdSchema } from '../pending/pendingLocalId.js';
 import { classifyWorkerUpdateEventV1 } from './classifyWorkerUpdateEventV1.js';
 import { StartedByV1Schema, type StartedByV1 } from './startedByV1.js';
@@ -102,11 +104,32 @@ const WorkerDirectionReportV1Schema = lazyZodSchema(() => z.strictObject({
   occurrence: WorkerDirectionOccurrenceV1Schema,
 }));
 
+const AppFeatureText = z.string().check(z.trim(), z.minLength(1));
+
+const Evidence = lazyZodSchema(() => z.strictObject({ requestId: AppFeatureText, targetId: AppFeatureText }));
+
+export const AppFeaturePictureChoiceV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+    z.strictObject({ kind: z.literal('request'), requestId: AppFeatureText, crop: ImageRectV1Schema }),
+    z.strictObject({ kind: z.literal('moment'), recordingId: AppFeatureText, chapterId: AppFeatureText, atMs: z.number().check(z.int(), z.nonnegative()), crop: ImageRectV1Schema }),
+]));
+
+// Posting never takes a media, Session or Review address from the tester. The joined report supplies it.
+export const AppFeatureDiscoveryV1Schema = lazyZodSchema(() => z.strictObject({
+  page: z.omit(AppFeaturePageV1Schema, { picture: true, recording: true }),
+  evidence: z.optional(Evidence),
+  picture: z.optional(AppFeaturePictureChoiceV1Schema),
+}).check(z.refine(({ page, evidence, picture }) => page.notReached === undefined
+  ? evidence !== undefined
+  : page.worksWhen === undefined && picture === undefined,
+  'A reached feature needs step evidence. An unreached feature has no result or picture.')));
+export type AppFeatureDiscoveryV1 = z.infer<typeof AppFeatureDiscoveryV1Schema>;
+
 const WorkerReportContentFields = () => ({
   summary: ExecutionRunCompletionV1Schema.shape.summary._zod.def.innerType,
   deliverables: z.optional(WorkerDeliverablesV1Schema),
   deviations: WorkerReportNote,
   nextStep: WorkerReportNote,
+  appFeature: z.optional(AppFeatureDiscoveryV1Schema),
 });
 export type VersionedWorkerArtifactV1 = Extract<WorkerDeliverableReferenceV1, { kind: 'artifact' }> & Readonly<{ bodyVersion: number }>;
 

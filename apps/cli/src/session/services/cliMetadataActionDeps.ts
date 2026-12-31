@@ -95,8 +95,13 @@ export function createCliMetadataActionDeps(
       if (context.actionCaller?.kind === 'session' && context.actionCaller.sessionId !== params.sessionId) {
         return { ok: false, errorCode: 'session_update_source_mismatch', error: 'session_update_source_mismatch' };
       }
+      // A tester can post progress to its own transcript while the step is running.
+      // The workflow still owns publishing the step's result and files.
+      const isFeatureProgress = context.actionCaller?.kind === 'session'
+        && input.appFeature !== undefined && input.deliverables === undefined
+        && input.reportsOccurrence === undefined && input.deviations === undefined && input.nextStep === undefined;
       const caller = params.getAgentStartRunCaller?.();
-      if (caller && 'runId' in caller) {
+      if (caller && 'runId' in caller && !isFeatureProgress) {
         return { ok: false, errorCode: 'session_update_run_step_requires_publish_draft', error: 'session_update_run_step_requires_publish_draft' };
       }
       if (!params.postSessionUpdate) {
@@ -123,7 +128,7 @@ export function createCliMetadataActionDeps(
       });
       const current = params.serverHttpBaseUrl ? await runWithServerHttpBaseUrl(params.serverHttpBaseUrl, read) : await read();
       if (!current) return { ok: false, errorCode: 'session_not_found', error: 'session_not_found' };
-      if (current.origin?.kind === 'run_step') return { ok: false, errorCode: 'session_update_run_step_requires_publish_draft', error: 'session_update_run_step_requires_publish_draft' };
+      if (current.origin?.kind === 'run_step' && !isFeatureProgress) return { ok: false, errorCode: 'session_update_run_step_requires_publish_draft', error: 'session_update_run_step_requires_publish_draft' };
       if (!workerDeliverablesBelongToSessionV1(input.deliverables, params.sessionId)) {
         return { ok: false, errorCode: 'session_update_deliverable_scope_mismatch', error: 'session_update_deliverable_scope_mismatch' };
       }

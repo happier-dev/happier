@@ -22,9 +22,13 @@ describe('QA plugin package', () => {
             } },
         } });
         // Agents get the skill from the packed plugin, so the folder has to travel with it.
-        expect(parsed).toMatchObject({ manifest: { contributes: { skills: [{ id: 'qa-test-data', directory: 'skills/qa-test-data' }] } } });
+        expect(parsed).toMatchObject({ manifest: { contributes: { skills: expect.arrayContaining([
+            { id: 'qa-test-data', directory: 'skills/qa-test-data', description: expect.any(String) },
+            { id: 'explore-app', directory: 'skills/explore-app', description: expect.any(String) },
+        ]) } } });
         expect(pkg.files).toContain('skills');
         expect(readFileSync(new URL('../skills/qa-test-data/SKILL.md', import.meta.url), 'utf8')).toMatch(/^---\nname: qa-test-data\n/u);
+        expect(readFileSync(new URL('../skills/explore-app/SKILL.md', import.meta.url), 'utf8')).toMatch(/^---\nname: explore-app\n/u);
         // Every language the App speaks has every string of this page.
         const { resources = [] } = (parsed as { manifest: { contributes: { resources?: { path: string }[] } } }).manifest.contributes;
         const keys = resources.map(({ path }) => Object.keys(JSON.parse(readFileSync(new URL(`../${path}`, import.meta.url), 'utf8'))).sort());

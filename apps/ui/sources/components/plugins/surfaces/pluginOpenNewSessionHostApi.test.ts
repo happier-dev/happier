@@ -9,6 +9,9 @@ import type {
 
 import { createPluginOpenNewSessionHostApiHandler, createPluginOpenSideChatHostApiHandler } from './pluginOpenNewSessionHostApi';
 
+const { showReview } = vi.hoisted(() => ({ showReview: vi.fn() }));
+vi.mock('@/modal', () => ({ Modal: { show: showReview, hide() {} } }));
+
 const triageCaller = { pluginId: 'happier.triage', contributionLocalId: 'triage-app' } as const;
 
 const accountLifetime = Object.freeze({
@@ -77,6 +80,32 @@ const executeSelectedOperation = vi.fn(async () => ({
 } as const));
 
 describe('openNewSession Host API producer', () => {
+    it('opens the existing Review composer with the selected Project and Focus', async () => {
+        const openNewSession = vi.fn(async () => ({ kind: 'opened' as const, dataId: 'handoff-1', draftId: 'draft-1' }));
+        const handler = createPluginOpenNewSessionHostApiHandler({
+            ...triageCaller, accountLifetime, isCurrent: () => true, executeSelectedOperation, openNewSession,
+        });
+        const placement = { kind: 'exactTarget', serverId: 'server-a', machineId: 'machine-2', directory: '/ledger' };
+        const payload = { exploreApp: { workspaceId: 'project-2' }, prompt: 'Check the sale flow.', placement };
+
+        showReview.mockReturnValueOnce('review-sheet').mockReturnValueOnce('');
+        await expect(handler(request(payload))).resolves.toBeNull();
+        expect(showReview).toHaveBeenLastCalledWith(expect.objectContaining({
+            props: expect.objectContaining({
+                sessionId: null, serverId: 'server-a',
+                workspace: { machineId: 'machine-2', cwd: '/ledger', workspaceId: 'project-2' },
+                draft: expect.objectContaining({ scope: 'repository', cwd: '/ledger',
+                    steps: [expect.objectContaining({ instructions: expect.stringContaining('Check the sale flow.') })] }),
+            }),
+        }));
+        await expect(handler(request(payload))).resolves.toMatchObject({
+            code: 'unavailable', diagnostics: ['review_composer_unavailable'],
+        });
+        await expect(handler(request({ ...payload, placement: { ...placement, serverId: 'server-b' } })))
+            .resolves.toMatchObject({ code: 'unavailable' });
+        expect(openNewSession).not.toHaveBeenCalled();
+    });
+
     it.each([
         { kind: 'unavailable', reason: 'account' },
         { kind: 'unavailable', reason: 'scmResolver' },

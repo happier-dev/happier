@@ -39,6 +39,8 @@ export function playElementRectFlight(element: HTMLElement, origin: WindowFlight
     durationMs: number;
     /** Retained columns take their new size once before travelling; their contents never scale. */
     translateOnly?: boolean;
+    /** One of a group that follows the others: it stands at its origin until its turn. */
+    delayMs?: number;
 }>): Animation | null {
     cancelElementRectFlight(element, options.animationId);
     if (!element.isConnected || typeof element.animate !== 'function') return null;
@@ -49,7 +51,7 @@ export function playElementRectFlight(element: HTMLElement, origin: WindowFlight
     const animation = element.animate([
         { transform: `translate(${from.translateX}px, ${from.translateY}px) scale(${from.scaleX}, ${from.scaleY})`, transformOrigin: 'left top' },
         { transform: 'translate(0px, 0px) scale(1, 1)', transformOrigin: 'left top' },
-    ], { duration: options.durationMs, easing: motionTokens.easingCss.standard });
+    ], { duration: options.durationMs, easing: motionTokens.easingCss.standard, ...(options.delayMs ? { delay: options.delayMs, fill: 'backwards' as const } : {}) });
     animation.id = options.animationId;
     return animation;
 }

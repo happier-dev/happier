@@ -50,6 +50,7 @@ import { taskDeletion } from './features/taskDeletion.es';
 import { workflowSuites } from './features/workflowSuites.es';
 import { workflowLocatorRepair } from './features/workflowLocatorRepair.es';
 import { recordFromHere } from './features/recordFromHere.es';
+import { appMap } from './features/appMap.es';
 import { reviewTests } from './features/reviewTests.es';
 import { viewChecks } from './features/viewChecks.es';
 import { assignmentStartTranslations } from './assignmentStartTranslations';
@@ -23917,6 +23918,7 @@ settingsSession: {
    ...workflowSuites,
    ...workflowLocatorRepair,
    ...recordFromHere,
+   ...appMap,
    ...reviewTests,
   ...viewChecks,
   assignmentStart: assignmentStartTranslations.es,

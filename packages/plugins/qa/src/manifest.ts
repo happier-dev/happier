@@ -38,6 +38,10 @@ export const plugin = definePlugin({
         }],
     },
     skills: {
+        'explore-app': {
+            directory: 'skills/explore-app',
+            description: 'Explore a prepared app and report each distinct feature as you finish it.',
+        },
         'qa-test-data': {
             directory: 'skills/qa-test-data',
             description: 'Write a project script that fills the app\'s database with the test data someone describes.',

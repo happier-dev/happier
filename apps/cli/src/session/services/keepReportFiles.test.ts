@@ -21,9 +21,10 @@ const sessionId = 'c123456789012345678901234';
 describe('files a worker lists in its report', () => {
   let folder: string;
   let home: ReturnType<typeof createPlainAccountArtifactHttpBoundary>;
+  let fromRunStep: boolean;
   let committed: { report: SessionUpdatePostInputV1; eventId?: string }[];
   const file = (path: string, title?: string) => ({ kind: 'workspace_file' as const, sessionId, path, ...(title ? { title } : {}) });
-  const post = async (deliverables: SessionUpdatePostInputV1['deliverables'], request: ActionExecutorContext = { actionRequestId: 'return-1' }, throughExecutor = false) => {
+  const post = async (deliverables: SessionUpdatePostInputV1['deliverables'], request: ActionExecutorContext = { actionRequestId: 'return-1' }, throughExecutor = false, feature?: unknown) => {
     const metadata = JSON.stringify({ machineId: 'local-machine', path: folder });
     const params = { token: home.credentials.token, credentials: home.credentials, sessionId, mode: 'plain' as const, ctx: null,
       rawSession: { machineId: 'local-machine', path: folder, metadata },
@@ -31,7 +32,7 @@ describe('files a worker lists in its report', () => {
         committed.push({ report, eventId });
         return { persisted: true, localId: 'report-1' };
       } };
-    const input = { summary: 'The sale page is ready.', deliverables };
+    const input = { summary: 'The sale page is ready.', deliverables, ...(feature ? { appFeature: feature } : {}) };
     const context: ActionExecutorContext = { surface: 'agent', defaultSessionId: sessionId,
       actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 }, ...request };
     return throughExecutor
@@ -47,16 +48,36 @@ describe('files a worker lists in its report', () => {
 
   beforeEach(async () => {
     folder = await mkdtemp(join(tmpdir(), 'keep-report-files-'));
+    fromRunStep = false;
     committed = [];
     home = createPlainAccountArtifactHttpBoundary();
     const readHome = vi.mocked(axios.get).getMockImplementation()!;
     vi.mocked(axios.get).mockImplementation(async (url, config) => new URL(url).pathname === `/v2/sessions/${sessionId}`
       ? { status: 200, data: { session: { ...createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain', metadata: '{}' }),
-        manager: { sessionId: 'lead-session' }, projectKey: 'shop' } } }
+        manager: { sessionId: 'lead-session' }, projectKey: 'shop',
+        ...(fromRunStep ? { origin: { kind: 'run_step', runId: 'run-1' } } : {}) } } }
       : readHome(url, config));
     await updateMachineRegistration(() => ({ machineId: 'local-machine', accountId: 'owner' }));
   });
   afterEach(async () => { vi.restoreAllMocks(); vi.unstubAllEnvs(); reloadConfiguration(); await rm(folder, { recursive: true, force: true }); });
+
+  it('commits individual app discoveries from a Try it worker and keeps prior rows when it stops', async () => {
+    fromRunStep = true;
+    const sale = { page: { name: 'sale', title: 'Sale', way: ['Open Sale'], tests: [] },
+      evidence: { requestId: 'sale-open', targetId: 'shop' } };
+    const again = { ...sale, page: { ...sale.page, title: 'Sale and offers' } };
+    const checkout = { page: { name: 'checkout', title: 'Checkout', way: [], tests: [],
+      notReached: 'Requires payment access' } };
+
+    for (const [index, feature] of [sale, again, checkout].entries()) {
+      await expect(post(undefined, { actionRequestId: `feature-${index}` }, true, feature))
+        .resolves.toMatchObject({ ok: true, result: { persisted: true } });
+      expect(committed.map(row => row.report.appFeature)).toEqual([sale, again, checkout].slice(0, index + 1));
+    }
+    await expect(post([file('sale.html')], { actionRequestId: 'run-step-file' }, true, sale))
+      .resolves.toMatchObject({ ok: false, errorCode: 'session_update_run_step_requires_publish_draft' });
+    expect(committed).toHaveLength(3);
+  });
 
   it('are kept before the report is committed, and one that cannot be kept does not hold up the others', async () => {
     await writeFile(join(folder, 'sale.html'), '<h1>Sale</h1>');

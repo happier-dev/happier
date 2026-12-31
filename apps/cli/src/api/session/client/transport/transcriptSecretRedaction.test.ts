@@ -30,7 +30,8 @@ describe('transcript secret redaction', () => {
     const release = registerTranscriptSecret('made-up-credential');
     try {
       const report = (text: string) => ({ role: 'agent', content: { type: 'event', id: 'report-1',
-        data: { type: 'worker-report', summary: text, deviations: text, nextStep: text } } });
+        data: { type: 'worker-report', summary: text, deviations: text, nextStep: text,
+          appFeature: { name: 'save-filter', title: text, way: [text], worksWhen: text } } } });
       expect(redactSessionMessageContentSecrets(report('used made-up-credential')))
         .toEqual(report(`used ${TRANSCRIPT_SECRET_REDACTED}`));
     } finally {

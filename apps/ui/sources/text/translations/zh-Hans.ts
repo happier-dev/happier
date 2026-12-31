@@ -50,6 +50,7 @@ import { taskDeletion } from './features/taskDeletion.zh-Hans';
 import { workflowSuites } from './features/workflowSuites.zh-Hans';
 import { workflowLocatorRepair } from './features/workflowLocatorRepair.zh-Hans';
 import { recordFromHere } from './features/recordFromHere.zh-Hans';
+import { appMap } from './features/appMap.zh-Hans';
 import { reviewTests } from './features/reviewTests.zh-Hans';
 import { viewChecks } from './features/viewChecks.zh-Hans';
 import { assignmentStartTranslations } from './assignmentStartTranslations';
@@ -23548,6 +23549,7 @@ settingsSession: {
    ...workflowSuites,
    ...workflowLocatorRepair,
    ...recordFromHere,
+   ...appMap,
    ...reviewTests,
   ...viewChecks,
   assignmentStart: assignmentStartTranslations['zh-Hans'],

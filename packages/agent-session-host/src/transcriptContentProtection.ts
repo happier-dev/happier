@@ -164,7 +164,7 @@ const EVENT_CONTENT_FIELDS = {
     'runtime-config-outcome': ['message'],
     'terminal-composer-draft-blocked': ['message'],
     'context-compaction': ['sanitizedErrorPreview'],
-    'worker-report': ['summary', 'deliverables', 'deviations', 'nextStep'],
+    'worker-report': ['summary', 'deliverables', 'deviations', 'nextStep', 'appFeature'],
     'agent-quota-recovered': [],
     'agent-quota-wait': [],
     'agent-state-sharing-degraded': [],

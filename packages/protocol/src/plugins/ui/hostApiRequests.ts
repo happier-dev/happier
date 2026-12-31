@@ -1103,6 +1103,8 @@ export const PluginUiPageFieldHeadV1Schema = lazyZodSchema(() => z.strictObject(
  * Session draft as a side effect.
  */
 export const PluginUiOpenNewSessionRequestV1Schema = lazyZodSchema(() => z.safeExtend(PluginUiNewSessionSeedV1Schema, {
+  /** Open a repository Review with Try it, using the exact checkout placement and prompt. */
+  exploreApp: z.optional(z.strictObject({ workspaceId: WorkspaceAddressV1Schema.shape.workspaceId })),
   /** A Session within the mounted Account. It contributes only its qualified Team model and Agent. */
   teamModelFromSessionId: z.optional(asProtocolZod(SessionIdSchema)),
   /** The open field belongs to its originating page. With a head, the field says over the message what sending it does. */

@@ -28,10 +28,15 @@ export function readRunningReviewerRuns(steps: readonly ReviewStep[], machineId:
 
 /** The testers still at work, each in the Session its step opened. */
 export function readRunningTesters(steps: readonly ReviewStep[], testerIds: readonly string[] | undefined): readonly RunningTester[] {
+  return readReviewTesterSessions(steps.filter(({ lifecycle }) => !isTerminalWorkflowInvocationLifecycleV1(lifecycle)), testerIds);
+}
+
+/** The tester Sessions this round opened, including those whose current attempt stopped. */
+export function readReviewTesterSessions(steps: readonly ReviewStep[], testerIds: readonly string[] | undefined): readonly RunningTester[] {
   return steps.flatMap(({ lifecycle, progress }) => {
     const execution = progress?.execution;
     const reviewerId = progress?.invocationPath.blockId;
-    return lifecycle !== 'superseded' && !isTerminalWorkflowInvocationLifecycleV1(lifecycle) && execution?.kind === 'session'
+    return lifecycle !== 'superseded' && execution?.kind === 'session'
       && reviewerId !== undefined && testerIds?.includes(reviewerId) ? [{ reviewerId, sessionId: execution.sessionId }] : [];
   });
 }

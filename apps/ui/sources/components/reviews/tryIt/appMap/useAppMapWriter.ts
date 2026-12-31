@@ -1,0 +1,236 @@
+import * as React from 'react';
+import { mergeAbortSignals, throwIfAborted } from '@happier-dev/protocol/abortSignal';
+import { SCM_COMMIT_CREATE_FOR_FILES_ACTION_ID_V1, SCM_PULL_REQUEST_OPEN_FOR_FILES_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { isActionApprovalDeclinedErrorCode, isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { supportsManagedWorkspaceScmRpcMethod } from '@happier-dev/protocol/actions/scmGitActionSpecs';
+import { SCM_OPERATION_ERROR_CODES, ScmOperationErrorCodeSchema } from '@happier-dev/protocol/scm';
+import {
+    ScmRepositoryFilesActionFailureV1Schema,
+    ScmRepositoryFilesCurrentBranchResultV1Schema,
+    ScmRepositoryFilesPullRequestActionResultV1Schema,
+    type ScmRepositoryFilesCurrentBranchInputV1,
+    type ScmRepositoryFilesPullRequestInputV1,
+    type ScmRepositoryFilesPullRequestPartialV1,
+} from '@happier-dev/protocol/scm/repositoryFilesPullRequest';
+
+import { encodeBase64 } from '@/encryption/base64';
+import { encodeHex } from '@/encryption/hex';
+import { digest } from '@/platform/digest';
+import { getScmUserFacingError } from '@/scm/operations/userFacingErrors';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
+import { machineScmFileRead } from '@/sync/ops/scm/machineScm';
+import { invokeUiScmAction, isScmActionNotRun, type UiScmActionFailure } from '@/sync/ops/scm/scmActionInvocation';
+import { workspaceReadFile, workspaceStatFile } from '@/sync/ops/workspaceFileSystem';
+import { workspaceFileSystemTargetFromScope } from '@/sync/ops/workspaceFileSystem/workspaceTarget';
+import { decodeWorkspaceFileText, restoreWorkspaceFileTextBom } from '@/sync/ops/workspaceFileSystem/workspaceFileTextDecoding';
+import { t } from '@/text';
+import { leafFolderName } from '@/utils/path/pathUtils';
+import { resolvePathRelativeToRoot } from '@/utils/path/resolvePathRelativeToRoot';
+import { openExternalUrl } from '@/utils/url/openExternalUrl';
+
+import { CHANGED_CODES, readReviewPullRequestBase, readReviewRepositoryFacts, reviewRepositoryPullRequestTarget } from '../../reviewRepositoryFacts';
+import type { AppMapWriter, AppMapWriteResult, AppMapWriteWay } from './appMapWriter';
+
+type Input = Readonly<{ lifetime: ServerAccountScopeLifetime; scope: WorkspaceScopeBase | null; active: boolean }>;
+type ReviewedFiles = ScmRepositoryFilesPullRequestInputV1['files'];
+type Pending = Readonly<{ files: ReviewedFiles; partial: ScmRepositoryFilesPullRequestPartialV1; prFiles?: ReviewedFiles }>;
+
+function sameFiles(previous: ReviewedFiles, current: ReviewedFiles): boolean {
+    const contents = new Map(previous.map(file => [file.path, file.content]));
+    return previous.length === current.length && current.every(({ path, content }) => {
+        const before = contents.get(path);
+        return content && typeof content === 'object'
+            ? before && typeof before === 'object' && before.base64 === content.base64
+            : before === content;
+    });
+}
+
+function failureMessage(failure: { errorCode?: string; actionErrorCode?: string; error?: string }): string {
+    return getScmUserFacingError({ ...failure, errorCode: ScmOperationErrorCodeSchema.safeParse(failure.errorCode).data,
+        fallback: failure.error || t('common.requestFailed') });
+}
+
+function isUnknown(code: string | undefined): boolean {
+    return isActionOutcomeUnknownErrorCodeV1(code) || code === SCM_OPERATION_ERROR_CODES.COMMAND_OUTCOME_UNKNOWN
+        || code === 'invalid_action_output' || code === 'result_unavailable';
+}
+
+function writeFailure(failure: UiScmActionFailure, dispatched: boolean): AppMapWriteResult {
+    const codes = [failure.errorCode, failure.actionErrorCode];
+    if (isScmActionNotRun(failure) || codes.includes('approval_required') || codes.some(isActionApprovalDeclinedErrorCode)) return { kind: 'not_run' };
+    const message = failureMessage(failure);
+    return dispatched && failure.effectAttempted !== false && codes.some(isUnknown)
+        ? { kind: 'unknown', message } : { kind: 'refused', message };
+}
+
+async function openWriter(lifetime: ServerAccountScopeLifetime, scope: WorkspaceScopeBase, ownerSignal: AbortSignal): Promise<AppMapWriter | null> {
+    const { machineId, serverId, workspace } = scope;
+    const { accountId } = lifetime.scope;
+    const reads = { serverId, accountId, workspace, signal: ownerSignal };
+    const facts = await readReviewRepositoryFacts(machineId, scope.rootPath, reads);
+    if (facts.kind !== 'ready') return null;
+    const { snapshot, rootPath } = facts;
+    const relative = resolvePathRelativeToRoot({ path: scope.rootPath, root: rootPath, preservePathSpelling: true });
+    if (relative === null) return null;
+
+    const { head, headOid, detached } = snapshot.branch;
+    const commit = head && headOid && !detached ? { branch: head, base: headOid } : null;
+    const prAction = SCM_PULL_REQUEST_OPEN_FOR_FILES_ACTION_ID_V1;
+    const prTarget = !workspace || supportsManagedWorkspaceScmRpcMethod(prAction) ? reviewRepositoryPullRequestTarget(snapshot) : null;
+    const base = prTarget ? await readReviewPullRequestBase(machineId, rootPath, prTarget, reads) : null;
+    const pullRequest = prTarget && base?.kind === 'ready' ? { branch: prTarget.defaultBranch, base: base.base } : null;
+    const ways: AppMapWriteWay[] = [];
+    if (pullRequest) ways.push('pull_request');
+    if (commit) ways.push('commit');
+    if (!ways.length) return null;
+
+    const target = workspaceFileSystemTargetFromScope(scope);
+    const pending: Partial<Record<AppMapWriteWay, Pending>> = {};
+    return {
+        repository: snapshot.hostingProvider?.nameWithOwner || leafFolderName(rootPath) || 'app',
+        visibility: 'unknown',
+        ways,
+        branch: commit?.branch ?? pullRequest!.branch,
+        openUrl: url => { void openExternalUrl(url); },
+        async write({ way, title, files }, requestedSignal) {
+            const merged = mergeAbortSignals([ownerSignal, requestedSignal]);
+            const { signal } = merged;
+            const current = () => !signal.aborted && lifetime.isCurrent();
+            let dispatched = false;
+            try {
+                if (!current()) return { kind: 'not_run' };
+                const destination = way === 'commit' ? commit : pullRequest;
+                if (!destination) return { kind: 'refused', message: t('reviewTests.howToTry.noBranch') };
+
+                const reviewed = files.map(({ path, content }) => ({
+                    path: relative === '.' ? path : `${relative}/${path}`,
+                    content: content instanceof Uint8Array ? { base64: encodeBase64(content) } : content,
+                }));
+                const prior = pending[way];
+                if (prior && !sameFiles(prior.files, reviewed)) return {
+                    kind: 'refused', message: prior.partial.worktree
+                        ? t('reviewTests.howToTry.folderThere', { folder: prior.partial.worktree.path })
+                        : t('reviewTests.howToTry.changed'),
+                };
+                const continuation = prior?.partial.worktree ? {
+                    worktree: prior.partial.worktree, headCommit: prior.partial.headCommit, writtenPaths: prior.partial.writtenPaths,
+                } : undefined;
+                const changed = () => ({ kind: 'refused' as const, message: t('reviewTests.howToTry.changed') });
+                const commitFiles: ScmRepositoryFilesCurrentBranchInputV1['files'] = [];
+                const prFiles: ReviewedFiles = prior?.prFiles ?? [];
+                const writtenPaths = new Set(prior?.partial.writtenPaths);
+                for (const [index, original] of files.entries()) {
+                    if (!current()) return { kind: 'not_run' };
+                    const entry = reviewed[index]!;
+                    const checkText = typeof original.content === 'string' || original.previousText !== undefined;
+                    if (way === 'pull_request') {
+                        if (continuation) continue;
+                        if (checkText || entry.content === null) {
+                            const file = await machineScmFileRead(machineId, { cwd: rootPath, path: entry.path, selector: { commit: destination.base } }, { ...reads, signal });
+                            if (!file.success) {
+                                if (file.errorCode !== 'not_found') return { kind: 'refused', message: failureMessage(file) };
+                                if (entry.content === null) continue;
+                                if (original.previousText !== undefined) return changed();
+                            } else if (!('contentBase64' in file) || typeof file.contentBase64 !== 'string') {
+                                return { kind: 'refused', message: t('common.requestFailed') };
+                            } else if (checkText) {
+                                const decoded = await decodeWorkspaceFileText(file.contentBase64);
+                                if (decoded.kind !== 'text' || restoreWorkspaceFileTextBom(decoded.text, decoded) !== original.previousText) return changed();
+                            }
+                        }
+                        prFiles.push(entry);
+                        continue;
+                    }
+
+                    const alreadyWritten = writtenPaths.has(entry.path);
+                    const stat = await workspaceStatFile(target, original.path, { signal, includeContentHash: alreadyWritten || !checkText });
+                    if (!stat.success) return { kind: 'refused', message: stat.error };
+                    if (!stat.exists) {
+                        if (original.previousText !== undefined || alreadyWritten) return changed();
+                        commitFiles.push({ ...entry, expectedHash: null });
+                        continue;
+                    }
+                    if (stat.kind !== 'file') return changed();
+                    let expectedHash = stat.contentHash;
+                    if (alreadyWritten) {
+                        const bytes = typeof original.content === 'string' ? new TextEncoder().encode(original.content) : original.content;
+                        if (!bytes || encodeHex(await digest('SHA-256', bytes)).toLowerCase() !== expectedHash) return changed();
+                    } else if (checkText) {
+                        const file = await workspaceReadFile(target, original.path, { signal, knownSizeBytes: stat.sizeBytes, wholeFile: true });
+                        if (!file.success) return { kind: 'refused', message: file.error };
+                        if (file.eof === false) return { kind: 'refused', message: t('common.requestFailed') };
+                        const decoded = await decodeWorkspaceFileText(file.content);
+                        if (decoded.kind !== 'text' || restoreWorkspaceFileTextBom(decoded.text, decoded) !== original.previousText) return changed();
+                        expectedHash = decoded.hash;
+                    }
+                    if (!expectedHash) return { kind: 'refused', message: t('common.requestFailed') };
+                    commitFiles.push({ ...entry, expectedHash });
+                }
+                if (!current()) return { kind: 'not_run' };
+                if (!(way === 'commit' ? commitFiles.length : prFiles.length)) return changed();
+
+                const input = { cwd: rootPath, baseCommit: destination.base, baseBranch: destination.branch, title };
+                const context = { externalActionTarget: { kind: 'machine' as const, machineId }, serverId, expectedAccountId: accountId, signal };
+                const invocation = { confirmed: true as const, context, onDispatched: () => { dispatched = true; }, shouldContinue: current };
+                const actionId = way === 'commit' ? SCM_COMMIT_CREATE_FOR_FILES_ACTION_ID_V1 : prAction;
+                const result = way === 'commit'
+                    ? await invokeUiScmAction({ ...invocation, actionId: SCM_COMMIT_CREATE_FOR_FILES_ACTION_ID_V1,
+                        schema: ScmRepositoryFilesCurrentBranchResultV1Schema, input: { ...input, files: commitFiles, ...(workspace ? { workspace } : {}) } })
+                    : await invokeUiScmAction({ ...invocation, actionId: prAction, schema: ScmRepositoryFilesPullRequestActionResultV1Schema,
+                        input: { ...input, branchName: 'app-map', files: prFiles, ...(continuation ? { continuation } : {}) } });
+                let partial: ScmRepositoryFilesPullRequestPartialV1;
+                if ('success' in result) {
+                    const acknowledged = ScmRepositoryFilesActionFailureV1Schema.safeParse('details' in result ? result.details : undefined);
+                    if (!acknowledged.success || acknowledged.data.actionId !== actionId) {
+                        if (!dispatched && !current()) return { kind: 'not_run' };
+                        return writeFailure({ ...result, error: result.error ?? '' }, dispatched);
+                    }
+                    partial = acknowledged.data.result;
+                } else if (result.kind === 'partial') {
+                    partial = result;
+                } else {
+                    delete pending[way];
+                    return result.kind === 'commit' ? { kind: 'committed', branch: result.branchName } :
+                        { kind: 'pull_request', number: result.pullRequest.number ?? null, url: result.pullRequest.url };
+                }
+                const paths = partial.writtenPaths ?? [];
+                const message = CHANGED_CODES.has(partial.errorCode) ? t('reviewTests.howToTry.changed') : failureMessage({ errorCode: partial.errorCode });
+                if (partial.worktree || paths.length || partial.headCommit) {
+                    // A PR continuation must receive the same filtered set that reached its worktree.
+                    if (way === 'pull_request' && partial.worktree && partial.stage !== 'worktree') {
+                        pending[way] = { files: reviewed, partial, prFiles };
+                    } else if (way === 'commit' && paths.length) {
+                        pending[way] = { files: reviewed, partial };
+                    }
+                    return { kind: 'partly', message, paths, branch: partial.worktree?.branchName ?? destination.branch, leftover: partial.worktree?.path ?? null };
+                }
+                return isUnknown(partial.errorCode) ? { kind: 'unknown', message } : { kind: 'refused', message };
+            } catch (error) {
+                if (!dispatched && !current()) return { kind: 'not_run' };
+                const message = error instanceof Error && error.message ? error.message : t('common.requestFailed');
+                return { kind: dispatched ? 'unknown' : 'refused', message };
+            } finally {
+                merged.dispose();
+            }
+        },
+    };
+}
+
+export function useAppMapWriter({ lifetime, scope, active }: Input): AppMapWriter | null {
+    const [opened, setOpened] = React.useState<{ lifetime: ServerAccountScopeLifetime; scope: WorkspaceScopeBase; signal: AbortSignal; writer: AppMapWriter } | null>(null);
+    React.useEffect(() => {
+        if (!active || !scope || scope.serverId !== lifetime.scope.serverId || !lifetime.isCurrent()) return;
+        const controller = new AbortController();
+        const retirement = lifetime.onRetire(() => controller.abort());
+        void openWriter(lifetime, scope, controller.signal).then(writer => {
+            throwIfAborted(controller.signal);
+            if (writer) setOpened({ lifetime, scope, signal: controller.signal, writer });
+        }).catch(() => undefined);
+        return () => {
+            controller.abort();
+            retirement.dispose();
+        };
+    }, [active, lifetime, scope]);
+    return active && opened?.lifetime === lifetime && opened.scope === scope && !opened.signal.aborted && lifetime.isCurrent() ? opened.writer : null;
+}

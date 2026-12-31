@@ -9,11 +9,12 @@ import { runWorkspaceScmMutation } from '@/scm/operations/runSessionScmMutation'
 import { getScmUserFacingError } from '@/scm/operations/userFacingErrors';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { storage } from '@/sync/domains/state/storage';
-import { machineScmFileRead, machineScmLogList, machineScmStatusSnapshot } from '@/sync/ops/scm/machineScm';
+import { machineScmFileRead } from '@/sync/ops/scm/machineScm';
 import { invokeUiScmAction, isScmActionNotRun } from '@/sync/ops/scm/scmActionInvocation';
 import { workspaceReadFile, workspaceStatFile } from '@/sync/ops/workspaceFileSystem/fileReadWrite';
 import { t } from '@/text';
 
+import { CHANGED_CODES, readReviewPullRequestBase, readReviewRepositoryFacts, reviewRepositoryPullRequestTarget } from '../reviewRepositoryFacts';
 import { howToTryFolder, howToTryPath, howToTryRepository, howToTryTitle } from './howToTrySkill';
 
 export type HowToTryCheckout = Readonly<{ machineId: string; directory: string }>;
@@ -40,9 +41,6 @@ export class HowToTryError extends Error {
   constructor(readonly reason: 'changed' | 'notRun' | 'failed', message = '') { super(message); }
 }
 
-/** The computer's own refusals before it writes, when the folder is no longer as it was read. */
-const CHANGED_CODES: ReadonlySet<string> = new Set(['COMMIT_HEAD_CHANGED', 'FILE_CHANGED', 'expected_file_absent', 'expected_file_missing', 'hash_mismatch']);
-
 type Failure = Readonly<{ errorCode?: string; actionErrorCode?: string; error?: string }>;
 const scmError = (failure: Failure) => isScmActionNotRun(failure) || failure.errorCode === 'approval_required' ? new HowToTryError('notRun')
   : new HowToTryError('failed', getScmUserFacingError({ ...failure, errorCode: failure.errorCode as ScmOperationErrorCode | undefined, fallback: failure.error || t('common.error') }));
@@ -52,11 +50,10 @@ export async function openHowToTryFile(checkout: HowToTryCheckout, lifetime: Ser
   const { machineId } = checkout;
   const { serverId, accountId } = lifetime.scope;
   const reads = { serverId, accountId, signal };
-  const status = await machineScmStatusSnapshot(machineId, { cwd: checkout.directory, detail: 'facts' }, reads);
-  if (!status.success) throw scmError(status);
-  const snapshot = 'snapshot' in status ? status.snapshot : undefined;
-  const rootPath = snapshot?.repo.rootPath;
-  if (!snapshot || !snapshot.repo.isRepo || !rootPath) throw new HowToTryError('failed', t('reviewTests.howToTry.noBranch'));
+  const status = await readReviewRepositoryFacts(machineId, checkout.directory, reads);
+  if (status.kind === 'failed') throw scmError(status.failure);
+  if (status.kind === 'no_repository') throw new HowToTryError('failed', t('reviewTests.howToTry.noBranch'));
+  const { snapshot, rootPath } = status;
   const facts = snapshot as Parameters<typeof howToTryRepository>[1];
   const repository = howToTryRepository(checkout.directory, facts);
   const path = howToTryPath(repository);
@@ -117,17 +114,16 @@ export async function openHowToTryFile(checkout: HowToTryCheckout, lifetime: Ser
     places.push({ kind: 'commit', branch: head, text, problem, save: async (next, current) => { await commit(next, current); return { kind: 'commit', branch: head }; } });
   }
 
-  const { defaultBranch, defaultRef } = snapshot.repo;
-  if (snapshot.hostingProvider && defaultBranch && defaultRef && headOid) {
+  const pullRequestTarget = reviewRepositoryPullRequestTarget(snapshot);
+  if (pullRequestTarget) {
+    const { defaultBranch } = pullRequestTarget;
     let problem: string | null = null;
     let text: string | null = null;
-    const log = await machineScmLogList(machineId, { cwd: rootPath, limit: 1, revisionRangeFromRef: { baseOid: headOid, headRef: defaultRef } }, reads)
-      // A Machine that can't answer this can still take the commit.
-      .catch((error: unknown) => { signal.throwIfAborted(); return { success: false as const, error: error instanceof Error ? error.message : '' }; });
-    const base = log.success && 'revisionRange' in log ? log.revisionRange?.headOid ?? null : null;
-    if (!base) problem = scmError(log).message;
+    const result = await readReviewPullRequestBase(machineId, rootPath, pullRequestTarget, reads);
+    const base = result.kind === 'ready' ? result.base : null;
+    if (result.kind === 'failed') problem = scmError(result.failure).message;
     else {
-      const file = await machineScmFileRead(machineId, { cwd: rootPath, path, selector: { commit: base } }, reads);
+      const file = await machineScmFileRead(machineId, { cwd: rootPath, path, selector: { commit: result.base } }, reads);
       if (file.success && 'contentBase64' in file) text = read(file.contentBase64).text;
       else if (file.success || file.errorCode !== 'not_found') problem = file.success ? t('common.requestFailed') : scmError(file).message;
     }

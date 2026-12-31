@@ -19,6 +19,7 @@ import { isSideChatOpenPresented, readSideChatRecordMatch } from '@/components/s
 import type { CurrentUiContextRecordRef } from '@/components/appShell/currentUiContext/currentUiContextModel';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
@@ -108,6 +109,28 @@ export function createPluginOpenNewSessionHandler(input: PluginOpenNewSessionBin
             const isCurrent = () => input.isCurrent() && input.accountLifetime.isCurrent();
             if (signal?.aborted || !isCurrent()) {
                 return errorPayload(isCurrent() ? 'unavailable' : 'stale_surface', 'open_new_session_aborted');
+            }
+            const { exploreApp, placement, prompt, checkoutIntent } = parsed.data;
+            if (exploreApp) {
+                if (placement?.kind !== 'exactTarget' || !placement.directory || !prompt?.trim()
+                    || checkoutIntent !== undefined || options?.targetedOperation || parsed.data.pageOwned) {
+                    return errorPayload('invalid_payload', 'explore_app_placement_invalid');
+                }
+                const { scope } = input.accountLifetime;
+                if (!areServerProfileIdentifiersEquivalent(placement.serverId, scope.serverId)) {
+                    return errorPayload('unavailable', 'workspaceMismatch');
+                }
+                const [{ reviewQaStartSeed }, { openGlobalReviewExecutionRunDraft }] = await Promise.all([
+                    import('@/components/reviews/reviewQaStartSeed'),
+                    import('@/components/sessions/runs/launcher/openGlobalReviewExecutionRunDraft'),
+                ]);
+                const seed = reviewQaStartSeed({
+                    scope, sessionId: null, instructions: prompt,
+                    exploreApp: { machineId: placement.machineId, cwd: placement.directory, workspaceId: exploreApp.workspaceId },
+                });
+                const outcome = await openGlobalReviewExecutionRunDraft(seed, input.accountLifetime, undefined, () => isCurrent() && !signal?.aborted);
+                if (outcome === 'stale') return errorPayload(isCurrent() ? 'unavailable' : 'stale_surface', 'open_new_session_aborted');
+                return outcome === 'opened' ? null : errorPayload('unavailable', 'review_composer_unavailable');
             }
             let settledSeed = parsed.data;
             if (parsed.data.checkoutIntent === 'preparedReviewWorkspace') {
@@ -302,6 +325,7 @@ export function createPluginOpenSideChatHostApiHandler(input: Pick<PluginOpenNew
                 result.status === 'applied' ? SIDE_CHAT_RECORD_MISMATCH : result.reason);
         }
         const seed = parsed.data.seed;
+        if (seed.exploreApp) return errorPayload('invalid_payload', 'side_chat_explore_app_unsupported');
         return createPluginOpenNewSessionHandler({
             ...input,
             executeSelectedOperation: async () => errorPayload('invalid_payload', 'side_chat_prepared_workspace_unsupported'),

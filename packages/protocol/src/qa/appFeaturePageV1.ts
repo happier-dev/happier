@@ -1,5 +1,6 @@
 import { isMap, parseDocument } from 'yaml';
 
+import { isPortableRelativePath } from '../filesystem/portablePathSegment.js';
 import { readMarkdownFrontmatter } from '../markdown/readMarkdownFrontmatter.js';
 import { ReviewTryItComparisonAddressV1Schema, ReviewTryItStepRefV1Schema } from '../reviews/reviewTryItV1.js';
 import * as z from '../zodRuntimePolicy.js';
@@ -8,7 +9,8 @@ const RecordingRefSchema = z.union([ReviewTryItStepRefV1Schema, ReviewTryItCompa
 
 export const APP_FEATURE_PAGE_FOLDER = '.happier/app';
 export const AppFeaturePageV1Schema = z.strictObject({
-    name: z.string().check(z.minLength(1)),
+    name: z.string().check(z.refine(name => Boolean(name) && !name.includes('/') && !name.endsWith('.')
+        && !name.endsWith(' ') && isPortableRelativePath(`${name}.md`))),
     title: z.string().check(z.minLength(1)),
     group: z.optional(z.string()),
     order: z.optional(z.number()),
@@ -145,8 +147,9 @@ function readRecording(document: ReturnType<typeof readMarkdownFrontmatter>['doc
     }
 }
 
-/** A missing title is the sole reason a feature page is unreadable. */
+/** Read one page under its portable file name. */
 export function parseAppFeaturePageV1(name: string, text: string): AppFeaturePageV1 | undefined {
+    if (!z.safeParse(AppFeaturePageV1Schema.shape.name, name).success) return undefined;
     const { body, document } = readMarkdownFrontmatter(text);
     const { page } = readBody(name, body);
     if (!page.title) return undefined;

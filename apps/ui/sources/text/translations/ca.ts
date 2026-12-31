@@ -50,6 +50,7 @@ import { taskDeletion } from './features/taskDeletion.ca';
 import { workflowSuites } from './features/workflowSuites.ca';
 import { workflowLocatorRepair } from './features/workflowLocatorRepair.ca';
 import { recordFromHere } from './features/recordFromHere.ca';
+import { appMap } from './features/appMap.ca';
 import { reviewTests } from './features/reviewTests.ca';
 import { viewChecks } from './features/viewChecks.ca';
 import { assignmentStartTranslations } from './assignmentStartTranslations';
@@ -22793,6 +22794,7 @@ La meva pregunta: `,
    ...workflowSuites,
    ...workflowLocatorRepair,
    ...recordFromHere,
+   ...appMap,
    ...reviewTests,
   ...viewChecks,
   assignmentStart: assignmentStartTranslations.ca,

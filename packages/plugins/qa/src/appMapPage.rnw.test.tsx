@@ -191,3 +191,14 @@ it('says that the computer did not answer when it refuses the read, and never ca
     await vi.waitFor(() => expect(byId('qa.map.notAnswered')).not.toBeNull());
     expect(byId('qa.map.unreadable')).toBeNull();
 });
+
+it.each([['when nobody has gone through it yet', [], 'qa.map.empty.make'], ['when a map is there', [FILTER], 'qa.map.goAgain']] as const)('opens the request to go through the app in its own Project %s', async (_name, pages, button) => {
+    const { openNewSession } = await open(answerWith([...pages]));
+    await openMap();
+    await vi.waitFor(() => expect(byId(button)).not.toBeNull());
+    await press(button);
+    await vi.waitFor(() => expect(openNewSession).toHaveBeenCalledOnce());
+    const [[{ request }]] = openNewSession.mock.calls as unknown as [[{ request: Record<string, unknown> }]];
+    expect(request).toMatchObject({ exploreApp: { workspaceId: 'ref-ledger' }, placement: { kind: 'exactTarget', serverId: 'home', machineId: 'machine', directory: '/work/ledger' } });
+    expect(String(request.prompt).trim()).not.toBe('');
+});
