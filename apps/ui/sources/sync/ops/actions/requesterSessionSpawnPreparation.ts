@@ -12,6 +12,7 @@ import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domain
 import { encodeBase64 } from '@/encryption/base64';
 import { requestOtherComputerSignIn } from '@/sync/api/account/accountSignIns';
 
+import type { AccountEncryptionIdentity } from '@happier-dev/sync-client';
 import type { LazyActionAccountContext } from './actionAccountContext';
 /** `sessionStart` is Home's decision that a start carries no sign-in: whatever the access class, and on the person's own Restricted computer too. */
 type RequesterSessionSpawnDisposition = Readonly<{ kind: 'own'; effectiveAccessClass?: MachineAccessClassV1; sessionStart?: AccessibleMachineAccessV1['sessionStart'] }>
@@ -111,9 +112,10 @@ export function serializeRequesterAccountCredentials(credentials: Pick<AuthCrede
 export async function readRequesterAccountXWingPublicKey(
     account: Pick<LazyActionAccountContext, 'credentials' | 'resolveAccountEncryption'>,
     signal?: AbortSignal,
+    admittedIdentity?: AccountEncryptionIdentity,
 ): Promise<Uint8Array | undefined> {
     if (isTokenOnlyAuthCredentials(account.credentials)) return undefined;
-    const { accountMode, encryption } = await account.resolveAccountEncryption(signal);
+    const { accountMode, encryption } = await account.resolveAccountEncryption(signal, admittedIdentity);
     return accountMode === 'e2ee' ? await encryption?.readOwnAccountXWingPublicKey() : undefined;
 }
 
@@ -138,9 +140,10 @@ export async function prepareRequesterAccountCredentials(
     account: LazyActionAccountContext,
     target: Readonly<{ machineId: string; ownMachine: boolean }>,
     signal?: AbortSignal,
+    admittedIdentity?: AccountEncryptionIdentity,
 ) {
     const [ownAccountXWingPublicKey, token] = await Promise.all([
-        readRequesterAccountXWingPublicKey(account, signal),
+        readRequesterAccountXWingPublicKey(account, signal, admittedIdentity),
         target.ownMachine ? account.credentials.token : requestOtherComputerSignIn(target.machineId, { accountContext: account, signal }),
     ]);
     account.assertCurrent();

@@ -633,11 +633,18 @@ export function createSessionMessageDelivery(params: Readonly<{
         if (queued) return queued;
         throw error;
       }
-      if (checksStoppedMachineVisibility && !requiresTargetInputSchema && isActionMachineMissingAtHome(result)) {
+      const failure = ActionExecuteFailureSchema.safeParse(result);
+      if (checksStoppedMachineVisibility && !requiresTargetInputSchema && (
+        isActionMachineMissingAtHome(result)
+        || failure.success && failure.data.effectAttempted !== true
+          && (failure.data.errorCode === 'access_denied' || failure.data.errorCode === 'target_unavailable'
+            || failure.data.errorCode === 'machine_unavailable' || failure.data.errorCode === 'admission_unavailable')
+          && !waitsAfterRefusal(failure.data)
+          && (await readActionMachineAtHome(account, machineId, signal)).notFound
+      )) {
         // An exact miss leaves the message untouched. Home's waiting-input admission can say whether it may wait.
         return canWaitAtHome && args.requestedAction?.kind === 'enqueue' ? await waitAtHome() : unavailableMachine;
       }
-      const failure = ActionExecuteFailureSchema.safeParse(result);
       const receiptLost = failure.success && failure.data.effectAttempted !== false
         && isActionOutcomeUnknownErrorCodeV1(failure.data.errorCode);
       if (receiptLost && localId && canWaitAtHome && isMountedReviewApply

@@ -476,13 +476,15 @@ function readOfflineActionMachineFailure(machine: MachinePublishedRowV1 | null |
  */
 async function readOwnSignInExecutorKeyPin(
     account: LazyActionAccountContext, machineId: string, signal?: AbortSignal, admittedMachine?: MachinePublishedRowV1,
+    admittedIdentity?: AccountEncryptionIdentity,
 ) {
     if (readActiveContentRoot(account)) {
         const machine = admittedMachine?.id === machineId
             ? admittedMachine : (await readPublishedMachineAtHome(account, machineId, signal)) ?? null;
         const confirmed = readConfirmedOwnExecutorKeyPin(account, machine);
         const pin = confirmed || holdsReplacedAccountKeys(account.credentials)
-            || (await account.resolveAccountEncryption(signal)).identity?.pqEnrollmentAvailable ? confirmed : readOpenedExecutorKeyPin(account, machineId);
+            || (admittedIdentity ? admittedIdentity.pqEnrollmentAvailable : (await account.resolveAccountEncryption(signal)).identity?.pqEnrollmentAvailable)
+            ? confirmed : readOpenedExecutorKeyPin(account, machineId);
         if (!pin) {
             const offline = readOfflineActionMachineFailure(machine);
             if (offline) throw createActionExecuteFailureError(offline);
@@ -845,7 +847,28 @@ export async function readOriginalAccountActionMachine(account: LazyActionAccoun
     return (await readActionMachineAtHome(account, machineId, signal)).row;
 }
 
-export function readCurrentActionMachine(account: LazyActionAccountContext, machineId: string) {
+// Settled local own-Machine rows whose live Home check refused (reinstall/revoke/removal);
+// weak-keyed to the exact settled Machine object so the next attempt reads live from Home,
+// while a refreshed inventory object replaces it automatically with zero memory retention.
+const refusedSettledOwnMachines = new WeakSet<object>();
+
+const STALE_SETTLED_OWN_MACHINE_REFUSAL_CODES = new Set([
+    'admission_unavailable',
+    'access_denied',
+    'target_unavailable',
+    'machine_unavailable',
+    'machine_revoked',
+    'content_unavailable',
+    'installation_key_unbound',
+    'target_not_local',
+]);
+
+function isStaleSettledOwnMachineRefusal(result: ActionExecuteResult): boolean {
+    return !result.ok && result.effectAttempted !== true && typeof result.errorCode === 'string'
+        && STALE_SETTLED_OWN_MACHINE_REFUSAL_CODES.has(result.errorCode);
+}
+
+function readCurrentActionMachineEntry(account: LazyActionAccountContext, machineId: string) {
     if (!account.serverIdentityId || !areServerAccountScopesEqual(storage.getState().profileScope, account.accountLifetime.scope)) return null;
     // Reuse Administration's live, settled full-row admission, never a display
     // or warm snapshot. A stopped Machine remains a valid explicit target.
@@ -853,17 +876,27 @@ export function readCurrentActionMachine(account: LazyActionAccountContext, mach
         intent: 'retry', accountScope: account.accountLifetime.scope,
     });
     const machine = target?.machine;
-    return projectActionMachine(machine ? {
+    if (!machine || refusedSettledOwnMachines.has(machine)) return null;
+    const row = projectActionMachine({
         ...machine,
         revokedAt: machine.revokedAt ?? null,
         replacedByMachineId: machine.replacedByMachineId ?? null,
         managedMachineRef: machine.managedMachineRef ?? null,
-    } : null);
+    });
+    return row ? { row, machine } : null;
+}
+
+export function readCurrentActionMachine(account: LazyActionAccountContext, machineId: string) {
+    return readCurrentActionMachineEntry(account, machineId)?.row ?? null;
+}
+
+function readCurrentOwnActionMachineEntry(account: LazyActionAccountContext, machineId: string) {
+    const entry = readCurrentActionMachineEntry(account, machineId);
+    return entry?.row.access?.custodian.accountId === account.accountId ? entry : null;
 }
 
 export function readCurrentOwnActionMachine(account: LazyActionAccountContext, machineId: string) {
-    const row = readCurrentActionMachine(account, machineId);
-    return row?.access?.custodian.accountId === account.accountId ? row : null;
+    return readCurrentOwnActionMachineEntry(account, machineId)?.row ?? null;
 }
 
 type ApprovedAskForForeignMachine = CarriedAskV1['approvedAsk'];
@@ -895,6 +928,7 @@ function acceptedMove(sessionId: string, operation?: Extract<SessionSpawnNewResu
 type OriginalAccountActionTransportParams = DeploymentReviewTransport & ScopedSessionStartRecovery & Readonly<{
     account: LazyActionAccountContext;
     accountMode: 'plain' | 'e2ee';
+    freshAccountAuthority?: ActionAccountFreshAuthority;
     binding: ExternalActionEncryptionBindingV2;
     input: unknown;
     authority?: ActionRequiredAuthority;
@@ -994,10 +1028,15 @@ type ActionRecipientTransportCrypto = Readonly<{
     identity: Awaited<ReturnType<typeof readActionAccountWriteAuthority>>['identity'];
 }>;
 
-async function readActionAccountWriteAuthority(
+type ActionAccountFreshAuthority = Readonly<{
+    mode: 'plain' | 'e2ee';
+    identity?: AccountEncryptionIdentity;
+}>;
+
+async function readActionAccountFreshAuthority(
     account: LazyActionAccountContext, signal: AbortSignal | undefined, usage: 'identity' | 'fresh-authority',
-) {
-    const { mode, identity } = await (async () => {
+): Promise<ActionAccountFreshAuthority> {
+    const result = await (async () => {
         try {
             const identity = await fetchAccountEncryptionIdentity(account.credentials, { request: account.request, signal, usage });
             return { mode: identity.mode, identity };
@@ -1007,6 +1046,16 @@ async function readActionAccountWriteAuthority(
             return await fetchAccountEncryptionMode(account.credentials, { request: account.request, signal, usage: 'fresh-authority' });
         }
     })();
+    account.assertCurrent();
+    signal?.throwIfAborted();
+    return result;
+}
+
+async function readActionAccountWriteAuthority(
+    account: LazyActionAccountContext, signal: AbortSignal | undefined, usage: 'identity' | 'fresh-authority',
+    prefetched?: ActionAccountFreshAuthority,
+) {
+    const { mode, identity } = prefetched ?? await readActionAccountFreshAuthority(account, signal, usage);
     const writePolicy = admitAccountWritePolicy({ mode, accountScopedWriteV2At: identity?.accountScopedWriteV2At ?? null });
     account.assertCurrent();
     signal?.throwIfAborted();
@@ -1018,8 +1067,9 @@ async function readActionAccountWriteAuthority(
 async function resolveActionTransportCrypto(
     account: LazyActionAccountContext, signal: AbortSignal | undefined, usage: 'identity' | 'fresh-authority',
     foreignCustodian: boolean | (() => Promise<boolean>),
+    prefetchedAuthority?: ActionAccountFreshAuthority,
 ): Promise<ActionRecipientTransportCrypto | ActionAccountOwnerCrypto> {
-    const authority = await readActionAccountWriteAuthority(account, signal, usage);
+    const authority = await readActionAccountWriteAuthority(account, signal, usage, prefetchedAuthority);
     const recipientTransport = prepareRecipientSealedExternalActionTransportV2({
         foreignCustodian: typeof foreignCustodian === 'function' ? await foreignCustodian() : foreignCustodian,
         accountEncryptionMode: 'e2ee',
@@ -2149,7 +2199,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 }
                 : foreignGuest || restrictedWorkflowCandidate || restrictedReadCandidate || Boolean(deploymentReadCarrier && !custody));
             return resolveActionTransportCrypto(account, params.signal, retainedRoot ? 'identity' : 'fresh-authority',
-                foreignCustodian);
+                foreignCustodian, params.freshAccountAuthority);
         })())
         : undefined;
     const providerCatalogPromise = sourceConnectionId && receivingMachineId
@@ -2470,7 +2520,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             ...(params.managedContinuation ? { managedContinuation: params.managedContinuation } : {}) });
         // Runs beside the Home's admission, so an own computer waits for no extra round trip.
         const ownSignInPin = custody && !foreignGuest && !restrictedWorkflowCandidate && params.invocation && custody.accountMode === 'e2ee' && !codecMaterial && !deploymentReadCarrier
-            ? settleRead(readOwnSignInExecutorKeyPin(account, receivingMachineId, params.signal, admitted?.machine)) : undefined;
+            ? settleRead(readOwnSignInExecutorKeyPin(account, receivingMachineId, params.signal, admitted?.machine, params.freshAccountAuthority?.identity)) : undefined;
         const signStart = () => account.request(bindExternalActionExecutionAuthorizationHttpPathV1(binding.actionId), {
             method: 'POST', headers, body: JSON.stringify(mintRequest),
             ...(params.signal ? { signal: params.signal } : {}),
@@ -3079,7 +3129,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             if (!own || root.accountEncryptionMode !== 'e2ee') return readOpenedExecutorKeyPin(account, machineId);
             const read = machineId === receivingMachineId ? await ownSignInPin : undefined;
             if (read && !read.ok) throw read.error;
-            return read ? read.value : await readOwnSignInExecutorKeyPin(account, machineId, params.signal);
+            return read ? read.value : await readOwnSignInExecutorKeyPin(account, machineId, params.signal, undefined, params.freshAccountAuthority?.identity);
         };
         const wake = executionAuthorization.managedFiniteWake;
         const readRecipient = async () => startRecipient ?? await readAuthorizationRecipientV1(authorization.data);
@@ -3351,7 +3401,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     const refusal = readRestrictedRequesterAccountRefusalV1(root, 'account_credentials');
                     if (refusal) return refusal;
                     const credentials = await prepareRequesterAccountCredentials(account,
-                        { machineId: executionAuthorization.binding.machineId, ownMachine: !foreignGuest }, params.signal);
+                        { machineId: executionAuthorization.binding.machineId, ownMachine: !foreignGuest }, params.signal, params.freshAccountAuthority?.identity);
                     params.signal?.throwIfAborted();
                     const machineSetupPreset = signedForeign && custody.accountMode === 'e2ee' && !root.restrictedTarget
                         ? await readMachineSetupRequesterPreset(account, binding.actionId, params.input, params.signal) : undefined;
@@ -3389,7 +3439,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     const controllerMachineId = wake.target.controller.machineId;
                     const ownController = readManagedFiniteWakeControllerOwnerAccountIdV1(executionAuthorization) === account.accountId;
                     const credentials = await prepareRequesterAccountCredentials(account,
-                        { machineId: controllerMachineId, ownMachine: ownController }, params.signal);
+                        { machineId: controllerMachineId, ownMachine: ownController }, params.signal, params.freshAccountAuthority?.identity);
                     params.signal?.throwIfAborted();
                     executionAuthorization = sealExternalActionRequesterAccountContextV1({ authorization: executionAuthorization,
                         credentials, purpose: { kind: 'managed_finite_wake', target: wake.target },
@@ -3987,9 +4037,11 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
     const ownTargetIncumbent = params.foreignTargetOnly === true
         && isMachineTerminalStreamActionIdV1(params.actionId);
     const reviewedInvocation = params.invocation !== undefined && !ownTargetIncumbent;
-    const settledOwnRow = !telemetryRead && !buildLogInstallationId && !scopedController && !finite
-        && (!runtimeDemand || params.actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1)
-        ? readCurrentOwnActionMachine(account, params.machineId) : null;
+    const settledOwnEntry = !telemetryRead && !buildLogInstallationId && !scopedController && !finite
+        && (!runtimeDemand || params.actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1
+            || params.actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1)
+        ? readCurrentOwnActionMachineEntry(account, params.machineId) : null;
+    const settledOwnRow = settledOwnEntry?.row ?? null;
     // An answer may have to start the computer, but one of the person's own that nobody manages has nothing to start.
     const currentOwnRow = settledOwnRow && !(runtimeDemand && settledOwnRow.managedMachineRef) && (!(reviewedInvocation || retainedResource) || (
         settledOwnRow.kind === 'persistent'
@@ -3999,8 +4051,21 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
         && Boolean(settledOwnRow.installationId)
         && settledOwnRow.installationPublicKey !== null
     )) ? settledOwnRow : null;
-    let homeRead = telemetryRead || buildLogInstallationId || scopedController || currentOwnRow ? null
-        : await readActionMachineAtHome(account, params.machineId, params.signal);
+    const settledOwnMachine = currentOwnRow ? settledOwnEntry?.machine : undefined;
+    const settleRead = <T>(promise: Promise<T>): Promise<Readonly<{ ok: true; value: T }> | Readonly<{ ok: false; error: unknown }>> =>
+        promise.then((value) => ({ ok: true as const, value }), (error) => ({ ok: false as const, error }));
+    const eagerFreshAuthority = params.actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 && !workflowPlacement?.retainedRoot;
+    const needsHomeRead = !(telemetryRead || buildLogInstallationId || scopedController || currentOwnRow);
+    const [homeReadOutcome, freshAuthorityOutcome] = needsHomeRead
+        ? await Promise.all([
+            settleRead(readActionMachineAtHome(account, params.machineId, params.signal)),
+            eagerFreshAuthority
+                ? settleRead(readActionAccountFreshAuthority(account, params.signal, 'fresh-authority'))
+                : Promise.resolve(undefined),
+        ])
+        : [undefined, undefined];
+    if (homeReadOutcome && !homeReadOutcome.ok) throw homeReadOutcome.error;
+    let homeRead = homeReadOutcome ? homeReadOutcome.value : null;
     const directSpawn = params.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && !scopedController;
     // Whether a Machine runs the person's Sessions without their sign-in is known only with its access class.
     const caller = params.requesterContext?.actionCaller ?? params.invocation?.caller ?? params.actionCaller;
@@ -4151,7 +4216,19 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
         authentication = readOriginalAccountActionAuthentication(account.credentials.token);
     }
     if (!authentication || !account.serverIdentityId) return failure('admission_unavailable');
-    const accountMode = workflowMode ?? await account.resolveAccountMode(params.signal);
+    let freshAccountAuthority: ActionAccountFreshAuthority | undefined;
+    let accountMode: 'plain' | 'e2ee';
+    if (eagerFreshAuthority) {
+        if (freshAuthorityOutcome) {
+            if (!freshAuthorityOutcome.ok) throw freshAuthorityOutcome.error;
+            freshAccountAuthority = freshAuthorityOutcome.value;
+        } else {
+            freshAccountAuthority = await readActionAccountFreshAuthority(account, params.signal, 'fresh-authority');
+        }
+        accountMode = freshAccountAuthority.mode;
+    } else {
+        accountMode = workflowMode ?? await account.resolveAccountMode(params.signal);
+    }
     const foreground = params.foregroundCreationSetup;
     if (foreground && (accountMode !== 'e2ee' || account.credentialAuthorityKind !== 'account'
         || (params.invocation?.authority ?? params.authority) !== 'present_user'
@@ -4165,7 +4242,10 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
     }
     if (acquiredWorkflowComputer && accountMode === 'e2ee'
         && custody?.custodian.accountId !== account.accountId) return failure('admission_unavailable');
-    if (custody && !scopedController && !foreignCustody && custody.resourceMode !== accountMode) return failure('admission_unavailable');
+    if (custody && !scopedController && !foreignCustody && custody.resourceMode !== accountMode) {
+        if (settledOwnMachine) refusedSettledOwnMachines.add(settledOwnMachine);
+        return failure('admission_unavailable');
+    }
     const missingInstallation = needsCustody && !custody?.installationId;
     const missingInstallationKey = !restrictedSpawn && !restrictedWorkflow && !restrictedRunOrReview
         && (foreignCustody || params.invocation) && !custody?.installationPublicKey;
@@ -4178,7 +4258,7 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
     const preparedSpawnInput = sessionInput
         ? projectSessionSpawnHome(sessionInput, { serverId: account.serverIdentityId, machineId: params.machineId }) : undefined;
     const transport: OriginalAccountActionTransportParams = {
-        account, accountMode, ...(params.nativeServiceStartApproval ? { nativeServiceStartApproval: params.nativeServiceStartApproval } : {}), ...(params.executorKeyPin ? { executorKeyPin: params.executorKeyPin } : {}),
+        account, accountMode, ...(freshAccountAuthority ? { freshAccountAuthority } : {}), ...(params.nativeServiceStartApproval ? { nativeServiceStartApproval: params.nativeServiceStartApproval } : {}), ...(params.executorKeyPin ? { executorKeyPin: params.executorKeyPin } : {}),
         input: preparedSpawnInput ?? projectPortableActionHomeInput(foreignInput ? foreignInput.input : params.input, account), authority: params.authority,
         ...(workflowPlacement ? { workflowPlacement } : {}),
         ...(params.deploymentReview ? { deploymentReview: params.deploymentReview } : {}),
@@ -4236,9 +4316,13 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
         ...(params.signal ? { signal: params.signal } : {}),
     };
     // Managed placement can change the invocation's target and request identity.
-    return await executeAndSaveOnDevice(transport, workflowPlacement ? undefined
+    const result = await executeAndSaveOnDevice(transport, workflowPlacement ? undefined
         : { spawnInput: params.invocation?.surface === 'ui' ? preparedSpawnInput : undefined, machine: homeRead?.machine ?? undefined,
             ...(foreground ? { foregroundCreationSetup: foreground.creationSetup } : {}) });
+    if (settledOwnMachine && isStaleSettledOwnMachineRefusal(result)) {
+        refusedSettledOwnMachines.add(settledOwnMachine);
+    }
+    return result;
 }
 
 
