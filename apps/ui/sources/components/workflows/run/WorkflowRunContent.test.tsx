@@ -7291,13 +7291,13 @@ describe('WorkflowRunContent Report card (Plan D UD4)', () => {
 
   const improve = () => buildReviewStepsWorkflowV1(ReviewStartInputSchema.parse({ sessionId: 'session-1', instructions: 'Review it.',
     reviewers: [{ kind: 'engine', engineId: 'claude' }], then: 'improve', automaticFixRounds: 2 }), { reviewId: 'review-1', roundOrdinal: 1 }).definition;
-  it.each([
+  it.each<Readonly<{ result: Readonly<{ kind: 'decision'; value: string }> | Readonly<{ kind: 'exhausted'; rounds: number }>; says: string | null }>>([
     { result: { kind: 'decision', value: REVIEW_IMPROVE_STOP_REASON_V1.nothingConfirmed }, says: 'reviewImprove.nothingConfirmed' },
     { result: { kind: 'decision', value: REVIEW_IMPROVE_STOP_REASON_V1.confirmedFindingsFixed }, says: 'reviewImprove.fixedConfirmed' },
     { result: { kind: 'decision', value: REVIEW_IMPROVE_STOP_REASON_V1.unchangedWork }, says: 'reviewImprove.changedNothing' },
     { result: { kind: 'exhausted', rounds: 3 }, says: 'workflows.triggerRunFold.stoppedAfterRounds' },
     { result: { kind: 'decision', value: REVIEW_IMPROVE_STOP_REASON_V1.noConfirmedFindings }, says: null },
-  ] as const)('says once how a Review that fixes and reviews again ended ($result), with no table of raw values', async ({ result, says }) => {
+  ])('says once how a Review that fixes and reviews again ended ($result), with no table of raw values', async ({ result, says }) => {
     const ended = { definition: improve(), result, loopOutcome: result, resultLabel: normalizeWorkflowRunResultPreview(result)?.display, finalOutputInvocationId: 'inv-improve' };
     const screen = await finished({ ...ended, invocations: [createWorkflowInvocationIndexFixture({ id: 'inv-improve', sequence: '1', lifecycle: 'completed' })] });
     if (says) expect(screen.getTextContent().split(says)).toHaveLength(2);
