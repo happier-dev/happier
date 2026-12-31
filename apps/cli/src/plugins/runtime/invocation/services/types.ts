@@ -244,6 +244,8 @@ export type PluginInvocationServiceBinding = Readonly<{
      * present. Manifest declarations do not set these constraints.
      */
     sessionScopes?: readonly PluginSessionAccessScope[];
+    /** Channels ingress may admit a Session from a host-read Account row. */
+    channelIngressSessions?: true;
     /** Declared whole-checkout operations selected for this contribution. */
     worktreeCheckoutAccess?: Readonly<{ read: boolean; write: boolean }>;
     connectedAccountScopes?: readonly PluginConnectedAccountBindingScope[];

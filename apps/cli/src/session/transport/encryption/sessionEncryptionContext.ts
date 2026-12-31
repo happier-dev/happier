@@ -19,7 +19,7 @@ import {
   encodeBase64,
   encrypt,
 } from '../../../api/encryption';
-import { openHeldWorkflowStepSessionKey, openServedSessionDataEncryptionKey, openSessionDataEncryptionKey, readProtectedSessionDataKeyScope, type AdmittedSessionDataKey, type SessionKeyCustody } from '../../../api/client/openSessionDataEncryptionKey';
+import { isSessionDataKeyNamedByOwner, openHeldWorkflowStepSessionKey, openServedSessionDataEncryptionKey, openSessionDataEncryptionKey, readProtectedSessionDataKeyScope, type AdmittedSessionDataKey, type SessionKeyCustody } from '../../../api/client/openSessionDataEncryptionKey';
 import { assertAccountContentKeysAvailable, type ResourceDataKeyHistory } from '../../../api/encryption/resourceDataKey';
 import { withStoredCredentialRecoveryHistory } from '../../../api/client/storedCredentialRecoveryHistory';
 import { tryParseJsonRecord } from '../../../utils/tryParseJsonRecord';
@@ -716,17 +716,13 @@ export async function readSessionOwnerMetadataViewFromOpenedContent(params: Sess
   });
 }
 
-/**
- * One Session as a read that may meet content written before a recovery-key replacement opens it: the key through
- * the served opener and owner metadata from current custody, each reading the operation's history only when current
- * custody cannot open it. Layout and presentation are `readSessionMetadataViews`'s. Nothing opened here writes.
- */
-export async function openSessionForRead(params: SessionPresentationContentInput & Readonly<{
+type SessionReadOpeningInput = SessionPresentationContentInput & Readonly<{
   history?: ResourceDataKeyHistory;
   /** Inventory uses the independently sealed attestation even when shared metadata cannot be projected. */
   includeRawOwnerMetadata?: boolean;
   openedSealedOwnerMetadata?: SessionOwnerMetadataV1 | null;
-}>): Promise<Readonly<{
+}>;
+type OpenedSessionForRead = Readonly<{
   /** The content key for this Session's rows; null when it could not be opened. */
   crypto: SessionStoredContentCryptoContext | null;
   keyCustody: SessionKeyCustody | null;
@@ -738,15 +734,43 @@ export async function openSessionForRead(params: SessionPresentationContentInput
   ownerMetadata: Record<string, unknown> | null;
   presentation: SessionPresentationContent;
   rawOwnerMetadata: SessionOwnerMetadataV1 | null;
-}>> {
+}>;
+
+/**
+ * One Session as a read that may meet content written before a recovery-key replacement opens it: the key through
+ * the served opener and owner metadata from current custody, each reading the operation's history only when current
+ * custody cannot open it. Layout and presentation are `readSessionMetadataViews`'s. Nothing opened here writes.
+ */
+export function openSessionForRead(params: SessionReadOpeningInput & Readonly<{
+  requireOwnerNamedKeyForSessionId?: never;
+}>): Promise<OpenedSessionForRead>;
+export function openSessionForRead(params: SessionReadOpeningInput & Readonly<{
+  /** Exact Session already matched to the Account by the caller. */
+  requireOwnerNamedKeyForSessionId: string;
+}>): Promise<OpenedSessionForRead | null>;
+export async function openSessionForRead(params: SessionReadOpeningInput & Readonly<{
+  requireOwnerNamedKeyForSessionId?: string;
+}>): Promise<OpenedSessionForRead | null> {
   return await withSessionReadHistory(params.credentials, params.rawSession, params.history, async history => {
-    const sealedOwner = params.rawSession.encryptionMode === 'plain'
+    const ownerNamedSessionId = params.requireOwnerNamedKeyForSessionId;
+    const reportedPlain = params.rawSession.encryptionMode === 'plain';
+    // The existing mode owner can refuse a row still carrying a key before opening its owner attestation.
+    if (ownerNamedSessionId !== undefined && reportedPlain && params.rawSession.dataEncryptionKey != null
+      && readSessionMetadataMode(params, null) === null) return null;
+    const sealedOwner = reportedPlain
       ? await readSealedSessionOwnerMetadataForRead({ ...params, history }, params.openedSealedOwnerMetadata)
       : params.openedSealedOwnerMetadata;
     const mode = readSessionMetadataMode(params, sealedOwner);
     const resolved = mode === 'e2ee'
       ? await openSessionEncryptionResolution(params.credentials, params.rawSession, undefined, history).catch(readRelinkAsUnopenableRow)
       : undefined;
+    if (ownerNamedSessionId !== undefined) {
+      if (mode === null || (mode === 'e2ee' && !resolved?.ctx)) return null;
+      if (params.accountEncryptionMode === 'e2ee' && resolved?.ctx && !await isSessionDataKeyNamedByOwner({
+        credential: params.credentials, session: params.rawSession, sessionId: ownerNamedSessionId,
+        dataKey: resolved.ctx.encryptionKey, history,
+      })) return null;
+    }
     const views = readOpenedSessionMetadataViews(params, resolved, params.includeRawOwnerMetadata, sealedOwner, mode);
     const { rawOwnerMetadata, ownerMetadata } = await completeSessionOwnerMetadataView({ ...params, history }, views);
     const crypto: SessionStoredContentCryptoContext | null = mode === 'plain' ? { mode, ctx: null }

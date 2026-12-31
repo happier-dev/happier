@@ -25,6 +25,8 @@ import {
 } from '@happier-dev/plugin-sdk/ui';
 import {
   CHANNELS_PLUGIN_ID,
+  CHANNEL_BOUND_SESSION_HOST_ACCESS_ID_V1,
+  CHANNEL_INGRESS_SUPERVISOR_ID_V1,
   CONVERSATION_CORE_PROVIDER_ACTION_DECLARATIONS_V1,
   CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1,
   CONVERSATION_PROVIDER_CONNECTIONS_INVALIDATED_EVENT_ID_V1,
@@ -511,7 +513,7 @@ function createChannelsPlugin(): ChannelsPlugin {
         reason: 'Read current Channel connection and binding state.',
         scope: { enabled: true },
       }, {
-        id: 'bound-session',
+        id: CHANNEL_BOUND_SESSION_HOST_ACCESS_ID_V1,
         capability: 'sessions',
         reason: 'Observe bound Session transcript and Permission changes for Channel delivery, and place inbound attachments in bound Sessions.',
         scope: { access: ['read', 'write'] },
@@ -717,7 +719,7 @@ function createChannelsPlugin(): ChannelsPlugin {
         placementBindings: ['primary'], dangerLevel: 'writesRemote',
         confirmationWhen: { presentUserUi: false },
         confirmation: { title: { key: 'plugins.channels.text.startThisConversationQuestion', fallback: 'Start this conversation?' }, body: { key: 'plugins.channels.text.thisSendsToTheConfiguredAudienceAnd', fallback: 'This sends to the configured audience and routes replies to the selected Session.' }, confirmLabel: { key: 'plugins.channels.text.send', fallback: 'Send' } },
-        hostAccess: ['account-storage', 'bound-session'], run: startConversationForInvocation,
+        hostAccess: ['account-storage', CHANNEL_BOUND_SESSION_HOST_ACCESS_ID_V1], run: startConversationForInvocation,
       },
       [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionPairingRead]: {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.connectionPairingRead,
@@ -1226,7 +1228,7 @@ function createChannelsPlugin(): ChannelsPlugin {
         title: 'Ingest authenticated provider observation',
         description: 'Ingests one authenticated observation from a conversation provider.',
         surfaces: ['plugin'],
-        hostAccess: ['account-storage'],
+        hostAccess: ['account-storage', CHANNEL_BOUND_SESSION_HOST_ACCESS_ID_V1],
         run: ingestConversationProviderObservationForInvocation,
       },
       [CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.connectionsList]: {
@@ -1277,14 +1279,14 @@ function createChannelsPlugin(): ChannelsPlugin {
     // the built-in Work intake role, on by default like today.
     machineRoles: {
       intake: { title: { key: 'plugins.channels.text.channels', fallback: 'Channels' }, description: { key: 'plugins.channels.text.conversationIngressAndOutwardDeliveryOnThis', fallback: 'Takes in messages and sends replies on this computer.' }, partOf: 'intake',
-        backgroundServices: ['ingress-supervisor', 'outward-delivery-supervisor'] },
+        backgroundServices: [CHANNEL_INGRESS_SUPERVISOR_ID_V1, 'outward-delivery-supervisor'] },
     },
     // Socket services remain provider-owned. The core owns the two persisted
     // work families: checkpointed ingress and retained outward delivery.
     backgroundServices: [
       {
         declaration: {
-          id: 'ingress-supervisor',
+          id: CHANNEL_INGRESS_SUPERVISOR_ID_V1,
           title: 'Conversation ingress supervisor',
         },
         runner: runConversationIngressSupervisor,

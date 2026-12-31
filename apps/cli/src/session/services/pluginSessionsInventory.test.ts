@@ -7,12 +7,19 @@ import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createSocketTransportAdapter } from '@happier-dev/sync-client';
+import tweetnacl from 'tweetnacl';
 
 import type { StoredCredentials } from '@/persistence';
 import type { RawSessionListRow, RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { createAuthenticationHttpStatusError } from '@/api/client/httpStatusError';
+import { decryptSessionPayload, encryptSessionPayload, openSessionEncryptionContextFromCredentials } from '@/session/transport/encryption/sessionEncryptionContext';
+import { SessionPendingEnqueueByMachineRequestV1Schema } from '@happier-dev/protocol';
+import { buildTrustedHostSessionInputAdmissionV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { sendSessionMessage } from './sendSessionMessage';
 import {
   createAccountEncryptionCurrentnessFixture,
+  createAccountEncryptionCurrentnessRequestFixture,
+  createEncryptedSessionContentFixture,
   createCompactSessionListRowFixture,
   createSessionReadBatchResponseFixture,
 } from '@/testkit/backends/sessionFixtures';
@@ -359,6 +366,115 @@ function rawSession(overrides: Partial<RawSessionRecord> & Pick<RawSessionRecord
     ...overrides,
   };
 }
+
+function encryptedChannelSessionFixture() {
+  const sessionId = 'c123456789012345678901234';
+  const machineKey = new Uint8Array(32).fill(41);
+  const contentRoot = new Uint8Array(32).fill(42);
+  const encryptedCredentials = {
+    token: `header.${Buffer.from(JSON.stringify({ sub: 'account-owner' })).toString('base64url')}.signature`,
+    encryption: { type: 'dataKey', machineKey, contentRoot, publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey },
+  } satisfies StoredCredentials;
+  const readCurrentness = createAccountEncryptionCurrentnessRequestFixture(encryptedCredentials);
+  const row = (keyMadeByAccount: boolean) => rawSession({
+    id: sessionId,
+    ...createEncryptedSessionContentFixture({ sessionId, machineKey, contentRoot, keyMadeByAccount,
+      metadata: { summary: { text: 'Channel conversation', updatedAt: 20 } } }),
+  });
+  return { sessionId, encryptedCredentials, readCurrentness, row };
+}
+
+it('opens an existing Channel Session only under its owner and the key that owner named', async () => {
+  const { sessionId, encryptedCredentials, row } = encryptedChannelSessionFixture();
+  const inventory = (session: RawSessionRecord, channelIngressSessionId?: string, credentials: StoredCredentials = encryptedCredentials) =>
+    createTestPluginSessionsInventory({
+      credentials, currentSessionId: null, isCurrent: () => true,
+      readStoragePolicy: async () => 'optional',
+      readAccountEncryptionCurrentness: async () => (await createAccountEncryptionCurrentnessRequestFixture(credentials)()).data,
+      fetchById: async () => session,
+      ...(channelIngressSessionId ? { channelIngressSessionId } : {}),
+    });
+
+  const owned = row(true);
+  const unnamed = row(false);
+  await expect((await inventory(owned, sessionId).get(sessionId))?.summary()).resolves
+    .toMatchObject({ title: 'Channel conversation' });
+  await expect((await inventory(unnamed).get(sessionId))?.summary()).resolves
+    .toMatchObject({ title: 'Channel conversation' });
+  await expect(inventory(unnamed, sessionId).get(sessionId)).resolves.toBeNull();
+  await expect(inventory({ ...owned, share: { accessLevel: 'view', canApprovePermissions: false } }, sessionId)
+    .get(sessionId)).resolves.toBeNull();
+  await expect(inventory({ ...owned, id: 'another-session' }, sessionId).get(sessionId)).resolves.toBeNull();
+  const downgraded = { ...owned, encryptionMode: 'plain' as const };
+  await expect(inventory(downgraded, sessionId).get(sessionId)).resolves.toBeNull();
+  await expect(inventory({ ...downgraded, dataEncryptionKey: null }, sessionId).get(sessionId)).resolves.toBeNull();
+  await expect(inventory(rawSession({ id: sessionId }), sessionId).get(sessionId)).resolves.not.toBeNull();
+
+  const secret = new Uint8Array(32).fill(45);
+  const legacyCredentials = { token: encryptedCredentials.token, encryption: { type: 'legacy', secret } } satisfies StoredCredentials;
+  const legacy = rawSession({ id: sessionId, encryptionMode: 'e2ee', dataEncryptionKey: null, metadata: encryptSessionPayload({
+    ctx: { encryptionKey: secret, encryptionVariant: 'legacy' }, payload: { summary: { text: 'Older Session', updatedAt: 20 } },
+  }) });
+  await expect((await inventory(legacy, sessionId, legacyCredentials).get(sessionId))?.summary()).resolves
+    .toMatchObject({ title: 'Older Session' });
+});
+
+it.each([null, 100])('authors input for an existing Channel Session with its admitted key (archivedAt=%s)', async (initialArchiveTime) => {
+  const { sessionId, encryptedCredentials, readCurrentness, row } = encryptedChannelSessionFixture();
+  const owned = { ...row(true), archivedAt: initialArchiveTime };
+  let archivedAt = initialArchiveTime;
+  let archiveRestored = false;
+  const ctx = await openSessionEncryptionContextFromCredentials(encryptedCredentials, owned);
+  if (!ctx) throw new Error('Expected the Account to open its own Session key');
+  const authored: unknown[] = [];
+  const http = vi.spyOn(axios, 'get').mockImplementation(async (url) => {
+    const path = new URL(String(url)).pathname;
+    if (path === '/v1/account/encryption/currentness') return await readCurrentness();
+    if (path.endsWith('/delivery-mutes')) return { status: 200, data: { scopes: [] } };
+    if (path === `/v2/sessions/${sessionId}`) {
+      return { status: 200, data: { session: { ...owned, dataEncryptionKey: 'unopenable-envelope' } } };
+    }
+    throw new Error(`Unexpected HTTP request: ${path}`);
+  });
+  try {
+    const inventory = createTestPluginSessionsInventory({
+      credentials: encryptedCredentials, currentSessionId: null, channelIngressSessionId: sessionId,
+      isCurrent: () => true, readStoragePolicy: async () => 'optional',
+      readAccountEncryptionCurrentness: async () => (await readCurrentness()).data,
+      fetchById: async () => archiveRestored
+        ? { ...owned, archivedAt, dataEncryptionKey: 'unopenable-envelope' }
+        : owned,
+      executeMessageAction: async ({ request, sessionId, signal }) => {
+        if (request.kind !== 'userText') throw new Error('Expected a user-text send');
+        const sent = await sendSessionMessage({
+          credentials: encryptedCredentials, idOrPrefix: sessionId, message: request.text,
+          wait: false, localId: request.idempotencyKey, timeoutMs: 1000, signal, targetMachineId: 'machine-a',
+          executionAuthority: 'account_automation', resumeInactiveSession: false, serverIdentityId: 'srv_channel_fixture',
+          inputAdmission: buildTrustedHostSessionInputAdmissionV1('ui'),
+          machineAdmissionTransport: async raw => {
+            const input = SessionPendingEnqueueByMachineRequestV1Schema.parse(raw);
+            if (input.content.t !== 'encrypted') throw new Error('Expected encrypted Pending content');
+            authored.push({ sessionId: input.sessionId,
+              content: decryptSessionPayload({ ctx, ciphertextBase64: input.content.c }) });
+            return { status: 'accepted', localId: input.localId };
+          },
+        });
+        if (!sent.admissionResult) throw new Error('Expected a protected admission result');
+        return sent.admissionResult;
+      },
+    });
+    const handle = await inventory.get(sessionId);
+    if (initialArchiveTime !== null) {
+      await expect(handle?.summary()).resolves.toMatchObject({ state: 'archived' });
+      // A successful native Unarchive Action changes Home's archive state before Channels sends.
+      archivedAt = null;
+      archiveRestored = true;
+    }
+    await expect(handle?.send({ kind: 'userText', text: 'Keep the admitted key', idempotencyKey: 'channel-send' })).resolves
+      .toMatchObject({ status: 'accepted' });
+    expect(authored).toMatchObject([{ sessionId, content: { role: 'user', content: { type: 'text', text: 'Keep the admitted key' } } }]);
+  } finally { http.mockRestore(); }
+});
 
 function createInventory(params?: {
   pages?: Readonly<Record<string, readonly RawSessionListRow[]>>;

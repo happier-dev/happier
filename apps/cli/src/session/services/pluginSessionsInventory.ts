@@ -35,13 +35,16 @@ import type { HostExternalSessionsAuthorService } from '@/session/external/priva
 import type { PluginSubagentsHostService } from '@/session/subagents/pluginSubagentsService';
 import { openSessionEventSource } from '@/session/transport/socket/sessionSocketAgentState';
 import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
+import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol';
 import { hasPluginSessionAccess, projectPluginSessionAccessIdentity } from '@happier-dev/protocol/sessions/pluginAccess';
 import type { PluginSessionAccess, PluginSessionAccessScope } from '@happier-dev/protocol';
+import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { projectPluginSessionPlacement } from './pluginSessionDestination';
+import { runWithAdmittedSessionTransportTarget, type AdmittedSessionTransportTarget } from './resolveSessionTransportContext';
 import { observePluginSessionInventory, pluginSessionRuntimeAvailability as runtimeAvailability,
   type ObservedPluginSession } from './pluginSessionsInventoryObservation';
-import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { resolveServerHttpBaseUrl, resolveServerHttpHomeIdentityBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { configuration } from '@/configuration';
 import { decodeSessionMediaImagePixels } from '@/session/media/imageInspection';
 import { normalizeSessionMediaMimeType, sniffSessionMediaMimeType } from '@/session/media/mime';
@@ -114,6 +117,8 @@ export type PluginSessionsInventoryParams = Readonly<{
   signal: AbortSignal;
   readCredentials?: () => Promise<StoredCredentials | null>;
   currentSessionId: string | null;
+  /** Existing Session named by this Channel delivery's admitted binding. */
+  channelIngressSessionId?: string;
   /** Required final authority; an omitted binding must never become ambient Session access. */
   sessionScopes: readonly PluginSessionAccessScope[];
   isCurrent: () => boolean;
@@ -250,35 +255,35 @@ type SessionRowProjection = Readonly<{
 }>;
 
 /** One opening supplies both presentation and the independent owner attestation. */
-async function readSessionRow(params: SessionRowProjection): Promise<Readonly<{
-  summary: SessionSummary;
-  metadata: Record<string, unknown> | null;
-  crypto: SessionStoredContentCryptoContext | null;
-}>> {
-  const { presentation: { metadata }, rawOwnerMetadata, crypto } = await openSessionForRead({
+async function readSessionRow(params: SessionRowProjection) {
+  return projectSessionRow(params.raw, params.storagePolicy, await openSessionForRead({
     credentials: params.credentials,
     rawSession: params.raw,
     accountEncryptionMode: params.accountEncryptionMode,
     history: params.history,
     includeRawOwnerMetadata: true,
-  });
-  const { machineId, projectId } = projectPluginSessionAccessIdentity(params.raw, metadata);
-  const state = sessionState(params.raw);
+  }));
+}
+
+function projectSessionRow(raw: SessionRowProjection['raw'], storagePolicy: StoragePolicy, opened: NonNullable<Awaited<ReturnType<typeof openSessionForRead>>>) {
+  const { presentation: { metadata }, rawOwnerMetadata, crypto } = opened;
+  const { machineId, projectId } = projectPluginSessionAccessIdentity(raw, metadata);
+  const state = sessionState(raw);
   const title = readTitle(metadata);
   const agentId = resolveAgentIdFromSessionMetadata(metadata);
   return { metadata, crypto, summary: Object.freeze({
-    id: params.raw.id,
+    id: raw.id,
     ...(title ? { title } : {}),
     ...(machineId ? { machineId } : {}),
     ...(projectId ? { projectId } : {}),
     ...(agentId ? { agentId } : {}),
     ...(rawOwnerMetadata ? { hasAttestedContext: rawOwnerMetadata.system?.attestedContext !== undefined } : {}),
-    ...(params.raw.botPausedAt != null ? { botPausedAt: params.raw.botPausedAt } : {}),
+    ...(raw.botPausedAt != null ? { botPausedAt: raw.botPausedAt } : {}),
     state,
     runtimeAvailability: runtimeAvailability(state),
-    storagePolicy: params.storagePolicy,
-    encryptionMode: params.raw.encryptionMode === 'plain' ? 'plain' : 'e2ee',
-    updatedAtMs: params.raw.updatedAt,
+    storagePolicy,
+    encryptionMode: raw.encryptionMode === 'plain' ? 'plain' : 'e2ee',
+    updatedAtMs: raw.updatedAt,
   }) };
 }
 
@@ -407,19 +412,29 @@ function readStoragePolicyFromSnapshot(snapshot: CliServerFeaturesSnapshot | und
     : 'required_e2ee';
 }
 
+type AdmittedChannelIngressSession = Readonly<{ session: SessionHandle; latestTurnId: string | null }>;
+type PluginSessionsInventory = SessionsService & Readonly<{
+  readChannelIngressSession(id: string, options?: { signal?: AbortSignal }): Promise<AdmittedChannelIngressSession | null>;
+}>;
+
 export function createPluginSessionsInventory(
   params: PluginSessionsInventoryParams,
-): SessionsService {
+): PluginSessionsInventory {
   const fetchPage = params.fetchPage ?? (async (request) => await fetchSessionsPage(request));
   const fetchById = params.fetchById ?? (async (request) => await fetchSessionById({ ...request, reason: 'session-query' }));
   const fetchByIds = params.fetchByIds ?? (async (request) => await fetchSessionRecordsBatch(request));
   const resolveServerFeaturesSnapshot = params.resolveServerFeaturesSnapshot;
   const readStoragePolicy = params.readStoragePolicy
     ?? (async () => readStoragePolicyFromSnapshot(resolveServerFeaturesSnapshot?.()));
-  // The mode only projects read summaries here, so reads borrow the held, push-updated observation.
+  // Ordinary summaries borrow the held, push-updated observation; a Channel's admitted target also authors input.
   const readAccountEncryptionCurrentness = params.readAccountEncryptionCurrentness
-    ?? (async (credentials: StoredCredentials) =>
-      await readAccountEncryptionCurrentnessForRead({ credentials: credentials, token: credentials.token }));
+    ?? ((credentials: StoredCredentials) => readAccountEncryptionCurrentnessForRead({ credentials, token: credentials.token }));
+  const readChannelAccountEncryptionCurrentness = params.readAccountEncryptionCurrentness
+    ?? ((credentials: StoredCredentials, signal?: AbortSignal) =>
+      fetchAccountEncryptionCurrentness({ credentials, token: credentials.token, signal }));
+  const fetchInventorySession = (token: string, sessionId: string, serverFeaturesSnapshot?: CliServerFeaturesSnapshot,
+    signal?: AbortSignal) => callInventoryBoundary(() => fetchById({ token, sessionId,
+      ...(signal ? { signal } : {}), ...(serverFeaturesSnapshot ? { serverFeaturesSnapshot } : {}) }), signal);
   const messageRetryIntervalMs = Math.max(1, Math.floor(params.messageWatchRetryIntervalMs ?? SESSION_MESSAGE_WATCH_RETRY_INTERVAL_MS));
   const cursors = new Map<string, CursorSnapshot>();
 
@@ -482,30 +497,40 @@ export function createPluginSessionsInventory(
     /** The presentation metadata the summary was projected from. */
     metadata: Record<string, unknown> | null;
     crypto: SessionStoredContentCryptoContext | null;
+    admittedChannelTarget?: AdmittedSessionTransportTarget;
   }>> => {
     const credentials = currentCredentials ?? await readCurrentCredentials(signal);
+    const channelHomeIdentity = params.channelIngressSessionId === sessionId ? resolveServerHttpHomeIdentityBaseUrl() : undefined;
     const serverFeaturesSnapshot = params.resolveServerFeaturesSnapshot?.();
     const [raw, storagePolicy, accountEncryptionCurrentness] = await Promise.all([
-      callInventoryBoundary(async () => await fetchById({
-        token: credentials.token,
-        sessionId,
-        ...(signal ? { signal } : {}),
-        ...(serverFeaturesSnapshot ? { serverFeaturesSnapshot } : {}),
-      }), signal),
+      fetchInventorySession(credentials.token, sessionId, serverFeaturesSnapshot, signal),
       callInventoryBoundary(readStoragePolicy),
-      callInventoryBoundary(async () => await readAccountEncryptionCurrentness(credentials)),
+      callInventoryBoundary(() => channelHomeIdentity === undefined ? readAccountEncryptionCurrentness(credentials)
+        : readChannelAccountEncryptionCurrentness(credentials, signal), signal),
     ]);
     assertNotAborted(signal);
     assertGenerationCurrent();
     const accountMode = accountEncryptionCurrentness.mode;
-    if (!raw) return Object.freeze({ credentials, accountMode, raw, summary: null, metadata: null, crypto: null });
+    const unavailable = { credentials, accountMode, raw: null, summary: null, metadata: null, crypto: null };
+    if (!raw || (channelHomeIdentity !== undefined
+      && (raw.id !== sessionId || readSessionAccessProjectionRoleV1(raw) !== 'owner'))) return unavailable;
     return await withInventoryReadHistory({ credentials, admittedCurrentness: accountEncryptionCurrentness,
       ...(signal ? { signal } : {}) }, async history => {
-      const { summary, metadata, crypto } = await readSessionRow({ credentials, raw, storagePolicy, accountEncryptionMode: accountMode, history });
+      const content = { credentials, rawSession: raw, accountEncryptionMode: accountMode, history, includeRawOwnerMetadata: true };
+      const opened = channelHomeIdentity === undefined ? await openSessionForRead(content)
+        : await openSessionForRead({ ...content, requireOwnerNamedKeyForSessionId: sessionId });
       assertNotAborted(signal);
       assertGenerationCurrent();
-      return Object.freeze({ credentials, accountMode, raw, metadata, crypto, summary: Object.freeze({ ...summary,
-        ...projectPluginSessionPlacement({ sessionId: raw.id, serverUrl: params.serverUrl, serverFeaturesSnapshot }) }) });
+      if (!opened) return unavailable;
+      const { summary, metadata, crypto } = projectSessionRow(raw, storagePolicy, opened);
+      const admittedChannelTarget: AdmittedSessionTransportTarget | undefined = channelHomeIdentity !== undefined && crypto
+        ? { token: credentials.token, homeIdentityBaseUrl: channelHomeIdentity,
+            target: { ...crypto, ok: true, sessionId, rawSession: raw, accountEncryptionCurrentness } }
+        : undefined;
+      return Object.freeze({ credentials, accountMode, raw, metadata, crypto,
+        ...(admittedChannelTarget ? { admittedChannelTarget } : {}),
+        summary: Object.freeze({ ...summary,
+          ...projectPluginSessionPlacement({ sessionId: raw.id, serverUrl: params.serverUrl, serverFeaturesSnapshot }) }) });
     });
   };
   const assertSessionAccess = async (
@@ -559,14 +584,19 @@ export function createPluginSessionsInventory(
     observe: unavailableHandleMethod,
   });
 
-  const createSessionService = (sessionId: string): Readonly<{
+  const createSessionService = (sessionId: string, admitted?: Readonly<{
+    summary: SessionSummary;
+    transport: AdmittedSessionTransportTarget;
+  }>): Readonly<{
     handle: SessionHandle;
     currentCapability: Pick<CurrentSessionHandle, 'setDisplayTitle'>;
     subagentObservation: AgentSessionSubagentObservationPublisher;
   }> => {
     const readSummary: SessionHandle['summary'] = async (options) => {
       assertNotAborted(options?.signal);
-      return (await readAuthorizedSession(sessionId, 'read', options?.signal)).summary;
+      if (!admitted) return (await readAuthorizedSession(sessionId, 'read', options?.signal)).summary;
+      assertGenerationCurrent();
+      return admitted.summary;
     };
     const handleCapabilities = params.createHandleCapabilities({ sessionId, readSummary });
     const {
@@ -767,14 +797,24 @@ export function createPluginSessionsInventory(
       async send(request: SessionSendRequest, options?: { signal?: AbortSignal }) {
         const operationSignal = combineAbortSignals(params.signal, options?.signal);
         assertNotAborted(options?.signal);
-        await assertSessionAccess(sessionId, 'write', operationSignal);
+        if (!admitted) await assertSessionAccess(sessionId, 'write', operationSignal);
+        else if (!hasSessionAccess(params.sessionScopes, admitted.summary, 'write')) {
+          throw pluginError('plugin_session_scope_unavailable', 'This Session access scope is unavailable');
+        }
+        let transport = admitted?.transport;
+        if (transport && transport.target.rawSession.archivedAt != null) {
+          assertNotAborted(operationSignal);
+          assertGenerationCurrent();
+          // Channels restores an archived Session through the native Action before sending to it.
+          const latest = await fetchInventorySession(transport.token, sessionId, resolveServerFeaturesSnapshot?.(), operationSignal);
+          if (latest?.id !== sessionId) throw pluginError('plugin_session_not_found', 'Session is not available to this account');
+          transport = { ...transport, target: { ...transport.target,
+            rawSession: { ...transport.target.rawSession, archivedAt: latest.archivedAt } } };
+        }
         assertNotAborted(operationSignal);
         assertGenerationCurrent();
-        const result = await params.executeMessageAction({
-          sessionId,
-          request,
-          signal: operationSignal,
-        });
+        const execute = () => params.executeMessageAction({ sessionId, request, signal: operationSignal });
+        const result = await (transport ? runWithAdmittedSessionTransportTarget(transport, execute) : execute());
         assertGenerationCurrent();
         return Object.freeze(result);
       },
@@ -1010,15 +1050,23 @@ export function createPluginSessionsInventory(
     });
   };
 
-  const get = async (id: string, options?: { signal?: AbortSignal }): Promise<SessionHandle | null> => {
+  const readSessionHandle = async (id: string, options?: { signal?: AbortSignal }) => {
     assertNotAborted(options?.signal);
     assertGenerationCurrent();
     const normalizedId = id.trim();
     if (!normalizedId) throw pluginError('plugin_session_id_invalid', 'Session id is required');
     assertDeclaredSessionAccess('read');
-    const { summary } = await readSession(normalizedId, options?.signal);
+    const { summary, admittedChannelTarget } = await readSession(normalizedId, options?.signal);
     if (!summary || !hasSessionAccess(params.sessionScopes, summary, 'read')) return null;
-    return createSessionService(normalizedId).handle;
+    const { handle } = createSessionService(normalizedId, admittedChannelTarget ? { summary, transport: admittedChannelTarget } : undefined);
+    return { handle, admittedChannelTarget };
+  };
+  const get: SessionsService['get'] = async (id, options) => (await readSessionHandle(id, options))?.handle ?? null;
+  const readChannelIngressSession: PluginSessionsInventory['readChannelIngressSession'] = async (id, options) => {
+    if (id.trim() !== params.channelIngressSessionId) return null;
+    const result = await readSessionHandle(id, options);
+    if (!result?.admittedChannelTarget) return null;
+    return { session: result.handle, latestTurnId: result.admittedChannelTarget.target.rawSession.latestTurnId ?? null };
   };
 
   const watch = (rawQuery: SessionWatchQuery, listener: (event: SessionWatchEvent) => void): Disposable => {
@@ -1152,7 +1200,7 @@ export function createPluginSessionsInventory(
     assertGenerationCurrent();
     return pixels;
   };
-  const sessions = Object.freeze({
+  const sessions = {
     current,
     decodeImagePixels,
     list,
@@ -1160,9 +1208,11 @@ export function createPluginSessionsInventory(
     watch,
     subagents: current?.subagents ?? unavailableSubagentReads,
     external: params.external,
-  });
+    readChannelIngressSession,
+  };
+  Object.defineProperty(sessions, 'readChannelIngressSession', { enumerable: false });
   return bindPluginSessionsSubagentObservation(
-    sessions,
+    Object.freeze(sessions),
     currentService?.subagentObservation ?? unavailableSubagentObservation,
   );
 }

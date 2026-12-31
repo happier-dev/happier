@@ -6,6 +6,7 @@ export type {
     ConversationJsonValueV1,
 } from './json.js';
 export {
+    CHANNEL_STATE_INGRESS_SELECTOR_V1,
     CONVERSATION_CHANNEL_RELATION_ID_PRINTABLE_ASCII_PATTERN_V1,
     ConversationBindingIdV1JsonSchema,
     ConversationBindingIdV1Schema,

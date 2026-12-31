@@ -1,3 +1,9 @@
+import {
+    CHANNEL_BOUND_SESSION_HOST_ACCESS_ID_V1,
+    CHANNEL_INGRESS_SUPERVISOR_ID_V1,
+    CONVERSATION_CORE_PLUGIN_ID_V1,
+    CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1,
+} from '@happier-dev/channels-protocol/v1';
 import type { PluginHostAccessRequestV2 } from '@happier-dev/protocol';
 import { projectConnectedAccountHostAccessScopes } from '@happier-dev/cli-common/connectedAccounts';
 export { qualifyHostAccessContributionReference } from '@happier-dev/cli-common/connectedAccounts';
@@ -140,13 +146,28 @@ export function createPluginInvocationHostPolicyResolver(params?: Readonly<{
         // Purpose references select the owning Connected Account; declarations
         // do not authorize an Account, Team member or credential operation.
         const connectedAccountScopes = projectConnectedAccountHostAccessScopes(action.pluginId, context.hostAccessRequests);
-        // Optional Session requests have no admitted selection at this boundary.
-        const sessionScopes = context.hostAccessRequests.flatMap(({ request, required }) =>
-            required && request.capability === 'sessions' ? [Object.freeze({
+        const isObservationIngest = action.qualifiedId ===
+            `${CONVERSATION_CORE_PLUGIN_ID_V1}/actions/${CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.observationIngest}`;
+        const isChannelIngress = action.pluginId === CONVERSATION_CORE_PLUGIN_ID_V1 && (
+            isObservationIngest || action.qualifiedId ===
+                `${CONVERSATION_CORE_PLUGIN_ID_V1}/backgroundServices/${CHANNEL_INGRESS_SUPERVISOR_ID_V1}`
+        );
+        let channelIngressSessions = false;
+        // The provider Action's declaration selects the row-owned port. The
+        // supervisor also retains the Session watch used to drain Bot holds.
+        const sessionScopes = context.hostAccessRequests.flatMap(({ request, required }) => {
+            if (!required || request.capability !== 'sessions') return [];
+            if (isChannelIngress && request.id === CHANNEL_BOUND_SESSION_HOST_ACCESS_ID_V1) {
+                channelIngressSessions = request.scope.access.includes('read') && request.scope.access.includes('write')
+                    && request.scope.machineIds === undefined && request.scope.projectIds === undefined;
+                if (isObservationIngest) return [];
+            }
+            return [Object.freeze({
                 access: Object.freeze([...request.scope.access]),
                 ...(request.scope.machineIds === undefined ? {} : { machineIds: Object.freeze([...request.scope.machineIds]) }),
                 ...(request.scope.projectIds === undefined ? {} : { projectIds: Object.freeze([...request.scope.projectIds]) }),
-            })] : []);
+            })];
+        });
         const worktreeAccess = context.hostAccessRequests.flatMap(({ request, required }) =>
             required && request.capability === 'filesystem'
                 && request.scope.locations.some(location => location.root === 'workspace' && location.pathPrefix === undefined)
@@ -157,6 +178,7 @@ export function createPluginInvocationHostPolicyResolver(params?: Readonly<{
                 ...binding,
                 ...(connectedAccountScopes.length === 0 ? {} : { connectedAccountScopes }),
                 sessionScopes: Object.freeze(sessionScopes),
+                ...(channelIngressSessions ? { channelIngressSessions: true as const } : {}),
                 ...(worktreeAccess.length > 0 ? { worktreeCheckoutAccess: Object.freeze({
                     read: worktreeAccess.includes('read'), write: worktreeAccess.includes('write'),
                 }) } : {}),

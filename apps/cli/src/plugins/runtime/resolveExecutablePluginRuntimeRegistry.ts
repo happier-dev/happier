@@ -4,7 +4,9 @@ import { resolveCliRuntimeAssetPath } from '@/packagedRuntime/assets/resolveCliR
 import type { AccountPluginDeclarationCensus } from '@/plugins/availability/accountReads';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isAbortLikeError } from '@/agent/runtime/lifecycle/classifyAbortLikeError';
-import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_TRANSCRIPT_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
+import { createPluginInvocationActionsService } from './invocation/services/actions';
 import { isCanvasEditDecisionPerson } from '@happier-dev/protocol/actions';
 import { areServerProfileIdentifiersEquivalent } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 
@@ -163,7 +165,7 @@ import { createCredentialedAccountArtifactStore, type ArtifactRequestAuthorizati
 import { createArtifactDesignBuildAudienceApprovalHttpProofV1 } from '@happier-dev/protocol/artifacts/artifactDesignBuildUploadV1';
 import { admitDesignBuildMedia, type DesignBuildAudiencePreparation } from './invocation/designBuildAudience';
 import { createPluginNativeNotificationDelivery } from '@/notifications/activity/pluginNativeNotificationDelivery';
-import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { resolveActiveHomeHttpBaseUrl, resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { acquireRequesterAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { createDeploymentTelemetryHost } from '@/deployments/telemetry/collectorHost';
 import { createCollectorDatabaseFindingDemand, readCollectorDatabaseBindings } from '@/deployments/telemetry/readCollectorDatabaseBindings';
@@ -255,7 +257,7 @@ import { DATABASE_ACCESS_READ_ACTION_ID_V1, DATABASE_PLUGIN_ID_V1 } from '@happi
 import { DATABASE_CAPTURE_RESOURCE_REF_V1, DATABASE_CONNECTION_RESOURCE_ID_V1 } from '@happier-dev/protocol/databases/databaseResourceIdentityV1';
 import { isRestrictedDeploymentCarrierCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { DatabaseAccessReadResultV1Schema } from '@happier-dev/plugin-sdk/database';
-import { createPluginSessionsInventory } from '@/session/services/pluginSessionsInventory';
+import { bindPluginSessionsSubagentObservation, createPluginSessionsInventory, readPluginSessionsSubagentObservation } from '@/session/services/pluginSessionsInventory';
 import { executePluginSessionMessageAction } from '@/session/services/executePluginSessionMessageAction';
 import {
     createCurrentGlobalExternalSessionsAuthorBinding,
@@ -4512,7 +4514,9 @@ export async function resolveExecutablePluginRuntimeRegistry(
                         ? async () => await requester.isCurrent(seed.signal) ? requester.credentials : null
                         : tokenReads ? tokenReads.readCredentials!
                         : async () => await isOwnRuntimeAccountWork() ? await readSessionCredentials() : null;
-                    return createPluginSessionsInventory({
+                    const createInventory = (ingress?: Readonly<{ sessionId: string; authority: ActionExecutorContext;
+                        actionExecutor: NonNullable<typeof pluginActionsHostExecutor> }>) =>
+                        createPluginSessionsInventory({
                         materializeAttachment: async (input) => {
                             // The local transfer carries no requester; only this runtime's own
                             // Account may stage files into a Session workspace through it.
@@ -4531,14 +4535,14 @@ export async function resolveExecutablePluginRuntimeRegistry(
                         executeMessageAction: async ({ sessionId, request, signal }) => (
                             await executePluginSessionMessageAction({
                                 execute: async (actionId, input, context) => (
-                                    await pluginActionsHostExecutor!.execute(actionId, input, context)
+                                    await (ingress?.actionExecutor ?? pluginActionsHostExecutor!).execute(actionId, input, context)
                                 ),
                                 pluginId: seed.plugin.id,
                                 contributionLocalId: seed.contribution.id,
                                 occurrenceId,
                                 sourceCustody,
-                                admittedAuthority: ambientAuthority,
-                                ...(seed.initiatingActionCaller ? { initiatingActionCaller: seed.initiatingActionCaller } : {}),
+                                admittedAuthority: ingress?.authority ?? ambientAuthority,
+                                ...(!ingress && seed.initiatingActionCaller ? { initiatingActionCaller: seed.initiatingActionCaller } : {}),
                                 ...(seed.resolveCurrentPluginMaterializationRef
                                     ? {
                                         resolveCallerMaterialization:
@@ -4550,15 +4554,16 @@ export async function resolveExecutablePluginRuntimeRegistry(
                                 signal,
                             })
                         ),
-                        credentials: requesterCredentials ?? sessionCredentials,
+                        credentials: ingress ? sessionCredentials : requesterCredentials ?? sessionCredentials,
                         signal: seed.signal,
-                        readCredentials: readInventoryCredentials,
-                        ...(tokenReads ? { fetchById: tokenReads.fetchById, fetchPage: tokenReads.fetchPage, fetchByIds: tokenReads.fetchByIds,
+                        readCredentials: ingress ? async () => sessionCredentials : readInventoryCredentials,
+                        ...(!ingress && tokenReads ? { fetchById: tokenReads.fetchById, fetchPage: tokenReads.fetchPage, fetchByIds: tokenReads.fetchByIds,
                             readAccountEncryptionCurrentness: tokenReads.readAccountEncryptionCurrentness } : {}),
-                        serverUrl: requester?.serverHttpBaseUrl ?? tokenReads?.serverUrl ?? notificationServerUrl,
+                        serverUrl: ingress ? notificationServerUrl : requester?.serverHttpBaseUrl ?? tokenReads?.serverUrl ?? notificationServerUrl,
                         ...(resolveServerFeaturesSnapshot ? { resolveServerFeaturesSnapshot } : {}),
-                        currentSessionId: seed.session?.id ?? null,
-                        sessionScopes: binding.sessionScopes ?? Object.freeze([]),
+                        currentSessionId: ingress ? null : seed.session?.id ?? null,
+                        sessionScopes: ingress ? [{ sessionIds: [ingress.sessionId], access: ['read', 'write'] }] : binding.sessionScopes ?? Object.freeze([]),
+                        ...(ingress ? { channelIngressSessionId: ingress.sessionId } : {}),
                         isCurrent: seed.isOccurrenceCurrent,
                         external: bindCurrentGlobalExternalSessionsForPublicCaller({
                             pluginId: seed.plugin.id,
@@ -4598,6 +4603,103 @@ export async function resolveExecutablePluginRuntimeRegistry(
                             })(sessionId)
                         ),
                     });
+                    const inventory = createInventory();
+                    if (!binding.channelIngressSessions || !pluginActionsHostExecutor || !pluginActionExecutorOptions) return inventory;
+                    const forChannelIngress: NonNullable<PluginServices['sessions']['forChannelIngress']> = async (row, sessionId) => {
+                        const installed = readDaemonManagedServiceRequester();
+                        const homeUrl = params?.accountExecution?.serverUrl ?? resolveActiveHomeHttpBaseUrl();
+                        const attributedAccount = seed.admittedRequesterAccountId
+                            ?? readAdmittedActionRequesterAccountId(ambientAuthority);
+                        if (!installed || (attributedAccount && attributedAccount !== installed.accountId)
+                            || (requester && readAccountIdFromToken(requester.credentials.token) !== installed.accountId)
+                            || !accountStorageHost.isOwnChannelIngressCollectionRow(row, installed.accountId, homeUrl, sessionId)) {
+                            throw new PluginError({ code: 'permission_denied', message: 'This Channel does not belong to the installed Account' });
+                        }
+                        // A provider message names an outside author. Only local Account
+                        // custody is carried to the existing background Action owner.
+                        const authority: ActionExecutorContext = {
+                            requesterWorkAttributionV1: installed,
+                            defaultSessionMachineId: installed.machineId,
+                            serverIdentityId: installed.serverId,
+                            signal: seed.signal,
+                        };
+                        // The registry can outlive a reconnect to the same Home over a new carrier.
+                        // Reuse the native executor's exact-Home port for the endpoint proved by the read.
+                        const actionExecutor = homeUrl === pluginActionExecutorOptions.serverApiUrl
+                            ? pluginActionsHostExecutor : (() => {
+                                const currentHomeOptions = { ...pluginActionExecutorOptions, serverApiUrl: homeUrl };
+                                return createRequesterActionsHostExecutor(currentHomeOptions,
+                                    createCliActionExecutorFromCredentials(currentHomeOptions));
+                            })();
+                        const { execute } = createPluginInvocationActionsService({
+                            actionExecutor,
+                            invokeContributedAction,
+                            seed: {
+                                plugin: seed.plugin, contribution: seed.contribution, occurrenceId, sourceCustody,
+                                correlationId: seed.correlationId, surface: 'background', signal: seed.signal,
+                                isOccurrenceCurrent: seed.isOccurrenceCurrent,
+                                approvalContext: authority, admittedRequesterAccountId: installed.accountId,
+                                ...(seed.resolveCurrentPluginMaterializationRef ? {
+                                    resolveCurrentPluginMaterializationRef: seed.resolveCurrentPluginMaterializationRef,
+                                } : {}),
+                            },
+                        });
+                        const bindExactSession = (id: string) => {
+                            const exact = createInventory({ sessionId: id, authority, actionExecutor });
+                            const read = async (options?: Parameters<typeof exact.get>[1]) => {
+                                const result = await runWithServerHttpBaseUrl(homeUrl, () => exact.readChannelIngressSession(id, options));
+                                if (!result) return null;
+                                const { session, latestTurnId } = result;
+                                return Object.freeze({ latestTurnId, session: Object.freeze({
+                                    summary: session.summary,
+                                    send: (...args: Parameters<typeof session.send>) =>
+                                        runWithServerHttpBaseUrl(homeUrl, () => session.send(...args)),
+                                }) });
+                            };
+                            let admitted: ReturnType<typeof read> | undefined;
+                            return (options?: Parameters<typeof exact.get>[1]) => admitted ??= read(options);
+                        };
+                        type ExactSession = Readonly<{ id: string; get: ReturnType<typeof bindExactSession> }>;
+                        const boundSession = sessionId === undefined ? undefined : { id: sessionId, get: bindExactSession(sessionId) };
+                        let spawnedSession: ExactSession | undefined;
+                        const sessions: Awaited<ReturnType<typeof forChannelIngress>> = {
+                            async get(options, target) {
+                                const selected = target === 'spawned' ? spawnedSession : boundSession;
+                                return (await selected?.get(options))?.session ?? null;
+                            },
+                            async readLatestTurn(options) {
+                                return (await boundSession?.get(options))?.latestTurnId ?? null;
+                            },
+                            async spawn(input, options) {
+                                const result = await runWithServerHttpBaseUrl(homeUrl,
+                                    () => execute(SESSION_SPAWN_NEW_ACTION_ID_V1, input, options));
+                                if (!isPluginActionApprovalRequestCreated(result) && result.type === 'success') {
+                                    spawnedSession = { id: result.sessionId, get: bindExactSession(result.sessionId) };
+                                }
+                                return result;
+                            },
+                            async unarchive(options, target) {
+                                const selected = target === 'spawned' ? spawnedSession : boundSession;
+                                if (!selected || !await selected.get(options)) {
+                                    throw new PluginError({ code: 'permission_denied', message: 'This Session does not belong to the Channel Account' });
+                                }
+                                return await runWithServerHttpBaseUrl(homeUrl, () => execute('session.unarchive', { sessionId: selected.id }, options));
+                            },
+                            async readSpawnedTranscript(input, options) {
+                                const spawned = spawnedSession;
+                                if (!spawned || !await spawned.get(options)) {
+                                    throw new PluginError({ code: 'permission_denied', message: 'The Channel has not started an available Session' });
+                                }
+                                return await runWithServerHttpBaseUrl(homeUrl,
+                                    () => execute(SESSION_TRANSCRIPT_GET_ACTION_ID_V1, { ...input, sessionId: spawned.id }, options));
+                            },
+                        };
+                        return Object.freeze(sessions);
+                    };
+                    const scopedInventory = Object.freeze({ ...inventory, forChannelIngress });
+                    const subagentObservation = readPluginSessionsSubagentObservation(inventory);
+                    return subagentObservation
+                        ? bindPluginSessionsSubagentObservation(scopedInventory, subagentObservation) : scopedInventory;
                 },
             },
         } : {}),

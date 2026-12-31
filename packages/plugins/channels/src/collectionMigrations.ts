@@ -3,7 +3,7 @@ import type { PluginAccountCollectionMigration } from '@happier-dev/plugin-sdk/c
 import { PluginMachineExecutionOriginV1Schema, getPluginMachineExecutionRouting } from '@happier-dev/plugin-sdk/actions';
 import { arePluginMachineExecutionOriginsEqual } from '@happier-dev/plugin-sdk';
 import { CHANNEL_DELIVERIES_COLLECTION_ID, CHANNEL_STATE_COLLECTION_ID } from '@happier-dev/plugin-sdk/protocol';
-import { ConversationProviderConnectionStopInputV1Schema, conversationConnectionWebhookSourceInstanceIdV1 } from '@happier-dev/channels-protocol/v1';
+import { CHANNEL_STATE_INGRESS_SELECTOR_V1, ConversationProviderConnectionStopInputV1Schema, conversationConnectionWebhookSourceInstanceIdV1 } from '@happier-dev/channels-protocol/v1';
 
 export { CHANNEL_DELIVERIES_COLLECTION_ID, CHANNEL_STATE_COLLECTION_ID };
 
@@ -12,7 +12,7 @@ export const CHANNEL_STATE_MIGRATIONS_ARTIFACT_ID = 'channel-state-migrations';
 
 export const CHANNEL_STATE_FIELD = {
   id: 'id',
-  recordKind: 'record-kind',
+  recordKind: CHANNEL_STATE_INGRESS_SELECTOR_V1.recordKindField,
   version: 'v',
   connectionId: 'connection-id',
   bindingId: 'binding-id',
@@ -29,11 +29,11 @@ export const CHANNEL_STATE_FIELD = {
 
 export const CHANNEL_STATE_RECORD_KIND = {
   connection: 'connection',
-  binding: 'binding',
+  binding: CHANNEL_STATE_INGRESS_SELECTOR_V1.bindingRecordKind,
   pullRequestRelation: 'pull-request-relation',
   connectionIdentityKey: 'connection-identity-key',
   connectionReservation: 'connection-reservation',
-  ingressObligation: 'ingress-obligation',
+  ingressObligation: CHANNEL_STATE_INGRESS_SELECTOR_V1.obligationRecordKind,
   ingressCensus: 'ingress-census',
   checkpoint: 'checkpoint',
   projectionFrontier: 'projection-frontier',

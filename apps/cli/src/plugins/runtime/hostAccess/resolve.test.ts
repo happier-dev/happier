@@ -1,3 +1,8 @@
+import {
+    CONVERSATION_CORE_PLUGIN_ID_V1,
+    CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1,
+    CONVERSATION_MANAGEMENT_ACTION_IDS_V1,
+} from '@happier-dev/channels-protocol/v1';
 import { describe, expect, it } from 'vitest';
 import type { ConnectedAccountPurposeDeclarationV1 } from '@happier-dev/protocol';
 
@@ -50,6 +55,26 @@ describe('invocation HostAccess metadata', () => {
             operations: ['select', 'use'],
             materializationKinds: ['environment'],
         }]);
+    });
+
+    it('does not grant ambient Session access to the Channel observation Action', () => {
+        const resolve = createPluginInvocationHostPolicyResolver();
+        const policyFor = (localId: string, required: boolean) => resolve({
+            pluginId: CONVERSATION_CORE_PLUGIN_ID_V1,
+            occurrenceId: 'channels-occurrence',
+            qualifiedId: `${CONVERSATION_CORE_PLUGIN_ID_V1}/actions/${localId}`,
+        }, { surface: 'plugin', hostAccessRequests: [{ required, request: {
+            id: 'bound-session', capability: 'sessions', reason: 'Reach the bound Session',
+            scope: { access: ['read', 'write'] },
+        } }] }).serviceBinding;
+
+        const ingress = policyFor(CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.observationIngest, true);
+        expect(ingress.sessionScopes).toEqual([]);
+        expect(ingress.channelIngressSessions).toBe(true);
+        expect(policyFor(CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.observationIngest, false)
+            .channelIngressSessions).toBeUndefined();
+        expect(policyFor(CONVERSATION_MANAGEMENT_ACTION_IDS_V1.conversationStart, true)
+            .sessionScopes).toEqual([{ access: ['read', 'write'] }]);
     });
 
     it('does not predict service availability or refuse a declared capability before construction', async () => {

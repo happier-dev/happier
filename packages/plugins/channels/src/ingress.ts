@@ -1275,7 +1275,7 @@ function sessionExternalProvenance(observation: Pick<ConversationObservationV1, 
 
 async function sessionSourceDisplayNameSnapshot(context: PluginInvocationContext,
   connectionId: string, bindingId: string, capturedConnection: ChannelConnectionRecord | undefined,
-  binding: ChannelBindingRecord | undefined, providerDisplayName?: string | null): Promise<string | undefined> {
+  binding: ChannelBindingRecord | undefined, providerDisplayName?: string | null, readBinding = true): Promise<string | undefined> {
   try {
     // An already-attempting replay has no fresh admission object. Read names only;
     // these records never change the frozen destination or its permissions.
@@ -1283,7 +1283,7 @@ async function sessionSourceDisplayNameSnapshot(context: PluginInvocationContext
     const connection = capturedConnection
       ?? asConnection(readStateRow(await collection.get(connectionId, { signal: context.signal })) ?? null)?.value;
     const displayBinding = binding
-      ?? asBinding(readStateRow(await collection.get(bindingId, { signal: context.signal })))?.value;
+      ?? (readBinding ? asBinding(readStateRow(await collection.get(bindingId, { signal: context.signal })))?.value : undefined);
     const providerName = providerDisplayName !== undefined ? providerDisplayName
       : connection === undefined ? null : await readCurrentConversationProviderDisplayName({
       targetedContributions: context.services.targetedContributions, signal: context.signal,
@@ -1812,11 +1812,10 @@ async function bindingsForThreadObservation(input: Readonly<{
       ? router.value.payload.defaultApprovalProfileId
       : spawnInput.approvalProfileId;
     assertCurrentConnection({ connection: connection.value, source: input.source, observation: shell });
-    const spawned = await context.services.actions.execute(
-      'session.spawn_new',
-      projectSessionSpawnNewActionInputV2({ ...spawnInput, ...(approvalProfileId === undefined ? {} : { approvalProfileId }) }),
-      { signal: context.signal },
-    );
+    const admitted = await admitChannelIngressSession(context, router.row);
+    const spawn = projectSessionSpawnNewActionInputV2({ ...spawnInput, ...(approvalProfileId === undefined ? {} : { approvalProfileId }) });
+    const options = { signal: context.signal };
+    const spawned = await admitted.spawn(spawn, options);
     assertNotAborted(context.signal);
     if (isPluginActionApprovalRequestCreated(spawned) || spawned.type !== 'success') {
       throw reportChannelSessionSpawnRefusal(context, spawned);
@@ -1834,6 +1833,7 @@ async function bindingsForThreadObservation(input: Readonly<{
       routerBindingId: router.value.id, expectedRouterRevision: router.row.revision,
       expectedConnectionRevision: connection.row.revision, endpoint: threadEndpoint,
       sessionId: spawned.sessionId, allowedPrincipalIds: [origin], policy: decision.route.policy,
+      readSpawnedTranscript: admitted.readSpawnedTranscript,
       ...(typeof birthMessageId === 'string' ? { inboundBirthMessageId: birthMessageId } : {}),
     }, context);
     if (child.kind !== 'created') throw pluginError('channels_ingress_stale_authority', 'Thread binding authority changed before its guarded creation.', true);
@@ -2527,7 +2527,7 @@ async function revalidateFirstDispatchAuthority(input: Readonly<{
   bindingId: string | undefined;
   obligation: IngressObligationRecord;
   ingress: ConversationNormalizedIngressV1;
-  admittedConnection?: Readonly<{ row: StateRow; value: ChannelConnectionRecord }>;
+  admittedConnection?: IngressDispatchAuthority['connection'];
 }>): Promise<IngressDispatchAuthority | undefined> {
   const refuse = (reason: 'connectionMissing' | 'connectionAuthority' | 'eventAuthority' | 'bindingMissing' | 'bindingAuthority' | 'parentAuthority',
     facts?: Readonly<{ bindingPresent: boolean; bindingEnabled: boolean; bindingConnectionMatches: boolean; bindingNotDeleting: boolean; endpointMatches: boolean; targetMatches: boolean }>, error?: unknown): undefined => {
@@ -2578,9 +2578,11 @@ async function revalidateFirstDispatchAuthority(input: Readonly<{
   )));
   const endpointMatches = binding !== undefined
     && matchesConversationBindingEndpoint(binding.value.payload.endpoint, ingressShell(input.ingress).endpoint);
+  // A queued chat message takes the binding's current Session at its first admission.
   const targetMatches = binding !== undefined
     && ((target?.kind === 'session' && binding.value.payload.target.kind === 'session'
-      && target.sessionId === binding.value.payload.target.sessionId)
+      && (ingressShell(input.ingress).endpoint.kind !== 'githubPullRequest'
+        || target.sessionId === binding.value.payload.target.sessionId))
       || (target?.kind === 'automation' && binding.value.payload.target.kind === 'automation'
         && target.automationId === binding.value.payload.target.automationId
         && target.scopedTrigger?.sessionId === binding.value.payload.target.scopedTrigger?.sessionId)
@@ -3057,11 +3059,31 @@ function newSessionPromptIdempotencyKey(obligationId: string): string {
   return `channels:new:v1:${obligationId}`;
 }
 
+type ChannelIngressSession = Awaited<ReturnType<NonNullable<PluginInvocationContext['services']['sessions']['forChannelIngress']>>>;
+
+function admitChannelIngressSession(context: PluginInvocationContext, row: StateRow, sessionId?: string) {
+  return requireChannelIngressScope(context.services.sessions.forChannelIngress)(row, sessionId);
+}
+
+function requireChannelIngressScope<T>(scope: T | undefined): T {
+  if (scope === undefined) throw pluginError('plugin_session_scope_unavailable', 'This Session access scope is unavailable');
+  return scope;
+}
+
 /** Every Channels Session binding restores its canonical target before admitting input. */
-async function readSessionIngressTarget(context: PluginInvocationContext, sessionId: string) {
-  const session = await context.services.sessions.get(sessionId, { signal: context.signal });
+async function readSessionIngressTarget(
+  context: PluginInvocationContext,
+  sessionId: string,
+  admitted?: ChannelIngressSession,
+  kind: 'bound' | 'spawned' = 'bound',
+) {
+  const options = { signal: context.signal };
+  const session = admitted === undefined ? await context.services.sessions.get(sessionId, options) : await admitted.get(options, kind);
   if (session === null) return null;
-  return { session, summary: await session.summary({ signal: context.signal }) };
+  const unarchive = admitted === undefined
+    ? () => context.services.actions.execute('session.unarchive', { sessionId }, options)
+    : () => admitted.unarchive(options, kind);
+  return { session, summary: await session.summary(options), unarchive };
 }
 
 async function readSessionForIngressDispatch(
@@ -3073,11 +3095,7 @@ async function readSessionForIngressDispatch(
   if (target === null) return null;
   const { session, summary } = target;
   if (summary.state === 'archived') {
-    const restored = await context.services.actions.execute(
-      'session.unarchive',
-      { sessionId },
-      { signal: context.signal },
-    );
+    const restored = await target.unarchive();
     assertNotAborted(context.signal);
     if (isPluginActionApprovalRequestCreated(restored) || !isJsonRecord(restored) || own(restored, 'ok') !== true) return null;
   }
@@ -3092,6 +3110,7 @@ async function admitNewSessionInitialPrompt(input: Readonly<{
   observation: ConversationObservationV1;
   initialPrompt: string | undefined;
   providerDisplayName?: string | null;
+  admitted: ChannelIngressSession;
 }>): Promise<Readonly<{ ready: boolean; sessionInput?: IngressObligationPayload['sessionInput'] }>> {
   const { initialPrompt } = input;
   if (initialPrompt === undefined) return { ready: true };
@@ -3101,10 +3120,9 @@ async function admitNewSessionInitialPrompt(input: Readonly<{
   const fullText = input.observation;
   const displayNameSnapshot = await sessionSourceDisplayNameSnapshot(input.context,
     input.authority.connection.value.id, binding.value.id, input.authority.connection.value, binding.value, input.providerDisplayName);
-  const session = await readSessionForIngressDispatch(
-    input.context,
-    binding.value.payload.target.sessionId,
-  );
+  const sessionId = binding.value.payload.target.sessionId;
+  const sessionTarget = await readSessionIngressTarget(input.context, sessionId, input.admitted, 'spawned');
+  const session = await readSessionForIngressDispatch(input.context, sessionId, sessionTarget);
   if (session === null) return { ready: false };
   const result = await session.send({
     kind: 'userText',
@@ -3160,6 +3178,7 @@ async function dispatchNewSessionRotation(input: Readonly<{
   bindingId: string;
   obligation: Readonly<{ row: StateRow; value: IngressObligationRecord }>;
   firstAuthority: IngressDispatchAuthority | undefined;
+  admitted?: ChannelIngressSession;
   observation: ConversationObservationV1;
 }>): Promise<IngressCheckpointOutcome> {
   const target = input.obligation.value.payload.target;
@@ -3199,6 +3218,7 @@ async function dispatchNewSessionRotation(input: Readonly<{
   const collection = requireChannelsAccountStorage(input.context).collection(CHANNEL_STATE_COLLECTION);
   const binding = authorityBeforeSpawn.bindings[0];
   if (binding === undefined) return retryRotation('rotation_binding_unavailable');
+  const admitted = input.admitted ?? await admitChannelIngressSession(input.context, binding.row, target.sessionId);
   const command = target.newSession.initialPrompt === undefined
     ? classifyConversationCommand(input.observation.message.text) : undefined;
   const initialPrompt = target.newSession.initialPrompt ?? (command?.kind === 'newSession' ? command.initialPrompt : undefined);
@@ -3227,7 +3247,8 @@ async function dispatchNewSessionRotation(input: Readonly<{
   if (bindingBeforeSpawn.parentBindingId !== undefined && bindingBeforeSpawn.target.kind === 'session'
     && bindingBeforeSpawn.allowedPrincipalIds.length === 1 && shell.actor.kind === 'human'
     && shell.actor.principalId === bindingBeforeSpawn.allowedPrincipalIds[0]) {
-    const session = await input.context.services.sessions.get(bindingBeforeSpawn.target.sessionId, { signal: input.context.signal });
+    const options = { signal: input.context.signal };
+    const session = await admitted.get(options);
     if (session === null) {
       return retryRotation('attested_parent_session_unavailable', { sessionId: bindingBeforeSpawn.target.sessionId });
     }
@@ -3259,11 +3280,9 @@ async function dispatchNewSessionRotation(input: Readonly<{
   }
   let spawned: PluginActionResultById['session.spawn_new'] | ActionApprovalRequestCreatedResult;
   try {
-    spawned = await input.context.services.actions.execute(
-      'session.spawn_new',
-      projectSessionSpawnNewActionInputV2(spawnInput.data),
-      { signal: input.context.signal },
-    );
+    const spawn = projectSessionSpawnNewActionInputV2(spawnInput.data);
+    const options = { signal: input.context.signal };
+    spawned = await admitted.spawn(spawn, options);
   } catch (error) {
     if (claim === undefined || !isPluginError(error) || error.retryable) throw error;
     return await settleFailedIngressDueWork({ context: input.context, obligation, error, rotationClaim: claim });
@@ -3286,6 +3305,7 @@ async function dispatchNewSessionRotation(input: Readonly<{
     actions: input.context.services.actions,
     sessionId: spawned.sessionId,
     signal: input.context.signal,
+    readSpawnedTranscript: admitted.readSpawnedTranscript,
   });
   assertNotAborted(input.context.signal);
   if (baseline.kind !== 'ready') {
@@ -3448,6 +3468,7 @@ async function dispatchNewSessionRotation(input: Readonly<{
     observation: input.observation,
     initialPrompt,
     providerDisplayName: input.source.providerDisplayName,
+    admitted,
   });
   if (!promptAdmitted.ready) {
     // Post-retarget initial prompt delivery is an uncertain effect: keep
@@ -4158,6 +4179,12 @@ async function acknowledgeHeldBotIngress(input: Readonly<{
   });
 }
 
+/** Previously attempted native Session sends retain their first admitted input. */
+function shouldResumeFrozenSessionIngress(obligation: IngressObligationRecord): boolean {
+  const { phase, attemptCount } = obligation.payload.lifecycle;
+  return phase === 'attempting' || (phase === 'retryDue' && attemptCount > 0);
+}
+
 function isIngressPhaseAwaitingDispatch(phase: IngressObligationRecord['payload']['lifecycle']['phase']): boolean {
   return phase === 'ready' || phase === 'debounceDue' || phase === 'retryDue' || phase === 'heldForBotPause';
 }
@@ -4195,7 +4222,8 @@ async function prepareImmediateSessionCapture(input: Readonly<{
     const value = terminalIngressObligationValue({ obligation, ...decision.terminalOutcome, now: Date.now() });
     return { authority, operations: [...guards, { kind: 'put', value, expectedRevision: 'absent' }], value, sessionTarget: null };
   }
-  const sessionTarget = await readSessionIngressTarget(context, target.sessionId);
+  const admitted = await admitChannelIngressSession(context, binding.row, target.sessionId);
+  const sessionTarget = await readSessionIngressTarget(context, target.sessionId, admitted);
   const now = Date.now();
   const pausedAt = sessionTarget?.summary.botPausedAt;
   const carry = pausedAt == null && ingress.observation.endpoint.kind === 'thread' ? await prepareThreadCarryForward({
@@ -4298,17 +4326,18 @@ async function dispatchIngressObligationAttempt(input: Readonly<{
   /** Occurrence owner supplies the original payload; old targets remain readable. */
   nativeEventCandidate?: ConversationIngressAutomationEventCandidateV1 | null;
   admittedAuthority?: IngressDispatchAuthority;
-  admittedConnection?: Readonly<{ row: StateRow; value: ChannelConnectionRecord }>;
+  admittedConnection?: IngressDispatchAuthority['connection'];
   admittedAuthorityCheckedAdmission?: true;
   immediateSessionCapture?: ImmediateSessionCapture;
   capturedBinding?: IngressDispatchAuthority['bindings'][number];
   capturedConnection?: IngressDispatchAuthority['connection'];
-  heldSessionTarget?: Awaited<ReturnType<typeof readSessionIngressTarget>>;
+  observeHeldBot?: (id: string) => void;
   threadBirthAdmitted?: true;
 }>): Promise<IngressCheckpointOutcome> {
   let obligation = input.obligation;
   let retainedIngress = input.ingress;
   let authority: IngressDispatchAuthority | undefined;
+  let admittedSession: ChannelIngressSession | undefined;
   let sessionTarget: Awaited<ReturnType<typeof readSessionIngressTarget>> | undefined;
   if (input.immediateSessionCapture !== undefined) {
     const capture = input.immediateSessionCapture;
@@ -4416,7 +4445,17 @@ async function dispatchIngressObligationAttempt(input: Readonly<{
         ? 'checkpointSafe'
         : 'unsettled';
   }
-  if (obligation.value.payload.lifecycle.phase === 'attempting' && authority === undefined) {
+  // Checkpointed PR batches resume through their retained round owner.
+  const resumedAdmission = authority === undefined && obligation.value.payload.prUpdate === undefined
+    && frozenTarget?.kind === 'session'
+    && retainedText !== undefined
+    && !frozenTarget.stop && frozenTarget.approval === null
+    && frozenTarget.userActionAnswer === null && obligation.value.payload.userActionAnswerRequestId === undefined
+    && shouldResumeFrozenSessionIngress(obligation.value);
+  if (resumedAdmission) {
+    admittedSession = await admitChannelIngressSession(input.context, obligation.row, frozenTarget.sessionId);
+  }
+  if ((obligation.value.payload.lifecycle.phase === 'attempting' && authority === undefined) || resumedAdmission) {
     obligation = await putIngressObligationLifecycle({
       context: input.context,
       obligation,
@@ -4431,18 +4470,13 @@ async function dispatchIngressObligationAttempt(input: Readonly<{
       bindingId: input.bindingId,
       obligation: obligation.value,
       ingress,
-      ...(input.admittedConnection === undefined ? {} : { admittedConnection: input.admittedConnection }),
+      admittedConnection: input.admittedConnection,
     });
     if (authority === undefined) {
       return terminalizeUnadmittedIngress({ context: input.context, obligation });
     }
     currentBinding = authority.bindings[0];
-    if (held && frozenTarget?.kind === 'session') {
-      sessionTarget = input.heldSessionTarget === undefined
-        ? await readSessionIngressTarget(input.context, frozenTarget.sessionId) : input.heldSessionTarget;
-    }
-    if (currentBinding !== undefined && !input.admittedAuthorityCheckedAdmission
-      && (!held || sessionTarget?.summary.botPausedAt == null)) {
+    if (currentBinding !== undefined && !input.admittedAuthorityCheckedAdmission) {
       const decision = ingressAdmissionDecision({ binding: currentBinding.value, ingress,
         ...(input.threadBirthAdmitted ? { threadBirthAdmitted: true } : {}) });
       if (decision.terminalOutcome !== undefined) {
@@ -4455,22 +4489,33 @@ async function dispatchIngressObligationAttempt(input: Readonly<{
         newSession: decision.newSession, approval: decision.approval,
         ...(decision.stop === true ? { stop: true } : {}), ...(decision.resume === true ? { resume: true } : {}) });
       const { userActionAnswerRequestId: _oldRequest, ...payload } = obligation.value.payload;
-      obligation = { ...obligation, value: { ...obligation.value, payload: { ...payload,
-        sourceAuthority: { connectionAuthorityEpoch: authority.connection.value.payload.authorityEpoch,
-          ...(target?.kind === 'session' ? { bindingAuthorityEpoch: currentBinding.value.payload.authorityEpoch } : {}) },
-        target,
-        ...(decision.userActionAnswer === null ? {} : { userActionAnswerRequestId: decision.userActionAnswer.requestId }),
-      } } };
+      obligation = { ...obligation, value: {
+        ...obligation.value,
+        ...(target?.kind === 'session' ? { [CHANNEL_STATE_FIELD.sessionId]: target.sessionId } : {}),
+        payload: { ...payload,
+          sourceAuthority: { connectionAuthorityEpoch: authority.connection.value.payload.authorityEpoch,
+            ...(target?.kind === 'session' ? { bindingAuthorityEpoch: currentBinding.value.payload.authorityEpoch } : {}) },
+          target,
+          ...(decision.userActionAnswer === null ? {} : { userActionAnswerRequestId: decision.userActionAnswer.requestId }),
+        },
+      } };
     }
     const now = Date.now();
     const target = obligation.value.payload.target;
-    if (obligation.value.payload.lifecycle.attemptCount === 0 && target?.kind === 'session'
-      && !target.stop && !target.resume && target.approval === null && target.userActionAnswer === null
-      && obligation.value.payload.userActionAnswerRequestId === undefined) {
-      if (!held) sessionTarget = await readSessionIngressTarget(input.context, target.sessionId);
+    const firstSessionAdmission = obligation.value.payload.lifecycle.attemptCount === 0 && target?.kind === 'session'
+      && !target.stop && target.approval === null && target.userActionAnswer === null
+      && obligation.value.payload.userActionAnswerRequestId === undefined;
+    if (firstSessionAdmission && currentBinding !== undefined) {
+      admittedSession = await admitChannelIngressSession(input.context, currentBinding.row, target.sessionId);
+    }
+    if (firstSessionAdmission && !target.resume) {
+      const scope = ingressShell(ingress).endpoint.kind === 'githubPullRequest' ? admittedSession : requireChannelIngressScope(admittedSession);
+      sessionTarget = await readSessionIngressTarget(input.context, target.sessionId, scope);
       const pausedAt = sessionTarget?.summary.botPausedAt;
       if (pausedAt != null) {
-        if (!held) {
+        const hasCurrentHold = held && obligation.value[CHANNEL_STATE_FIELD.heldBotId] === target.sessionId;
+        if (held) input.observeHeldBot?.(target.sessionId);
+        if (!hasCurrentHold) {
           // Schedule one observation of the newly held row. A resume can arrive
           // before this write becomes visible to the supervisor's Session watch.
           obligation = await putIngressObligationLifecycle({ context: input.context, obligation,
@@ -4480,7 +4525,7 @@ async function dispatchIngressObligationAttempt(input: Readonly<{
         if (held && notice === 'unsettled') {
           throw pluginError('channels_ingress_bot_pause_notice_unavailable', 'The paused Bot acknowledgement could not be retained.', true);
         }
-        if (held && obligation.value.payload.lifecycle.dueAt !== null && notice === 'checkpointSafe') {
+        if (hasCurrentHold && obligation.value.payload.lifecycle.dueAt !== null && notice === 'checkpointSafe') {
           const { [CHANNEL_STATE_FIELD.dueAt]: _dueAt, ...value } = obligation.value;
           await putIngressObligationLifecycle({ context: input.context, obligation, value: {
             ...value, [CHANNEL_STATE_FIELD.updatedAt]: now,
@@ -4614,6 +4659,9 @@ async function dispatchIngressObligationAttempt(input: Readonly<{
       await putIngressObligationLifecycle({ context: input.context, obligation,
         value: blockedIngressObligationValue({ obligation: obligation.value, now: Date.now() }) });
       return 'checkpointSafe';
+    }
+    if (sessionTarget === undefined && admittedSession !== undefined) {
+      sessionTarget = await readSessionIngressTarget(input.context, sessionId, admittedSession);
     }
     preparedSession = await readSessionForIngressDispatch(input.context, sessionId, sessionTarget);
     if (preparedSession === null) throw pluginError('channels_ingress_session_unavailable', 'The Session target is unavailable for the frozen PR update.', true);
@@ -4783,7 +4831,8 @@ async function dispatchIngressObligationAttempt(input: Readonly<{
       });
     }
     if (target.resume === true) {
-      return await dispatchThreadResume({ context: input.context, obligation, authority, target, observation: fullText });
+      return await dispatchThreadResume({ context: input.context, obligation, authority, target, observation: fullText,
+        admitted: requireChannelIngressScope(admittedSession) });
     }
     if (target.newSession !== null) {
       return await dispatchNewSessionRotation({
@@ -4793,6 +4842,7 @@ async function dispatchIngressObligationAttempt(input: Readonly<{
         bindingId: input.bindingId,
         obligation,
         firstAuthority: authority,
+        admitted: admittedSession,
         observation: fullText,
       });
     }
@@ -4824,8 +4874,11 @@ async function dispatchIngressObligationAttempt(input: Readonly<{
     const displayNameSnapshot = fullText.endpoint.kind === 'githubPullRequest' ? undefined
       : await sessionSourceDisplayNameSnapshot(input.context,
         input.connectionId, input.bindingId, authority?.connection.value ?? input.capturedConnection?.value,
-        (currentBinding ?? input.capturedBinding)?.value, input.source.providerDisplayName);
+        (currentBinding ?? input.capturedBinding)?.value, input.source.providerDisplayName, !resumedAdmission);
     const actorKind = fullText.actor.kind;
+    if (sessionTarget === undefined && fullText.endpoint.kind !== 'githubPullRequest') {
+      sessionTarget = await readSessionIngressTarget(input.context, target.sessionId, requireChannelIngressScope(admittedSession));
+    }
     const session = preparedSession ?? await readSessionForIngressDispatch(input.context, target.sessionId, sessionTarget);
     if (session === null) {
       throw pluginError(
@@ -4844,6 +4897,7 @@ async function dispatchIngressObligationAttempt(input: Readonly<{
       text: fullText.message.text,
       attachments,
       sessionId: target.sessionId,
+      sessionLocation: sessionTarget?.summary,
     }, input.context) : { text: fullText.message.text };
     const prUpdate = await readNativePullRequestUpdate({ context: input.context, obligation: obligation.value,
       ingress, nativePullRequestUpdate: input.nativePullRequestUpdate });
@@ -5664,8 +5718,8 @@ export async function runConversationIngressDueWorkForInvocation(input: Readonly
   }
   const collection = requireChannelsAccountStorage(context).collection(CHANNEL_STATE_COLLECTION);
   let processed = 0;
-  async function dispatch({ obligation, connection }: PlacedIngressWork,
-    heldSessionTarget?: Awaited<ReturnType<typeof readSessionIngressTarget>>): Promise<void> {
+  const pausedHeldBots = new Set<string>();
+  async function dispatch({ obligation, connection }: PlacedIngressWork): Promise<void> {
     try {
       const content = obligation.value.payload;
       if (content.normalizedIngress === null) {
@@ -5713,7 +5767,11 @@ export async function runConversationIngressDueWorkForInvocation(input: Readonly
         ingress,
         nativeEventCandidate: content.eventCandidate,
         capturedConnection: connection,
-        heldSessionTarget,
+        observeHeldBot: (id) => {
+          if (pausedHeldBots.has(id)) return;
+          pausedHeldBots.add(id);
+          retention?.observeHeldBot?.(id);
+        },
       });
 
     } catch (error) {
@@ -5722,39 +5780,23 @@ export async function runConversationIngressDueWorkForInvocation(input: Readonly
     }
     processed += 1;
   }
-  const heldTargets = new Map<string, Awaited<ReturnType<typeof readSessionIngressTarget>>>();
   const drained = new Set<string>();
-  async function targetForHeldBot(id: string) {
-    if (!heldTargets.has(id)) {
-      const target = await readSessionIngressTarget(context, id);
-      heldTargets.set(id, target);
-      if (target?.summary.botPausedAt != null) retention?.observeHeldBot?.(id);
-    }
-    return heldTargets.get(id) ?? null;
-  }
   async function drainHeldBots(heldBotId: string | null) {
     for await (const work of readPlacedConversationIngressDueWork(context, { heldBotId })) {
       const id = work.obligation.value['held-bot-id'];
       if (id === undefined) continue;
-      const target = await targetForHeldBot(id);
-      if (target?.summary.botPausedAt != null) continue;
-      await dispatch(work, target);
+      // The old Session indexes held work. Each current binding decides its first admission.
+      await dispatch(work);
       drained.add(id);
     }
-    if (heldBotId !== null && heldTargets.get(heldBotId)?.summary.botPausedAt == null) {
-      retention?.releaseHeldBot?.(heldBotId);
-    }
+    if (heldBotId !== null && !pausedHeldBots.has(heldBotId)) retention?.releaseHeldBot?.(heldBotId);
   }
   if (input.heldBotIds === null) await drainHeldBots(null);
   else for (const id of input.heldBotIds ?? []) await drainHeldBots(id);
   for await (const work of readPlacedConversationIngressDueWork(context, { upper: now, limit })) {
     const id = work.obligation.value['held-bot-id'];
     if (id === undefined) await dispatch(work);
-    else if (!drained.has(id)) {
-      const target = await targetForHeldBot(id);
-      if (target?.summary.botPausedAt != null) await dispatch(work, target);
-      else await drainHeldBots(id);
-    }
+    else if (!drained.has(id)) await drainHeldBots(id);
   }
   return processed;
 }
@@ -5866,11 +5908,13 @@ async function dispatchThreadResume(input: Readonly<{
   authority: IngressDispatchAuthority | undefined;
   target: FrozenSessionTarget;
   observation: ConversationObservationV1;
+  admitted: ChannelIngressSession;
 }>): Promise<IngressCheckpointOutcome> {
-  const { context, target, observation, authority } = input;
+  const { context, target, observation, authority, admitted } = input;
   let { obligation } = input;
   let witness = obligation.value.payload.resumeWitness;
-  const session = await context.services.sessions.get(target.sessionId, { signal: context.signal });
+  const options = { signal: context.signal };
+  const session = await admitted.get(options);
   if (session && witness === undefined) {
     const stateCollection = requireChannelsAccountStorage(context).collection(CHANNEL_STATE_COLLECTION);
     let original: NonNullable<ReturnType<typeof asIngressObligation>> | undefined;
@@ -5882,9 +5926,9 @@ async function dispatchThreadResume(input: Readonly<{
           && prior.value.payload.observationShell.occurredAt > original.value.payload.observationShell.occurredAt) original = prior;
     }
     if (original?.value.payload.sessionInput) {
-      const status = await context.services.actions.execute('session.status.get', { sessionId: target.sessionId }, { signal: context.signal });
-      if ('session' in status && status.session.latestTurnId) {
-        witness = { turnId: status.session.latestTurnId, originalLocalId: original.value.payload.sessionInput.localId };
+      const latestTurnId = await admitted.readLatestTurn(options);
+      if (latestTurnId) {
+        witness = { turnId: latestTurnId, originalLocalId: original.value.payload.sessionInput.localId };
         const { ['due-at']: dueAt, ...value } = obligation.value;
         const row = await batchPutIngressObligation({ context, expectedRevision: obligation.row.revision,
           value: { ...value, ...(dueAt === null ? {} : { 'due-at': dueAt }), payload: { ...value.payload, resumeWitness: witness } } });
@@ -5900,7 +5944,7 @@ async function dispatchThreadResume(input: Readonly<{
         requestedPermissionCeiling: target.requestedPermissionCeiling,
         ...(target.approvalProfileId === undefined ? {} : { approvalProfileId: target.approvalProfileId }),
         ...sessionExternalProvenance(observation),
-        recovery: { kind: 'resume', ...witness } } }, { signal: context.signal });
+        recovery: { kind: 'resume', ...witness } } }, options);
     if (result.status === 'outcomeUnknown') {
       await putIngressObligationLifecycle({ context, obligation,
         value: retryDueIngressObligationValue({ obligation: obligation.value, now: Date.now() }) });

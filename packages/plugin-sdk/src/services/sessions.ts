@@ -5,6 +5,13 @@ export type { SessionInputHandoffInputV1, SessionInputHandoffResultV1, SessionIn
 import type { PluginOperationAvailability } from '../availability.js';
 import type { PluginDiagnosticData } from '../diagnostics.js';
 import type { JsonValue } from '../identity.js';
+import type { PluginCollectionRow } from '../collections.js';
+import type {
+    ActionApprovalRequestCreatedResult,
+    ActionExecutionOptions,
+    SessionTranscriptGetExternalShareableInputV1,
+    SessionTranscriptGetExternalShareableResultV1,
+} from '../actions/service.js';
 import type { Disposable, PluginCancellationOptions } from '../lifecycle.js';
 import type { ProjectKeyV1, SessionSpawnNewInputV2, SessionServerStartSpawnDraftV1 } from '../sessions/authoring.js';
 export type { ProjectKeyV1, SessionSpawnNewInputV2, SessionServerStartSpawnDraftV1 } from '../sessions/authoring.js';
@@ -721,7 +728,24 @@ export type SessionPage = Readonly<{
     items: readonly SessionSummary[];
     nextCursor?: string;
 }>;
+type ChannelIngressSession = Pick<SessionHandle, 'summary' | 'send'>;
+type ChannelIngressSessionTarget = 'bound' | 'spawned';
+
 export interface SessionsService {
+    /** First-party Channels admission for an exact row read from the installed Account. */
+    forChannelIngress?(
+        row: PluginCollectionRow<Readonly<Record<string, JsonValue>>>,
+        sessionId?: string,
+    ): Promise<Readonly<{
+        get(options?: PluginCancellationOptions, target?: ChannelIngressSessionTarget): Promise<ChannelIngressSession | null>;
+        readLatestTurn(options?: PluginCancellationOptions): Promise<string | null>;
+        spawn(input: PluginActionInputById['session.spawn_new'], options?: ActionExecutionOptions):
+            Promise<PluginActionResultById['session.spawn_new'] | ActionApprovalRequestCreatedResult>;
+        unarchive(options?: ActionExecutionOptions, target?: ChannelIngressSessionTarget):
+            Promise<PluginActionResultById['session.unarchive'] | ActionApprovalRequestCreatedResult>;
+        readSpawnedTranscript(input: Omit<SessionTranscriptGetExternalShareableInputV1, 'sessionId'>, options?: ActionExecutionOptions):
+            Promise<SessionTranscriptGetExternalShareableResultV1 | ActionApprovalRequestCreatedResult>;
+    }>>;
     readonly current: CurrentSessionHandle | null;
     /** Decode an image supplied by the caller without opening a Session or a file. */
     decodeImagePixels?(

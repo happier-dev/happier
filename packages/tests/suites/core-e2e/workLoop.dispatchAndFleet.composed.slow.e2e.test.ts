@@ -28,7 +28,6 @@ import { PluginEventAutomationSetupResultV1Schema } from '@happier-dev/protocol/
 import { ExecutionRunGetResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { DelegateOutputV1Schema } from '@happier-dev/protocol/messages/structured/delegateOutputV1';
 import { WorkflowDefinitionCreateResultV1Schema, WorkflowRunListResultV1Schema, WorkflowRunWaitResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
-import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { WorkflowTriggerListResultV1Schema, WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 
@@ -428,7 +427,7 @@ it('claims authored High work before older Normal work, then releases a capped R
   expect((await history(high.automationId)).find(run => run.id === secondHighId))
     .toMatchObject({ claimedByMachineId: waitingMachine.target.machineId });
 });
-it('skips paused Bot schedules, Events and Channels input, refuses child starts, and resumes fresh work', async () => {
+it('holds paused Channels input, skips Bot schedules and Events, refuses child starts, and releases held input on Resume', async () => {
   const home = fixture;
   if (!home) throw new Error('Dispatch fixture did not start');
   const account = await home.createAccount('work-loop-bot-pause');
@@ -458,16 +457,9 @@ async function exerciseBotIntake(
     if (!result.ok) throw createActionExecuteFailureError(result);
     return result.result;
   };
-  const updatedAtMs = Date.now();
-  const bot = SessionSpawnNewActionResultV1Schema.parse(await person('session.spawn_new', {
-    executionTarget: machine.target, directory: { kind: 'path', path: machine.workspaceDir },
-    agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
-    permissionMode: 'default', approvalProfileId: null,
-    configuration: { mode: { value: null, updatedAtMs }, model: { value: null, updatedAtMs, selectionSource: 'explicit' },
-      permissionIntent: { value: 'default', updatedAtMs }, options: {} },
-    connectedServices: { v: 2, bindingsByServiceId: {} }, terminal: { mode: 'plain' },
-  }));
-  if (bot.type !== 'success') throw new Error(`Bot Session did not settle (${JSON.stringify(bot)})`);
+  const bot = await home.assertKnownGoodSessionControl(account, machine, {
+    permissionMode: 'default', surface: 'person',
+  });
   const seedSession = await prepareRetainedEncryptedSession(home.server.baseUrl, account.credentials);
   const [pausedEvent, freshEvent] = await Promise.all([
     seedSession({ path: machine.workspaceDir }),
@@ -486,7 +478,13 @@ async function exerciseBotIntake(
   await bindSlackToBot(home, account, machine, bot.sessionId);
   await setPause(Date.now());
   const pausedInput = slack.message(`paused-channel-${randomUUID()}`);
+  const requestsBeforePause = slack.requests().length;
   await slack.send(pausedInput);
+  await waitFor(() => slack.requests().slice(requestsBeforePause).some(request => {
+    if (request.method !== 'POST' || request.path !== '/api/chat.postMessage') return false;
+    const body = JSON.parse(request.body);
+    return body.channel === 'C1' && typeof body.text === 'string' && body.text.length > 0;
+  }), { context: 'Slack receives the paused Bot control response after the envelope acknowledgement' });
   const schedule = await link({ kind: 'schedule', enabled: true,
     schedule: { kind: 'interval', scheduleExpr: null, everyMs: 10_000, timezone: null } });
   const lifecycle = await link({ kind: 'sessionLifecycle', enabled: true, events: ['sessionArchived'],
@@ -518,13 +516,17 @@ async function exerciseBotIntake(
   }, { context: 'The running Bot Agent receives a typed refusal for its child start', timeoutMs: FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS });
   expect(ActionExecuteResultSchema.parse(outcome)).toMatchObject({ ok: false, errorCode: 'bot_paused' });
 
+  const readPausedInputDeliveries = async () => (await readFakeClaudeLogEvents(provider.logPath)).filter(
+    event => event.type === 'sdk_stdin' && typeof event.userText === 'string' && event.userText.includes(pausedInput.text),
+  );
+  expect(await readPausedInputDeliveries()).toHaveLength(0);
   await setPause(null);
+  await waitForFakeClaudeUserText(provider.logPath, text => text.includes(pausedInput.text));
   await slack.send(pausedInput);
   const freshInput = slack.message(`fresh-channel-${randomUUID()}`);
   await slack.send(freshInput);
   await waitForFakeClaudeUserText(provider.logPath, text => text.includes(freshInput.text));
-  const delivered = await readFakeClaudeLogEvents(provider.logPath);
-  expect(JSON.stringify(delivered)).not.toContain(pausedInput.text);
+  expect(await readPausedInputDeliveries()).toHaveLength(1);
   await person('session.archive', { sessionId: pausedEvent.sessionId });
   expect((await history(lifecycle)).map(run => run.id)).toEqual([skipped?.id]);
   await person('session.archive', { sessionId: freshEvent.sessionId });

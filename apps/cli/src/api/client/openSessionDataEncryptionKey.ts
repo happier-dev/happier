@@ -185,12 +185,13 @@ export async function isSessionDataKeyNamedByOwner(params: Readonly<{
   session: ServedSessionKeyRow;
   sessionId: string;
   dataKey: Uint8Array;
+  history?: ResourceDataKeyHistory;
 }>): Promise<boolean> {
-  const { credential, session, sessionId, dataKey } = params;
+  const { credential, session, sessionId, dataKey, history } = params;
   if (session.dataEncryptionKey == null) return true;
   const { readSessionOwnerMetadataWithHistory } = await import('@/session/transport/encryption/sessionEncryptionContext');
   const ownerMetadata = await readSessionOwnerMetadataWithHistory({
-    credentials: credential, rawSession: session, accountEncryptionMode: 'e2ee',
+    credentials: credential, rawSession: session, accountEncryptionMode: 'e2ee', history,
   });
   // A digest without the Session's id only repeats the key the Home served for an older Session.
   return ownerMetadata?.sessionId === sessionId && ownerMetadata.sessionKeyDigest !== undefined

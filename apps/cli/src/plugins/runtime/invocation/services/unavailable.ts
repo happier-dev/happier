@@ -602,12 +602,17 @@ export const PLUGIN_SERVICE_DESCRIPTORS = Object.freeze({
                 interactions,
                 params.filesystemRoots,
             );
+            const forChannelIngress = sessions.forChannelIngress;
             // The owner may carry host-only companions for Agent runtimes.
             // Rebuild the exact public service so none become author-visible
             // merely because structural typing accepted the richer object.
             return Object.freeze({
                 current: sessions.current,
                 ...(sessions.decodeImagePixels ? { decodeImagePixels: sessions.decodeImagePixels } : {}),
+                ...(forChannelIngress ? { forChannelIngress: async (...args: Parameters<typeof forChannelIngress>) => {
+                    if (refusal) throw new PluginError({ code: refusal.errorCode, message: refusal.error });
+                    return await forChannelIngress(...args);
+                } } : {}),
                 list: sessions.list,
                 get: sessions.get,
                 watch: sessions.watch,

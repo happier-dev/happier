@@ -7,7 +7,7 @@ import { SessionTurnV1Schema, type SessionTurnV1 } from '../turns/sessionTurnV1.
 import { projectTranscriptBodySemanticContent } from './transcriptBodySemanticProjection.js';
 import {
   ContentProvenanceV1Schema,
-  readSessionInputAuthorityV1,
+  readSessionInputAuthority,
   readSessionMessageProvenanceV1,
   ExternalActorV1Schema,
   SessionInputAdmissionReceiptV1Schema,
@@ -248,7 +248,7 @@ function isRolledBack(turn: SessionTurnV1): boolean {
 }
 
 function deriveExternalOrigin(params: Readonly<{
-  authority: NonNullable<ReturnType<typeof readSessionInputAuthorityV1>>;
+  authority: NonNullable<ReturnType<typeof readSessionInputAuthority>>;
   provenance: ReturnType<typeof readSessionMessageProvenanceV1>;
   externalShareableActor: unknown;
   callerPluginId?: string | null;
@@ -267,7 +267,8 @@ function deriveExternalOrigin(params: Readonly<{
   return filterExternalShareableOriginForCallerV1({
     origin: {
       v: 1,
-      producer: params.authority.producer,
+      // The external V1 vocabulary represents Workflow input as automation.
+      producer: params.authority.v === 2 ? 'automation' : params.authority.producer,
       actor: actor.data,
       ...externalDescriptor,
       ...(params.authority.sourceAuthority
@@ -328,7 +329,7 @@ function deriveUserFact(params: Readonly<{
     externalShareableActor: params.row.externalShareableActor,
     callerPluginId: params.callerPluginId,
   });
-  const authority = historicalOrigin ? null : readSessionInputAuthorityV1(record.meta, 'stored');
+  const authority = historicalOrigin ? null : readSessionInputAuthority(record.meta, 'stored');
   const provenance = historicalOrigin ? null : readSessionMessageProvenanceV1(record.meta, 'stored');
   const origin = historicalOrigin ?? (authority
     ? deriveExternalOrigin({

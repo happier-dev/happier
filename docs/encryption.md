@@ -49,6 +49,16 @@ once, copy the Workflow using **Copy to → Yours** and use the copy, or create
 the Environment again. The creating device chooses the Environment ID
 before sealing the header. Older clients may omit the ID at creation.
 
+An incoming Channel message can start or continue a Session for the Account
+whose storage holds the binding, including on a computer that Account lends to
+others. The computer uses the normal Account reader. A binding opened
+with a key copy the Account did not make cannot supply that authority. Before
+reading or sending to an existing encrypted Session, the computer verifies the
+Session belongs to that Account and that its owner named the key. The sender
+remains the outside author. The binding's Approval Profile governs the
+background work. That background authority cannot answer an Ask on the Account
+holder's behalf.
+
 An automatic own-server Deploy requires the Account's authorship proof when it
 activates an encrypted personal Domain or uses its URL in Environment variables.
 The Domain's private header names the Environment it was saved for. Happier

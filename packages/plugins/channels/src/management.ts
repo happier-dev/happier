@@ -198,6 +198,7 @@ import {
   createConversationSessionProjectionFrontierRow,
   createConversationSessionProjectionFrontierRowId,
   readConversationSessionProjectionNoHistoryBaseline,
+  type ReadSpawnedSessionProjection,
 } from './sessionProjection.js';
 import {
   deriveConversationSessionRotationRowId,
@@ -1470,6 +1471,7 @@ async function createSessionProjectionFrontierForBinding(input: Readonly<{
   bindingId: string;
   target: ConversationBindingTargetV1;
   context: PluginInvocationContext;
+  readSpawnedTranscript?: ReadSpawnedSessionProjection;
 }>): Promise<JsonRecord | null> {
   if (input.target.kind === 'discussion') {
     const baseline = await input.context.services.actions.execute('discussion.read', {
@@ -1485,6 +1487,7 @@ async function createSessionProjectionFrontierForBinding(input: Readonly<{
     actions: input.context.services.actions,
     sessionId: input.target.sessionId,
     signal: input.context.signal,
+    readSpawnedTranscript: input.readSpawnedTranscript,
   });
   assertNotAborted(input.context.signal);
   if (baseline.kind !== 'ready') {
@@ -4023,6 +4026,7 @@ export async function createConversationThreadBindingForInvocation(input: Readon
   policy: ConversationSessionBindingTargetV1['policy'];
   /** Private Session-owner birth evidence, never an authorable binding field. */
   inboundBirthMessageId?: string;
+  readSpawnedTranscript?: ReadSpawnedSessionProjection;
 }>, context: PluginInvocationContext): Promise<ConversationThreadBindingCreateResult> {
   const collection = requireChannelsAccountStorage(context).collection(CHANNEL_STATE_COLLECTION);
   const routerRow = await collection.get(input.routerBindingId, { signal: context.signal });
@@ -4090,7 +4094,9 @@ export async function createConversationThreadBindingForInvocation(input: Readon
     sharedEndpointInputModes: readConversationConnectionSharedEndpointInputModes(connection.payload),
     operation: 'channels_binding_create',
   });
-  const frontier = await createSessionProjectionFrontierForBinding({ bindingId, target: candidate.binding.target, context });
+  const frontier = await createSessionProjectionFrontierForBinding({
+    bindingId, target: candidate.binding.target, context, readSpawnedTranscript: input.readSpawnedTranscript,
+  });
   const frontierId = createConversationSessionProjectionFrontierRowId(bindingId);
   const result = await persistConversationBindingCreation({
     collection,

@@ -87,6 +87,8 @@ import { readStoredCredentials, type StoredCredentials } from '@/persistence';
 import { configuration } from '@/configuration';
 import { openResourceDataKey, readOwnAccountXWingPublicKey, ResourceDataKeyUnavailableError, sealOwnResourceDataKey, type ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { CHANNEL_STATE_COLLECTION_ID, CONVERSATION_CORE_PLUGIN_ID_V1 } from '@happier-dev/protocol/actions/channelManagementActionIdsV1';
+import { CHANNEL_STATE_INGRESS_SELECTOR_V1 } from '@happier-dev/channels-protocol/v1';
 import { openItemShareRecordForPress } from '@/api/client/readShareRecord';
 import {
     getActiveAccountSettingsSnapshot,
@@ -245,6 +247,7 @@ type DeclarationClaimPublication = Readonly<{
 }>;
 
 export type AccountPluginDataStorageHost = StablePluginAccountStorageHost & Readonly<{
+    isOwnChannelIngressCollectionRow(row: object, accountId: string, baseUrl: string, sessionId?: string): boolean;
     readWriterClaimDiagnostics(
         pluginIds: Iterable<string>,
         isOccurrenceCurrent: (pluginId: string, occurrenceId: string | undefined) => boolean,
@@ -917,6 +920,8 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
         listener: (hint: PluginAccountCollectionWatchInvalidation) => void,
     ) => () => void;
 } & AccountPluginDataStorageHostDependencies>): AccountPluginDataStorageHost {
+    // Preserve reader custody on the returned object. Channels owns the row's lifecycle.
+    const channelIngressReads = new WeakMap<object, Readonly<{ accountId: string; baseUrl: string; sessionId: string | null }>>();
     const contractsByPluginAndCollection = new Map<string, AdmittedCollection>();
     for (const contract of params.contracts) {
         contractsByPluginAndCollection.set(`${contract.pluginId}\u0000${contract.collectionId}`, {
@@ -1220,6 +1225,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
             diagnosticCollectionId?: string;
             encodedBody?: string | null;
             onClaimFormat?: (supportsSharedSchemas: boolean) => void;
+            onReadBaseUrl?: (baseUrl: string) => void;
         }>): Promise<unknown> => {
             const signal = signalFor(input.operationSignal);
             const encodedBody = input.encodedBody === undefined
@@ -1253,8 +1259,10 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                     const publisher = operation === 'claim' || operation === 'claim_batch'
                         ? await createDefaultPluginInstallationPublisherHeader({ method: 'POST', path: input.path, body: input.body })
                         : null;
+                    const baseUrl = accountBaseUrl();
+                    input.onReadBaseUrl?.(baseUrl);
                     const result = await http.post(
-                        `${accountBaseUrl()}${input.path}`,
+                        `${baseUrl}${input.path}`,
                         encodedBody,
                         publisher ? { ...config, headers: { ...config.headers,
                             [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: publisher } } : config,
@@ -1629,6 +1637,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
             operationSignal?: AbortSignal;
             diagnosticCollectionId?: string;
             compatibleDelete?: boolean;
+            onReadBaseUrl?: (baseUrl: string) => void;
         }>): Promise<unknown> => {
             let writerRefusal: PluginError | null = null;
             try {
@@ -1647,6 +1656,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
             kind: input.kind,
             credentials: input.credentials,
             diagnosticCollectionId: input.diagnosticCollectionId,
+            ...(input.onReadBaseUrl ? { onReadBaseUrl: input.onReadBaseUrl } : {}),
             ...(input.operationSignal ? { operationSignal: input.operationSignal } : {}),
                 parseError: (value, status) => {
                     const error = parseCollectionError(value, input.kind, writerRefusal);
@@ -1771,6 +1781,10 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
     };
 
     const host: AccountPluginDataStorageHost = Object.freeze({
+        isOwnChannelIngressCollectionRow(row: object, accountId: string, baseUrl: string, sessionId?: string) {
+            const read = channelIngressReads.get(row);
+            return read?.accountId === accountId && read.baseUrl === baseUrl && read.sessionId === (sessionId ?? null);
+        },
         readWriterClaimDiagnostics(pluginIds, isOccurrenceCurrent) {
             const scopeKey = currentAccountScopeKey();
             if (scopeKey === null || params.retirementSignal?.aborted) return {};
@@ -2932,6 +2946,26 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
             const bindDeclaredCollection = <TDefinition extends PluginAccountCollectionDefinition>(
                 definition: TDefinition,
             ): PluginAccountCollectionForDefinition<TDefinition> => {
+                const rememberChannelIngressReads = lifecycle.pluginId === CONVERSATION_CORE_PLUGIN_ID_V1
+                    && definition.id === CHANNEL_STATE_COLLECTION_ID
+                    ? (rows: readonly PluginCollectionRow<Readonly<Record<string, JsonValue>>>[], credentials: StoredCredentials, baseUrl: string | undefined) => {
+                        const accountId = readAccountIdFromToken(credentials.token);
+                        if (!accountId || !baseUrl) return;
+                        const selector = CHANNEL_STATE_INGRESS_SELECTOR_V1;
+                        for (const row of rows) {
+                            if (row.keyCopyNotAccountMade) continue;
+                            const kind = row.value[selector.recordKindField];
+                            if (kind !== selector.bindingRecordKind && kind !== selector.obligationRecordKind) continue;
+                            const payload = asJsonObject(row.value.payload ?? null);
+                            const target = asJsonObject(payload?.target ?? null);
+                            if (target?.kind === 'session' && typeof target.sessionId === 'string') {
+                                channelIngressReads.set(row, { accountId, baseUrl, sessionId: target.sessionId });
+                            } else if (target?.kind === 'threadRouter' && kind === selector.bindingRecordKind) {
+                                channelIngressReads.set(row, { accountId, baseUrl, sessionId: null });
+                            }
+                        }
+                    }
+                    : undefined;
                 const existing = boundCollections.get(definition);
                 if (existing) return existing as PluginAccountCollectionForDefinition<TDefinition>;
                 let collection: BoundCollection;
@@ -2986,7 +3020,8 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                     return sentCollection;
                 }
 
-                const readWireRow = async (rowId: string, credentials: StoredCredentials, operationSignal?: AbortSignal) => {
+                const readWireRow = async (rowId: string, credentials: StoredCredentials, operationSignal?: AbortSignal,
+                    onReadBaseUrl?: (baseUrl: string) => void) => {
                     let body: ReturnType<typeof PluginCollectionGetRequestV1Schema.parse>;
                     try {
                         body = PluginCollectionGetRequestV1Schema.parse({
@@ -3004,7 +3039,8 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                         throw dataError(COLLECTION_INVALID_VALUE_CODE, 'Collection row identity is invalid');
                     }
                     const response = await request({ path: PLUGIN_COLLECTION_GET_HTTP_PATH_V1,
-                        diagnosticCollectionId: collection.contract.collectionId, body, kind: 'read', credentials, operationSignal });
+                        diagnosticCollectionId: collection.contract.collectionId, body, kind: 'read', credentials, operationSignal,
+                        ...(onReadBaseUrl ? { onReadBaseUrl } : {}) });
                     const parsed = PluginCollectionGetResultV1Schema.safeParse(response);
                     if (!parsed.success) throw dataError(COLLECTION_PROTOCOL_INVALID_CODE, 'Collection read response is invalid');
                     return parsed.data;
@@ -3369,7 +3405,9 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                     async get(rowId: string, options?: Readonly<{ signal?: AbortSignal }>) {
                         const credentials = await currentCredentials(options?.signal);
                         const encryption = await currentEncryption(credentials, options?.signal, 'observed');
-                        const snapshot = await readWireRow(rowId, credentials, options?.signal);
+                        let readBaseUrl: string | undefined;
+                        const snapshot = await readWireRow(rowId, credentials, options?.signal,
+                            rememberChannelIngressReads ? (baseUrl) => { readBaseUrl = baseUrl; } : undefined);
                         if (!snapshot.row) {
                             await assertCurrentAccount(credentials, options?.signal);
                             admitted?.reads?.rows.delete(rowId);
@@ -3380,6 +3418,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                             materialize(row, encryption.mode, encryption.material, credentials, reader, history)
                         ));
                         await assertCurrentAccount(credentials, options?.signal);
+                        rememberChannelIngressReads?.([materialized], credentials, readBaseUrl);
                         return materialized;
                     },
                     async put(
@@ -3470,8 +3509,10 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                         } catch {
                             throw dataError(COLLECTION_INVALID_VALUE_CODE, 'Collection query is invalid');
                         }
+                        let readBaseUrl: string | undefined;
                         const response = await request({
                             path: PLUGIN_COLLECTION_QUERY_HTTP_PATH_V1,
+                            ...(rememberChannelIngressReads ? { onReadBaseUrl: (baseUrl: string) => { readBaseUrl = baseUrl; } } : {}),
                             diagnosticCollectionId: collection.contract.collectionId,
                             body: requestBody,
                             kind: 'read',
@@ -3486,6 +3527,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                             parsed.data.rows.map(row => materialize(row, encryption.mode, encryption.material, credentials, reader, history)),
                         ));
                         await assertCurrentAccount(credentials, options?.signal);
+                        rememberChannelIngressReads?.(rows, credentials, readBaseUrl);
                         const accountScopeKey = resolveBoundScopeKey();
                         if (accountScopeKey) {
                             recordCollectionQueryCursor(collection.contract, accountScopeKey, parsed.data.changeCursor);

@@ -5,21 +5,27 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import type { WebSocket } from 'ws';
 import { connectUiPersonActionClient, readUiTargetedPluginProjection } from '@happier-tests/ui-action-client';
 import { CONVERSATION_CORE_PLUGIN_ID_V1, CONVERSATION_MANAGEMENT_ACTION_IDS_V1,
-  ConversationBindingCreateResultV1Schema, ConversationBindingResolveResultV1Schema,
+  ConversationBindingCreateResultV1Schema, ConversationBindingListResultV1Schema, ConversationBindingResolveResultV1Schema,
   ConversationConnectionCreateResultV1Schema, ConversationConnectionListResultV1Schema } from '@happier-dev/channels-protocol/v1';
 import { PluginTargetedContributionSelectionV1Schema } from '@happier-dev/protocol/plugins/ui/targetedContributions';
+import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { MachineAccessMutationResultV1Schema, MachineKeyPreparationResultV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { SessionTranscriptGetSemanticSuccessSchema } from '@happier-dev/protocol/actions/specs/session/transcript';
 import { WorkflowRunGetResultV1Schema, WorkflowRunListResultV1Schema, WorkflowRunWaitResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
 import { projectQualifiedConnectedAccountCredentialPlaintextV1 } from '@happier-dev/protocol/connect/legacyConnectedServiceCompatibility';
 import { QualifiedConnectedAccountCredentialMutationV4Schema, QualifiedConnectedAccountCredentialMutationSuccessV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountCredentialMutationV4';
 import { CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 } from '@happier-dev/protocol/connect/pluginConnectedAccountAuthenticationV2';
+import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
+import { tryDecryptSessionOwnerMetadata } from '../../../../apps/cli/src/session/transport/encryption/sessionEncryptionContext';
 import { startFinJourneyFixture, type FinJourneyFixture } from '../../src/testkit/finJourney';
 import { startChannelTransportBoundary } from '../../src/testkit/providers/channelTransportBoundary';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { fetchJson } from '../../src/testkit/http';
 import { readEncryptedAccountWritePolicy } from '../../src/testkit/accountSettings';
 import { waitFor } from '../../src/testkit/timing';
+import { fetchSessionV2 } from '../../src/testkit/sessions';
 
 const run = createRunDirs({ runLabel: 'fin-channels' });
 const prompt = `Return the Channels journey result ${randomUUID()}.`;
@@ -111,6 +117,9 @@ for (const provider of providers) {
     beforeEach(async () => { prepared = await prepareProvider(provider); });
     afterEach(async () => { await prepared?.ui.close(); });
     it(`J11 ${provider.name} binding delivers a Workflow text result`, () => exerciseProvider(provider, prepared));
+    if (provider.serviceId === 'slack-bot') {
+      it('starts the owner’s Session from awake Slack on a lent Machine', () => exerciseOwnerSession(provider, prepared));
+    }
   });
 }
 
@@ -284,7 +293,109 @@ async function exerciseProvider(provider: typeof providers[number], prepared: Aw
   }), { context: `${provider.pluginId} receives the actual Workflow text result in the originating conversation over HTTPS` });
 }
 
-async function emitProviderText(provider: typeof providers[number], socket: WebSocket, text: string): Promise<string> {
+async function exerciseOwnerSession(provider: typeof providers[number], prepared: Awaited<ReturnType<typeof prepareProvider>>) {
+  const { home, transport, actor, machine, ui } = prepared;
+  const { invoke, connection, currentConnection, endpoint, openedProviderSocket } = await prepareConnection(provider, prepared);
+  const borrower = await home.createAccount(`slack-machine-borrower-${randomUUID()}`);
+  const ownerId = readAccountIdFromToken(actor.auth.token);
+  const borrowerId = readAccountIdFromToken(borrower.auth.token);
+  if (!ownerId || !borrowerId) throw new Error('The owner or borrower has no Account identity');
+  await home.claimHomeOwner(actor);
+  const act = async (id: Parameters<typeof ui.executeConfirmed>[0], input: unknown) => {
+    const response = await ui.executeConfirmed(id, input, {
+      surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+      serverId: ui.serverId, serverIdentityId: home.serverId, actionRequestId: randomUUID(),
+    });
+    if (!response.ok) throw new Error(`${id} refused: ${response.errorCode}`);
+    return response.result;
+  };
+  const team = TeamSummaryV1Schema.parse(await act('teams.create', {
+    v: 1, name: 'Slack Machine Loan', initialOwnerAccountId: ownerId, requestKey: randomUUID(),
+  }));
+  await act('teams.members.add', {
+    v: 1, teamId: team.id, accountId: borrowerId, role: 'member', historyAccess: 'all_existing',
+  });
+  const grant = MachineAccessMutationResultV1Schema.parse(await act('machines.access.grant.set', {
+    ...machine.target, level: 'view', accessClass: 'restricted', principal: { kind: 'account', accountId: borrowerId },
+  }));
+  if (grant.kind !== 'saved') throw new Error(`The Machine loan was refused: ${grant.kind === 'refused' ? grant.code : grant.kind}`);
+  expect(grant.grant.accessClass).toBe('restricted');
+  const preparedKeys = MachineKeyPreparationResultV1Schema.parse(await act('machines.access.prepareKeys', machine.target));
+  if (preparedKeys.kind !== 'prepared') throw new Error(`The Machine loan keys were not delivered: ${preparedKeys.kind}`);
+
+  const router = ConversationBindingCreateResultV1Schema.parse(await invoke(CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingCreate, {
+    connectionId: connection.connectionId, expectedConnectionRevision: currentConnection.revision,
+    endpointSelection: { query: provider.query, selected: { kind: endpoint.kind, audience: endpoint.audience, id: endpoint.id } },
+    principalSelection: { query: provider.principal, selected: [{ id: provider.principalId, kind: 'human' }] },
+    target: { kind: 'threadRouter', principalGroups: [{ id: 'operators', principalIds: [provider.principalId] }], routes: [{
+      id: 'agent', when: { group: 'operators', forwarded: 'any' },
+      recipe: {
+        executionTarget: machine.target, directory: { kind: 'path', path: machine.workspaceDir },
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }, approvalProfileId: null,
+      },
+      policy: { deliveryMode: 'mirrorSession', permissionCeiling: 'default', approvals: { kind: 'off' }, newSession: { kind: 'off' } },
+    }] },
+    inputMode: 'allAllowedMessages', enabled: true,
+  }));
+  if (router.kind !== 'created') throw new Error(`Slack thread router refused: ${router.kind}`);
+
+  const text = `Inspect the owner’s queue ${randomUUID()}`;
+  const threadTs = ((Date.now() - 1000) / 1000).toFixed(3);
+  const requestStart = transport.requests().length;
+  const sourceMessageId = await emitProviderText(provider, await openedProviderSocket(), text, threadTs);
+  const { bindings } = ConversationBindingListResultV1Schema.parse(await invoke(CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingList, {
+    connectionId: connection.connectionId, parentBindingId: router.binding.id,
+  }));
+  expect(bindings).toHaveLength(1);
+  const binding = bindings[0];
+  const target = binding?.target;
+  if (!binding || target?.kind !== 'session' || !target.sessionId) throw new Error('The Slack thread has no owning Session');
+  const { sessionId } = target;
+
+  let answer: string | undefined;
+  await waitFor(() => {
+    for (const request of transport.requests().slice(requestStart)) {
+      if (request.method !== 'POST' || request.path !== '/api/chat.postMessage') continue;
+      const body = JSON.parse(request.body);
+      if (body.channel === provider.query && body.thread_ts === threadTs && typeof body.text === 'string'
+        && body.text.includes('FAKE_CLAUDE_OK_')) {
+        answer = body.text;
+        return true;
+      }
+    }
+    return false;
+  }, { timeoutMs: 60_000, context: 'the owner’s Agent answers the awake Slack thread from the lent Machine' });
+
+  if (answer === undefined) throw new Error('The Slack reply has no Agent answer');
+  const transcript = await actor.execute('session.transcript.get', { sessionId });
+  if (!transcript.ok) throw new Error(`The owner could not read the Session: ${transcript.errorCode}`);
+  const { items } = SessionTranscriptGetSemanticSuccessSchema.parse(transcript.result);
+  expect(items).toEqual(expect.arrayContaining([
+    expect.objectContaining({ role: 'user', text: expect.stringContaining(text) }),
+    expect.objectContaining({ role: 'assistant', text: expect.stringContaining(answer) }),
+  ]));
+  const row = await fetchSessionV2(home.server.baseUrl, actor.auth.token, sessionId);
+  const ownerMetadata = tryDecryptSessionOwnerMetadata({ credentials: actor.credentials, accountEncryptionMode: 'e2ee',
+    rawSession: { metadataLayoutVersion: row.metadataLayoutVersion, ownerMetadata: row.ownerMetadata } });
+  expect(ownerMetadata?.system?.attestedContext).toMatchObject({ externalPrincipalId: provider.principalId, sourceMessageId });
+  expect(await borrower.execute('session.transcript.get', { sessionId })).toMatchObject({ ok: false });
+
+  const followup = `Continue the owner’s queue ${randomUUID()}`;
+  await emitProviderText(provider, await openedProviderSocket(), followup, threadTs);
+  await waitFor(async () => {
+    const next = await actor.execute('session.transcript.get', { sessionId });
+    if (!next.ok) throw new Error(`The owner could not read the Session: ${next.errorCode}`);
+    return SessionTranscriptGetSemanticSuccessSchema.parse(next.result).items.some(item =>
+      item.role === 'user' && item.text.includes(followup));
+  }, { context: 'the next Slack message reaches the same owner Session' });
+  const retained = ConversationBindingListResultV1Schema.parse(await invoke(CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingList, {
+    connectionId: connection.connectionId, parentBindingId: router.binding.id,
+  }));
+  expect(retained.bindings.map(row => ({ bindingId: row.bindingId, target: row.target })))
+    .toEqual([{ bindingId: binding.bindingId, target }]);
+}
+
+async function emitProviderText(provider: typeof providers[number], socket: WebSocket, text: string, threadTs?: string): Promise<string> {
   const slack = provider.serviceId === 'slack-bot';
   const sockets = slack ? slackSockets : discordContentSockets;
   expect(sockets.has(socket)).toBe(true);
@@ -295,11 +406,12 @@ async function emitProviderText(provider: typeof providers[number], socket: WebS
   socket.send(JSON.stringify(slack ? { type: 'events_api', envelope_id: envelopeId, payload: {
     type: 'event_callback', team_id: 'T1', api_app_id: 'A1', event_id: randomUUID(), event: {
       type: 'message', channel: 'C1', channel_type: 'channel', user: 'U1', text, ts: sourceMessageId,
+      ...(threadTs === undefined ? {} : { thread_ts: threadTs }),
     },
   } } : { op: 0, t: 'MESSAGE_CREATE', s: 2, d: { id: sourceMessageId, channel_id: '1001', guild_id: '2000',
     author: { id: '4000', bot: false, username: 'journey-sender' }, content: text,
     timestamp: new Date().toISOString(), attachments: [], mentions: [] } }));
   if (slack) await waitFor(() => slackEnvelopeAcks.has(envelopeId),
-    { context: 'Slack acknowledges the real Events API envelope after ingress admission' });
+    { timeoutMs: 60_000, context: 'Slack acknowledges the real Events API envelope after ingress admission' });
   return sourceMessageId;
 }

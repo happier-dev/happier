@@ -2,7 +2,7 @@ import { isOwnServedSession, refreshOwnSessionDataKey } from '@/api/session/refr
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createExternalActionHeaderRefusalError } from '@/api/externalActionHeaderRefusal';
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
-import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { resolveServerHttpBaseUrl, resolveServerHttpHomeIdentityBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readAccountE2eeCustody, type StoredCredentials } from '@/persistence';
 import type { SessionSnapshotRefreshReason } from '@/api/session/sessionSnapshotRefreshReason';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol';
@@ -111,7 +111,18 @@ type ScopedSessionTransportSeed = {
     consumed: boolean;
 };
 
-const scopedSessionTransportSeedStorage = new AsyncLocalStorage<ScopedSessionTransportSeed>();
+export type AdmittedSessionTransportTarget = Readonly<{
+    token: string;
+    homeIdentityBaseUrl: string;
+    target: Extract<ResolveSessionTransportContextResult, { ok: true }>;
+}>;
+
+const scopedSessionTransportSeedStorage = new AsyncLocalStorage<ScopedSessionTransportSeed | AdmittedSessionTransportTarget>();
+
+/** One admitted Send uses this already-opened target for Action routing and native authoring. */
+export function runWithAdmittedSessionTransportTarget<T>(seed: AdmittedSessionTransportTarget, run: () => T): T {
+    return scopedSessionTransportSeedStorage.run(seed, run);
+}
 
 /**
  * Supplies a just-fetched exact Session record (and optional host-admitted
@@ -227,8 +238,19 @@ async function resolveSessionTransport(
     if (params.resolveAuthorizationHeaders && !currentnessAuthorizationHeaders) {
         throw createExternalActionHeaderRefusalError();
     }
-    const scopedSeedCandidate = !params.resolveAuthorizationHeaders
-        ? scopedSessionTransportSeedStorage.getStore()
+    const scopedCandidate = scopedSessionTransportSeedStorage.getStore();
+    if (scopedCandidate && 'target' in scopedCandidate && params.usage === undefined
+        && scopedCandidate.target.sessionId === params.idOrPrefix) {
+        if (scopedCandidate.token !== params.credentials.token
+            || currentnessAuthorizationHeaders && readPlainBearerToken(currentnessAuthorizationHeaders) !== scopedCandidate.token
+            || scopedCandidate.homeIdentityBaseUrl !== resolveServerHttpHomeIdentityBaseUrl()
+            || params.expectedSessionAddress && params.expectedSessionAddress.sessionId !== scopedCandidate.target.sessionId) {
+            return { ok: false, code: 'session_not_found' };
+        }
+        return scopedCandidate.target;
+    }
+    const scopedSeedCandidate = !params.resolveAuthorizationHeaders && scopedCandidate && !('target' in scopedCandidate)
+        ? scopedCandidate
         : undefined;
     const scopedSeed = scopedSeedCandidate
         && !scopedSeedCandidate.consumed

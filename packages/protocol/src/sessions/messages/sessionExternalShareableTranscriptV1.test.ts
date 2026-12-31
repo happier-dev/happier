@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
+import { SESSION_INPUT_AUTHORITY_META_KEY, settleSessionInputRequestV2 } from './sessionInputAdmission.js';
+
 import {
   deriveExternalShareableActorFromAdmissionReceiptV1,
   EXTERNAL_SHAREABLE_TRANSCRIPT_MAX_CONSUMED_INPUTS_V1,
@@ -92,6 +94,62 @@ describe('ExternalShareableTranscriptPageV1Schema', () => {
     else expect(own.items[0]).toHaveProperty('completedWithoutReply', { turnId: 'turn-1', toolsRan });
     const other = await projectOpenedExternalShareableTranscriptPageV1({ ...input, callerPluginId: 'other.plugin' });
     expect(other.items[0]).not.toHaveProperty('completedWithoutReply');
+  });
+
+  it('projects an admitted Workflow V2 answer while excluding inputs and turns without publication authority', async () => {
+    const receipt = { v: 1, issuer: 'authenticatedMachine' } as const;
+    const authority = settleSessionInputRequestV2({
+      request: {
+        v: 2,
+        producer: 'workflow',
+        caller: { kind: 'host' },
+        workflow: { purpose: 'invocation', runId: 'schedule-run', invocationRecordId: 'brief-step' },
+        permission: {},
+      },
+      currentSessionPermissionCeiling: 'default',
+      inputAdmissionReceipt: receipt,
+    });
+    function input(seq: number, shareable: boolean) {
+      const row = referencedUserRow(seq);
+      return {
+        ...row,
+        externalShareableActor: shareable ? deriveExternalShareableActorFromAdmissionReceiptV1(receipt) : undefined,
+        content: { ...row.content.v, meta: { [SESSION_INPUT_AUTHORITY_META_KEY]: authority } },
+      };
+    }
+    function answer(seq: number, text: string) {
+      return {
+        id: `assistant-${seq}`,
+        seq,
+        content: { role: 'agent', content: { type: 'text', text } },
+      };
+    }
+    function anchors(seq: number) {
+      return {
+        startSeqInclusive: seq,
+        endSeqInclusive: seq + 1,
+        userMessageSeqs: [seq],
+        finalAssistantMessageSeq: seq + 1,
+      };
+    }
+    const page = await projectOpenedExternalShareableTranscriptPageV1({
+      sessionId: 'session-1', cursorSeq: 0, limit: 20, upstreamHasMore: false, publicationBlocked: false,
+      rows: [
+        input(1, true), answer(2, 'scheduled brief'),
+        input(3, false), answer(4, 'answer derived from a private input'),
+        input(5, true), answer(6, 'rolled back answer'),
+      ],
+      turns: [
+        snapshotTurn(1, { transcriptAnchors: anchors(1) }),
+        snapshotTurn(2, { transcriptAnchors: anchors(3) }),
+        snapshotTurn(3, { transcriptAnchors: anchors(5), rollback: { state: 'rolled_back' } }),
+      ],
+    });
+    const origin = { v: 1, producer: 'automation', actor: 'machine' };
+    expect(page.items).toMatchObject([
+      { kind: 'userText', seq: 1, text: 'hello', origin },
+      { kind: 'assistantText', seq: 2, text: 'scheduled brief', consumedInputs: [{ localId: 'local-1', origin }] },
+    ]);
   });
 
   it('derives only a coarse actor from the server-local admission receipt', () => {

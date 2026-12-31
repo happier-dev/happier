@@ -1,6 +1,9 @@
 import type {
+  ActionApprovalRequestCreatedResult,
+  ActionExecutionOptions,
   ActionsService,
   PluginActionResultById,
+  SessionTranscriptGetExternalShareableInputV1,
 } from '@happier-dev/plugin-sdk/actions';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
@@ -540,24 +543,25 @@ export function isProjectionDeliveryTerminal(result: ConversationOutwardDelivery
  * Old unpublished or unsettled turns cannot block a new binding or cause
  * history replay. Binding creation, rotation, `/new` and gap recovery share it.
  */
+export type ReadSpawnedSessionProjection = (
+  input: Omit<SessionTranscriptGetExternalShareableInputV1, 'sessionId'>,
+  options?: ActionExecutionOptions,
+) => Promise<ExternalShareableTranscriptResult | ActionApprovalRequestCreatedResult>;
+
 export async function readConversationSessionProjectionNoHistoryBaseline(input: Readonly<{
   actions: ActionsService;
   sessionId: string;
   signal: AbortSignal;
+  readSpawnedTranscript?: ReadSpawnedSessionProjection;
 }>): Promise<ConversationSessionProjectionNoHistoryBaseline> {
   if (!input.signal.aborted) {
     let transcript: ExternalShareableTranscriptResult;
     try {
-      const read = await input.actions.execute(
-        'session.transcript.get',
-        {
-          sessionId: input.sessionId,
-          projection: 'externalShareableV1',
-          cursor: 'tail',
-          limit: EXTERNAL_SHAREABLE_TRANSCRIPT_PAGE_LIMIT,
-        },
-        { signal: input.signal },
-      );
+      const page = { projection: 'externalShareableV1', cursor: 'tail', limit: EXTERNAL_SHAREABLE_TRANSCRIPT_PAGE_LIMIT } as const;
+      const options = { signal: input.signal };
+      const read = input.readSpawnedTranscript === undefined
+        ? await input.actions.execute('session.transcript.get', { ...page, sessionId: input.sessionId }, options)
+        : await input.readSpawnedTranscript(page, options);
       // A policy deferral means the transcript page was never read, so no
       // baseline can be established from it.
       if (isPluginActionApprovalRequestCreated(read)) {

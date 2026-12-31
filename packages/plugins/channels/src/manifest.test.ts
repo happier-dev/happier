@@ -20,6 +20,7 @@ import {
 } from '@happier-dev/plugin-sdk/ui';
 import { describe, expect, it } from 'vitest';
 import {
+  CHANNEL_BOUND_SESSION_HOST_ACCESS_ID_V1,
   CONVERSATION_CORE_PROVIDER_ACTION_DECLARATIONS_V1,
   CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1,
   CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1,
@@ -679,6 +680,10 @@ describe('Channels core manifest', () => {
       const action = manifest.contributes?.actions?.find((entry) => entry.id === id);
       expect(action?.hostAccess, id).toEqual(expect.arrayContaining(['account-storage']));
     }
+    const observationIngest = manifest.contributes?.actions?.find(
+      ({ id }) => id === CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.observationIngest,
+    );
+    expect(observationIngest?.hostAccess).toEqual(['account-storage', CHANNEL_BOUND_SESSION_HOST_ACCESS_ID_V1]);
     expect(manifest.contributes?.resources?.filter((resource) => resource.source === 'dynamic')).toEqual([
       {
         id: 'connections-v1',

@@ -7,6 +7,7 @@ import {
   PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1,
   PLUGIN_COLLECTION_REVISION_MAX,
   type PluginAccountCollectionForDefinition,
+  type PluginCollectionRow,
 } from '@happier-dev/plugin-sdk/collections';
 import {
   CONVERSATION_BINDING_INPUT_MODES_V1,
@@ -71,11 +72,7 @@ export type ChannelStateJsonRecord = Readonly<Record<string, JsonValue>>;
 type ConversationConnectionWriteValue = ChannelStateJsonRecord & Readonly<{
   payload: ChannelStateJsonRecord & Readonly<{ configurationRevision: number }>;
 }>;
-export type ChannelStateRow = Readonly<{
-  rowId: string;
-  revision: number;
-  value: ChannelStateJsonRecord;
-}>;
+export type ChannelStateRow = PluginCollectionRow<ChannelStateJsonRecord>;
 export type ChannelStateBindingCollection = Pick<
   PluginAccountCollectionForDefinition<typeof CHANNEL_STATE_COLLECTION>,
   'get' | 'query' | 'batch'
@@ -245,19 +242,15 @@ export function isChannelStateJsonRecord(value: unknown): value is ChannelStateJ
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-/**
- * Narrows one host-validated Channel-state Collection row without restating a
- * record-kind decoder. Individual row-family owners still validate identity
- * and payload semantics after this shared no-throw envelope boundary.
- */
-export function asChannelStateRow(row: Readonly<{
-  rowId: string;
-  revision: number;
-  value: JsonValue;
-}> | null | undefined): ChannelStateRow | undefined {
-  return row !== null && row !== undefined && isChannelStateJsonRecord(row.value)
-    ? { rowId: row.rowId, revision: row.revision, value: row.value }
-    : undefined;
+type ChannelStateRowCandidate = Readonly<{ rowId: string; revision: number; value: JsonValue }>;
+
+function isChannelStateRow(row: ChannelStateRowCandidate): row is ChannelStateRow {
+  return isChannelStateJsonRecord(row.value);
+}
+
+/** Preserve the host-issued row while narrowing the envelope; each record owner validates its value. */
+export function asChannelStateRow(row: ChannelStateRowCandidate | null | undefined): ChannelStateRow | undefined {
+  return row != null && isChannelStateRow(row) ? row : undefined;
 }
 
 export function ownChannelStateValue(

@@ -6,6 +6,13 @@ export {
     ConversationCollectionRowRevisionV1ProtocolSchema,
 } from '@happier-dev/plugin-sdk/protocol';
 
+/** Row families used by Channels ingress to select Account-local Session targets. */
+export const CHANNEL_STATE_INGRESS_SELECTOR_V1 = Object.freeze({
+    recordKindField: 'record-kind',
+    bindingRecordKind: 'binding',
+    obligationRecordKind: 'ingress-obligation',
+} as const);
+
 export const ConversationChannelRelationIdV1Schema = ConversationChannelRelationIdV1ProtocolSchema;
 export type ConversationChannelRelationIdV1 = ReturnType<
     typeof ConversationChannelRelationIdV1Schema.parse
