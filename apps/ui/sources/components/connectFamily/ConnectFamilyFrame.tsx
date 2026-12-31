@@ -91,7 +91,7 @@ export function ConnectFamilyFrame(props: ConnectFamilyFrameProps) {
       </UnauthenticatedRouteStep>
     );
   }
-  const goHome = props.problem && props.leave && props.onBack
+  const goHome: AuthRouteStepAction | undefined = props.problem && props.leave && props.onBack
     ? { testID: props.leave.testID, label: t('terminal.goToHome'), onPress: props.onBack, iconName: null }
     : undefined;
   const primary = props.primary ?? goHome;
