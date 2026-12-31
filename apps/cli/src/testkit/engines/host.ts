@@ -471,6 +471,7 @@ type EngineSessionConversation = EngineConversation & {
 export async function openSession(
   engine: SimulatedEngine & {
     launchConfigOverrides?: AcpConfigOptionOverridesV1;
+    nativeSandbox?: Metadata['nativeSandbox'];
     onRunnerRestartAdmission?: (
       handler: ReturnType<typeof createSessionRunnerRestartAdmission>,
       drainPending: (options?: DrainPendingOptions) => Promise<DrainPendingResult>,
@@ -482,6 +483,7 @@ export async function openSession(
     beforeInputMetadataRefresh?(): Promise<void>;
     managedSession?: boolean;
     nativePendingPresentOwner?: true;
+    callerInputConstraints?: UserMessage['callerInputConstraints'];
     hasSessionManager?(): boolean;
     fixtureSessionId?: string;
     onHostRuntimeEvent?: SessionLoopLifecycleParams['config']['publishHostRuntimeEvent'];
@@ -547,6 +549,7 @@ export async function openSession(
     outcomes.push({ status, reason: status === 'failed' ? lastMessage : '' });
   };
   const launchConfigOverrides = engine.launchConfigOverrides ?? options(engine);
+  const sandboxMetadata = engine.nativeSandbox ? { nativeSandbox: engine.nativeSandbox } : {};
   const launchMetadata = engine.acpSessionModeId ? createSessionMetadata({
     flavor: agent.id, machineId: ENGINE_MACHINE_ID, directory: engine.cwd, startedBy: 'daemon',
     permissionMode, permissionModeUpdatedAt: 0, sessionModeId: engine.acpSessionModeId, sessionModeUpdatedAt: 1,
@@ -555,7 +558,7 @@ export async function openSession(
     ...(engine.retainedSessionHistory ? { path: engine.cwd, machineId: ENGINE_MACHINE_ID } : {}) });
   const session = homeSession?.client ?? createMutableApiSessionClientFixture({ sessionId: fixtureSessionId,
     agentState: storedAgentState,
-    metadata: stored ?? applySessionConfigOptionOverridesToMetadata({ ...launchMetadata,
+    metadata: stored ?? applySessionConfigOptionOverridesToMetadata({ ...launchMetadata, ...sandboxMetadata,
       ...(engine.providerBinding ? { machineId: ENGINE_MACHINE_ID, [SESSION_PROVIDER_BINDING_METADATA_KEY_V1]: engine.providerBinding } : {}) }, launchConfigOverrides), overrides: { ownAccountId: readAccountIdFromToken(credentials.token), rpcHandlerManager: rpc as never,
       sendAgentMessageEphemeral: (provider, body, opts) => {
         drafts.set(opts.localId, [provider, body, opts]);
@@ -649,6 +652,7 @@ export async function openSession(
   const permissionHandler = createProviderEnforcedPermissionHandler({ session, logPrefix: '[engine test]',
     // This Session has no Role that could forbid writing.
     getWorkspaceWrites: () => undefined, getMcpToolContext: () => MCP_TOOLS, onAbortRequested: () => stopTurn?.() });
+  permissionHandler.setPermissionMode(permissionMode);
   const readState = () => session.getAgentStateSnapshot() ?? {};
   // Happier's own instructions have their own owner and tests; without them the vendor gets just the person's text.
   if (homeSession && engine.beforeInputMetadataRefresh) {
@@ -720,11 +724,11 @@ export async function openSession(
     })
     : null;
   const opened = await plan.config.createSessionRuntime({
-    directory: engine.cwd, metadata: stored ?? {},
+    directory: engine.cwd, metadata: stored ?? sandboxMetadata,
     machineId: homeSession?.machineId ?? (engine.retainedSessionHistory ? ENGINE_MACHINE_ID : 'machine'),
     session, transcriptSession: createCurrentSessionTranscriptPort(() => session as never), messageBuffer: {}, mcpServers: engine.mcpServers ?? {},
     ...(providerHandoff ? { providerBindingLaunchHandoff: providerHandoff } : {}),
-    permissionHandler, getPermissionMode: () => permissionMode,
+    permissionHandler, getPermissionMode: () => permissionHandler.getPermissionMode(),
     ...(engine.workspaceWrites ? { getWorkspaceWrites: () => engine.workspaceWrites } : {}),
     setThinking: () => undefined, readCredentials: async () => credentials, memoryRecallGuidanceEnabled: false, resolveFreshSessionSystemPrompt,
   } as never).finally(() => {
@@ -860,6 +864,7 @@ export async function openSession(
     const receipt: SessionInputAdmissionReceiptV1 | undefined = teamBinding || senderMetadata || engine.nativePendingPresentOwner ? {
       v: 1, issuer: 'authenticatedAccount', actorAccountId: readAccountIdFromToken(credentials.token), sessionRelationship: 'owner',
       ...(engine.nativePendingPresentOwner ? { verifiedPresentUser: true } : {}),
+      ...(engine.callerInputConstraints ? { callerInputConstraints: engine.callerInputConstraints } : {}),
     } : undefined;
     // Match the native Pending port when the test supplies an authenticated, present sender.
     const attribution = engine.nativePendingPresentOwner ? deriveSessionInputActionRequestAttributionV1({
@@ -869,6 +874,7 @@ export async function openSession(
     if (!homeSession) written.push(new EngineAppInputRow(message, localId));
     receive!({ role: 'user', content: { type: 'text', text: message }, localId, seq, ...pending,
       ...(receipt ? { inputAdmissionReceipt: receipt } : {}),
+      ...(engine.callerInputConstraints ? { callerInputConstraints: engine.callerInputConstraints } : {}),
       ...(attribution ? { actionRequestAttributionV1: attribution } : {}),
       ...projectNativePendingPresentWriter({ receipt, attribution }),
       meta: {

@@ -328,6 +328,8 @@ type PendingTurn = {
   }>;
   cancellation?: Promise<void>;
   nativePermissionPolicyKey: string | null;
+  approvalsReviewer?: 'user' | 'auto_review' | 'live_auto_review';
+  blocksLiveAutoReview?: true;
   deferredTerminalNotification: Readonly<{
     method: 'turn/completed' | 'turn/interrupted';
     params: unknown;
@@ -2750,6 +2752,7 @@ export function createCodexAppServerRuntime(
         });
       },
       getThreadId: () => threadId,
+      readPermissionMode: () => currentPermissionMode,
       isChildThread: nativeChildren.isChildThread,
       ...(params.host.ui?.bindNativeChildApproval ? { readChildApproval: nativeChildren.readApproval } : {}),
       mcpServerKeys,
@@ -3767,7 +3770,9 @@ export function createCodexAppServerRuntime(
         collaborationModePayload = (await resolveCollaborationMode(requestedModeId))?.payload ?? null;
         currentCollaborationModePayload = collaborationModePayload;
       }
+      const requestedPermissionMode = currentPermissionMode;
       const requestedPolicy = resolveCurrentPolicy();
+      activeTurn.approvalsReviewer = requestedPolicy?.approvalsReviewer;
       const policy = await resolveCodexAppServerApprovalReviewer(requestedPolicy, appServerClient);
       // A turn's sandbox replaces the one the thread started with, so it carries the person's own Codex settings.
       if (policy?.sandbox === 'workspace-write' && !nativeWorkspaceAccess) {
@@ -3838,6 +3843,11 @@ export function createCodexAppServerRuntime(
         await captureRequestAccount();
         assertConnectedAccountModelSelection(explicitModel, 'turn_start');
         activeTurn.nativePermissionPolicyKey = serializeCodexAppServerPolicy(requestedPolicy);
+        activeTurn.approvalsReviewer = policy?.approvalsReviewer;
+        if (requestedModeId === 'plan' || requestedPermissionMode === 'plan' || requestedPermissionMode === 'read-only'
+          || policy?.sandbox === 'read-only' || typeof policy?.approvalPolicy !== 'string' || policy.approvalPolicy === 'never') {
+          activeTurn.blocksLiveAutoReview = true;
+        }
         turnStartDispatched = true;
         const responseWait = new AbortController();
         const response = appServerClient.request('turn/start', params, { signal: responseWait.signal })
@@ -3955,6 +3965,48 @@ export function createCodexAppServerRuntime(
     return activeTurn.agentTurnId ?? await activeTurn.agentTurnIdObservation.promise;
   };
 
+  const updateActiveApprovalsReviewer = async (turnId: string, policy: CodexTerminalPermissionPolicy): Promise<void> => {
+    const activeTurn = pendingTurn;
+    const appServerClient = client;
+    if (!activeTurn || activeTurn.sessionTurnId !== turnId || !appServerClient) return;
+    const wantsAuto = policy.approvalPolicy === 'on-request' && policy.approvalsReviewer === 'auto_review';
+    if (!wantsAuto && activeTurn.approvalsReviewer !== 'auto_review' && activeTurn.approvalsReviewer !== 'live_auto_review') return;
+    const agentTurnId = await waitForActiveProviderTurnId(activeTurn);
+    if (!agentTurnId || pendingTurn !== activeTurn) return;
+    const auto = wantsAuto && !activeTurn.blocksLiveAutoReview;
+    const approvalsReviewer = auto
+      ? (await resolveCodexAppServerApprovalReviewer(policy, appServerClient))?.approvalsReviewer
+      : 'user';
+    if (!approvalsReviewer || pendingTurn !== activeTurn || (auto && activeTurn.blocksLiveAutoReview)) return;
+    const previous = activeTurn.approvalsReviewer;
+    if (approvalsReviewer === 'user' ? previous !== 'auto_review' && previous !== 'live_auto_review'
+      : previous === 'auto_review' || previous === 'live_auto_review') return;
+
+    // Keep an independently limited input in the queue while Codex may auto-review
+    // this turn's future steps. The setting is published before its reply arrives.
+    if (approvalsReviewer === 'auto_review') activeTurn.approvalsReviewer = 'live_auto_review';
+    const method = 'turn/settings/update';
+    try {
+      const result = readRecord(await appServerClient.request(method, {
+        threadId: activeTurn.threadId, turnId: agentTurnId, approvalsReviewer,
+      }));
+      if (result?.status === 'applied') {
+        if (approvalsReviewer === 'user') activeTurn.approvalsReviewer = 'user';
+        return;
+      }
+      if (result?.status === 'targetUnavailable') activeTurn.approvalsReviewer = previous;
+    } catch (error) {
+      if (readJsonRpcApplicationRejection(error)) activeTurn.approvalsReviewer = previous;
+      if (approvalsReviewer === 'user' && pendingTurn === activeTurn) throw error;
+      return;
+    }
+    // The new policy is already stored for the next turn. Tightening in flight
+    // needs confirmation, while loosening can take effect at the next turn.
+    if (approvalsReviewer === 'user' && pendingTurn === activeTurn) {
+      throw new Error('Codex did not confirm the live reviewer setting');
+    }
+  };
+
   const steerInFlightTurn = async (
     input: CodexAppServerInput,
     options?: CodexAppServerSendOptions,
@@ -3977,6 +4029,10 @@ export function createCodexAppServerRuntime(
       text: message,
       ...(input.structuredInput === undefined ? {} : { structuredInput: input.structuredInput }),
     });
+    if (!options?.followsSessionPolicy) {
+      if (activeTurn.approvalsReviewer === 'live_auto_review') throw new CodexSteerRequiresOwnTurnError();
+      activeTurn.blocksLiveAutoReview = true;
+    }
     const pendingProviderPrompt = trackPendingProviderPrompt(options, activeTurn);
     const clientUserMessageId = pendingProviderPrompt.localInputIds[0] ?? null;
     const acceptance = pendingProviderPrompt.providerAcceptance;
@@ -4674,7 +4730,8 @@ export function createCodexAppServerRuntime(
       const updateRecord = readRecord(update);
       const nextModelId = trimStringValue(update.modelId);
       const collaborationModeId = trimStringValue(updateRecord?.collaborationModeId);
-      const nextPermissionMode = trimStringValue(updateRecord?.permissionMode) ?? currentPermissionMode;
+      const requestedPermissionMode = trimStringValue(updateRecord?.permissionMode);
+      const nextPermissionMode = requestedPermissionMode ?? currentPermissionMode;
       const nextWorkspaceWrites = updateRecord?.workspaceWrites === 'allow' || updateRecord?.workspaceWrites === 'deny'
         ? updateRecord.workspaceWrites : currentWorkspaceWrites;
       const nextPermissionPolicy = nextPermissionMode
@@ -4775,6 +4832,11 @@ export function createCodexAppServerRuntime(
       if (serviceTier === 'fast' || serviceTier === 'standard') {
         currentServiceTier = serviceTier;
         hasServiceTierOverride = true;
+      }
+      const reviewerTurnId = update.activeSessionPolicyTurnId
+        ?? (requestedPermissionMode && nextPermissionPolicy?.approvalsReviewer === 'user' ? pendingTurn?.sessionTurnId : undefined);
+      if (reviewerTurnId && nextPermissionPolicy) {
+        await updateActiveApprovalsReviewer(reviewerTurnId, nextPermissionPolicy);
       }
     },
     supportsInFlightSteer() {

@@ -177,6 +177,7 @@ export type CodexAppServerSendOptions = Readonly<{
   localInputIds?: readonly string[];
   turnId?: string;
   deliverAs?: 'steer' | 'followUp';
+  followsSessionPolicy?: true;
   modelId?: string;
   userMessageSeq?: number | null;
   userMessageSeqs?: readonly number[];
@@ -219,6 +220,8 @@ export type CodexAppServerSession = Readonly<{
   updateConfig?(update: Readonly<{
     modelId?: string;
     permissionMode?: string;
+    workspaceWrites?: 'allow' | 'deny';
+    activeSessionPolicyTurnId?: string;
     collaborationModeId?: string;
     configOption?: Readonly<Record<string, unknown>>;
   }>): Promise<void>;

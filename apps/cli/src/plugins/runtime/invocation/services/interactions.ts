@@ -139,7 +139,8 @@ export function readActiveTurnPermissionContext(
             turnId: witness?.turnId ?? readObservedActiveTurnId?.() ?? null,
             causalPermissionAuthority: witness?.causalPermissionAuthority ?? null,
             ...(witness?.followsSessionPolicy ? { followsSessionPolicy: true as const } : {}),
-            ...(witness?.callerPermissionMode !== undefined ? { callerPermissionMode: witness.callerPermissionMode } : {}),
+            ...(!witness?.followsSessionPolicy && witness?.callerPermissionMode !== undefined
+                ? { callerPermissionMode: witness.callerPermissionMode } : {}),
             ...(witness?.actionRequestAttributionV1 ? { actionRequestAttributionV1: witness.actionRequestAttributionV1 } : {}),
         });
     } catch {
@@ -154,10 +155,8 @@ export function captureNativeChildPermissionContext(
 ) {
     const permissionContext = readActiveTurnPermissionContext(params);
     if (!permissionContext?.causalPermissionAuthority || permissionContext.turnId !== turnId) return undefined;
-    const { callerPermissionMode, ...admission } = permissionContext;
     return Object.freeze({
-        ...admission, turnId, causalPermissionAuthority: permissionContext.causalPermissionAuthority,
-        ...(permissionContext.followsSessionPolicy || callerPermissionMode === undefined ? {} : { callerPermissionMode }),
+        ...permissionContext, turnId, causalPermissionAuthority: permissionContext.causalPermissionAuthority,
         lifetime: 'occurrence' as const,
     });
 }

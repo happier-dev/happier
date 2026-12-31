@@ -69,6 +69,7 @@ function isHostWorkspaceEffect(context?: ToolPermissionCallContext): boolean {
 }
 
 type SessionToolPolicy = Readonly<{
+  nativeSandboxOn?: boolean;
   readCallerSession: NonNullable<Parameters<typeof resolveProviderPermissionForHappierAction>[0]['readCallerSession']>;
   readConfinement(): 'listed' | 'denied' | undefined;
   acceptsListedToolApproval: boolean;
@@ -328,6 +329,11 @@ export function resolveImmediateToolPermission(input: Readonly<{
   }
   if (!run) {
     if ((mode === 'yolo' || mode === 'bypassPermissions') && resolveAgentRequestKind(toolName) === 'permission') {
+      // Codex keeps the starting policy in flight. A verified owner turn can answer
+      // its command offers under current Full access without remembering a rule.
+      if (mode === 'yolo' && !confinement && shell && context?.nativeChoices?.source === 'codex'
+        && !session?.nativeSandboxOn && context.followsSessionPolicy && facts.effective.authority === 'admittedSessionInputV1'
+        && !facts.effective.sourceAuthority) return native({ decision: 'approved' }, 'session_full_access');
       const listedRead = confinement === 'listed' && session?.acceptsListedToolApproval
         && context?.source === NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE && isDefaultReadOnlyToolName(toolName);
       return native({ decision: 'approved' }, listedRead ? 'tool_list' : undefined);

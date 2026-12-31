@@ -1065,7 +1065,7 @@ export interface AgentSessionRuntime extends Disposable {
   }>): Promise<void>;
   send(
     request: AgentSessionSendRequest,
-    options?: Readonly<{ signal?: AbortSignal }>,
+    options?: Readonly<{ signal?: AbortSignal; followsSessionPolicy?: true }>,
   ): Promise<AgentSessionSendResult>;
   /** Targets an observed child tool invocation of this live Session. */
   controlNativeSubagent?(
@@ -1097,7 +1097,11 @@ export interface AgentSessionRuntime extends Disposable {
   ): Promise<AgentSessionCancelResult>;
   updateConfiguration?(
     request: AgentSessionConfigurationUpdate,
-    options?: Readonly<{ signal?: AbortSignal }>,
+    options?: Readonly<{
+      signal?: AbortSignal;
+      /** A live permission change may affect this admitted session-policy turn. */
+      activeSessionPolicyTurnId?: string;
+    }>,
   ): Promise<AgentSessionConfigurationResult>;
   compact?(
     request: AgentSessionCompactRequest,

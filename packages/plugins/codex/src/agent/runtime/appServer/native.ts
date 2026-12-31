@@ -799,6 +799,7 @@ function createCodexNativeAppServerConversationRuntime(
       try {
         result = await appServer.send(appServerInput, {
           signal: options?.signal,
+          followsSessionPolicy: options?.followsSessionPolicy,
           turnId: request.delivery.turnId,
           localInputIds: request.inputIds,
           ...(request.delivery.kind === 'newTurn' ? {} : { deliverAs: request.delivery.kind }),
@@ -884,7 +885,7 @@ function createCodexNativeAppServerConversationRuntime(
           : {}),
       };
     },
-    async updateConfiguration(request) {
+    async updateConfiguration(request, options) {
       if (request.mcpToolPolicy !== undefined && !isDeepStrictEqual(request.mcpToolPolicy, initialMcpToolPolicy ?? {})) {
         return { status: 'unsupported', diagnostic: diagnostic('codex_mcp_tool_policy_restart_required',
           'Codex MCP tool filters require an app-server restart.') };
@@ -907,6 +908,7 @@ function createCodexNativeAppServerConversationRuntime(
         if (permissionMode !== null || modelId || request.workspaceWrites !== undefined) {
           await appServer.updateConfig({
             ...(permissionMode !== null ? { permissionMode } : {}),
+            ...(options?.activeSessionPolicyTurnId ? { activeSessionPolicyTurnId: options.activeSessionPolicyTurnId } : {}),
             ...(request.workspaceWrites !== undefined ? { workspaceWrites: request.workspaceWrites } : {}),
             ...(modelId ? { modelId } : {}),
           });

@@ -62,9 +62,9 @@ type CodexEngine = SimulatedEngine & {
 export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<void>, observeThreadStart?: (params: Record<string, unknown>) => void,
   stdioMaxFrameBytes?: number, connectedAccount = false,
   fixtureOptions?: Pick<NonNullable<Parameters<typeof withCodexNativeAttachFixture>[1]>,
-    'nativeVersion' | 'configRequirements' | 'nativeProcessResult' | 'threadStartFailure' | 'observer'
+    'nativeVersion' | 'configRequirements' | 'nativeProcessResult' | 'threadStartFailure' | 'reviewerUpdateFailure' | 'observer'
     | 'threadStartModel' | 'threadResumeModel' | 'configuredModel' | 'collaborationModeListResponse' | 'collaborationModeListFailure'
-    | 'reportResumedCollaborationMode' | 'threadOpenFailure'>
+    | 'reportResumedCollaborationMode' | 'threadOpenFailure' | 'beforeConfigReadResponse'>
     & Readonly<{ personalMcp?: boolean; sessionBridge?: boolean }>) => {
   let native: { socket: WebSocket; threadId: string; turnId: string } | null = null;
   let readThreadConfig: () => Record<string, unknown> | undefined = () => undefined;

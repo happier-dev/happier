@@ -86,6 +86,7 @@ async function requestApproval(
     params: unknown;
     allowSessionPersistence?: boolean;
     nativeChoices?: NativePermissionChoicesV1;
+    requireExplicitApproval?: true;
   }>,
   signal?: AbortSignal,
 ): Promise<InteractionTransientApprovalResultV1> {
@@ -112,11 +113,16 @@ async function requestApproval(
       ...(input.allowSessionPersistence === undefined
         ? {}
         : { allowSessionPersistence: input.allowSessionPersistence }),
-    }, { signal, ...(input.toolCallId ? { toolCallId: input.toolCallId } : {}), buildNativeChoices: ({ mcpTool }) => {
-      const grant = nativeChoices.choices.find(choice => choice.decision === 'approved_for_session');
-      const catalogChoice = grant ? createMcpCatalogPermissionChoiceV1({ mcpTool, grant, existingChoices: nativeChoices.choices }) : undefined;
-      return catalogChoice ? { ...nativeChoices, choices: [...nativeChoices.choices, catalogChoice] } : nativeChoices;
-    } });
+    }, {
+      signal,
+      ...(input.toolCallId ? { toolCallId: input.toolCallId } : {}),
+      ...(input.requireExplicitApproval ? { requireExplicitApproval: true } : {}),
+      buildNativeChoices: ({ mcpTool }) => {
+        const grant = nativeChoices.choices.find(choice => choice.decision === 'approved_for_session');
+        const catalogChoice = grant ? createMcpCatalogPermissionChoiceV1({ mcpTool, grant, existingChoices: nativeChoices.choices }) : undefined;
+        return catalogChoice ? { ...nativeChoices, choices: [...nativeChoices.choices, catalogChoice] } : nativeChoices;
+      },
+    });
   } catch {
     return {
       requestId: randomUUID(),
@@ -296,6 +302,7 @@ export function registerCodexAppServerInteractionHandlers(params: Readonly<{
   getThreadId(): string | null;
   isChildThread?(threadId: string): boolean;
   readChildApproval?(threadId: string, turnId: string): NativeChildApproval | undefined;
+  readPermissionMode?(): string | undefined;
   mcpServerKeys?: ReadonlyMap<string, string>;
   resolveMcpServerName?: (nativeName: string) => string;
 }>): (raw: unknown) => boolean {
@@ -455,9 +462,12 @@ export function registerCodexAppServerInteractionHandlers(params: Readonly<{
       const host = readString(network?.host);
       const protocol = readString(network?.protocol);
       const networkDestination = host && protocol ? `${host} (${protocol})` : host;
+      const requireExplicitApproval = raw.kind === 'humanCommand' || network
+        || (params.readPermissionMode?.() === 'yolo' && await params.client.requiresManualCommandApproval?.());
       const result = await requestOwnedApproval(raw, {
         title: 'Allow Codex command execution?',
         nativeChoices,
+        ...(requireExplicitApproval ? { requireExplicitApproval: true } : {}),
         ...(reason ? { description: reason } : {}),
         toolName: 'Bash',
         toolCallId: readString(raw.itemId),

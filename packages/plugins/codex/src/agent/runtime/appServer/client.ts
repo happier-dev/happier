@@ -33,6 +33,8 @@ import { reconcileCodexResumeRolloutPath } from '../../auth/services/state/shari
 import { buildCodexUserMcpServerDisableOverrides } from './config/overrides.js';
 import { assertCodexToolRestrictionRuntimeSupported } from './client/toolRestriction.js';
 import { parseCodexCliStableVersion } from '../../cli/detect.js';
+import { isCodexAppServerDefinitiveMethodNotFoundError } from './compatibility.js';
+import { readRecord } from './wire/fields.js';
 import { createCodexRealtimeEnabledAppServerLaunchUnavailableError, projectCodexContinuationInitializeFailure, readCodexAppServerProbeFailureCode } from './startupFailure.js';
 export { isCodexRealtimeEnabledAppServerLaunchUnavailableError } from './startupFailure.js';
 export { resolveCodexHome } from '../../mcp/configServers.js';
@@ -78,6 +80,7 @@ export type DisposableCodexAppServerClient = CodexAppServerClient & Readonly<{
         requestedSqliteHome: string | null;
     }>;
     allowsAutoReview?: () => Promise<boolean>;
+    requiresManualCommandApproval?: () => Promise<boolean>;
     readRuntimeSqliteHome?: (options?: CodexAppServerRequestOptions) => Promise<string | undefined>;
     launchFeatures: Readonly<{
         realtimeConversationAdvertised?: boolean;
@@ -350,22 +353,44 @@ function wrapNativeCodexAppServerClient(
         for (const listener of [...exitListeners]) listener(settledExit);
     });
 
-    let autoReviewAllowed: Promise<boolean> | undefined;
+    const noRequirements = { autoReviewAllowed: true, requiresManualCommandApproval: false };
+    const unknownRequirements = { autoReviewAllowed: false, requiresManualCommandApproval: true };
+    let approvalRequirements: Promise<typeof noRequirements> | undefined;
+    const readApprovalRequirements = () => {
+        const method = 'configRequirements/read';
+        return approvalRequirements ??= client.request(method).then(response => {
+            const raw = readRecord(response)?.requirements;
+            if (raw === null) return noRequirements;
+            const requirements = readRecord(raw);
+            const reviewers = requirements?.allowedApprovalsReviewers;
+            const policies = requirements?.allowedApprovalPolicies;
+            if (!requirements
+                || (reviewers != null && !Array.isArray(reviewers))
+                || (policies != null && !Array.isArray(policies))) {
+                throw new Error('Unreadable Codex approval requirements');
+            }
+            return {
+                autoReviewAllowed: reviewers === null || (Array.isArray(reviewers) && reviewers.includes('auto_review')),
+                requiresManualCommandApproval: Array.isArray(policies) && !policies.includes('never'),
+            };
+        }).catch(error => {
+            if (isCodexAppServerDefinitiveMethodNotFoundError(error, method)) {
+                return { ...noRequirements, autoReviewAllowed: false };
+            }
+            approvalRequirements = undefined;
+            return unknownRequirements;
+        });
+    };
     const client: DisposableCodexAppServerClient = {
         launchFeatures,
         async allowsAutoReview() {
             // 0.124.0 documents the auto_review value and reports managed reviewer constraints.
             const version = parseCodexCliStableVersion(launchFeatures.nativeVersion ?? '');
             if (!version || (version.major === 0 && version.minor < 124)) return false;
-            autoReviewAllowed ??= client.request('configRequirements/read').then(response => {
-                if (!response || typeof response !== 'object' || !('requirements' in response)) return false;
-                const requirements = response.requirements;
-                if (requirements === null) return true;
-                if (!requirements || typeof requirements !== 'object') return false;
-                const allowed = 'allowedApprovalsReviewers' in requirements ? requirements.allowedApprovalsReviewers : undefined;
-                return allowed === null || (Array.isArray(allowed) && allowed.includes('auto_review'));
-            }, () => false);
-            return await autoReviewAllowed;
+            return (await readApprovalRequirements()).autoReviewAllowed;
+        },
+        async requiresManualCommandApproval() {
+            return (await readApprovalRequirements()).requiresManualCommandApproval;
         },
         onNativeEvent(observer) {
             nativeEventObservers.get(observer)?.();

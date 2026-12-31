@@ -121,6 +121,7 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
   collaborationModeListFailure?: Readonly<{ code: number; message: string }>;
   configuredModel?: string;
   configuredWorkspace?: Readonly<Record<string, unknown>>;
+  beforeConfigReadResponse?: () => Promise<void>;
   accountRead?: () => unknown | Promise<unknown>;
   rateLimitsRead?: () => unknown | Promise<unknown>;
   connectedAccountService?: Readonly<{ pluginId: string; localId: string }>;
@@ -133,9 +134,13 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
   nativeVersion?: string;
   advertisesRealtime?: boolean;
   providerBindingDeliveryMode?: AgentSessionOpenRequest['providerBindingDeliveryMode'];
-  configRequirements?: Readonly<{ allowedApprovalsReviewers: readonly string[] | null }>;
+  configRequirements?: Readonly<{
+    allowedApprovalsReviewers: readonly string[] | null;
+    allowedApprovalPolicies?: readonly string[] | null;
+  }>;
   initializeFailure?: Readonly<{ code: number; message: string }>;
   loginStartFailure?: Readonly<{ code: number; message: string }>;
+  reviewerUpdateFailure?: 'targetUnavailable' | 'methodNotFound' | 'rejected';
   threadStartFailure?: Readonly<{ code: number; message: string }>;
   threadOpenFailure?: (params: Readonly<Record<string, unknown>>) => Readonly<{ code: number; message: string }> | undefined;
   threadInjectFailure?: Readonly<{ code: number; message: string }>;
@@ -296,6 +301,7 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
       } else if (message.method === 'configRequirements/read') {
         result = { requirements: options.configRequirements ?? null };
       } else if (message.method === 'config/read') {
+        if (options.beforeConfigReadResponse) await options.beforeConfigReadResponse();
         result = { config: { ...(options.configuredModel ? { model: options.configuredModel } : {}), ...(options.configuredWorkspace ? { sandbox_workspace_write: options.configuredWorkspace } : {}), cli_auth_credentials_store: 'file', mcp_servers: options.nativeMcpServers ?? {}, features: { code_mode: { excluded_tool_namespaces: ['functions'] } } } };
       } else if (message.method === 'account/login/start') {
         error = options.loginStartFailure;
@@ -331,6 +337,14 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
         }
       } else if (message.method === 'thread/inject_items') {
         error = options.threadInjectFailure;
+      } else if (message.method === 'turn/settings/update') {
+        if (options.reviewerUpdateFailure === 'methodNotFound') {
+          error = { code: -32601, message: 'Method not found: turn/settings/update' };
+        } else if (options.reviewerUpdateFailure === 'rejected') {
+          error = { code: -32602, message: 'Reviewer update refused' };
+        } else {
+          result = { status: options.reviewerUpdateFailure ?? 'applied' };
+        }
       } else if (message.method === 'turn/start') {
         if (options.maxInputUnicodeCharacters !== undefined) {
           const actualChars = (Array.isArray(params.input) ? params.input : []).reduce<number>((total, item: unknown) => {

@@ -242,6 +242,7 @@ export class ProviderEnforcedPermissionHandler extends BasePermissionHandler {
     return resolveImmediateToolPermission({
       toolName, toolInput: input, context, facts,
       session: {
+        nativeSandboxOn: session.getMetadataSnapshot?.()?.nativeSandbox === 'on',
         readCallerSession: () => {
           const binding = session.getServerBinding?.();
           return binding ? { sessionId: session.sessionId, serverId: binding.serverId } : undefined;

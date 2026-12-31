@@ -551,7 +551,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
             ...(source.discussionAddressing ? { discussionAddressing: source.discussionAddressing } : {}),
             ...(source.actionRequestAttributionV1 ? { actionRequestAttributionV1: source.actionRequestAttributionV1 } : {}),
             ...(source.causalPermissionAuthority ? { causalPermissionAuthority: source.causalPermissionAuthority } : {}),
-            ...(source.followsSessionPolicy ? { followsSessionPolicy: true as const } : {}),
+            ...(admitted.followsSessionPolicy && source.followsSessionPolicy ? { followsSessionPolicy: true as const } : {}),
             ...(source.callerPermissionMode !== undefined ? { callerPermissionMode: source.callerPermissionMode } : {}),
         });
     };
@@ -835,6 +835,21 @@ export function createNativeAgentSessionOperations(params: Readonly<{
             retryable: true, retireLocalCustodyAfterDurableBlock: true });
         correlation.admissionAbortController?.abort(reason);
     };
+    const observeSteerAuthority = (correlation: NativeInputCorrelation, accepted: boolean): void => {
+        if (correlation.deliveryKind !== 'steer') return;
+        const authority = readActiveTurnAuthority();
+        if (!authority || authority.admitted.turnId !== correlation.turnId) return;
+        if (!accepted && correlation.followsSessionPolicy) return;
+        let admitted = authority.admitted;
+        if (!correlation.followsSessionPolicy && admitted.followsSessionPolicy) {
+            // Once limited input may be in the turn, a later owner steer cannot restore Session authority.
+            const { followsSessionPolicy: _followsSessionPolicy, ...limited } = admitted;
+            admitted = Object.freeze(limited);
+        }
+        const steered = { ...authority, admitted, ...(accepted ? { source: correlation } : {}) };
+        if (authority === continuationTurnAuthority) continuationTurnAuthority = steered;
+        else activeTurnAuthority = steered;
+    };
     const observeInputEvidence = (
         event: Extract<AgentSessionRuntimeEvent, {
             kind: 'input-accepted' | 'input-rejected' | 'input-custody-unknown' | 'input-delivery-failed';
@@ -848,6 +863,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
         if (acceptedInputIds.has(correlation.inputId) && event.kind !== 'input-delivery-failed') return;
         if (rejectedInputIds.has(correlation.inputId) && event.kind !== 'input-rejected') return;
         if (event.kind === 'input-custody-unknown' || event.kind === 'input-delivery-failed') {
+            observeSteerAuthority(correlation, false);
             uncertainInputIds.add(correlation.inputId);
             if (
                 activeTurnAuthority?.admitted.inputId
@@ -869,12 +885,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
             }
             if (!alreadyRejected && correlation.deliveryKind === 'newTurn') settleUnstartedTurn(correlation.inputId);
         } else if (event.kind === 'input-accepted' && correlation.deliveryKind === 'steer') {
-            const authority = readActiveTurnAuthority();
-            if (authority?.admitted.turnId === correlation.turnId) {
-                const steered = { ...authority, source: correlation };
-                if (authority === continuationTurnAuthority) continuationTurnAuthority = steered;
-                else activeTurnAuthority = steered;
-            }
+            observeSteerAuthority(correlation, true);
             inputCorrelations.delete(correlation.inputId);
             acceptedInputIds.delete(correlation.inputId);
             uncertainInputIds.delete(correlation.inputId);
@@ -2654,9 +2665,10 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                     ...request,
                     ...(meta?.[nativePendingVerifiedPresentWriter] === 'owner' ? { verifiedPresentOwner: true } : {}),
                     ...(meta?.steerTiming ? { steerTiming: meta.steerTiming } : {}),
-                });
+                }, correlation.followsSessionPolicy ? { followsSessionPolicy: true } : undefined);
             } catch (error) {
                 if (!acceptedInputIds.has(correlation.inputId) && !uncertainInputIds.has(correlation.inputId)) {
+                    observeSteerAuthority(correlation, false);
                     uncertainInputIds.add(correlation.inputId);
                     emitDeliveryOutcome({
                         type: 'input-custody-unknown',
@@ -2854,8 +2866,10 @@ export function createNativeAgentSessionOperations(params: Readonly<{
             if (nextConfiguration.snapshot.workspaceWrites === 'deny' && !supportsAgentWorkspaceWriteDenial(directFacets.capabilities)) {
                 return reportOutcome({ status: 'failed', reason: 'role_policy_unenforceable' }, 'role_policy_unenforceable');
             }
+            const witness = update.permissionMode === undefined ? null : readActiveTurnAdmissionWitness();
             const result = await directFacets.configuration.updateConfiguration(
                 nextConfiguration.request,
+                witness?.followsSessionPolicy ? { activeSessionPolicyTurnId: witness.turnId } : undefined,
             );
             if (result.status === 'applied' || result.status === 'deferred') {
                 configuration = nextConfiguration.snapshot;
