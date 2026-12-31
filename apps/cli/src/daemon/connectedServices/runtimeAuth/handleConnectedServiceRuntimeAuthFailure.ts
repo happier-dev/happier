@@ -372,7 +372,7 @@ export async function handleConnectedServiceRuntimeAuthFailure(input: Readonly<{
         observedProfileId: classification.profileId,
         retryAfterMs: classification.retryAfterMs,
         resetsAtMs: classification.resetsAtMs,
-        refusalObservedAtMs: classification.rejectedInput?.occurredAt
+        refusalObservedAtMs: (classification.kind === 'usage_limit' ? classification.rejectedInput?.occurredAt : undefined)
             ?? readUsageLimitIssueFailureAtMs(classification.runtimeIssueFingerprint),
         replayedFailureObservedAtMs: classification.replayedFailureObservedAtMs,
         usageLimitRecoveryStartedAtMs: classification.usageLimitRecoveryStartedAtMs,

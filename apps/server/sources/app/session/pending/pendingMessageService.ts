@@ -79,6 +79,7 @@ import type { PendingResetStartBindingV1, PendingResetStartReleaseRequestV1, Pen
 import { ApiTokenGrantV1Schema, type CallerInputConstraintsV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
 import { projectPendingDeliveryFailureRuntimeIssueV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import type { PendingMessageWithdrawOutcomeV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
+import { isSessionCredentialRefusal } from "@/app/session/turns/decideSessionTurnMutation";
 import type { PendingMessageRow, PendingMessageRowRaw } from "@/app/session/pending/mapPendingMessageRow";
 import { projectSessionMessageAccountActors, resolveSessionMessageAccountActor, SESSION_MESSAGE_ACTOR_PROFILE_BATCH_SIZE } from "@/app/session/messages/projectSessionMessageAccountActors";
 import { db, getActivePrismaRuntime } from "@/storage/db";
@@ -191,6 +192,7 @@ import { assertManagedWakeOriginCurrentInTx } from '@/app/machines/managed/manag
 import { readManagedSessionInputLifecycleInTx } from '@/app/machines/managed/managedWakeBinding';
 import { readManagedWakeForPendingReplayInTx } from '@/app/machines/managed/managedWakePlacement';
 import { ManagedMachineError, readManagedCurrentRequestId } from '@/app/machines/managed/managedRows';
+import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { TEAM_CREDENTIAL_SHARED_RECONNECT_CODE_V1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import { isPendingActivationTeamModelFailureReasonV1, type PendingActivationAuthorizationV1, type PendingActivationFailureDetailsV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import { SessionMessageReplyAdmissionV1Schema, SessionMessageReplyProgressV1Schema,
@@ -570,13 +572,15 @@ function projectPendingInputAccessFailure(status: Exclude<SessionAccessOperation
         : { ok: false, error: projectPendingSessionAccessError(status) } as const;
 }
 
-async function projectPendingMessageRows(reader: Tx, rows: readonly PendingMessageRowRaw[], isOwner: boolean): Promise<PendingMessageRow[]> {
+async function projectPendingMessageRows(
+    reader: Tx, rows: readonly PendingMessageRowRaw[], isOwner: boolean, recipientAccountId?: string,
+): Promise<PendingMessageRow[]> {
     const actors = await projectSessionMessageAccountActors(reader, rows.map((row) => ({
         messageRole: row.messageRole,
         inputAdmissionReceipt: row.inputAdmissionReceipt,
         authorAccountId: row.authorAccountId,
     })));
-    return rows.map((row, index) => mapPendingMessageRow(row, actors[index], isOwner));
+    return rows.map((row, index) => mapPendingMessageRow(row, actors[index], isOwner, recipientAccountId));
 }
 
 /** Only managed wake diagnostics and autonomous check-in roots need more than author profiles. */
@@ -592,14 +596,15 @@ export function needsPendingSessionHydration(rows: readonly PendingMessageRowRaw
 async function projectPendingSessionMessageRows(sessionId: string, actorAccountId: string, rows: readonly PendingMessageRowRaw[],
     authentication: SessionAccessAuthentication, isOwner: boolean): Promise<PendingMessageRow[]> {
     if (rows.length === 0) return [];
+    const recipientAccountId = authentication.sentByEmbedVisitor ? undefined : actorAccountId;
     if (!needsPendingSessionHydration(rows)) {
         // At most one actor per row. Keep a coherent snapshot for multi-batch profile reads.
-        return inReadSnapshot(tx => projectPendingMessageRows(tx, rows, isOwner), {
+        return inReadSnapshot(tx => projectPendingMessageRows(tx, rows, isOwner, recipientAccountId), {
             singleStatementRead: rows.length <= SESSION_MESSAGE_ACTOR_PROFILE_BATCH_SIZE,
         });
     }
     return inReadSnapshot(async tx => {
-        const pending = await projectPendingMessageRows(tx, rows, isOwner);
+        const pending = await projectPendingMessageRows(tx, rows, isOwner, recipientAccountId);
         const holds = await readPendingActivationHoldReasonsInTx(tx, { sessionId, actorAccountId, rows,
             forEmbedVisitor: authentication.sentByEmbedVisitor !== undefined });
         // A shared viewer can inspect Pending without seeing the owning Account's
@@ -925,7 +930,8 @@ export async function listPendingMessages(
                 }
                 return {
                     ok: true,
-                    pending: await projectPendingMessageRows(tx, [...queued, ...discarded] as PendingMessageRowRaw[], decision.access.level === 'owner'),
+                    pending: await projectPendingMessageRows(tx, [...queued, ...discarded] as PendingMessageRowRaw[], decision.access.level === 'owner',
+                        params.authentication.sentByEmbedVisitor ? undefined : actorUserId),
                     targetPendingState,
                 } as const;
             });
@@ -1563,6 +1569,8 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                     return { ok: false, error: 'invalid-params' } as const;
                 }
             }
+            const recipientAccountId = admission.kind === 'account' && !admission.authentication.sentByEmbedVisitor
+                ? actorUserId : undefined;
             const acknowledgesManagedActivation = admission.kind === 'account'
                 && access.access.level === 'owner' && targetExecutionRunId === null;
             let inputAdmissionReceipt = admission.kind === "account"
@@ -2069,7 +2077,7 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                                     ?? getActivePrismaRuntime().DbNull },
                         });
                         const state = await applyPendingSessionStateChange({ tx, sessionId });
-                        return { ok: true, didWrite: true, pending: (await projectPendingMessageRows(tx, [pending], access.access.level === 'owner'))[0]!, ...state } as const;
+                        return { ok: true, didWrite: true, pending: (await projectPendingMessageRows(tx, [pending], access.access.level === 'owner', recipientAccountId))[0]!, ...state } as const;
                     }
                 }
                 const existingPlainEqualityEvidence = existing.requestEqualityEvidenceV1 == null
@@ -2145,7 +2153,7 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                             ...pendingQueueCountChange(targetExecutionRunId, previous, { status: 'queued' }),
                             ...(position === undefined ? {} : { pendingQueueSeq: position }),
                         });
-                        return { ok: true, didWrite: true, pending: (await projectPendingMessageRows(tx, [pending], access.access.level === 'owner'))[0]!, ...state } as const;
+                        return { ok: true, didWrite: true, pending: (await projectPendingMessageRows(tx, [pending], access.access.level === 'owner', recipientAccountId))[0]!, ...state } as const;
                     }
                 }
                 if (existing.status === "discarded") {
@@ -2197,7 +2205,7 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                 return {
                     ok: true,
                     didWrite: false,
-                    pending: (await projectPendingMessageRows(tx, [pending], access.access.level === 'owner'))[0]!,
+                    pending: (await projectPendingMessageRows(tx, [pending], access.access.level === 'owner', recipientAccountId))[0]!,
                     pendingCount: session.pendingCount ?? 0,
                     pendingBlockedCount: session.pendingBlockedCount ?? 0,
                     pendingVersion: session.pendingVersion ?? 0,
@@ -2617,7 +2625,7 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
             return {
                 ok: true,
                 didWrite: true,
-                pending: (await projectPendingMessageRows(tx, [created], access.access.level === 'owner'))[0]!,
+                pending: (await projectPendingMessageRows(tx, [created], access.access.level === 'owner', recipientAccountId))[0]!,
                 pendingCount,
                 pendingBlockedCount,
                 pendingVersion,
@@ -3993,6 +4001,11 @@ export type UpdatePendingRequestedActionResult =
     | { ok: false; error: "transaction-unavailable"; retryAfterMs: number }
     | typeof pendingBrokerSignerUnavailable;
 
+function isPendingReconnectIssue(code: string | undefined): boolean {
+    return code === CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired
+        || code === TEAM_CREDENTIAL_SHARED_RECONNECT_CODE_V1;
+}
+
 export async function updatePendingRequestedAction(params: Readonly<{
     actorUserId: string;
     sessionId: string;
@@ -4121,7 +4134,7 @@ export async function updatePendingRequestedAction(params: Readonly<{
                 deliveryState: existing.deliveryState,
                 deliveryBlockedReason: existing.deliveryBlockedReason,
             })));
-        let matchedQuotaRefusal: SessionRuntimeIssueV1 | undefined;
+        let matchedRefusal: SessionRuntimeIssueV1 | undefined;
         if (params.expectedQuotaRefusalAtMs !== undefined) {
             const issue = SessionRuntimeIssueV1Schema.safeParse(existing.deliveryFailure).data;
             if (existing.authorAccountId !== actorUserId
@@ -4140,13 +4153,17 @@ export async function updatePendingRequestedAction(params: Readonly<{
                 if (!session) return { ok: false, error: "not-found" } as const;
                 return { ok: true, didUpdate: false, requestedAction: currentAction, ...session, recipientCursors: [] } as const;
             }
-            if (!canReplaceBlocked || currentAction.kind !== "enqueue"
+            const matchesRefusal = issue && (issue.source === "usage_limit"
+                ? currentAction.kind === "enqueue"
+                : (currentAction.kind === "enqueue" || currentAction.kind === "send_now")
+                    && isSessionCredentialRefusal(issue) && !isPendingReconnectIssue(issue.code));
+            if (!canReplaceBlocked || !issue || !matchesRefusal
                 || existing.deliveryBlockedReason !== "provider_rejected_before_acceptance"
-                || issue?.source !== "usage_limit" || issue.code === INPUT_STOPPED_BEFORE_READ
+                || issue.code === INPUT_STOPPED_BEFORE_READ
                 || issue.occurredAt !== params.expectedQuotaRefusalAtMs) {
                 return { ok: false, error: "action-conflict" } as const;
             }
-            matchedQuotaRefusal = issue;
+            matchedRefusal = issue;
         }
         if (!canReplaceQueued && !canReplaceBlocked) {
             return { ok: false, error: "action-conflict" } as const;
@@ -4266,10 +4283,14 @@ export async function updatePendingRequestedAction(params: Readonly<{
                         requestedActionResult.data,
                         nextUpdatedAt,
                         preserveRequestEqualityEvidence,
-                        retry !== undefined || (matchedQuotaRefusal
+                        retry !== undefined || (matchedRefusal
                             ? wasRefusedInputSentAgain(existing.requestedAction)
                             : isRefusedInputSentAgainByPerson(existing, params.authentication)),
                     ),
+                    // A later Send now that already waited can use the retained refusal and
+                    // this release's updatedAt to preserve the interrupted input's queue place.
+                    ...(targetExecutionRunId === null && isSessionCredentialRefusal(matchedRefusal)
+                        ? { deliveryFailure: existing.deliveryFailure ?? getActivePrismaRuntime().DbNull } : {}),
                     ...(retry ? {
                         requesterBootstrap: storeHomeCloudPendingRequester(retry.requester),
                         deliveryFailure: existing.deliveryFailure ?? getActivePrismaRuntime().DbNull,
@@ -4279,7 +4300,7 @@ export async function updatePendingRequestedAction(params: Readonly<{
             if (updatedCount !== 1) {
                 return { ok: false, error: "action-conflict" } as const;
             }
-            if (matchedQuotaRefusal) await reopenUnacceptedSessionInputReplyAfterRefusalInTx(tx, sessionId, localId, matchedQuotaRefusal);
+            if (matchedRefusal) await reopenUnacceptedSessionInputReplyAfterRefusalInTx(tx, sessionId, localId, matchedRefusal);
             const activationTarget = shouldArmActivation && activationAccess
                 ? await armPendingActivationAuthorizationInTx({
                     tx,
@@ -5379,21 +5400,29 @@ async function markPendingDeliveryRowsBlocked(
     };
 }
 
-/** Retain unread messages when the exact current quota refusal is explicitly stopped. */
-export async function holdUnreadPendingAfterQuotaStopInTx(tx: Tx, input: Readonly<{
+/** Retain unread messages when the exact current refusal is explicitly stopped. */
+export async function holdUnreadPendingAfterRefusalStopInTx(tx: Tx, input: Readonly<{
     sessionId: string;
+    turnId: string;
     changedByAccountId: string;
     observedAt: number;
 }>): Promise<void> {
     const { sessionId } = input;
     const queued = await tx.sessionPendingMessage.findMany({
         where: {
-            sessionId, status: 'queued', deliveryState: null, providerAction: null, turnStartWitnessId: null,
+            sessionId, status: 'queued', deliveryState: null, providerAction: null,
             targetExecutionRunId: null, messageRole: 'user',
+            OR: [{ turnStartWitnessId: null }, { turnStartWitnessId: input.turnId }],
         },
-        select: { localId: true, status: true, deliveryState: true, requestedAction: true },
+        select: {
+            localId: true, status: true, deliveryState: true, requestedAction: true,
+            turnStartWitnessId: true, deliveryFailure: true,
+        },
     });
     const waiting = queued.filter(row => !isHostSentLocalId(row.localId)
+        // The reopened input can still carry the start witness of this refused Turn.
+        && (row.turnStartWitnessId === null
+            || isSessionCredentialRefusal(SessionRuntimeIssueV1Schema.safeParse(row.deliveryFailure).data))
         && (row.requestedAction === null || PendingRequestedActionV1StoredSchema.safeParse(row.requestedAction).data?.kind === 'enqueue'));
     const blocked = await markPendingDeliveryRowsBlocked(tx, {
         sessionId,
@@ -6054,25 +6083,30 @@ export async function blockPendingDelivery(params: {
                 const exactQuotaStop = reason === PROVIDER_REJECTED_BEFORE_ACCEPTANCE
                     && params.runtimeIssueV1?.source === 'usage_limit'
                     && params.runtimeIssueV1.code === INPUT_STOPPED_BEFORE_READ;
-                if (exactQuotaStop) {
+                const exactReconnect = current.status === 'blocked' && current.reason === reason
+                    && reason === PROVIDER_REJECTED_BEFORE_ACCEPTANCE
+                    && isPendingReconnectIssue(params.runtimeIssueV1?.code);
+                const refinesRefusal = exactQuotaStop || exactReconnect;
+                if (refinesRefusal) {
                     const previous = SessionRuntimeIssueV1Schema.safeParse(existing.deliveryFailure).data;
                     const accepted = SessionMessageReplyProgressV1Schema.safeParse(existing.replyProgress).data?.acceptedTurnId;
                     if (targetExecutionRunId !== null || accepted || current.status !== 'blocked' || current.reason !== reason
-                        || previous?.source !== 'usage_limit' || previous.occurredAt !== params.runtimeIssueV1?.occurredAt) {
+                        || !previous || previous.occurredAt !== params.runtimeIssueV1?.occurredAt
+                        || (exactQuotaStop ? previous.source !== 'usage_limit' : !isSessionCredentialRefusal(previous))) {
                         return { ok: false, error: 'delivery-settlement-conflict' } as const;
                     }
-                    if (previous.code === INPUT_STOPPED_BEFORE_READ) {
+                    if (previous.code === params.runtimeIssueV1?.code) {
                         return { ok: true, ...(await readCurrentPendingMutationState(tx, sessionId)), didUpdate: false };
                     }
                 }
 
                 // A definite refusal ends an automatic input. Typed input keeps its place for the person.
-                const retireAutomaticInput = !exactQuotaStop && isHostSentLocalId(localId)
+                const retireAutomaticInput = !refinesRefusal && isHostSentLocalId(localId)
                     && (reason === "provider_rejected_before_acceptance" || reason === "provider_unavailable_before_acceptance");
                 const target = retireAutomaticInput ? { status: "discarded", reason } as const : { status: "blocked", reason } as const;
                 if (current.status === "discarded"
                     || (retireAutomaticInput && current.status === "blocked" && isPendingDeliveryProviderEffectPossibleV1(current))
-                    || (!exactQuotaStop && !isPendingDeliveryStatusTransitionAllowedV1(current, target))) {
+                    || (!refinesRefusal && !isPendingDeliveryStatusTransitionAllowedV1(current, target))) {
                     return { ok: true, ...(await readCurrentPendingMutationState(tx, sessionId)), didUpdate: false };
                 }
                 if (params.onlyIfUndispatched && (existing.status !== "queued"
@@ -6080,7 +6114,7 @@ export async function blockPendingDelivery(params: {
                         || existing.deliveryState === "blocked" && existing.deliveryBlockedReason === "host_retired_before_dispatch"))) {
                     return { ok: false, error: "delivery-settlement-conflict" } as const;
                 }
-                const alreadyBlocked = !exactQuotaStop && existing.deliveryState === "blocked" && existing.deliveryBlockedReason === reason;
+                const alreadyBlocked = !refinesRefusal && existing.deliveryState === "blocked" && existing.deliveryBlockedReason === reason;
                 if (alreadyBlocked && params.onlyIfUnclaimed) return { ok: false, error: "delivery-settlement-conflict" } as const;
                 if (!alreadyBlocked) {
                     const persisted = pendingDeliveryStatusToPersistence(target);
@@ -6105,7 +6139,7 @@ export async function blockPendingDelivery(params: {
                         },
                         data: {
                             ...persisted,
-                            ...(exactQuotaStop ? { updatedAt: new Date(Math.max(Date.now(), existing.updatedAt.getTime() + 1)) } : {}),
+                            ...(refinesRefusal ? { updatedAt: new Date(Math.max(Date.now(), existing.updatedAt.getTime() + 1)) } : {}),
                             ...(target.status === "discarded" ? { discardedAt: new Date() } : {}),
                             deliveryFailure: params.runtimeIssueV1
                                 ? projectSessionRuntimeIssueMetadataV1(params.runtimeIssueV1)
@@ -6116,7 +6150,7 @@ export async function blockPendingDelivery(params: {
                 }
                 const progress = SessionMessageReplyProgressV1Schema.safeParse(existing.replyProgress);
                 const definitiveRefusal = reason === 'provider_rejected_before_acceptance' || reason === 'team_access_removed';
-                if (!exactQuotaStop && reason !== 'delivery_outcome_uncertain' && (params.runtimeIssueV1 || definitiveRefusal)
+                if (!refinesRefusal && reason !== 'delivery_outcome_uncertain' && (params.runtimeIssueV1 || definitiveRefusal)
                     && progress.success
                     && (progress.data.workflow
                         ? localId === deriveWorkflowSessionInputLocalIdV2(progress.data.workflow)

@@ -5,6 +5,7 @@ import { teamReachAuthentication } from '@/app/session/access/sessionAccessAuthe
 import type { HomeCloudRequester } from '../cloud/homeCloudRequester';
 import { homeCloudPendingRequester, readHomeCloudPendingRequester } from './homeCloudPendingRequester';
 import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
+import { getActivePrismaRuntime } from '@/storage/db';
 import { decodeStoredSessionMessage } from "@/storage/sessionMessageContent";
 import { jsonPathEquals } from '@/storage/jsonPathFilter';
 import { isTransactionStorageError } from '@/storage/transactionErrors';
@@ -12,6 +13,7 @@ import { PENDING_TRANSACTION_RETRY_AFTER_MS } from './pendingTransactionRetry';
 import type { SessionRecipientCursor, SessionRecipientPublication } from "@/app/session/changeTracking/markSessionProjectionRecipientsChanged";
 import { pendingPublicationResult, type PendingPublicationFields } from "./pendingPublicationResult";
 import { activePendingMessageWhere, ordinaryPendingMessageWhere, readPendingCustodyDeliveryStatusesInTx, readPendingQueueCountsInTx } from "./pendingQueueVisibility";
+import { isSessionCredentialRefusal } from '@/app/session/turns/decideSessionTurnMutation';
 import { parseStoredSessionRuntimeIssue } from '@/app/session/turns/parseSessionTurnState';
 import type { PendingClaimCustody } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { acquireSessionAccountCursorLocksInTx } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
@@ -60,7 +62,7 @@ import { reconcilePendingActivationAuthorizationForRemovedRequestInTx } from "@/
 import { isSessionFollowReport } from '@/app/session/follow/sessionFollowRuleProgress';
 import { readStoredSessionInputAdmissionReceipt, readVerifiedSessionInputActorAccountId, isSessionInputTargetCurrentForPublisherInTx } from '@/app/session/messages/sessionInputAdmission';
 import { settleUnacceptedSessionInputReplyInTx } from '@/app/session/messages/sessionMessageReply';
-import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { SessionRuntimeIssueV1Schema, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { projectSessionRuntimeIssueMetadataV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
 import { readSessionProviderModelTeamCredentialBindingsInTx, validateExistingSessionTeamCredentialResourceInTx } from '@/app/teams/credentials/sessionBinding';
 import { deriveDiscussionFollowInputLocalIdV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
@@ -836,11 +838,15 @@ async function materializePendingTargetInTx(
             if (targetCandidates) {
                 pendingCandidates = visibleCandidates(targetCandidates);
             } else {
+                let releasedHead: { position: number; updatedAt: Date } | null = null;
                 const makeExactActionWhere = (actions: readonly { action: PendingRequestedActionV1; returnedSteer?: true }[]) => ({
                     ...candidateScope,
                     deliveryState: null,
                     OR: actions.map(({ action, returnedSteer }) => ({
                         ...(returnedSteer ? { deliveryBlockedReason: RETURNED_CONDITIONAL_STEER_REASON } : {}),
+                        ...(action.kind === 'send_now' && releasedHead ? { OR: [
+                            { position: { lte: releasedHead.position } }, { updatedAt: { gt: releasedHead.updatedAt } },
+                        ] } : {}),
                         AND: [
                             { requestedAction: jsonPathEquals(['kind'], action.kind) },
                             { requestedAction: jsonPathEquals(['v'], action.v) },
@@ -849,9 +855,23 @@ async function materializePendingTargetInTx(
                 });
                 const exactActions = readExactPendingProviderActions(foregroundState, explicitActionsOnly !== undefined);
                 let exactActionWhere = makeExactActionWhere(exactActions);
-                let earliestExact = await tx.sessionPendingMessage.findFirst({
+                const readEarliestExact = () => tx.sessionPendingMessage.findFirst({
                     where: exactActionWhere, orderBy: { position: 'asc' }, select: { position: true },
                 });
+                let earliestExact = await readEarliestExact();
+                if (earliestExact && ordinarySessionClaim && foregroundState === 'ready' && !explicitActionsOnly
+                    && (sessionBefore.pendingCount ?? 0) > 1) {
+                    const head = await tx.sessionPendingMessage.findFirst({
+                        where: { ...candidateScope, position: { lt: earliestExact.position }, deliveryState: null },
+                        orderBy: [{ position: 'asc' }, { localId: 'asc' }],
+                        select: { position: true, updatedAt: true, deliveryFailure: true },
+                    });
+                    if (head?.deliveryFailure && isSessionCredentialRefusal(SessionRuntimeIssueV1Schema.safeParse(head.deliveryFailure).data)) {
+                        releasedHead = head;
+                        exactActionWhere = makeExactActionWhere(exactActions);
+                        earliestExact = await readEarliestExact();
+                    }
+                }
                 if (!earliestExact && !explicitActionsOnly) {
                     const backgroundSteering = readBackgroundSteeringInvocation(foregroundState, deliveryTiming, readRuntimeActivity);
                     if (backgroundSteering) {
@@ -1150,6 +1170,8 @@ async function materializePendingTargetInTx(
                         deliveryBlockedReason: deliveringFields.deliveryBlockedReason,
                         discardedReason: deliveringFields.discardedReason,
                         providerAction,
+                        ...(nextPending.deliveryFailure && isSessionCredentialRefusal(SessionRuntimeIssueV1Schema.safeParse(nextPending.deliveryFailure).data)
+                            ? { deliveryFailure: getActivePrismaRuntime().DbNull } : {}),
                         ...(claimUpdatedAt ? { updatedAt: claimUpdatedAt } : {}),
                     },
                 });

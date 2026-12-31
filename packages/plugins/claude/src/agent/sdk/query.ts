@@ -4,6 +4,7 @@ import { STEER_REQUIRES_OWN_TURN } from '@happier-dev/plugin-sdk/agents/runtime'
 import { createClaudePromptSettlementTracker, type ClaudeSdkPromptTransportOutcome } from './promptSettlement.js';
 export type { ClaudeSdkPromptTransportOutcome } from './promptSettlement.js';
 import { readSessionHookSidechainAgentId } from '../hooks/sidechain.js';
+import { readClaudeSignInFailure } from '../auth/services/runtime/failure.js';
 import { buildClaudeSdkSessionHooks, CLAUDE_SDK_SESSION_HOOK_CALLBACK_ID } from '../hooks/settings.js';
 
 import { isPluginError, isRecord, PluginError, projectPluginFailureText, redactBugReportSensitiveText, trimBugReportTextToMaxBytes, type LoggerService } from '@happier-dev/plugin-sdk';
@@ -24,7 +25,7 @@ import { buildClaudeSettingSourcesArgs, resolveClaudeLaunchSettingsOverlayArgs }
 import { buildClaudePluginDirArgs } from '../runtime/pluginDirArgs.js';
 import { materializeClaudeStartupInstructions } from '../runtime/startupInstructions.js';
 
-type ReadSavedPrompts = (uuids: ReadonlySet<string>) => Promise<readonly string[]>;
+type ReadSavedPrompts = (uuids: ReadonlySet<string>) => Promise<readonly string[] | null>;
 
 export type ClaudeSdkExecResult = Readonly<{
     providerStopped?: true;
@@ -457,14 +458,7 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
 
     constructor(
         private readonly ctx: ClaudeSdkQueryContext,
-        private readonly config: Readonly<{
-            prompt: QueryPrompt;
-            options?: QueryOptions;
-            onInitialized?: (response: unknown) => void;
-            onMessageReceived?: (message: SDKMessage) => void;
-            onProcessExited?: (result: ClaudeSdkExecResult) => void;
-            onObservationLost?: (reason: 'query_disposed' | 'dispose_failed') => void;
-        }>,
+        private readonly config: Parameters<typeof query>[1],
     ) {
         this.promptTransportOutcome = new Promise((resolve) => {
             this.resolvePromptTransportOutcome = resolve;
@@ -828,11 +822,29 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
             async (result) => {
                 // Observable before cleanup settles: a retained idle query is never reused once its process exited.
                 this.exitResult = result;
+                const competingSignInWorkAtExit = this.config.hasCompetingSignInWork?.() ?? false;
                 const startupFailure = initializing;
                 // The transport can acknowledge before the Agent initializes its Session.
                 const clientStartup = startupFailure || this.sessionCredential.apiKeySource === 'pending';
                 await cleanup().catch(() => undefined);
                 const failure = formatProcessExitFailure(result, clientStartup, Boolean(options.resume));
+                if (failure && result.providerStopped && result.exitCode === 1 && !options.abort?.aborted
+                    && this.promptSubmissionClosed === null && !isClaudeResumeStateMissing(failure)) {
+                    const lastLine = redactStderr(result.stderr).split(/[\r\n]+/u).at(-1)?.trim();
+                    const refusal = readClaudeSignInFailure({ type: 'result', is_error: true, result: lastLine });
+                    if (refusal?.failureCause.httpStatus === 401) {
+                        Object.assign(failure, { failureCause: refusal.failureCause });
+                        // Read the native receipts before settling the still-unacknowledged input.
+                        const drained = await handle.client.closed.then(() => true, () => false);
+                        const readSaved = this.config.readSavedPrompts;
+                        const savedEvidenceAvailable = readSaved && await this.promptSettlement.acceptSavedPrompts(readSaved)
+                            .catch(() => false);
+                        if (drained && savedEvidenceAvailable && this.promptSubmissionClosed === null
+                            && !competingSignInWorkAtExit && !this.config.hasCompetingSignInWork?.()) {
+                            this.promptSettlement.rejectRefusedForeground(failure);
+                        }
+                    }
+                }
                 if (!(this.promptSubmissionClosed instanceof Promise)) {
                     this.closePromptSubmissions(failure ?? createClaudeSdkNoResultError(result));
                 }
@@ -1186,6 +1198,8 @@ export function query(
         prompt: QueryPrompt;
         options?: QueryOptions;
         onInitialized?: (response: unknown) => void;
+        readSavedPrompts?: ReadSavedPrompts;
+        hasCompetingSignInWork?: () => boolean;
         onMessageReceived?: (message: SDKMessage) => void;
         onProcessExited?: (result: ClaudeSdkExecResult) => void;
         onObservationLost?: (reason: 'query_disposed' | 'dispose_failed') => void;

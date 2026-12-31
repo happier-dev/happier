@@ -5,7 +5,6 @@ import type { ReadyAccountEncryptionTransitionFence } from '@/app/encryption/acc
 import { areAccountScopedWritesAllowedForFencedRow, readAccountScopedTargetWritesRejectionInTx } from '@/app/encryption/accountScopedWritePolicy';
 import { readSessionOwnerContentWrites } from '@/app/session/metadata/sessionOwnerContentWrites';
 import { ACCOUNT_DISPLAY_PROFILE_SELECT, type AccountDisplayProfileRow } from "@/app/account/profile/accountDisplayProfile";
-import { isSessionUsageLimitIssueCurrentV1 } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { publishSessionUsageLimitWaitInTx } from './metadata/sessionUsageLimitWait';
 import { createHash } from 'node:crypto';
 import { eventRouter } from '@/app/events/eventRouter';
@@ -48,7 +47,7 @@ import {
 import { sessionAccessGrantMutationCursorLockOptions } from "@/app/session/access/sessionAccessGrantService";
 import { acquireSessionAccessTransitionCursorLocksInTx } from "@/app/session/access/sessionAccessTransitionEffects";
 import { reconcileAutonomousExchangeAcceptedTurnInTx } from "@/app/session/pending/reconcileAutonomousExchangeAcceptedTurnInTx";
-import { holdUnreadPendingAfterQuotaStopInTx } from "@/app/session/pending/pendingMessageService";
+import { holdUnreadPendingAfterRefusalStopInTx } from "@/app/session/pending/pendingMessageService";
 import { observeCreateSessionMessageStage } from "@/app/monitoring/metrics/sessionWriteMetrics";
 import { db } from "@/storage/db";
 import { afterTx, inReadSnapshot, inTx, transactionResult, type TransactionResult, type Tx } from "@/storage/inTx";
@@ -120,7 +119,7 @@ import {
 import { isSessionTranscriptKeptOutsideHome, isSessionTranscriptWriteAuthorityAllowed } from "./sessionTranscriptMessageInsert";
 import { parseStoredSessionTurnFacts, parseStoredSessionTurnTranscriptAnchors } from "./turns/parseSessionTurnState";
 import { deriveSessionTurnTranscriptAnchorProjection } from "./turns/sessionTurnTranscriptAnchorProjection";
-import { decideSessionTurnMutation, resolveSessionTurnTerminalStatus } from "./turns/decideSessionTurnMutation";
+import { decideSessionTurnMutation, isSessionStopEligibleRefusal, resolveSessionTurnTerminalStatus } from "./turns/decideSessionTurnMutation";
 import {
     applySessionTranscriptPublicationCeilingToProjection,
     buildSessionMessagePublicationWhere,
@@ -4191,8 +4190,8 @@ async function applySessionTurnMutationWithOwnerAccessInTx(params: {
         }
         const { updatesRollbackFacet } = transition;
         if (transition.cancelsCurrentRefusal) {
-            await holdUnreadPendingAfterQuotaStopInTx(tx, {
-                sessionId, changedByAccountId: params.actorUserId, observedAt: params.turnMutation.observedAt,
+            await holdUnreadPendingAfterRefusalStopInTx(tx, {
+                sessionId, turnId: targetTurnId, changedByAccountId: params.actorUserId, observedAt: params.turnMutation.observedAt,
             });
         }
         const observedAt = toObservedAtBigInt(params.turnMutation.observedAt);
@@ -4560,7 +4559,7 @@ async function applySessionTurnMutationWithOwnerAccess(params: {
         : await operation();
 }
 
-/** Settle a current usage-limit failure for a Stop already admitted by the Session RPC owner. */
+/** Settle a current refused turn for a Stop already admitted by the Session RPC owner. */
 export async function applyUndeliveredSessionTurnStop(params: Readonly<{
     sessionId: string;
     ownerAccountId: string;
@@ -4574,7 +4573,7 @@ export async function applyUndeliveredSessionTurnStop(params: Readonly<{
             select: { latestTurnId: true, latestTurnStatus: true, lastRuntimeIssue: true },
         });
         if (session?.latestTurnStatus !== "failed" || !session.latestTurnId
-            || !isSessionUsageLimitIssueCurrentV1({ issue: parseStoredRuntimeIssue(session.lastRuntimeIssue) })) return null;
+            || !isSessionStopEligibleRefusal(parseStoredRuntimeIssue(session.lastRuntimeIssue))) return null;
         return await applySessionTurnMutationWithOwnerAccessInTx({
             tx,
             actorUserId: params.ownerAccountId,

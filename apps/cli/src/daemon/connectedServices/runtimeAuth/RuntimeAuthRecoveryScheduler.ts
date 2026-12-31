@@ -899,7 +899,7 @@ function readRuntimeAuthRecoveryTiming(
   return {
     classificationResetsAtMs: resetsAtMs,
     classificationRetryAfterMs: retryAfterMs,
-    classificationObservedAtMs: rejectedInput?.occurredAt
+    classificationObservedAtMs: (kind === 'usage_limit' ? rejectedInput?.occurredAt : undefined)
       ?? ((kind === 'usage_limit' || kind === 'auth_expired')
         ? readRuntimeAuthUsageLimitFailureAtMs(runtimeIssueFingerprint) : undefined)
       ?? intent.armedAtMs,
@@ -2852,7 +2852,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
     });
     const poolUsageLimit = classification.kind === 'usage_limit' && groupId !== null;
     const canContinueUsageLimitInput = poolUsageLimit || (classification.kind === 'usage_limit' && classification.quotaScope === 'account');
-    const inputLocalId = canContinueUsageLimitInput ? classification.rejectedInput?.localId ?? input.inputLocalId : undefined;
+    const inputLocalId = classification.rejectedInput?.localId ?? (canContinueUsageLimitInput ? input.inputLocalId : undefined);
     const inputKey = inputLocalId ? inputFailureKey({
       inputLocalId,
       failureOccurredAt: classification.rejectedInput?.occurredAt ?? readRuntimeAuthUsageLimitFailureAtMs(classification.runtimeIssueFingerprint),

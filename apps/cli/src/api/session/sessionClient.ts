@@ -7911,6 +7911,20 @@ export class ApiSessionClient extends EventEmitter {
         }
     }
 
+    /** Attach the recovery owner's final reason to the refused input already held by Home. */
+    async refinePendingCredentialRefusal(
+        outcome: Extract<SessionProviderInputOutcome, { kind: 'rejected_before_effect' }> & Readonly<{ occurredAt: number }>,
+        reconnectCode: string,
+        shared: boolean,
+    ): Promise<void> {
+        const issue = projectSessionProviderInputRuntimeIssue(outcome, outcome.occurredAt);
+        if (!issue) return;
+        await this.blockPendingProviderInputDeliveryByReason(outcome.localId, 'provider_rejected_before_acceptance',
+            undefined, this.socketAckAbortController.signal, {
+                ...issue, code: reconnectCode, source: shared ? 'team_credential' : issue.source,
+            });
+    }
+
     observeProviderInputSettlement(outcome: SessionProviderInputOutcome): Promise<boolean> {
         const localId = readPendingLocalId(outcome.localId);
         if (!localId || this.closed || !this.hasPendingProviderInput(localId)) return Promise.resolve(false);

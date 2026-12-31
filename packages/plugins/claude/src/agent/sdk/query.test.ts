@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { mkdtemp, readFile, rm, rmdir, stat, unlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rename, rm, rmdir, stat, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
@@ -12,6 +12,8 @@ import {
     type ClaudeSdkExecClientHandle,
     type ClaudeSdkJsonStreamClient,
 } from './query.js';
+import { createEventsFixture, createPluginContextFixture, createTerminalHostFixture } from '../runtime/engine.testkit.js';
+import { createClaudeAgentSdkResumeIdentityOwner } from '../runtime/remote/sdk/resumeIdentity.js';
 import type { SDKMessage } from './types.js';
 
 function createJsonStreamHandle() {
@@ -283,6 +285,99 @@ describe('Claude plugin SDK query', () => {
             expect(stream.written).not.toContainEqual(expect.objectContaining({ type: 'user' }));
         } finally { await running.dispose(); }
         expect(dispose).toHaveBeenCalledOnce();
+    });
+
+    it.each([
+        { receipt: 'none', direct: true, expected: 'rejected_before_effect' },
+        { receipt: 'stream', direct: true, expected: 'accepted' },
+        { receipt: 'saved image', direct: true, expected: 'accepted' },
+        { receipt: 'saved', direct: true, expected: 'accepted' },
+        { receipt: 'clean file', direct: true, expected: 'rejected_before_effect' },
+        { receipt: 'shortened', direct: true, expected: 'effect_may_have_occurred' },
+        { receipt: 'replaced', direct: true, expected: 'effect_may_have_occurred' },
+        { receipt: 'partial tail', direct: true, expected: 'effect_may_have_occurred' },
+        { receipt: 'background work', direct: true, expected: 'effect_may_have_occurred' },
+        { receipt: 'absent', direct: true, expected: 'effect_may_have_occurred' },
+        { receipt: 'read error', direct: true, expected: 'effect_may_have_occurred' },
+        { receipt: 'unpromoted', direct: true, expected: 'effect_may_have_occurred' },
+        { receipt: 'none', direct: false, expected: 'effect_may_have_occurred' },
+    ])('settles a 401 process exit after a successful turn ($receipt receipt, direct: $direct)', async ({ receipt, direct, expected }) => {
+        const stream = createJsonStreamHandle();
+        const { promise: closed, resolve: finishStream } = Promise.withResolvers<void>();
+        const { ctx } = createContextFixture({ ...stream, handle: { ...stream.handle, client: { ...stream.handle.client, closed } } });
+        const userRecord = (content: string) => stream.written.find((record): record is { uuid: string } =>
+            !!record && typeof record === 'object' && 'uuid' in record && typeof record.uuid === 'string'
+            && 'message' in record && JSON.stringify(record.message).includes(content));
+        const directory = await mkdtemp(join(tmpdir(), 'claude-saved-receipt-'));
+        const path = join(directory, 'native.jsonl');
+        const usesFile = ['saved image', 'saved', 'clean file', 'shortened', 'replaced', 'partial tail'].includes(receipt);
+        const firstRow = JSON.stringify({ type: 'user', uuid: 'first', sessionId: 'native',
+            message: { role: 'user', content: 'hello' } }) + '\n';
+        if (usesFile) await writeFile(path, '');
+        const owner = createClaudeAgentSdkResumeIdentityOwner({
+            ctx: createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service),
+            onProviderSessionId: () => {},
+            onTranscriptPromoted: async () => {},
+        });
+        if (usesFile) owner.recordSubmittedPrompt('hello');
+        await owner.observeSessionHook('native', {
+            hook_event_name: 'SessionStart', session_id: 'native', transcript_path: path,
+        });
+        const backgroundWork = { hasCompetingSignInWork: () => receipt === 'background work' };
+        const running = query(ctx, {
+            ...backgroundWork,
+            prompt: prompt(),
+            readSavedPrompts: receipt === 'absent' ? undefined : usesFile || receipt === 'unpromoted' ? owner.readSavedPrompts : async () => {
+                if (receipt === 'read error') throw new Error('read failed');
+                return [];
+            },
+        });
+        try {
+            await vi.waitFor(() => expect(userRecord('hello')).toBeDefined());
+            await stream.emit({ type: 'system', subtype: 'init', apiKeySource: 'ANTHROPIC_API_KEY' });
+            await stream.emit({ type: 'user', uuid: userRecord('hello')!.uuid });
+            await expect(running.promptTransportOutcome).resolves.toEqual({ kind: 'accepted' });
+            const answer = { type: 'result', subtype: 'success', is_error: false, result: 'First answer' } satisfies SDKMessage;
+            await stream.emit(answer);
+            expect(running.settleForegroundResult(answer)).toBe('complete');
+
+            if (usesFile) {
+                await owner.observeSessionHook('native', { hook_event_name: 'UserPromptSubmit', session_id: 'native', prompt: 'hello' });
+                await writeFile(path, firstRow);
+                await owner.settleCurrentCandidate();
+            }
+            const content = receipt === 'saved image' ? [
+                { type: 'text', text: 'Second prompt' },
+                { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'cGljdHVyZQ==' } },
+            ] satisfies Extract<SDKMessage, { type: 'user' }>['message']['content'] : 'Second prompt';
+            const pending = running.sendUserMessage(content);
+            await vi.waitFor(() => expect(userRecord('Second prompt')).toBeDefined());
+            const secondRow = JSON.stringify({
+                type: 'user', uuid: userRecord('Second prompt')!.uuid, sessionId: 'native',
+                message: { role: 'user', content },
+            });
+            if (receipt === 'unpromoted') await writeFile(path, secondRow + '\n');
+            if (receipt === 'saved' || receipt === 'saved image') await writeFile(path, firstRow + secondRow + '\n');
+            if (receipt === 'shortened') await writeFile(path, '');
+            if (receipt === 'partial tail') await writeFile(path, firstRow + secondRow.slice(0, -1));
+            if (receipt === 'replaced') {
+                await rename(path, path + '.old');
+                await writeFile(path, firstRow);
+            }
+            await stream.exitWith({ exitCode: 1, signal: null, ...(direct ? { providerStopped: true } : {}),
+                stderr: 'API Error: 401 Invalid API key.' });
+            if (receipt === 'stream') await stream.emit({ type: 'user', uuid: userRecord('Second prompt')!.uuid });
+            finishStream();
+
+            await expect(pending).resolves.toMatchObject(expected === 'rejected_before_effect'
+                ? { kind: expected, retryable: false,
+                    error: { failureCause: { phase: 'authentication', failureReason: 'authentication_required', httpStatus: 401 } } }
+                : { kind: expected });
+        } finally {
+            await running.dispose();
+            await owner.dispose();
+            await rm(directory, { recursive: true, force: true });
+        }
     });
 
     it.each(['Authentication failed', 'Native initialization refused'])('retains the failed initialization child diagnostic (%s)', async (tail) => {

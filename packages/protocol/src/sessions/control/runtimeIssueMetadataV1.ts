@@ -12,13 +12,17 @@ const PUBLIC_PROVIDER_ERROR_CODE = /^[A-Za-z0-9_-][A-Za-z0-9_.:-]{0,127}$/u;
 
 /** Shared readers can identify the service and the interruption without identifying its account. */
 export function projectSessionRuntimeIssueForRecipientV1<T extends SessionRuntimeIssueV1 | null | undefined>(
-  issue: T, isOwner: boolean,
+  issue: T, isOwner: boolean, isAffectedSender?: boolean,
 ): T extends SessionRuntimeIssueV1 ? SessionRuntimeIssueV1 | null : T;
 export function projectSessionRuntimeIssueForRecipientV1(
-  issue: SessionRuntimeIssueV1 | null | undefined, isOwner: boolean,
+  issue: SessionRuntimeIssueV1 | null | undefined, isOwner: boolean, isAffectedSender = false,
 ): SessionRuntimeIssueV1 | null | undefined {
   if (isOwner || !issue) return issue;
-  if (issue.code === TEAM_CREDENTIAL_SHARED_RECONNECT_CODE_V1) return null;
+  if (issue.code === TEAM_CREDENTIAL_SHARED_RECONNECT_CODE_V1) {
+    if (!isAffectedSender) return null;
+    const { v, scope, status, code, source, occurredAt } = issue;
+    return { v, scope, status, code, source, occurredAt };
+  }
   if (!issue.usageLimit) return issue;
   const {
     v, resetAtMs, retryAfterMs, quotaScope, recoverability, limitCategory,

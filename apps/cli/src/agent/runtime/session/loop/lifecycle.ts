@@ -101,6 +101,7 @@ import {
 import { reportConnectedServiceRuntimeAuthFailureToDaemon } from '@/daemon/connectedServices/runtimeAuth/reportConnectedServiceRuntimeAuthFailureToDaemon';
 import { readRuntimeAuthRecoveryDeferredRestartReason } from '@/daemon/connectedServices/runtimeAuth/resolveRuntimeAuthRecoveryResultDisposition';
 import { projectConnectedServiceRuntimeAuthRecoveryReport } from '@/daemon/connectedServices/runtimeAuth/projection/connectedServiceRuntimeAuthRecoverySessionEvent';
+import { readDirectTeamSignInResourceId } from '@/agent/runtime/sessionConnectedServicesBindingsEnv';
 import { HAPPIER_CONNECTED_SERVICE_ACCESS_ENDS_AT_MS_ENV_KEY, HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY, readConnectedServiceChildSelectionsFromEnv } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
 import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
 import { createSessionProviderInputConsumer, holdProviderInputForRecovery } from '@/agent/runtime/session/input/sessionProviderInputConsumer';
@@ -913,12 +914,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       const savedBindings = brokeredModel || (nativeSignInRefused && nativeModel && !teamModel)
         ? params.opts.launchControlMetadata?.connectedServices
         : null;
-      const directResourceIds = !teamModel && savedBindings ? new Set(declaredServiceIds.flatMap(serviceId => {
-        const binding = savedBindings.bindingsByServiceId[serviceId];
-        return binding?.source === 'team_resource' && binding.deliveryMode === 'direct' ? [binding.resourceId] : [];
-      })) : undefined;
-      const sharedSignInResourceId = teamModel?.resourceId
-        ?? (directResourceIds?.size === 1 ? directResourceIds.values().next().value : undefined);
+      const sharedSignInResourceId = teamModel?.resourceId ?? readDirectTeamSignInResourceId(savedBindings ?? null, declaredServiceIds);
       const usageLimit = initialIssue.usageLimit;
       const limitFailure = initialIssue.source === 'usage_limit' && usageLimit != null;
       let issue = initialIssue;

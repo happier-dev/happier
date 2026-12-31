@@ -10048,7 +10048,8 @@ export async function startDaemonSessionControlRuntime(
         let releasedInputLocalId: string | undefined;
         let pendingReleaseError: Error | undefined;
         const releaseRefusedInput = async (target: Readonly<{ activeProfileId?: string | null }>, signal?: AbortSignal): Promise<boolean> => {
-          if (!rejectedInput || !target.activeProfileId || target.activeProfileId === input.classification.profileId) return false;
+          if (!rejectedInput || !target.activeProfileId) return false;
+          if (input.classification.kind === 'usage_limit' && target.activeProfileId === input.classification.profileId) return false;
           await assertSessionAccountCurrent(input.sessionId, accountContext);
           const isCurrent = () => mayReleaseRefusedInput() && !signal?.aborted && !input.signal?.aborted;
           const released = await withSessionAccountHome(accountContext, () => releaseRefusedSessionInput({
@@ -10508,6 +10509,11 @@ export async function startDaemonSessionControlRuntime(
           },
         });
         if (pendingReleaseError) throw pendingReleaseError;
+        if (rejectedInput && outcome.status === 'recovery_action_required' && outcome.action.kind === 'reconnect_profile'
+          && trackedRecoverySession) {
+          // A person sending the exact refused input again uses normal runner replacement.
+          refusedNativeSignIns.add(trackedRecoverySession);
+        }
         const result = releasedInputLocalId ? { ...outcome, continuationLocalId: releasedInputLocalId } : outcome;
         if (
           isSupersededRuntimeAuthFailure({
@@ -17056,7 +17062,7 @@ export async function startDaemonSessionControlRuntime(
                   const sender = operation.witness.actionRequestAttributionV1;
                   const accountId = readSessionAccountId(trackedSession) ?? params.externalActionAccountId;
                   const requesterAccountId = sender?.requester?.accountId;
-                  if (!refusedNativeSignIns.has(trackedSession) || startsOnlyByItsPerson(trackedSession)
+                  if (!refusedNativeSignIns.has(trackedSession)
                     || sender?.fromAnotherPerson || !accountId || !requesterAccountId) return null;
                   if (operation.fromPendingInput !== (requesterAccountId === accountId ? true : 'editor')) return null;
 
@@ -17085,15 +17091,26 @@ export async function startDaemonSessionControlRuntime(
                   let signalSent = false;
                   // Reply once the receiving runner is waiting for this input to release
                   // foreground custody. The same attempt already owns the next queue boundary.
-                  const restart = requestSessionRunnerVersionRuntimeRefresh({
-                    sessionId, tracked: trackedSession, reason: 'version_runtime_refresh',
-                    requesterReason: DIRECT_SIGN_IN_REFUSED_RESTART, beforeSignal: context.signal,
-                    acknowledgeForegroundWait: () => {
-                      handedBackBeforeDispatch = true;
-                      foregroundWait.resolve(denial);
-                    },
-                    onSignaled: () => { signalSent = true; },
-                  });
+                  const acknowledgeForegroundWait = () => {
+                    handedBackBeforeDispatch = true;
+                    foregroundWait.resolve(denial);
+                  };
+                  const restart: ReturnType<typeof requestSessionRunnerVersionRuntimeRefresh> = startsOnlyByItsPerson(trackedSession)
+                    ? withScopedRunnerHeldAfterTurn(sessionId, trackedSession, context.signal ?? shutdownCancellationDomains.daemonWorkSignal,
+                      acknowledgeForegroundWait, async signal =>
+                        await keepScopedRunnerAccountChoice(sessionId, trackedSession, false, signal, async () => null))
+                      .then(result => {
+                        const receipt = SessionConnectedServiceAuthSwitchReceiptSchema.parse(result);
+                        return receipt.ok
+                          ? { signaled: true, completion: { ok: true } }
+                          : { signaled: false, completion: { ok: false, status: 'stop_failed' } };
+                      })
+                    : requestSessionRunnerVersionRuntimeRefresh({
+                      sessionId, tracked: trackedSession, reason: 'version_runtime_refresh',
+                      requesterReason: DIRECT_SIGN_IN_REFUSED_RESTART, beforeSignal: context.signal,
+                      acknowledgeForegroundWait,
+                      onSignaled: () => { signalSent = true; },
+                    });
                   const settled = restart.then(async (restarted): Promise<AgentRuntimeDaemonServiceResponseV1> => {
                     const completion = restarted.completion;
                     if (completion?.ok) return denial;
@@ -19227,6 +19244,12 @@ export async function startDaemonSessionControlRuntime(
                 resolvePinnedTeamPoolSourceMetadata: id => resolvePinnedTeamPoolSourceMetadata(accountContext, id),
               })),
             ),
+        }).then(authorization => {
+          if (authorization.status === 'scoped_access_ended' && classification?.rejectedInput) {
+            const tracked = findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), sessionId);
+            if (startsOnlyByItsPerson(tracked)) refusedNativeSignIns.add(tracked);
+          }
+          return authorization;
         }),
       resolveConnectedServiceRuntimeAuthResumePromptMode: async ({
         sessionId,

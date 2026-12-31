@@ -1,3 +1,4 @@
+import { isSessionCredentialRefusal } from "@/app/session/turns/decideSessionTurnMutation";
 import { TEAM_CREDENTIAL_SHARED_RECONNECT_CODE_V1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import { projectSessionRuntimeIssueForRecipientV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
 import { isPendingDeliveryProviderEffectPossibleV1, normalizePendingDeliveryStatusV1, PendingDeliveryFailureV1Schema, type PendingDeliveryFailureV1, type PendingDeliveryRecoveryV1, type PendingDeliveryStatusV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
@@ -121,7 +122,11 @@ export function readPendingMessageActionAndDeliveryStatus(
 ) {
     const requestedAction = row.requestedAction == null
         ? DEFAULT_PENDING_REQUESTED_ACTION_V1 : getStoredRequestedActionSchema().safeParse(row.requestedAction).data;
-    const storedDeliveryStatus = normalizePendingDeliveryStatusV1(row);
+    const normalized = normalizePendingDeliveryStatusV1(row);
+    // A released credential refusal remains stored until it is claimed, for queue ordering only.
+    const storedDeliveryStatus = normalized.status === "queued" && isSessionCredentialRefusal(normalized.runtimeIssueV1)
+        ? { status: "queued" as const }
+        : normalized;
     const deliveryStatus: PendingDeliveryStatusV1 = requestedAction === undefined && row.status !== "discarded"
         ? { status: "blocked", reason: "unsupported_action" } : storedDeliveryStatus;
     return { requestedAction, storedDeliveryStatus, deliveryStatus };
@@ -129,6 +134,7 @@ export function readPendingMessageActionAndDeliveryStatus(
 
 export function mapPendingMessageRow(
     row: PendingMessageRowRaw, accountActor: SessionMessageAccountActorV1 | null = null, isOwner = false,
+    recipientAccountId?: string,
 ): PendingMessageRow {
     const { requestedAction, storedDeliveryStatus, deliveryStatus } = readPendingMessageActionAndDeliveryStatus(row);
     const requestedActionMalformed = requestedAction === undefined;
@@ -144,12 +150,14 @@ export function mapPendingMessageRow(
             ? { code: 'resume_failed' }
             : (getDeliveryFailureSchema().safeParse(row.deliveryFailure).data ?? { code: 'resume_failed' }))
         : undefined;
+    const isAuthor = recipientAccountId !== undefined && recipientAccountId === row.authorAccountId;
     const cause = storedFailure?.errorDetail;
     const failure: PendingDeliveryFailureV1 | undefined = !isOwner
         && cause?.kind === 'launch_error' && cause.code === TEAM_CREDENTIAL_SHARED_RECONNECT_CODE_V1
-        ? { code: 'resume_failed' } : storedFailure;
+        ? { code: 'resume_failed', ...(isAuthor ? { errorDetail: { kind: cause.kind, code: cause.code } } : {}) }
+        : storedFailure;
     const issue = 'runtimeIssueV1' in deliveryStatus ? deliveryStatus.runtimeIssueV1 : undefined;
-    const recipientIssue = projectSessionRuntimeIssueForRecipientV1(issue, isOwner);
+    const recipientIssue = projectSessionRuntimeIssueForRecipientV1(issue, isOwner, isAuthor);
     return {
         localId: row.localId,
         ...(failure ? { failure } : {}),

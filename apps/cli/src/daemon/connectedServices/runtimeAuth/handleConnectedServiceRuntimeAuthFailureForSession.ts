@@ -1287,7 +1287,9 @@ export async function handleConnectedServiceRuntimeAuthFailureForSession(input: 
         credentialRevision: classification.expectedCredentialRevision ?? null,
         accessTokenFingerprint: classification.failingAccessTokenFingerprint ?? null,
         ...(refusedAtMs !== undefined ? { refusedAtMs } : {}),
-        ...(recoveryGroupId ? { poolGroupId: recoveryGroupId } : {}),
+        // An undated exact refusal identifies the admitted revision. The pool's
+        // time-based adoption hint is for reports with a native observation time.
+        ...(recoveryGroupId && (!classification.rejectedInput || refusedAtMs !== undefined) ? { poolGroupId: recoveryGroupId } : {}),
       },
     }) : null,
     onRefreshed: async (refresh, _scope, refreshedProfileId) => {

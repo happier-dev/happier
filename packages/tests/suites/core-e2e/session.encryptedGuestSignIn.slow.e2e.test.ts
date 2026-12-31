@@ -467,10 +467,11 @@ it.each(['full', 'restricted'] as const)('sends an encrypted guest message from 
   if (accessClass === 'restricted') expect(await holdsGuestSignIn()).toBe(false);
 });
 
-it('lends the reconnected guest sign-in on the next App Send after a vendor refusal', async () => {
-  const shared = await shareComputer('auth-refused-while-stale-key', undefined, { mode: 'e2ee' });
+it.each(['shared', 'own'] as const)('keeps the message available for resend when Claude exits on a vendor refusal (%s computer)', async computer => {
+  const ownComputer = computer === 'own';
+  const shared = await shareComputer('auth-refused-while-stale-key', undefined, { mode: 'e2ee', ...(ownComputer ? { ownComputer: true } : {}) });
   const { fixture, owner, guest, agent, machine } = shared;
-  await accept(owner, 'machines.access.grant.set', {
+  if (!ownComputer) await accept(owner, 'machines.access.grant.set', {
     ...machine.target, level: 'view', accessClass: 'restricted',
     principal: { kind: 'account', accountId: accountIdOf(guest) },
   });
@@ -481,9 +482,9 @@ it('lends the reconnected guest sign-in on the next App Send after a vendor refu
   await guest.withPersonActionClient(async (execute, compose, openSession) => {
     const { act, start } = guestCalls(execute, { ...shared, connectedServices });
     const sessionId = await start({ creationKey: randomUUID() }, true);
-    const page = await openSession(sessionId);
-    const refused = `refused-${randomUUID()}`;
-    const next = `next-${randomUUID()}`;
+    let page = await openSession(sessionId);
+    const warmup = `ACCEPT_BEFORE_KEY_REFUSAL_${randomUUID()}`;
+    const refused = `REFUSE_STALE_KEY_AND_EXIT_${randomUUID()}`;
     const send = async (message: string) => {
       expect(await compose(sessionId, message)).toMatchObject({ type: 'success' });
     };
@@ -500,42 +501,67 @@ it('lends the reconnected guest sign-in on the next App Send after a vendor refu
     const attempts = async () => (await readFakeClaudeLogEvents(agent.logPath))
       .filter(event => event.type === 'sdk_auth_refused' || event.type === 'sdk_auth_accepted');
     try {
-      await send(refused);
-      await waitFor(async () => (await attempts()).length > 0, {
-        timeoutMs: 65_000, context: 'Claude receives the first App Send',
+      await send(warmup);
+      const first = await waitForFakeClaudeUserText(agent.logPath, text => text.includes(warmup));
+      await waitFor(() => page.text().includes(fakeClaudeEchoResponseText(first)), {
+        timeoutMs: 65_000, context: 'the open Session answered once with the original key',
       });
-      const receivedRefusal = await attempts();
+
+      await send(refused);
+      await waitFor(async () => (await attempts()).some(event => event.type === 'sdk_auth_refused'), {
+        timeoutMs: 65_000, context: 'Claude receives the next App Send and exits on a vendor refusal',
+      });
+      const receivedRefusal = (await attempts()).filter(event => event.type === 'sdk_auth_refused');
       expect(receivedRefusal).toEqual([expect.objectContaining({ type: 'sdk_auth_refused', userText: expect.stringContaining(refused) })]);
       await expectVendorSignIn(receivedRefusal[0]!.invocationId, oldKey);
-      await waitFor(() => {
-        const transcript = page.text();
-        return transcript.includes('connected-service-runtime-auth-recovery') && transcript.includes('provider_access_withdrawn');
-      }, { timeoutMs: 65_000, context: 'the open Session receives the terminal lent sign-in refusal' }).catch(async error => {
-        const transcript = await act('session.transcript.get', { sessionId, includeEvents: true, includeRaw: true });
-        const observed = transcript && typeof transcript === 'object' && 'items' in transcript && Array.isArray(transcript.items)
-          ? transcript.items.map(item => ({
-              kind: item.kind, rawKind: item.raw?.content?.type, event: item.raw?.content?.data?.type,
-              issue: item.raw?.meta?.runtimeIssueV1?.code, failureCause: item.raw?.meta?.runtimeIssueV1?.failureCause?.failureReason,
-            }))
-          : [];
-        throw new Error(`${error.message}. Committed transcript evidence ${JSON.stringify(observed)}. Session status ${JSON.stringify(await page.status())}.`);
+      const readPending = async () => (await listPendingQueueV2({
+        baseUrl: fixture.server.baseUrl, token: guest.auth.token, sessionId,
+      })).data.pending ?? [];
+      await waitFor(async () => (await readPending()).some(row =>
+        'deliveryStatus' in row && row.deliveryStatus?.status === 'blocked'
+        && row.deliveryStatus.runtimeIssueV1?.code === 'connected_service_credential_reconnect_required'), {
+        timeoutMs: 65_000, context: 'credential recovery leaves the exact Pending input blocked for reconnect',
       });
+      const pending = await readPending();
+      const refusedDelivery = expect.objectContaining({
+        localId: expect.any(String),
+        deliveryStatus: expect.objectContaining({
+          status: 'blocked', reason: 'provider_rejected_before_acceptance',
+          runtimeIssueV1: expect.objectContaining({
+            code: 'connected_service_credential_reconnect_required',
+            failureCause: expect.objectContaining({ httpStatus: 401, failureReason: 'authentication_required' }),
+          }),
+        }),
+      });
+      expect(pending).toEqual([refusedDelivery]);
+      const localId = pending[0]!.localId;
+      expect((await attempts()).filter(event => String(event.userText).includes(refused))).toEqual(receivedRefusal);
       const previousGrants = grantWrites().length;
-      expect(previousGrants).toBeGreaterThan(0);
+      if (!ownComputer) expect(previousGrants).toBeGreaterThan(0);
 
       await reconnect(newKey);
-      await send(next);
-      const delivered = await waitForFakeClaudeUserText(agent.logPath, text => text.includes(next), { timeoutMs: 65_000 });
-      await waitFor(() => page.text().includes(fakeClaudeEchoResponseText(delivered)), {
-        timeoutMs: 65_000, context: 'the same Session answers the next App Send',
-      });
-      expect(grantWrites().length).toBe(previousGrants + 1);
-      const received = await attempts();
+      page.close();
+      page = await openSession(sessionId);
+      await act('session.open', { sessionId, intent: 'resume' });
+      const afterRetry = await readPending();
+      expect(afterRetry.find(row => row.localId === localId)).toEqual(refusedDelivery);
+      expect((await attempts()).filter(event => String(event.userText).includes(refused))).toEqual(receivedRefusal);
+
+      await act('session.pending.sendNow', { sessionId, localId, deliveryIntent: 'interrupt_and_send' });
+      await waitFor(async () => {
+        const accepted = (await attempts()).find(event => event.type === 'sdk_auth_accepted' && String(event.userText).includes(refused));
+        return !!accepted && page.text().includes(fakeClaudeEchoResponseText(String(accepted.userText)));
+      }, { timeoutMs: 65_000, context: 'the same Session answers the original message with the renewed key' });
+      expect((await readPending()).some(row => row.localId === localId)).toBe(false);
+      const received = (await attempts()).filter(event => String(event.userText).includes(refused));
       expect(received).toEqual([
         ...receivedRefusal,
-        expect.objectContaining({ type: 'sdk_auth_accepted', sessionId: receivedRefusal[0]!.sessionId, userText: expect.stringContaining(next) }),
+        expect.objectContaining({ type: 'sdk_auth_accepted', sessionId: receivedRefusal[0]!.sessionId }),
       ]);
       await expectVendorSignIn(received[1]!.invocationId, newKey);
+      const renewedAnswer = fakeClaudeEchoResponseText(String(received[1]!.userText));
+      expect(Object.values(JSON.parse(page.text())).filter(message => JSON.stringify(message).includes(renewedAnswer))).toHaveLength(1);
+      if (!ownComputer) expect(grantWrites().length).toBeGreaterThan(previousGrants);
     } finally {
       page.close();
     }

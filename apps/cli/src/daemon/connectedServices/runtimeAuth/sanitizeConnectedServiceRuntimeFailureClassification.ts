@@ -187,7 +187,7 @@ export function sanitizeConnectedServiceRuntimeFailureClassification(
   const rejectedInput = isRecord(value.rejectedInput) ? value.rejectedInput : null;
   const rejectedLocalId = readPendingLocalId(rejectedInput?.localId);
   const refusalTime = rejectedInput?.occurredAt;
-  if (value.rejectedInput !== undefined && (kind !== 'usage_limit' || !rejectedLocalId
+  if (value.rejectedInput !== undefined && ((kind !== 'usage_limit' && kind !== 'auth_expired' && kind !== 'refresh_failed') || !rejectedLocalId
     || typeof refusalTime !== 'number' || !Number.isSafeInteger(refusalTime) || refusalTime < 0)) return null;
 
   return {
@@ -249,32 +249,35 @@ export function classifySelectedConnectedServiceRuntimeFailure(
   diagnostic: unknown,
   selections: Iterable<ConnectedServiceFailureSelection>,
   agentServiceIds: readonly ConnectedAccountServiceKey[],
-  options?: Readonly<{ allowScopedSignInRefusal?: boolean }>,
+  options?: Readonly<{ allowScopedSignInRefusal?: boolean; refusedInput?: true }>,
 ): ConnectedServiceRuntimeFailureClassification | null {
   const declared = readConnectedServiceRuntimeFailureFromDiagnostic(diagnostic);
   if (!isRecord(diagnostic) || !isRecord(diagnostic.details)) return declared;
 
   const details = diagnostic.details;
-  const cause = options?.allowScopedSignInRefusal ? readSessionRuntimeFailureCause(diagnostic) : null;
+  const cause = options?.allowScopedSignInRefusal || options?.refusedInput ? readSessionRuntimeFailureCause(diagnostic) : null;
   const providerAccessWithdrawn = cause?.phase === 'authentication' && cause.failureReason === 'authentication_required';
-  const declaredProfileRefusal = declared?.kind === 'auth_expired' && declared.groupId === null;
+  const declaredSignInRefusal = declared?.kind === 'auth_expired' && (options?.refusedInput || declared.groupId === null);
   if (cause?.httpStatus === 401
-    && (declared ? declaredProfileRefusal && providerAccessWithdrawn
-      : cause.phase === 'authentication' || agentServiceIds.length === 1)) {
-    // The catalog may offer several sign-in methods. Bind the refusal only to
-    // the admitted profile, preserving any exact identity in the provider report.
+    && (declared ? declaredSignInRefusal && providerAccessWithdrawn
+      : options?.refusedInput ? providerAccessWithdrawn : cause.phase === 'authentication' || agentServiceIds.length === 1)) {
+    // Bind exact refusal evidence to the account that served the request.
     const [selection, ambiguous] = Array.from(selections).filter(entry =>
       agentServiceIds.includes(entry.serviceId) && (!declared || declared.serviceId === entry.serviceId));
-    if (selection?.kind === 'profile' && !ambiguous
-      && (declared?.profileId == null || declared.profileId === selection.profileId)
+    const profileId = selection?.kind === 'group' ? selection.activeProfileId : selection?.profileId;
+    const groupId = selection?.kind === 'group' ? selection.groupId : null;
+    if (selection && profileId && !ambiguous && (selection.kind === 'profile' || options?.refusedInput)
+      && (declared?.profileId == null || declared.profileId === profileId)
+      && (declared?.groupId == null || declared.groupId === groupId)
       && (declared?.expectedCredentialRevision == null || declared.expectedCredentialRevision === selection.credentialRevision)) {
       return sanitizeConnectedServiceRuntimeFailureClassification({
         ...declared,
         kind: 'auth_expired',
         limitCategory: 'auth_invalid',
         serviceId: selection.serviceId,
-        profileId: selection.profileId,
-        groupId: null,
+        profileId,
+        groupId,
+        ...(selection.kind === 'group' ? { groupGeneration: selection.generation } : {}),
         expectedCredentialRevision: selection.credentialRevision,
         source: 'structured_provider_error',
         ...(providerAccessWithdrawn ? { providerAccessWithdrawn: true } : {}),

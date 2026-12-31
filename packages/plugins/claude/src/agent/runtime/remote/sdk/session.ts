@@ -417,7 +417,7 @@ function projectPromptTransportOutcome(outcome: ClaudeSdkPromptTransportOutcome)
     const reason = sanitizeProviderErrorPreview(outcome.error.message) ?? 'Claude SDK prompt transport failed.';
     const startupFailure = readClaudeSdkStartupFailure(outcome.error);
     const failureCause = projectSessionRuntimeFailureCause(outcome.error, startupFailure ? 'client_start' : 'turn_start', 'agent.turn');
-    if (outcome.kind === 'rejected_before_effect' && outcome.code) {
+    if (outcome.kind === 'rejected_before_effect' && (outcome.code || outcome.retryable === false)) {
         return { kind: outcome.kind, reason, code: outcome.code, retryable: outcome.retryable, failureCause };
     }
     return startupFailure?.code === CLAUDE_RESUME_STATE_MISSING_CODE
@@ -1913,6 +1913,8 @@ export function createClaudeAgentSdkTurnOperations(
         let hasInitializeCatalog = false;
         const turnQuery = queryWithContext(params.queryContext ?? params.ctx.agentRuntime.exec, {
             ...config,
+            readSavedPrompts: resumeIdentityOwner?.readSavedPrompts,
+            hasCompetingSignInWork: () => providerActivityLedger.hasUnsettledProviderTasks(turnQuery),
             onInitialized(response) {
                 if (!readTurnId || !isRecord(response) || !Array.isArray(response.commands)) return;
                 hasInitializeCatalog = true;
@@ -2592,18 +2594,22 @@ export function createClaudeAgentSdkTurnOperations(
             code: string,
         ): void => {
             const startupFailure = readClaudeSdkStartupFailure(error);
+            const failureCause = projectSessionRuntimeFailureCause(error, startupFailure ? 'client_start' : 'turn', 'agent.turn');
+            const authRefusal = failureCause?.phase === 'authentication' && failureCause.failureReason === 'authentication_required';
+            const observedAt = Date.now();
             publishTerminal(ClaudeProviderEventSchema.parse({
                 sessionId: readRuntimeEventSessionId(),
-                emittedAtMs: Date.now(),
+                emittedAtMs: observedAt,
                 kind: 'turn-failed',
                 turnId: turnId ?? 'claude-agent-sdk-turn',
                 issue: buildClaudeSessionRuntimeIssue({
                     code: startupFailure?.code ?? code,
-                    source,
-                    occurredAt: Date.now(),
+                    source: authRefusal ? 'auth_error' : source,
+                    // The Turn records when Happier saw the exit. Receipt evidence carries no native time.
+                    occurredAt: observedAt,
                     agentId: 'claude',
                     sanitizedPreview: sanitizeProviderErrorPreview(error.message),
-                    failureCause: projectSessionRuntimeFailureCause(error, startupFailure ? 'client_start' : 'turn', 'agent.turn'),
+                    failureCause,
                 }),
             }));
         };
@@ -3798,6 +3804,9 @@ export function createClaudeAgentSdkTurnOperations(
                                 code: outcome.code ?? 'claude_sdk_prompt_rejected_before_transport',
                                 severity: 'error',
                                 ...(message ? { message } : {}),
+                                ...(outcome.failureCause?.failureReason === 'authentication_required' ? {
+                                    details: { v: 1, source: 'auth_error', occurredAt: null, failureCause: outcome.failureCause },
+                                } : {}),
                             },
                             retryable: outcome.retryable ?? true,
                         });
@@ -3897,8 +3906,9 @@ export function createClaudeAgentSdkTurnOperations(
                         publishTransportOutcome(outcome, nativeUserMessageId);
                         return outcome;
                     }
-                    if (outcome.kind === 'rejected_before_effect' && outcome.code === 'input_stopped_before_read') {
-                        // The person stopped Claude while this message was waiting behind another turn.
+                    if (outcome.kind === 'rejected_before_effect'
+                        && (outcome.code === 'input_stopped_before_read' || outcome.retryable === false)) {
+                        // Keep a stopped message or a definitive provider refusal available to the caller.
                         if (pendingSubmission === submission) pendingSubmission = null;
                         turnInFlight = selfStartedTurn !== null;
                         publishSteerAvailability();

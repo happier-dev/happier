@@ -89,14 +89,25 @@ export function createClaudePromptSettlementTracker() {
             latestSubmittedUuid = uuid;
         },
         settleSubmission,
-        async acceptSavedPrompts(readSaved: (uuids: ReadonlySet<string>) => Promise<readonly string[]>): Promise<void> {
+        async acceptSavedPrompts(readSaved: (uuids: ReadonlySet<string>) => Promise<readonly string[] | null>): Promise<boolean> {
             // A started command may reach the vendor before Claude saves the user row for resume.
             const unresolved = new Set<string>();
             for (const [uuid, pending] of pendingAcknowledgements) {
                 if (!pending.queued) unresolved.add(uuid);
             }
-            if (!unresolved.size) return;
-            for (const uuid of await readSaved(unresolved)) settleSubmission(uuid, { kind: 'accepted' });
+            if (!unresolved.size) return false;
+            const saved = await readSaved(unresolved);
+            if (saved === null) return false;
+            for (const uuid of saved) settleSubmission(uuid, { kind: 'accepted' });
+            return true;
+        },
+        rejectRefusedForeground(error: Error): void {
+            // An uncorrelated exit cannot refuse a queued or concurrent submission.
+            if (latestSubmittedUuid === null || submitted.size !== 1) return;
+            const pending = pendingAcknowledgements.get(latestSubmittedUuid);
+            if (pending && !pending.queued) {
+                settleSubmission(latestSubmittedUuid, { kind: 'rejected_before_effect', error, retryable: false });
+            }
         },
         settlePending(error: Error, quotaStreamDrained = false): void {
             for (const [uuid, pending] of pendingAcknowledgements) {

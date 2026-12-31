@@ -802,6 +802,25 @@ async function runSdkStreamUntilEof() {
       await waitForRuntimeContinuityReleaseFile();
     }
 
+    if (scenario === 'auth-refused-while-stale-key' && promptText.includes('REFUSE_STALE_KEY_AND_EXIT_')
+        && !/^sk-ant-synthetic-renewed-/u.test(process.env.ANTHROPIC_API_KEY ?? '')) {
+      safeAppendJsonl(logPath, { type: 'sdk_auth_refused', invocationId, sessionId,
+        userText: readSubmittedPromptText(msg) ?? promptText, ts: Date.now() });
+      process.stderr.write('API Error: 401 Invalid API key.\n', () => process.exit(1));
+      return;
+    }
+
+    if (scenario === 'auth-exit-before-receipt') {
+      const inference = await fetch(process.env.HAPPIER_E2E_FAKE_CLAUDE_INFERENCE_URL, {
+        method: 'POST',
+        body: JSON.stringify({ accessToken: readNativeOauthAccessToken(), userText: readSubmittedPromptText(msg) ?? promptText }),
+      });
+      if (inference.status === 401) {
+        process.stderr.write('API Error: 401 OAuth token has expired.\n', () => process.exit(1));
+        return;
+      }
+    }
+
     // Custody is acknowledged before UserPromptSubmit can await the host's
     // accepted Turn publication. Generation and the user replay stay after the hook.
     const submittedUuid = msg && msg.type === 'user' && typeof msg.uuid === 'string' && msg.uuid ? msg.uuid : null;
@@ -1030,7 +1049,8 @@ async function runSdkStreamUntilEof() {
     }
 
     if (scenario === 'auth-refused-while-stale-key') {
-      const refused = !/^sk-ant-synthetic-renewed-/u.test(process.env.ANTHROPIC_API_KEY ?? '');
+      const refused = !submittedPrompt.includes('ACCEPT_BEFORE_KEY_REFUSAL_')
+        && !/^sk-ant-synthetic-renewed-/u.test(process.env.ANTHROPIC_API_KEY ?? '');
       safeAppendJsonl(logPath, { type: refused ? 'sdk_auth_refused' : 'sdk_auth_accepted', invocationId, sessionId, userText: submittedPrompt, ts: now });
       if (refused) {
         const text = 'API Error: 401 Invalid API key.';

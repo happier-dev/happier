@@ -1,4 +1,5 @@
-import { open } from 'node:fs/promises';
+import type { Stats } from 'node:fs';
+import { open, stat } from 'node:fs/promises';
 import type {
     AgentTranscriptFileFollowHandle,
     AgentTranscriptFileFollowService,
@@ -31,6 +32,7 @@ type ActiveTranscriptCandidate = {
     evidence: TranscriptEvidence[];
     invalidated: boolean;
     promoted: boolean;
+    receiptBaseline: Stats | null;
     promotionInFlight: Promise<void> | null;
     promotionRefused: boolean;
     promotionRetryRequested: boolean;
@@ -47,7 +49,7 @@ export type ClaudeAgentSdkResumeIdentityPromotion = Readonly<{
 export type ClaudeAgentSdkResumeIdentityOwner = Readonly<{
     recordSubmittedPrompt(prompt: string): void;
     settleCurrentCandidate(): Promise<void>;
-    readSavedPrompts(uuids: ReadonlySet<string>): Promise<readonly string[]>;
+    readSavedPrompts(uuids: ReadonlySet<string>): Promise<readonly string[] | null>;
     observeSessionHook(
         providerSessionId: string,
         payload: Readonly<Record<string, unknown>>,
@@ -102,8 +104,12 @@ function readTranscriptPath(payload: Readonly<Record<string, unknown>>): string 
     return snakeCase ?? camelCase;
 }
 
+function isPrimaryUserRow(row: Readonly<Record<string, unknown>>): boolean {
+    return row.type === 'user' && row.isSidechain !== true && row.isMeta !== true;
+}
+
 function readUserPromptText(row: Readonly<Record<string, unknown>>): string | null {
-    if (row.type !== 'user' || row.isSidechain === true || row.isMeta === true) return null;
+    if (!isPrimaryUserRow(row)) return null;
     const message = row.message;
     if (!message || typeof message !== 'object' || Array.isArray(message)) return null;
     const content = (message as Readonly<Record<string, unknown>>).content;
@@ -117,6 +123,15 @@ function readUserPromptText(row: Readonly<Record<string, unknown>>): string | nu
         parts.push(record.text);
     }
     return parts.length > 0 ? parts.join('') : null;
+}
+
+function isSameTranscriptFile(left: Stats, right: Stats): boolean {
+    return left.dev === right.dev && left.ino === right.ino;
+}
+
+function isSameTranscriptVersion(left: Stats, right: Stats): boolean {
+    return isSameTranscriptFile(left, right) && left.size === right.size
+        && left.mtimeMs === right.mtimeMs && left.ctimeMs === right.ctimeMs;
 }
 
 function parseJsonRecord(line: string): Readonly<Record<string, unknown>> | null {
@@ -183,7 +198,7 @@ export function createClaudeAgentSdkResumeIdentityOwner(params: Readonly<{
         return {
             providerSessionId, transcriptPath, evidence: [], invalidated: false, promoted: false,
             promotionInFlight: null, promotionRefused: false, promotionRetryRequested: false,
-            followHandle: null, proofReadFailure: null,
+            followHandle: null, proofReadFailure: null, receiptBaseline: null,
         };
     }
 
@@ -219,6 +234,7 @@ export function createClaudeAgentSdkResumeIdentityOwner(params: Readonly<{
         candidate.promotionRetryRequested = false;
 
         const promotion = (async () => {
+            const receiptBaseline = followOwnedPrompt ? null : stat(candidate.transcriptPath).catch(() => null);
             try {
                 await params.onTranscriptPromoted({
                     providerSessionId: candidate.providerSessionId,
@@ -243,7 +259,9 @@ export function createClaudeAgentSdkResumeIdentityOwner(params: Readonly<{
                 }
                 throw error;
             }
-            if (activeCandidate !== candidate || candidate.invalidated) return;
+            const baseline = receiptBaseline && await receiptBaseline;
+            if (disposed || activeCandidate !== candidate || candidate.invalidated) return;
+            candidate.receiptBaseline = baseline;
             candidate.promoted = true;
             dropIntentsAcceptedFor(candidate);
             const followHandle = candidate.followHandle;
@@ -485,23 +503,35 @@ export function createClaudeAgentSdkResumeIdentityOwner(params: Readonly<{
         async readSavedPrompts(uuids) {
             const candidate = activeCandidate;
             // A member's proof only permits the host's owned prompt reader.
-            if (followOwnedPrompt || !candidate?.promoted || candidate.invalidated) return [];
-            const saved = new Set<string>();
+            const baseline = candidate?.receiptBaseline;
+            if (followOwnedPrompt || !candidate?.promoted || candidate.invalidated || !baseline) return null;
             const file = await open(candidate.transcriptPath, 'r');
             try {
+                const before = await file.stat();
+                if (!isSameTranscriptFile(baseline, before) || before.size < baseline.size || before.size === 0) return null;
+                const end = Buffer.alloc(1);
+                const { bytesRead } = await file.read(end, 0, end.length, before.size - 1);
+                if (bytesRead !== 1 || end[0] !== 0x0a) return null;
+
+                const saved = new Set<string>();
                 for await (const line of file.readLines()) {
+                    if (!line.trim()) continue;
                     const row = parseJsonRecord(line);
-                    if (row && typeof row.uuid === 'string' && uuids.has(row.uuid)
-                        && readProviderSessionId(undefined, row) === candidate.providerSessionId
-                        && readUserPromptText(row) !== null) {
+                    if (!row) return null;
+                    if (typeof row.uuid === 'string' && uuids.has(row.uuid) && isPrimaryUserRow(row)
+                        && readProviderSessionId(undefined, row) === candidate.providerSessionId) {
                         saved.add(row.uuid);
-                        if (saved.size === uuids.size) break;
                     }
                 }
+                // Compare the opened file and the current path after the full read.
+                const current = await stat(candidate.transcriptPath);
+                if (disposed || activeCandidate !== candidate || candidate.invalidated
+                    || !isSameTranscriptVersion(before, current)) return null;
+                candidate.receiptBaseline = current;
+                return [...saved];
             } finally {
                 await file.close();
             }
-            return activeCandidate === candidate && !candidate.invalidated ? [...saved] : [];
         },
         async settleCurrentCandidate() {
             while (!disposed) {

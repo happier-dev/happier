@@ -11,6 +11,16 @@ type Refusal = Readonly<{
     decision: SessionTurnMutationDecisionV1;
 }>;
 
+export function isSessionCredentialRefusal(issue: SessionRuntimeIssueV1 | null | undefined): boolean {
+    return issue?.failureCause?.phase === 'authentication'
+        && issue.failureCause.httpStatus === 401
+        && issue.failureCause.failureReason === 'authentication_required';
+}
+
+export function isSessionStopEligibleRefusal(issue: SessionRuntimeIssueV1 | null): boolean {
+    return isSessionUsageLimitIssueCurrentV1({ issue }) || isSessionCredentialRefusal(issue);
+}
+
 function isTerminal(status: string): boolean {
     return status === 'completed' || status === 'cancelled' || status === 'failed' || status === 'waiting';
 }
@@ -59,9 +69,9 @@ export async function decideSessionTurnMutation(params: Readonly<{
         && (isExplicitStop || params.archiveWaitingTurn === true);
     // A refusal and a person's Stop can reach Home in either order. The Stop
     // settles the exact current turn, so a late refusal cannot make it current again.
-    const cancelsCurrentRefusal = isExplicitStop && currentTurn?.status === 'failed'
-        && targetTurnId === latestTurnId
-        && isSessionUsageLimitIssueCurrentV1({ issue: params.readCurrentTurnIssue() });
+    const currentRefusal = isExplicitStop && currentTurn?.status === 'failed' && targetTurnId === latestTurnId
+        ? params.readCurrentTurnIssue() : null;
+    const cancelsCurrentRefusal = isSessionStopEligibleRefusal(currentRefusal);
     // Late anchors may annotate a cancelled turn without reopening its lifecycle.
     const appendsCancelledTurnAnchors = currentTurn?.status === 'cancelled' && mutation.action === 'append_transcript_anchors';
     if (currentTurn && isTerminal(currentTurn.status)

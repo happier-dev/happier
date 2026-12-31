@@ -7,8 +7,10 @@ import { REQUESTER_ADMITTED_FACTS_UNAVAILABLE } from '@/agent/runtime/session/pr
 import { unavailableWidgetMentions } from '@/agent/runtime/turns/resolveWidgetMentionReferences';
 import { resolvePermissionModeForQueueingUserMessage } from '@/agent/runtime/permissions/modeFromUserMessage';
 import { areConnectedAccountSessionModelRefsEqual, createPersonalSessionModelSelection, isSessionModelRefSourceBound, SessionModelSelectionSchema, readSessionModelSelectionProviderConnectionId, sessionModelSelectionV2TeamBindingIntent, type SessionModelRef, type ConnectedAccountSessionModelRefV2, type SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
+import { isRecord } from '@happier-dev/protocol/common/records';
 import { createProviderErrorV1, ProviderErrorCodeV1Schema } from '@happier-dev/protocol/providers/errors';
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
+import { readDirectTeamSignInResourceId } from '@/agent/runtime/sessionConnectedServicesBindingsEnv';
 import { teamCredentialRefusalCodeV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import { resolveSessionMcpNativeLaunchMaterial } from '@/mcp/runtime/sessionMcpNativeLaunchMaterial';
 import { resolveAgentLaunchNativeHomeDirectory } from '@/daemon/agentIsolation/agentLaunchNativeHome';
@@ -2706,14 +2708,25 @@ async function runHostedSessionRuntime(
       if (!markerRetirement) return;
       const admitted = readAppliedConnectedAccount();
       const selections = new Map(readConnectedServiceChildSelectionsFromEnv(sessionEnvironment));
+      const activeTarget = modelTransitionCoordinator?.readActiveTarget();
+      const nativeSignIn = !activeTarget || activeTarget.selection.providerConnectionId === null;
+      const launched = admitted && selections.get(admitted.serviceId);
+      const issued = admitted && launched && launched.kind === admitted.kind
+        && (launched.kind === 'group' && admitted.kind === 'group'
+          ? launched.groupId === admitted.groupId && launched.activeProfileId === admitted.activeProfileId
+          : launched.kind === 'profile' && admitted.kind === 'profile' && launched.profileId === admitted.profileId)
+        ? launched : admitted;
+      const serviceIds = readDeclaredCatalogConnectedAccountServiceIds(agentToolCapabilities);
       const classification = classifySelectedConnectedServiceRuntimeFailure(
         outcome.diagnostic,
-        admitted ? [admitted, ...Array.from(selections.values()).filter(selection => selection.serviceId !== admitted.serviceId)]
+        issued ? [issued, ...Array.from(selections.values()).filter(selection => selection.serviceId !== issued.serviceId)]
           : selections.values(),
-        readDeclaredCatalogConnectedAccountServiceIds(agentToolCapabilities),
+        serviceIds,
+        issued || nativeSignIn ? { refusedInput: true } : undefined,
       );
-      if (classification?.kind !== 'usage_limit' || classification.quotaScope !== 'account' || !classification.profileId
-        || classification.connectedServiceRecovery === 'unavailable') return;
+      if (!classification?.profileId || classification.connectedServiceRecovery === 'unavailable'
+        || (classification.kind !== 'auth_expired'
+          && (classification.kind !== 'usage_limit' || classification.quotaScope !== 'account'))) return;
       const signal = readHostTurnAbortSignal?.() ?? startupRegistrationLifetime.signal;
       const clear = inputConsumer
         ? holdProviderInputForRecovery(inputConsumer, {
@@ -2722,6 +2735,11 @@ async function runHostedSessionRuntime(
             epochId: `${outcome.localId}:${outcome.occurredAt}`,
           })
         : undefined;
+      const refusedSession = session;
+      const shared = Boolean(activeTarget?.readAppliedTeamCredentialModel?.() || (nativeSignIn && readDirectTeamSignInResourceId(
+        runtimeOpts.launchControlMetadata.connectedServices,
+        serviceIds,
+      )));
       return retired => {
         if (!retired) {
           clear?.();
@@ -2731,12 +2749,19 @@ async function runHostedSessionRuntime(
         void (async () => {
           await markerRetirement;
           const { reportConnectedServiceRuntimeAuthFailureToDaemon } = await import('@/daemon/connectedServices/runtimeAuth/reportConnectedServiceRuntimeAuthFailureToDaemon');
-          await reportConnectedServiceRuntimeAuthFailureToDaemon({
+          const report = await reportConnectedServiceRuntimeAuthFailureToDaemon({
             sessionId,
             signal,
             resumePromptMode: 'off',
             classification: { ...classification, rejectedInput: { localId: outcome.localId, occurredAt: outcome.occurredAt } },
           });
+          const reconnect = CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired;
+          const scopedEnded = isRecord(report.result) && report.result.status === 'scoped_access_ended';
+          if (report.statusCode === 'recovery_action_reconnect_profile'
+            || (scopedEnded && report.projection?.transcriptEvent?.diagnostic?.code === reconnect)) {
+            await refusedSession.refinePendingCredentialRefusal(outcome,
+              shared ? teamCredentialRefusalCodeV1(reconnect) : reconnect, shared);
+          }
         })().catch(() => logger.warn('[connected-services] Refused-input recovery reporting could not complete')).finally(() => clear?.());
       };
     },
