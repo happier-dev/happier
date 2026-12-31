@@ -1,15 +1,19 @@
 import * as React from 'react';
+import { useShallow } from 'zustand/react/shallow';
 
 import { useVoiceLevelSourceActivity } from '@/components/voice/surface/useVoiceLevelSourceActive';
 import { resolveVoiceSurfaceState } from '@/components/voice/surface/resolveVoiceSurfaceState';
+import type { Settings } from '@/sync/domains/settings/settings';
 import { voiceSettingsParse } from '@/sync/domains/settings/voiceSettings';
-import { useSetting } from '@/sync/domains/state/storage';
-import { useVoiceSessionSnapshot } from '@/voice/session/voiceSession';
+import { useSettingsSelector } from '@/sync/store/hooks';
+import { getVoiceSessionSnapshot, subscribeToVoiceSessionSnapshot } from '@/voice/session/voiceSessionStore';
 import { resolveVoicePresentedProviderId } from '@/voice/settings/resolveVoiceProviderId';
 
 import { resolveVoiceEnergyState } from './resolveVoiceEnergyState';
 import { resolveVoiceEnergyRuntimeActivation } from './resolveVoiceEnergyRuntimeActivation';
 import { VoiceEnergyProvider } from './useVoiceEnergy';
+
+const VOICE_SETTING_KEYS = ['voice'] as const;
 
 const VoiceInputSourceActivityContext = React.createContext(false);
 
@@ -42,8 +46,22 @@ export function useVoiceInputSourceActive(): boolean {
 export function VoiceEnergyAppProvider(props: Readonly<{
     children: React.ReactNode;
 }>): React.ReactElement {
-    const voice: unknown = useSetting('voice');
-    const snapshot = useVoiceSessionSnapshot();
+    const readVisualSnapshot = useShallow((_state: void) => {
+        const current = getVoiceSessionSnapshot();
+        return {
+            adapterId: current.adapterId,
+            status: current.status,
+            mode: current.mode,
+            errorPresentation: current.errorPresentation,
+            presentationState: current.presentationState,
+            inputHeld: current.inputHeld,
+        };
+    });
+    const snapshot = React.useSyncExternalStore(
+        subscribeToVoiceSessionSnapshot,
+        readVisualSnapshot,
+        readVisualSnapshot,
+    );
     /*
      * The microphone's *lifecycle*, not its amplitude: this hook re-renders only
      * when a capture source opens or closes — a handful of times per
@@ -54,9 +72,9 @@ export function VoiceEnergyAppProvider(props: Readonly<{
     const inputSourceActive = sourceActivity.inputSourceActive;
 
     /*
-     * The canonical resolver, memoized on the setting's identity and the running attempt's
-     * adapter: it walks the provider registry and projects the provider's settings envelope,
-     * which is far too much work to repeat on an unrelated render.
+     * The canonical resolver, projected inside `useSettingsSelector` to its
+     * primitive provider id so unrelated `voice.*` setting edits never re-render
+     * this root provider.
      *
      * The attempt is part of the key because the light must follow the provider that is
      * actually running. Selecting Off (or another provider) mid-attempt only chooses the next
@@ -64,10 +82,14 @@ export function VoiceEnergyAppProvider(props: Readonly<{
      * was still open.
      */
     const attemptAdapterId = snapshot.adapterId;
-    const providerId = React.useMemo(
-        () => resolveVoicePresentedProviderId({ adapterId: attemptAdapterId }, voiceSettingsParse(voice)),
-        [attemptAdapterId, voice],
+    const selectPresentedProviderId = React.useCallback(
+        (settings: Settings) => resolveVoicePresentedProviderId(
+            { adapterId: attemptAdapterId },
+            voiceSettingsParse(settings.voice),
+        ),
+        [attemptAdapterId],
     );
+    const providerId = useSettingsSelector(selectPresentedProviderId, VOICE_SETTING_KEYS);
 
     /*
      * The same canonical projection Horizon and the floating attempt control
