@@ -108,7 +108,7 @@ it.each(['ready', 'retired', 'unavailable'] as const)('settles presentation only
     } finally { controller.abort(); }
 });
 
-it('follows a moved window, ignores a caret outside the pointer, and retires when content scrolls under it', async () => {
+it.each(['before', 'after'] as const)('retires when same-size content scrolls %s guidance opens', async scroll => {
     const { invoke, controller, presentation } = fixture();
     const marks = createVoicePictureMarks(controller.signal);
     const target = { kind: 'window', displayId: 'main', windowId: 'window', pid: 12 } as const;
@@ -127,7 +127,9 @@ it('follows a moved window, ignores a caret outside the pointer, and retires whe
     marks.present(picture);
     marks.update(picture, 'voice', [{ id: 'arrow', kind: 'arrow', color: 'blue', size: 'm', from: { x: 20, y: 30 }, to: { x: 40, y: 50 } }]);
     let emitFrame: ((pixels?: readonly (readonly [number, number])[]) => void) | undefined;
-    const subscribeFrames: VoiceVisualComputerFrameSubscription = (receive, _signal, selectRegion) => {
+    const subscribeFrames = (...[receive, _signal, selectRegion, heldUri]: [
+        ...Parameters<VoiceVisualComputerFrameSubscription>, heldUri?: string,
+    ]) => {
         emitFrame = (pixels = []) => {
             const { x, y, width, height } = selectRegion({ width: 300, height: 200 });
             const rgba = new Uint8Array(width * height * 4);
@@ -136,7 +138,8 @@ it('follows a moved window, ignores a caret outside the pointer, and retires whe
             }
             receive({ status: 'frame', rgba, width, height });
         };
-        emitFrame();
+        if (heldUri === picture.uri) emitFrame();
+        emitFrame(scroll === 'before' ? [[35, 40]] : []);
         return () => { emitFrame = undefined; };
     };
     let bounds = { x: 80, y: 40, width: 300, height: 200 };
@@ -157,6 +160,11 @@ it('follows a moved window, ignores a caret outside the pointer, and retires whe
     if (!shown.ok) throw new Error('Expected to open guidance');
 
     try {
+        if (scroll === 'before') {
+            expect(shown.point({ pictureKey: picture.id, point: { x: 30, y: 40 } })).toBe(false);
+            await expect(shown.done).resolves.toEqual({ code: 'picture_retired' });
+            return;
+        }
         expect(invoke).toHaveBeenCalledWith('desktop_native_overlay_open', { ...presentation, bounds: [80, 660, 300, 200] });
         emitFrame?.([[200, 150]]);
         bounds = { ...bounds, x: -120, y: 110 };

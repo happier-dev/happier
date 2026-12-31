@@ -166,6 +166,32 @@ it('uses the person\'s crop or marks when selecting a region', () => {
     expect(readHeldRegion({ v: 1, image, crop: { x: 2, y: 0, width: 2, height: 2 }, marks: [] })).toEqual({ x: 2, y: 0, width: 2, height: 2 });
 });
 
+it.each([
+    { x: -3, y: 0, width: 2, height: 2 },
+    { x: 4, y: 0, width: 2, height: 2 },
+    { x: 0, y: -3, width: 2, height: 2 },
+    { x: 0, y: 2, width: 2, height: 2 },
+])('refuses a marked area outside the picture (%j)', rect => {
+    const { binding } = heldComputer(rect);
+    expect(createComputerRegionWatchSource(binding, frameFeed().subscribe)).toBeNull();
+});
+
+it('watches only the part of a marked area that overlaps the picture', () => {
+    const { binding } = heldComputer({ x: 2, y: -1, width: 3, height: 2 });
+    const feed = frameFeed();
+    const source = createComputerRegionWatchSource(binding, feed.subscribe);
+    expect(source?.area).toBe('marked_region');
+    const receive = vi.fn();
+    const stop = source!.subscribe(receive, binding.signal);
+    try {
+        feed.deliver(frame());
+        feed.deliver(frame(1, 6, 7));
+        expect(receive.mock.calls).toEqual([[{ status: 'observing' }]]);
+        feed.deliver(frame(1, 2, 6, 7));
+        expect(receive.mock.lastCall).toEqual([{ status: 'changed' }]);
+    } finally { stop?.(); }
+});
+
 it('alerts on a change inside the marked region only, with no work for unchanged frames or movement outside it', () => {
     const { binding } = heldComputer({ x: 0, y: 0, width: 2, height: 2 });
     const publish = vi.fn();

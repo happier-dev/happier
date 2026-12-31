@@ -43,10 +43,10 @@ type ComputerFrameSource = Readonly<{
 }>;
 
 /** Decode one frame at a time; the latest waiting frame replaces the previous one. */
-function subscribeComputerFrames(source: ComputerFrameSource): VoiceVisualComputerFrameSubscription {
-    return (receive, signal, selectRegion) => {
-        let last: string | undefined;
-        let waiting: string | undefined;
+function subscribeComputerFrames(source: ComputerFrameSource) {
+    return (...[receive, signal, selectRegion, heldUri]: [...Parameters<VoiceVisualComputerFrameSubscription>, heldUri?: string]) => {
+        let last = heldUri;
+        let waiting = heldUri;
         let decoding = false;
         let closed = false;
         const stopped = () => closed || signal.aborted;
@@ -80,6 +80,8 @@ function subscribeComputerFrames(source: ComputerFrameSource): VoiceVisualComput
             waiting = url;
             if (!decoding) void drain();
         };
+        // Decode the held region before any live image can replace the waiting frame.
+        if (waiting) void drain();
         const unsubscribe = source.subscribe(onPicture);
         onPicture();
         return () => {

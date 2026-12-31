@@ -228,7 +228,9 @@ function readSharedBrowserObservation(
     const sessionAttachment = delivery === 'session_attachment';
     const flatten = sessionAttachment || concealment === 'blur' || (localVoice && !!concealment);
     const sentToConnection = delivery === 'reconnect' ? undefined : sentDrawings;
-    const marked = draft && (draft.document.crop || draft.document.marks.length) && !sentToConnection?.has(draft.document) ? draft : null;
+    // A drawing goes once, then the live page. A covered one never gives way to it, so it goes with every question.
+    const marked = draft && (draft.document.crop || draft.document.marks.length)
+        && ((snapshot && concealment) || !sentToConnection?.has(draft.document)) ? draft : null;
     const heldGuidance = draft && sentDrawings && held?.readGuidance(draft);
     const guidance = heldGuidance && (marked || !sentToConnection?.has(heldGuidance)) ? heldGuidance : null;
     if (!marked && !guidance && (!snapshot || concealment)) return null;
@@ -1175,10 +1177,12 @@ export async function registerVoiceVisualFeature(
             if (addressed && (initial?.picture.id !== addressed.captureId || initial.person.crop)) return null;
             const annotated = !!(initial?.person.marks.length || initial?.person.crop || initial?.voice.marks.length);
             if ((!capture && !initial?.picture.uri) || (requireMarks && !annotated)) return null;
-            const reuse = !!initial && (!capture || feature.shouldReuseComputerPicture(initial.person, true));
+            const reuse = !!initial && (!capture || feature.shouldReuseComputerPicture(initial.person,
+                delivery === 'reconnect' || !selection.marks.isDrawingAnswered()));
             // A replacement connection has never received the still-shared drawing.
             const sentToConnection = delivery === 'reconnect' ? undefined : sentDrawings;
-            if (once && initial && reuse && sentToConnection?.has(initial)) return null;
+            // With a picture for every question, a drawing that stays goes with each: Voice keeps no earlier picture.
+            if (once && !capture && initial && sentToConnection?.has(initial)) return null;
             let drawing: typeof initial = null;
             let disclosed: typeof initial = null;
             const isCurrent = () => !privateEntry.aborted && !selection.signal.aborted
@@ -1187,7 +1191,11 @@ export async function registerVoiceVisualFeature(
                 label,
                 signal: selection.signal,
                 isCurrent,
-                ...(once ? { didSendImage: () => { if (drawing) sentDrawings.add(drawing); } } : {}),
+                ...(once ? { didSendImage() {
+                    if (!drawing) return;
+                    sentDrawings.add(drawing);
+                    selection.marks.didSendDrawing(drawing.person);
+                } } : {}),
                 async readImage(signal) {
                     if (signal.aborted || selection.signal.aborted || privateEntry.aborted) return null;
                     let held = initial;

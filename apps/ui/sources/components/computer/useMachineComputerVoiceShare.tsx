@@ -75,6 +75,11 @@ export function useMachineComputerVoiceShare(input: Readonly<{
         setEditing(false);
         setPending(false);
     }, [active]);
+    React.useLayoutEffect(() => {
+        if (!active || !editing) return;
+        active.marks.setPersonDrawing(true);
+        return () => active.marks.setPersonDrawing(false);
+    }, [active, editing]);
     const subscribe = active?.marks.subscribe ?? noSubscription;
     const readMarks = active?.marks.read ?? readNoComputerShare;
     const marks = React.useSyncExternalStore(subscribe, readMarks, readMarks);
@@ -85,7 +90,6 @@ export function useMachineComputerVoiceShare(input: Readonly<{
     const region = React.useSyncExternalStore(regionWatch?.subscribe ?? noSubscription, readRegion, readRegion);
     const readWatchStream = () => active && regionWatch ? regionWatch.readStream(active) : null;
     const watchStream = React.useSyncExternalStore(regionWatch?.subscribe ?? noSubscription, readWatchStream, readWatchStream);
-    const watchingRegion = region?.status === 'watching';
     const nativeHere = !!active && desktopHostKind() === 'tauri' && desktopHostPlatform() === 'macos'
         && readProductionMachineRpcLocalMachineId(accountLifetime.scope.serverId) === scope.machineId;
     const { pointOnScreenEnabled: pointsOnScreen } = useVoiceVisualPreferences(nativeHere ? accountLifetime.scope : null, VOICE_VISUAL_DEFAULTS);
@@ -172,7 +176,7 @@ export function useMachineComputerVoiceShare(input: Readonly<{
             onDocumentChange: document => { setEditing(true); active.marks.update(picture, 'person', document.marks); },
             onInteract: leaveHeldPicture,
             onPoint: point => { feature?.recordComputerPoint(active, picture.id, point); },
-            ...(regionWatch ? { onWatchRegion: toggleRegionWatch, watchingRegion: !!watchStream || watchingRegion } : {}),
+            ...(regionWatch ? { onWatchRegion: toggleRegionWatch, watchingRegion: !!watchStream } : {}),
         } : undefined;
 
     function stopVoiceSharing() {
@@ -284,7 +288,7 @@ export function useMachineComputerVoiceShare(input: Readonly<{
                         if (editing) setEditing(false);
                         else fireAndForget(annotate(), { tag: 'computer.voice.annotate', logError: false });
                     }} />
-                {watchingRegion && !heldAnnotation ? <RoundButton size="small" display="secondary" testID="computer-voice-watch-stop"
+                {watchStream && !heldAnnotation ? <RoundButton size="small" display="secondary" testID="computer-voice-watch-stop"
                     title={t(region?.area === 'marked_region' ? 'voicePresence.heldPicture.stopWatch' : 'voicePresence.browser.stopWatch')}
                     onPress={toggleRegionWatch} /> : null}
                 <RoundButton size="small" display="secondary" testID="computer-voice-stop"

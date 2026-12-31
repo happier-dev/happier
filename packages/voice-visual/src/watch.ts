@@ -29,14 +29,16 @@ function markBounds(mark: ImageMarksDocumentV1['marks'][number]): readonly Reado
 /** The crop or bounds of the person's marks in held image pixels, when they marked an area. */
 export function readHeldRegion(document: ImageMarksDocumentV1): Region | null {
     const { width, height } = document.image;
-    const clamp = (rect: ImageRectV1): Region => {
-        const x0 = Math.max(0, Math.floor(rect.x));
-        const y0 = Math.max(0, Math.floor(rect.y));
-        const x1 = Math.min(width, Math.max(x0 + 1, Math.ceil(rect.x + rect.width)));
-        const y1 = Math.min(height, Math.max(y0 + 1, Math.ceil(rect.y + rect.height)));
-        return x1 > x0 && y1 > y0 ? { x: x0, y: y0, width: x1 - x0, height: y1 - y0 } : { x: 0, y: 0, width, height };
+    const clip = (rect: ImageRectV1): Region | null => {
+        const x = Math.floor(rect.x);
+        const y = Math.floor(rect.y);
+        const x0 = Math.max(0, x);
+        const y0 = Math.max(0, y);
+        const x1 = Math.min(width, rect.width === 0 ? x + 1 : Math.ceil(rect.x + rect.width));
+        const y1 = Math.min(height, rect.height === 0 ? y + 1 : Math.ceil(rect.y + rect.height));
+        return x1 > x0 && y1 > y0 ? { x: x0, y: y0, width: x1 - x0, height: y1 - y0 } : null;
     };
-    if (document.crop) return clamp(document.crop);
+    if (document.crop) return clip(document.crop);
     const points = document.marks.flatMap(markBounds);
     if (!points.length) return null;
     const xs = points.map(point => point.x);
@@ -44,7 +46,7 @@ export function readHeldRegion(document: ImageMarksDocumentV1): Region | null {
     const x = Math.min(...xs);
     const y = Math.min(...ys);
     // A single point or a straight line still watches the pixel row or column it covers.
-    return clamp({ x, y, width: Math.max(...xs) - x, height: Math.max(...ys) - y });
+    return clip({ x, y, width: Math.max(...xs) - x, height: Math.max(...ys) - y });
 }
 
 /** Select pixels in the decoded frame's own dimensions. Without a held picture, watch the whole frame. */
@@ -116,8 +118,9 @@ export function createComputerRegionWatchSource(
     continueOnChange = false,
 ): VoiceVisualComputerWatchSource | null {
     if (binding.signal.aborted) return null;
-    const marked = binding.marks.read();
+    const marked = binding.marks.readChosen();
     const region = marked && readHeldRegion(marked.person);
+    if (marked && !region && (marked.person.crop || marked.person.marks.length)) return null;
     const held = marked && region ? { image: marked.picture.image, region } : null;
     return {
         kind: 'region',

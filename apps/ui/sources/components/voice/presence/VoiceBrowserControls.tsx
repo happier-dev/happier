@@ -161,6 +161,8 @@ function SharedComputer({ feature, share, processor, working, onStop }: Readonly
     const recording = React.useSyncExternalStore(feature.subscribeComputerControlResult, readRecording, readRecording);
     const readRegion = () => feature.regionWatch.read(share);
     const region = React.useSyncExternalStore(feature.regionWatch.subscribe, readRegion, readRegion);
+    const readWatchActive = () => !!feature.regionWatch.readStream(share);
+    const watchActive = React.useSyncExternalStore(feature.regionWatch.subscribe, readWatchActive, readWatchActive);
     const name = share.title ?? t('computerUse.presentation.tabFallback');
     const controlStatus = !result ? null
         : !result.ok ? resolveActionExecutionFailureMessage(
@@ -198,11 +200,11 @@ function SharedComputer({ feature, share, processor, working, onStop }: Readonly
             <RoundButton size="small" display="secondary" style={styles.action} testID="voice-glance-computer-stop"
                 title={t('computerUse.picker.stopSharing')} onPress={() => feature.stopSharing(share)} />
         </View>
-        {region?.status === 'watching' || (onStop && feature.canStopSharedWork()) ? <View style={styles.row}>
+        {watchActive || (onStop && feature.canStopSharedWork()) ? <View style={styles.row}>
             {onStop && feature.canStopSharedWork() ? <RoundButton size="small" display="secondary"
                 testID="voice-glance-computer-stop-work" title={t('common.stop')} onPress={onStop} /> : null}
-            {region?.status === 'watching' ? <RoundButton size="small" display="secondary" testID="voice-glance-computer-stop-watch"
-                title={t(region.area === 'whole_picture' ? 'voicePresence.browser.stopWatch' : 'voicePresence.heldPicture.stopWatch')} onPress={() => feature.stopWatching(share)} /> : null}
+            {watchActive ? <RoundButton size="small" display="secondary" testID="voice-glance-computer-stop-watch"
+                title={t(region?.area === 'marked_region' ? 'voicePresence.heldPicture.stopWatch' : 'voicePresence.browser.stopWatch')} onPress={() => feature.stopWatching(share)} /> : null}
         </View> : null}
     </View>;
 }

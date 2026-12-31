@@ -2767,6 +2767,8 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       binding.marks.update(questionPicture, 'person', [
         { id: 'question', kind: 'step', size: 's', color: 'red', at: { x: 90, y: 58 } },
       ]);
+      // Annotate stays open: the person has not pressed Done.
+      binding.marks.setPersonDrawing(true);
       const pointing = sent().length;
       emit({ type: 'input_audio_buffer.speech_started', item_id: 'pointing', event_id: 'point_start' });
       emit({ type: 'input_audio_buffer.speech_stopped', item_id: 'pointing', event_id: 'point_end' });
@@ -2999,7 +3001,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       expect(parts[2].text).not.toMatch(/covered|Hidden/i);
       emit({ type: 'response.created', event_id: 'started', response: { id: 'reply', status: 'in_progress' } });
       emit({ type: 'response.done', event_id: 'finished', response: { id: 'reply', status: 'completed', output: [] } });
-      // The person's marks stay visible. Unchanged marks do not attach a new picture.
+      // The person's marks stay visible and go with the next question too: the service kept no picture.
       await vi.waitFor(() => expect(binding.marks.read()?.person.marks).toEqual(marks));
       const followUp = sent().length;
       emit({ type: 'input_audio_buffer.speech_started', item_id: 'spoken-again', event_id: 'next-start' });
@@ -3007,7 +3009,10 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       emit({ type: 'input_audio_buffer.committed', item_id: 'spoken-again', event_id: 'next-commit' });
       emit({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'spoken-again',
         event_id: 'next-transcript', transcript: 'And now?' });
-      await vi.waitFor(() => expect(sent().slice(followUp).map(event => event.type)).toEqual(['response.create']));
+      await vi.waitFor(() => expect(sent().slice(followUp).map(event => event.type)).toEqual([
+        'conversation.item.create', 'response.create',
+      ]));
+      expectCover(sent()[followUp]!.item.content[0].image_url);
       emit({ type: 'response.created', event_id: 'followed', response: { id: 'follow-up', status: 'in_progress' } });
       emit({ type: 'response.done', event_id: 'followed_done', response: { id: 'follow-up', status: 'completed', output: [] } });
 

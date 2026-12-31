@@ -33,7 +33,7 @@ export type ComputerGuidancePicturePort = Readonly<{
     primaryDisplayHeight: number;
     read(): Readonly<{ up: boolean; nativeGeometry?: ComputerNativeGeometryV1 }> | null;
     subscribe(listener: () => void): () => void;
-    subscribeFrames: VoiceVisualComputerFrameSubscription;
+    subscribeFrames(...args: [...Parameters<VoiceVisualComputerFrameSubscription>, heldUri: string]): () => void;
     readGuidanceBounds(document: ImageMarksDocumentV1): ImageRectV1 | undefined;
 }>;
 
@@ -46,10 +46,12 @@ export function createComputerDesktopGuidanceSource(
 ): VoiceVisualGuidancePresentationSource | null {
     const held = binding.marks.read()?.picture;
     const capture = held?.geometry;
+    const heldUri = held?.uri;
     const first = picture.read();
     const transform = first?.nativeGeometry;
     const primaryHeight = picture.primaryDisplayHeight;
     if (!held || !capture || !first?.up || !transform || transform.kind !== binding.source.target.kind
+        || (transform.kind === 'window' && !heldUri)
         || capture.nativeWidth !== transform.bounds.width || capture.nativeHeight !== transform.bounds.height
         || capture.crop.x !== 0 || capture.crop.y !== 0
         || capture.crop.width !== capture.nativeWidth || capture.crop.height !== capture.nativeHeight
@@ -92,12 +94,14 @@ export function createComputerDesktopGuidanceSource(
                     stopFrames = undefined;
                     const bounds = document && picture.readGuidanceBounds(document);
                     const region = document && bounds && readHeldRegion({ ...document, crop: bounds });
-                    if (document && region) {
-                        stopFrames = subscribeComputerRegionChanges(picture.subscribeFrames, { image: document.image, region }, event => {
-                            if (event.status === 'observing') return;
-                            contentStale = true;
-                            void receive(null);
-                        }, signal);
+                    if (document && region && heldUri) {
+                        stopFrames = subscribeComputerRegionChanges(
+                            (onFrame, operation, selectRegion) => picture.subscribeFrames(onFrame, operation, selectRegion, heldUri),
+                            { image: document.image, region }, event => {
+                                if (event.status === 'observing') return;
+                                contentStale = true;
+                                void receive(null);
+                            }, signal);
                     }
                 }
                 if (!contentStale) void receive(current);

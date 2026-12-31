@@ -172,6 +172,22 @@ describe('VoiceGlance', () => {
             expect(screen.findByTestId('voice-glance-computer-shared')).not.toBeNull();
             expect(screen.getTextContent()).toContain('Stock Ledger');
             expect(screen.getTextContent()).toContain(t('settingsVoice.visual.use'));
+            const share = feature.readComputerShare()!;
+            const { createComputerWatchStream } = await import('@/components/computer/ComputerScreenStreamScope');
+            const relay = createComputerWatchStream({
+                scope: { serverId: scope.serverId, machineId: share.source.machineId,
+                    source: { kind: 'machine-person', personId: scope.accountId } },
+                serverId: scope.serverId, machineId: share.source.machineId, sourceId: share.sourceId, machineName: 'Machine',
+            });
+            const stopFrames = vi.fn();
+            let pending: Promise<string | null> | undefined;
+            await act(async () => { pending = feature.regionWatch.start(share, () => stopFrames, relay); });
+            expect(feature.regionWatch.read(share)).toBeNull();
+            await screen.pressByTestIdAsync('voice-glance-computer-stop-watch');
+            await expect(pending).resolves.toBe('tool_cancelled');
+            expect(stopFrames).toHaveBeenCalledOnce();
+            expect(feature.readComputerShare()).toBe(share);
+            expect(screen.findByTestId('voice-glance-computer-stop-watch')).toBeNull();
             // Nothing runs, so there is nothing to stop but the sharing.
             expect(screen.findByTestId('voice-glance-computer-stop-work')).toBeNull();
             // While Voice works there is one Stop: the reply's own, or the card's where a service can't cancel a reply.
@@ -183,7 +199,6 @@ describe('VoiceGlance', () => {
             // The web View reports any bare string inside it, an empty one included, as an unexpected text node.
             expect(screen.findAll(node => String(node.type) === 'View' && [node.props.children].flat().some(child => typeof child === 'string'))).toEqual([]);
             // A Machine may report an interruption without naming what it was working in.
-            const share = feature.readComputerShare()!;
             expect(screen.findByTestId('voice-glance-computer-stop-work')).not.toBeNull();
             await act(async () => feature.publishComputerControlResult(share, { ok: true, value: {
                 status: 'interrupted', completion: 'known', sourceId: share.sourceId, target: share.source.target,

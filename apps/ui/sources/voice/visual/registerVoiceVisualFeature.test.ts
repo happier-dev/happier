@@ -389,6 +389,66 @@ it.runIf(packagePresent)('takes a fresh automatic picture after Voice draws on t
     }
 });
 
+it.runIf(packagePresent)('shows Voice the live window again after a finished drawing went with one question', async () => {
+    const scope = { serverId: 'home', accountId: 'requester' };
+    const attempt = new AbortController();
+    try {
+        const feature = await registerVoiceVisualFeature({ attemptId: 'drawn-question', signal: attempt.signal, readAccountScope: () => scope });
+        if (!feature.available) throw new Error('Expected the installed visual feature');
+        const binding = await feature.reviewComputerShare({
+            source: { machineId: 'remote', provider: 'cua', target: { kind: 'display', displayId: 'main' } }, access: 'see', processingDestination: 'Voice',
+        }, { sourceId: 'drawn-source', signal: attempt.signal,
+            accountLifetime: { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) },
+        }).share();
+        if (!('marks' in binding)) throw new Error('Expected the Computer selection');
+        let taken = 0;
+        const dispatch = vi.fn(async () => ({ ok: true as const, result: {
+            status: 'captured', captureId: `picture-${taken += 1}`, sourceId: binding.sourceId, provider: binding.source.provider, target: binding.source.target,
+            geometry: { captureWidth: 40, captureHeight: 30, nativeWidth: 40, nativeHeight: 30, originX: 0, originY: 0,
+                scaleX: 1, scaleY: 1, crop: { x: 0, y: 0, width: 40, height: 30 } },
+            frame: { mimeType: 'image/png', base64: 'CQ==' },
+        } }));
+        const ask = async () => {
+            const source = feature.readHeldComputerObservation('Window', async (held, signal) =>
+                (await feature.executeComputerAction('computer.capture', {}, scope, dispatch, signal, held, 'automatic')).ok,
+            false, undefined, undefined, true);
+            const image = await source?.readImage(attempt.signal);
+            if (image) source?.didSendImage?.();
+            return image && 'captureId' in image ? image.captureId : null;
+        };
+        const arrow = (id: string) => ({ id, kind: 'arrow', from: { x: 0, y: 0 }, to: { x: 20, y: 20 }, color: 'blue', size: 'm' }) as const;
+
+        expect(await ask()).toBe('picture-1');
+        const drawn = binding.marks.read()!.picture;
+        binding.marks.setPersonDrawing(true);
+        binding.marks.update(drawn, 'person', [arrow('person-arrow')]);
+        expect(await ask()).toBe('picture-1');
+        // The person still draws here, so nothing takes the picture from under their hand.
+        expect(await ask()).toBe('picture-1');
+        binding.marks.update(drawn, 'voice', [arrow('voice-arrow')]);
+        binding.marks.setPersonDrawing(false);
+        expect(await ask()).toBe('picture-2');
+        expect(binding.marks.read()?.person.marks).toEqual([]);
+        // "Send that to Willow" is a later question and still means the drawing.
+        expect(binding.marks.readChosen()).toMatchObject({ picture: { id: 'picture-1' }, person: { marks: [{ id: 'person-arrow' }] } });
+
+        // Covered pixels never give way to the live window.
+        const live = binding.marks.read()!.picture;
+        binding.marks.update(live, 'person', [{ id: 'cover', kind: 'blur', rect: { x: 0, y: 0, width: 10, height: 10 } }]);
+        dispatch.mockClear();
+        for (const _question of ['first', 'second']) {
+            const covered = feature.readHeldComputerObservation('Window', async () => { throw new Error('Took live pixels'); },
+                false, undefined, undefined, true);
+            expect(covered).not.toBeNull();
+            // This environment has no canvas, so the pixels themselves are not drawn here.
+            await covered?.readImage(attempt.signal).catch(() => null);
+            covered?.didSendImage?.();
+        }
+        await feature.executeComputerAction('computer.capture', {}, scope, dispatch, undefined, binding, 'automatic');
+        expect(dispatch).not.toHaveBeenCalled();
+    } finally { attempt.abort(); }
+});
+
 it.runIf(packagePresent)('leaves the shared viewer available when the desktop host has no native overlay', async () => {
     const invoke = vi.fn(async () => undefined);
     vi.stubGlobal('navigator', { userAgent: 'Electron/42.0.0' });

@@ -57,13 +57,18 @@ export function unmarkedPicture<Picture extends HeldPicture>(picture: Picture): 
 export function createVoicePictureMarks<Picture extends HeldPicture = HeldPicture>(selectionSignal: AbortSignal) {
     type Current = PictureMarks & { picture: Picture };
     let current: Current | null = null;
+    /** What the person asked for or drew on, after a live picture took its place. */
+    let earlierChosen: Current | null = null;
+    let personDraws = false;
+    const sentDrawings = new WeakSet<ImageMarksDocumentV1>();
+    const isChosen = (held: Current) => !!held.picture.chosen || held.person.marks.length > 0 || !!held.person.crop;
     const listeners = new Set<() => void>();
     const publish = (next: Current | null) => {
         if (next === current) return;
         current = next;
         for (const listener of listeners) listener();
     };
-    selectionSignal.addEventListener('abort', () => publish(null), { once: true });
+    selectionSignal.addEventListener('abort', () => { earlierChosen = null; publish(null); }, { once: true });
 
     return {
         present(picture: Picture | null) {
@@ -72,9 +77,16 @@ export function createVoicePictureMarks<Picture extends HeldPicture = HeldPictur
                 if (picture.chosen && !current.picture.chosen) publish({ ...current, picture });
                 return;
             }
+            if (!picture || picture.chosen) earlierChosen = null;
+            else if (current && isChosen(current)) earlierChosen = current;
             publish(picture && unmarkedPicture(picture));
         },
         read: () => current,
+        readChosen: () => current && isChosen(current) ? current : earlierChosen,
+        setPersonDrawing(drawing: boolean) { personDraws = drawing; },
+        didSendDrawing(document: ImageMarksDocumentV1) { sentDrawings.add(document); },
+        /** The person finished this drawing and Voice has it, so the next look is live again. */
+        isDrawingAnswered: () => !!current && !personDraws && sentDrawings.has(current.person),
         subscribe(listener: () => void) {
             listeners.add(listener);
             return () => { listeners.delete(listener); };

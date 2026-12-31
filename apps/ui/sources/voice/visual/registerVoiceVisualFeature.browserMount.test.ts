@@ -705,7 +705,7 @@ describe.runIf(existsSync(new URL('../../../../../packages/voice-visual', import
                 if (result?.status !== 'sent') throw new Error('Expected the cropped Browser picture');
                 result.result.source.didSendImage?.();
                 const repeated = await feature.prepareSharedSpokenTurn('next-words', 'Happier Voice', attempt.signal);
-                expect(repeated?.status).not.toBe('sent');
+                expect(repeated).toMatchObject({ status: 'sent', result: { images: [{ bytes: outputPng }] } });
                 expect(machineRpc).not.toHaveBeenCalled();
             } else {
                 expect(dx).toBeCloseTo(0);
@@ -749,7 +749,7 @@ describe.runIf(existsSync(new URL('../../../../../packages/voice-visual', import
         }
     });
 
-    it('discloses a covered Browser drawing once to Hosted Voice and never replaces it with fresh pixels', async () => {
+    it('sends a covered Browser drawing with every question and never replaces it with fresh pixels', async () => {
         const { feature, selection, attempt } = await mountedBrowser('see');
         const { stopControl, readView } = await mountBrowserControl(selection);
         const { adapter, stopAnnotation } = await mountBrowserDraft(selection, readView);
@@ -767,9 +767,12 @@ describe.runIf(existsSync(new URL('../../../../../packages/voice-visual', import
             expect(first.result.images[0]?.captureId).toBeUndefined();
             expect(canvas.events).toContain('opaqueFill');
             first.result.source.didSendImage?.();
-            expect(await feature.prepareSharedSpokenTurn('second', 'Happier Voice', attempt.signal)).toBeNull();
+            // Voice keeps no picture of the earlier question, and this is the only view it may have.
+            const covered = canvas.events.filter(event => event === 'opaqueFill').length;
+            expect(await feature.prepareSharedSpokenTurn('second', 'Happier Voice', attempt.signal))
+                .toMatchObject({ status: 'sent', result: { images: [{ bytes: new Uint8Array([9, 8, 7]) }] } });
+            expect(canvas.events.filter(event => event === 'opaqueFill')).toHaveLength(covered * 2);
             expect(machineRpc).not.toHaveBeenCalled();
-            expect(canvas.encodeCount()).toBe(1);
         } finally {
             vi.unstubAllGlobals();
             stopAnnotation();

@@ -181,7 +181,7 @@ export function createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVis
                     if (actionId === COMPUTER_QUERY_ACTION_ID && readComputerPictureConcealment(held.person)) return refuse('access_denied');
                     if (actionId !== COMPUTER_CAPTURE_ACTION_ID) return;
                     const needsNewPicture = refreshPicture === true || held.picture.id === outdatedPictureId;
-                    if (!shouldReuseComputerPicture(held.person, !needsNewPicture && refreshPicture === 'automatic')) return;
+                    if (!shouldReuseComputerPicture(held.person, !needsNewPicture && refreshPicture === 'automatic' && !share.marks.isDrawingAnswered())) return;
                     if (needsNewPicture) return refuse('access_denied');
                     if (!held.picture.geometry) return refuse('target_unavailable');
                     if (refreshPicture === false) share.marks.present({ ...held.picture, chosen: true });

@@ -158,6 +158,12 @@ type PictureMarks = Readonly<{
 export type VoiceVisualPictureMarksController = Readonly<{
     present(picture: VoiceVisualHeldPicture | null): void;
     read(): PictureMarks | null;
+    /** The picture the person asked for or drew on, also after a live picture took its place. */
+    readChosen(): PictureMarks | null;
+    /** While the person draws, no live picture replaces the one under their hand. */
+    setPersonDrawing(drawing: boolean): void;
+    didSendDrawing(document: ImageMarksDocumentV1): void;
+    isDrawingAnswered(): boolean;
     subscribe(listener: () => void): () => void;
     update(picture: VoiceVisualHeldPicture, author: 'person' | 'voice', marks: ImageMarksDocumentV1['marks']): boolean;
 }>;

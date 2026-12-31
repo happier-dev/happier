@@ -292,7 +292,18 @@ describe('ComputerScreenViewer', () => {
       access: 'see', processingDestination: 'Voice', sourceId: 'source', signal: attempt.signal, marks,
       release: () => attempt.abort(),
     };
+    const makePng = async (caret: boolean, scroll: boolean) => {
+      const canvas = new OffscreenCanvas(100, 100);
+      const context = canvas.getContext('2d')!;
+      context.fillStyle = '#ffffff';
+      context.fillRect(0, 0, 100, 100);
+      context.fillStyle = '#000000';
+      if (caret) context.fillRect(85, 80, 1, 10);
+      if (scroll) context.fillRect(43, 36, 1, 1);
+      return new Uint8Array(await (await canvas.convertToBlob()).arrayBuffer());
+    };
     const held = { id: 'held', image: { width: 100, height: 100, scale: 1 },
+      uri: `data:image/png;base64,${Buffer.from(await makePng(false, false)).toString('base64')}`,
       geometry: { captureWidth: 100, captureHeight: 100, nativeWidth: 100, nativeHeight: 100, originX: 20, originY: 40,
         scaleX: 1, scaleY: 1, crop: { x: 0, y: 0, width: 100, height: 100 } } };
     marks.present(held);
@@ -301,14 +312,7 @@ describe('ComputerScreenViewer', () => {
 
     const picture = createComputerGuidancePicture();
     const viewer = async (x: number, caret: boolean, scroll: boolean, decodedFrames: number) => {
-      const canvas = new OffscreenCanvas(100, 100);
-      const context = canvas.getContext('2d')!;
-      context.fillStyle = '#ffffff';
-      context.fillRect(0, 0, 100, 100);
-      context.fillStyle = '#000000';
-      if (caret) context.fillRect(85, 80, 1, 10);
-      if (scroll) context.fillRect(43, 36, 1, 1);
-      const png = new Uint8Array(await (await canvas.convertToBlob()).arrayBuffer());
+      const png = await makePng(caret, scroll);
       const frame = withComputerPngNativeGeometry(png, { kind: 'window', bounds: { x, y: 40, width: 100, height: 100 }, scaleFactor: 1 });
       return <ComputerScreenViewer {...props({
         onPictureChange: picture.report, onFrameChange: picture.reportFrame,
@@ -338,12 +342,12 @@ describe('ComputerScreenViewer', () => {
       const invoke = vi.fn(async (_command: string, _args?: unknown) => {});
       const shown = await showDesktopGuidance(invoke, source, { route: '/desktop/voice-guidance', releaseShortcut: 'Escape' });
       if (!shown.ok) throw new Error('Expected the live overlay to open');
-      await vi.waitFor(() => expect(compared).toBe(1));
-      await screen.update(await viewer(20, true, false, 2));
       await vi.waitFor(() => expect(compared).toBe(2));
+      await screen.update(await viewer(20, true, false, 2));
+      await vi.waitFor(() => expect(compared).toBe(3));
       expect(shown.point({ pictureKey: held.id, point: { x: 40, y: 30 } })).toBe(true);
       await screen.update(await viewer(60, true, false, 3));
-      await vi.waitFor(() => expect(compared).toBe(3));
+      await vi.waitFor(() => expect(compared).toBe(4));
       await vi.waitFor(() => expect(invoke).toHaveBeenLastCalledWith('desktop_native_overlay_set_bounds', { bounds: [60, 760, 100, 100] }));
       await shown.setInput('pointer');
       expect(shown.point({ pictureKey: held.id, point: { x: 40, y: 30 } })).toBe(true);
@@ -479,6 +483,12 @@ describe('ComputerScreenViewer', () => {
         .toMatchObject({ ok: true, result: { status: change === 'reset' ? 'reverted' : 'replaced' } });
       expect(canvas().guidance?.marks).toEqual([]);
       expect(annotator.store.getState().document.marks).toEqual([personMark]);
+
+      // Done is what lets the next question see the live window again.
+      binding.marks.didSendDrawing(binding.marks.read()!.person);
+      expect(binding.marks.isDrawingAnswered()).toBe(false);
+      await screen.pressByTestIdAsync('computer-voice-mark');
+      expect(binding.marks.isDrawingAnswered()).toBe(true);
     } finally {
       await screen.unmount();
       attempt.abort();
