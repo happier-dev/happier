@@ -127,33 +127,34 @@ export type SessionServerStartSpawnDraftV1 = {
     primaryTeamId?: null | string | undefined;
     configuration?: ActionDtoShape_0149612b5ad87200;
     terminal?: ActionDtoShape_f5d883072f32068b;
+    manager?: ActionDtoShape_79a33c9da1502d9e;
     agentTarget: ActionDtoShape_b219889d3bedadb8;
-    connectedServices?: ActionDtoShape_79cba83f81f119b1;
+    roleId?: string | undefined;
+    sessionPlacement?: ActionDtoShape_6b3aed6bb5458e02;
     approvalProfileId?: null | string | undefined;
     executionTarget: {
         serverId: string;
         machineId: string;
     };
     organizationPlacement?: ActionDtoShape_beea9a08a1d1e054;
-    manager?: ActionDtoShape_79a33c9da1502d9e;
-    roleId?: string | undefined;
-    sessionPlacement?: ActionDtoShape_6b3aed6bb5458e02;
-    capabilitySelection?: ActionDtoShape_2f4d08f4b1dd834b;
-    unlistedTools?: 'ask' | 'deny' | undefined;
-    crewId?: string | undefined;
-    codingPromptBehaviorOverrides?: ActionDtoShape_37f329a0f10a822d;
+    modelSelection?: ActionDtoShape_4685e08d92e0e4b6;
+    connectedServices?: ActionDtoShape_79cba83f81f119b1;
+    permissionMode?: 'default' | 'plan' | 'read-only' | 'safe-yolo' | 'yolo' | undefined;
+    promptStack?: ActionDtoShape_455403265fc74056;
     placementOrigin?: ActionDtoShape_7422862546408acd;
     projectContext?: ActionDtoShape_332d7bf5230aed05;
-    modelSelection?: ActionDtoShape_4685e08d92e0e4b6;
     secretReferenceOverlay?: ActionDtoShape_161712a45994bb6d;
-    permissionMode?: 'default' | 'plan' | 'read-only' | 'safe-yolo' | 'yolo' | undefined;
     agentModeId?: string | undefined;
+    unlistedTools?: 'ask' | 'deny' | undefined;
     multiProviderPoolId?: null | string | undefined;
+    capabilitySelection?: ActionDtoShape_2f4d08f4b1dd834b;
     initialToolCalls?: 'grouped' | 'hidden' | 'shown' | undefined;
+    codingPromptBehaviorOverrides?: ActionDtoShape_37f329a0f10a822d;
     transcriptStorage?: 'direct' | 'persisted' | undefined;
     checkoutCreationDraft?: ActionDtoShape_cc0fb58e1e5db216;
     memoryEnabled?: boolean | undefined;
     teamCredentialBindings?: ActionDtoShape_55ef6ca9d48a461a;
+    crewId?: string | undefined;
     crewRowId?: string | undefined;
     keepRunningAsBot?: boolean | undefined;
     poolWorkerStart?: ActionDtoShape_8089b0c8410d4f5b;
@@ -167,7 +168,6 @@ export type SessionServerStartSpawnDraftV1 = {
     };
     managedCreation?: ActionDtoShape_abab25127a501f0b;
     discussionParticipant?: ActionDtoShape_5e01244afb866c77;
-    promptStack?: ActionDtoShape_455403265fc74056;
     initialTriggers?: ActionDtoShape_12177f5423718978;
     initialAccess?: ActionDtoShape_6400ccb6a65e7661;
     agentSessionStartupInstructionsV1?: ActionDtoShape_11efbf4c8cbb8dc4;
@@ -4856,6 +4856,7 @@ export type PluginActionWorkflowBlockV1<Input extends boolean = false> = Input e
         displayText?: string | undefined;
     };
     id: string;
+    waitEndsAtFrom?: PluginActionWorkflowValueReferenceV1<true> | undefined;
     input?: PluginActionWorkflowValueReferenceV1<true>[] | undefined;
     result?: undefined | {
         kind: "decision";
@@ -7118,6 +7119,7 @@ export type PluginActionWorkflowBlockV1<Input extends boolean = false> = Input e
         displayText?: string | undefined;
     };
     id: string;
+    waitEndsAtFrom?: PluginActionWorkflowValueReferenceV1 | undefined;
     input?: PluginActionWorkflowValueReferenceV1[] | undefined;
     result?: undefined | {
         kind: "decision";
@@ -7683,6 +7685,7 @@ export type PluginActionWorkflowIngressBlockV1 = (Omit<Readonly<{
     kind: 'wait';
     document: ActionDtoShape_9076f2ddad61fafe;
     id: string;
+    waitEndsAtFrom?: PluginActionWorkflowValueReferenceV1 | undefined;
     input?: PluginActionWorkflowValueReferenceV1[] | undefined;
     result?: ActionDtoShape_2e3ba1bcd12fc666;
     waitEndsAt?: string | undefined;
@@ -8395,9 +8398,9 @@ export type PluginDeclarativeDataNodeV1 = {
     next?: PluginJsonValueV2 | undefined;
 };
 export type AccountCreationConfiguration = {
-    roleModels?: Record<string, string> | null | undefined;
     deployment?: ActionDtoShape_8a38464082810d9b;
     gatewayPlacement?: ActionDtoShape_8ca4a38154ecc653;
+    roleModels?: Record<string, string> | null | undefined;
 };
 export type BoardItemRefV1 = Readonly<{
     kind: 'machine' | 'session' | 'workflow' | 'workflow_run';
