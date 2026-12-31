@@ -796,7 +796,7 @@ it.each([
         onComputer = async ({ direction, cursor }) => {
             if (direction === 'newer') return { ok: false, errorCode: 'agent_unavailable', error: 'older only' };
             const page = await pageCodexExternalSessionTranscript({
-                source: { kind: 'codexHome', home: 'user' }, env: { CODEX_HOME: codexHome }, remoteSessionId,
+                source: { kind: 'codexHome', home: 'user' }, env: { ...process.env, CODEX_HOME: codexHome }, remoteSessionId,
                 activeServerDir: join(codexHome, 'active-server'), direction: 'older', cursor, maxBytes: 1_000_000, maxItems: 10,
             });
             const projected = projectCodexExternalSessionTranscriptPageToAgent(page);
