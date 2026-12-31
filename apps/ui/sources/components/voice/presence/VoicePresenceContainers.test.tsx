@@ -204,6 +204,36 @@ describe('physical Voice targets', () => {
     });
 });
 
+describe('the phone bar', () => {
+    it.each([
+        ['ending', 'voiceAssistant.ending'],
+        ['connecting', 'voiceAssistant.connecting'],
+        ['reconnecting', 'voiceAssistant.reconnecting'],
+    ] as const)('says %s once', async (surfaceState, key) => {
+        const word = t(key);
+        const voice = {
+            ...projection('listening'),
+            ...resolveVoiceAttemptControl({ surfaceState, tone: 'pending', status: surfaceState === 'connecting' ? 'connecting' : 'connected',
+                sessionId: 'voice-1', canStop: true, muted: false, capturing: false, startAdmitted: true, hasRecovery: false }),
+            statusWord: word, statusLabel: word,
+        };
+        screen = await renderScreen(<VoiceIsland voice={voice} phone width={330} anchorRef={React.createRef<View>()}
+            sectionOpen={false} onOpenSection={() => {}} shouldSuppressPress={() => false} />);
+        expect(screen.getTextContent().split(word)).toHaveLength(2);
+        // Connecting and Reconnecting have something of their own to add; Ending has not.
+        expect(screen.findByTestId('voice-compact-transcript') !== null).toBe(surfaceState !== 'ending');
+    });
+
+    it('says once that the call has ended', async () => {
+        const word = t('voicePresence.ended');
+        const voice = { ...projection('idle'), statusWord: word, statusLabel: word };
+        screen = await renderScreen(<VoiceIsland voice={voice} phone width={330} anchorRef={React.createRef<View>()}
+            sectionOpen={false} onOpenSection={() => {}} shouldSuppressPress={() => false} />);
+        expect(screen.getTextContent().split(word)).toHaveLength(2);
+        expect(screen.findByTestId('voice-compact-transcript')).toBeNull();
+    });
+});
+
 describe('VoiceTransport', () => {
     it('keeps Mute and End as two controls that reach two different handlers', async () => {
         const voice = projection('listening');

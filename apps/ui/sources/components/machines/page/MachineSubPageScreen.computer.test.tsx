@@ -163,6 +163,8 @@ it.each([
     { summonShare: 'whole_display', offers: 'window', width: 1440 },
     { summonShare: 'front_window', offers: 'display', width: 390 },
     { summonShare: 'front_window', offers: 'nothing', width: 1440 },
+    { summonShare: 'front_window', offers: 'offline', width: 1440 },
+    { summonShare: 'whole_display', offers: 'offline', width: 390 },
 ] as const)('shows Voice a source from one card: $summonShare preferred, the Machine offers $offers, $width px', async ({ summonShare, offers, width }) => {
     probe.width = width;
     const serverId = 'srv_machine_navigation';
@@ -175,9 +177,12 @@ it.each([
         storage.setState({ settings, settingsScope });
         await connection.dispose();
     });
-    const machine = createMachineFixture({ id: 'navigation-machine', active: true, activeAt: Date.now(), storageMode: 'plain' });
+    const presence = offers === 'offline' ? { active: false, activeAt: 1 } : { active: true, activeAt: Date.now() };
+    const fixture = createMachineFixture();
+    const machine = createMachineFixture({ id: 'navigation-machine', ...presence, storageMode: 'plain',
+        metadata: { ...fixture.metadata!, displayName: 'Studio' } });
     const other = { ...machine, id: 'other-machine', metadata: { ...machine.metadata!, displayName: 'Attic' } };
-    const machines = offers === 'nothing' ? [] : [machine, other];
+    const machines = offers === 'nothing' ? [] : offers === 'offline' ? [machine] : [machine, other];
     storage.setState({ isDataReady: true, isSessionDraftsReady: true, machines: Object.fromEntries(machines.map(row => [row.id, row])),
         machineListByServerId: { [serverId]: machines }, machineListStatusByServerId: { [serverId]: 'idle' },
         settingsScope: scope, settings: { ...settings, voice: { ...settings.voice, visual: { ...settings.voice.visual, summonShare, defaultAccess: 'see' } } },
@@ -220,6 +225,16 @@ it.each([
     if (offers === 'nothing') {
         await vi.waitFor(() => expect(card('no-machines')).not.toBeNull());
         expect(card('share')!.props.disabled).toBe(true);
+        return;
+    }
+    if (offers === 'offline') {
+        // The Account has a computer: it is named with the machine picker's own word, and nothing asks it.
+        await vi.waitFor(() => expect(card(`machine:${machine.id}`)).not.toBeNull());
+        expect(screen.getTextContent()).toContain('Studio');
+        expect(screen.getTextContent()).toContain('settingsOverview.machineOffline');
+        expect(card('no-machines')).toBeNull();
+        expect(card('share')!.props.disabled).toBe(true);
+        expect(listed()).toEqual([]);
         return;
     }
     if (offers === 'display') {

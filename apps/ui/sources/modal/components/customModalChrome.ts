@@ -56,6 +56,7 @@ export function areChromeConfigsEqual(
             && a.titleTestID === b.titleTestID
             && a.subtitleTestID === b.subtitleTestID
             && a.closeButtonTestID === b.closeButtonTestID
+            && a.closeWhenAnchored === b.closeWhenAnchored
             && a.scrollHost === b.scrollHost
             && a.screenKey === b.screenKey
             && a.bodyScroll === b.bodyScroll
@@ -115,6 +116,7 @@ export function mergeChromeConfig(
             titleTestID: override.titleTestID !== undefined ? override.titleTestID : base.titleTestID,
             subtitleTestID: override.subtitleTestID !== undefined ? override.subtitleTestID : base.subtitleTestID,
             closeButtonTestID: override.closeButtonTestID !== undefined ? override.closeButtonTestID : base.closeButtonTestID,
+            closeWhenAnchored: override.closeWhenAnchored !== undefined ? override.closeWhenAnchored : base.closeWhenAnchored,
             scrollHost: override.scrollHost !== undefined ? override.scrollHost : base.scrollHost,
             screenKey: override.screenKey !== undefined ? override.screenKey : base.screenKey,
             bodyScroll: override.bodyScroll !== undefined ? override.bodyScroll : base.bodyScroll,

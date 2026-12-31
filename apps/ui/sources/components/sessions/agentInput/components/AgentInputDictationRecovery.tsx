@@ -22,9 +22,11 @@ type DictationRecoveryActions = Pick<TextInputDictation, 'status' | 'onRetry' | 
 function projectDictationRecovery(props: DictationRecoveryActions) {
   const transcribing = props.status === 'transcribing';
   return {
-    reason: presentVoiceDictationFailure(props.failure),
-    modelRecovery: props.failure.reason === 'transcription_model_not_installed' ? <DictationModelPackRecovery /> : null,
-    setup: voiceDictationFailureNeedsSetup(props.failure.reason)
+    // A running Retry is what happens now: the failure it answers, and what would fix it, leave until it settles.
+    transcribing,
+    reason: transcribing ? t('voiceAssistant.transcribing') : presentVoiceDictationFailure(props.failure),
+    modelRecovery: !transcribing && props.failure.reason === 'transcription_model_not_installed' ? <DictationModelPackRecovery /> : null,
+    setup: !transcribing && voiceDictationFailureNeedsSetup(props.failure.reason)
       ? { label: t('voicePresence.recovery.setUp'), onPress: props.onOpenSetup, testID: `${props.testID}-setup` }
       : null,
     retry: props.failure.reason === 'recorded_audio_limit_exceeded' ? undefined : { label: t('common.retry'), testID: `${props.testID}-retry`,
@@ -56,8 +58,8 @@ const accessoryStyles = StyleSheet.create((theme) => ({
 
 /**
  * The failure the recovery line shows. The controller drops its failure while a Retry transcribes the
- * kept recording; the line keeps that cause in place (its Retry busy) until the retry settles, so the
- * field does not jump and a repeated failure reads as the same line. Success, Discard or a new start
+ * kept recording; the line stays in place through the retry (its Retry busy, "Transcribing" instead of the
+ * cause), so the field does not jump and a repeated failure names its cause there again. Success, Discard or a new start
  * clear it. A failure without a kept recording (`canRetry` absent) is not this line's.
  */
 export function useDictationRecoveryFailure(
@@ -77,7 +79,7 @@ export function useDictationRecoveryFailure(
  *
  * A failure whose recording was kept names the cause and offers Discard and, when possible, Retry; a cause
  * fixed in Dictation's setup also offers Set up in its sentence. It stays while the recording is
- * retained, keeps its reason through a repeated failure, and leaves the field's text alone. Retry waits
+ * retained, says that it transcribes while a Retry runs, and leaves the field's text alone. Retry waits
  * while capture is still settling or a retry is already transcribing; both operations dispatch through
  * the field's Dictation Actions (`useTextInputDictation`). A dictation that kept nothing (a refused
  * microphone, a setup problem, no speech) is a `notice`: its cause, its one action and a close.
@@ -116,8 +118,8 @@ export function AgentInputDictationRecovery(
       <SurfaceStateCard
         testID={testID}
         size="line"
-        kind="error"
-        accessibilitySemantics="alert"
+        // Its Retry already spins, so the line itself is calm.
+        {...(recovery.transcribing ? { kind: 'empty', iconName: 'waveform' } as const : { kind: 'error', accessibilitySemantics: 'alert' } as const)}
         title={recovery.reason}
         reasonContent={recovery.setup ? (
           <TextLinkButton testID={recovery.setup.testID} size="meta" label={recovery.setup.label} onPress={recovery.setup.onPress} />

@@ -1557,6 +1557,38 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         }
     });
 
+    it('says over the shared tab who works in it now', async () => {
+        const { work } = draft;
+        const card = await renderScreen(<VoiceVisualControls canUseBrowserTools processor="Voice" onStop={() => {}} />);
+        const words = {
+            sees: t('voicePresence.viewing'), acts: t('voicePresence.controlling'), waits: t('sessionCompanion.status.waitingForYou'),
+            paused: t('voicePresence.browserWork.paused'), held: t('browserPresence.youHaveControl'),
+        };
+        // One word at a time: the others are not said beside it.
+        const says = (state: keyof typeof words) => vi.waitFor(() => {
+            const text = card.getTextContent();
+            expect(Object.entries(words).filter(([, word]) => text.includes(word)).map(([key]) => key)).toEqual([state]);
+        });
+        try {
+            await says('sees');
+            await act(async () => { await draft.fill('#to', 'nora@example.test'); });
+            await says('acts');
+            await act(async () => { work.pause(); });
+            await says('paused');
+            await act(async () => { await work.resume(); });
+            await act(async () => { await draft.askToSend(); });
+            await says('waits');
+            await act(async () => { await work.takeOver(); });
+            await says('held');
+            await act(async () => { await work.handBack(); });
+            await says('waits');
+            await act(async () => { work.cancel(); });
+            await says('sees');
+        } finally {
+            await card.unmount();
+        }
+    });
+
     it('offers a tab of a stopped Session that opens while the person looks at the empty list', async () => {
         const { Modal } = await import('@/modal');
         const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');

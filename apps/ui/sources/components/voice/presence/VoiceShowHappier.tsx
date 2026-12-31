@@ -39,6 +39,7 @@ import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntim
 import { useMachineListForServerSelection } from '@/sync/store/hooks';
 import { t } from '@/text';
 import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
+import { describeMachinePresenceLine } from '@/utils/sessions/machinePresenceLine';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { readLocalVoicePictureDestination } from '@/voice/local/localVoiceSessionPicture';
 import { getLocalVoiceVisualSessionAddress, getVoiceSessionAttemptId, readVoiceSharePictureDelivery, subscribeToVoiceSessionSnapshot } from '@/voice/session/voiceSessionStore';
@@ -84,6 +85,8 @@ export function showVoiceShowHappier(request: Request & Readonly<{ anchor?: Popo
         chrome: {
             ...createAnchoredSheetChrome({ title: t('voicePresence.showHappier'), testID: `${TEST_ID}-modal`, anchor }),
             bodyScroll: 'auto',
+            closeWhenAnchored: true,
+            closeButtonTestID: `${TEST_ID}-close`,
             dimensions: { width: HAPPIER_PAGE_METRICS.dialogWidthPx.default, maxHeightRatio: 0.9, size: 'md' },
         },
         closeOnBackdrop: true,
@@ -262,8 +265,9 @@ function ShowHappierSources(props: CustomModalInjectedProps & Request & Readonly
             });
             return;
         }
+        // Each tab is a screen of its own, so the card fits it instead of keeping the height of a taller one.
         setChrome?.({
-            kind: 'card', screenKey: 'sources', title: t('voicePresence.showHappier'), leading: null,
+            kind: 'card', screenKey: `sources:${tab}`, title: t('voicePresence.showHappier'), leading: null,
             footer: <ModalCardFooterActions lead={goesTo ? <View style={styles.destination}>
                 <Icon name="lock" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />
                 <Text variant="meta" style={styles.quiet} testID={`${TEST_ID}-destination`}>{goesTo}</Text>
@@ -277,7 +281,7 @@ function ShowHappierSources(props: CustomModalInjectedProps & Request & Readonly
                     }} testID={`${TEST_ID}-share`} />
             </ModalCardFooterActions>,
         });
-    }, [allowsUse, asks, chosen?.grants.input, display.viewing, goesTo, kind, preferred, ready, setChrome, shareTitle, sharing, theme]);
+    }, [allowsUse, asks, chosen?.grants.input, display.viewing, goesTo, kind, preferred, ready, setChrome, shareTitle, sharing, tab, theme]);
 
     if (asks) {
         const inputGranted = chosen.grants.input === 'granted';
@@ -331,6 +335,13 @@ function ShowHappierSources(props: CustomModalInjectedProps & Request & Readonly
                             onPress={() => { setPickedView(row.key); setNotice(null); }} />;
                     })}
                 </ItemGroup>
+            : !machine && machines.length > 0 ? <ItemGroup>
+                {/* None of them can be asked now: each says so in the machine picker's own words. */}
+                {machines.map(offline => <Item key={offline.id} testID={`${TEST_ID}-machine:${offline.id}`} showChevron={false}
+                    title={getMachineDisplayName(offline, machines)}
+                    subtitle={describeMachinePresenceLine(offline, undefined, null, account.scope).label}
+                    icon={<Icon name="laptop" size={ICON_SIZE.md} color={theme.colors.text.secondary} />} />)}
+            </ItemGroup>
             : !machine ? <SurfaceStateCard kind="empty" iconName="laptop" title={t('accountPopover.noMachines')} testID={`${TEST_ID}-no-machines`} />
             : <>
                 <MachineTargets key={machine.id} machineId={machine.id} serverId={serverId} account={account}

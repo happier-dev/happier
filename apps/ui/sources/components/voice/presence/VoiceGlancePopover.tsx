@@ -11,6 +11,7 @@ import { Popover, type PopoverCloseReason } from '@/components/ui/popover';
 import { useVoiceSurfaceModel, type VoiceSurfaceViewModel } from '@/components/voice/surface/useVoiceSurfaceModel';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { t } from '@/text';
+import { HAPPIER_WIDGET_FRAME_METRICS } from '@happier-dev/plugin-ui/presentation';
 import type { FocusReturnRef } from '@/keyboard/focusReturn';
 
 import { useVoiceReadAloud } from './VoiceReadAloud';
@@ -18,18 +19,18 @@ import { useVoiceReadAloud } from './VoiceReadAloud';
 const LazyVoiceGlance = retryableLazy<React.ComponentProps<typeof import('./VoiceGlance')['VoiceGlance']>>(
     () => import('./VoiceGlance').then((module) => ({ default: module.VoiceGlance })),
 );
+const LazyVoiceGlanceActions = retryableLazy<React.ComponentProps<typeof import('./VoiceGlance')['VoiceGlanceActions']>>(
+    () => import('./VoiceGlance').then((module) => ({ default: module.VoiceGlanceActions })),
+);
 
 /** The lab popover's width; it narrows to the window on a phone. */
 const VOICE_GLANCE_POPOVER_WIDTH = 340;
 /** The gutter kept clear of the window's edges; the popover's box carries it, so its cap includes both sides. */
 const GLANCE_EDGE = 12;
-/**
- * Mute and End close the glance's body, so a real request card (about 430 tall with its diff) must
- * not push them under the popover's default 400 cap. Same cap as the app's large popover; longer
- * content scrolls inside it.
- */
+/** Same cap as the app's large popover. Longer content scrolls above Mute, End and the field, which stay in sight. */
 const VOICE_GLANCE_POPOVER_MAX_HEIGHT = 560;
 
+const GLANCE_FADES = Object.freeze({ top: true, bottom: true });
 const SURFACE_PROPS = Object.freeze({ variant: 'sidebar' as const });
 
 /**
@@ -79,6 +80,8 @@ export function VoiceGlanceOverlay(props: VoiceGlanceOverlayProps & Readonly<{ m
     const readAloud = useVoiceReadAloud();
     const { theme } = useUnistyles();
     const testID = props.testID ?? 'voice-glance-popover';
+    // Out of minutes, the remedies stand in the body and there is nothing to pin.
+    const pinned = !model.attemptControl.quotaRecovery;
     return (
         <Popover
             open
@@ -135,12 +138,19 @@ export function VoiceGlanceOverlay(props: VoiceGlanceOverlayProps & Readonly<{ m
                         surfaceChrome="theme"
                         containerStyle={{ width: Math.min(maxWidth, VOICE_GLANCE_POPOVER_WIDTH) }}
                         keyboardShouldPersistTaps="always"
+                        edgeFades={GLANCE_FADES}
+                        footer={pinned ? <View style={styles.pinned}>
+                            <React.Suspense fallback={null}>
+                                <LazyVoiceGlanceActions model={model} presentation="popover" readAloud={readAloud} testID={testID} />
+                            </React.Suspense>
+                        </View> : undefined}
                     >
-                        <View style={styles.inset}>
+                        <View style={[styles.inset, pinned && styles.insetAbovePinned]}>
                             <React.Suspense fallback={null}>
                                 <LazyVoiceGlance
                                     model={model}
                                     presentation="popover"
+                                    actionsPinned
                                     readAloud={readAloud}
                                     testID={testID}
                                     menu={<VoiceGlanceSettingsButton testID={testID} requestClose={requestClose} />}
@@ -183,6 +193,12 @@ const styles = StyleSheet.create((theme) => ({
     // The plain frame already ends its body on the section's bottom inset; adding the popover's own
     // would leave twice the space under End as beside it.
     inset: { paddingHorizontal: 14, paddingTop: 4 },
+    // The section's bottom inset moves under the pinned actions, which stand on the section's own edges.
+    insetAbovePinned: { marginBottom: theme.space.s4 - HAPPIER_WIDGET_FRAME_METRICS.plainBodyBottomInsetPx },
+    pinned: {
+        paddingHorizontal: 14 + HAPPIER_WIDGET_FRAME_METRICS.plainInsetPx,
+        paddingBottom: theme.space.s4 + HAPPIER_WIDGET_FRAME_METRICS.plainBodyBottomInsetPx,
+    },
     // Lab `.vo-sheet`: the glance sits 18 in from the sheet's edges; the sheet pads the safe area.
     sheetInset: { paddingHorizontal: 18, paddingBottom: 8 },
 }));

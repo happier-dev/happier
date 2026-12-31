@@ -548,9 +548,10 @@ it.each([390, 1440].flatMap(width => (['picker', 'confirm'] as const).map(kind =
 });
 
 it.each([
-    { head: 'question' as const, closes: true },
-    { head: undefined, closes: false },
-])('draws the close of a card hung from its trigger only under a flow head (head=$head)', async ({ head, closes }) => {
+    { head: 'question' as const, asked: false, closes: true },
+    { head: undefined, asked: true, closes: true },
+    { head: undefined, asked: false, closes: false },
+])('draws the close of a card hung from its trigger under a flow head or where the card asks for it (head=$head, asked=$asked)', async ({ head, asked, closes }) => {
     const container = document.createElement('div');
     document.body.append(container);
     const root = createRoot(container);
@@ -562,7 +563,7 @@ it.each([
         await act(async () => root.render(<ModalProvider><div /></ModalProvider>));
         await act(async () => {
             Modal.show({ component: () => <div data-testid="setup-body" />, onRequestClose, chrome: { kind: 'card', title: 'Set up Telegram',
-                anchor, closeButtonTestID: 'setup-close', ...(head ? { header: head } : {}) } });
+                anchor, closeButtonTestID: 'setup-close', ...(head ? { header: head } : {}), ...(asked ? { closeWhenAnchored: true } : {}) } });
         });
         await vi.waitFor(() => expect(body()?.closest('[id^="popover-"]')).toBeTruthy());
         expect(close() !== null).toBe(closes);

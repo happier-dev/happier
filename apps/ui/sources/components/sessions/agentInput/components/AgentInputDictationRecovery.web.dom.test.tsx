@@ -105,7 +105,8 @@ describe('AgentInputDictationRecovery', () => {
       act(() => root!.render(<DictationRecoveryAccessory {...props} status="transcribing" />));
       expect(isDisabled(button(container!, 'plugin-field-retry'))).toBe(true);
       expect(isDisabled(button(container!, 'plugin-field-discard'))).toBe(false);
-      expect(button(container!, 'plugin-field-setup')).toBeDefined();
+      expect(button(container!, 'plugin-field-retry').getAttribute('aria-label')).toBe('common.retry. voiceAssistant.transcribing');
+      expect(container!.querySelector('[data-testid="plugin-field-setup"]')).toBeNull();
     },
   );
   it('shows Set up and keeps Retry enabled for a recording refused in its selected language', async () => {
@@ -202,10 +203,11 @@ describe('AgentInputDictationRecovery', () => {
     expect(
       isDisabled(button(transcribing, 'agent-input-dictation-recovery-retry')),
     ).toBe(true);
-    // The reason stays on screen through the retry; only success or Discard removes the line.
-    expect(transcribing.textContent).toContain(
-      'voiceAssistant.dictationErrors.transcriptionFailed',
-    );
+    // The line stays with its Discard; the old error and its Set up leave as soon as Retry runs.
+    expect(transcribing.textContent).toContain('voiceAssistant.transcribing');
+    expect(transcribing.textContent).not.toContain('voiceAssistant.dictationErrors.transcriptionFailed');
+    expect(transcribing.querySelector('[data-testid="agent-input-dictation-recovery-setup"]')).toBeNull();
+    expect(isDisabled(button(transcribing, 'agent-input-dictation-recovery-discard'))).toBe(false);
   });
 });
 

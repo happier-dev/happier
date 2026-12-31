@@ -140,6 +140,7 @@ export function VoiceBrowserWorkView({ work, state, canApproveBySpeech, onStop, 
         {deciding ? <ApprovalDecisionBar
             testID={`${TESTID}-review`}
             size="small"
+            layout="row"
             approve={{ label: t('common.send'), testID: `${TESTID}-send`, onPress: () => run(work.decide(review.id, 'approve', 'tap', review.form)) }}
             reject={{ label: t('common.edit'), testID: `${TESTID}-edit`, onPress: takeOver }}
             dismiss={onStop ? { label: t('common.cancel'), testID: `${TESTID}-cancel`, onPress: onStop } : undefined}

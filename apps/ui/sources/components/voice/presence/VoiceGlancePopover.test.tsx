@@ -51,6 +51,8 @@ vi.mock('react-native-safe-area-context', async () => {
 
 // Collect the real UI graph after installing platform mocks, before timing interactions.
 const { VoiceGlanceOverlay } = await import('./VoiceGlancePopover');
+const { VoiceBrowserWorkView } = await import('./VoiceBrowserWorkCard');
+const { SheetDismissProvider } = await import('@/modal/components/card/sheetDragDismiss');
 
 /**
  * D2 (qa-4-design-5): on a phone the Voice glance is the lab's sheet (grabber, the glance's own
@@ -175,6 +177,42 @@ describe('Voice glance presentation', () => {
 
         expect(screen.findAll((node) => node.props?.role === 'dialog')).toHaveLength(0);
         expect(screen.findByTestId('voice-glance-popover-collapse')).toBeNull();
+    });
+
+    it('keeps End and the field in sight while what stands above them scrolls', async () => {
+        viewport.width = 1440;
+        viewport.height = 900;
+        const voice = liveAttempt();
+        screen = await renderOverlay(surface(voice), vi.fn());
+        const scrolls = (testID: string) => {
+            let node = screen!.findHostByTestId(testID);
+            expect(node).not.toBeNull();
+            for (node = node!.parent; node; node = node.parent) if (typeof node.props?.onScroll === 'function') return true;
+            return false;
+        };
+        expect(scrolls('voice-glance-popover-settings')).toBe(true);
+        expect(scrolls('voice-glance-popover-transport-end')).toBe(false);
+        expect(scrolls('voice-glance-popover-composer')).toBe(false);
+        await screen.pressByTestIdAsync('voice-glance-popover-transport-end');
+        expect(voice.onToggle).toHaveBeenCalledTimes(1);
+    });
+
+    it('answers a form on one line in the phone sheet', async () => {
+        const nothing = async () => {};
+        screen = await renderScreen(<SheetDismissProvider onDismiss={() => {}} isBottomSheet>
+            <VoiceBrowserWorkView canApproveBySpeech={false} onStop={() => {}}
+                work={{ pause: () => true, resume: async () => true, takeOver: nothing, handBack: nothing, decide: async () => ({ ok: true, result: null }) }}
+                state={{ steps: [], phase: 'review', hold: null, messages: [], review: {
+                    id: 'review', changed: false, spoken: false, form: {
+                        destination: 'https://mail.example.test/', control: 'Send', fields: [{ label: 'To', value: 'nora@example.test' }],
+                    },
+                } }} />
+        </SheetDismissProvider>);
+        const answers = screen.findHostByTestId('voice-browser-work-review')!;
+        expect(StyleSheet.flatten(answers.props.style).flexDirection).toBe('row');
+        for (const answer of ['cancel', 'edit', 'send']) {
+            expect(answers.findAll(node => node.props?.testID === `voice-browser-work-${answer}`).length).toBeGreaterThan(0);
+        }
     });
 
     it.each([

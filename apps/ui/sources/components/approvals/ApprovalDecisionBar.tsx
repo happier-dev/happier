@@ -86,9 +86,11 @@ function QuietIrreversibleApprovalDecisionButton(props: HappierDecisionButtonPro
 
 /** Localized host defaults; request-specific consequence labels remain with their existing owners. */
 export function ApprovalDecisionBar({ approve, reject, dismiss, irreversible, destructive, note, noteTestID, hideIrreversibleNote, hitReach, quiet, layout, ...props }: ApprovalDecisionBarProps) {
-  const stacked = useIsBottomSheet() || layout === 'stacked';
+  const inSheet = useIsBottomSheet();
+  // A `row` of short answers stays one line, in a sheet too.
+  const stacked = layout !== 'row' && (inSheet || layout === 'stacked');
   const compact = useDeviceType(!stacked) === 'phone';
-  const decisionBar = <HappierDecisionBar {...props} layout={stacked ? 'stacked' : 'inline'} compact={compact} Button={quiet === 'reject' ? QuietRejectApprovalDecisionButton : quiet === 'rejectSecondary' ? SecondaryRejectApprovalDecisionButton : quiet
+  const decisionBar = <HappierDecisionBar {...props} layout={stacked ? 'stacked' : layout === 'row' ? 'row' : 'inline'} compact={compact} Button={quiet === 'reject' ? QuietRejectApprovalDecisionButton : quiet === 'rejectSecondary' ? SecondaryRejectApprovalDecisionButton : quiet
       ? (destructive || irreversible ? QuietIrreversibleApprovalDecisionButton : QuietApprovalDecisionButton)
       : (destructive || irreversible ? IrreversibleApprovalDecisionButton : ApprovalDecisionButton)}
     approve={approve ? { ...approve, label: approve.label ?? t('approvals.approve') } : undefined}

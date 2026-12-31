@@ -28,7 +28,9 @@ import { resolveSharedBrowserViewName, useSharedBrowserView } from '@/voice/visu
 import { resolveVoiceRunWatchMessage } from '@/voice/visual/resolveVoiceRunWatchMessage';
 import { resolveComputerRegionWatchMessage } from '@/voice/visual/resolveComputerRegionWatchMessage';
 import { resolveVoiceBrowserWatchMessage } from '@/voice/visual/resolveVoiceBrowserWatchMessage';
+import type { VoiceBrowserWorkState } from '@/voice/visual/voiceBrowserWork';
 
+import { findAskedBrowserStep } from './useVoiceWaitingRequests';
 import { showVoiceShowHappier, type VoiceShowHappierTab } from './VoiceShowHappier';
 
 type Feature = Extract<VoiceVisualFeatureRegistration, { available: true }>;
@@ -206,8 +208,9 @@ function SharedComputer({ feature, share, processor, working, onStop }: Readonly
 function SharedPage({ feature, selection, processor }: Readonly<{ feature: Feature; selection: VoiceVisualSelection; processor: string }>) {
     const view = useSharedBrowserView(selection);
     const name = resolveSharedBrowserViewName(view);
+    const work = React.useSyncExternalStore(feature.browserWork.subscribe, feature.browserWork.read, feature.browserWork.read);
     return <View style={styles.band}>
-        <SharedName name={name} access={selection.access} testID="voice-browser-shared-page" state="sees"
+        <SharedName name={name} access={selection.access} testID="voice-browser-shared-page" state={resolveSharedPageState(work)}
             place={t('computerUse.presentation.sourceBrowser')} destination={selection.imageDestination ?? processor} />
         <View style={styles.row}>
             {selection.access === 'see' ? <AllowControl feature={feature} selection={selection} name={name} /> : null}
@@ -215,6 +218,15 @@ function SharedPage({ feature, selection, processor }: Readonly<{ feature: Featu
                 title={t('computerUse.picker.stopSharing')} onPress={() => feature.stopSharing(selection)} />
         </View>
     </View>;
+}
+
+/** The work card's own state, in the band's words (lab `use:control`, `use:taken`, `use:paused`, `use:send`). */
+function resolveSharedPageState(work: VoiceBrowserWorkState | null): SharedState {
+    if (!work) return 'sees';
+    if (work.hold === 'taken') return 'held';
+    if (work.phase === 'review' || findAskedBrowserStep(work)) return 'waits';
+    if (work.phase === 'working') return work.hold === 'paused' ? 'paused' : 'acts';
+    return work.phase === 'sending' ? 'acts' : 'sees';
 }
 
 /** The share's owner says whether this running share may be widened; where it may not, there is nothing to press. */
@@ -233,18 +245,25 @@ function AllowControl({ feature, selection, name }: Readonly<{
         })(), { tag: 'VoiceShare.allowControl' })} />;
 }
 
+/** Who works in what is shared now. Everything but looking is Voice at work there, unless the person holds it. */
+type SharedState = 'sees' | 'acts' | 'waits' | 'paused' | 'held';
+const SHARED_WORD = {
+    sees: 'voicePresence.viewing', acts: 'voicePresence.controlling', waits: 'sessionCompanion.status.waitingForYou',
+    paused: 'voicePresence.browserWork.paused', held: 'browserPresence.youHaveControl',
+} as const satisfies Record<SharedState, Parameters<typeof t>[0]>;
+
 /** One line for what Voice does and where, one for whose picture goes to whom. A long name gives way, so the words stay readable. */
 function SharedName({ name, access, state, place, destination, testID }: Readonly<{
-    name: string; access: VoiceVisualAccess; state: 'sees' | 'acts' | 'held'; place?: string; destination: string; testID: string;
+    name: string; access: VoiceVisualAccess; state: SharedState; place?: string; destination: string; testID: string;
 }>) {
     const { theme } = useUnistyles();
-    const color = state === 'acts' ? theme.colors.accent.blue : state === 'held' ? theme.colors.text.primary : theme.colors.state.success.foreground;
+    const color = state === 'sees' ? theme.colors.state.success.foreground : state === 'held' ? theme.colors.text.primary : theme.colors.accent.blue;
     return <View style={styles.head}>
         <StatusDot color={color} />
         <View style={styles.names}>
             <View style={styles.name}>
-                <Text variant="label" emphasis="semiBold" style={state === 'acts' ? styles.controlling : styles.word}>
-                    {t(state === 'acts' ? 'voicePresence.controlling' : state === 'held' ? 'browserPresence.youHaveControl' : 'voicePresence.viewing')}
+                <Text variant="label" emphasis="semiBold" style={state === 'sees' || state === 'held' ? styles.word : styles.controlling}>
+                    {t(SHARED_WORD[state])}
                 </Text>
                 <Text variant="label" style={styles.word}>·</Text>
                 <Text variant="label" numberOfLines={1} style={[styles.word, styles.shrinks]} testID={testID}>{name}</Text>

@@ -204,6 +204,8 @@ export type CustomModalChromeCardConfig = Readonly<{
     titleTestID?: string;
     subtitleTestID?: string;
     closeButtonTestID?: string;
+    /** A card hung from its trigger draws its close too, where its design has one. Otherwise only a flow head does. */
+    closeWhenAnchored?: boolean;
     dimensions?: ModalCardDimensionOptions;
     /**
      * `sheet` presents the card as a bottom sheet on a phone (full width, anchored to the bottom edge,

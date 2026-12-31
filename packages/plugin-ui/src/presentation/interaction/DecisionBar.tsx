@@ -27,7 +27,8 @@ export type HappierDecisionBarProps = Readonly<{
   dismiss?: HappierDecisionAction;
   disabled?: boolean;
   busy?: boolean;
-  layout?: 'inline' | 'stacked';
+  /** `row`: short answers that share one line on a phone too, however many; a word too long for it still wraps. */
+  layout?: 'inline' | 'stacked' | 'row';
   compact?: boolean;
   /** On a compact line a plain refusal keeps its own width and the primary takes the rest. */
   primaryFills?: boolean;
@@ -51,7 +52,7 @@ export function HappierDecisionBar(props: HappierDecisionBarProps) {
     gap={size === 'small' ? 8 : 12}
     phoneSheet={layout === 'stacked'}
     preservePhoneActionOrder={!props.approve}
-    wrapping={props.compact && props.approve !== undefined ? props.primaryFills ? 'fillLast' : 'fillPair' : 'fit'}
+    wrapping={props.compact && layout === 'row' ? 'fillRow' : props.compact && props.approve !== undefined ? props.primaryFills ? 'fillLast' : 'fillPair' : 'fit'}
     actions={actions.flatMap(({ kind, action, emphasis }) => {
       if (!action) return [];
       const disabled = props.disabled === true || busy || action.disabled === true;
