@@ -56,6 +56,7 @@ export async function takeInternalTaskForSession(
             ...(taken.claimOwnedByCall === true ? { claimOwnedByCall: true } : {}) };
     }
     if (taken.kind === 'refused') return { status: 'failed', takeRefusal: taken.reason, failure: { codes: [taken.reason] } };
-    const code = taken.failure?.code;
+    // The Task may already be taken: only the same press can tell, so this is never a refusal.
+    const code = taken.kind === 'uncertain' ? 'action_outcome_unknown' : taken.failure?.code;
     return { status: 'failed', ...(code === undefined ? {} : { failure: { codes: [code] } }) };
 }

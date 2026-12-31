@@ -14,6 +14,7 @@ import { readWorkflowActionFieldTextEncodingV1 } from '@happier-dev/protocol/wor
 import { bindAutomationWorkflowInputs, resolveWorkflowActionFieldBinding } from '../../../../../apps/cli/src/daemon/workflows/input';
 import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { PluginError } from '@happier-dev/plugin-sdk';
+import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/plugin-sdk/errors';
 import {
     bindPluginUiNewSessionPostCreateActionV1, bindPluginUiNewSessionStartRefusalV1,
     PluginUiOpenNewSessionRequestV1Schema, rearmPluginUiNewSessionStartPrerequisiteV1,
@@ -2009,6 +2010,22 @@ describe('the Session-start Action a mounted header can actually press', () => {
             .toMatchObject({ status: 'applied', scope, todo: { ownerAccountId: address.ownerAccountId, version: 6, state: 'unstarted' } });
         expect(writes).toBe(2);
         expect(personalWrites).toBe(0);
+    });
+
+    it('keeps a Take whose answer was lost apart from a refusal, and the same press finds it again', async () => {
+        const { collections } = createTestkitCorpusCollections();
+        const link = registeredHandler(TRIAGE_LINK_ENTRY_TO_SESSION_ACTION_LOCAL_ID_V1);
+        const entryRef = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('shelves') };
+        const input = { v: 1, entryRef, display: { locator: testkitLocator(), scopeLabel: 'Tasks' },
+            claimSessionId: 'worker', take: { expectedVersion: 4 } };
+        const press = async (answer: unknown) => link(TriageLinkEntryToSessionInputV1Schema.parse(input), {
+            ...await createContext(collections, createTestkitActionInvoker({}), async () => answer), requestId: 'one-press' });
+
+        const lost: unknown = await press({ status: 'uncertain', reason: 'task_storage_unavailable' }).catch((error: unknown) => error);
+        expect(isActionOutcomeUnknownErrorCodeV1((lost as PluginError).code)).toBe(true);
+        for (const answer of [{ status: 'refused', reason: 'task_claimed' }, { status: 'failed', reason: 'task_storage_unavailable' }]) {
+            await expect(press(answer)).rejects.toMatchObject({ code: answer.reason });
+        }
     });
 
     it('discloses nothing and starts nothing when the configured source withholds the issue', async () => {
