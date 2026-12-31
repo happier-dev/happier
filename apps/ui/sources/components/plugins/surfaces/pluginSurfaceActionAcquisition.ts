@@ -102,7 +102,7 @@ export async function acquirePluginSurfaceContributedAction(input: DispatchPlugi
     identity: PluginContributionIdentityV1, machine?: PluginSurfaceContributedActionBinding,
     accountLifetime = input.actionAccountLifetime ?? machine?.accountLifetime,
     accountDeclaration?: PluginAccountExecutionAdmission,
-): Promise<DispatchPluginSurfaceActionInput | ReturnType<typeof failure> | null> {
+): Promise<DispatchPluginSurfaceActionInput | ReturnType<typeof preInvocationFailure> | null> {
     // Explicitly addressed Environment reads use the admitted collector or watcher.
     if (machine) {
         const telemetry = acquireUnpinnedEnvironmentCarrierAction(input, identity, machine, 'telemetry');
@@ -140,7 +140,7 @@ export async function acquirePluginSurfaceContributedAction(input: DispatchPlugi
 export async function acquirePluginSurfaceMachineAction(input: DispatchPluginSurfaceActionInput,
     identity: PluginContributionIdentityV1, machine: PluginSurfaceContributedActionBinding,
     accountLifetime = input.actionAccountLifetime ?? machine.accountLifetime,
-): Promise<DispatchPluginSurfaceActionInput | ReturnType<typeof failure> | null> {
+): Promise<DispatchPluginSurfaceActionInput | ReturnType<typeof preInvocationFailure> | null> {
     const telemetry = acquireUnpinnedEnvironmentCarrierAction(input, identity, machine, 'telemetry');
     return telemetry ?? acquireProjectedMachineAction(input, identity, machine, accountLifetime);
 }
@@ -148,7 +148,7 @@ export async function acquirePluginSurfaceMachineAction(input: DispatchPluginSur
 async function acquireProjectedMachineAction(input: DispatchPluginSurfaceActionInput,
     identity: PluginContributionIdentityV1, machine: PluginSurfaceContributedActionBinding,
     accountLifetime: PluginSurfaceContributedActionBinding['accountLifetime'],
-): Promise<DispatchPluginSurfaceActionInput | ReturnType<typeof failure> | null> {
+): Promise<DispatchPluginSurfaceActionInput | ReturnType<typeof preInvocationFailure> | null> {
     // Reuse this plugin's Actions at the current revision. The daemon still
     // checks the expected occurrence before execution.
     const loaded = await loadDaemonMergedProjectionCacheEntry({ machineId: machine.machineId, serverId: machine.serverId,
