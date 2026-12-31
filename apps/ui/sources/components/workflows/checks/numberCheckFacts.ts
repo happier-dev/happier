@@ -9,6 +9,13 @@ const UNIT_BY_LENGTH: ReadonlyMap<number, CheckUnit> = new Map([[HOUR_MS, 'hour'
 
 const decimalsOf = (value: number) => (String(value).split('.')[1] ?? '').length;
 
+/** The end of the period a look told about, which names that crossing in its notice too; null for a look that told nothing. */
+export function readCrossingEnd({ told, period, at }: MetricCheckReading): number | null {
+    if (!told) return null;
+    const curve = typeof told === 'object' ? told.curve : undefined;
+    return curve ? curve.points[curve.pointIndex]!.periodEnd : period?.to ?? at;
+}
+
 /** What the kept looks of a check add up to. A look that couldn't read counts for neither side; one that kept no number still counts as a look. */
 export function readNumberCheckFacts(readings: readonly MetricCheckReading[], limit: MetricCheckLimit | null) {
     const toldFrom: number[] = [];

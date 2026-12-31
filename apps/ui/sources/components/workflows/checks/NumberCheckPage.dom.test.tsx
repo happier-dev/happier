@@ -95,6 +95,47 @@ it('counts and shows the notice actually written, even when the current limit di
     expect(page.find('number-check.happened')).toBeNull();
 });
 
+it('opens at an older crossing with what was read and sent that day, while the rest stays as it is now', async () => {
+    measureCharts();
+    const page = await openPage('page-crossing');
+    expect(page.text('number-check.crossing')).toContain('There were 41 orders when the limit was 55.');
+    expect(page.text('number-check.crossing')).toContain('Below 55');
+    expect(page.text('number-check.crossing')).not.toContain('38');
+    await page.shown('number-check.crossing.chart.told');
+    expect(page.text('number-check.past')).toContain('Below 50 on ');
+    expect(page.text('number-check.then')).toContain('There were 38 orders when the limit was 50.');
+});
+
+it('opens the same from a result that told, and only from one of those', async () => {
+    const page = await openPage('page-crossing-newest');
+    expect(page.text('number-check.crossing')).toContain('There were 38 orders when the limit was 50.');
+    // Said once: its message isn't repeated further down.
+    expect(page.text('number-check.then')).not.toContain('There were 38 orders');
+    const rows = [...page.find('number-check.results')!.querySelectorAll<HTMLElement>('[data-testid^="number-check.result."]')];
+    const older = rows.find(row => row.textContent?.includes('41'))!;
+    const quiet = rows.find(row => row.textContent?.includes('62'))!;
+    await page.press(quiet.dataset.testid!);
+    expect(page.text('number-check.crossing')).toContain('There were 38 orders');
+    await page.press(older.dataset.testid!);
+    expect(page.text('number-check.crossing')).toContain('There were 41 orders when the limit was 55.');
+});
+
+it('marks when an encrypted Account’s check told, without a number', async () => {
+    const page = await openPage('page-crossing-sealed');
+    expect(page.text('number-check.crossing')).toMatch(/^As on .+Your alert was reached$/u);
+    expect(page.find('number-check.crossing.chart')).toBeNull();
+});
+
+it('says that it looks for an older crossing, and when that failed', async () => {
+    const page = await openPage('page-crossing-loading');
+    expect(page.find('number-check.crossing-loading')).not.toBeNull();
+    expect(page.find('number-check.crossing')).toBeNull();
+    await close?.();
+    const failed = await openPage('page-crossing-failed');
+    expect(failed.find('number-check.crossing-failed')).not.toBeNull();
+    expect(failed.find('number-check.older-failed')).toBeNull();
+});
+
 it('says what the Agent makes of a crossing, and leads to its work', async () => {
     const page = await openPage('page-told-looking');
     expect(page.text('number-check.past')).toContain('Claude is looking into it');
@@ -210,7 +251,7 @@ it('shows retained outcomes and times without revealing an authored limit in its
     ];
     const [row] = metricCheckListRows({ serverId: 'home', accountId: 'viewer' }, [metric], new Map([[metric.key, readings]]));
     const page = await renderPage(<NumberCheckDetail row={row!}
-        looks={{ loaded: true, complete: true, reading: false, failed: false, read: async () => {} }}
+        looks={{ loaded: true, complete: true, reached: true, reading: false, failed: false, read: async () => {} }} crossing={null} onOpenCrossing={() => {}}
         record={null} change={null} sealed={false} viewTitle={null} looker={null}
         channelOptions={null} onOpenView={null} onOpenLook={() => {}} onOpenWorkflow={() => {}} nowMs={nowMs} />);
 

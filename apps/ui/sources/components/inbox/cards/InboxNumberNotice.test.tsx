@@ -115,7 +115,11 @@ it('draws a number’s notice on the numbers it was written with, and lets the p
   await act(async () => { await press.props.onPress(); });
   expect(String(routerPush.mock.calls[0]?.[0])).toContain('view-specimen-baskets');
   // The title leads to the check itself. An unbound notice still leads to its View even with a check on that View.
-  expect(await openNoticeRow(screen, 'specimen-baskets')).toContain(basketsCheckRoute);
+  // …at the crossing this notice is about, not at whatever is newest there.
+  const baskets = curves.find((curve) => curve.limit)!;
+  const opened = new URL(await openNoticeRow(screen, 'specimen-baskets'), 'https://app.test');
+  expect(String(opened)).toContain(basketsCheckRoute);
+  expect(opened.searchParams.get('crossing')).toBe(String(baskets.points[baskets.pointIndex].periodEnd));
   const other = buttons('ask').map((id) => id.slice(0, -'.number.ask'.length)).find((id) => !id.endsWith('specimen-baskets'))!;
   expect(await openNoticeRow(screen, other)).toContain('/view-specimen-signups?');
 }, 60_000);

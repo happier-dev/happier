@@ -6,6 +6,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { CheckSendTo } from '@/components/workflows/checks/CheckSendTo';
 import type { MetricCheckReading, MetricCheckRow } from '@/components/workflows/checks/monitoringMetricChecks';
+import { readCrossingEnd } from '@/components/workflows/checks/numberCheckFacts';
 import { NumberCheckDetail } from '@/components/workflows/checks/NumberCheckPage';
 import { CheckForm, VIEW_CHECK_SHEET } from '@/components/workflows/checks/ViewCheckSheet';
 import type { CheckPreviewRead } from '@/components/workflows/checks/useCheckPreview';
@@ -48,33 +49,38 @@ const SCENES: Readonly<Record<string, CheckPreviewRead>> = {
 
 const QUIET = [61, 59, 60, 62, 58, 61, 63, 60, 59, 61, 62, 60, 57, 59, 61, 60, 62, 59, 61, 60, 62];
 
-const LOOKS = { loaded: true, complete: true, reading: false, failed: false, read: async () => {} };
+const LOOKS = { loaded: true, complete: true, reached: true, reading: false, failed: false, read: async () => {} };
 
 /** An Agent looks into the number that is past its limit, has done so, or couldn't. */
 const LOOKS_INTO: Readonly<Record<string, MetricCheckLook['state']>> = { 'page-told-looking': 'looking', 'page-told-looked': 'looked', 'page-told-look-failed': 'failed' };
 const LOOK_WORDS = { looking: 'viewChecks.isLooking', looked: 'viewChecks.looked', failed: 'viewChecks.lookFailed' } as const;
+
+/** It told twice, and the limit was changed in between. */
+const TWICE = [...QUIET, 41, 60, 62, 38];
+const TWICE_TOLD: ReadonlyMap<number, number> = new Map([[QUIET.length, 55], [TWICE.length - 1, 50]]);
 
 /** A check three weeks after it was set: quiet all the while, past its limit today, unread, paused, stopped, on an encrypted Account, or not looked yet. */
 function pageRow(scene: string, name: string, nowMs: number, asked: readonly MetricCheckReading[] = []): MetricCheckListRow {
     const today = Math.floor(nowMs / DAY) * DAY;
     const delivered = scene.startsWith('page-told');
     const skipped = scene === 'page-skipped';
-    const values = scene === 'page-first' ? [] : delivered ? [...QUIET, 62, 41] : skipped ? [...QUIET, 42, 38] : QUIET;
-    const sealed = scene === 'page-sealed';
+    const twice = scene.startsWith('page-crossing');
+    const values = scene === 'page-first' ? [] : twice ? TWICE : delivered ? [...QUIET, 62, 41] : skipped ? [...QUIET, 42, 38] : QUIET;
+    const sealed = isSealed(scene);
     const readings = [...values.map((value, index): MetricCheckReading => {
         const at = nowMs - (values.length - 1 - index) * DAY - 5 * 60_000;
         const unread = scene === 'page-unread' && index === values.length - 1;
         const last = index === values.length - 1;
         const to = today - (values.length - 1 - index) * DAY - (skipped && last ? DAY : 0);
         const period = { from: to - DAY, to };
-        const told = delivered && last ? {
+        const limit = twice ? TWICE_TOLD.get(index) : delivered && last ? 55 : undefined;
+        const before = values.slice(twice ? Math.max(0, index - 11) : index - 1, index + 1);
+        const told = limit === undefined ? false : sealed ? true : {
             title: 'The daily order check',
-            body: 'There were 41 orders when the limit was 55.',
-            curve: { limit: { side: 'below' as const, value: 55 }, pointIndex: 1, points: [
-                { periodStart: period.from - DAY, periodEnd: period.from, value: 62 },
-                { periodStart: period.from, periodEnd: period.to, value },
-            ] },
-        } : false;
+            body: `There were ${value} orders when the limit was ${limit}.`,
+            curve: { limit: { side: 'below' as const, value: limit }, pointIndex: before.length - 1,
+                points: before.map((read, at) => ({ periodStart: period.to - (before.length - at) * DAY, periodEnd: period.to - (before.length - 1 - at) * DAY, value: read })) },
+        };
         return { runId: `check-specimen-run-${index}`, at, period, told,
             value: unread || sealed ? { kind: 'unavailable' } : { kind: 'available', value }, state: unread ? 'source_not_reachable' : value < 50 ? 'crossed' : 'fine' };
     }), ...asked];
@@ -137,12 +143,18 @@ function SendToSpecimen() {
 
 /** What the computer answers when somebody asks it to look now; every other scene looks and reads a new number. */
 const NO_LOOK: Readonly<Record<string, string>> = { 'page-now-offline': 'machine_offline', 'page-now-paused': 'check_now_paused', 'page-now-unsupported': 'check_now_unsupported' };
+const isSealed = (scene: string) => scene === 'page-sealed' || scene === 'page-crossing-sealed';
+/** Opened at the first of two crossings; at the newest one; or at one that is still looked for, or couldn't be read. */
+const CROSSING_LOOKS: Readonly<Record<string, Partial<typeof LOOKS>>> = { 'page-crossing-loading': { reached: false, reading: true }, 'page-crossing-failed': { reached: false, failed: true } };
 const NEVER_RETIRES = { scope: { serverId: 'specimen', accountId: 'specimen' }, isCurrent: () => true, onRetire: () => ({ dispose: () => {} }) };
 
 function NumberCheckSpecimen({ scene, name }: Readonly<{ scene: string; name: string }>) {
     const nowMs = React.useMemo(() => Date.now(), []);
     const [asked, setAsked] = React.useState<readonly MetricCheckReading[]>([]);
     const row = React.useMemo(() => pageRow(scene, name, nowMs, asked), [scene, name, nowMs, asked]);
+    const toldAt = row.readings.flatMap(reading => readCrossingEnd(reading) ?? []);
+    const [pressed, setPressed] = React.useState<number | null>(null);
+    const crossing = pressed ?? (!scene.startsWith('page-crossing') ? null : CROSSING_LOOKS[scene] ? 0 : scene === 'page-crossing-newest' ? toldAt.at(-1)! : toldAt[0]!);
     const nothing = async () => {};
     const lifetime = useActiveServerAccountScopeLifetime();
     const look = async () => {
@@ -151,10 +163,10 @@ function NumberCheckSpecimen({ scene, name }: Readonly<{ scene: string; name: st
         await new Promise<void>(resolve => { if (scene !== 'page-now-looking') setTimeout(resolve, 1_500); });
         setAsked([{ runId: 'asked', at: nowMs, value: { kind: 'available', value: 64 }, state: 'fine' }]);
     };
-    const record = scene === 'page-stopped-rearm' ? RETIRED_HOME_CHECK : scene === 'page-elsewhere' || scene === 'page-sealed' ? null : HOME_CHECK;
+    const record = scene === 'page-stopped-rearm' ? RETIRED_HOME_CHECK : scene === 'page-elsewhere' || isSealed(scene) ? null : HOME_CHECK;
     return <MetricCheckActionsContext.Provider value={React.useMemo(() => ({ openDetails: nothing, open: nothing, pause: nothing, resume: nothing, stop: async () => ({ kind: 'stopped' as const }), checkNow: { accountLifetime: NEVER_RETIRES,
         canAsk: (check: MetricCheckRow) => check.looker === 'computer' || scene === 'page-now-home-signer', look } }), [scene])}>
-        <NumberCheckDetail row={row} record={record} looks={LOOKS} sealed={scene === 'page-sealed'} viewTitle={name} looker={scene.startsWith('page-now') ? 'Studio Mac' : null} channelOptions={null} nowMs={nowMs}
+        <NumberCheckDetail row={row} record={record} looks={{ ...LOOKS, ...CROSSING_LOOKS[scene] }} crossing={crossing} onOpenCrossing={setPressed} sealed={isSealed(scene)} viewTitle={name} looker={scene.startsWith('page-now') ? 'Studio Mac' : null} channelOptions={null} nowMs={nowMs}
             change={{ artifactId: 'specimen', lifetime, canApprove: scene !== 'page-browser' }} onOpenView={() => {}} onOpenLook={() => {}} onOpenWorkflow={() => {}} />
     </MetricCheckActionsContext.Provider>;
 }

@@ -143,7 +143,7 @@ export const InboxNumberNotice = React.memo(function InboxNumberNotice(props: Re
       evidence: noticeEvidence(props.sentence, props.curve, props.route), route: props.route };
     setAsking({ lifetime: binding, sources: [source] });
   };
-  const checkRoute = check ? buildNumberCheckHref({ automationId: check.metric.automationId, triggerId: check.metric.triggerId, serverId: props.serverId }) : null;
+  const checkRoute = check ? buildNumberCheckHref({ automationId: check.metric.automationId, triggerId: check.metric.triggerId, serverId: props.serverId, crossing: toldAt }) : null;
   return <InboxNumberCard>
     {props.row(checkRoute === null ? onOpen : () => onOpenCheck(checkRoute))}
     <InboxRowControls style={styles.root}>

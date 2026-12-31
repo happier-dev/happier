@@ -49,14 +49,15 @@ import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 
 import { CheckMessageCurve } from './CheckLimitChart';
 import { CheckSendTo } from './CheckSendTo';
-import { CheckLooksChart } from './CheckToldChart';
+import { CheckLooksChart, CheckToldChart } from './CheckToldChart';
 import { formatCheckNumber } from './checkFormat';
 import { CheckTells } from './CheckTells';
 import { CheckTellsOthers } from './CheckTellsOthers';
 import { SharedChecksOfChart } from './SharedCheckRows';
 import type { HostedCheckNowSigner } from './monitoringCheckNow';
 import { findMonitoringMetricCheck, monitoringMetricCheckActions, useMonitoringMetricCheckHistory, useMonitoringMetricChecks, type MetricCheckReading, type MetricCheckRow } from './monitoringMetricChecks';
-import { readNumberCheckDays, readNumberCheckFacts } from './numberCheckFacts';
+import { readCrossingEnd, readNumberCheckDays, readNumberCheckFacts } from './numberCheckFacts';
+import { buildNumberCheckHref, readNumberCheckCrossing } from './numberCheckRoute';
 import { checkMessageOf } from './useCheckEdit';
 import { useMetricCheckLooks } from './useMetricCheckLooks';
 import { useOpenedHomeCheck } from './useHomeCheck';
@@ -80,14 +81,15 @@ const formatDay = (at: number) => formatWithCachedDateTimeFormatter(at, undefine
 
 /** One check of a number on its own page: what it reads, how that went, when it tells and how to change that. */
 export function NumberCheckPage() {
-    const address = readServiceCheckRouteParams(useLocalSearchParams<Record<string, string | string[] | undefined>>());
+    const params = useLocalSearchParams<Record<string, string | string[] | undefined>>();
+    const address = readServiceCheckRouteParams(params);
     const active = useActiveServerAccountScopeLifetime(address?.serverId === undefined);
     const { binding } = useServerCredentialAccountScopeBinding(address?.serverId ?? null);
     const lifetime = address?.serverId === undefined ? active : binding;
     const presented = useLayoutPresentationActive();
     const { rows, status, hostedSigner, retry } = useMonitoringMetricChecks(lifetime, presented);
     const metric = address ? findMonitoringMetricCheck(rows, address) : undefined;
-    if (metric && lifetime) return <SavedNumberCheck key={metric.key} metric={metric} lifetime={lifetime} presented={presented} hostedSigner={hostedSigner} />;
+    if (metric && lifetime) return <SavedNumberCheck key={metric.key} metric={metric} lifetime={lifetime} presented={presented} hostedSigner={hostedSigner} crossing={readNumberCheckCrossing(params)} />;
     return <ItemList testID="number-check.page">
         <MainScreenHeader testID="number-check.header" title={t('projects.deployments.services.checkPageTitle')} alwaysShowTitle />
         {status === 'unavailable' ? <SurfaceStateCard testID="number-check.failed" kind="error" title={t('viewChecks.loadFailed')} action={{ label: t('common.retry'), onPress: retry }} />
@@ -97,14 +99,14 @@ export function NumberCheckPage() {
     </ItemList>;
 }
 
-function SavedNumberCheck(props: Readonly<{ metric: MetricCheckRow; lifetime: ServerAccountScopeLifetime; presented: boolean; hostedSigner: HostedCheckNowSigner | null }>) {
+function SavedNumberCheck(props: Readonly<{ metric: MetricCheckRow; lifetime: ServerAccountScopeLifetime; presented: boolean; hostedSigner: HostedCheckNowSigner | null; crossing: number | null }>) {
     const { metric, lifetime, presented, hostedSigner } = props;
     const { automationId, triggerId } = metric;
     const { serverId } = lifetime.scope;
     const router = useRouter();
     const shown = React.useMemo(() => [metric], [metric]);
     const history = useMonitoringMetricCheckHistory(lifetime, shown, presented);
-    const looks = useNumberCheckLooks(metric, lifetime, history.get(metric.key) ?? NO_READINGS, presented);
+    const looks = useNumberCheckLooks(metric, lifetime, history.get(metric.key) ?? NO_READINGS, presented, props.crossing);
     const { sets } = useWorkflowTriggerSets(ACCOUNT_CHECKS, lifetime, { demanded: presented });
     const set = sets.find(candidate => candidate.automationId === automationId);
     const viewId = set ? readCheckedViewId(set) : null;
@@ -130,7 +132,9 @@ function SavedNumberCheck(props: Readonly<{ metric: MetricCheckRow; lifetime: Se
         } };
     }, [lifetime, hostedSigner, viewId, automationId, triggerId, name]);
     return <MetricCheckActionsContext.Provider value={actions}>
-        <NumberCheckDetail row={row} looks={looks} record={record} sealed={sealed} viewTitle={viewId ? viewTitle ?? metricCheckTitle(named) : null} looker={machine}
+        <NumberCheckDetail row={row} looks={looks} crossing={props.crossing}
+            onOpenCrossing={crossing => router.push(buildNumberCheckHref({ automationId, triggerId, serverId, crossing }))}
+            record={record} sealed={sealed} viewTitle={viewId ? viewTitle ?? metricCheckTitle(named) : null} looker={machine}
             channelOptions={channels.result?.kind === 'ready' ? channels.result.options : []}
             change={viewId ? { artifactId: viewId, lifetime, canApprove: readInstalledBrokerClient() !== null } : null}
             others={viewId ? <><CheckTellsOthers checkRef={metric} scope={lifetime.scope} />
@@ -143,7 +147,10 @@ function SavedNumberCheck(props: Readonly<{ metric: MetricCheckRow; lifetime: Se
 /** The page itself, on facts somebody else read. A check its window can show is changed here in place, as there. */
 export function NumberCheckDetail(props: Readonly<{
     row: MetricCheckListRow;
-    looks: Pick<ReturnType<typeof useNumberCheckLooks>, 'loaded' | 'complete' | 'reading' | 'failed' | 'read'>;
+    looks: Pick<ReturnType<typeof useNumberCheckLooks>, 'loaded' | 'complete' | 'reached' | 'reading' | 'failed' | 'read'>;
+    /** The crossing it is opened at, by the end of its period; null for the check as it stands. */
+    crossing: number | null;
+    onOpenCrossing: (crossing: number) => void;
     /** What the window can show of it; null where the check was written elsewhere or can't be opened here. */
     record: ViewCheckRecord | null;
     /** Where changing it in place is saved; null where only its own editor can. */
@@ -205,6 +212,10 @@ export function NumberCheckDetail(props: Readonly<{
     const waiting = looks.loaded && last === undefined && kind === 'unavailable';
     const kept = readRule(props.record, facts.unit);
     const sent = facts.lastTold;
+    const opened = props.crossing === null ? null : readings.filter(reading => readCrossingEnd(reading) === props.crossing).at(-1) ?? null;
+    const openedNotice = typeof opened?.told === 'object' ? opened.told : null;
+    const openedLimit = openedNotice?.curve?.limit;
+    const seeking = props.crossing !== null && !opened && !looks.reached;
     const since = facts.since === null ? null : formatDay(facts.since);
     const nextLookAt = metric.nextLookAt ?? null;
     const again = !past && !unread && !paused && !stopped && nextLookAt !== null && nextLookAt > nowMs ? looksNext(nextLookAt, nowMs, last === undefined) : null;
@@ -250,6 +261,14 @@ export function NumberCheckDetail(props: Readonly<{
                     leading={<Icon name="arrow-clockwise" size={16} color={theme.colors.text.primary} />} onPress={() => lookNow()} />
                 {menu}
             </View> : menu} />
+        {opened ? <ItemGroup surface="none" testID="number-check.crossing"><View style={[styles.aligned, styles.beside]}>
+            <CheckMessagePreview title={openedNotice?.title ?? t('viewChecks.homeSealed')} text={openedNotice?.body ?? null}
+                label={joinHappierFacts(t('viewChecks.asOn', { date: formatDay(opened.at) }), openedLimit ? t('viewChecks.limitMark', { side: openedLimit.side, limit: formatCheckNumber(openedLimit.value) }) : null) ?? ''}
+                curve={openedNotice?.curve && openedNotice.curve.points.length > 1 ? <CheckToldChart testID="number-check.crossing.chart" name={title} curve={openedNotice.curve} phone={phone}
+                    onPress={props.onOpenView ?? props.onOpenWorkflow} /> : null} />
+        </View></ItemGroup> : seeking ? looks.failed ? <ItemGroup surface="none"><View style={styles.aligned}><SurfaceStateCard testID="number-check.crossing-failed" kind="error" size="line" title={t('viewChecks.loadFailed')}
+            action={{ label: t('common.retry'), onPress: () => void looks.read(NUMBER_CHECK_LOOKS) }} /></View></ItemGroup>
+            : <ItemGroup surface="none" testID="number-check.crossing-loading"><SkeletonRows rows={2} /></ItemGroup> : null}
         {noLook ? <ItemGroup surface="none"><View style={styles.aligned}><SurfaceStateCard testID="number-check.no-look" kind="error" size="line" title={noLook} /></View></ItemGroup> : null}
         {paused || (stopped && !readyToSaveAgain) ? <PageNotice testID={`number-check.${kind}`} tone="neutral" iconName={paused ? 'pause-circle' : 'stop-circle'}
             title={(paused ? pausedUntil : null) ?? word(metric.state)} description={t(paused ? 'viewChecks.pausedLine' : 'viewChecks.stoppedForGood')}
@@ -286,7 +305,8 @@ export function NumberCheckDetail(props: Readonly<{
         {readings.length > 0 ? <ItemGroup title={t('projects.deployments.services.recentResults')} description={t('projects.deployments.services.recentResultsBody')} testID="number-check.results">
             {[...readings].reverse().slice(0, shown).map((reading, index, page) => {
                 const state = metricCheckState({ ...metric, state: { kind: reading.state } }, reading);
-                return <Item key={reading.at} testID={`number-check.result.${reading.at}`} mode="info" wrapDetail subtitle={lookedAt(reading.at)} {...(index === page.length - 1 ? { showDivider: false } : {})}
+                const crossing = readCrossingEnd(reading);
+                return <Item key={reading.at} testID={`number-check.result.${reading.at}`} {...(crossing === null ? { mode: 'info' as const } : { onPress: () => props.onOpenCrossing(crossing) })} wrapDetail subtitle={lookedAt(reading.at)} {...(index === page.length - 1 ? { showDivider: false } : {})}
                     title={<InlineStatus tone={state?.tone === 'warning' || state?.tone === 'danger' ? state.tone : 'secondary'} label={state?.label ?? serviceCheckStatusWord('up')} />}
                     detail={reading.value.kind === 'available' ? numberText(reading.value.value) : undefined} />;
             })}
@@ -296,7 +316,7 @@ export function NumberCheckDetail(props: Readonly<{
                     if (!looks.complete && shown + RESULTS_MORE > readings.length) void looks.read(shown + RESULTS_MORE);
                 }} />
             </View> : null}
-            {looks.failed ? <SurfaceStateCard testID="number-check.older-failed" size="line" kind="error" title={t('viewChecks.loadFailed')} action={{ label: t('common.retry'), onPress: () => void looks.read(shown) }} /> : null}
+            {looks.failed && !seeking ? <SurfaceStateCard testID="number-check.older-failed" size="line" kind="error" title={t('viewChecks.loadFailed')} action={{ label: t('common.retry'), onPress: () => void looks.read(shown) }} /> : null}
         </ItemGroup> : null}
         {stopped && !readyToSaveAgain ? null : <>
         {props.record?.kind === 'window' && props.change ? <CheckTells {...props.change} record={props.record} name={props.viewTitle ?? title} unit={facts.unit} unitText={unitText}
@@ -311,7 +331,8 @@ export function NumberCheckDetail(props: Readonly<{
         <ItemGroup surface="none" title={t('workflows.triggers.section.title')} description={t('workflows.triggers.section.healthCheckInfo')} testID="number-check.then"><View style={styles.then}>
             <Text variant="body" emphasis="semiBold" style={styles.thenTitle}>{t('viewChecks.then')}</Text>
             <View style={phone ? styles.stack : styles.beside}>
-                {sent && typeof sent.told === 'object' ? <CheckMessagePreview label={t('viewChecks.asOn', { date: formatDay(sent.at) })}
+                {/* Opened at this very crossing, its message stands above. */}
+                {opened && opened === sent ? null : sent && typeof sent.told === 'object' ? <CheckMessagePreview label={t('viewChecks.asOn', { date: formatDay(sent.at) })}
                         curve={sent.told.curve ? <CheckMessageCurve testID="number-check.message.curve" name={title} curve={sent.told.curve} /> : null}
                         title={sent.told.title} text={sent.told.body ?? null} />
                     : props.sealed || facts.sealed ? <CheckMessagePreview label={t('viewChecks.asExample')} curve={null} title={t('viewChecks.homeSealed')} text={null} />

@@ -1,0 +1,120 @@
+import { WORKFLOW_TRIGGER_LIST_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
+import { AutomationDefinitionDetailSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
+import type { WorkflowCheckReadingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
+import { WorkflowRunReadingsResultV1Schema } from '@happier-dev/protocol/workflows/workflowRunReadingsV1';
+import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
+import * as React from 'react';
+import { afterEach, expect, it, vi } from 'vitest';
+
+import { renderScreen } from '@/dev/testkit';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createProviderSettingsAccountHarness } from '@/dev/testkit/harness/providerSettingsHarness';
+import { createWorkflowAutomationDetailFixture, createWorkflowAutomationHttpBoundary } from '@/dev/testkit/harness/workflowAutomationHttpBoundary';
+
+const DAY = 86_400_000;
+const AUTOMATION = 'orders-check';
+const TRIGGER = 'c0aecc53-6cca-4a2d-b103-f3d0947abedf';
+const SAME_NAME = { automationId: 'orders-check-too', triggerId: '357f3dfe-be93-439e-ac7f-823c52410253' };
+const A = 100 * DAY;
+const B = 200 * DAY;
+
+// HTTP, credentials and native rendering are the boundaries; reading, paging and the page stay real.
+vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
+vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
+const route = vi.hoisted(() => ({ params: {} as Record<string, string> }));
+const router = await vi.hoisted(async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ params: () => route.params }));
+vi.mock('expo-router', () => router.module);
+
+const account = createProviderSettingsAccountHarness();
+afterEach(async () => { router.spies.push.mockClear(); await account.reset(); });
+
+/** One look a day, just after the day it counted is over. */
+function look(end: number, value: number, limit: number, title?: string): Readonly<{ runId: string; reading: WorkflowCheckReadingV1 }> {
+    return { runId: `look-${end}`, reading: { at: end + 60_000, period: { from: end - DAY, to: end }, value, limits: [limit], outcome: value < limit ? 'crossed' : 'good',
+        told: title === undefined ? false : { title, body: `It was ${value}.`, curve: { pointIndex: 1, limit: { value: limit, side: 'below' }, points: [
+            { value: 30, periodStart: end - 2 * DAY, periodEnd: end - DAY }, { value, periodStart: end - DAY, periodEnd: end }] } } } };
+}
+
+/** Newest first in pages of 50, as the Home hands them out; A lies three pages back, and the oldest page is never needed. */
+const LOOKS = Array.from({ length: 201 }, (_, index) => (200 - index) * DAY).map(end =>
+    end === B ? look(end, 9, 10, 'Message B') : end === A ? look(end, 12, 15, 'Message A') : look(end, 30, end > A ? 10 : 15)).filter(({ reading }) => reading.period!.from >= DAY);
+const PAGE = 50;
+
+async function open(params: Record<string, string>) {
+    const home = createWorkflowAutomationHttpBoundary();
+    for (const check of [{ automationId: AUTOMATION, triggerId: TRIGGER }, SAME_NAME]) {
+        const { executionRecipe: _recipe, ...definition } = createWorkflowAutomationDetailFixture({ id: check.automationId, revision: 1, triggerId: check.triggerId });
+        home.rows.set(check.automationId, AutomationDefinitionDetailSchema.parse({ ...definition, enabled: true, name: 'Orders', assignments: [],
+            hostedDataViewArtifactId: 'orders-view', observationOnly: { kind: 'observationOnly', templateVersion: 1, hostedDataViewAlert: {
+                condition: { kind: 'threshold', threshold: 10, direction: 'below', seasonality: 'none', cooldownMs: 900_000,
+                    series: { kind: 'result', producer: { blockId: 'data-view', scope: { kind: 'current' } }, path: [] } },
+                destination: { connectionId: '38ab58f5-3db7-4e56-8e55-741a57e2cc16', endpoint: { kind: 'direct', audience: 'direct', id: '12345' } } } } }));
+    }
+    const features = createRootLayoutFeaturesResponse();
+    tryWriteServerEnabledBitInPlace(features, 'workflows', true);
+    tryWriteServerEnabledBitInPlace(features, 'automations', true);
+    const pages: string[] = [];
+    await account.restore({
+        accountId: 'owner-account', currentAccount: true, serverIdentityId: `srv_${'f'.repeat(32)}`, features, waivedActions: [WORKFLOW_TRIGGER_LIST_ACTION_ID],
+        httpAnswers: {
+            'POST /v3/automations/query': { select: async (body, request) => {
+                if ((body as { savedHealthWatchers?: unknown }).savedHealthWatchers) return { status: 200, body: { savedHealthWatchers: [], nextCursor: null } };
+                const response = await home.handle(new URL(request.url), request.init);
+                if (!response) throw new Error('Expected the Home Automation census');
+                return { status: response.status, body: await response.json() };
+            } },
+            'POST /v1/artifacts/read': { select: async body => ({ status: 200, body: { items: (body as { artifactIds: readonly string[] }).artifactIds
+                .map(artifactId => ({ artifactId, ok: false, status: 404, error: 'artifact_not_found', retryable: false })) } }) },
+            [`POST ${WORKFLOW_RUN_STORAGE_HTTP_PATH}`]: { select: async body => {
+                const { triggerIds, page } = body as { triggerIds: readonly string[]; page?: { cursor?: string } };
+                const from = Number(page?.cursor ?? 0);
+                if (page) pages.push(page.cursor ?? 'first');
+                return { status: 200, body: WorkflowRunReadingsResultV1Schema.parse({
+                    readingsByTriggerId: Object.fromEntries(triggerIds.map(id => [id, id === TRIGGER ? LOOKS.slice(from, from + PAGE) : [look(A, 3, 5, 'Message of the other check')]])),
+                    ...(page ? { page: triggerIds[0] === TRIGGER && from + PAGE < LOOKS.length ? { nextCursor: String(from + PAGE) } : {} } : {}),
+                }) };
+            } },
+        },
+    });
+    route.params = { automation: AUTOMATION, trigger: TRIGGER, ...params };
+    const { NumberCheckPage } = await import('./NumberCheckPage');
+    const screen = await renderScreen(<NumberCheckPage />);
+    await waitForHomeGovernance(() => expect(screen.findByTestId('number-check.results')).not.toBeNull());
+    const curve = () => screen.root.findAll(node => node.props.testID === 'number-check.crossing.chart' && node.props.curve !== undefined)[0]?.props.curve;
+    return { screen, pages, curve };
+}
+
+it('opens at the crossing of an older alert, and at the newest one from that one’s alert', async () => {
+    const older = await open({ crossing: String(A) });
+    await waitForHomeGovernance(() => expect(older.screen.findByTestId('number-check.crossing')).not.toBeNull());
+    expect(older.curve()).toMatchObject({ pointIndex: 1, limit: { value: 15, side: 'below' }, points: [{ value: 30 }, { value: 12, periodEnd: A }] });
+    expect(older.screen.getTextContent()).toContain('Message A');
+    expect(older.screen.getTextContent()).not.toContain('Message of the other check');
+    // It read back to the crossing and no further.
+    expect(older.pages).toEqual(['first', '50', '100']);
+    await older.screen.unmount();
+    await account.reset();
+
+    const newest = await open({ crossing: String(B) });
+    await waitForHomeGovernance(() => expect(newest.screen.findByTestId('number-check.crossing')).not.toBeNull());
+    expect(newest.curve()).toMatchObject({ limit: { value: 10, side: 'below' }, points: [{ value: 30 }, { value: 9, periodEnd: B }] });
+    expect(newest.screen.getTextContent()).not.toContain('Message A');
+    // The row of a result that told leads to the same address.
+    await newest.screen.pressByTestIdAsync(`number-check.result.${B + 60_000}`);
+    const pushed = new URL(String(router.spies.push.mock.lastCall?.[0]), 'https://app.test');
+    expect(Object.fromEntries(pushed.searchParams)).toMatchObject({ automation: AUTOMATION, trigger: TRIGGER, crossing: String(B) });
+    await newest.screen.unmount();
+}, 90_000);
+
+it.each([['from Monitoring', {}], ['at a crossing it no longer keeps', { crossing: String(DAY / 2) }]] as const)('shows the check as it stands %s', async (_from, params) => {
+    const { screen } = await open(params);
+    try {
+        await waitForHomeGovernance(() => {
+            expect(screen.findByTestId('number-check.crossing-loading')).toBeNull();
+            expect(screen.getTextContent()).toContain('Message B');
+        });
+        expect(screen.findByTestId('number-check.crossing')).toBeNull();
+    } finally { await screen.unmount(); }
+}, 90_000);
