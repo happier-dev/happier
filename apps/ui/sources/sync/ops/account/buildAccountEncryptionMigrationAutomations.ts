@@ -311,8 +311,28 @@ export function createAccountEncryptionMigrationAutomationConverter(params: Auto
         }
         return seal(payload, 'automation_template_payload');
     };
-    const convert = async (serialized: string | null, kind: AccountScopedBlobKind) =>
-        serialized === null ? null : seal(await open(serialized, kind), kind);
+    const onUnreadableRun: OnUnreadable = async () => { throw new AccountEncryptionMigrationItemReadError({ kind: 'workflowRun' }); };
+    const convertRunContent = async (serialized: string | null, kind: AccountScopedBlobKind) =>
+        serialized === null ? null : seal(await open(serialized, kind, onUnreadableRun), kind);
+    /** The Run owner reports every Run it can't open as `content_unavailable`; a failed key or file request stays itself. */
+    const convertWorkflowRun: typeof convertWorkflowRunAccountEncryptionV1 = async run => {
+        let failedRequest: Readonly<{ error: unknown }> | undefined;
+        const keepFailure = <Args extends unknown[], Result>(request: ((...args: Args) => Promise<Result>) | undefined) =>
+            request && ((...args: Args) => request(...args).catch((error: unknown) => {
+                failedRequest ??= { error };
+                throw error;
+            }));
+        const { sourceEncryption } = run;
+        try {
+            return await convertWorkflowRunAccountEncryptionV1({ ...run, stageFilm: keepFailure(run.stageFilm),
+                sourceEncryption: 'material' in sourceEncryption
+                    ? { ...sourceEncryption, readPredecessorHistory: keepFailure(sourceEncryption.readPredecessorHistory) } : sourceEncryption });
+        } catch (error) {
+            if (failedRequest) throw failedRequest.error;
+            if (error instanceof Error && 'code' in error && error.code === 'content_unavailable') return await onUnreadableRun();
+            throw error;
+        }
+    };
     const convertCurrentDefinition = async (templateCiphertext: string, expectedTemplateVersion: number, onUnreadable: OnUnreadable): Promise<string | null> => {
         const serializeJson = (value: unknown): string => {
             const serialized = JSON.stringify(value);
@@ -348,18 +368,25 @@ export function createAccountEncryptionMigrationAutomationConverter(params: Auto
     // A Session deleted since then opens nothing any more, so its schedule or Run keeps the encrypted message as it is.
     const resolveSession: MigrationTemplateSessionResolver = async sessionId =>
         await params.resolveSession?.(sessionId) ?? { sessionId, encryptionMode: 'e2ee' };
-    const convertLegacyTemplate = (id: string, templateCiphertext: string, onUnreadable?: OnUnreadable) =>
-        convertAccountEncryptionMigrationTemplate({ id, templateCiphertext, toMode: params.toMode,
+    const convertLegacyTemplate = async (id: string, templateCiphertext: string, onUnreadable: OnUnreadable) => {
+        // Only an answered key request settles that the template stays closed.
+        let closed = false;
+        return await convertAccountEncryptionMigrationTemplate({ id, templateCiphertext, toMode: params.toMode,
             decryptRaw: sourceMaterial && params.sourceStorage.readPredecessorHistory ? async ciphertext => {
                 const opened = await history.openPredecessor({ kind: 'automation_template_payload',
                     ciphertext, source: 'trusted_stored_field' });
+                closed = opened === null;
                 return opened?.value ?? null;
             } : undefined,
             target, historicalMaterial: sourceMaterial ?? undefined, resolveSession, onUnreadable,
             ...(params.plainBrokerReviewAuthority ? { brokerReviewMigration: {
                 source: params.sourceStorage, plainAuthority: params.plainBrokerReviewAuthority,
             } } : {}),
+        }).catch((error: unknown) => {
+            if (closed) return onUnreadable();
+            throw error;
         });
+    };
     /** A Run keeps the input it started with: a Workflow envelope, an Action recipe, or the template of a 0.2 schedule. */
     const convertExecutionInput = async (runId: string, serialized: string | null): Promise<string | null> => {
         if (serialized === null) return null;
@@ -368,14 +395,14 @@ export function createAccountEncryptionMigrationAutomationConverter(params: Auto
         if (recipe.kind === 'available') {
             const { template, triggerEvidence } = recipe.recipe;
             return JSON.stringify({ ...raw,
-                template: JSON.parse(seal(await open(JSON.stringify(template), 'automation_template_payload'), 'automation_template_payload')),
+                template: JSON.parse(seal(await open(JSON.stringify(template), 'automation_template_payload', onUnreadableRun), 'automation_template_payload')),
                 triggerEvidence: triggerEvidence === null || readPublicHomeMonitorEvidenceV1(triggerEvidence) ? triggerEvidence
-                    : JSON.parse(seal(await open(JSON.stringify(triggerEvidence), 'automation_trigger_evidence'), 'automation_trigger_evidence')) });
+                    : JSON.parse(seal(await open(JSON.stringify(triggerEvidence), 'automation_trigger_evidence', onUnreadableRun), 'automation_trigger_evidence')) });
         }
         const retained = createStoredReadSchema(AutomationRunExecutionInputV1Schema).safeParse(raw);
-        if (!retained.success) return await convertWorkflowDefinitionPayload(serialized);
+        if (!retained.success) return await convertWorkflowDefinitionPayload(serialized, onUnreadableRun);
         return JSON.stringify({ ...retained.data,
-            templateCiphertext: await convertLegacyTemplate(runId, retained.data.templateCiphertext) });
+            templateCiphertext: await convertLegacyTemplate(runId, retained.data.templateCiphertext, onUnreadableRun) });
     };
     const convertTemplates = async (rows: AccountEncryptionMigrateAutomationsInventoryResponse['templates']) => {
         const templates: AutomationMigrationPatch['templates'] = [];
@@ -399,7 +426,7 @@ export function createAccountEncryptionMigrationAutomationConverter(params: Auto
     };
     const convertRun = async (row: AutomationMigrationRun): Promise<AutomationMigrationPatch['runs'][number]> => {
         // No supported legacy-summary opener exists in the canonical content owner.
-        if (row.summaryCiphertext !== null) throw new Error('automation_legacy_summary_unsupported');
+        if (row.summaryCiphertext !== null) return await onUnreadableRun();
         let workflowTarget: Awaited<ReturnType<typeof convertWorkflowRunAccountEncryptionV1>> | undefined;
         if (row.workflow) {
             const witness = row.workflow.keyCensus.ownerAccountCurrentness;
@@ -430,7 +457,7 @@ export function createAccountEncryptionMigrationAutomationConverter(params: Auto
             if (params.targetAccountRecipient) {
                 const targetContentRoot = target?.material.contentRoot;
                 if (!targetContentRoot) throw new AutomationTemplateEncryptionMaterialUnavailableError();
-                workflowTarget = await convertWorkflowRunAccountEncryptionV1({ ...workflowParams,
+                workflowTarget = await convertWorkflowRun({ ...workflowParams,
                     targetAccountRecipient: params.targetAccountRecipient, targetContentRoot });
             } else {
                 if (targetCredentials) targetWorkflowSnapshot ??= deriveAccountScopedCryptoMaterialSnapshot(targetCredentials, null, true);
@@ -439,7 +466,7 @@ export function createAccountEncryptionMigrationAutomationConverter(params: Auto
                         contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(targetWorkflowSnapshot.contentPublicKeyFingerprint) },
                         material: targetWorkflowSnapshot }
                     : { kind: 'available', witness: { mode: 'plain', version: witness.version + 1, contentKeyFingerprint: null } };
-                workflowTarget = await convertWorkflowRunAccountEncryptionV1({ ...workflowParams, targetEncryption });
+                workflowTarget = await convertWorkflowRun({ ...workflowParams, targetEncryption });
             }
         }
         let triggerEvidenceEnvelope = row.triggerEvidenceEnvelope;
@@ -447,7 +474,7 @@ export function createAccountEncryptionMigrationAutomationConverter(params: Auto
         if (triggerEvidenceEnvelope !== null) {
             const envelope = parseStoredEnvelope(triggerEvidenceEnvelope);
             if (!readPublicHomeMonitorOccurrenceEvidenceV1(envelope)) {
-                const payload = await openEnvelope(envelope, 'automation_trigger_evidence');
+                const payload = await openEnvelope(envelope, 'automation_trigger_evidence', onUnreadableRun);
                 if (target) {
                     if (!row.automationId || !row.occurrenceKey) throw new Error('automation_occurrence_binding_unavailable');
                     const evidence = AutomationOccurrenceEvidenceV1ReadSchema.parse(payload);
@@ -469,12 +496,12 @@ export function createAccountEncryptionMigrationAutomationConverter(params: Auto
         }
         return { runId: row.runId, expectedRunRevision: row.expectedRunRevision,
             ...(row.triggerDefinitionEnvelope === undefined ? {}
-                : { triggerDefinitionEnvelope: (await convert(row.triggerDefinitionEnvelope, 'automation_trigger_definition'))! }),
+                : { triggerDefinitionEnvelope: (await convertRunContent(row.triggerDefinitionEnvelope, 'automation_trigger_definition'))! }),
             triggerEvidenceEnvelope, occurrenceEvidenceEqualityTag,
             executionInputEnvelope: await convertExecutionInput(row.runId, row.executionInputEnvelope),
-            resultEnvelope: workflowTarget ? workflowTarget.resultEnvelope : await convert(row.resultEnvelope, 'automation_run_result'),
-            replyContextEnvelope: await convert(row.replyContextEnvelope, 'automation_conversation_reply_context'),
-            failureDetailEnvelope: await convert(row.failureDetailEnvelope, 'automation_run_failure_detail'),
+            resultEnvelope: workflowTarget ? workflowTarget.resultEnvelope : await convertRunContent(row.resultEnvelope, 'automation_run_result'),
+            replyContextEnvelope: await convertRunContent(row.replyContextEnvelope, 'automation_conversation_reply_context'),
+            failureDetailEnvelope: await convertRunContent(row.failureDetailEnvelope, 'automation_run_failure_detail'),
             ...(workflowTarget ? { workflow: workflowTarget.workflow } : {}),
         };
     };

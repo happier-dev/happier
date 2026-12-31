@@ -1,5 +1,5 @@
 import { makeSignedAccountResourceRecipient, saveAccountResourceRecipientTestHome } from '@/dev/testkit/harness/accountResourceRecipient';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { DiscussionAccountEncryptionInventoryV1Schema } from '@happier-dev/protocol/discussions/accountEncryptionMigration';
@@ -8,7 +8,7 @@ import { Encryption } from '@/sync/encryption/encryption';
 import { buildAccountEncryptionDiscussionsDirective } from './buildAccountEncryptionDiscussionsDirective';
 import { hashBinaryContent, openBinaryContent, createBinaryContentEncryption } from '@/sync/encryption/binaryContent';
 import type { BinaryBlobStoredContentV1 } from '@happier-dev/protocol/storage/binaryBlobV1';
-import { decodeBase64 } from '@/encryption/base64';
+import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { openSessionStoredContent } from '@happier-dev/sync-client';
 import { resourceStoredContentContext } from '@/sync/encryption/resourceStoredContent';
 
@@ -111,6 +111,34 @@ describe('Account Discussion conversion client', () => {
         expect(plain.items[0]!.messages[0]!.content).toEqual(content);
         expect(stored).toEqual({ t: 'plain', v: 'AP8SFw==' });
         expect(acquisitions).toBe(2);
+    });
+    it('names a Discussion with content that stays closed, and passes a lost connection through', async () => {
+        const { encryption, scope, targetAccountRecipient } = await prepareDiscussionTransitionTarget();
+        const plain = DiscussionAccountEncryptionInventoryV1Schema.parse({ items: [{ discussionId: 'discussion',
+            titleContent: { t: 'plain', v: { v: 1, title: 'Release plan' } }, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+            messages: [{ id: 'message', content: { t: 'plain', v: { v: 1, parts: [{ t: 'text', text: 'Text' }] } } }],
+            recipients: { discussionId: 'discussion', ownerAccountId: 'owner', encryptionMode: 'plain', access: 'owner',
+                dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [] } }] });
+        const row = plain.items[0]!;
+        if (!('recipients' in row)) throw new Error('Expected the independent Discussion census');
+        const { items: [sealed] } = await buildAccountEncryptionDiscussionsDirective({ inventory: plain, fromMode: 'plain', toMode: 'e2ee',
+            sourceEncryption: null, targetAccountRecipient, scope });
+        const { titleContent, dataEncryptionKey } = sealed!;
+        const closed = { t: 'encrypted' as const, c: encodeBase64(new Uint8Array(64).fill(3)) };
+        const turnOff = (changed: Partial<Pick<typeof row, 'titleContent' | 'messages'>>) => buildAccountEncryptionDiscussionsDirective({
+            inventory: { items: [{ ...row, dataEncryptionKey, titleContent,
+                messages: [{ id: 'message', content: sealed!.messages[0]!.content }], ...changed,
+                recipients: { ...row.recipients, encryptionMode: 'e2ee', dataEncryptionKey, callerDataEncryptionKey: dataEncryptionKey } }] },
+            fromMode: 'e2ee', toMode: 'plain', sourceEncryption: encryption, scope });
+        await expect(turnOff({ messages: [{ id: 'message', content: closed }] })).rejects.toMatchObject({
+            name: 'AccountEncryptionMigrationItemReadError', item: { kind: 'discussion', title: 'Release plan' } });
+        await expect(turnOff({ titleContent: closed })).rejects.toMatchObject({ item: { kind: 'discussion', title: undefined } });
+        const openKey = vi.spyOn(encryption, 'decryptEncryptionKey');
+        openKey.mockResolvedValueOnce(null);
+        await expect(turnOff({})).rejects.toMatchObject({ item: { kind: 'discussion' } });
+        const lostConnection = new TypeError('Failed to fetch');
+        openKey.mockRejectedValueOnce(lostConnection);
+        await expect(turnOff({})).rejects.toBe(lostConnection);
     });
     it('refuses a retained byte binding absent from the opened message before changing Account mode', async () => {
         const { scope, targetAccountRecipient } = await prepareDiscussionTransitionTarget();

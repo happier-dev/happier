@@ -1461,11 +1461,21 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                 document: { singular: 'settingsAccount.encryptionMigrationItemKinds.document', plural: 'settingsAccount.encryptionMigrationItemKinds.documentPlural' },
                 savedSecret: { singular: 'artifacts.teamReferences.kinds.savedSecret', plural: 'settingsAccount.encryptionMigrationItemKinds.savedSecretPlural' },
                 connectedAccount: { singular: 'settingsAccount.encryptionMigrationItemKinds.connectedAccount', plural: 'settings.connectedAccounts' },
+                discussion: { singular: 'session.participants.talk.discussion', plural: 'session.collaboration.discussion.title' },
+                reviewComment: { plural: 'files.reviewComments.durable.headerTitle' },
+                workflowRun: { plural: 'settingsNotifications.activitySurfaces.visibility.workflow' },
+                task: { plural: 'sessionWork.show.tasks' },
+                sessionFolder: { plural: 'settingsFeatures.expSessionsFolders' },
+                sessionTag: { plural: 'settingsSession.sessionList.tagsTitle' },
+                machinePreset: { plural: 'machinePresets.title' },
+                machinePool: { plural: 'machinePools.title' },
+                apiToken: { plural: 'settingsApiTokens.title' },
             } as const;
             const { kind, title } = error.item;
-            const message = title
-                ? t('settingsAccount.encryptionMigrationUnreadableItemWithTitle', { kind: t(names[kind].singular), title })
-                : t('settingsAccount.encryptionMigrationUnreadableItems', { kinds: t(names[kind].plural) });
+            const name = names[kind];
+            const message = title && 'singular' in name
+                ? t('settingsAccount.encryptionMigrationUnreadableItemWithTitle', { kind: t(name.singular), title })
+                : t('settingsAccount.encryptionMigrationUnreadableItems', { kinds: t(name.plural) });
             throw new HappyError(message, false, { cause: error });
         }
         throw error;

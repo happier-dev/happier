@@ -121,14 +121,17 @@ describe('buildAccountEncryptionPrivateLabelsDirective', () => {
             label: { content: label.content, recipients: [] } }] });
     });
 
-    it('refuses an encrypted source projection without the Account recipient envelope', async () => {
+    it.each([
+        ['account_api_token', { item: { kind: 'apiToken' } }],
+        ['account_directory_home', { message: 'private_label_migration_unavailable' }],
+    ] as const)('names the %s whose label has no key for this Account where the person can delete it', async (entity, refusal) => {
         await expect(buildAccountEncryptionPrivateLabelsDirective({
             accountId, fromMode: 'e2ee', toMode: 'plain', sourceEncryption: await Encryption.create(new Uint8Array(32).fill(7)),
             targetEncryption: null, scope,
-            candidates: [{ entity: 'account_api_token', field: 'label', id: 'token-a', label: {
+            candidates: [{ entity, field: 'label', id: 'token-a', label: {
                 content: { t: 'encrypted', c: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA' },
                 recipientEnvelope: null,
             } }],
-        })).rejects.toThrow('private_label_migration_unavailable');
+        })).rejects.toMatchObject(refusal);
     });
 });

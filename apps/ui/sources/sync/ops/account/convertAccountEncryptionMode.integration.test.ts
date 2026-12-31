@@ -1,11 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { profileDefaults } from '@/sync/domains/profiles/profile';
 import { HappyError } from '@/utils/errors/errors';
+import { sealSessionStoredContent } from '@happier-dev/sync-client';
+import { resourceStoredContentContext } from '@/sync/encryption/resourceStoredContent';
 
 const mocks = vi.hoisted(() => ({
     currentness: vi.fn(),
     request: vi.fn(),
     readInventory: vi.fn(),
+    readDiscussions: vi.fn(),
+    readReviewComments: vi.fn(),
 }));
 
 vi.mock('@/sync/api/account/accountSettingsRequest', () => ({
@@ -64,7 +68,7 @@ vi.mock('@/sync/ops/account/fetchAccountEncryptionMigrationArtifactInventory', (
 }));
 vi.mock('@/sync/ops/account/buildAccountEncryptionDiscussionsDirective', async (importOriginal) => ({
     ...await importOriginal<typeof import('@/sync/ops/account/buildAccountEncryptionDiscussionsDirective')>(),
-    fetchAccountEncryptionMigrationDiscussionInventory: vi.fn(async () => ({ items: [] })),
+    fetchAccountEncryptionMigrationDiscussionInventory: mocks.readDiscussions,
 }));
 vi.mock('@/sync/engine/machines/syncMachines', () => ({
     fetchLiveOwnedMachineRows: vi.fn(async () => []),
@@ -82,10 +86,10 @@ vi.mock('@/sync/ops/account/fetchAccountEncryptionMigrationPrivateLabelInventory
     fetchAccountEncryptionMigrationPrivateLabelInventory: vi.fn(async () => []),
 }));
 vi.mock('@/sync/ops/account/fetchAccountEncryptionMigrationManagedMachinePresetsInventory', () => ({
-    fetchAccountEncryptionMigrationManagedMachinePresetsInventory: vi.fn(async () => ({ rows: [] })),
+    fetchAccountEncryptionMigrationManagedMachinePresetsInventory: vi.fn(async () => ({ presets: [], snapshots: [] })),
 }));
 vi.mock('@/sync/domains/reviews/comments/accountEncryptionMigrationApi', () => ({
-    fetchReviewCommentAccountEncryptionMigrationInventory: vi.fn(async () => ({ v: 1, items: [] })),
+    fetchReviewCommentAccountEncryptionMigrationInventory: mocks.readReviewComments,
 }));
 vi.mock('@/sync/ops/account/fetchSessionOrganizationAccountEncryptionMigrationInventory', () => ({
     fetchSessionOrganizationAccountEncryptionMigrationInventory: vi.fn(async () => ({ version: 0, folders: [], tags: [], labels: [] })),
@@ -176,7 +180,17 @@ const persistCredentials: Parameters<typeof convertAccountEncryptionMode>[0]['pe
     async () => ({ kind: 'completed' });
 const settingsScope = { accountId: 'account-1', serverId: 'server-1' } as const;
 
+const closedReviewComment = {
+    structural: { v: 1, id: 'comment-1', accountId: 'account-1', projectId: 'project-1', bodyVersion: 1, author: { kind: 'user', userId: 'user-1' },
+        state: 'open', flags: {}, dispositions: {}, threadId: 'comment-1', createdAt: 1, updatedAt: 1, serverRevision: 1,
+        anchorIndex: { kind: 'file' }, editHistory: [], transitionHistory: [] },
+    sensitiveSource: { v: 1, layout: 'canonical_v1', envelope: { t: 'encrypted', c: 'closed' } },
+    events: [],
+};
+
 function setup() {
+    mocks.readDiscussions.mockResolvedValue({ items: [] });
+    mocks.readReviewComments.mockResolvedValue({ v: 1, items: [] });
     mocks.request.mockImplementation(async (path: string) => Response.json(
         path.startsWith('/v2/sessions') ? { sessions: [], hasNext: false, nextCursor: null }
             : { items: [], nextBeforeVersion: null },
@@ -218,6 +232,33 @@ describe('convertAccountEncryptionMode item-read failures', () => {
             name: 'HappyError',
             message: `Happier can't open the Automation “Nightly cleanup”, so your encryption setting didn't change. Delete it, then try again.`,
         });
+    });
+
+    it.each([
+        ['one of your Review comments', async () => {
+            mocks.readReviewComments.mockResolvedValue({ v: 1, items: [closedReviewComment] });
+        }, `Happier can't open one of your Review comments, so your encryption setting didn't change. If you find one that doesn't open, delete it, then try again.`],
+        ['the Discussion with an unreadable message', async () => {
+            const opened = resourceStoredContentContext({ mode: 'e2ee', dataKey: new Uint8Array(32), dataEncryptionKey: 'key' });
+            const title = opened && await sealSessionStoredContent(opened, { v: 1, title: 'Release plan', discussionId: 'discussion' });
+            if (title?.status !== 'ready') throw new Error('Expected a sealed title');
+            mocks.readDiscussions.mockResolvedValue({ items: [{ discussionId: 'discussion', titleContent: title.content, dataEncryptionKey: 'key',
+                messages: [{ id: 'message', content: { t: 'encrypted', c: 'closed' } }],
+                recipients: { discussionId: 'discussion', ownerAccountId: 'account-1', encryptionMode: 'e2ee', access: 'owner',
+                    dataEncryptionKey: 'key', callerDataEncryptionKey: 'key', recipients: [] } }] });
+        }, `Happier can't open the Discussion “Release plan”, so your encryption setting didn't change. Delete it, then try again.`],
+    ])('names %s', async (_name, store, message) => {
+        mocks.readInventory.mockResolvedValue({ templates: [], runs: [], finishedRuns: undefined });
+        await store();
+        await expect(convertAccountEncryptionMode({
+            credentials,
+            profile: profileDefaults,
+            settingsScope,
+            accountEncryptionMode: 'e2ee',
+            toMode: 'plain',
+            admitSettings: async () => {},
+            persistCredentials,
+        })).rejects.toMatchObject({ name: 'HappyError', message });
     });
 
     it('preserves a lost connection while looking up Sessions', async () => {

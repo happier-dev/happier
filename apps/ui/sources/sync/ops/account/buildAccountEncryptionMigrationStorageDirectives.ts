@@ -378,6 +378,7 @@ async function openArtifactRow(params: Readonly<{
     revisions: readonly Readonly<{ bodyVersion: number; expectedBody: string; body: ArtifactBody;
         expectedProvenance: string | null; provenance: ArtifactRevisionProvenanceV1 | undefined }>[];
     encryption: ArtifactEncryption | null;
+    cannotOpen: (cause?: unknown) => AccountEncryptionMigrationItemReadError;
 }>> {
     let item: AccountEncryptionMigrationItem = { kind: 'artifact' };
     const setItemFromHeader = (header: Readonly<Record<string, unknown>>) => {
@@ -419,6 +420,7 @@ async function openArtifactRow(params: Readonly<{
         }
         return {
             encryption: null,
+            cannotOpen,
             provenance: await openProvenance(params.row.bodyVersion, params.row.provenance),
             header,
             body: readPlainBody(params.row.body),
@@ -465,7 +467,7 @@ async function openArtifactRow(params: Readonly<{
             expectedProvenance: revision.provenance ?? null,
             provenance: await openProvenance(revision.bodyVersion, revision.provenance) };
     }));
-    return { ...openedHeader, body, provenance, revisions, encryption: artifactEncryption };
+    return { ...openedHeader, body, provenance, revisions, encryption: artifactEncryption, cannotOpen };
 }
 
 export async function buildArtifactDirective(params: Readonly<{
@@ -491,6 +493,8 @@ export async function buildArtifactDirective(params: Readonly<{
             row,
             sourceEncryption: params.sourceEncryption,
         });
+        // What an Artifact keeps beside its text is named by the Artifact too.
+        const cannotOpen = (cause: unknown): never => { throw opened.cannotOpen(cause); };
         const dataKeyPurpose = resolveArtifactDataKeyPurposeV1(opened.header.kind);
         const libraryPurpose = resolveArtifactLibraryItemOwnKeyPurposeV1(opened.header);
         if (row.dataKeyPurpose !== undefined && row.dataKeyPurpose !== dataKeyPurpose) {
@@ -598,7 +602,8 @@ export async function buildArtifactDirective(params: Readonly<{
                 const stored = await params.readBlob(row.id, blobId);
                 assertAccountEncryptionMigrationScopeCurrent(params.scope);
                 if (stored.blobId !== blobId) throw new Error('Artifact migration binary identity changed');
-                const bytes = await openArtifactBinaryContent({ reference, content: stored.content, mode: params.fromMode, encryption: opened.encryption });
+                const bytes = await openArtifactBinaryContent({ reference, content: stored.content, mode: params.fromMode, encryption: opened.encryption })
+                    .catch(cannotOpen);
                 const sourceBytes = decodeBase64(stored.content.t === 'plain' ? stored.content.v : stored.content.c);
                 const expectedContentSha256 = hashArtifactBinaryContent(sourceBytes);
                 const content = await sealArtifactBinaryContent(bytes, params.toMode, encryption);
@@ -617,11 +622,11 @@ export async function buildArtifactDirective(params: Readonly<{
                 artifactId: row.id,
                 ...(row.reviewGraph ? { reviewGraph: { expected: row.reviewGraph, target: await buildArtifactReviewGraphAccountEncryptionMigration({
                     reviewId: row.id, graph: row.reviewGraph, fromMode: params.fromMode, toMode: params.toMode,
-                    sourceEncryption: opened.encryption, targetEncryption: null }) } } : {}),
+                    sourceEncryption: opened.encryption, targetEncryption: null }).catch(cannotOpen) } } : {}),
                 ...(row.actionTriggerDefinitions ? { actionTriggerDefinitions: { expected: row.actionTriggerDefinitions,
                     target: await buildArtifactActionTriggerDefinitionsAccountEncryptionMigration({
                         definitions: row.actionTriggerDefinitions, fromMode: params.fromMode, toMode: params.toMode,
-                        sourceEncryption: opened.encryption, targetEncryption: null }) } } : {}),
+                        sourceEncryption: opened.encryption, targetEncryption: null }).catch(cannotOpen) } } : {}),
                 expectedHeaderVersion: row.headerVersion,
                 expectedBodyVersion: row.bodyVersion,
                 expectedDataEncryptionKey: row.dataEncryptionKey,
@@ -631,7 +636,7 @@ export async function buildArtifactDirective(params: Readonly<{
                     mode: 'plain', artifactId: row.id, bodyVersion: row.bodyVersion, provenance: opened.provenance }),
                 provenanceDataEncryptionKey: null,
                 recipientKeyEnvelopes: [],
-                ...await convertBuilds(null),
+                ...await convertBuilds(null).catch(cannotOpen),
                 blobs: await convertBlobs(null),
                 header: encodePlainArtifactStoredContent(header),
                 body: encodePlainArtifactStoredContent(body),
@@ -663,12 +668,12 @@ export async function buildArtifactDirective(params: Readonly<{
             artifactId: row.id,
             ...(row.reviewGraph ? { reviewGraph: { expected: row.reviewGraph, target: await buildArtifactReviewGraphAccountEncryptionMigration({
                 reviewId: row.id, graph: row.reviewGraph, fromMode: params.fromMode, toMode: params.toMode,
-                sourceEncryption: opened.encryption, targetEncryption: artifactEncryption }) } } : {}),
+                sourceEncryption: opened.encryption, targetEncryption: artifactEncryption }).catch(cannotOpen) } } : {}),
             ...(row.actionTriggerDefinitions ? { actionTriggerDefinitions: { expected: row.actionTriggerDefinitions,
                 target: await buildArtifactActionTriggerDefinitionsAccountEncryptionMigration({
                     definitions: row.actionTriggerDefinitions, fromMode: params.fromMode, toMode: params.toMode,
-                    sourceEncryption: opened.encryption, targetEncryption: artifactEncryption }) } } : {}),
-            ...await convertBuilds(artifactEncryption),
+                    sourceEncryption: opened.encryption, targetEncryption: artifactEncryption }).catch(cannotOpen) } } : {}),
+            ...await convertBuilds(artifactEncryption).catch(cannotOpen),
             blobs: await convertBlobs(artifactEncryption),
             expectedHeaderVersion: row.headerVersion,
             expectedBodyVersion: row.bodyVersion,

@@ -111,6 +111,19 @@ describe('Account transition Automation recovery', () => {
         expect(parseAutomationRunExecutionRecipeV1(on.runs[0]!.executionInputEnvelope!)).toMatchObject({ kind: 'available', recipe: { template: { t: 'encrypted' } } });
         const encryptedRun = on.runs[1]!.workflow!;
         const encryptedKey = encryptedRun.recipientKeyEnvelopes[0]!.encryptedDataKey;
+        const closedKeyBytes = Buffer.from(encryptedKey, 'base64');
+        closedKeyBytes[closedKeyBytes.length - 1]! ^= 1;
+        const closedKey = closedKeyBytes.toString('base64');
+        const turnOffClosedRun = (readPredecessorHistory: () => Promise<null>) => buildAccountEncryptionMigrationAutomations({
+            accountId, fromMode: 'e2ee', toMode: 'plain',
+            inventory: { templates: [], runs: [{ ...retainedRun, workflow: { ...workflow, acceptedSnapshotEnvelope: encryptedRun.acceptedSnapshotEnvelope,
+                keyCensus: { ...workflow.keyCensus, encryptionMode: 'e2ee', dataEncryptionKey: closedKey, callerDataEncryptionKey: closedKey,
+                    ownerAccountCurrentness: { mode: 'e2ee', version: 2, contentKeyFingerprint } } } }] },
+            sourceStorage: { mode: 'e2ee', material: resolveAccountScopedCryptoMaterialFromCredentials(credentials, true, true), writePolicy, readPredecessorHistory },
+            sourceCredentials: credentials, sourceContentKeyFingerprint: contentKeyFingerprint, targetCredentials: null });
+        await expect(turnOffClosedRun(async () => null)).rejects.toMatchObject({ item: { kind: 'workflowRun' } });
+        const lostConnection = new TypeError('Failed to fetch');
+        await expect(turnOffClosedRun(async () => { throw lostConnection; })).rejects.toBe(lostConnection);
         const off = await buildAccountEncryptionMigrationAutomations({ accountId, fromMode: 'e2ee', toMode: 'plain',
             inventory: {
                 templates: on.templates.map(template => ({ ...template, expectedTemplateVersion: template.expectedTemplateVersion + 1 })),
@@ -393,6 +406,24 @@ describe('Account transition Automation recovery', () => {
         if (on.action !== 'migrate') throw new Error('expected migration directive');
         expect(JSON.parse(JSON.parse(on.runs[0]!.executionInputEnvelope!).templateCiphertext).kind).toBe('happier_automation_template_encrypted_v1');
         expect(on.runs[0]!.executionInputEnvelope).not.toContain('Review the release');
+    });
+
+    it('names an Automation or Run whose 0.2 template no key opens, but not while the earlier keys can’t be asked for', async () => {
+        const otherCredentials = { token: 'account', secret: Buffer.from(new Uint8Array(32).fill(8)).toString('base64url') };
+        const turnOff = (inventory: Partial<AccountEncryptionMigrateAutomationsInventoryResponse>, readPredecessorHistory: () => Promise<null>) =>
+            buildAccountEncryptionMigrationAutomations({ accountId: 'account-a', fromMode: 'e2ee', toMode: 'plain',
+                inventory: { templates: [], runs: [], ...inventory }, targetCredentials: null,
+                sourceStorage: { ...createE2eeAccountScopedStorageFixture(otherCredentials), readPredecessorHistory },
+                readAutomationTitle: async () => 'Nightly cleanup' });
+        const templates = [{ ...row(AUTOMATION_TEMPLATE_V02_ENCRYPTED), triggerDefinitionEnvelopes: [] }];
+        const runs = [{ ...retainedRun, executionInputEnvelope: JSON.stringify({ kind: 'happier_automation_run_execution_input_v1',
+            targetType: 'new_session', templateVersion: 4, templateCiphertext: AUTOMATION_TEMPLATE_V02_ENCRYPTED,
+            origin: { kind: 'scheduled', scheduledFor: 1234 } }) }];
+        await expect(turnOff({ templates }, async () => null)).rejects.toMatchObject({ item: { kind: 'automation', title: 'Nightly cleanup' } });
+        await expect(turnOff({ runs }, async () => null)).rejects.toMatchObject({ item: { kind: 'workflowRun' } });
+        const unreachable = async () => { throw new TypeError('Failed to fetch'); };
+        await expect(turnOff({ templates }, unreachable)).rejects.toMatchObject({ name: 'AutomationTemplateEncryptionMaterialUnavailableError' });
+        await expect(turnOff({ runs }, unreachable)).rejects.toMatchObject({ name: 'AutomationTemplateEncryptionMaterialUnavailableError' });
     });
 
     it.each([

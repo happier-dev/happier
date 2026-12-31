@@ -57,7 +57,7 @@ export function createScopedRecoveryHistoryReader(input: Readonly<{
             body: JSON.stringify({ homeId: input.homeId, accountId: input.accountId, locator: input.recovery?.locator }),
         }, { retry: 'none' }, async response => {
             if (!input.isCurrent() || signal?.aborted) return null;
-            if (response.status >= 500) throw new AccountEncryptionMaterialUnavailableError('Account recovery history could not be read');
+            if (response.status >= 500 || response.status === 429) throw new AccountEncryptionMaterialUnavailableError('Account recovery history could not be read');
             if (!response.ok) return null;
             const parsed = AccountRecoveryHistoryReadResponseV1Schema.safeParse(await response.json());
             if (!parsed.success) return null;

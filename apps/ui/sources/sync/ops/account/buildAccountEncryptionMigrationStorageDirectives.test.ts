@@ -1,3 +1,4 @@
+import { buildAccountEncryptionTodosDirective } from './buildAccountEncryptionTodosDirective';
 import { AccountEncryptionMigrateArtifactsDirectiveSchema } from '@happier-dev/protocol/account/encryptionMigrate';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { gcm } from '@noble/ciphers/aes.js';
@@ -183,10 +184,10 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
         expect(reversed.artifacts).toMatchObject({ action: 'migrate', items: [{ reviewGraph: { target: JSON.parse(JSON.stringify(graph)) } }] });
         await expect(buildAccountEncryptionMigrationStorageDirectives({ ...input,
             artifacts: [{ ...row, reviewGraph: { ...graph, comments: [{ ...comments[0]!, events: comments[1]!.events }, comments[1]!] } }] }))
-            .rejects.toThrow('review_comment_migration_event_binding_mismatch');
+            .rejects.toMatchObject({ item: { kind: 'artifact', title: 'Review' }, cause: { message: 'review_comment_migration_event_binding_mismatch' } });
         await expect(buildAccountEncryptionMigrationStorageDirectives({ ...input,
             artifacts: [{ ...row, reviewGraph: { ...graph, verdicts: [{ ...verdict, content: { t: 'plain', v: { ...verdict.content.v, accountId: 'outsider' } } }] } }] }))
-            .rejects.toThrow('review_verdict_content_mismatch');
+            .rejects.toMatchObject({ item: { kind: 'artifact', title: 'Review' }, cause: { message: 'review_verdict_content_mismatch' } });
     });
 
     it('reseals Workflow Action definitions with the replacement Artifact key and preserves their exact bindings', async () => {
@@ -263,7 +264,7 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
             fromMode: 'plain', toMode: 'e2ee', sourceEncryption: null, targetEncryption: firstAccountEncryption, targetAccountRecipient,
             artifacts: [{ ...row, actionTriggerDefinitions: [{ ...sourceDefinitions[0]!,
                 content: { t: 'plain' as const, v: wrongBinding } }] }],
-        })).rejects.toThrow('artifact_action_trigger_definition_migration_binding_mismatch');
+        })).rejects.toMatchObject({ item: { kind: 'workflow' }, cause: { message: 'artifact_action_trigger_definition_migration_binding_mismatch' } });
     });
 
     it('includes personal preset content in the atomic Account encryption transition', async () => {
@@ -919,7 +920,7 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
         stagedIds.length = 0;
         await expect(encrypt({ ...row, designBuilds: [
             { ...designBuilds[0]!, blobIds: [references[0]!.blobId, references[3]!.blobId] },
-        ] })).rejects.toThrow('Artifact Design Build pictures do not match the retained blobs');
+        ] })).rejects.toMatchObject({ item: { kind: 'document' }, cause: { message: 'Artifact Design Build pictures do not match the retained blobs' } });
         expect(stagedIds).toEqual([]);
     });
 
@@ -1816,6 +1817,26 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
             sessionOrganization: { action: 'assert_empty' },
             pets: { action: 'assert_empty' },
         });
+    });
+
+    it('names a Task no key opens, and leaves the Task list and a lost connection their own error', async () => {
+        const encryption = await Encryption.create(new Uint8Array(32).fill(7));
+        const otherKey = await Encryption.create(new Uint8Array(32).fill(8));
+        const closed = async (value: unknown) => await encodeAccountStoredJsonContent({ mode: 'e2ee', value, encryption: otherKey });
+        const turnOff = (row: Parameters<typeof buildAccountEncryptionTodosDirective>[0]['rows'][number], decryptRaw = encryption.decryptRaw.bind(encryption)) =>
+            buildAccountEncryptionTodosDirective({ fromMode: 'e2ee', toMode: 'plain', rows: [row], scope: emptyTransitionInventories.scope,
+                sourceEncryption: encryption, targetEncryption: null, sourceRawEncryption: { decryptRaw }, targetRawEncryption: null });
+        const task = { key: 'todo.private', version: 3, value: await closed({ id: 'private', title: 'Task', done: false, createdAt: 1, updatedAt: 1 }) };
+        await expect(turnOff(task)).rejects.toMatchObject({ item: { kind: 'task' } });
+        const wrappedForSomebodyElse = Buffer.from(await otherKey.encryptEncryptionKey(new Uint8Array(32).fill(42), { suite: 'legacy', purpose: 'session' })).toString('base64');
+        const shared = { key: 'todo.shared', version: 3, value: Buffer.from(JSON.stringify({ t: 'encrypted', k: 'task', c: 'AAAA' })).toString('base64'),
+            resource: { ownerAccountId: 'account-a', access: 'owner' as const, encryptionMode: 'e2ee' as const,
+                dataEncryptionKey: wrappedForSomebodyElse, callerDataEncryptionKey: wrappedForSomebodyElse, recipients: [] } };
+        await expect(turnOff(shared)).rejects.toMatchObject({ item: { kind: 'task' } });
+        await expect(turnOff({ key: 'todo.index', version: 3, value: await closed({ undoneOrder: [], completedOrder: [] }) }))
+            .rejects.toMatchObject({ code: 'todo_stored_content_unavailable', key: 'todo.index' });
+        const lostConnection = new TypeError('Failed to fetch');
+        await expect(turnOff(task, async () => { throw lostConnection; })).rejects.toMatchObject({ code: 'todo_stored_content_unavailable', cause: lostConnection });
     });
 
     it('rejects a malformed Todo inventory through the canonical Todo codec', async () => {

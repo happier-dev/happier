@@ -1,4 +1,4 @@
-import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -331,6 +331,22 @@ describe('session organization display envelopes', () => {
             targetCredentials: null,
             toMode: 'plain',
         })).rejects.toThrow('source mode');
+    });
+
+    it('names the folder or tag that stays closed, and passes a lost connection through', async () => {
+        const { buildSessionOrganizationAccountEncryptionMigrationDirective } = await import('./sessionOrganizationDisplayEnvelope');
+        const display = { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ kind: 'session_organization_display',
+            material: { type: 'legacy', secret: new Uint8Array(32).fill(9) }, payload: { name: 'Closed' },
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), randomBytes: length => new Uint8Array(length).fill(1) }) };
+        const turnOff = (rows: Readonly<{ folders?: { folderId: string; display: typeof display }[]; tags?: { tagId: string; display: typeof display }[] }>,
+            readPredecessorHistory: () => Promise<null>) => buildSessionOrganizationAccountEncryptionMigrationDirective({
+            inventory: { version: 1, folders: [], tags: [], labels: [], ...rows }, sourceMaterial: { type: 'legacy', secret },
+            targetCredentials: null, toMode: 'plain', readPredecessorHistory });
+        const folders = [{ folderId: 'folder', display }];
+        await expect(turnOff({ folders }, async () => null)).rejects.toMatchObject({ item: { kind: 'sessionFolder' } });
+        await expect(turnOff({ tags: [{ tagId: 'tag', display }] }, async () => null)).rejects.toMatchObject({ item: { kind: 'sessionTag' } });
+        const lostConnection = new TypeError('Failed to fetch');
+        await expect(turnOff({ folders }, async () => { throw lostConnection; })).rejects.toBe(lostConnection);
     });
 
     it('seals display payloads for e2ee accounts and opens them with their preserved ciphertext envelope', async () => {

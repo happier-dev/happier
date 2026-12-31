@@ -25,6 +25,7 @@ import { BinaryBlobAccountEncryptionStageV1Schema, type BinaryBlobAccountEncrypt
 import { createBinaryContentEncryption, hashBinaryContent, openBinaryContent, sealBinaryContent } from '@/sync/encryption/binaryContent';
 import { decodeBase64 } from '@/encryption/base64';
 import type { DiscussionAttachmentReadResponseV1 } from '@happier-dev/protocol/discussions/attachments';
+import { AccountEncryptionMigrationItemReadError } from './accountEncryptionMigrationItemReadError';
 import type { TaskDiscussionMigrationDataKeys } from './buildAccountEncryptionTodosDirective';
 
 export type DiscussionMigrationAttachmentTransport = Readonly<{
@@ -78,6 +79,10 @@ export async function buildAccountEncryptionDiscussionsDirective(input: Readonly
         const taskKeys = 'taskKey' in row ? input.taskDataKeys?.get(row.taskKey) : undefined;
         if (recipients ? recipients.ownerAccountId !== input.scope.scope.accountId || recipients.discussionId !== row.discussionId
             || recipients.encryptionMode !== input.fromMode : !taskKeys) throw new Error('Discussion migration source authority changed');
+        // The thread of a Task is found and deleted with its Task.
+        let title: string | undefined;
+        const cannotOpen = (cause?: unknown) =>
+            new AccountEncryptionMigrationItemReadError(taskKeys ? { kind: 'task' } : { kind: 'discussion', title }, cause);
         const sourceKey = await openResourceDataKey({ mode: input.fromMode,
             dataEncryptionKey: input.fromMode === 'plain' && row.dataEncryptionKey === ARTIFACT_PLAIN_DATA_KEY_MARKER ? null : row.dataEncryptionKey,
             decryptDataEncryptionKey: async value => taskKeys
@@ -96,17 +101,20 @@ export async function buildAccountEncryptionDiscussionsDirective(input: Readonly
                 : undefined });
         const source = resourceStoredContentContext(sourceKey);
         const target = resourceStoredContentContext(targetKey);
+        if (!source && (taskKeys || input.sourceEncryption)) throw cannotOpen();
         if (!source || !target || !targetKey) throw new Error('Discussion migration key unavailable');
         const convertTitle = async () => {
             const opened = await openSessionStoredContent(source, row.titleContent);
-            const title = opened.status === 'ready' ? readDiscussionTitleV1(opened.value, row.discussionId) : null;
-            if (!title) throw new Error('Discussion migration content unavailable');
+            const stored = opened.status === 'ready' ? readDiscussionTitleV1(opened.value, row.discussionId) : null;
+            if (!stored) throw cannotOpen();
+            title = stored.title;
             // Only an encrypted title names its Discussion. The thread of a Task belongs to the Task's key instead.
-            const sealed = await sealSessionStoredContent(target, StrictJsonValueSchema.parse(DiscussionTitleV1Schema.parse({ v: 1, title: title.title,
+            const sealed = await sealSessionStoredContent(target, StrictJsonValueSchema.parse(DiscussionTitleV1Schema.parse({ v: 1, title: stored.title,
                 ...(targetKey.mode === 'e2ee' && !taskKeys ? { discussionId: row.discussionId } : {}) })));
             if (sealed.status !== 'ready') throw new Error('Discussion migration target key unavailable');
             return sealed.content;
         };
+        const titleContent = await convertTitle();
         const messages = [];
         for (const message of row.messages) {
             const convertReactions = async (facts: readonly ReactionFactV1[] | undefined) => {
@@ -117,7 +125,7 @@ export async function buildAccountEncryptionDiscussionsDirective(input: Readonly
                         throw new Error('Discussion migration reaction target changed');
                     }
                     const reaction = await openMessageReaction(expected, sourceKey);
-                    if (!reaction) throw new Error('Discussion migration reaction unavailable');
+                    if (!reaction) throw cannotOpen();
                     const sealed = await sealMessageReaction(expected, reaction, targetKey);
                     if (!sealed) throw new Error('Discussion migration reaction target key unavailable');
                     changes.push({ expected, replacement: { ...expected, ...sealed } });
@@ -127,8 +135,9 @@ export async function buildAccountEncryptionDiscussionsDirective(input: Readonly
             const reactions = await convertReactions(message.reactions);
             const guestReactions = await convertReactions(message.guestReactions);
             const opened = await openSessionStoredContent(source, message.content);
-            if (opened.status !== 'ready') throw new Error('Discussion migration content unavailable');
-            const content = DiscussionMessageContentV1StoredSchema.parse(opened.value);
+            const parsed = opened.status === 'ready' ? DiscussionMessageContentV1StoredSchema.safeParse(opened.value) : null;
+            if (!parsed?.success) throw cannotOpen(parsed?.error);
+            const content = parsed.data;
             const references = readDiscussionAttachmentReferencesV1(content);
             const byBlobId = new Map(references.map(reference => [reference.blobId, reference]));
             const bindings = message.attachments ?? [];
@@ -149,7 +158,8 @@ export async function buildAccountEncryptionDiscussionsDirective(input: Readonly
                 assertAccountEncryptionMigrationScopeCurrent(input.scope);
                 if (stored.blobId !== binding.blobId || !('content' in stored)) throw new Error('Discussion migration attachment identity changed');
                 const bytes = await openBinaryContent({ reference: byBlobId.get(binding.blobId)!, content: stored.content,
-                    mode: input.fromMode, encryption: sourceKey?.mode === 'e2ee' ? createBinaryContentEncryption(sourceKey.dataKey) : null });
+                    mode: input.fromMode, encryption: sourceKey?.mode === 'e2ee' ? createBinaryContentEncryption(sourceKey.dataKey) : null })
+                    .catch((cause: unknown) => { throw cannotOpen(cause); });
                 const expectedContentSha256 = hashBinaryContent(decodeBase64(stored.content.t === 'plain' ? stored.content.v : stored.content.c));
                 const targetContent = await sealBinaryContent(bytes, input.toMode,
                     targetKey.mode === 'e2ee' ? createBinaryContentEncryption(targetKey.dataKey) : null);
@@ -165,7 +175,6 @@ export async function buildAccountEncryptionDiscussionsDirective(input: Readonly
             messages.push({ id: message.id, expectedContent: message.content, content: sealed.content, attachments,
                 ...(reactions ? { reactions } : {}), ...(guestReactions ? { guestReactions } : {}) });
         }
-        const titleContent = await convertTitle();
         const sharedRecipients = recipients?.recipients.filter(recipient => recipient.recipientAccountId !== recipients.ownerAccountId) ?? [];
         const recipientKeyEnvelopes = targetKey.mode === 'e2ee' && recipients ? await sealResourceRecipientKeyEnvelopesV1({
             verifyRecipient, purpose: 'discussion', homeId: resolvePortableServerIdentityForRoutingId(input.scope.scope.serverId) ?? undefined,

@@ -26,6 +26,7 @@ import type {
     UiSessionOrganizationTag,
     UiSessionOrganizationSessionAppearance,
 } from '@/sync/domains/session/organization/types';
+import { AccountEncryptionMigrationItemReadError } from '@/sync/ops/account/accountEncryptionMigrationItemReadError';
 
 type PlainSessionOrganizationDisplayEnvelope = Extract<SessionOrganizationContentEnvelope, { t: 'plain' }>;
 type SessionOrganizationDisplayScope = Readonly<{
@@ -180,9 +181,12 @@ export async function buildSessionOrganizationAccountEncryptionMigrationDirectiv
     }
 
     const source = createSessionOrganizationDisplayReaderV1({ material: sourceMaterial, readPredecessorHistory: params.readPredecessorHistory });
-    const reseal = async (envelope: SessionOrganizationContentEnvelope): Promise<SessionOrganizationContentEnvelope> => {
+    const reseal = async (envelope: SessionOrganizationContentEnvelope, kind?: 'sessionFolder' | 'sessionTag'): Promise<SessionOrganizationContentEnvelope> => {
         const opened = await source.open(envelope);
-        if (opened.status === 'locked') throw new Error('Session Organization source display content is unreadable');
+        if (opened.status === 'locked') {
+            const error = new Error('Session Organization source display content is unreadable');
+            throw kind && opened.reason === 'content_unreadable' ? new AccountEncryptionMigrationItemReadError({ kind }, error) : error;
+        }
         const plain = plainEnvelope(opened.value);
         if (!target) return plain;
         const sealed = prepareSessionOrganizationDisplayEnvelopeForAccountModeV1({
@@ -195,9 +199,9 @@ export async function buildSessionOrganizationAccountEncryptionMigrationDirectiv
     try {
         const [folders, tags, labels, sessionAppearances] = await Promise.all([
             Promise.all(params.inventory.folders.map(async folder => ({ folderId: folder.folderId,
-                expectedDisplay: folder.display, display: await reseal(folder.display) }))),
+                expectedDisplay: folder.display, display: await reseal(folder.display, 'sessionFolder') }))),
             Promise.all(params.inventory.tags.map(async tag => ({ tagId: tag.tagId,
-                expectedDisplay: tag.display, display: await reseal(tag.display) }))),
+                expectedDisplay: tag.display, display: await reseal(tag.display, 'sessionTag') }))),
             Promise.all(params.inventory.labels.map(async label => ({ labelKind: label.labelKind, scopeKey: label.scopeKey,
                 expectedDisplay: label.display, display: await reseal(label.display) }))),
             params.inventory.sessionAppearances && Promise.all(params.inventory.sessionAppearances.map(async appearance => ({

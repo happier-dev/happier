@@ -7,16 +7,19 @@ import { createResourceRecipientVerificationPassV1, AccountRecipientKeyUnavailab
 import type { ResourceRecipientCensusRowV1 } from '@happier-dev/protocol/teams';
 import { emptyItemSharesV1, HOME_READABLE_ITEM_RECIPIENTS_V1, setItemShareAudiencesV1, type ItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import { buildTaskAddressKeyV1, TaskResourceContentV1Schema, type TaskResourceV1 } from '@happier-dev/protocol/actions/internalTaskActions';
+import { TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1 } from '@happier-dev/protocol/todos/taskResourceV1';
 import { retainStoredFields } from '@happier-dev/protocol/json/retainStoredFields';
-import { openTaskResourceContentV1, sealTaskResourceContentV1 } from '@happier-dev/protocol/todos/todoActionOperationsV1';
+import { openTaskResourceContentV1, sealTaskResourceContentV1, TaskResourceClientErrorV1 } from '@happier-dev/protocol/todos/todoActionOperationsV1';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
-import { openTodoStoredContent, encodeTodoStoredContent } from '@/sync/domains/todos/todoStoredContent';
+import { openTodoStoredContent, encodeTodoStoredContent, isAccountStoredContentFailure, isTodoStoredContentUnavailableError,
+    TODO_INDEX_KEY, TODO_PREFIX } from '@/sync/domains/todos/todoStoredContent';
 import { assertAccountEncryptionMigrationScopeCurrent, type AccountEncryptionMigrationScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { createUiTaskResourceCrypto } from '@/sync/encryption/taskResourceCrypto';
 import type { Encryption } from '@/sync/encryption/encryption';
 import type { RawAccountStorageEncryption } from '@/sync/encryption/accountStorageContext';
+import { AccountEncryptionMigrationItemReadError } from './accountEncryptionMigrationItemReadError';
 
 export type TaskDiscussionMigrationDataKeys = Readonly<{ source: Uint8Array | null; target: Uint8Array | null }>;
 
@@ -25,6 +28,17 @@ export function readTaskSharesOfInventory(ownerAccountId: string, rows: readonly
     const changes = rows.flatMap(({ key, audience }) => audience
         ? [{ id: buildTaskAddressKeyV1({ ownerAccountId, taskId: key.slice('todo.'.length) }), audience }] : []);
     return changes.length ? setItemShareAudiencesV1(emptyItemSharesV1('task'), changes) : undefined;
+}
+
+/** Names a Task whose own content stays closed. A failed key request, and the list's order, keep their own error. */
+function asUnreadableTask(key: string, error: unknown): unknown {
+    const settled = isTodoStoredContentUnavailableError(error)
+        ? error.reason === 'schema_invalid' || error.reason === 'account_mode_mismatch'
+            || (error.reason === 'content_unreadable' && isAccountStoredContentFailure(error.cause))
+        : isAccountStoredContentFailure(error) || (error instanceof TaskResourceClientErrorV1
+            && ['task_content_invalid', 'task_encryption_mode_mismatch', TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1].includes(error.code));
+    return settled && key.startsWith(TODO_PREFIX) && key !== TODO_INDEX_KEY
+        ? new AccountEncryptionMigrationItemReadError({ kind: 'task' }, error) : error;
 }
 
 /** The Account transition retains the Todo census and consumes the task owner's codec. */
@@ -52,7 +66,8 @@ export async function buildAccountEncryptionTodosDirective(input: Readonly<{
         requireCurrent();
         if (!row.resource) {
             const { storedValue } = await openTodoStoredContent({ key: row.key, encoded: row.value,
-                expectedMode: input.fromMode, encryption: input.sourceRawEncryption });
+                expectedMode: input.fromMode, encryption: input.sourceRawEncryption })
+                .catch((error: unknown) => { throw asUnreadableTask(row.key, error); });
             return { key: row.key, expectedVersion: row.version,
                 value: await encodeTodoStoredContent({ key: row.key, mode: input.toMode,
                     value: storedValue, encryption: input.targetRawEncryption, retainExtensions: true }) };
@@ -67,7 +82,7 @@ export async function buildAccountEncryptionTodosDirective(input: Readonly<{
         const opened = await openTaskResourceContentV1(resource, { accountId: input.scope.scope.accountId, requireCurrent,
             crypto: sourceRawEncryption ? { ...sourceCrypto, openAccount: async ciphertext => ({
                 value: await sourceRawEncryption.decryptRaw(ciphertext),
-            }) } : sourceCrypto });
+            }) } : sourceCrypto }).catch((error: unknown) => { throw asUnreadableTask(row.key, error); });
         let targetDataKey: Uint8Array | null = null;
         try {
             const recipientKeyEnvelopes: NonNullable<Item['recipientKeyEnvelopes']> = [];
