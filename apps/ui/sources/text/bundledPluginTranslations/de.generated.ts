@@ -12322,6 +12322,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.returned.back": "Es ist zurück.",
   "plugins.triage.tasks.returned.by": "{agent} hat es zurückgebracht.",
   "plugins.triage.tasks.returned.changed": "Es hat sich geändert, während du gelesen hast. Sieh es dir erst noch einmal an.",
+  "plugins.triage.tasks.returned.from": "von {agent}",
   "plugins.triage.tasks.returned.last": "Es ist die letzte Aufgabe von {phase}.",
   "plugins.triage.tasks.returned.look": "Ansehen",
   "plugins.triage.tasks.returned.merged": "Es ist gemergt und wartet noch darauf, dass du es annimmst.",

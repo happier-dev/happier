@@ -12322,6 +12322,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.returned.back": "Ha tornat.",
   "plugins.triage.tasks.returned.by": "{agent} ho ha retornat.",
   "plugins.triage.tasks.returned.changed": "Ha canviat mentre llegies. Primer torna-ho a mirar.",
+  "plugins.triage.tasks.returned.from": "de {agent}",
   "plugins.triage.tasks.returned.last": "És l’última de {phase}.",
   "plugins.triage.tasks.returned.look": "Mira-ho",
   "plugins.triage.tasks.returned.merged": "S’ha fusionat i encara espera que ho acceptis.",

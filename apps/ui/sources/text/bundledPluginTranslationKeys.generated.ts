@@ -12334,6 +12334,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.returned.back'
     | 'plugins.triage.tasks.returned.by'
     | 'plugins.triage.tasks.returned.changed'
+    | 'plugins.triage.tasks.returned.from'
     | 'plugins.triage.tasks.returned.last'
     | 'plugins.triage.tasks.returned.look'
     | 'plugins.triage.tasks.returned.merged'
@@ -25036,6 +25037,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.returned.back",
   "plugins.triage.tasks.returned.by",
   "plugins.triage.tasks.returned.changed",
+  "plugins.triage.tasks.returned.from",
   "plugins.triage.tasks.returned.last",
   "plugins.triage.tasks.returned.look",
   "plugins.triage.tasks.returned.merged",

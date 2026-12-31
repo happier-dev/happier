@@ -12322,6 +12322,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.returned.back": "結果が戻りました。",
   "plugins.triage.tasks.returned.by": "{agent} が結果を返しました。",
   "plugins.triage.tasks.returned.changed": "読んでいる間に変わりました。先にもう一度確認してください。",
+  "plugins.triage.tasks.returned.from": "{agent}から",
   "plugins.triage.tasks.returned.last": "{phase} の最後のタスクです。",
   "plugins.triage.tasks.returned.look": "見る",
   "plugins.triage.tasks.returned.merged": "マージ済みで、あとはあなたの承認を待っています。",
