@@ -14,12 +14,14 @@ import { StoryDeckKeyboardShortcuts } from '@/components/ui/storyDeck/StoryDeckK
 import { t } from '@/text';
 import { Text } from '@/components/ui/text/Text';
 
-import { describeExperimentHeadline } from './experimentCopy';
+import { capitalizeExperimentWords, describeExperimentHeadline } from './experimentCopy';
 import { ExperimentLadder } from './ExperimentLadder';
 import { ExperimentNow } from './ExperimentNow';
 import { ExperimentPath } from './ExperimentPath';
 import { ExperimentReviewButton, type ExperimentReviewAction } from './ExperimentReviewButton';
-import { ExperimentTryDetails, describeExperimentTryHeader } from './ExperimentTryDetails';
+import { ExperimentTargetButton, type ExperimentTargetChange } from './ExperimentTargetButton';
+import { ExperimentTold } from './ExperimentTold';
+import { ExperimentTryDetails, describeExperimentTryHeader, type ExperimentNotAgain } from './ExperimentTryDetails';
 import { ExperimentTryList } from './ExperimentTryList';
 import type { ExperimentAnswering } from './useExperimentAnswer';
 import type { ExperimentReviewByTry, ExperimentReviewHref } from './useExperimentReviews';
@@ -84,6 +86,12 @@ export function ExperimentPage(props: Readonly<{
     onSeeChange?: (id: string) => void;
     onTryDifferently?: (id: string) => void;
     onDontTryAgain?: (id: string) => void;
+    notAgain?: ExperimentNotAgain | undefined;
+    /** What counts as good enough can still be changed for the next try. */
+    target?: ExperimentTargetChange | undefined;
+    /** Said for a moment over the field: what was just taken, and from when it counts. */
+    told?: string | null;
+    onToldClose?: () => void;
     onBack: () => void;
     initialView?: ExperimentPageView;
     initialOpenId?: string;
@@ -127,7 +135,9 @@ export function ExperimentPage(props: Readonly<{
         </View>
     );
     const session = props.onOpenSession ? <IconButton testID="experiment-session" iconName="chat-circle-dots" variant="plain" accessibilityLabel={t('experiments.openSession')} onPress={props.onOpenSession} /> : null;
-    const spending = view.spending ? <Text variant="body" emphasis="medium" style={styles.quiet} numberOfLines={1}>{view.spending}</Text> : null;
+    const goal = view.measure.target === null ? '' : capitalizeExperimentWords(view.measure.formatTarget(view.measure.target));
+    const spending = props.target ? <ExperimentTargetButton measure={view.measure} title={view.spending ?? goal} target={props.target} />
+        : view.spending ? <Text variant="body" emphasis="medium" style={styles.quiet} numberOfLines={1}>{view.spending}</Text> : null;
 
     const best = readExperimentBestValue(view);
     const keptAnyway = view.tries.some((item) => item.id === view.bestId && item.outcome === 'not_confirmed');
@@ -179,6 +189,8 @@ export function ExperimentPage(props: Readonly<{
     // Its step asks beside the steps already: once is enough.
     const askedBeside = beside && pageView === 'steps' && props.questionInSteps === true && view.end === null && view.visitors?.now?.kind === 'question' && view.hold === undefined && !props.approval;
 
+    const told = props.told ? <ExperimentTold text={props.told} onClose={() => props.onToldClose?.()} /> : null;
+
     if (!beside) {
         if (openId !== null && header) {
             // What a person says is written in the one field of the page this try was opened from.
@@ -187,7 +199,7 @@ export function ExperimentPage(props: Readonly<{
                 <View testID="experiment-page" style={styles.root}>
                     <Stack.Screen options={OWN_BAR} />
                     <PaneHeader title={header.title} subtitle={header.subtitle} navigation={{ onBack: close, includeTopInset: true }} actions={move} />
-                    <ExperimentTryDetails view={view} openId={openId} tryEvidence={props.tryEvidence} onTryDifferently={say(props.onTryDifferently)} onDontTryAgain={say(props.onDontTryAgain)} onKeepVersion={props.onKeepVersion} onKeepAnyway={props.onKeepAnyway} onSeeChange={props.onSeeChange} review={openReview} />
+                    <ExperimentTryDetails view={view} openId={openId} tryEvidence={props.tryEvidence} onTryDifferently={say(props.onTryDifferently)} onDontTryAgain={say(props.onDontTryAgain)} notAgain={props.notAgain} onKeepVersion={props.onKeepVersion} onKeepAnyway={props.onKeepAnyway} onSeeChange={props.onSeeChange} review={openReview} />
                 </View>
             );
         }
@@ -208,6 +220,7 @@ export function ExperimentPage(props: Readonly<{
                             : <ExperimentTryList view={view} openId={null} compact onOpen={open} />}
                     </ScrollView>
                 )}
+                {told ? <View style={styles.phoneTold}>{told}</View> : null}
                 {props.messageField ? <View style={styles.phoneField}>{props.messageField}</View> : null}
             </View>
         );
@@ -223,6 +236,8 @@ export function ExperimentPage(props: Readonly<{
                     <ExperimentPath testID="experiment-path" view={view} openId={openId} onOpen={open} header={<Headline view={view} />} />
                 )}
             </View>
+            <View style={styles.dockRoot}>
+            {told ? <View style={styles.told}>{told}</View> : null}
             <View style={[styles.dock, askedBeside && !props.onOpenSession ? styles.dockEmpty : null]}>
                 {askedBeside ? null : <View style={[styles.dockLine, view.visitors && view.end === 'failed' ? styles.dockLineTall : null]}>
                     <View style={styles.dockNow}><ExperimentNow view={view} approval={props.approval} beside={roomy} dock question={props.question} visitorQuestion={props.visitorQuestion} onTryAgain={props.onTryAgain} /></View>{ending}
@@ -231,12 +246,13 @@ export function ExperimentPage(props: Readonly<{
                 {limit}
                 {view.end === null && !wideNow ? null : props.messageField}
             </View>
+            </View>
         </View>
     );
     return (
         <DetailsPaneHost main={main} mainMinWidthPx={MAIN_MINIMUM_PX} detailsPreferredWidthPx={DETAILS_WIDTH_PX} onCloseDetails={close}
             details={openId === null || header === null || pageView === 'steps' ? null
-                : { header: { title: header.title, subtitle: header.subtitle, actions: move }, content: <ExperimentTryDetails key={openId} view={view} openId={openId} tryEvidence={props.tryEvidence} onTryDifferently={props.onTryDifferently} onDontTryAgain={props.onDontTryAgain} onKeepVersion={props.onKeepVersion} onKeepAnyway={props.onKeepAnyway} onSeeChange={props.onSeeChange} review={openReview} /> }} />
+                : { header: { title: header.title, subtitle: header.subtitle, actions: move }, content: <ExperimentTryDetails key={openId} view={view} openId={openId} tryEvidence={props.tryEvidence} onTryDifferently={props.onTryDifferently} onDontTryAgain={props.onDontTryAgain} notAgain={props.notAgain} onKeepVersion={props.onKeepVersion} onKeepAnyway={props.onKeepAnyway} onSeeChange={props.onSeeChange} review={openReview} /> }} />
     );
 }
 
@@ -251,6 +267,8 @@ function Headline(props: Readonly<{ view: ExperimentView; phone?: boolean }>) {
         </View>
     );
 }
+
+const TOLD_ABOVE_DOCK_PX = 88;
 
 const styles = StyleSheet.create((theme) => ({
     root: { flex: 1, minHeight: 0, backgroundColor: theme.colors.surface.base },
@@ -268,6 +286,9 @@ const styles = StyleSheet.create((theme) => ({
     dock: { gap: theme.space.s12, minHeight: 76, justifyContent: 'center', paddingVertical: theme.space.s12, paddingHorizontal: theme.space.s32, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border.default },
     /** Without a Session to write to, nothing stands here while the question is asked beside the steps. */
     dockEmpty: { minHeight: 0, paddingVertical: 0, borderTopWidth: 0 },
+    dockRoot: { position: 'relative' },
+    /** Over the foot of the path, clear of the names of the tries: nothing moves when it comes or goes. */
+    told: { position: 'absolute', right: theme.space.s24, bottom: '100%', maxWidth: '100%', marginBottom: TOLD_ABOVE_DOCK_PX, paddingLeft: theme.space.s24, zIndex: 5 },
     dockNow: { flex: 1, minWidth: 0 },
     dockField: { flexGrow: 0, flexShrink: 1, flexBasis: 342 },
     limit: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, marginLeft: ICON_SIZE.sm + theme.space.s12 },
@@ -279,6 +300,7 @@ const styles = StyleSheet.create((theme) => ({
     phoneLead: { paddingHorizontal: theme.space.s16, paddingTop: theme.space.s12, gap: theme.space.s16 },
     phoneBody: { paddingHorizontal: theme.space.s16, paddingTop: theme.space.s12, paddingBottom: theme.space.s32, gap: theme.space.s16 },
     phoneTools: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: theme.space.s8, flexWrap: 'wrap' },
+    phoneTold: { alignItems: 'center', paddingHorizontal: theme.space.s8, paddingBottom: theme.space.s8 },
     phoneField: { paddingHorizontal: theme.space.s8, paddingBottom: theme.space.s8 },
     nowCard: { padding: theme.space.s12, borderRadius: 12, borderWidth: 1, borderColor: theme.colors.border.default },
 }));

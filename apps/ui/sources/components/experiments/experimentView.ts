@@ -1,4 +1,5 @@
 import type { ScmRevisionRangeV1 } from '@happier-dev/protocol/scm/comparison';
+import { findExperimentNumber, replaceExperimentNumber } from './experimentUnits';
 import type { ExperimentVisitors } from './experimentVisitorView';
 
 /**
@@ -68,6 +69,8 @@ export type ExperimentMeasure = Readonly<{
     /** True when a smaller number is better. */
     lowerIsBetter: boolean;
     target: number | null;
+    /** What was good enough before, and the last try that was judged by it. */
+    targetBefore?: Readonly<{ value: number; order: number }>;
     /** Whether the target itself counts as good enough: "at most 2" does, "under 2" doesn't. */
     targetIncluded: boolean;
     /** What is measured is a time: less of it is faster, more of it slower. */
@@ -122,6 +125,34 @@ export type ExperimentView = Readonly<{
 }>;
 
 export const EXPERIMENT_BEFORE_ID = 'before';
+
+/** What a try was judged by: a number that changed later doesn't judge what began before. */
+export function readExperimentTryMeasure(measure: ExperimentMeasure, order: number | undefined): ExperimentMeasure {
+    const { targetBefore: before } = measure;
+    return before !== undefined && order !== undefined && order <= before.order ? { ...measure, target: before.value } : measure;
+}
+
+/** The order of the try that comes next, or null where none does. */
+export function readExperimentNextOrder(view: ExperimentView): number | null {
+    if (view.end !== null || view.compared || view.triesOver || view.lastTry) return null;
+    const done = view.current?.order ?? view.tries.length;
+    return view.maxTries !== null && done >= view.maxTries ? null : done + 1;
+}
+
+/** What it is for, with the number that is good enough now where the words name the one before. */
+export function renameExperimentTarget(title: string, { formatBare }: ExperimentMeasure, before: number | null, target: number | null): string {
+    if (before === null || target === null || before === target) return title;
+    const written = [String(before), formatBare(before)].find((number) => findExperimentNumber(title, number) >= 0);
+    return written === undefined ? title : replaceExperimentNumber(title, written, formatBare(target));
+}
+
+/** Good enough as it was changed and nobody was judged by yet: it stands beside the number that still counts. */
+export function withNextExperimentTarget(view: ExperimentView, target: number | null): ExperimentView {
+    const { measure } = view;
+    const next = readExperimentNextOrder(view);
+    return target === null || measure.target === null || target === measure.target || next === null ? view
+        : { ...view, title: renameExperimentTarget(view.title, measure, measure.target, target), measure: { ...measure, target, targetBefore: { value: measure.target, order: next - 1 } } };
+}
 
 /** Something speaks against it, so keeping it is the person's own decision: it broke something, or it didn't hold. */
 export function isExperimentTryRefused(item: ExperimentTry): boolean {

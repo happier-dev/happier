@@ -2,6 +2,7 @@ import * as React from 'react';
 import { ScrollView, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import { FieldErrorText } from '@/components/ui/forms/FieldTextInput';
 import { resolveWorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
@@ -12,8 +13,19 @@ import { describeExperimentOutcome, describeExperimentReason, describeExperiment
 import { ExperimentVisitorHow, ExperimentVisitorRoundPictures } from './ExperimentVisitorRoundDetails';
 import { ExperimentReadingsPlot } from './ExperimentReadingsPlot';
 import { ExperimentReviewButton, type ExperimentReviewAction } from './ExperimentReviewButton';
-import { isExperimentMeasuredTwice, isExperimentTryBroken, isExperimentTryRefused, readExperimentTryBase, readExperimentNotHeld, type ExperimentMustStay, type ExperimentTry, type ExperimentView } from './experimentView';
+import { isExperimentMeasuredTwice, isExperimentTryBroken, isExperimentTryRefused, readExperimentTryBase, readExperimentTryMeasure, readExperimentNotHeld, type ExperimentMustStay, type ExperimentTry, type ExperimentView } from './experimentView';
 import { useExperimentTryDetail, type ExperimentTryEvidence, type ExperimentTryEvidenceContext } from './useExperimentTryDetail';
+
+/** What the person said about trying something again, which the next tries are told. */
+export type ExperimentNotAgain = Readonly<{
+    /** Who won't try it again. */
+    agentName: string;
+    has: (id: string) => boolean;
+    /** Missing where only its starter can say so. */
+    onChange?: (id: string, again: boolean) => void;
+    busyId: string | null;
+    problem: Readonly<{ id: string; message: string }> | null;
+}>;
 
 export function describeExperimentTryHeader(view: ExperimentView, id: string): Readonly<{ title: string; subtitle: string }> {
     if (view.visitors) {
@@ -37,6 +49,8 @@ export const ExperimentTryDetails = React.memo(function ExperimentTryDetails(pro
     /** Asks for the same idea in another way, or never to come back to it. Both reach the next try. */
     onTryDifferently?: (id: string) => void;
     onDontTryAgain?: (id: string) => void;
+    /** Where the experiment itself remembers it, in place of a message about it. */
+    notAgain?: ExperimentNotAgain | undefined;
     /** At the end: another version than the best one can be kept, too. */
     onKeepVersion?: (id: string) => void;
     /** One that broke something or didn't hold; what speaks against it stands beside the button. */
@@ -51,7 +65,9 @@ export const ExperimentTryDetails = React.memo(function ExperimentTryDetails(pro
     const { current, item, subject, readings, evidence } = useExperimentTryDetail(view, openId, props.tryEvidence);
     // A condition checked by the Run that measured it is answered with the readings; only another Run speaks for itself.
     const readRuns = new Set(evidence.flatMap((entry) => 'reading' in entry ? [entry.address.runId] : []));
-    const offers = item !== null && view.end === null && !view.compared && (props.onTryDifferently ?? props.onDontTryAgain) !== undefined;
+    const { notAgain } = props;
+    const offers = item !== null && view.end === null && !view.compared && ((props.onTryDifferently ?? props.onDontTryAgain ?? notAgain?.onChange) !== undefined || notAgain?.has(item.id) === true);
+    const dontTryAgain = notAgain?.onChange ? (id: string) => notAgain.onChange!(id, false) : props.onDontTryAgain;
     const refused = item !== null && isExperimentTryRefused(item);
     const anyway = item !== null && refused && view.end !== null && item.revision !== undefined && item.id !== view.bestId && props.onKeepAnyway !== undefined;
     // The best one is kept from the page itself, except after the chosen one didn't hold.
@@ -86,7 +102,7 @@ export const ExperimentTryDetails = React.memo(function ExperimentTryDetails(pro
             {readings.length > 0 ? (
                 <View style={styles.section}>
                     <SectionLabel>{t('experiments.readings')}</SectionLabel>
-                    <ExperimentReadingsPlot measure={view.measure} rows={readings} compared={view.compared} running={current !== null} />
+                    <ExperimentReadingsPlot measure={readExperimentTryMeasure(view.measure, subject?.order ?? 0)} rows={readings} compared={view.compared} running={current !== null} />
                     <Sources entries={evidence.filter((entry) => 'reading' in entry)} />
                 </View>
             ) : null}
@@ -114,9 +130,15 @@ export const ExperimentTryDetails = React.memo(function ExperimentTryDetails(pro
                     <RoundButton testID="experiment-keep-anyway" size="normal" display="secondary" title={t('experiments.keepAnyway')} onPress={() => props.onKeepAnyway!(item.id)} />
                 </View>
             ) : null}
-            {offers ? (
+            {offers && notAgain?.problem?.id === item.id ? <View style={styles.problem}><FieldErrorText testID="experiment-not-again-problem">{notAgain.problem.message}</FieldErrorText></View> : null}
+            {offers && notAgain?.has(item.id) ? (
                 <View style={styles.foot}>
-                    {props.onDontTryAgain && item.outcome !== 'kept' ? <RoundButton testID="experiment-dont-try-again" size="normal" display="ghost" style={styles.leading} title={t('experiments.dontTryAgain')} onPress={() => props.onDontTryAgain!(item!.id)} /> : <View />}
+                    <Text testID="experiment-not-again" variant="body" accessibilityLiveRegion="polite" style={styles.quietFill}>{t('experiments.changes.wontTry', { name: notAgain.agentName })}</Text>
+                    {notAgain.onChange ? <RoundButton testID="experiment-take-back" size="normal" display="ghost" loading={notAgain.busyId === item.id} title={t('experiments.changes.takeBack')} onPress={() => notAgain.onChange!(item.id, true)} /> : null}
+                </View>
+            ) : offers ? (
+                <View style={styles.foot}>
+                    {dontTryAgain && item.outcome !== 'kept' ? <RoundButton testID="experiment-dont-try-again" size="normal" display="ghost" style={styles.leading} loading={notAgain?.busyId === item.id} title={t('experiments.dontTryAgain')} onPress={() => dontTryAgain(item!.id)} /> : <View />}
                     {props.onTryDifferently ? <RoundButton testID="experiment-try-differently" size="normal" display="secondary" title={t('experiments.tryDifferently')} onPress={() => props.onTryDifferently!(item!.id)} /> : null}
                 </View>
             ) : null}
@@ -200,11 +222,14 @@ function Verdict(props: Readonly<{ item: ExperimentTry; view: ExperimentView }>)
     // One the person kept all the same still counts: it only says its two numbers.
     const fell = item.id === view.bestId ? null : readExperimentNotHeld(item);
     const outcome = broke || kept ? describeExperimentReason(item, view) : describeExperimentOutcome(item, view);
-    const body = item.verdict ? item.verdict.said ?? null : kept ? from !== null && item.value !== null ? t(view.compared ? 'experiments.compareBestBody' : sure && isExperimentMeasuredTwice(view, item) ? 'experiments.keptTwice' : 'experiments.keptBody', { change: view.measure.formatChange(from, item.value) }) : null
+    const said = item.verdict ? item.verdict.said ?? null : kept ? from !== null && item.value !== null ? t(view.compared ? 'experiments.compareBestBody' : sure && isExperimentMeasuredTwice(view, item) ? 'experiments.keptTwice' : 'experiments.keptBody', { change: view.measure.formatChange(from, item.value) }) : null
         : broke ? from !== null && item.value !== null ? t('experiments.brokeBody', { change: view.measure.formatChange(from, item.value) }) : t('experiments.brokeBodyPlain')
         : item.outcome === 'worse' && !view.compared && item.reason === undefined && from !== null && item.value !== null ? view.measure.isTime && view.measure.lowerIsBetter && item.value > from
             ? t('experiments.slowerBody', { difference: view.measure.format(item.value - from) }) : t('experiments.keptBody', { change: view.measure.formatChange(from, item.value) })
         : fell ? t('experiments.notHeldBody', { first: view.measure.format(fell.first), again: view.measure.format(fell.again) }) : describeExperimentReason(item, view) === outcome ? null : describeExperimentReason(item, view);
+    // Where the target changed on the way, a try says which one it was held against.
+    const { target } = readExperimentTryMeasure(view.measure, item.order);
+    const body = [said, view.measure.targetBefore && target !== null ? t('experiments.changes.judgedBy', { target: view.measure.formatTarget(target) }) : null].filter(Boolean).join(' ');
     return (
         <View style={styles.line}>
             <Icon name={sure ? 'check-circle' : broken ? 'warning-circle' : item.verdict?.few ? 'cloud-slash' : judged && !kept ? 'check-circle' : 'minus-circle'} size={ICON_SIZE.sm}
@@ -222,6 +247,7 @@ const styles = StyleSheet.create((theme) => ({
     foot: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: theme.space.s8, paddingVertical: theme.space.s12, paddingHorizontal: theme.space.s20, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border.default },
     see: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s8 },
     leading: { marginLeft: -theme.space.s16 },
+    problem: { paddingHorizontal: theme.space.s20, paddingVertical: theme.space.s8 },
     footEnd: { justifyContent: 'flex-end' },
     body: { padding: theme.space.s20, gap: theme.space.s16 },
     section: { gap: theme.space.s8, marginTop: theme.space.s8 },

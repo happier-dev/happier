@@ -137,4 +137,17 @@ describe('layoutExperimentPath', () => {
         const early = { ...asked, before: { value: 3, readings: [] }, tries: [attempt('a', 5, 'too_few')] };
         expect(layoutExperimentPath(early, { ...size, pictureIds: ['before'] })!.targetWords).toEqual(layoutExperimentPath(early, size)!.targetWords);
     });
+
+    it('draws a changed target only over what it judges, and the one before over the rest', () => {
+        const tries = [{ ...attempt('one', 8, 'kept'), order: 1 }, { ...attempt('two', 7.4, 'kept', 'one'), order: 2 }];
+        const current = { id: 'three', order: 3, name: 'three', baseId: 'two', stage: 'making' as const, readingsDone: 0, readingsTotal: 1, readings: [] };
+        const layout = layoutExperimentPath(view(tries, 'two', { current, measure: measure({ target: 6, targetBefore: { value: 7, order: 3 } }) }), size)!;
+        expect(layout.targetY!).toBeLessThan(layout.earlier!.y);
+        // The try that runs still ends by the one before; the new line stands over it, where the eye goes next.
+        expect(layout.earlier!.until).toBe(layout.current!.x);
+        expect(layout.earlier!.lines[0]![0]).toBe(0);
+        expect(Math.max(...layout.earlier!.lines.map(([, to]) => to))).toBe(layout.earlier!.until);
+        expect(Math.min(...layout.targetLines.map(([from]) => from))).toBeGreaterThanOrEqual(layout.earlier!.until);
+        expect(layoutExperimentPath(view(tries, 'two', { current, measure: measure({ target: 7 }) }), size)!.earlier).toBeNull();
+    });
 });

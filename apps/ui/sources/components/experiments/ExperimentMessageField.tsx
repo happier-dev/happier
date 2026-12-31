@@ -35,6 +35,11 @@ export const ExperimentMessageField = React.forwardRef<ExperimentMessageFieldHan
     sessionId: string;
     accountLifetime: ServerAccountScopeLifetime;
     view: Pick<ExperimentView, 'end' | 'visitors'>;
+    /** Somebody who can only write to its Session: the field doesn't promise the next try then. */
+    sessionOnly?: boolean;
+    /** Gives the words to the next try before the Session keeps them as a message; says why it couldn't. */
+    onSay?: ((id: string, text: string) => Promise<string | null>) | undefined;
+    onSent?: () => void;
 }>>(function ExperimentMessageField(props, ref) {
     const { runId, sessionId, accountLifetime } = props;
     const { serverId, accountId } = accountLifetime.scope;
@@ -50,6 +55,8 @@ export const ExperimentMessageField = React.forwardRef<ExperimentMessageFieldHan
     const input = React.useRef<MultiTextInputHandle>(null);
     const [sending, setSending] = React.useState(false);
     const [problem, setProblem] = React.useState<string | null>(null);
+    /** One name for the same words, however often they are sent: they count once, and arrive once. */
+    const attempt = React.useRef<Readonly<{ id: string; text: string }> | null>(null);
     const write = React.useCallback((text: string) => owner.replaceDocument({ ...owner.read().document, text }), [owner]);
     React.useImperativeHandle(ref, () => ({ begin: (text) => { write(text); input.current?.focus(); } }), [write]);
 
@@ -59,17 +66,24 @@ export const ExperimentMessageField = React.forwardRef<ExperimentMessageFieldHan
         const accepted = owner.captureCurrentness();
         setSending(true);
         setProblem(null);
-        fireAndForget(sendNoteToLead({ sessionId, message, serverId, expectedAccountId: accountId, unconfirmedTitle: t('experiments.messageUnconfirmed') }).then((failure) => {
+        const { id } = attempt.current = attempt.current?.text === message ? attempt.current : { id: randomUUID(), text: message };
+        const say = async () => {
+            const refused = await props.onSay?.(id, message) ?? null;
+            if (refused !== null) return setProblem(refused);
+            const failure = await sendNoteToLead({ sessionId, message, serverId, expectedAccountId: accountId, localId: id, unconfirmedTitle: t('experiments.messageUnconfirmed') });
+            if (failure !== null) return setProblem(failure.message ?? failure.title);
             // What was typed while the message was on its way stays.
-            if (failure === null) owner.clearAccepted(accepted);
-            else setProblem(failure.message ?? failure.title);
-        }).finally(() => setSending(false)), { tag: 'ExperimentMessageField.send' });
+            owner.clearAccepted(accepted);
+            attempt.current = null;
+            props.onSent?.();
+        };
+        fireAndForget(say().finally(() => setSending(false)), { tag: 'ExperimentMessageField.send' });
     };
 
     return (
         <View style={styles.root}>
             {problem ? <FieldErrorText testID="experiment-message-problem">{problem}</FieldErrorText> : null}
-            <ExperimentMessageBox ref={input} value={owner.read().document.text} onChangeText={write} placeholder={describeExperimentMessagePlaceholder(props.view, agentId)} agentId={agentId} onSend={send} sending={sending} />
+            <ExperimentMessageBox ref={input} value={owner.read().document.text} onChangeText={write} placeholder={describeExperimentMessagePlaceholder(props.view, agentId, props.sessionOnly)} agentId={agentId} onSend={send} sending={sending} />
         </View>
     );
 });

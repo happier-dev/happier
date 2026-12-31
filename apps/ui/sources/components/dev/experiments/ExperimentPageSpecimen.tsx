@@ -2,7 +2,8 @@ import * as React from 'react';
 import { View } from 'react-native';
 
 import { ExperimentMessageBox } from '@/components/experiments/ExperimentMessageField';
-import { describeExperimentMessagePlaceholder, describeExperimentTime } from '@/components/experiments/experimentCopy';
+import { FieldErrorText } from '@/components/ui/forms/FieldTextInput';
+import { capitalizeExperimentWords, describeExperimentAgent, describeExperimentMessagePlaceholder, describeExperimentTime } from '@/components/experiments/experimentCopy';
 import type { ExperimentAnswer } from '@/components/experiments/useExperimentAnswer';
 import { ExperimentMovedNote, type ExperimentRoundBefore } from '@/components/experiments/ExperimentMovedNote';
 import { ExperimentPage, type ExperimentPageView } from '@/components/experiments/ExperimentPage';
@@ -12,7 +13,7 @@ import { buildProjectRouteHref } from '@/components/projects/detail/projectRoute
 import { t } from '@/text';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import type { ExperimentAttempt, ExperimentRun } from '@/sync/domains/workflows/experimentRun';
-import type { ExperimentMeasure, ExperimentTry, ExperimentView } from '@/components/experiments/experimentView';
+import { withNextExperimentTarget, type ExperimentMeasure, type ExperimentTry, type ExperimentView } from '@/components/experiments/experimentView';
 
 const seconds = (value: number) => `${value.toFixed(1)} s`;
 const measure: ExperimentMeasure = {
@@ -94,6 +95,8 @@ const SCENES: Readonly<Record<string, ExperimentView>> = {
     get reviewing() { return this.ended; },
     get reviewed() { return this.ended; },
     get compared_reviews() { return this.compared; },
+    get refused() { return this.running; },
+    get onlooker() { return this.running; },
     measuring: { ...base, before: { value: null, readings: [] }, tries: [], bestId: null, current: null },
 };
 
@@ -123,7 +126,7 @@ const SOURCE_EXPERIMENT: ExperimentRun = {
     })),
 };
 
-/** Dev-only: the page of one experiment. `?scene=running|asking|asking_slower|left_out|left_out_only|unresolved|limit|ended|fell|first|nothing|measuring|compared|compared_reviews|reviewing|reviewed|source|moved|moved_same|moved_start|moved_unmeasured|start_unmeasured|compared_none|away|stopping`, `?view=path|list`, `?open=try-3`, `?paused=1`. */
+/** Dev-only: the page of one experiment. `?scene=running|asking|asking_slower|left_out|left_out_only|unresolved|limit|ended|fell|first|nothing|measuring|compared|compared_reviews|reviewing|reviewed|source|moved|moved_same|moved_start|moved_unmeasured|start_unmeasured|compared_none|away|stopping|refused|onlooker` (the last two: a running one that takes nothing, and one that somebody else started), `?view=path|list`, `?open=try-3`, `?paused=1`. */
 export function ExperimentPageSpecimen(props: Readonly<{ scene?: string; view?: string; open?: string; paused?: boolean; names?: readonly string[] }>) {
     const scene = SCENES[props.scene ?? 'running'] ?? SCENES.running!;
     const view = React.useMemo((): ExperimentView => {
@@ -134,9 +137,32 @@ export function ExperimentPageSpecimen(props: Readonly<{ scene?: string; view?: 
     const [accountLifetime] = React.useState(() => props.scene === 'source' ? captureActiveServerAccountScopeLifetime() : null);
     const [answer, setAnswer] = React.useState<ExperimentAnswer | null>(null);
     const [words, setWords] = React.useState('');
+    // What a person changes of a running experiment stays in the specimen.
+    const refusal = props.scene === 'refused' ? t('experiments.changes.meanwhile') : null;
+    const onlooker = props.scene === 'onlooker';
+    const [told, setTold] = React.useState<string | null>(null);
+    const [problem, setProblem] = React.useState<string | null>(null);
+    const [again, setAgain] = React.useState<readonly string[]>(onlooker ? [cache.id] : []);
+    const [target, setTarget] = React.useState(measure.target!);
+    const agentName = describeExperimentAgent('claude');
+    const takes = scene.current !== null && scene.moved === undefined && scene.tries.length > 0;
+    const send = () => {
+        if (takes && refusal !== null) return setProblem(refusal);
+        setWords('');
+        setTold(t(takes && !onlooker ? 'experiments.changes.reads' : 'experiments.changes.hasIt', { name: agentName }));
+    };
     return (
-        <ExperimentPage view={view} tryEvidence={accountLifetime ? { experiment: SOURCE_EXPERIMENT, accountLifetime } : undefined} steps={(lead) => <View>{lead}</View>} onOpenExperiments={() => {}} onBack={() => {}} initialOpenId={props.open}
-            messageField={<ExperimentMessageBox value={words} onChangeText={setWords} placeholder={describeExperimentMessagePlaceholder(view, 'claude')} agentId="claude" onSend={() => setWords('')} />} onOpenSession={() => {}}
+        <ExperimentPage view={withNextExperimentTarget(view, target)} told={told} onToldClose={() => setTold(null)}
+            notAgain={takes ? { agentName, has: (id) => again.includes(id), busyId: null, problem: problem === null ? null : { id: memory.id, message: problem },
+                ...(onlooker ? {} : { onChange: (id: string, anew: boolean) => refusal !== null ? setProblem(refusal) : setAgain((before) => anew ? before.filter((item) => item !== id) : [...before, id]) }) } : undefined}
+            target={takes && !onlooker ? { comparator: 'lt', value: String(target), running: scene.current!.order, onChange: async (value) => {
+                if (refusal !== null) return refusal;
+                setTarget(value);
+                setTold([t('experiments.changes.targetFrom', { target: capitalizeExperimentWords(`${t('experiments.comparators.lt')} ${measure.formatSpelled(value)}`), count: scene.current!.order + 1 }), t('experiments.changes.endsAsBegun', { count: scene.current!.order })].join(' '));
+                return null;
+            } } : undefined}
+            tryEvidence={accountLifetime ? { experiment: SOURCE_EXPERIMENT, accountLifetime } : undefined} steps={(lead) => <View>{lead}</View>} onOpenExperiments={() => {}} onBack={() => {}} initialOpenId={props.open}
+            messageField={<View style={{ gap: 8 }}>{problem !== null && words !== '' ? <FieldErrorText>{problem}</FieldErrorText> : null}<ExperimentMessageBox value={words} onChangeText={setWords} placeholder={describeExperimentMessagePlaceholder(view, 'claude', onlooker)} agentId="claude" onSend={send} /></View>} onOpenSession={() => {}}
             note={view.moved && view.endReason === undefined ? <ExperimentMovedNote view={view} before={ROUND_BEFORE[props.scene ?? ''] ?? null} /> : undefined}
             question={{ onAnswer: setAnswer, answering: answer, problem: null }} more={{ tries: scene.maxTries ?? 12, time: describeExperimentTime(8), onStart: () => {} }}
             reviewByTry={EXPERIMENT_REVIEWS[props.scene ?? '']} onOpenReviewHref={() => {}} onKeep={() => {}} onReview={() => {}} onMeasureAgain={() => {}} onKeepVersion={() => {}} onKeepAnyway={() => {}} onSeeChange={() => {}} onTryDifferently={() => {}} onDontTryAgain={() => {}}

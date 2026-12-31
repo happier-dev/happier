@@ -8,6 +8,7 @@ import type { ExperimentAttempt, ExperimentReading, ExperimentRun, ExperimentSte
 import type {
     ExperimentCurrentTry, ExperimentEnd, ExperimentMeasure, ExperimentMustStay, ExperimentReadings, ExperimentStage, ExperimentTry, ExperimentTryOutcome, ExperimentView,
 } from './experimentView';
+import { renameExperimentTarget } from './experimentView';
 import type { ExperimentVisitorGoal } from '@/sync/domains/workflows/experimentVisitorRecord';
 import { findLast } from '@/utils/findLast';
 import { createExperimentNumberFormat, createExperimentShareFormat } from './experimentUnits';
@@ -30,6 +31,8 @@ const buildSchema = z.object({ idea: z.string(), change: z.string(), lesson: z.s
 const comparedRuleSchema = z.object({ conditions: z.array(conditionSchema) });
 /** What should get better, in the person's words: every step that reads the rule was given it. */
 const objectiveSchema = z.object({ objective: z.string().check(z.minLength(1)) });
+/** The number it was started with: a changed one comes beside it and leaves it as it was. */
+const startedSchema = z.object({ conditions: z.array(conditionSchema), goodEnough: z.nullish(conditionSchema) });
 const versionVerdictSchema = z.object({
     id: z.string(), comparison: z.optional(z.string()), reason: z.optional(z.string()),
     measurements: z.optional(z.array(z.object({ conditionId: z.string(), baseline: z.string(), candidate: z.string() }))),
@@ -120,6 +123,13 @@ function toNumber(value: string | undefined): number | null {
 }
 
 const COMPARATORS: readonly ExperimentComparator[] = ['lt', 'lte', 'gte', 'gt'];
+
+/** The number before the one that counts now, and the last try that began with it. */
+function readTargetBefore(run: ExperimentRun, target: number | null): ExperimentMeasure['targetBefore'] {
+    const judged = run.attempts.map((attempt, index) => ({ value: toNumber(read(ruleSchema, attempt.rule)?.goodEnough?.target), order: index + 1 }));
+    const before = target === null ? undefined : findLast(judged, ({ value }) => value !== null && value !== target);
+    return before && { value: before.value!, order: before.order };
+}
 
 function createMeasure(rule: Rule | undefined, primary: Condition | undefined, unit: string | undefined, labels: ExperimentViewLabels, visitors: ExperimentVisitorGoal | undefined): ExperimentMeasure {
     const comparator = COMPARATORS.find((known) => known === (visitors ?? primary)?.comparator) ?? 'lt';
@@ -217,11 +227,16 @@ function readAttemptName(attempt: ExperimentAttempt, compared: boolean, idea: st
     return idea ?? (compared ? attempt.name : undefined);
 }
 
+/** The number that counts: what is good enough, or what is measured where nothing ends it. */
+function findMainCondition(goodEnough: Condition | null | undefined, conditions: readonly Condition[]): Condition | undefined {
+    return goodEnough ?? conditions.find((condition) => condition.kind === 'measure' && !condition.mustStay);
+}
+
 /** The rule of the latest try, what it asks for, and which of that is the number that counts. */
 function readRule(run: ExperimentRun) {
     const rule = run.attempts.map((attempt) => read(ruleSchema, attempt.rule)).reverse().find((item) => item !== undefined) ?? read(ruleSchema, run.rule);
     const conditions = rule?.conditions ?? read(comparedRuleSchema, run.rule)?.conditions ?? run.attempts.map((attempt) => comparedRuleSchema.safeParse(attempt.evaluation?.input).data?.conditions).find((item) => item !== undefined) ?? [];
-    return { rule, conditions, primary: rule?.goodEnough ?? conditions.find((condition) => condition.kind === 'measure' && !condition.mustStay) };
+    return { rule, conditions, primary: findMainCondition(rule?.goodEnough, conditions) };
 }
 
 /** The version an experiment ended with, by its name, its number and the readings that number came from. */
@@ -252,7 +267,9 @@ export function readExperimentView(run: ExperimentRun, labels: ExperimentViewLab
     const retainedValues = readValues(retained?.readings ?? [], primary);
     const beforeValues = retainedValues.length ? retainedValues : readValues(run.baselineReadings, primary);
     const baselineUnit = run.baselineReadings.flatMap(({ reading }) => reading.kind === 'unavailable' ? [] : [reading.unit])[0];
-    const measure = createMeasure(rule, primary, primary?.unit ?? baselineUnit, labels, run.visitors?.goal);
+    const latest = createMeasure(rule, primary, primary?.unit ?? baselineUnit, labels, run.visitors?.goal);
+    const targetBefore = compared || run.visitors ? undefined : readTargetBefore(run, latest.target);
+    const measure = targetBefore ? { ...latest, targetBefore } : latest;
     const beforeEstimate = middle(beforeValues);
     let evaluatedBefore: number | null = null;
     // Versions side by side are measured against the first of them.
@@ -407,9 +424,12 @@ export function readExperimentView(run: ExperimentRun, labels: ExperimentViewLab
         : { value: unretained ? null : beforeValue, ...(retainedReason ? { reason: retainedReason } : {}),
             sameAsToday: !unretained && retained.readings[0]?.source.revision === run.baselineReadings[0]?.source.revision };
     const endReason = end === 'failed' && run.endReason && 'code' in run.endReason ? labels.describeUnmeasured({ reason: run.endReason }, run.endBlockId) : undefined;
-    const objective = [run.rule, ...run.attempts.map((attempt) => attempt.rule)].map((step) => objectiveSchema.safeParse(step?.input).data?.objective).find((item) => item !== undefined);
+    const asked = [run.rule, ...run.attempts.map((attempt) => attempt.rule)].find((step) => objectiveSchema.safeParse(step?.input).success)?.input;
+    const objective = objectiveSchema.safeParse(asked).data?.objective;
+    const started = startedSchema.safeParse(asked).data;
+    const targetAtStart = toNumber(started && findMainCondition(started.goodEnough, started.conditions)?.target);
     return {
-        title: objective ?? labels.title, measure, before: { value: beforeValue, readings: beforeValues, ...(beforeProblem ? { problem: beforeProblem } : {}) }, tries, current, bestId,
+        title: objective === undefined ? labels.title : renameExperimentTarget(objective, measure, targetAtStart, measure.target), measure, before: { value: beforeValue, readings: beforeValues, ...(beforeProblem ? { problem: beforeProblem } : {}) }, tries, current, bestId,
         ...(moved ? { moved } : {}), ...(compared ? { compared } : {}), ...(chosen ? { chosen } : {}), maxTries: labels.maxTries, reached, paused: labels.paused, end, ...(endReason ? { endReason } : {}), confirmed,
         ...(end === null && asksAfterId ? { asksAfterId } : {}),
         ...(end === null && run.endReason !== undefined ? { triesOver: true } : {}),

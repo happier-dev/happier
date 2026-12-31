@@ -74,8 +74,13 @@ export function describeExperimentVisitorRound(view: ExperimentView): string | n
 }
 
 /** What the message field asks for: a word for what comes next, and after the end simply a message to the Agent. */
-export function describeExperimentMessagePlaceholder(view: Pick<ExperimentView, 'end' | 'visitors'>, agentId: string | null): string {
-    if (view.end === null) return t(view.visitors ? 'experimentVisitors.round.say' : 'experiments.sayNext');
+/** The Agent of the Session an experiment came from, by the name a person knows. */
+export function describeExperimentAgent(agentId: string | null): string {
+    return agentId === null ? t('experiments.changes.agent') : resolveAgentCatalogTitle(agentId);
+}
+
+export function describeExperimentMessagePlaceholder(view: Pick<ExperimentView, 'end' | 'visitors'>, agentId: string | null, sessionOnly = false): string {
+    if (view.end === null && !sessionOnly) return t(view.visitors ? 'experimentVisitors.round.say' : 'experiments.sayNext');
     return agentId === null ? t('experiments.sayAfter') : t('session.collaboration.discussion.controls.writeTo', { name: resolveAgentCatalogTitle(agentId) });
 }
 

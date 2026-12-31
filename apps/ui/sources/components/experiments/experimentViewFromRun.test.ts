@@ -12,7 +12,7 @@ import { t } from '@/text';
 
 import { describeExperimentEnd, describeExperimentHeadline, describeExperimentMeasurementChanged, describeExperimentOutcome, describeExperimentReason } from './experimentCopy';
 import { writeExperimentKeepInputs } from './experimentKeepInputs';
-import { readExperimentTryBase } from './experimentView';
+import { readExperimentTryBase, readExperimentTryMeasure } from './experimentView';
 import { readExperimentView, type ExperimentViewLabels } from './experimentViewFromRun';
 
 type Phase = Parameters<typeof executeWorkflowExperimentV1>[0];
@@ -150,12 +150,12 @@ type Observation = { metric: Measure; value: number };
 const samples = (metric: Measure, ...values: number[]): Observation[] => values.map((value) => ({ metric, value }));
 
 function improve({
-    primary = speed, goodEnough = primary, guards = [], repeats = 1, before = samples(primary, 3.4), retained, readChangedPaths,
-}: { retained?: { revision: string; observations: Observation[] }; primary?: Measure; goodEnough?: Measure | null; guards?: Measure[]; repeats?: number; before?: Observation[]; readChangedPaths?: Parameters<typeof executeWorkflowExperimentV1>[3] } = {}) {
+    primary = speed, goodEnough = primary, guards = [], repeats = 1, before = samples(primary, 3.4), retained, readChangedPaths, objective,
+}: { objective?: string; retained?: { revision: string; observations: Observation[] }; primary?: Measure; goodEnough?: Measure | null; guards?: Measure[]; repeats?: number; before?: Observation[]; readChangedPaths?: Parameters<typeof executeWorkflowExperimentV1>[3] } = {}) {
     const run = occurrence(readChangedPaths);
     run.skipOtherWay('compare');
     const baseline = run.measurements('baseline', [], revisions[0]!, before, 'baseline-repeats');
-    const config = { ...recipe(primary, guards, repeats), goodEnough, ...(readChangedPaths ? { measurementFiles: ['fixture.json'] } : {}) };
+    const config = { ...recipe(primary, guards, repeats), goodEnough, ...(objective ? { objective } : {}), ...(readChangedPaths ? { measurementFiles: ['fixture.json'] } : {}) };
     /** On another computer the round measures there what the round before kept, and starts from it. */
     const retainedMeasurements = retained && run.measurements('retained', [], retained.revision, retained.observations, 'retained-repeats');
     const starting = retainedMeasurements && baseline.then(async (today) => {
@@ -227,7 +227,12 @@ function improve({
         answer = 'leave_out';
     }
 
-    return { ...run, trial, frame, admit, confirm, ask, leaveOut };
+    /** What a person changed while it runs: the next rule reads it. */
+    function change(updates: NonNullable<Extract<Phase, { phase: 'rule' }>['updates']>) {
+        Object.assign(config, { updates });
+    }
+
+    return { ...run, trial, frame, admit, confirm, ask, leaveOut, change };
 }
 
 async function finish(run: ReturnType<typeof occurrence>, keptVersion?: unknown) {
@@ -732,5 +737,30 @@ describe('experiment Run page evidence', () => {
         await run.measurements('measure', scope, revisions[1]!, samples(speed, 2.4, 2.4, 2.4, 2.4), 'repeat-measure', 1);
         run.row('evaluate', scope, {}, 'running');
         expect(run.view('running').current).toMatchObject({ stage: 'checking', readingsDone: 5, readingsTotal: 5 });
+    });
+
+    it('judges a try by the number it began with, and shows the changed one from the next try on', async () => {
+        const run = improve();
+        await run.trial(samples(speed, 1.9));
+        expect(run.view('running').measure.targetBefore).toBeUndefined();
+        run.change({ goodEnough: { ...speed, target: '1.6' } });
+        await run.trial(samples(speed, 1.8));
+        const { measure } = run.view('running');
+        expect(measure).toMatchObject({ target: 1.6, targetBefore: { value: 2, order: 1 } });
+        expect([1, 2].map((order) => readExperimentTryMeasure(measure, order).target)).toEqual([2, 1.6]);
+    });
+
+    it.each([
+        ['Checkout under 2 seconds', 'Checkout under 1.6 seconds'],
+        ['Checkout 2.5 times as fast, for all 12 shops', 'Checkout 2.5 times as fast, for all 12 shops'],
+    ])('names the changed number where "%s" names the one before', async (objective, title) => {
+        const run = improve({ objective });
+        await run.trial(samples(speed, 1.9));
+        expect(run.view('running').title).toBe(objective);
+        run.change({ goodEnough: { ...speed, target: '1.8' } });
+        await run.trial(samples(speed, 1.85));
+        run.change({ goodEnough: { ...speed, target: '1.6' } });
+        await run.trial(samples(speed, 1.7));
+        expect(run.view('running').title).toBe(title);
     });
 });

@@ -37,6 +37,8 @@ export type ExperimentPathLayout = Readonly<{
     /** Where its words can stand over that line: beside a step, a mark and its number. */
     targetWords: readonly (readonly [number, number])[];
     targetReached: boolean;
+    /** The line of what was good enough before, over the tries that were judged by it and are over, and where the new one begins. */
+    earlier: Readonly<{ y: number; lines: readonly (readonly [number, number])[]; until: number }> | null;
     /** What visitors saw, over the step of its version. */
     pictures: readonly Readonly<{ id: string; x: number; y: number; width: number; height: number }>[];
     /** Too many tries for words below the ground: they stay in the list and in the open try. */
@@ -82,6 +84,8 @@ const FAR_TARGET_RATIO = 2.4;
 /** A share of 100 visitors is never far away: its line stays longer, and with it how much is still to win. */
 const FAR_VISITORS_RATIO = 4;
 const BELOW_TARGET_PX = 5;
+/** A new target is at least this long, also where no try follows on the path yet. */
+const LATER_TARGET_PX = 48;
 /** The words of the target stand in this line right over it. */
 export const TARGET_WORDS_PX = 26;
 
@@ -125,7 +129,8 @@ export function layoutExperimentPath(view: ExperimentView, size: Readonly<{ widt
     const target = view.measure.target;
     const targetFar = target !== null && (before === null && measured.length === 0 || view.tries.length > 1 && highest > lowest
         && gain(target) - lowest > (view.visitors ? FAR_VISITORS_RATIO : FAR_TARGET_RATIO) * (highest - lowest));
-    const top = target === null || targetFar ? highest : Math.max(highest, gain(target));
+    const changed = targetFar || target === null || view.compared ? undefined : view.measure.targetBefore;
+    const top = target === null || targetFar ? highest : Math.max(highest, gain(target), ...(changed ? [gain(changed.value)] : []));
     const span = top - lowest || 1;
 
     const { depthX, depthY } = EXPERIMENT_PATH_METRICS;
@@ -154,17 +159,18 @@ export function layoutExperimentPath(view: ExperimentView, size: Readonly<{ widt
 
     const targetY = target === null || targetFar ? null : yOf(target);
     /** "Under 2 s" isn't reached by 2.0: what the evaluator doesn't call good enough stands visibly below the line. */
-    const placeOf = (value: number) => {
+    const placeOf = (value: number, order = 0) => {
         const y = yOf(value);
-        const short = targetY !== null && (gain(value) < gain(target!) || value === target && !view.measure.targetIncluded);
-        return short ? Math.max(y, targetY! + depthY + BELOW_TARGET_PX) : y;
+        const judgedBy = changed && order <= changed.order ? changed.value : target;
+        const short = targetY !== null && (gain(value) < gain(judgedBy!) || value === judgedBy && !view.measure.targetIncluded);
+        return short ? Math.max(y, yOf(judgedBy!) + depthY + BELOW_TARGET_PX) : y;
     };
 
     /** What hangs below its step or stands above it says its number where neither the step's words nor a neighbour's mark or number stand. */
     const placePosts = (items: readonly ExperimentTry[], startX: number, fromY: number, last: boolean) => {
         const drawn = items.flatMap((item, index) => {
             const value = markValue(item);
-            return value === null ? [] : [{ index, center: startX + (index + 0.5) * unit, y: placeOf(value) }];
+            return value === null ? [] : [{ index, center: startX + (index + 0.5) * unit, y: placeOf(value, item.order) }];
         });
         const own: ExperimentPathPost[] = [];
         items.forEach((item, index) => {
@@ -197,7 +203,7 @@ export function layoutExperimentPath(view: ExperimentView, size: Readonly<{ widt
     for (const group of groups) {
         const width = stepWidth + group.posts.length * unit;
         const isUnmeasured = group.item === null && before === null;
-        const y = isUnmeasured ? groundY - wordsHeight : placeOf(group.value);
+        const y = isUnmeasured ? groundY - wordsHeight : placeOf(group.value, group.item?.order);
         const own = placePosts(group.posts, x + stepWidth, y, group === groups.at(-1) && !view.current);
         const hanging = own.find((post) => post.y !== null && post.y > y + 1);
         const wordsEnd = hanging ? hanging.x + hanging.width / 2 - (hanging.value?.side === 'left' && !isBelowWords(hanging.y!, y) ? valueReach(hanging.value.text) : HANGING_MARK_ROOM_PX) - x : width;
@@ -208,14 +214,23 @@ export function layoutExperimentPath(view: ExperimentView, size: Readonly<{ widt
         posts.push(...own);
         x += width;
     }
-    const targetLines: [number, number][] = [];
-    let from = 0;
-    for (const step of targetY === null ? [] : steps.filter(({ y }) => y < targetY - 1)) {
-        if (step.x > from) targetLines.push([from, step.x]);
-        from = step.x + step.width + depthX;
-    }
-    if (targetY !== null && from < size.width - depthX) targetLines.push([from, size.width - depthX]);
-    const current = view.current ? { x, width: stepWidth, y: placeOf(best) } : null;
+    /** A line of its height from one place to another, except where a step rises above it. */
+    const lineOver = (y: number, start: number, end: number) => {
+        const lines: [number, number][] = [];
+        let from = start;
+        for (const step of steps.filter((candidate) => candidate.y < y - 1 && candidate.x + candidate.width > start)) {
+            if (Math.min(step.x, end) > from) lines.push([from, Math.min(step.x, end)]);
+            from = step.x + step.width + depthX;
+        }
+        if (from < end) lines.push([from, end]);
+        return lines;
+    };
+    const current = view.current ? { x, width: stepWidth, y: placeOf(best, view.tries.find((item) => item.id === view.bestId)?.order) } : null;
+    const lastBefore = changed && Math.max(0, ...steps.filter(({ item }) => (item?.order ?? 0) <= changed.order).map((step) => step.x + stepWidth),
+        ...posts.filter(({ item }) => item.order <= changed.order).map((post) => post.x + post.width));
+    const until = lastBefore === undefined ? 0 : Math.min(lastBefore, size.width - depthX - LATER_TARGET_PX);
+    const targetLines = targetY === null ? [] : lineOver(targetY, until, size.width - depthX);
+    const earlier = changed ? { y: yOf(changed.value), lines: lineOver(yOf(changed.value), 0, until), until } : null;
     const pictures = [...(unmeasured ? [unmeasured] : []), ...steps, ...(current && view.current ? [{ ...current, id: view.current.id, ownWidth: current.width }] : [])].flatMap((step) => {
         const width = Math.min(PICTURE_WIDTH_PX, step.ownWidth - EXPERIMENT_PATH_METRICS.wordsInset - depthX);
         const height = width / PICTURE_RATIO;
@@ -252,6 +267,7 @@ export function layoutExperimentPath(view: ExperimentView, size: Readonly<{ widt
         targetLines,
         targetWords,
         targetReached: target !== null && view.reached,
+        earlier,
         dense,
     };
 }

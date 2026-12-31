@@ -12,6 +12,7 @@ import {
     EMPTY_EXPERIMENT_START_DRAFT, listExperimentComparisonVersions, readExperimentAim, readExperimentAimTimes, readExperimentNumber,
     type ExperimentAim, type ExperimentStartDraft, type ExperimentStartSubject,
 } from './experimentStartDraft';
+import { findExperimentNumber, replaceExperimentNumber } from './experimentUnits';
 import { initialExperimentVisitorDraft, type ExperimentVisitorDraft } from './experimentVisitorDraft';
 
 type Measured = Extract<WorkflowGoalConditionV1, { kind: 'measure' }>;
@@ -92,12 +93,6 @@ function readAim(aimFor: string, unit: string): Readonly<{ aim: ExperimentAim; o
     return { aim: 'own', ownAim: readExperimentNumber(number) === null ? aimFor : number };
 }
 
-/** Where the words name the number that is good enough ("under 2 seconds"), so a changed number isn't contradicted by them. */
-function findTarget(objective: string, target: string): number {
-    const at = objective.search(new RegExp(`(?<![\\d.,])${target.replace(/[.\\-]/g, '\\$&')}(?![.,]?\\d)`));
-    return target === '' ? -1 : at;
-}
-
 const StartsExperiment = z.object({ source: z.union([
     z.object({ kind: z.literal('catalog'), workflow: z.literal(IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN) }),
     z.object({ kind: z.literal('inline'), definition: z.object({ starterOrigin: z.literal(IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN) }) }),
@@ -135,7 +130,7 @@ export function readExperimentStart(inputs: unknown, known?: Readonly<{ heading?
     const versions = (data.versions ?? []).map((version) => ({ id: version.revision, name: version.name ?? version.revision.slice(0, 7) }));
     return {
         subject: { // Without a number that is good enough the window asks from the beginning; what is known already stands in it.
-            heading: goal === undefined ? null : known?.heading ?? (findTarget(objective, target!) < 0 ? objective : goal.name), now: known?.now ?? null, ...(data.now ? { stated: `${data.now.value} ${data.now.unit}`.trim() } : {}), ...(checks.length ? { checks } : {}), versions, ...(data.answer ? { visitors: {} } : {}) },
+            heading: goal === undefined ? null : known?.heading ?? (findExperimentNumber(objective, target!) < 0 ? objective : goal.name), now: known?.now ?? null, ...(data.now ? { stated: `${data.now.value} ${data.now.unit}`.trim() } : {}), ...(checks.length ? { checks } : {}), versions, ...(data.answer ? { visitors: {} } : {}) },
         draft: {
             ...EMPTY_EXPERIMENT_START_DRAFT, objective, unit, ...(goal ? { comparator: goal.comparator, goodEnough: target } : {}),
             measurement: data.measurement ?? null, ...(data.aimFor === undefined ? {} : readAim(data.aimFor, unit)), ...(data.boldness ? { boldness: data.boldness } : {}), ...(data.mode ? { way: data.mode } : {}),
@@ -211,7 +206,6 @@ export function writeExperimentStartInputs(
     const goal = writeGoal(draft, goalBefore, site);
     const words = draft.objective.trim();
     const [shownBefore, shown] = [goalBefore && showTarget(goalBefore, site), showTarget(goal, site)];
-    const at = shownBefore === undefined || shownBefore === shown ? -1 : findTarget(words, shownBefore);
     const others = (before?.conditions ?? []).filter((condition) => !condition.mustStay && condition !== goalBefore);
     const versionsBefore = Array.isArray(original.versions) ? original.versions as readonly unknown[] : [];
     const chosen = listExperimentComparisonVersions(subject, draft).flatMap((id) => {
@@ -228,7 +222,7 @@ export function writeExperimentStartInputs(
         ...(visitors ? { answer: binding?.answer ?? original.answer, winner: visitors.winner, nextRound: visitors.next, maxRounds: Number(visitors.maxRounds), roundDays: visitors.roundDays,
             readingAfterDays: visitors.laterDays, ...(timing === 'now' ? { endsAtMs: visitors.endsAtMs }
                 : { visitorDurationMs: visitors.durationMs ?? visitors.endsAtMs - nowMs }), shares: visitors.shares } : {}),
-        objective: at < 0 ? words : `${words.slice(0, at)}${shown}${words.slice(at + shownBefore!.length)}`,
+        objective: shownBefore === undefined ? words : replaceExperimentNumber(words, shownBefore, shown),
         conditions: [goal, ...others, ...writeMustStay(draft, before?.conditions ?? [])],
         measurement: draft.measurement?.trim() ?? '',
         mode: draft.way,

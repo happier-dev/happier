@@ -3,29 +3,36 @@ import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
+import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
+
 import { NavigationTitleChromeProvider } from '@/components/ui/layout/navigationTitleChrome';
 import { PageLoadingRows } from '@/components/ui/layout/PageLoadingRows';
 import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
 import { openOrdinaryNewSessionSeed } from '@/components/sessions/new/newSessionSeedNavigation';
 import { sendNoteToLead } from '@/components/sessions/work/sendNoteToLead';
 import { Modal } from '@/modal';
+import { randomUUID } from '@/platform/randomUUID';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useWorkspaceRefs } from '@/sync/domains/state/storage';
 import type { ExperimentVisitorStop } from '@/sync/domains/workflows/experimentVisitorRows';
+import { readExperimentGoodEnough, withExperimentTarget } from '@/sync/domains/workflows/experimentUpdates';
 import { resolveWorkflowProjectWorkspaceRefId } from '@/sync/domains/workflows/workflowProjectTarget';
+import { useSessionSelector } from '@/sync/store/hooks';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { ExperimentMessageField, type ExperimentMessageFieldHandle } from './ExperimentMessageField';
-import { describeExperimentTime, writeExperimentReadingLine } from './experimentCopy';
+import { capitalizeExperimentWords, describeExperimentAgent, describeExperimentTime, writeExperimentReadingLine } from './experimentCopy';
 import { readExperimentMeasurement, readExperimentRunMovedFrom } from './experimentStartInputs';
 import { writeExperimentKeepInputs } from './experimentKeepInputs';
 import { ExperimentRunMovedNote } from './ExperimentMovedNote';
 import { ExperimentPage } from './ExperimentPage';
+import { readExperimentNextOrder, withNextExperimentTarget } from './experimentView';
 import { useExperimentAnswer } from './useExperimentAnswer';
 import { useExperimentVisitorAnswer } from './useExperimentVisitorAnswer';
 import { useExperimentReviews, type ExperimentReviewHref } from './useExperimentReviews';
 import { useExperimentRunView } from './useExperimentRunView';
+import { useExperimentUpdates } from './useExperimentUpdates';
 
 /**
  * The page of one experiment over its Workflow Run. Control, title and spending come from the Run screen, whose own
@@ -82,7 +89,11 @@ export function ExperimentRunPage(props: Readonly<{
     const triesUntilMs = experiment?.triesBeganAtMs === undefined || typeof inputs.maxElapsedMs !== 'number' ? null : experiment.triesBeganAtMs + inputs.maxElapsedMs;
     const readTriesOver = React.useCallback((nowMs: number) => triesUntilMs !== null && triesUntilMs > nowMs ? triesUntilMs : null, [triesUntilMs]);
     const lastTry = useSessionListRuntimeDeadlineNowMs(readTriesOver, triesUntilMs !== null && run.state === 'running') >= (triesUntilMs ?? Infinity);
-    const view = reasoned === null ? null : { ...reasoned, ...(hold === undefined ? {} : { hold }), ...(lastTry ? { lastTry } : {}) };
+    const settled = reasoned === null ? null : { ...reasoned, ...(hold === undefined ? {} : { hold }), ...(lastTry ? { lastTry } : {}) };
+    const nextOrder = settled === null || settled.visitors ? null : readExperimentNextOrder(settled);
+    const updating = useExperimentUpdates({ runId: run.id, revision: run.revision, definition, experiment, goesOn: nextOrder !== null, accountLifetime });
+    const goodEnough = updating && readExperimentGoodEnough(updating.updates);
+    const view = settled === null || !goodEnough ? settled : withNextExperimentTarget(settled, Number(goodEnough.target));
     const question = useExperimentAnswer({ experiment, accountLifetime, canAnswer });
     const visitorQuestion = useExperimentVisitorAnswer({ experiment, accountLifetime, canAnswer });
     const workspaceRefs = useWorkspaceRefs();
@@ -102,6 +113,35 @@ export function ExperimentRunPage(props: Readonly<{
         handle.begin(begun.current);
         begun.current = null;
     }, []);
+    const agentName = describeExperimentAgent(useSessionSelector(sessionId ?? '', accountLifetime.scope.serverId, (session) => resolveAgentIdFromSessionMetadata(session?.metadata ?? null)));
+    const [told, setTold] = React.useState<string | null>(null);
+    const [again, setAgain] = React.useState<Readonly<{ id: string; message: string | null }> | null>(null);
+    const mayChange = updating !== null && updating.editor !== 'not_the_starter';
+    /** The words count from the next try on, and the Session keeps them as an ordinary message. */
+    const say = async (id: string, text: string) => {
+        const said = await updating!.change(id, (updates) => updates.said?.some((item) => item.id === id) ? null : { ...updates, said: [...updates.said ?? [], { id, text }] });
+        return said.kind === 'refused' ? said.message : null;
+    };
+    const changeAgain = async (id: string, anew: boolean) => {
+        const item = view?.tries.find((candidate) => candidate.id === id);
+        if (!item || again?.message === null) return;
+        setAgain({ id, message: null });
+        const result = await updating!.change(randomUUID(), (updates) => {
+            const rest = updates.dontTryAgain?.filter((entry) => entry.id !== id) ?? [];
+            return (rest.length === (updates.dontTryAgain?.length ?? 0)) === anew ? null : { ...updates, dontTryAgain: anew ? rest : [...rest, { id, tryName: item.name }] };
+        });
+        setAgain(result.kind === 'refused' ? { id, message: result.message } : null);
+    };
+    const changeTarget = async (value: number) => {
+        const result = await updating!.change(randomUUID(), (updates) => {
+            const condition = readExperimentGoodEnough({ ...updating!.updates, ...updates });
+            return condition && { ...updates, goodEnough: withExperimentTarget(condition, value) };
+        });
+        if (result.kind !== 'accepted') return result.kind === 'refused' ? result.message : t('experiments.changes.notTaken');
+        const target = capitalizeExperimentWords(`${t(`experiments.comparators.${goodEnough!.comparator}`)} ${view!.measure.formatSpelled(value)}`);
+        setTold([t('experiments.changes.targetFrom', { target, count: nextOrder! }), view!.current ? t('experiments.changes.endsAsBegun', { count: view!.current.order }) : null].filter(Boolean).join(' '));
+        return null;
+    };
     const [sending, setSending] = React.useState(false);
     const send = (message: string) => {
         if (sessionId === undefined || sending) return;
@@ -151,11 +191,19 @@ export function ExperimentRunPage(props: Readonly<{
             onOpenSession={sessionId === undefined ? undefined : () => onOpenSession(sessionId)}
             note={view.moved && movedFrom !== null ? <ExperimentRunMovedNote view={view} runId={movedFrom} accountLifetime={accountLifetime} /> : undefined}
             question={question} more={onAnotherRound && !view.visitors && maxTries !== null && typeof inputs.maxElapsedMs === 'number' ? { tries: maxTries, time: describeExperimentTime(inputs.maxElapsedMs / 3_600_000), onStart: onAnotherRound } : undefined}
-            visitorQuestion={visitorQuestion}
+            visitorQuestion={visitorQuestion} told={told} onToldClose={() => setTold(null)}
+            notAgain={updating === null ? undefined : {
+                agentName, has: (id) => updating.updates.dontTryAgain?.some((item) => item.id === id) === true,
+                ...(mayChange ? { onChange: (id: string, anew: boolean) => { void changeAgain(id, anew); } } : {}),
+                busyId: again?.message === null ? again.id : null, problem: again === null || again.message === null ? null : { id: again.id, message: again.message },
+            }}
+            target={updating?.editor === 'open' && goodEnough ? { comparator: goodEnough.comparator, value: goodEnough.target, running: view.current?.order ?? null, onChange: changeTarget } : undefined}
             {...(onMeasure === undefined || view.visitors ? {} : { onKeep: () => keep(view.bestId), onKeepVersion: keep, onMeasureAgain: () => keep(fellId), onMeasureToday: () => onMeasure(inputs) })}
             {...(problem === undefined || measurement === null ? {} : { onRepair: () => repair(problem, measurement) })}
             {...(sessionId === undefined ? { messageField: startStatus } : {
-                messageField: <>{startStatus}<ExperimentMessageField ref={attachField} runId={run.id} sessionId={sessionId} accountLifetime={accountLifetime} view={view} /></>,
+                messageField: <>{startStatus}<ExperimentMessageField ref={attachField} runId={run.id} sessionId={sessionId} accountLifetime={accountLifetime} view={view}
+                    sessionOnly={updating?.editor === 'not_the_starter'} onSay={mayChange ? say : undefined}
+                    onSent={() => setTold(t(mayChange ? 'experiments.changes.reads' : 'experiments.changes.hasIt', { name: agentName }))} /></>,
                 // With visitors, keeping is their site’s: the question of the round offers it.
                 ...(view.visitors ? {} : { onKeepAnyway: keepAnyway }),
                 onSeeChange: (id: string) => {
