@@ -11,7 +11,7 @@ const TARGET = '<svg class="aui-i" width="17" height="17" viewBox="0 0 24 24" fi
 // 1. The goal, in one sentence. ---------------------------------------------------------------------------------------------------------------
 const TESTS = 48, FIRST = 31, MODES = [
   { key: 'Start right away', ask: 'Keep going until all checkout tests pass.', tell: 'I’m on it. I go on until all of this is true.' },
-  { key: 'Save it for later', ask: 'Keep going until all checkout tests pass. Don’t start yet.', tell: 'Saved as this session’s goal. Nothing runs until you press Start.' },
+  { key: 'Save it for later', ask: 'Keep going until all checkout tests pass. Don’t start yet.', tell: 'Saved as this session’s goal. Nothing runs until you press “Start now”.' },
 ];
 const cell = (i, n) => (i < n ? 'ok' : hash(i, 7) < 0.55 ? 'no' : '');
 const rows = (n, on) => [
@@ -19,7 +19,7 @@ const rows = (n, on) => [
 ];
 const goal = (n, m) => `<ol class="gx-t">${Array.from({ length: TESTS }, (_, i) => `<li data-s="${cell(i, n)}"></li>`).join('')}</ol><ul class="gx-c">${rows(n, !m).map(([t, s, k]) => `<li data-s="${k}"><i></i><b>${t}</b><small>${s}</small></li>`).join('')}</ul>`;
 export const phone = {
-  html: `<div class="gx gx-phone"><div class="gx-phone__d">${deviceHTML(screenOf('session-view-phone'), `<div class="aui gx-app"><div class="gx-app__h"><i>${icon('chevR', 18)}</i>${mark('claude', 20)}<p><b>Checkout tests</b><small>shop · studio-mac</small></p></div><div class="gx-app__b"><div class="gx-ask ed-reserve">${you(MODES[0].ask)}${reserveHTML(MODES.map((m) => you(m.ask)), 'div')}</div><div class="gx-tell ed-reserve">${say(MODES[0].tell)}${reserveHTML(MODES.map((m) => say(m.tell)), 'div')}</div><div class="gx-goal">${goal(42, 0)}<button type="button" class="gx-start" hidden>Start</button></div></div>${composer({ placeholder: 'Reply to Claude…', chips: [{ g: 'm:claude', label: '' }, { g: 'shield', label: '' }] }).replace('<span class="aui-comp__send', `<span class="aui-comp__chip" data-hot>${TARGET}</span><span class="aui-comp__send`)}</div>`)}</div>
+  html: `<div class="gx gx-phone"><div class="gx-phone__d">${deviceHTML(screenOf('session-view-phone'), `<div class="aui gx-app"><div class="gx-app__h"><i>${icon('chevR', 18)}</i>${mark('claude', 20)}<p><b>Checkout tests</b><small>shop · studio-mac</small></p></div><div class="gx-app__b"><div class="gx-ask ed-reserve">${you(MODES[0].ask)}${reserveHTML(MODES.map((m) => you(m.ask)), 'div')}</div><div class="gx-tell ed-reserve">${say(MODES[0].tell)}${reserveHTML(MODES.map((m) => say(m.tell)), 'div')}</div><div class="gx-goal">${goal(42, 0)}<button type="button" class="gx-start" hidden>Start now</button></div></div>${composer({ placeholder: 'Reply to Claude…', chips: [{ g: 'm:claude', label: '' }, { g: 'shield', label: '' }] }).replace('<span class="aui-comp__send', `<span class="aui-comp__chip" data-hot>${TARGET}</span><span class="aui-comp__send`)}</div>`)}</div>
     <div class="gx-f">${keys('When the work starts', MODES.map((m) => m.key))}</div></div>`,
   mount(host) {
     const el = host.querySelector('.gx-phone'), box = el.querySelector('.gx-goal'), cells = [...box.querySelectorAll('.gx-t li')], lines = [...box.querySelectorAll('.gx-c li')], start = box.querySelector('.gx-start'), buttons = [...el.querySelectorAll('.gx-keys button')], ask = el.querySelector('.gx-ask .aui-you p'), tell = el.querySelector('.gx-tell .aui-say');

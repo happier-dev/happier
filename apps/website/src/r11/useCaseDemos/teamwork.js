@@ -95,17 +95,17 @@ const KEPT = fig(
 );
 
 /* A night of attempts (overnight-research): a model that knows birds by their song, twelve tries, one answer. */
-const BIRDS = [['1', 'As it was', '71.2'], ['4', 'Second loss term', '69.8'], ['7', 'Longer clips', '74.0'], ['9', 'Twice the size', 'Over 8 GB'], ['11', 'Longer clips, rain mixed in', '76.4']];
+const BIRDS = [['', 'Before', '71.2'], ['4', 'Second loss term', '69.8'], ['7', 'Longer clips', '74.0'], ['9', 'Twice the size', 'Over 8 GB'], ['11', 'Longer clips, rain mixed in', '76.4']];
 const AIM = fig(
   'The experiment before it starts. Better means: more birds recognised, now 71.2 in 100. Must not get worse: memory at most 8 GB. It ends after 12 tries, 20 euros or at 7:00, whichever comes first.',
   `${top('Know more birds by their song', 'Not started')}
   ${group({ rows: [row({ g: 'chart', title: 'Birds recognised', sub: 'More is better', meta: 'Now 71.2 in 100' }), row({ g: 'server', title: 'Memory', sub: 'Must not get worse', meta: 'At most 8 GB' }), row({ g: 'clock', title: 'Ends after', meta: '12 tries, €20 or 7:00' })] })}
-  ${acts(btn('Not yet'), btn('Start tonight', 'primary'))}`,
+  ${acts(btn('Cancel'), btn('Start', 'primary'))}`,
 );
 const NIGHT = fig(
-  'Five of the twelve tries. As it was: 71.2. Second loss term: 69.8. Longer clips: 74.0. Twice the size: too much memory. Longer clips with rain mixed in: 76.4, the best so far.',
+  'Before, and four of the twelve tries. Before: 71.2. Second loss term: 69.8. Longer clips: 74.0. Twice the size: too much memory. Longer clips with rain mixed in: 76.4, the best so far.',
   `${top('Know more birds by their song', '12 tries · finished 05:48 · best 76.4')}
-  ${group({ rows: BIRDS.map(([n, name, value]) => row({ g: n === '11' ? 'circleCheck' : 'hash', title: `${n} · ${name}`, meta: value })) })}`,
+  ${group({ rows: BIRDS.map(([n, name, value]) => row({ g: n === '11' ? 'circleCheck' : n ? 'hash' : 'chart', title: n ? `${n} · ${name}` : name, meta: value })) })}`,
 );
 const AGAIN = fig(
   'Measured again from the beginning, three times: before 71.0 to 71.5, now 75.7 to 76.3. It is better. Memory 6.9 GB, within the limit.',

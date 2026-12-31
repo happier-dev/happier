@@ -6544,7 +6544,7 @@ export const USE_CASES: UseCaseRecord[] = [
         eyebrow: 'USE CASE · OVERNIGHT RESEARCH',
         title: 'Try twelve ideas tonight. Read one answer tomorrow.',
         lede: 'You don’t know yet whether it can get better. Say what better would be and what mustn’t get worse, let agents try and measure until morning, and find out in spring why you dropped an idea in October.',
-        heroShot: { kind: 'demo', id: 'research/night', ar: 1.3, w: 460, alt: 'Five of twelve tries with their numbers; the best one recognises 76.4 birds in 100.' },
+        heroShot: { kind: 'demo', id: 'research/night', ar: 1.3, w: 460, alt: 'The number before and four of twelve tries; the best one recognises 76.4 birds in 100.' },
         heroCaption: 'Every try has a number, also the ones that didn’t help.',
         stepsEyebrow: 'SIX STEPS',
         stepsTitle: 'The last one out turns off the light. The work goes on.',

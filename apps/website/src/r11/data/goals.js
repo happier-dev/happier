@@ -76,7 +76,7 @@ export default {
 
     {
       ...scene(phone, [
-        ['Now, or tomorrow', 'Add “don’t start yet” and the goal is only saved. Close the app, come back, and press Start when you like.'],
+        ['Now, or tomorrow', 'Setting a goal in the composer only saves it. In a message, add “don’t start yet”. Close the app, come back, and press “Start now” when you like.'],
         ['Change it while it works', 'Edit the sentence or a condition at any time. You see which checks still count, and which have to be done again.'],
         ['You always see why it stopped', 'It reached the goal, you stopped it, it hit a limit, or it needs you. Each one has its next step.'],
         ['With the agent you use', 'Agents that can follow a goal themselves do it their own way. For the others, Happier keeps them going.'],
@@ -177,7 +177,7 @@ export default {
     {
       ...scene(lake, [
         ['Every try is counted the same way', 'The same page, the same data, the same computer, several times. Then a difference means something.'],
-        ['The best one is always kept', 'The next try starts from it. A bad try costs a try, never your progress.'],
+        ['The best one so far stays', 'The next try starts from it. A bad try costs a try, never your progress.'],
         ['It remembers what didn’t work', 'Each round gets a list of what was tried and what it taught, so nobody tries the bigger stone twice.'],
         ['You can say something in between', '“Leave the photos alone.” Write it in the session, and the next try knows. <a href="/use-cases/overnight-research">Follow one night, twelve tries</a>.'],
       ]),
@@ -223,7 +223,7 @@ export default {
     {
       ...scene(floss, [
         ['Raise the bar', 'Under 2 seconds is reached? Say “now under 1”, and it goes on from the best version, not from the beginning.'],
-        ['“Not this again”', 'One press, and it stays away from that idea. Or say how to try it differently.'],
+        ['“Don’t try this again”', 'One press, and it stays away from that idea. Or say how to try it differently.'],
         ['Keep any of them', 'The one you like best doesn’t have to be the fastest. Go back to an earlier one whenever you want.'],
         ['And it stays that good', 'Let the same number be watched afterwards. When it gets worse, you hear about it, and the next climb can begin. <a href="/use-cases/the-number-fell">See one number fall and come back</a>.'],
       ], 'It also works the other way round: a number falls, you hear about it, agents make it better than it was, and the same check goes on watching. <a href="/features/tell-me-when">Tell me when</a>.'),

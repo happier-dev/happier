@@ -22,7 +22,7 @@ const STAY = fig(
   `${top('What must stay', 'Looked at on every single try')}
   ${group({ rows: [row({ g: 'check', title: 'Paying with a card works' }), row({ g: 'check', title: 'A seat that is shown is free' }), row({ g: 'check', title: 'All 186 tests pass', sub: 'None left out' })] })}
   ${group({ rows: [row({ g: 'hourglass', title: 'Ends after', meta: '14 tries, €8 or 07:00' })] })}
-  ${acts(btn('Not yet'), btn('Start tonight', 'primary'))}`,
+  ${acts(btn('Cancel'), btn('Start', 'primary'))}`,
 );
 const TRIES = fig(
   'Try 9 of 14 is running, best so far 2.3 seconds. Smaller seat map, 3.1 seconds, kept. Map drawn first, 2.3 seconds, kept. Free seats from an hour ago, 1.2 seconds, broke something.',
