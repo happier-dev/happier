@@ -16,8 +16,8 @@
 /* Said before the letter is read: these are not its own letter shapes. */
 .office-page[data-format=docx] [data-testid=office-missing-fonts] { order: -1; display: flex; align-items: center; gap: 8px; border-bottom: 1px solid var(--o-line); }
 
-/* The field takes the place of the frame, in the same line. The dark sheet turns its colours. */
-.office-page[data-format=docx] .office-typing-in-place { border-color: #007aff; border-radius: 6px; }
+/* The field takes the place of the frame, in the same line and, where the letter names none, in the same black. The dark sheet turns its colours. */
+.office-page[data-format=docx] .office-typing-in-place { border-color: #007aff; border-radius: 6px; color: #000; }
 
 /* The paragraph as it was, in the letter itself: the bar beside it goes on from the new one. */
 .office-docx-before { box-sizing: border-box; color: var(--w-before); animation: office-fade .42s backwards; }
