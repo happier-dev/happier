@@ -4455,6 +4455,42 @@ describe('opening a row into the source detail', () => {
         expect(detailReads()).toBe(openingReads + 1);
     });
 
+    it.each([
+        { completed: false, state: 'ready_for_review', label: 'Ready for review' },
+        { completed: true, state: 'completed', label: 'Done' },
+    ])('reopens an about-only returned Task and shows its title, state and result ($state)', async ({ completed, state, label }) => {
+        const graph = await graphFixture();
+        try {
+            const { parentId: _parent, ...task } = graph.readStored('old');
+            const about = { source: SOURCE, kindId: 'pull-request', collisionScope: 'example/repository', entryId: '17' };
+            graph.rows.get('todo.old')!.value = { ...task, title: 'Replace the duplicated normalizer', about };
+            returnGraphTask(graph, 'The normalizer is fixed.', 3, {});
+            graph.rows.get('todo.old')!.value = { ...graph.readStored('old'), lastReturned: { by: { sessionId: 'session' }, version: 3 } };
+            if (completed) graph.rows.get('todo.old')!.value = { ...graph.readStored('old'), state, done: true, completedAt: 4 };
+            const openIssue = async () => {
+                const shell = await mountShell({ fixPullRequestState: 'unprojected', taskGraph: graph, taskInventory: true,
+                    sharedTask: true, accountData: true, noScannedEntries: true, subPath: buildTriageRouteSubPathV1({ ...TRIAGE_ROUTE_DEFAULT_LENS_V1,
+                        selection: { source: SOURCE, kindId: 'pull-request', collisionScope: 'example/repository', entryId: '17' } }) });
+                return shell;
+            };
+            let shell = await openIssue();
+            await expect(shell.getByText('Replace the duplicated normalizer')).resolves.toBeDefined();
+            expect((document.body.textContent ?? '').match(/Replace the duplicated normalizer/g)).toHaveLength(1);
+            await expect(shell.getByText(label)).resolves.toBeDefined();
+            await expect(shell.getByText('The normalizer is fixed.')).resolves.toBeDefined();
+            await shell.dispose();
+            mounted.splice(mounted.indexOf(shell), 1);
+            shell = await openIssue();
+            await expect(shell.getByText('Replace the duplicated normalizer')).resolves.toBeDefined();
+            expect((document.body.textContent ?? '').match(/Replace the duplicated normalizer/g)).toHaveLength(1);
+            await expect(shell.getByText(label)).resolves.toBeDefined();
+            await expect(shell.getByText('The normalizer is fixed.')).resolves.toBeDefined();
+            await expect(shell.queryByRole('button', { name: 'Unlink Replace the duplicated normalizer' })).resolves.toBeUndefined();
+            await shell.dispose();
+            mounted.splice(mounted.indexOf(shell), 1);
+        } finally { await graph.kit.dispose(); }
+    });
+
     it('asks which Task is meant before Add instructions opens a field', async () => {
         const about = { source: SOURCE, kindId: 'pull-request', collisionScope: 'example/repository', entryId: '17' };
         // Both Tasks were taken from this issue, so they share its title.

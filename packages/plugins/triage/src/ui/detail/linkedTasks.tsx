@@ -44,11 +44,10 @@ export function TriageLinkedTasks(props: Readonly<{
                 subtitle={stateOf(task.state)}
                 accessibilityLabel={task.title}
                 onPress={() => { void links.openTask(task.address); }}
-                accessoryOutsidePressable
-                accessory={(
+                {...(task.taken ? {} : { accessoryOutsidePressable: true, accessory: (
                   <Button title={unlinkLabel} accessibilityLabel={`${unlinkLabel} ${task.title}`} variant="plain" size="small"
                     disabled={links.busy} onPress={() => { write(task.address, task.title, false); }} />
-                )}
+                ) })}
               />
             ))}
           </ItemGroup>

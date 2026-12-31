@@ -167,15 +167,12 @@ function selectTaskReturn(
   return newest.length === 1 ? newest[0] : undefined;
 }
 
-function projectTaskReturn(
+function projectTaskReturnValue(
   input: DeliveryInput,
-  pullRequestUrl: string | undefined,
+  returned: DetailTaskReturn,
   headSha: string | undefined,
   open: TriageWhereItStands,
 ): TriageWhatCameBack {
-  if (input.taskReturns === undefined || pullRequestUrl === undefined) return null;
-  const returned = selectTaskReturn(input.taskReturns, pullRequestUrl, headSha);
-  if (returned === undefined) return null;
   const agent = input.returnAgent?.(returned.sessionId);
   const firstSentence = returned.report?.trim().split(/(?<=[.!?])\s/u, 1)[0];
   const returnedHead = returned.pullRequest.headSha;
@@ -187,6 +184,17 @@ function projectTaskReturn(
     ...(headSha !== undefined && returnedHead !== undefined && headSha !== returnedHead ? { earlierCode: true } : {}),
     ...(open.length === 0 ? {} : { open }),
   };
+}
+
+function projectTaskReturn(
+  input: DeliveryInput,
+  pullRequestUrl: string | undefined,
+  headSha: string | undefined,
+  open: TriageWhereItStands,
+): TriageWhatCameBack {
+  if (input.taskReturns === undefined || pullRequestUrl === undefined) return null;
+  const returned = selectTaskReturn(input.taskReturns, pullRequestUrl, headSha);
+  return returned === undefined ? null : projectTaskReturnValue(input, returned, headSha, open);
 }
 
 function projectFixReturn(input: DeliveryInput): TriageWhatCameBack {
@@ -204,6 +212,11 @@ function projectFixReturn(input: DeliveryInput): TriageWhatCameBack {
   };
 }
 
+function projectAboutReturn(input: DeliveryInput): TriageWhatCameBack {
+  if (input.taskReturns === undefined || input.taskReturns.length !== 1) return null;
+  return projectTaskReturnValue(input, input.taskReturns[0], undefined, []);
+}
+
 /** Project delivery facts from the page's admitted source, Review and Task reads. */
 export function projectTriageDeliveryFacts(input: DeliveryInput): Readonly<{
   whereItStands: TriageWhereItStands;
@@ -217,7 +230,7 @@ export function projectTriageDeliveryFacts(input: DeliveryInput): Readonly<{
       whatCameBack = projectTaskReturn(input, input.pullRequestUrl, input.snapshot?.reviewRevision?.headSha,
         whereItStands.filter(step => step.state === 'open' || step.state === 'busy'));
     } else if (header.workflowSubject === 'issue' || header.workflowSubject === 'errorIssue') {
-      whatCameBack = projectFixReturn(input);
+      whatCameBack = projectFixReturn(input) ?? projectAboutReturn(input);
     }
   }
   return { whereItStands, whatCameBack };
