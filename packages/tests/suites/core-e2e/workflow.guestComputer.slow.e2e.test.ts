@@ -35,9 +35,12 @@ import { PluginTargetedContributionSelectionV1Schema } from '@happier-dev/protoc
 import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import { RoleActionOutputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
+import { ProjectSourcesReadOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { ProviderConnectionIdSchema, normalizeCustomProviderTemplateV1 } from '@happier-dev/protocol/providers';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { internalTaskLocalRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
+import { TeamMembershipV1Schema } from '@happier-dev/protocol/teams/membership';
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { WorkflowDefinitionCreateResultV1Schema, WorkflowDefinitionGetResultV1Schema, WorkflowInvocationGetResultV1Schema, WorkflowInvocationListResultV1Schema, WorkflowRunGetResultV1Schema, WorkflowRunListResultV1Schema, WorkflowRunStartResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { WorkflowTriggerListResultV1Schema, WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
@@ -63,7 +66,8 @@ import { fetchSessionV2 } from '../../src/testkit/sessions';
 import { addFriend, setUsername } from '../../src/testkit/socialFriends';
 import { waitFor } from '../../src/testkit/timing';
 import { runCliJson } from '../../src/testkit/uiE2e/cliJson';
-import { initGitRepo } from '../../src/testkit/uiE2e/gitRepoFixtures';
+import { GITHUB_SCM_HOSTING_PROVIDER_ID } from '../../../plugins/scm-github/src/adapter';
+import { execGit, initGitRepo } from '../../src/testkit/uiE2e/gitRepoFixtures';
 
 const FEATURES = { HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1', HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1' };
 const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } as const;
@@ -995,6 +999,169 @@ async function guestSchedules(label: string, mode: Mode = 'encrypted', accessCla
   return { guest, agent, machine, act, namedAccount, defaultAccount, keys, step, askedFor, keysOf, signedInWith, schedule, database, makeDue, stillDue };
 }
 
+it('applies the Team fixed quiet setting to both leaves of a Full encrypted kept schedule', async () => {
+  const { owner } = people.encrypted;
+  const { guest, machine, act, namedAccount, step, askedFor, makeDue, database } = await guestSchedules('full-team-quiet-proof');
+  const cloneUrl = 'https://github.com/example/full-team-quiet.git';
+  const repository = {
+    provider: { id: GITHUB_SCM_HOSTING_PROVIDER_ID, kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
+    repository: { nameWithOwner: 'example/full-team-quiet', cloneUrl },
+    protocol: 'https',
+  };
+  const sessionPrompt = `full-team-quiet-session-${randomUUID()}`;
+  const runPrompt = `full-team-quiet-run-${randomUUID()}`;
+  try {
+    const { id: teamId } = TeamSummaryV1Schema.parse(await accept(owner, 'teams.create', {
+      v: 1, name: 'Full kept quiet Team', initialOwnerAccountId: accountIdOf(owner), requestKey: randomUUID(),
+    }));
+    const joinTeam = async () => TeamMembershipV1Schema.parse(await accept(owner, 'teams.members.add', {
+      v: 1, teamId, accountId: accountIdOf(guest), role: 'member', historyAccess: 'all_existing',
+    }));
+    const membership = await joinTeam();
+    const source = ProjectSourcesReadOutputV1Schema.parse(await accept(owner, 'projects.sources.create', {
+      serverId: fixture.serverId, name: 'Full kept quiet Project', requestKey: randomUUID(), owner: { kind: 'team', teamId }, repository,
+    }));
+    if (!source.ok) throw new Error(source.error);
+    await accept(guest, 'settings.set', { anchor: 'coordination.helperQuietReport', value: { afterMinutes: 2 } });
+    await accept(owner, 'settings.set', { anchor: 'coordination.helperQuietReport', value: { afterMinutes: 3 } });
+    let expectedRevision = 0;
+    async function setTeamQuiet(afterMinutes: number | null) {
+      const updated = TeamSummaryV1Schema.parse(await accept(owner, 'teams.policy.set', {
+        v: 1, teamId, managedFixedSetting: { settingId: 'coordinationHelperQuietReport', expectedRevision,
+          ...(afterMinutes === null ? { mode: 'member_choice' } : { mode: 'fixed', value: { afterMinutes } }) },
+      }));
+      expect(updated.policy.managedDefaultsRevision).toBe(expectedRevision + 1);
+      expectedRevision += 1;
+    }
+    await setTeamQuiet(5);
+
+    await initGitRepo({ repoDir: machine.workspaceDir });
+    execGit(machine.workspaceDir, ['remote', 'add', 'origin', cloneUrl]);
+    const openedResult = await guest.executeReviewed('projects.open', {
+      ...machine.target, materialization: { kind: 'attach' },
+      source: { kind: 'source', id: source.source.id, revision: source.source.revision, selector: repository, checkoutPath: machine.workspaceDir },
+    }, { externalActionTarget: { kind: 'machine', machineId: machine.target.machineId },
+      presentUserConfirmation: { actionId: 'projects.open' } }, guest.executeAsPerson);
+    if (!openedResult.ok) throw new Error(`Project open refused: ${JSON.stringify(openedResult)}`);
+    const opened = OpenProjectResultV1Schema.parse(openedResult.result);
+    if (opened.kind !== 'opened') throw new Error(`Project open: ${opened.kind}`);
+    expect(opened.facts?.source).toMatchObject({ sourceId: source.source.id });
+
+    const runStep = step('run-leaf', runPrompt, namedAccount.choice);
+    const heldSessionPrompt = `full-team-held-session-${randomUUID()}`;
+    const pause = { kind: 'wait', id: 'pause', document: document('Keep the accepted choice across a restart') };
+    const save = async (execute: Execute, withBackground: boolean) => {
+      const saved = WorkflowTriggerWriteResultV1Schema.parse(await act(execute, 'workflow.trigger.add', {
+        project: { machineId: machine.target.machineId, directory: opened.directory, workspaceRefId: opened.workspace.workspaceId },
+        target: { kind: 'inline', definition: {
+          version: 1, inputs: [], defaults: { agentTarget, permissionMode: 'read-only' },
+          roles: [{ roleId: 'helper', name: 'Helper', instructions: [],
+            engine: { agentTargetKey: buildBackendTargetKeyV2(agentTarget) }, runsAs: { kind: 'background_run', intent: 'task' } }],
+          blocks: withBackground ? [step('session-leaf', sessionPrompt, namedAccount.choice),
+            { ...runStep, execution: { ...runStep.execution, roleId: 'helper' } }, pause]
+            : [step('session-leaf', heldSessionPrompt, namedAccount.choice)],
+        } },
+        trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'cron', scheduleExpr: '0 0 1 1 *', everyMs: null, timezone: 'UTC' } },
+      }));
+      if (!saved.triggerId) throw new Error('The saved schedule has no trigger');
+      return { automationId: saved.set.automationId, triggerId: saved.triggerId };
+    };
+    const [mixed, sessionOnly] = await guest.withPersonActionClient(async execute =>
+      [await save(execute, true), await save(execute, false)]);
+    await machine.restart();
+    const runs = (automationId: string) => database.prepare(
+      'SELECT "id", "state", "errorCode", "errorMessage" FROM "AutomationRun" WHERE "automationId" = ?',
+    ).all(automationId);
+    const due = async (saved: typeof mixed) => {
+      const previous = new Set(runs(saved.automationId).map(row => row.id));
+      await makeDue(saved.triggerId);
+      let runId: string | undefined;
+      await waitFor(() => {
+        const id = runs(saved.automationId).find(row => !previous.has(row.id))?.id;
+        runId = typeof id === 'string' ? id : undefined;
+        return runId !== undefined;
+      }, { timeoutMs: 60_000, intervalMs: 1_000, context: 'the Home creates the due occurrence' });
+      if (!runId) throw new Error('The Home did not create an occurrence');
+      return runId;
+    };
+    const assertChoice = async (execute: Execute, runId: string, expected: object, withBackground: boolean) => {
+      const { acceptedContext } = WorkflowRunGetResultV1Schema.parse(await act(execute, 'workflow.run.get', { runId }));
+      const leaf = (blockId: string) => acceptedContext.materializedLeaves.find(row => row.blockId === blockId)?.selection.helperQuietReport;
+      expect(leaf('session-leaf')).toMatchObject(expected);
+      if (withBackground) expect(leaf('run-leaf')).toMatchObject(expected);
+    };
+    const waitForAccepted = async (execute: Execute, automationId: string, runId: string) => {
+      await waitFor(async () => {
+        const page = WorkflowRunListResultV1Schema.parse(await act(execute, 'workflow.run.list', { automationId }));
+        return page.runs.some(run => run.id === runId);
+      }, { timeoutMs: 60_000, intervalMs: 1_000, failFast: true, context: 'the due start shows in the App' });
+    };
+    const atPause = async (execute: Execute, runId: string, expected: object) => {
+      await waitForAccepted(execute, mixed.automationId, runId);
+      expect(await act(execute, 'workflow.run.wait', { runId, timeoutSeconds: 180, conditions: ['attention', 'terminal'] }))
+        .toMatchObject({ observation: 'needs_attention' });
+      await assertChoice(execute, runId, expected, true);
+      const { invocationDetails = [] } = WorkflowInvocationListResultV1Schema.parse(
+        await act(execute, 'workflow.run.invocations.list', { runId, includeContent: true }));
+      const invocation = (blockId: string) => invocationDetails.find(row => row.progress.invocationPath.blockId === blockId);
+      expect(invocation('session-leaf')?.progress.execution).toMatchObject({ kind: 'session' });
+      expect(invocation('run-leaf')?.progress.execution).toMatchObject({ kind: 'detached_run',
+        runtimeSelection: { helperQuietReport: expected } });
+      const gate = invocation('pause');
+      if (!gate) throw new Error('The Workflow never reached its pause');
+      return gate;
+    };
+    const finish = async (execute: Execute, runId: string, expected: object) => {
+      const gate = await atPause(execute, runId, expected);
+      await act(execute, 'workflow.run.invocations.complete_review', { runId, invocation: { recordId: gate.index.id },
+        expectedContentRevision: gate.index.contentRevision, mode: 'use_result' });
+      expect(await act(execute, 'workflow.run.wait', { runId, timeoutSeconds: 180, conditions: ['terminal'] }))
+        .toMatchObject({ observation: 'terminal', run: { id: runId, state: 'succeeded' } });
+      await assertChoice(execute, runId, expected, true);
+    };
+    const teamChoice = (afterMinutes: number) => ({ source: 'team', value: { afterMinutes } });
+    const savedChoice = { source: 'member', value: { afterMinutes: 2 } };
+
+    const first = await due(mixed);
+    await guest.withPersonActionClient(async execute => { await atPause(execute, first, teamChoice(5)); });
+    await setTeamQuiet(7);
+    await machine.restart();
+    await guest.withPersonActionClient(execute => finish(execute, first, teamChoice(5)));
+    const second = await due(mixed);
+    await guest.withPersonActionClient(execute => finish(execute, second, teamChoice(7)));
+    await setTeamQuiet(null);
+    await accept(guest, 'settings.set', { anchor: 'coordination.helperQuietReport', value: { afterMinutes: 11 } });
+    const third = await due(mixed);
+    await guest.withPersonActionClient(execute => finish(execute, third, savedChoice));
+
+    await accept(owner, 'teams.members.remove', { v: 1, teamId, membershipId: membership.id });
+    const sessionRun = await due(sessionOnly);
+    await guest.withPersonActionClient(async execute => {
+      await waitForAccepted(execute, sessionOnly.automationId, sessionRun);
+      expect(await act(execute, 'workflow.run.wait', { runId: sessionRun, timeoutSeconds: 180, conditions: ['terminal'] }))
+        .toMatchObject({ observation: 'terminal', run: { state: 'succeeded' } });
+      await assertChoice(execute, sessionRun, { status: 'unavailable', source: 'project' }, false);
+    });
+    expect(await askedFor(heldSessionPrompt)).toHaveLength(1);
+    const refused = await due(mixed);
+    await expect.poll(() => runs(mixed.automationId).find(row => row.id === refused),
+      { timeout: 60_000, interval: 1_000 }).toMatchObject({ state: 'failed', errorCode: 'target_unavailable', errorMessage: null });
+    expect(await askedFor(sessionPrompt)).toHaveLength(3);
+    expect(await askedFor(runPrompt)).toHaveLength(3);
+
+    await joinTeam();
+    const recovered = await due(mixed);
+    await guest.withPersonActionClient(execute => finish(execute, recovered, savedChoice));
+
+    await accept(owner, 'machines.access.grant.remove', { ...machine.target, principal: { kind: 'account', accountId: accountIdOf(guest) } });
+    const withdrawn = await due(mixed);
+    await expect.poll(() => runs(mixed.automationId).find(row => row.id === withdrawn),
+      { timeout: 60_000, interval: 1_000 }).toMatchObject({ state: 'failed', errorCode: 'permission_denied', errorMessage: null });
+    expect(await askedFor(sessionPrompt)).toHaveLength(4);
+    expect(await askedFor(runPrompt)).toHaveLength(4);
+  } finally { database.close(); }
+}, 900_000);
+
 it.each(modes)('runs a kept guest schedule on a Restricted computer and reopens its accepted Run (%s)', async mode => {
   const { owner } = people[mode];
   const { guest, machine, act, namedAccount, keys, step, keysOf, signedInWith, schedule, database, makeDue } =
@@ -1682,6 +1849,27 @@ it("runs an encrypted guest's schedule on a computer shared with them, also afte
     // No log on the computer holds a key of either person.
     expect((await filesContaining(machine.homeDir, [...keys, renewedAccount.key]))
       .filter(path => path.endsWith('.log'))).toEqual([]);
+  } finally { database.close(); }
+});
+
+it('runs a plain guest schedule on a Full computer after restart', async () => {
+  const { guest, machine, act, step, askedFor, schedule, database, makeDue } = await guestSchedules('schedule-plain', 'plain');
+  const prompt = `guest-plain-scheduled-${randomUUID()}`;
+  try {
+    const saved = await guest.withPersonActionClient(execute => schedule(execute, [step('plain-start', prompt)]));
+    await machine.restart();
+    await makeDue(saved.triggerId);
+    await guest.withPersonActionClient(async execute => {
+      let runId: string | undefined;
+      await waitFor(async () => {
+        const page = WorkflowRunListResultV1Schema.parse(await act(execute, 'workflow.run.list', { automationId: saved.automationId }));
+        runId = page.runs[0]?.id;
+        return runId !== undefined;
+      }, { timeoutMs: 60_000, intervalMs: 1_000, failFast: true, context: 'the due start shows in the App' });
+      expect(await act(execute, 'workflow.run.wait', { runId, timeoutSeconds: 180, conditions: ['terminal'] }))
+        .toMatchObject({ observation: 'terminal', run: { id: runId, state: 'succeeded' } });
+    });
+    expect(await askedFor(prompt)).toHaveLength(1);
   } finally { database.close(); }
 });
 

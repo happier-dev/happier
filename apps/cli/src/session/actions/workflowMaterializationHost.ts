@@ -24,11 +24,45 @@ import type { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
 import type { WorkflowSessionConversation } from '@/daemon/workflows/sessionStepExecutor';
 import { projectStoredAccountLeveledSettingsV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
+import type { KeptWorkflowSavedSettingsV1, KeptWorkflowWorkSettingsV1 } from '@happier-dev/protocol/workflows/armedWorkflowCopyV1';
+import type { ManagedSessionDefaultsContext } from '@happier-dev/protocol/teams/managedDefaults';
 import type { WorkflowAuthorizedSession, WorkflowSessionAuthorizationHeaders } from '@/daemon/workflows/authorizedSession';
 import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readAdmittedActionRequesterAccountId } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { createExternalActionAuthorizedRequestHeaders } from '@/api/externalActionRequestHeaders';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
+
+/** Combine the settings readable at this occurrence with the private choices from the saved copy. */
+export function bindKeptWorkflowPrivateSettings(
+  shared: ManagedSessionDefaultsContext, { member, project }: KeptWorkflowWorkSettingsV1,
+): ManagedSessionDefaultsContext {
+  return { ...shared,
+    memberDefaults: member ? { settings: member } : null,
+    personalProjectDefaults: project ? { settings: project } : null };
+}
+
+export async function readRetainedWorkflowWorkSettings(input: Readonly<{
+  credentials: StoredCredentials;
+  homeId: string;
+  serverId: string;
+  serverHttpBaseUrl: string;
+  saved: KeptWorkflowSavedSettingsV1;
+  signal?: AbortSignal;
+}>): Promise<ManagedSessionDefaultsContext> {
+  const { homeId, serverId, serverHttpBaseUrl, credentials, saved, signal } = input;
+  const [{ loadManagedSessionDefaultsContextV1 }, { createCliManagedSessionDefaultsContextLoader }] = await Promise.all([
+    import('@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1'),
+    import('@/session/creation/cliManagedSessionDefaultsContext'),
+  ]);
+  const sourceId = saved.sharedProjectId ?? saved.accountProjectSourceId;
+  const { context } = await loadManagedSessionDefaultsContextV1({
+    ...(sourceId ? { sourceRef: { serverId: homeId, sourceId } } : {}),
+  }, createCliManagedSessionDefaultsContextLoader({
+    credentials, serverId, serverIdentityId: homeId, serverHttpBaseUrl, signal, retainedWorkflowRequester: true,
+  }));
+  signal?.throwIfAborted();
+  return bindKeptWorkflowPrivateSettings(context, saved.privateSettings);
+}
 
 /** What the shared owner answers, so a fact it adds reaches the callers of this adapter. */
 type Materialization = Awaited<ReturnType<ReturnType<typeof createPortableWorkflowMaterializationHostV1>>>;

@@ -46,6 +46,8 @@ const preExecutionProblemCopy = {
     machineCheckFailed: 'Happier couldn’t check the machine this workflow uses.',
     agentProbeFailed: 'Happier couldn’t check whether the selected agent can start.',
     selectionUnavailable: readWorkflowOperationProblemCopyV1('target_unavailable', { reason: 'selection_unavailable' }).text as string,
+    settingUnreadable: ({ place }: { place: string }) => `A setting couldn’t be read, so nothing was started. It comes from: ${place}. Check that you can still open it there. The next start reads it again.`,
+    ownSettingUnreadable: 'One of your own settings couldn’t be read, so nothing was started. Choose it again. If a schedule started this, save the schedule again too.',
     actionUnavailable: 'This action is unavailable for the workflow’s target.',
     sessionWorkspaceRequired: readWorkflowOperationProblemCopyV1('target_unavailable', { errorCode: 'workspace_target_unavailable' }).text as string,
     sessionCreationUnavailable: 'The selected agent cannot start a session for this workflow.',

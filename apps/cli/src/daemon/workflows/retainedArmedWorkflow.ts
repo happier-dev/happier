@@ -51,6 +51,8 @@ export async function runRetainedArmedWorkflow<T, C extends WorkflowClaimForCoor
     : claim;
   if (resumesHeldRun) return await input.run(workflow, bindHeldRunKey(credentials, { runId, ...kept }));
   if (!material) return saveRequired;
+  const firstScheduledStart = scheduled && workflow.acceptedEnvelope === undefined;
+  if (firstScheduledStart && !material.savedWorkSettings) return saveRequired;
   const randomBytes = (length: number) => new Uint8Array(nodeRandomBytes(length));
   // `null` when the person's Account key changed since they saved it: their device seals the next copy.
   return await useArmedWorkflowRunClaimV1({ material, runId, accountCurrentness: claim.accountCurrentness,
@@ -70,8 +72,15 @@ export async function runRetainedArmedWorkflow<T, C extends WorkflowClaimForCoor
       }
       const start = { ...opened, signIns, ...(kept ? { recipientKeyEnvelopes: opened.recipientKeyEnvelopes.map(envelope => ({ ...envelope,
         encryptedDataKey: kept.birth.dataEncryptionKey })) } : {}) };
+      const keptWorkSettings = firstScheduledStart && material.savedWorkSettings
+        ? await (await import('@/session/actions/workflowMaterializationHost')).readRetainedWorkflowWorkSettings({
+          credentials, homeId, serverId: input.home.serverId, serverHttpBaseUrl: input.home.serverHttpBaseUrl,
+          saved: material.savedWorkSettings, signal: claim.signal,
+        })
+        : undefined;
       return await input.run(workflow.acceptedEnvelope === undefined
-        ? { ...workflow, restrictedFirstStart: { ...start, retainedTriggerId: triggerId } } : workflow,
+        ? { ...workflow, restrictedFirstStart: { ...start, retainedTriggerId: triggerId },
+          ...(keptWorkSettings ? { keptWorkSettings } : {}) } : workflow,
       bindRestrictedStartToCredentials(credentials, runId, start, sessions.length > 0 ? sessions : undefined));
     } }) ?? saveRequired;
 }

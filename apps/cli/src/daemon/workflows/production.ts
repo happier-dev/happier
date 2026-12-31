@@ -2503,6 +2503,7 @@ export type WorkflowTriggerAdmissionRefusal = Readonly<{
   /** Why this computer's installer could not add the missing Agent. */
   agentInstallErrorCode?: string;
   targetUnavailableAgentId?: WorkflowTargetUnavailableDiagnosticV1['agentId'];
+  targetUnavailableSettingSource?: WorkflowTargetUnavailableDiagnosticV1['settingSource'];
   workflowInputReason?: WorkflowValidationIssueCode;
   workflowActionInputFields?: readonly string[];
   /** The Trigger belongs to an Environment's Previews settings, where the person saves it again. */
@@ -2828,10 +2829,12 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
             reason: nested.reason ?? details.reason,
             ...(platformReason === 'os' || platformReason === 'arch' ? { platformReason } : {}),
             ...(typeof agentId === 'string' && agentId ? { agentId } : {}),
+            settingSource: nested.settingSource ?? details.settingSource,
           }).data : undefined;
+        const { settingSource, ...logDiagnostic } = diagnostic ?? {};
         logger.debug('[WORKFLOW] Trigger admission refused before initialization', {
           runId: claim.runId, automationId: claim.automationId, machineId: params.machineId,
-          attempt: claim.attempt, stage, reason, ...(diagnostic === undefined ? {} : { diagnostic }),
+          attempt: claim.attempt, stage, reason, ...(diagnostic === undefined ? {} : { diagnostic: logDiagnostic }),
         });
         return {
           ...refuseWorkflowTriggerAdmission(reason, blockId),
@@ -2841,6 +2844,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           ...(diagnostic?.reason === 'agent_not_installed' && typeof details.errorCode === 'string'
             ? { agentInstallErrorCode: details.errorCode } : {}),
           ...(diagnostic?.agentId === undefined ? {} : { targetUnavailableAgentId: diagnostic.agentId }),
+          ...(settingSource === undefined ? {} : { targetUnavailableSettingSource: settingSource }),
           ...(failure?.errorCode === SAVED_CONTENT_AUTHORSHIP_REQUIRED ? {
             message: failure.error,
             ...(failure.failureCause === undefined ? {} : { failureCause: failure.failureCause }),

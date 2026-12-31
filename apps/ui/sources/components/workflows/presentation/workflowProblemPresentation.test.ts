@@ -25,6 +25,7 @@ vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
     return createTextModuleMock({ translate: (key: string, params?: Record<string, unknown>) => (
         key === 'machineAgents.blockNotInstalled' ? `${params?.agent} is not installed on ${params?.machine}`
+            : key === 'workflows.problem.preExecution.settingUnreadable' ? `${key}: ${params?.place}`
             : key === 'workflows.start.accountOnlyStep' ? `Localized remedy for ${params?.step}` : key) });
 });
 
@@ -96,6 +97,22 @@ describe('workflowProblemPresentation', () => {
         expect(presentation.message).toContain('Digest assistant');
         expect(presentation.message).toContain('OpenCode');
         expect(presentation.message).toContain('Codex');
+    });
+
+    it.each([
+        ['team', 'leveledSettings.place.team'], ['group', 'leveledSettings.place.group'],
+        ['project', 'leveledSettings.place.project'], ['home', 'leveledSettings.place.home'],
+    ] as const)('says that nothing was started and names the %s whose setting could not be read', (settingSource, place) => {
+        const cause: ActionFailureCauseV1 = { phase: 'workflow.trigger_admission', errorClass: 'Error', errorCode: 'target_unavailable',
+            httpStatus: null, diagnostic: { reason: 'selection_unavailable', settingSource } };
+        const problem = resolveWorkflowRunProblemPresentation({ state: 'failed', errorCode: 'target_unavailable' }, cause);
+        expect(problem?.message).toContain('workflows.problem.preExecution.settingUnreadable');
+        expect(problem?.message).toContain(place);
+    });
+
+    it.each(['member', 'personal-project'] as const)('says it is the person’s own setting when their %s choice could not be read', settingSource => {
+        expect(describeWorkflowTargetUnavailableProblem({ reason: 'selection_unavailable', settingSource }).message)
+            .toBe('workflows.problem.preExecution.ownSettingUnreadable');
     });
 
     it('asks for a project when a new trigger has none to run in', async () => {

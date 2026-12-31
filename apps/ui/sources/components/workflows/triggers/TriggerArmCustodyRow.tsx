@@ -334,7 +334,8 @@ function usePresetCustody(props: Readonly<{
   const armed = props.kept?.context?.armedWorkflow;
   const keptSchedule = !props.off && armed?.holder?.kind === 'computer'
     && props.kept?.triggers?.some(trigger => trigger.kind === 'schedule' && trigger.enabled);
-  const settingsSet = keptSchedule && (armed?.savedWorkSettings || requester) ? props.unchangedSet : undefined;
+  const savedWorkSettings = keptSchedule ? armed?.savedWorkSettings : undefined;
+  const settingsSet = savedWorkSettings ? props.unchangedSet : undefined;
   const unheld = useSaveUnheldTrigger(unheldSet ?? olderSet ?? settingsSet, accountLifetime, !!settingsSet);
   const ownScope = props.kept?.context?.armedWorkflow?.ownAgents?.length ? scope : null;
   const readOwnAgents = () => ownScope ? getAcpCatalogSnapshot(ownScope)?.data?.definitions : undefined;
@@ -373,18 +374,16 @@ function usePresetCustody(props: Readonly<{
     const names = (steps: typeof failingSteps) => [...new Set(steps.map(workflowFailingStepName))].map(name => `“${name}”`);
     const otherSteps = names(failingSteps.filter(step => !step.roleUnavailable)).join(', ');
     const roleSteps = joinList(names(failingSteps.filter(step => step.roleUnavailable)));
-    const captured = keptSchedule ? armed?.savedWorkSettings : undefined;
-    const workSettings = captured ? t('workflows.triggers.custody.savedWorkSettings', { date: formatSavedDay(captured.savedAt) }) : undefined;
-    const settingsNotice = workSettings ?? (keptSchedule && requester ? t('workflows.triggers.custody.legacyTeamWorkSettings') : undefined);
+    const workSettings = savedWorkSettings ? t('workflows.triggers.custody.savedWorkSettings', { date: formatSavedDay(savedWorkSettings.savedAt) }) : undefined;
     // An older Role or Workflow asks for a Save, and that Save renews the choices too, so it stays the one action.
     const savedOlder: Pick<TriggerCustody, 'savedOlder'> = isOlder ? { savedOlder: {
       notice: [t(`workflows.triggers.custody.${roleChanged ? 'roleChanged' : 'olderVersion'}`),
         ...(!roleChanged && appRequired ? [t('workflows.triggers.custody.refusals.installedAppRequired')] : []),
         ...(workSettings ? [workSettings] : []), ...(unheld.problem ? [unheld.problem] : [])].join('\n'),
       ...(olderSet ? { action: { label: t('common.save'), busy: unheld.saving, disabled: unheld.saving, onPress: () => { void unheld.save(); } } } : {}),
-    } } : settingsNotice ? { savedOlder: {
-      notice: settingsNotice, tone: 'neutral', actionPlacement: captured ? 'after' : undefined, ...(unheld.problem ? { problem: unheld.problem } : {}),
-      ...(settingsSet ? { action: { label: t(captured ? 'workflows.triggers.custody.updateWorkSettings' : 'common.save'), busy: unheld.saving, disabled: unheld.saving,
+    } } : workSettings ? { savedOlder: {
+      notice: workSettings, tone: 'neutral', actionPlacement: 'after', ...(unheld.problem ? { problem: unheld.problem } : {}),
+      ...(settingsSet ? { action: { label: t('workflows.triggers.custody.updateWorkSettings'), busy: unheld.saving, disabled: unheld.saving,
         onPress: () => { void unheld.save(); } } } : {}),
     } } : {};
     const notes = [...(encryptedElsewhere && !props.off && props.kept?.context?.armedWorkflow?.hasSelectedStartContent
@@ -392,7 +391,7 @@ function usePresetCustody(props: Readonly<{
       ...(keptAccounts === 'outdated' ? [t('workflows.triggers.custody.olderAccounts')] : []),
       ...(otherSteps ? [t('workflows.triggers.custody.failingSteps', { steps: otherSteps })] : []),
       ...(roleSteps ? [t('workflows.triggers.custody.roleUnavailable', { steps: roleSteps })] : [])];
-    if (!custody) return requester && (isOlder || notes.length > 0 || settingsNotice)
+    if (!custody) return requester && (isOlder || notes.length > 0 || workSettings)
       ? { value: formatRequesterRunsOn(requester.owner, requester.machine), description: notes.join('\n'), ...savedOlder, action: null } : null;
     const saved = { ...custody, ...savedOlder, description: [custody.description, ...notes].join('\n') };
     // First whether this Home may hold the Workflow at all, then each account its steps use there.

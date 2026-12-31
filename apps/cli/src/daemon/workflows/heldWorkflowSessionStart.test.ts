@@ -824,7 +824,7 @@ describe('prepareHeldWorkflowSessionStart', () => {
               armedWorkflow: { triggerId: holder.triggerId, sealedStart: armedWorkflow } },
             run });
         }
-        const { privateSettings } = await readKeptWorkflowSavedSettingsV1(undefined, {
+        const savedWorkSettings = await readKeptWorkflowSavedSettingsV1(undefined, {
           readSource: async () => { throw new Error('The kept schedule has no Source'); },
         }, { sessionMessageCollect });
         const { templateVersion, armingGrantId } = material.scope;
@@ -832,7 +832,7 @@ describe('prepareHeldWorkflowSessionStart', () => {
           mode: 'e2ee', keepStartContent: false, armingGrantId, contentRoot, randomBytes: nodeRandomBytes,
           computer: { homeId, accountId: holder.accountId, machineId, installationId, installationXWingPublicKey: f.home.installationXWingPk },
           start: { automationId: holder.automationId, templateVersion, content: material.definition, workflowCopy: material.workflowCopy,
-            signIns: material.signIns, savedWorkSettings: privateSettings },
+            signIns: material.signIns, savedWorkSettings },
           settings: accountSettingsParse({}), runKeyCensus: material.runKeyCensus,
         });
         const machineAdmission = { ...f.admission, encryptionMode: accountCurrentness.mode };
@@ -869,11 +869,7 @@ describe('prepareHeldWorkflowSessionStart', () => {
       const owner = openWorkflowStepSessionOwnerFactsV1({ runDataKey: decodeBase64(admittedRunKey), sessionId: birth.preparedFinalSessionId,
         sessionDataKey: sessionKey, ownerMetadata: birth.ownerMetadata });
       expect(owner).toMatchObject({ sessionId: birth.preparedFinalSessionId });
-      if (installed) {
-        expect(owner?.runtime?.sessionMessageCollect).toEqual(sessionMessageCollect);
-      } else {
-        expect(owner).not.toHaveProperty('runtime.sessionMessageCollect');
-      }
+      expect(owner?.runtime?.sessionMessageCollect).toEqual(sessionMessageCollect);
       if (carry) {
         expect(f.admittedStartValues[0]).toMatchObject({
           prompts: { inheritedBlocks: [savedPrompt] },

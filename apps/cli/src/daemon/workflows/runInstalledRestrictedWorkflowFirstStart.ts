@@ -329,11 +329,10 @@ export async function coordinateInstalledKeptWorkflowClaim(
       || opened.material.scope.armingGrantId !== armingGrantId) return unavailable;
     const { savedWorkSettings } = opened;
     const { sharedWorkSettings } = keptStart;
-    const keptWorkSettings = workflow.acceptedEnvelope === undefined && (savedWorkSettings || sharedWorkSettings) ? {
-      ...sharedWorkSettings,
-      memberDefaults: savedWorkSettings?.member ? { settings: savedWorkSettings.member } : null,
-      personalProjectDefaults: savedWorkSettings?.project ? { settings: savedWorkSettings.project } : null,
-    } : undefined;
+    const keptWorkSettings = workflow.acceptedEnvelope === undefined && (savedWorkSettings || sharedWorkSettings)
+      ? (await import('@/session/actions/workflowMaterializationHost'))
+        .bindKeptWorkflowPrivateSettings(sharedWorkSettings ?? {}, savedWorkSettings ?? {})
+      : undefined;
     const startClaim = keptWorkSettings ? { ...workflow, keptWorkSettings } : workflow;
     if (opened.mode === 'plain') {
       const { definition, workflowCopy, launchFacts, roles, approvalProfiles, launchProfiles, signIns } = opened.material;

@@ -337,7 +337,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
     const prepareKeptWorkflow = async ({ id: machineId, access, accessClass }: MachinePublishedRowV1,
         { installationId, installationXWingPublicKey }: NonNullable<Awaited<ReturnType<typeof loadMachineRowRecipientV1>>>,
         readKeptWorkflow: NonNullable<NonNullable<Parameters<typeof deliverRequesterCustody>[1]>['readKeptWorkflow']>,
-        accountMode: 'plain' | 'e2ee', captureWorkSettings = false) => {
+        accountMode: 'plain' | 'e2ee') => {
         const homeId = account.serverIdentityId;
         if (!homeId || !access) targetUnavailable();
         const { readKeptWorkflowSignInsInContext } = await import('@/sync/ops/connectedAccounts/lendConnectedAccounts');
@@ -369,7 +369,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
                     return { ...kept, launchProfiles, launchPresets, ...approvals, ...(startEnvironments.length ? {
                         signIns: { accounts: [], defaultsByAgentTargetKey: {}, ...kept.signIns, startEnvironments },
                     } : {}) };
-                }, readSessionKey, captureWorkSettings && params.homeDomainAction ? async workspace => {
+                }, readSessionKey, params.homeDomainAction ? async workspace => {
                     const [{ readKeptWorkflowSavedSettingsV1 }, { createUiManagedSessionDefaultsContextLoader },
                         { resolveServerProfileScopeIdForIdentifier }, rawSettings] = await Promise.all([
                         import('@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1'),
@@ -433,7 +433,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
             executorKeyPin: accountMode === 'e2ee' ? readOpenedExecutorKeyPin(account, input.machineId) : undefined });
         if (restricted && readKeptWorkflow) {
             if (accountMode !== 'plain' && accountMode !== 'e2ee') targetUnavailable();
-            const material = await prepareKeptWorkflow(machine, recipient, readKeptWorkflow, accountMode, true);
+            const material = await prepareKeptWorkflow(machine, recipient, readKeptWorkflow, accountMode);
             const { triggerId: _triggerId, session: _session, ...start } = material.start;
             return await prepareAutomationKeptStartGrantV1({ ...material, start, machineRole: machine.access?.role, armingGrantId: randomUUID(),
                 keepStartContent: start.signIns?.startContent?.kind === 'keep_saved' });

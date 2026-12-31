@@ -1,5 +1,6 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { LeveledSettingDecisionSourceV1Schema } from '../teams/managedDefaults.js';
 
 /** Closed, content-free availability reasons shared by Action and Workflow starts. */
 export const WorkflowTargetUnavailableReasonV1Schema = lazyZodSchema(() => z.enum([
@@ -20,6 +21,8 @@ export const WorkflowTargetUnavailableDiagnosticV1Schema = lazyZodSchema(() => z
   platformReason: z.optional(z.enum(['os', 'arch'])),
   /** The Agent the reason is about. Stored only inside the Run's sealed failure detail. */
   agentId: z.optional(z.string().check(z.minLength(1))),
+  /** The unreadable setting source. Stored only inside the Run's sealed failure detail. */
+  settingSource: z.optional(LeveledSettingDecisionSourceV1Schema),
 }));
 export type WorkflowTargetUnavailableDiagnosticV1 = z.infer<typeof WorkflowTargetUnavailableDiagnosticV1Schema>;
 

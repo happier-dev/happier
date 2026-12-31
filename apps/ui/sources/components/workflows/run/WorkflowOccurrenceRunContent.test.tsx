@@ -85,6 +85,7 @@ installAutomationScreensCommonModuleMocks({
     text: {
         translate: (key: string, params?: Record<string, unknown>) => {
             if (key === 'workflows.problem.preExecution.profileUnavailable') return workflowEnglish.problem.preExecution.profileUnavailable;
+            if (key === 'workflows.problem.preExecution.settingUnreadable') return `${key}: ${String(params?.place)}`;
             if (key === 'workflows.bi.savedQueryRevision') return workflowEnglish.bi.savedQueryRevision({ revision: Number(params?.revision) });
             if (key === 'runs.runLabel') return `run ${String(params?.runId ?? '')}`;
             if (key === 'workflows.run.outcomeLine') return `${String(params?.word ?? '')} — ${String(params?.sentence ?? '')}`;
@@ -2091,6 +2092,24 @@ describe('canonical Run page occurrence target', () => {
         const remedy = 'The Preset this step uses is no longer available. Open the Workflow and choose another Preset.';
         await waitForHomeGovernance(() => expect(screen.findByProps({ title: remedy })).toBeTruthy());
         expect(screen.findByProps({ title: 'automations.detail.runMeta.historyEvent.run_failed' })?.props.subtitle).toBe(remedy);
+    });
+
+    it('names whose setting stopped a scheduled start, in the failed Run and its Activity entry', async () => {
+        const row = run({ state: 'failed', errorCode: 'target_unavailable', updatedAt: 12 });
+        const screen = await respond(row, {
+            events: [{ at: 11, type: 'run_failed', machineId: null, errorCode: row.errorCode,
+                executionAttempt: null, outcome: null, reason: null }],
+            errorDetailEnvelope: JSON.stringify(sealAutomationRunFailureDetailStoredEnvelopeV1({
+                mode: 'plain', correspondence: { automationId: 'a1', runId: row.id },
+                detail: 'The workflow’s selected target is unavailable.',
+                failureCause: { phase: 'workflow.trigger_admission', errorClass: 'Error', errorCode: 'target_unavailable',
+                    httpStatus: null, diagnostic: { reason: 'selection_unavailable', settingSource: 'project' } },
+            })),
+        });
+        const said = () => screen.findByProps({ title: 'automations.detail.runMeta.historyEvent.run_failed' })?.props.subtitle;
+        await waitForHomeGovernance(() => expect(said()).toContain('leveledSettings.place.project'));
+        expect(said()).toContain('workflows.problem.preExecution.settingUnreadable');
+        expect(screen.findByProps({ title: said() })).toBeTruthy();
     });
 
     it('names the computer a missing Agent belongs on and opens its Agents page', async () => {

@@ -50,6 +50,10 @@ afterEach(async () => {
 });
 
 describe('trigger Runs on', () => {
+    const words = (screen: Awaited<ReturnType<typeof renderScreen>>, testID: string) =>
+        screen.findHostByTestId(testID)?.findAll(node => typeof node.type === 'string')
+            .flatMap(node => node.children.filter((child): child is string => typeof child === 'string')).join('');
+
     it('says to save again in the Canvas schedule and its details when the kept Role or Workflow is older', async () => {
         if (!home) throw new Error('Expected a bound Home');
         const shared = createMachineFixture({ id: 'studio', accessClass: 'full', access: {
@@ -62,7 +66,8 @@ describe('trigger Runs on', () => {
         const set = WorkflowTriggerSetV1Schema.parse({ automationId: 'harbor', revision: 6, enabled: true, health: 'available',
             project, placements: [project], armedWorkflowOutdated: true, armedRolesOutdated: true,
             context: { executionTarget: { kind: 'session' }, armedWorkflow: { bodyVersions: {}, rolesDigest: 'saved-role-version',
-                holder: { kind: 'computer', accountId: 'machine-owner', machineId: shared.id, installationId: 'there' } } },
+                holder: { kind: 'computer', accountId: 'machine-owner', machineId: shared.id, installationId: 'there' },
+                savedWorkSettings: { savedAt: now, privateSettings: { member: { coordinationHelperQuietReport: { afterMinutes: 2 } } } } } },
             triggers: [{ id: 'timer', revision: 1, enabled: true, kind: 'schedule', createdAt: now, updatedAt: now,
                 nextRunAt: now + 10_800_000, triggerDefinitionEnvelope: null,
                 schedule: { kind: 'interval', everyMs: 10_800_000, scheduleExpr: null, timezone: null } }],
@@ -74,8 +79,7 @@ describe('trigger Runs on', () => {
         const screen = await renderScreen(render(set));
         expect(screen.getTextContent()).toContain(warning);
         await screen.pressByTestIdAsync('role-schedule-sentence-trigger:saved:timer-detail');
-        const detail = screen.findHostByTestId('role-schedule-sentence-trigger:saved:timer-detail-step-io');
-        expect(detail?.findAll(node => node.children.includes(warning)).length ?? 0).toBeGreaterThan(0);
+        expect(words(screen, 'role-schedule-sentence-trigger:saved:timer-detail-step-io')).toContain(warning);
         // Both places show the same line, with the save that brings the new Role in.
         const places = ['role-schedule-trigger-saved-older', 'role-schedule-trigger:saved:timer-saved-older'];
         for (const testID of places) {
@@ -88,16 +92,14 @@ describe('trigger Runs on', () => {
         // Its start still holds the Workflow as it was: the reopened schedule says so in the same two places.
         const older = t('workflows.triggers.custody.olderVersion');
         for (const testID of places) {
-            const line = screen.findHostByTestId(testID);
-            expect(line?.findAll(node => node.children.includes(older)).length ?? 0).toBeGreaterThan(0);
+            expect(words(screen, testID)).toContain(older);
             expect(screen.findHostByTestId(`${testID}-action`)).not.toBeNull();
         }
         await screen.update(render({ ...set, armedRolesOutdated: undefined, armedWorkflowOutdated: undefined }));
-        // Up to date again, but saved before the start kept the person's choices, so only that is left to say.
+        // Up to date again: only whose choices its runs use is left to say.
         for (const testID of places) {
-            const line = screen.findHostByTestId(testID);
-            expect(line?.findAll(node => node.children.includes(older)).length).toBe(0);
-            expect(line?.findAll(node => node.children.includes(t('workflows.triggers.custody.legacyTeamWorkSettings'))).length).toBeGreaterThan(0);
+            expect(words(screen, testID)).not.toContain(older);
+            expect(words(screen, testID)).toContain(t('workflows.triggers.custody.updateWorkSettings'));
         }
     });
     describe('the choices a schedule on a lent computer was saved with', () => {
@@ -118,7 +120,7 @@ describe('trigger Runs on', () => {
                 project, placements: [project], ...(options.roleChanged ? { armedRolesOutdated: true } : {}),
                 context: { executionTarget: { kind: 'session' }, armedWorkflow: { bodyVersions: {},
                     holder: { kind: 'computer', accountId: 'machine-owner', machineId: shared.id, installationId: 'there' },
-                    ...(options.savedAt === undefined ? {} : { savedWorkSettings: { savedAt: options.savedAt, privateSettings: {} } }) } },
+                    ...(options.savedAt === undefined ? {} : { savedWorkSettings: { savedAt: options.savedAt, privateSettings: { member: { coordinationHelperQuietReport: { afterMinutes: 2 } } } } }) } },
                 triggers: [{ id: 'timer', revision: 1, enabled: true, kind: 'schedule', createdAt: now, updatedAt: now,
                     nextRunAt: now + 10_800_000, triggerDefinitionEnvelope: null,
                     schedule: { kind: 'interval', everyMs: 10_800_000, scheduleExpr: null, timezone: null } }],
@@ -127,10 +129,6 @@ describe('trigger Runs on', () => {
                 set={set} draft={{ adds: [], updates: {}, removes: [] }} onChangeDraft={vi.fn()} status="ready"
                 onRetry={vi.fn()} whereTarget={project} whereSummary={null} inputs={[]} />;
         }
-        const words = (screen: Awaited<ReturnType<typeof renderKeptSchedule>>, testID: string) =>
-            screen.findHostByTestId(testID)?.findAll(node => typeof node.type === 'string')
-                .flatMap(node => node.children.filter((child): child is string => typeof child === 'string')).join('');
-
         it('names their day, with the year only when it is another one', async () => {
             const year = new Date().getFullYear();
             const thisYear = await renderKeptSchedule({ savedAt: new Date(year, 0, 2, 12).getTime() });
@@ -159,11 +157,10 @@ describe('trigger Runs on', () => {
             expect(shown).toContain(t('common.save'));
             expect(shown).not.toContain(t('workflows.triggers.custody.updateWorkSettings'));
         });
-        it('says for a schedule saved earlier that later Team choices need another save', async () => {
+        it('asks for nothing while no choices are kept', async () => {
             const screen = await renderKeptSchedule({});
-            expect(words(screen, settingsLine)).toContain(t('workflows.triggers.custody.legacyTeamWorkSettings'));
-            // The sentence asks to save again, so the button says Save.
-            expect(words(screen, settingsLine)).toContain(t('common.save'));
+            expect(screen.findHostByTestId('kept-sentence-trigger:saved:timer-detail')).not.toBeNull();
+            expect(screen.findHostByTestId(settingsLine)).toBeNull();
         });
     });
     it('offers Happier Cloud beside Machine for a supported source schedule', async () => {

@@ -2176,6 +2176,58 @@ describe('saving an unattended trigger held by Happier', () => {
         }
     });
 
+    it('Update gives an e2ee Account schedule kept on another person’s Full Machine its choices of now', async () => {
+        const home = await createArmingHome();
+        const machineId = 'full-computer';
+        const ownerId = 'machine-owner';
+        const installationId = 'full-installation';
+        const signer = deriveEd25519KeyPair(new Uint8Array(32).fill(49));
+        const machine = createPlainMachineRowFixture({ id: machineId, accountId: ownerId, machine: createMachineFixture({
+            id: machineId, accessClass: 'full', installationId, installationPublicKey: encodeBase64(signer.publicKey),
+            access: { custodian: { accountId: ownerId, displayName: 'Machine owner' },
+                role: 'use', resourceMode: 'plain', accessState: 'ready', sessionStart: 'scoped' },
+        }) });
+        harness.answer(home.serverId, 'POST /v1/machines/read-batch', { body: MachineReadBatchResponseV1Schema.parse({
+            results: [{ machineId, status: 'found', machine }],
+        }) });
+        const socket = installDisconnectedServerSocketBoundary(peer => {
+            configureConnectedServerSocketBoundary(peer);
+            peer.emitWithAck = vi.fn<typeof peer.emitWithAck>(async (event, packet) => {
+                if (event !== SOCKET_RPC_EVENTS.CALL) return {};
+                expect(packet).toMatchObject({ method: `${machineId}:${RPC_METHODS.DAEMON_WORKFLOW_REQUESTER_CUSTODY}` });
+                return { ok: true, result: { ok: true } };
+            });
+        }, { serverUrl: 'https://hosted-trigger-arm.example', token: home.credentials.token });
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected an Account scope');
+        const now = vi.spyOn(Date, 'now');
+        try {
+            const savedAt = Date.now();
+            now.mockReturnValue(savedAt);
+            home.settings.writeElsewhere({ hostedWorkflowCustodyAllowed: true, coordinationHelperQuietReport: { afterMinutes: 2 } });
+            const { set } = await addWorkflowTrigger({ target: { kind: 'inline', definition: createWorkflowDefinitionFixture({
+                defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+            }) }, project: { machineId, directory: '/repo' }, trigger: schedule });
+
+            now.mockReturnValue(savedAt + 60_000);
+            const member = { coordinationHelperQuietReport: { afterMinutes: 7 } };
+            home.settings.writeElsewhere({ hostedWorkflowCustodyAllowed: true, ...member });
+            const updated = await saveUnheldTriggerSet(set, lifetime, 'work-settings');
+            expect(home.writes.map(write => write.method)).toEqual(['POST', 'PUT']);
+            expect(home.writes[1]?.input).not.toHaveProperty('restrictedArmingGrant');
+            expect(updated?.set.context?.armedWorkflow?.savedWorkSettings).toMatchObject({
+                savedAt: savedAt + 60_000, privateSettings: { member },
+            });
+            const [reopened] = await listWorkflowTriggerSets({ automationId: set.automationId });
+            expect(reopened?.context?.armedWorkflow?.savedWorkSettings).toEqual(updated?.set.context?.armedWorkflow?.savedWorkSettings);
+        } finally {
+            now.mockRestore();
+            socket.dispose();
+            home.encryption.retireAccountMaterial();
+        }
+    });
+
     it('saves an encrypted conversation Workflow on an offline Restricted Machine with a kept recipient', async () => {
         const home = await createArmingHome();
         const { machineId, installationId } = answerOfflineRestrictedMachine(home.serverId);

@@ -3502,26 +3502,50 @@ describe('UI Workflow Action front door', () => {
         }
     });
 
-    it('leaves an encrypted Account’s schedule on another person’s Full computer with the Workflow it runs, and no Account key', async () => {
+    it('leaves an encrypted Account’s schedule on another person’s Full computer with saved work settings and no Account key', async () => {
         const { decodeBase64 } = await import('@happier-dev/protocol/crypto/base64');
         const { sealAccountScopedBlobCiphertext } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
+        const { createProjectAccountRowCipherV1 } = await import('@happier-dev/protocol/projects/projectAccountRowCipherV1');
+        const { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowReadRequestV1Schema } = await import('@happier-dev/protocol/projects/projectAccountRowsV1');
+        const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
         const h = await createHarness('e2ee', { sharedMachine: true, scopedStart: true });
         machineRpc.mockResolvedValue({ ok: true });
         try {
             const fetch = runtimeFetch.getMockImplementation()!;
             const { credentials } = h.account;
             if (!('secret' in credentials) || typeof credentials.secret !== 'string') throw new Error('Expected encrypted Account credentials');
-            runtimeFetch.mockImplementation((url, init) => new URL(String(url)).pathname === '/v2/account/settings'
-                ? Promise.resolve(json({ version: 1, content: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
-                    kind: 'account_settings', material: { type: 'legacy', secret: decodeBase64(credentials.secret, 'base64url') },
-                    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
-                    payload: { scmGitIdentity: { email: 'guest@example.com' } },
-                    randomBytes: length => crypto.getRandomValues(new Uint8Array(length)),
-                }) } })) : fetch(url, init));
-            const added = await h.execute('workflow.trigger.add', { target: { kind: 'inline', definition },
-                project: { machineId: 'machine-a', directory: '/repo' }, trigger: scheduleTrigger }, h.context);
+            const member = { coordinationHelperQuietReport: { afterMinutes: 2 } };
+            const project = { coordinationHelperQuietReport: { afterMinutes: 3 } };
+            const randomBytes = (length: number) => crypto.getRandomValues(new Uint8Array(length));
+            const material = { type: 'legacy' as const, secret: decodeBase64(credentials.secret, 'base64url') };
+            const writePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null });
+            const cipher = createProjectAccountRowCipherV1({ mode: 'e2ee', material, writePolicy, randomBytes });
+            const serverId = resolveServerProfileScopeIdForIdentifier(h.account.serverId);
+            const workspace = { id: 'guest-workspace', serverId, machineId: 'machine-a', rootPath: '/repo', createdAtMs: 1 };
+            const workspaceKey = { kind: 'workspace-ref' as const, serverId, id: workspace.id };
+            const defaultsKey = { kind: 'project-session-defaults' as const, serverId, projectKey: workspace.id };
+            const workspaceRow = { key: workspaceKey, revision: 1, content: cipher.seal({ key: workspaceKey, value: workspace }) };
+            const defaultsRow = { key: defaultsKey, revision: 1, content: cipher.seal({ key: defaultsKey, value: { settings: project } }) };
+            const settings = { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+                kind: 'account_settings', material, writePolicy, payload: { ...member, scmGitIdentity: { email: 'guest@example.com' } }, randomBytes,
+            }) };
+            runtimeFetch.mockImplementation(async (url, init) => {
+                const { pathname } = new URL(String(url));
+                if (pathname === '/v2/account/settings') return json({ version: 1, content: settings });
+                if (pathname === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) return json({ status: 'listed', coverage: 'complete', rows: [workspaceRow] });
+                if (pathname === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`) {
+                    const { key } = ProjectAccountRowReadRequestV1Schema.parse(JSON.parse(String(init?.body)));
+                    return json(key.kind === 'project-session-defaults' && key.serverId === serverId && key.projectKey === workspace.id
+                        ? { status: 'present', row: defaultsRow } : { status: 'absent' });
+                }
+                return fetch(url, init);
+            });
+            const beforeSaving = Date.now();
+            const added = await h.executeDefault('workflow.trigger.add', { target: { kind: 'inline', definition },
+                project: { machineId: 'machine-a', directory: '/repo', workspaceRefId: workspace.id }, trigger: scheduleTrigger }, h.context);
             expect(added, JSON.stringify(added)).toMatchObject({ ok: true });
-            const { set: { automationId }, triggerId } = WorkflowTriggerWriteResultV1Schema.parse((added as { result: unknown }).result);
+            const { set, triggerId } = WorkflowTriggerWriteResultV1Schema.parse((added as { result: unknown }).result);
+            const { automationId } = set;
             const { payload } = machineRpc.mock.calls[0]![0];
             expect(payload).not.toHaveProperty('armedWorkflow');
             const opened = openSessionRequesterBootstrapRpcRequestV1({ request: payload, machineId: 'machine-a',
@@ -3534,6 +3558,14 @@ describe('UI Workflow Action front door', () => {
             expect(kept?.signIns?.startContentOmissions).toContain('git_identity');
             expect(JSON.stringify(kept)).not.toContain('guest@example.com');
             expect(Object.keys(kept!.launchFacts).sort()).toEqual(['actionChoices', 'allowLists', 'policy', 'workDepthLimit']);
+            const saved = set.context?.armedWorkflow?.savedWorkSettings;
+            expect(saved).toMatchObject({ savedAt: expect.any(Number), privateSettings: { member, project } });
+            expect(saved!.savedAt).toBeGreaterThanOrEqual(beforeSaving);
+            expect(kept?.savedWorkSettings).toEqual(saved);
+            const reopened = await h.executeDefault('workflow.trigger.list', { automationId }, h.context);
+            expect(reopened, JSON.stringify(reopened)).toMatchObject({ ok: true });
+            const { sets } = WorkflowTriggerListResultV1Schema.parse((reopened as { result: unknown }).result);
+            expect(sets[0]?.context?.armedWorkflow?.savedWorkSettings).toEqual(saved);
         } finally { h.account.dispose(); }
     });
 

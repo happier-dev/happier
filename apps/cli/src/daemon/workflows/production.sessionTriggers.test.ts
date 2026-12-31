@@ -456,14 +456,15 @@ describe('scoped workflow claim admission', () => {
       settings: AccountSettingsSchema.parse({}), randomBytes: getRandomBytes,
       computer: { homeId, accountId, machineId, installationId,
         installationXWingPublicKey: encodeBase64(installation.publicKey, 'base64url') },
-      start: { automationId, triggerId, templateVersion: 4, content, workflowCopy: { children: {} } },
+      start: { automationId, triggerId, templateVersion: 4, content, workflowCopy: { children: {} },
+        savedWorkSettings: { savedAt: 1, privateSettings: {} } },
       runKeyCensus: { ownerAccountId: accountId, ownerAccountCurrentness: accountCurrentness,
         ownerWriteRecipient: { kind: 'other' as const, publicKey: encodeBase64(owner.publicKey),
           bindingFingerprint: computeContentPublicKeyFingerprint(owner.publicKey) } },
     };
     const privateChoices = { member: { coordinationHelperQuietReport: { afterMinutes: null } } };
     const grant = placement === 'an installed Restricted computer' ? await prepareAutomationKeptStartGrantV1({ ...authoring,
-      start: { ...authoring.start, sharedProjectId: 'team-project', savedWorkSettings: privateChoices },
+      start: { ...authoring.start, savedWorkSettings: { savedAt: 1, sharedProjectId: 'team-project', privateSettings: privateChoices } },
       mode: 'e2ee', keepStartContent: false }) : undefined;
     const armedWorkflow = grant ? undefined : { triggerId, sealedStart: await sealKeptWorkflowStartV1(authoring) };
     const { runInstalledRestrictedWorkflowFirstStart } = await import('./runInstalledRestrictedWorkflowFirstStart');

@@ -521,7 +521,7 @@ describe("automationClaimService (integration)", () => {
             const input = {
                 armingGrantId: randomUUID(), keepStartContent, settings,
                 start: { automationId, templateVersion, content: definition, workflowCopy: { children: {} },
-                    ...(!removeGuest ? { sharedProjectId, savedWorkSettings } : {}),
+                    ...(!removeGuest ? { savedWorkSettings: { savedAt: 1, sharedProjectId, privateSettings: savedWorkSettings } } : {}),
                     signIns: { accounts: [], defaultsByAgentTargetKey: {}, startContent },
                 },
             };

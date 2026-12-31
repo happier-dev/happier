@@ -665,7 +665,6 @@ export const en = {
         presetComputer: "This preset’s computer",
         presetComputerDescription: "The computer this preset uses keeps what this workflow needs, so it can run while you’re offline. Happier can’t read it.",
         savedWorkSettings: ({ date }: { date: string }) => `Uses your choices from ${date}`,
-        legacyTeamWorkSettings: "For a shared Project, later Team choices apply after you save again.",
         updateWorkSettings: "Update",
         keptStartContent: "Scheduled runs use the Skills, prompts and tool servers selected by each step and sealed to this computer when you save.",
         heldByHappier: "Held by Happier",

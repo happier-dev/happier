@@ -19,6 +19,7 @@ import {
     readWorkflowProjectFilesCopyProblemCopyV1,
     type WorkflowOperationErrorCodeV1,
     type WorkflowProgressEnvelopeV1,
+    type WorkflowTargetUnavailableDetailsV1,
     type WorkflowTargetUnavailableReasonV1,
     type WorkflowReasonDetailsV1,
     type WorkflowRunSummaryV1,
@@ -57,6 +58,7 @@ import { readWorkflowStepRefusedNameV1 } from '@happier-dev/protocol/workflows/w
 import { isSessionAttentionResponseActionId } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { WORKFLOW_TRIGGER_PREVIEW_SOURCE_PHASE_V1, WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
+import { describeLeveledSettingPlace, isOwnLeveledSettingSource } from '@/components/settings/levels/leveledSettingWords';
 import { describeMachinePoolUnavailable } from '@/components/machines/pools/machinePoolRowPresentation';
 import { describeManagedCreationFailureCode } from '@/components/settings/machines/managed/managedCreationPresentation';
 import {
@@ -761,6 +763,7 @@ export function describeWorkflowTargetUnavailableProblem(diagnostic?: Readonly<{
     reason: WorkflowTargetUnavailableReasonV1;
     platformReason?: 'os' | 'arch';
     agentId?: string;
+    settingSource?: WorkflowTargetUnavailableDetailsV1['settingSource'];
     roleId?: string;
 }> & RoleEngineUnavailableDisplayV1): WorkflowProblemPresentation {
     const reason = diagnostic?.reason;
@@ -769,6 +772,9 @@ export function describeWorkflowTargetUnavailableProblem(diagnostic?: Readonly<{
         ...(reason === undefined ? {} : WORKFLOW_TARGET_REASON_SHAPES[reason]),
         ...(reason === 'platform_unsupported' && diagnostic?.platformReason === 'arch'
             ? { messageKey: 'machineAgents.unsupportedArch' } : {}) });
+    if (reason === 'selection_unavailable' && diagnostic?.settingSource) return { ...presentation,
+        message: isOwnLeveledSettingSource(diagnostic.settingSource) ? t('workflows.problem.preExecution.ownSettingUnreadable')
+            : t('workflows.problem.preExecution.settingUnreadable', { place: describeLeveledSettingPlace(diagnostic.settingSource, {}) }) };
     if (reason === 'agent_not_installed' && diagnostic?.agentId) return { ...presentation, missingAgentId: diagnostic.agentId };
     if (reason !== 'engine_unavailable' || !diagnostic?.roleName) return presentation;
     const roleName = roleDisplayName({ roleId: diagnostic.roleId ?? '', name: diagnostic.roleName });

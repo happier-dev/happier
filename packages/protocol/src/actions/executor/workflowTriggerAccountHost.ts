@@ -1144,7 +1144,7 @@ if (trigger.kind === 'sessionLifecycle') {
         ...(accounts.length > 0 ? { accounts } : {}), ...(ownAgents.length > 0 ? { ownAgents } : {}),
         ...(launchPresets?.length ? { launchPresets } : {}), ...(approvalProfileVersions?.length ? { approvalProfiles: approvalProfileVersions } : {}) });
       return { automationId: scope.automationId, triggerId: scope.scopeId, templateVersion: kept.templateVersion, content, workflowCopy,
-        ...(savedWorkSettings ? { sharedProjectId: savedWorkSettings.sharedProjectId, savedWorkSettings: savedWorkSettings.privateSettings } : {}),
+        ...(savedWorkSettings ? { savedWorkSettings } : {}),
         ...(roles ? { roles } : {}), ...(signIns ? { signIns } : {}), ...(launchProfiles ? { launchProfiles } : {}),
         ...(approvalProfiles ? { approvalProfiles } : {}), ...(session ? { session } : {}),
         ...(namedSessions.length > 0 ? { namedSessions } : {}) };

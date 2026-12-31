@@ -123,7 +123,7 @@ export async function readWorkspaceProjectLocalCheckoutV1(
   }
 }
 
-/** A Save captures private choices and identifies the current Team Source, when there is one. */
+/** A Save captures private choices and identifies the opened checkout’s Source, when there is one. */
 export async function readKeptWorkflowSavedSettingsV1(workspace: WorkspaceDefaultsSelectionInput | undefined,
   deps: ManagedSessionDefaultsContextLoaderV1, rawSettings: Parameters<typeof projectStoredAccountLeveledSettingsV1>[0],
 ): Promise<KeptWorkflowSavedSettingsV1> {
@@ -133,10 +133,11 @@ export async function readKeptWorkflowSavedSettingsV1(workspace: WorkspaceDefaul
   });
   const failure = unavailableDefaults?.[0];
   if (failure) throw createActionExecuteFailureError(failure);
-  const sharedProjectId = source?.owner.kind === 'team' ? source.id : undefined;
+  const sourceAddress = !source ? {} : source.owner.kind === 'team'
+    ? { sharedProjectId: source.id } : { accountProjectSourceId: source.id };
   const member = projectStoredAccountLeveledSettingsV1(rawSettings);
   const project = personalDefaultsRow?.defaults?.settings;
-  return { savedAt: Date.now(), ...(sharedProjectId ? { sharedProjectId } : {}),
+  return { savedAt: Date.now(), ...sourceAddress,
     privateSettings: { ...(member ? { member } : {}), ...(project ? { project } : {}) } };
 }
 

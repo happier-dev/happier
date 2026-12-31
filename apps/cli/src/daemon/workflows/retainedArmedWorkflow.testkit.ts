@@ -25,6 +25,7 @@ export async function createRetainedArmedWorkflowFixture(holder: RetainedArmedWo
   const { homeId, accountId, automationId, triggerId } = holder;
   const contentRoot = new Uint8Array(32).fill(2);
   const definitionMaterial = RetainedArmedWorkflowV1Schema.parse({ v: 1,
+    savedWorkSettings: { savedAt: 1, privateSettings: {} },
     runKeySeed: encodeBase64(deriveArmedWorkflowRunKeySeedV1(contentRoot, holder)),
     scope: { homeId, accountId, automationId, templateVersion: 2, armingGrantId: '70111ae5-2285-4afe-b100-1521de365aae' },
     definition: { inlineDefinition: { version: 1, inputs: [], defaults: session ? { conversation: { kind: 'origin_session' } }

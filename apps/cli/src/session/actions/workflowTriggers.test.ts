@@ -48,6 +48,7 @@ import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/
 import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import { readRequesterWorkflowRoleSelectionV1 } from '@happier-dev/protocol/prompts/roles/requesterRolesV1';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowListResponseV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { PROMPT_LIBRARY_ROWS_ROUTE_V1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { createAccountProviderActionExecuteV1 } from '@happier-dev/protocol/providers/connections/accountProviderActionV1';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, sealProviderConnectionsContentV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
@@ -758,10 +759,13 @@ describe('CLI workflow trigger Account codec', () => {
     app.get('/v1/account/encryption', async () => ({ mode: 'e2ee', updatedAt: 1 }));
     app.get('/v1/account/encryption/currentness', async () => network.currentness());
     app.get(PROMPT_LIBRARY_ROWS_ROUTE_V1, async () => ({ status: 'listed', rows: [] }));
+    app.post(`${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, async () =>
+      ProjectAccountRowListResponseV1Schema.parse({ status: 'listed', coverage: 'complete', rows: [] }));
     const { sealAccountSettingsV2RawContent } = await import('@/settings/accountSettings/updateAccountSettingsV2WithRetry');
     let accountSettings: Readonly<{ content: unknown; version: number }> = { version: 1, content: sealAccountSettingsV2RawContent({
       credentials: { token, encryption: { type: 'legacy', secret } },
-      raw: { scmGitIdentity: { displayName: 'Requester commit name', email: 'unreadable email' } },
+      raw: { scmGitIdentity: { displayName: 'Requester commit name', email: 'unreadable email' },
+        coordinationHelperQuietReport: { afterMinutes: 2 } },
       envelopeKind: 'encrypted', writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       randomBytes: length => new Uint8Array(randomBytes(length)),
     }) };
@@ -873,6 +877,8 @@ describe('CLI workflow trigger Account codec', () => {
       holder: { homeId: 'srv_home', accountId: 'requester', automationId: written.set.automationId, triggerId: written.triggerId,
         machineId: row.id, installationId: 'installation' } });
     expect(kept).toMatchObject({ definition: { inlineDefinition: { blocks: [{ id: 'prompt' }] }, workspace: { directory: '/work' } } });
+    expect(kept?.savedWorkSettings).toMatchObject({ savedAt: expect.any(Number),
+      privateSettings: { member: { coordinationHelperQuietReport: { afterMinutes: 2 } } } });
     // The computer keeps the selected API key at its current revision.
     expect(kept!.signIns?.accounts).toMatchObject([{ account: claude, content: { payload: { values: { token: 'sk-ant-fixture' } } } }]);
     expect(kept!.signIns?.startContentOmissions).toContain('git_identity');
@@ -902,6 +908,7 @@ describe('CLI workflow trigger Account codec', () => {
     accountSettings = { content: null, version: 2 };
     const { sets: [saved] } = await actions.list({ scope: 'account_inline' });
     expect(saved?.context?.armedWorkflow?.accounts).toEqual([{ account: claude, credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS' }]);
+    expect(saved?.context?.armedWorkflow?.savedWorkSettings).toEqual(kept?.savedWorkSettings);
     expect(Object.keys(kept!.launchFacts).sort()).toEqual(['actionChoices', 'allowLists', 'policy', 'workDepthLimit']);
 
     // The person is away, and the schedule is due: the computer has their sign-in and this Workflow, and nothing else of the Account.

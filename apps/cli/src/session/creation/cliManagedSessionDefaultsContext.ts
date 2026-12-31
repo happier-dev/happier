@@ -71,6 +71,8 @@ export function createCliManagedSessionDefaultsContextLoader(input: Readonly<{
   credentials: StoredCredentials; serverId: string; serverHttpBaseUrl: string; signal?: AbortSignal;
   context?: ActionExecutorContext;
   sessionCustody?: ProjectAccountSessionCustody;
+  /** A kept Full schedule already opened the requester’s Home sign-in for this occurrence. */
+  retainedWorkflowRequester?: true;
   /** A detached Run can already hold the creating Account via admitted machine bootstrap. */
   requesterHome?: Readonly<{ homeId: string; read: ReadHomeSessionDefaults; isCurrent(): Promise<boolean> }>;
 }> & Pick<Parameters<typeof createAccountServerActionDeps>[0],
@@ -120,9 +122,9 @@ export function createCliManagedSessionDefaultsContextLoader(input: Readonly<{
     isCurrent: () => requester.isCurrent(),
   } } : privateAccountAvailable || input.sessionCustody
     ? { credentials: input.credentials, sessionCustody: input.sessionCustody } : undefined;
-  const teamAvailable = privateAccountAvailable
+  const teamAvailable = privateAccountAvailable || input.retainedWorkflowRequester === true
     || (binding !== undefined && isExternalActionProjectSessionDefaultsReadAdmittedV1(binding, 'teams.get'));
-  const homeAvailable = input.requesterHome !== undefined || privateAccountAvailable
+  const homeAvailable = input.requesterHome !== undefined || privateAccountAvailable || input.retainedWorkflowRequester === true
     || (binding !== undefined && isExternalActionProjectSessionDefaultsReadAdmittedV1(binding, 'home.governance.get'));
   return {
     ...(personalRows ? {
