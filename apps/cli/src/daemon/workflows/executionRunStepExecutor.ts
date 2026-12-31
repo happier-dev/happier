@@ -554,7 +554,8 @@ async function readStepAccounts(deps: Pick<WorkflowDetachedExecutionRunStepExecu
   const errorCode = 'team_credential_provider_binding_unavailable';
   let signIns = start?.signIns;
   const admittedBindings = start ? readHeldWorkflowStepAccounts(credentials, chosen) : chosen.connectedServices;
-  const plainGuestPool = !start && foreignAdmission?.encryptionMode === 'plain' && requester?.accountEncryptionMode === 'plain'
+  const { agentTarget } = chosen;
+  const plainGuestPool = !start && agentTarget && foreignAdmission && requester?.accountEncryptionMode === 'plain'
     && requester.attribution.machineId === machineId && carriesRequester && requesterSignIn
     && readRestrictedMachineCredentialScope(requesterSignIn.token) === undefined
     && admittedBindings && Object.values(admittedBindings.bindingsByServiceId)
@@ -584,10 +585,10 @@ async function readStepAccounts(deps: Pick<WorkflowDetachedExecutionRunStepExecu
     }
   }
   let poolSignIns: Pick<NonNullable<typeof signIns>, 'pools'> | undefined = signIns;
-  if (plainGuestPool && admittedBindings) {
+  if (plainGuestPool && agentTarget && admittedBindings) {
     try {
       poolSignIns = await readPlainGuestWorkflowStepPools(plainGuestPool, machineId, {
-        agentTarget: chosen.agentTarget, connectedServices: admittedBindings, useAgentDefault: false,
+        agentTarget, connectedServices: admittedBindings, useAgentDefault: false,
         modelRef: chosen.modelSelection?.ref,
       });
     } catch (error) {
