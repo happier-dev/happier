@@ -63,16 +63,21 @@ describe('finite Project command Workflow completion', () => {
     await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true })));
   });
 
-  it.each(['setup', 'script', 'consent', 'script-without-context-home'] as const)('retains accepted script custody through the real %s boundary', async scenario => {
+  it.each([
+    'setup', 'script', 'consent', 'script-without-context-home',
+    'placement-refusal', 'receiver-refusal', 'lost-reply',
+  ] as const)('settles script custody through the real %s boundary', async scenario => {
     const failedPhase = scenario === 'script-without-context-home' ? 'script' : scenario;
     expect(getActionSpec('projects.script.run').operation).toBeDefined();
     const root = await mkdtemp(join(tmpdir(), 'happier-finite-workflow-'));
     roots.push(root);
     await mkdir(join(root, '.happier'));
     await mkdir(join(root, 'command-subdirectory'));
-    await writeFile(join(root, '.happier/project.json'), JSON.stringify({ version: 1,
-      workspace: { setup: [{ kind: 'command', command: 'echo finite' }] },
-      scripts: { check: { source: { kind: 'command', command: 'echo script', cwd: 'command-subdirectory' } } } }));
+    const manifestPath = join(root, '.happier/project.json');
+    const manifest = { version: 1, workspace: { setup: [{ kind: 'command', command: 'echo finite' }] },
+      scripts: { check: { source: { kind: 'command', command: 'echo script', cwd: 'command-subdirectory' } } } };
+    const withoutDeclaration = { ...manifest, scripts: {} };
+    await writeFile(manifestPath, JSON.stringify(manifest));
     const machineId = 'machine-1'; // The accepted Workflow fixture's canonical Machine.
     const workspace = { id: 'workspace', serverId: 'home', machineId, rootPath: root,
       projectKey: 'project', createdAtMs: 1 };
@@ -181,6 +186,7 @@ describe('finite Project command Workflow completion', () => {
       machineAdmission, callerAuthority: 'present_user' });
     const acceptedRequest: { current?: Readonly<{ method: string; input: unknown; requestId: string }> } = {};
     let lastFiniteResponse: unknown;
+    let removeDeclarationOnDispatch = scenario === 'receiver-refusal';
     // Emulate only the external Machine RPC network; the real outgoing CLI
     // Action adapter and installed authenticated receiver stay in the path.
     const send = async ({ method, request: input, requestId, signal }: Parameters<typeof machineTransport.callExactMachineRpc>[0]) => {
@@ -188,9 +194,16 @@ describe('finite Project command Workflow completion', () => {
       if (method === getActionSpec('projects.script.run').bindings?.rpcMethod) {
         if (!requestId) throw new Error('Missing real Workflow request identity');
         acceptedRequest.current = { method, input, requestId };
+        if (removeDeclarationOnDispatch) {
+          removeDeclarationOnDispatch = false;
+          await writeFile(manifestPath, JSON.stringify(withoutDeclaration));
+        }
       }
       const response = await call(method, input, requestId);
-      if (method === getActionSpec('projects.script.run').bindings?.rpcMethod) lastFiniteResponse = response;
+      if (method === getActionSpec('projects.script.run').bindings?.rpcMethod) {
+        lastFiniteResponse = response;
+        if (scenario === 'lost-reply') throw new Error('Machine connection lost before delivering the reply');
+      }
       return response;
     };
     vi.spyOn(machineTransport, 'callExactMachineRpc').mockImplementation(send);
@@ -210,6 +223,7 @@ describe('finite Project command Workflow completion', () => {
     // The production Workflow context carries no Home id; the admitted Action input selects it.
     const context = { surface: 'agent' as const, authority: 'account_automation' as const,
       ...(scenario === 'script-without-context-home' ? {} : { serverId: 'home' }),
+      ...(scenario === 'placement-refusal' ? { executionRunTargetMachineId: machineId } : {}),
       actionsSettings: settings };
     const store = createInMemoryWorkflowCoordinatorStore();
     let downstream = false;
@@ -244,7 +258,45 @@ describe('finite Project command Workflow completion', () => {
       processes[0]!.exit(0);
       await expect.poll(() => processes.length).toBe(2);
     }
+    if (scenario === 'placement-refusal') {
+      await writeFile(join(root, 'package.json'), JSON.stringify({ scripts: { check: 'echo detected' } }));
+      await writeFile(manifestPath, JSON.stringify(withoutDeclaration));
+    }
     const executing = coordinator.run(runInput);
+    if (scenario === 'placement-refusal' || scenario === 'receiver-refusal') {
+      expect(await executing).toMatchObject({ state: 'interrupted', reason: 'project_script_not_found' });
+      const refused = store.list().find(row => row.blockId === 'script');
+      expect(refused).toMatchObject({ lifecycle: 'failed', reason: 'project_script_not_found' });
+      expect(downstream).toBe(false);
+      expect(processes).toHaveLength(0);
+      if (scenario === 'placement-refusal') expect(acceptedRequest.current).toBeUndefined();
+      else expect(lastFiniteResponse).toMatchObject({ ok: false, errorCode: 'project_script_not_found' });
+
+      if (!refused) throw new Error('Expected the refused Script invocation');
+      await writeFile(manifestPath, JSON.stringify(manifest));
+      const replacement = await store.admitReplacement({ kind: 'retry', prior: refused, recordId: 'script-retry' });
+      const retried = coordinator.run(runInput);
+      await expect.poll(() => processes.length, { timeout: 10_000 }).toBe(1);
+      processes[0]!.exit(0);
+      await expect.poll(() => processes.length).toBe(2);
+      processes[1]!.exit(0);
+      await expect(retried).resolves.toMatchObject({ state: 'succeeded' });
+      expect(store.read(replacement.key)).toMatchObject({ lifecycle: 'completed', previousAttemptRecordId: refused.recordId });
+      expect(downstream).toBe(true);
+      return;
+    }
+    if (scenario === 'lost-reply') {
+      await expect(executing).resolves.toMatchObject({ state: 'outcome_uncertain' });
+      expect(store.list().find(row => row.blockId === 'script')).toMatchObject({ lifecycle: 'outcome_uncertain' });
+      expect(lastFiniteResponse).toMatchObject({ operation: { operationId: 'finite' } });
+      expect(downstream).toBe(false);
+      await expect.poll(() => processes.length, { timeout: 10_000 }).toBe(1);
+      processes[0]!.exit(0);
+      await expect.poll(() => processes.length).toBe(2);
+      processes[1]!.exit(0);
+      await expect.poll(() => operations.store.get({ accountId: 'account', machineId }, 'finite')?.state).toBe('succeeded');
+      return;
+    }
     if (failedPhase === 'consent') {
       const scope = { accountId: 'account', machineId };
       await expect.poll(() => store.list().find(row => row.blockId === 'script')?.execution)

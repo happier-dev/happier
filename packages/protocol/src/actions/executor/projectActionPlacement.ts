@@ -79,7 +79,7 @@ export function readAdmittedProjectActionMachineV1(args: Readonly<{
 
 /** Addresses the incumbent finite Action using the same frontdoor's SOURCE reads
  * and B6 precedence/pool owners. This neither admits nor launches the target. */
-export async function resolveProjectActionMachineV1(args: Readonly<{
+async function resolveProjectActionMachine(args: Readonly<{
   actionId: keyof typeof PROJECT_FINITE_ACTION_RPC_METHODS_V1;
   input: unknown;
   context: Pick<ActionExecutorContext, 'actionRequestId' | 'executionRunTargetMachineId'>;
@@ -259,4 +259,12 @@ export async function resolveProjectActionMachineV1(args: Readonly<{
     }
   }
   return { ok: true, machineId };
+}
+
+/** A placement refusal precedes dispatch of the requested Action, even when a read's reply was lost. */
+export async function resolveProjectActionMachineV1(
+  args: Parameters<typeof resolveProjectActionMachine>[0],
+): ReturnType<typeof resolveProjectActionMachine> {
+  const placement = await resolveProjectActionMachine(args);
+  return placement.ok ? placement : { ...placement, effectAttempted: false };
 }

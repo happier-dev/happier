@@ -644,7 +644,7 @@ export function createProjectFiniteAction(runtime: ProjectFiniteActionRuntime, i
             initialSourceSetup = placement.localAcceptedSetup;
             if (request.actionId !== 'projects.prepare') acceptedDeclaration = selectedExecutionDeclaration(placement.sourceDefinition);
             workerUnavailable = 'unavailable' in placement ? placement.unavailable : undefined;
-        } catch (error) { return failure(codeOf(error)); }
+        } catch (error) { return { ...failure(codeOf(error)), effectAttempted: false }; }
         if (request.actionId === 'projects.compute.exec') {
             if (!isValidProjectComputeExecutable(request.input.executable)
                 || request.input.argv.some(arg => arg.includes('\0'))) {
