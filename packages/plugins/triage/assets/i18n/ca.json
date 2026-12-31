@@ -1222,6 +1222,8 @@
   "plugins.triage.tasks.job.insideReading": "Llegint les tasques de dins…",
   "plugins.triage.tasks.job.close": "Tanca",
   "plugins.triage.tasks.job.deleted": "«{name}» s’ha suprimit",
+  "plugins.triage.tasks.job.deletedJobTasks.one": "La seva tasca es queda a la teva llista.",
+  "plugins.triage.tasks.job.deletedJobTasks.other": "Les seves {count} tasques es queden a la teva llista.",
   "plugins.triage.tasks.job.deletedTasks.one": "La seva tasca és directament a la feina.",
   "plugins.triage.tasks.job.deletedTasks.other": "Les seves {count} tasques són directament a la feina.",
   "plugins.triage.tasks.job.notWaiting.one": "Una tasca ja no l’espera.",

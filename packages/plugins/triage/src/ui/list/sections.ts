@@ -277,9 +277,14 @@ export function planTriageListItemsV1(input: Readonly<{
       && observation.outcome.viewer.involvement.some(role => role === 'assignee' || role === 'author' || role === 'shared')) ?? false;
   };
   /** A search asks for the Tasks themselves, and a job outside this view can't speak for them. */
-  const standsInListedJob = (key: string): boolean => {
+  const standsInListedJob = (key: string, row: TriageListRowV1): boolean => {
     if (input.tasks?.jobRowOf === undefined || input.lens?.query.trim()) return false;
     const job = input.tasks.jobRowOf(key);
+    if (job !== null && input.removedKeys?.includes(triageEntryRowKey(job.entryRef))) {
+      // Its own Tasks outlive the job; what stands deeper is still said by its phase.
+      const parent = row.content?.outcome.snapshot.relations?.parent;
+      return parent === undefined || triageEntryRowKey(parent) !== triageEntryRowKey(job.entryRef);
+    }
     return job !== null && included(job.entryRef, job) && (matchesLens?.(job) ?? true);
   };
   const agentOf = (key: string) => (input.tasks?.jobTasksOf?.(key) === undefined
@@ -338,7 +343,7 @@ export function planTriageListItemsV1(input: Readonly<{
   for (const windowRow of input.rows) {
     if (!included(windowRow.entryRef, windowRow)) continue;
     const row = projectTriageWindowRow(windowRow, pinIndex, input.display);
-    if (row.pinned || standsInListedJob(row.key) || input.removedKeys?.includes(row.key)) continue;
+    if (row.pinned || standsInListedJob(row.key, windowRow) || input.removedKeys?.includes(row.key)) continue;
     const shown = projectTaskRow(row, windowRow);
     const statusGroup = statusGroupOf(windowRow, row.key);
     items.push(Object.freeze({

@@ -19,13 +19,13 @@ export function TriageJobNoticeSeat(props: Readonly<{ children: React.ReactNode;
   const [notice, setNotice] = React.useState<React.ReactNode>(null);
   return <SeatContext.Provider value={setNotice}>
     {props.children}
-    <TriageJobNoticePlacement notice={notice} overFoot={props.foot !== null} />
+    <TriageJobNoticePlacement notice={notice} {...(props.foot === null ? {} : { over: 'foot' as const })} />
     {props.foot}
   </SeatContext.Provider>;
 }
 
-export function TriageJobNoticePlacement({ notice, overFoot = false }: Readonly<{ notice: React.ReactNode; overFoot?: boolean }>): React.ReactElement | null {
-  return notice == null ? null : <Stack style={SEAT_STYLE}><Stack align="center" style={overFoot ? CARD_OVER_FOOT_STYLE : CARD_PLACE_STYLE}><Stack style={CARD_STYLE}>{notice}</Stack></Stack></Stack>;
+export function TriageJobNoticePlacement({ notice, over }: Readonly<{ notice: React.ReactNode; over?: 'foot' | 'list' }>): React.ReactElement | null {
+  return notice == null ? null : <Stack style={SEAT_STYLE}><Stack align="center" style={over === 'foot' ? CARD_OVER_FOOT_STYLE : over === 'list' ? CARD_OVER_LIST_STYLE : CARD_PLACE_STYLE}><Stack style={CARD_STYLE}>{notice}</Stack></Stack></Stack>;
 }
 
 /** Puts the notice in the page's seat; a page without one shows nothing. */
@@ -80,6 +80,8 @@ const SEAT_STYLE = Object.freeze({ height: 0, zIndex: 2 });
 const CARD_PLACE_STYLE = Object.freeze({ position: 'absolute' as const, left: -8, right: -8, bottom: 12 });
 /** Over a foot the card stands clear of the foot's line. */
 const CARD_OVER_FOOT_STYLE = Object.freeze({ ...CARD_PLACE_STYLE, bottom: 17 });
+/** The list has 8 of margin and cuts what passes it. */
+const CARD_OVER_LIST_STYLE = Object.freeze({ ...CARD_PLACE_STYLE, left: 4, right: 4 });
 /** The width of a phone, and no wider beside a list: one compact card in the middle. */
 const CARD_STYLE = Object.freeze({ width: '100%' as const, maxWidth: 420 });
 const WORDS_STYLE = Object.freeze({ minWidth: 0 });

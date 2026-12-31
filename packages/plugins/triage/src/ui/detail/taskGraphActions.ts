@@ -51,7 +51,7 @@ export async function prepareTriageTaskMove(host: Pick<PluginUiHostApi, 'execute
 
 /** The row is gone, so the App says what went, where its Tasks are and what can begin. */
 export function sayTriageTaskDeleted(host: Pick<PluginUiHostApi, 'notify'>, text: PluginTranslate, count: TriagePluralCountV1, title: string,
-  deleted: Pick<Extract<Awaited<ReturnType<typeof deleteTriageTask>>, { kind: 'deleted' }>, 'children' | 'group' | 'released'>): void {
+  deleted: Parameters<typeof triageTaskDeletedDetail>[2]): void {
   const detail = triageTaskDeletedDetail(text, count, deleted);
   void host.notify([text('plugins.triage.tasks.job.deleted', '“{name}” is deleted', { name: title }), ...(detail === '' ? [] : [detail])]
     .join('\n')).catch(() => undefined);
@@ -59,10 +59,13 @@ export function sayTriageTaskDeleted(host: Pick<PluginUiHostApi, 'notify'>, text
 
 /** Where the Tasks inside stand now, and what can begin. */
 export function triageTaskDeletedDetail(text: PluginTranslate, count: TriagePluralCountV1,
-  deleted: Pick<Extract<Awaited<ReturnType<typeof deleteTriageTask>>, { kind: 'deleted' }>, 'children' | 'group' | 'released'>): string {
+  deleted: Pick<Extract<Awaited<ReturnType<typeof deleteTriageTask>>, { kind: 'deleted' }>, 'children' | 'group' | 'released'>
+    & Pick<Extract<Awaited<ReturnType<typeof readTriageTaskGraphPreview>>, { kind: 'preview' }>['expected'], 'parent'>): string {
   return [
-    ...(deleted.group && deleted.children > 0 ? [count('tasks.job.deletedTasks', deleted.children,
-      { one: 'Its Task stands directly in the job.', other: 'Its {count} Tasks stand directly in the job.' })] : []),
+    ...(!deleted.group || deleted.children === 0 ? [] : [deleted.parent === undefined
+      ? count('tasks.job.deletedJobTasks', deleted.children, { one: 'Its Task stays in your list.', other: 'Its {count} Tasks stay in your list.' })
+      : count('tasks.job.deletedTasks', deleted.children,
+        { one: 'Its Task stands directly in the job.', other: 'Its {count} Tasks stand directly in the job.' })]),
     ...(deleted.released.length === 0 ? [] : [text('plugins.triage.tasks.move.canStart', 'Can start now: {names}',
       { names: deleted.released.map(task => task.title).join(', ') })]),
   ].join('\n');

@@ -1222,6 +1222,8 @@
   "plugins.triage.tasks.job.insideReading": "正在讀取其中的任務…",
   "plugins.triage.tasks.job.close": "關閉",
   "plugins.triage.tasks.job.deleted": "已刪除「{name}」",
+  "plugins.triage.tasks.job.deletedJobTasks.one": "其中的任務會留在你的清單中。",
+  "plugins.triage.tasks.job.deletedJobTasks.other": "其中的 {count} 個任務會留在你的清單中。",
   "plugins.triage.tasks.job.deletedTasks.one": "其中的任務現在直接在工作中。",
   "plugins.triage.tasks.job.deletedTasks.other": "其中的 {count} 個任務現在直接在工作中。",
   "plugins.triage.tasks.job.notWaiting.one": "有一項任務不再等待它。",

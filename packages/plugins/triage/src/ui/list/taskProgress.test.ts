@@ -9,8 +9,8 @@ const ref = { source: { pluginId: 'acme.tracker', localId: 'issues' }, kindId: '
 describe('a task row\'s Progress hint', () => {
   it('leads with a blocker, then sub-tasks done, then the parent, and says nothing when relations were not read', () => {
     const read = (relations: Parameters<typeof readTriageTaskProgressV1>[0]) => readTriageTaskProgressV1(relations, text)?.label ?? null;
-    expect(read({ blockedBy: [ref], children: { total: 5, completed: 3 } })).toBe('3 of 5');
-    expect(read({ children: { total: 5, completed: 3 } })).toBe('3 of 5');
+    expect(read({ blockedBy: [ref], children: { total: 5, completed: 3 } })).toBe('3 of 5 done');
+    expect(read({ children: { total: 5, completed: 3 } })).toBe('3 of 5 done');
     expect(read({ children: { total: 4 } })).toBe('4 sub-tasks');
     // Only the readable ones were counted: no number is shown as if it were all of them.
     expect(read({ children: { total: 1, entries: [ref] } })).toBeNull();

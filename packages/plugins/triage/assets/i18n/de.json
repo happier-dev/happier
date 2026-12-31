@@ -1222,6 +1222,8 @@
   "plugins.triage.tasks.job.insideReading": "Aufgaben darin werden gelesen…",
   "plugins.triage.tasks.job.close": "Schließen",
   "plugins.triage.tasks.job.deleted": "„{name}“ ist gelöscht",
+  "plugins.triage.tasks.job.deletedJobTasks.one": "Die Aufgabe darin bleibt in deiner Liste.",
+  "plugins.triage.tasks.job.deletedJobTasks.other": "Die {count} Aufgaben darin bleiben in deiner Liste.",
   "plugins.triage.tasks.job.deletedTasks.one": "Ihre Aufgabe steht jetzt direkt im Auftrag.",
   "plugins.triage.tasks.job.deletedTasks.other": "Ihre {count} Aufgaben stehen jetzt direkt im Auftrag.",
   "plugins.triage.tasks.job.notWaiting.one": "Eine Aufgabe wartet nicht mehr darauf.",

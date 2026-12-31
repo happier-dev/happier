@@ -262,6 +262,16 @@ describe('the PRs & Issues grouping axis', () => {
       expect(ids(plan('', null))).toEqual(['piece']);
       expect(ids(plan('piece'))).toContain('piece');
     });
+    it('lists the Tasks a removed job leaves behind, and keeps those of its phases inside them', () => {
+      const under = (item: typeof job, parent: typeof job) => ({ ...item, content: { ...item.content!, outcome: { ...item.content!.outcome,
+        snapshot: { ...item.content!.outcome.snapshot, relations: { parent: parent.entryRef } } } } });
+      const phase = under(task('phase'), job);
+      const inside = under(task('inside'), phase);
+      expect(ids(planTriageListItemsV1({ rows: [job, phase, inside], pins: [], workflowSubjectOf: () => null,
+        removedKeys: [triageEntryRowKey(job.entryRef)],
+        tasks: { audience: 'everyone', isTask: () => true, hasSessions: () => false,
+          jobRowOf: key => key === triageEntryRowKey(job.entryRef) ? null : job } }))).toEqual(['phase']);
+    });
   });
   it('shows the source state even when the phase has a completed child tally', () => {
     const base = row('phase', { kindId: 'task', state: internalTaskStateV1('backlog') });

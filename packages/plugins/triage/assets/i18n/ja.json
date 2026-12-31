@@ -1222,6 +1222,8 @@
   "plugins.triage.tasks.job.insideReading": "中のタスクを読み込み中…",
   "plugins.triage.tasks.job.close": "閉じる",
   "plugins.triage.tasks.job.deleted": "「{name}」を削除しました",
+  "plugins.triage.tasks.job.deletedJobTasks.one": "中のタスクはリストに残ります。",
+  "plugins.triage.tasks.job.deletedJobTasks.other": "中の {count} 件のタスクはリストに残ります。",
   "plugins.triage.tasks.job.deletedTasks.one": "そのタスクは作業の直下に移りました。",
   "plugins.triage.tasks.job.deletedTasks.other": "{count}件のタスクは作業の直下に移りました。",
   "plugins.triage.tasks.job.notWaiting.one": "1件のタスクがこれを待たなくなりました。",

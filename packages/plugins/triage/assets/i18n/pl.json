@@ -1224,6 +1224,8 @@
   "plugins.triage.tasks.job.insideReading": "Odczytywanie zadań w środku…",
   "plugins.triage.tasks.job.close": "Zamknij",
   "plugins.triage.tasks.job.deleted": "Usunięto „{name}”",
+  "plugins.triage.tasks.job.deletedJobTasks.one": "Zadanie z niego zostaje na twojej liście.",
+  "plugins.triage.tasks.job.deletedJobTasks.other": "Zadania z niego ({count}) zostają na twojej liście.",
   "plugins.triage.tasks.job.deletedTasks.one": "Zadanie z tego etapu jest teraz bezpośrednio w pracy.",
   "plugins.triage.tasks.job.deletedTasks.other": "Zadania z tego etapu ({count}) są teraz bezpośrednio w pracy.",
   "plugins.triage.tasks.job.notWaiting.one": "Jedno zadanie już na to nie czeka.",

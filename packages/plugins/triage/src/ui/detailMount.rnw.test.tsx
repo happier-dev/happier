@@ -6697,6 +6697,7 @@ it.each(['same page', 'new page'] as const)('holds a whole job on the Tasks list
             : await openGraphPage(graph, 'other', { scope, holdDelete: true, subPath: destinations[0] });
         await measureFillRegion(1200);
         await list.findByRole('button', { name: 'Undo' });
+        await vi.waitFor(() => list.getByText('Its Task stays in your list.'));
         await vi.waitFor(() => list.getByText('Destination job'));
         expect(await list.queryByText('Existing job')).toBeUndefined();
         expect(deletedGraphRow(graph, 'other')).toHaveLength(0);
@@ -6939,7 +6940,7 @@ async function reachTasksAfterOwnDelete(graph: TaskGraphFixture, options: OwnDel
     return list;
 }
 
-it('hides a held job and its Tasks until Undo or deletion', async () => {
+it('hides a held job, keeps its Tasks in the list and folds them back on Undo', async () => {
     const graph = await graphFixture({ conflictOnDelete: false });
     try {
         const firstTask = { ...graph.readStored('old'), createdBy: graph.viewer.accountId };
@@ -6948,8 +6949,8 @@ it('hides a held job and its Tasks until Undo or deletion', async () => {
 
         const list = await reachTasksAfterOwnDelete(graph, { taskInventory: true });
         expect(await list.queryByRole('button', { name: 'Existing job' })).toBeUndefined();
-        expect(await list.queryByRole('button', { name: 'Existing task' })).toBeUndefined();
-        expect(await list.queryByRole('button', { name: 'Second task' })).toBeUndefined();
+        await list.findByRole('button', { name: 'Existing task' });
+        await list.findByRole('button', { name: 'Second task' });
 
         await pressGraphButton(list, 'Undo');
         await list.findByRole('button', { name: 'Existing job' });
@@ -6980,7 +6981,7 @@ it('keeps a pinned Task and a search result visible while their job deletion is 
             taskPin: { entryRef: graph.ref('old'), title: firstTask.title } });
         expect.soft(await list.queryByRole('button', { name: 'Existing task' }), 'pinned Task').toBeDefined();
         expect(await list.queryByRole('button', { name: 'Existing job' })).toBeUndefined();
-        expect(await list.queryByRole('button', { name: 'Searchable child' })).toBeUndefined();
+        await list.findByRole('button', { name: 'Searchable child' });
 
         await act(async () => {
             await list.updatePageLocation(buildTriageRouteSubPathV1({ ...TRIAGE_MY_TASKS_ROUTE_LENS_V1, query: 'Searchable' }));
@@ -7018,7 +7019,7 @@ it('keeps Try again after the Home refuses the arrived delete preview', async ()
     } finally { failedPreview.resolve(); await graph.kit.dispose(); }
 });
 
-it('keeps a deleted job hidden when the Tasks refresh fails', async () => {
+it('keeps a deleted job hidden and its Task in the list when the Tasks refresh fails', async () => {
     const graph = await graphFixture({ conflictOnDelete: false });
     const refresh = Promise.withResolvers<void>();
     const failedRefresh = vi.fn();
@@ -7037,7 +7038,7 @@ it('keeps a deleted job hidden when the Tasks refresh fails', async () => {
         await list.findByRole('button', { name: 'Destination job' });
         expect(deletedGraphRow(graph, 'other')).toHaveLength(1);
         expect(await list.queryByRole('button', { name: 'Existing job' })).toBeUndefined();
-        expect(await list.queryByRole('button', { name: 'Existing task' })).toBeUndefined();
+        await list.findByRole('button', { name: 'Existing task' });
     } finally { refresh.resolve(); await graph.kit.dispose(); }
 });
 

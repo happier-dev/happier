@@ -1222,6 +1222,8 @@
   "plugins.triage.tasks.job.insideReading": "Lettura delle attività al suo interno…",
   "plugins.triage.tasks.job.close": "Chiudi",
   "plugins.triage.tasks.job.deleted": "«{name}» è stata eliminata",
+  "plugins.triage.tasks.job.deletedJobTasks.one": "La sua attività resta nel tuo elenco.",
+  "plugins.triage.tasks.job.deletedJobTasks.other": "Le sue {count} attività restano nel tuo elenco.",
   "plugins.triage.tasks.job.deletedTasks.one": "La sua attività è direttamente nel lavoro.",
   "plugins.triage.tasks.job.deletedTasks.other": "Le sue {count} attività sono direttamente nel lavoro.",
   "plugins.triage.tasks.job.notWaiting.one": "Un’attività non la aspetta più.",

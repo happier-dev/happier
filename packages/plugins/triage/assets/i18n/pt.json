@@ -1222,6 +1222,8 @@
   "plugins.triage.tasks.job.insideReading": "A ler as tarefas no interior…",
   "plugins.triage.tasks.job.close": "Fechar",
   "plugins.triage.tasks.job.deleted": "“{name}” foi excluída",
+  "plugins.triage.tasks.job.deletedJobTasks.one": "A sua tarefa fica na sua lista.",
+  "plugins.triage.tasks.job.deletedJobTasks.other": "As suas {count} tarefas ficam na sua lista.",
   "plugins.triage.tasks.job.deletedTasks.one": "A sua tarefa está diretamente no trabalho.",
   "plugins.triage.tasks.job.deletedTasks.other": "As suas {count} tarefas estão diretamente no trabalho.",
   "plugins.triage.tasks.job.notWaiting.one": "Uma tarefa já não espera por ela.",

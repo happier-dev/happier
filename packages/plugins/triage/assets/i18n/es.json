@@ -1222,6 +1222,8 @@
   "plugins.triage.tasks.job.insideReading": "Leyendo las tareas de dentro…",
   "plugins.triage.tasks.job.close": "Cerrar",
   "plugins.triage.tasks.job.deleted": "«{name}» se eliminó",
+  "plugins.triage.tasks.job.deletedJobTasks.one": "Su tarea se queda en tu lista.",
+  "plugins.triage.tasks.job.deletedJobTasks.other": "Sus {count} tareas se quedan en tu lista.",
   "plugins.triage.tasks.job.deletedTasks.one": "Su tarea está directamente en el trabajo.",
   "plugins.triage.tasks.job.deletedTasks.other": "Sus {count} tareas están directamente en el trabajo.",
   "plugins.triage.tasks.job.notWaiting.one": "Una tarea ya no la espera.",

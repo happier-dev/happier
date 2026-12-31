@@ -3620,7 +3620,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
           )}
         />
       </TriageListPreviewBadges>
-      {openEntry === null && !creatingTask ? <TriageJobNoticePlacement notice={listDeletion.card} /> : null}
+      {openEntry === null && !creatingTask ? <TriageJobNoticePlacement over="list" notice={listDeletion.card} /> : null}
       </TriageListRowEnvironmentContext.Provider>
       </TriageHeaderPublicationContext.Provider>
       </TriageEntryPublicationContext.Provider>}

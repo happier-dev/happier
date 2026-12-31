@@ -1223,6 +1223,8 @@
   "plugins.triage.tasks.job.insideReading": "Reading the tasks inside…",
   "plugins.triage.tasks.job.close": "Close",
   "plugins.triage.tasks.job.deleted": "“{name}” is deleted",
+  "plugins.triage.tasks.job.deletedJobTasks.one": "Its Task stays in your list.",
+  "plugins.triage.tasks.job.deletedJobTasks.other": "Its {count} Tasks stay in your list.",
   "plugins.triage.tasks.job.deletedTasks.one": "Its Task stands directly in the job.",
   "plugins.triage.tasks.job.deletedTasks.other": "Its {count} Tasks stand directly in the job.",
   "plugins.triage.tasks.job.notWaiting.one": "One Task doesn’t wait for it any more.",
