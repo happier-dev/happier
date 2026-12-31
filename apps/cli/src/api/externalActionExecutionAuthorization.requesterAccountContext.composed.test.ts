@@ -736,7 +736,7 @@ it.each([
       backendId: 'codex', instructions: 'Read only', sessionId: null, depth: 0,
       retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response', status: 'running',
       startedAtMs: 1,
-    } } : { runId: 'live-run' } },
+    } } : { runId: 'live-run', callId: 'call', sidechainId: 'sidechain' } },
   });
   const machine = { kind: 'machine', machineId: 'alice-machine' } as const;
   const result = fromCli
@@ -801,7 +801,7 @@ it.each(['alice', 'bob'] as const)('starts a plain Review on $0’s exact Restri
   const credentials: StoredCredentials = { token: token(), credentialProvenance: 'stored_session', encryption: null };
   const target = await home('plain', events, { originalOwnAction: REVIEW_START_ACTION_ID_V1,
     custodianAccountId, machineAccessClass: 'restricted', sessionsWithoutSignIn: true, publishedMachineContent: true,
-    scopedInstallation: { opener: receiver.opener, installation: { ...receiver.installation, accessClass: 'restricted' } }, ownExecution: { ok: true, result: { runId: 'live-run' } },
+    scopedInstallation: { opener: receiver.opener, installation: { ...receiver.installation, accessClass: 'restricted' } }, ownExecution: { ok: true, result: { runId: 'live-run', callId: 'call', sidechainId: 'sidechain' } },
   });
   const result = await dispatchOriginalAccountAction({ actionId: REVIEW_START_ACTION_ID_V1, requestId: 'request-1', credentials,
     input: { target: { kind: 'detached' }, scope: 'repository', reviewers: [{ kind: 'engine', engineId: 'codex' }],
@@ -888,7 +888,7 @@ it.each(plainGuestStartActions.flatMap(actionId =>
         ? { status: 'listed', coverage: 'complete', rows }
         : url.pathname === `${PROJECT_TRUST_ROUTE_V1}/list` ? { rows: [] } : undefined,
     },
-    ownExecution: { ok: true, result: { runId: 'live-run' } },
+    ownExecution: { ok: true, result: { runId: 'live-run', callId: 'call', sidechainId: 'sidechain' } },
   });
   const machine = { kind: 'machine', machineId: 'alice-machine' } as const;
   const requestId = workflow ? '3dd1f1f0-6d5a-4f0c-9d62-0f3f7a1c2b3d' : 'request-1';
@@ -1742,6 +1742,7 @@ it('lets an own Workflow read, send to and stop its keyed Run on another Account
   const { EXECUTION_RUN_GET_ACTION_ID_V1, EXECUTION_RUN_SEND_ACTION_ID_V1, EXECUTION_RUN_STOP_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
   const { deriveScopedWorkProofKeyV1 } = await import('@happier-dev/protocol/crypto/keyDerivation');
   const { ExecutionRunHostBridge } = await import('@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge');
+  const { projectExecutionRunGetResponse } = await import('@/agent/runtime/bridges/executionRun/publicState');
   const { createRetainedRunRestartState } = await import('@/agent/runtime/bridges/executionRun/testkit/retainedRunRestartState.testkit');
   type ExecutionRunState = import('@/agent/runtime/bridges/executionRun/executionRunTypes').ExecutionRunState;
   const { createCliMachineActionTransport } = await import('@/session/actions/cliActionDeps/machineTransport');
@@ -1784,7 +1785,7 @@ it('lets an own Workflow read, send to and stop its keyed Run on another Account
         if (typeof actionInput.message === 'string') {
           return { ok: true, result: await manager.send(input.runId, { message: actionInput.message, admittedRun }) };
         }
-        return { ok: true, result: { run: { runId: admittedRun.runId, status: admittedRun.status } } };
+        return { ok: true, result: await projectExecutionRunGetResponse(admittedRun, {}, manager) };
       },
     });
     const ctx = { surface: 'agent' as const, authority: 'account_automation' as const, actionRequestId: 'request-1',
@@ -5804,7 +5805,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
     const pool = { service, groupId: 'pool' };
     const paths: string[] = [];
-    const execution = { ok: true, result: { runId: 'plain-run' } } as const;
+    const execution = { ok: true, result: { runId: 'plain-run', callId: 'call', sidechainId: 'sidechain' } } as const;
     const target = await home('plain', events, {
       custodianAccountId: 'alice', ownExecution: execution,
       teamPoolDiscovery: value => readSharedPoolDiscoveryFixture(value, service, choice === 'withdrawn'),
