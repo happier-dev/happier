@@ -13,6 +13,7 @@ import { readApprovalReferenceForConfirmation } from '@/components/approvals/app
 import { accountSecurityProjectionScopeKey, getLastKnownAccountSecurityProjection } from '@/components/settings/account/accountSecurityProjectionStore';
 import { accountErasureFailureNotice } from '@/components/settings/home/governance/homeGovernanceLabels';
 import { buildRoleCatalog } from '@/sync/domains/roles/roleCatalog';
+import { readMachineShareExecution } from '@/components/sharing/machines/machineShareTrust';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { storage } from '@/sync/domains/state/storageStore';
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
@@ -162,8 +163,8 @@ export function createActionConfirmationPresenter(accountContext: LazyActionAcco
     // A Machine-targeted Action names its paths the way that Machine's home reads them (`~/work/app`).
     const targetMachineId = input && typeof input === 'object' && typeof (input as { machineId?: unknown }).machineId === 'string'
       ? (input as { machineId: string }).machineId : null;
-    const homeDir = targetMachineId
-      ? resolveServerScopedMachine(storage.getState(), accountContext.serverId, targetMachineId)?.metadata?.homeDir?.trim() || null : null;
+    const targetMachine = targetMachineId ? resolveServerScopedMachine(storage.getState(), accountContext.serverId, targetMachineId) : null;
+    const homeDir = targetMachine?.metadata?.homeDir?.trim() || null;
     const formatPath = homeDir ? (path: string) => formatPathRelativeToHome(path, homeDir) : null;
     const removedAccountKey = actionId === ACCOUNT_SIGN_OUT_ACTION_ID_V1 ? readKeyRemovedHere(accountContext)
       : actionId === 'account.credentials.forgetAll' ? readRemovedAccountKey(await Promise.all(listServerProfiles().map(profile =>
@@ -183,7 +184,7 @@ export function createActionConfirmationPresenter(accountContext: LazyActionAcco
     const present = (reviewPreview: unknown) => presentActionApproval({ ...presentationInput,
       gatewayDestination: machine?.text || null,
       ...(isMachineAccessApproval(actionId) ? { machineAccessNames: { machine: reading.named ? reading.text : null,
-        principal: recipient?.named ? recipient.text : null } } : {}),
+        principal: recipient?.named ? recipient.text : null, execution: readMachineShareExecution(targetMachine) } } : {}),
       preview: reviewPreview, kind: 'confirmation', accountScope: accountContext, removedAccountKey, heldByProvider, providerKeyStays, subject: reading.named && !idInDetails ? reading.text : null, role, formatPath });
     const presentation = present(preview);
     const removalNotices: (string | null)[] = [removedWorkflow?.hasOpenLinkedPublication ? t('approvals.deletePublicLinkConsequence') : null];

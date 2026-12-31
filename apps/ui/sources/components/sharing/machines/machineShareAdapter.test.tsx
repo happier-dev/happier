@@ -1098,12 +1098,14 @@ describe('Machine sharing through the canonical controller and sheet', () => {
     });
 
     it.each([
-        { scenario: 'reduction', accountId: 'alice', isolated: true },
-        { scenario: 'widening', accountId: 'alice', isolated: true },
-        { scenario: 'new', accountId: 'alice', isolated: true },
-        { scenario: 'widening', accountId: 'alice', isolated: false },
-        { scenario: 'widening', accountId: 'cara', isolated: false },
-    ] as const)('confirms sharing exposure for $scenario by $accountId (isolation $isolated)', async ({ scenario, accountId, isolated }) => {
+        { scenario: 'reduction', accountId: 'alice', runAs: 'member' },
+        { scenario: 'widening', accountId: 'alice', runAs: 'member' },
+        { scenario: 'new', accountId: 'alice', runAs: 'member' },
+        { scenario: 'widening', accountId: 'alice', runAs: 'sharedAgent' },
+        { scenario: 'widening', accountId: 'alice', runAs: 'unknown' },
+        { scenario: 'widening', accountId: 'alice', runAs: 'daemon' },
+        { scenario: 'widening', accountId: 'cara', runAs: 'daemon' },
+    ] as const)('confirms sharing exposure once for $scenario by $accountId (agents run as $runAs)', async ({ scenario, accountId, runAs }) => {
         const { Modal } = await import('@/modal');
         vi.mocked(Modal.confirm).mockClear();
         vi.mocked(Modal.show).mockClear();
@@ -1133,9 +1135,11 @@ describe('Machine sharing through the canonical controller and sheet', () => {
             } });
         try {
             const scope = { serverId: home.homes.machine!.id, accountId };
-            const base = createMachineFixture({ id: 'machine' });
-            getStorage().getState().applyMachines([{ ...base, metadata: { ...base.metadata!, platform: 'linux', displayName: 'Devbox',
-                agentIsolation: isolated ? { enabled: true, memberProvisioning: 'linuxUsersV1' } : { enabled: false } } }], true, {
+            const base = createMachineFixture({ id: 'machine', isShared: accountId !== 'alice' });
+            getStorage().getState().applyMachines([{ ...base, metadata: { ...base.metadata!, platform: runAs === 'unknown' ? '' : 'linux', displayName: 'Devbox',
+                agentIsolation: runAs === 'member' ? { enabled: true, memberProvisioning: 'linuxUsersV1' } : { enabled: runAs === 'sharedAgent' } },
+                daemonState: { ...base.daemonState!, ...(runAs === 'member' || runAs === 'sharedAgent'
+                    ? { agentIsolation: { kind: 'effective', platform: 'linux', agentUser: 'happier-agent' } } : {}) } }], true, {
                 sourceServerId: scope.serverId, sourceAccountId: scope.accountId,
             });
             function Surface() {
@@ -1171,16 +1175,21 @@ describe('Machine sharing through the canonical controller and sheet', () => {
             expect(title).toBe('Share a machine');
             const reviewScreen = await renderScreen(React.createElement(review.component, { ...review.props, onClose: () => {} }));
             await vi.waitFor(() => expect(reviewScreen.getTextContent()).toContain('Devbox'));
+            const wholeCard = `${message}\n${reviewScreen.getTextContent()}`;
             await reviewScreen.unmount();
             expect(message).toContain('Bob');
             expect(message).toContain(t(level === 'admin' ? 'machines.sharing.manage' : 'machines.sharing.use'));
-            const trustLead = isolated ? 'machines.sharing.memberUsersLead'
-                : accountId === 'alice' ? 'machines.sharing.fallback.ownerLead' : 'machines.sharing.recipientTrustLead';
-            const trustDetail = isolated ? 'machines.sharing.memberUsersDetail'
-                : accountId === 'alice' ? 'machines.sharing.fallback.detail' : 'machines.sharing.fallback.lead';
-            expect(message).toContain(t(trustLead, { machine: 'Devbox' }));
-            expect(message).toContain(t(trustDetail, { machine: 'Devbox' }));
-            expect(message).not.toContain(t('machines.sharing.trustedOsLead', { machine: 'Devbox' }));
+            const [trustLead, trustDetail] = runAs === 'member' ? ['machines.sharing.memberUsersLead', 'machines.sharing.memberUsersDetail'] as const
+                : runAs === 'sharedAgent' ? ['machines.sharing.trustedOsLead', 'machines.sharing.trustedOsDetail'] as const
+                    : runAs === 'unknown' ? ['machines.sharing.recipientTrustLead', 'machineDetailPage.security.admin.isolationUnknown'] as const
+                        : accountId === 'alice' ? ['machines.sharing.fallback.ownerLead', 'machines.sharing.fallback.detail'] as const
+                            : ['machines.sharing.recipientTrustLead', 'machines.sharing.fallback.lead'] as const;
+            // The whole card says whom to trust once, and claims one shared Linux user only where that is how it runs.
+            for (const key of [trustLead, trustDetail]) expect(wholeCard.split(t(key, { machine: 'Devbox' }))).toHaveLength(2);
+            expect(wholeCard.split(t('machines.sharing.approval.share', { person: 'Bob', machine: 'Devbox' }))).toHaveLength(2);
+            if (runAs !== 'sharedAgent') for (const key of ['machines.sharing.trustedOsLead', 'machines.sharing.trustedOsDetail'] as const) {
+                expect(wholeCard).not.toContain(t(key, { machine: 'Devbox' }));
+            }
         } finally {
             getStorage().getState().applyMachines([], true, { sourceServerId: home.homes.machine!.id });
             await home.dispose();

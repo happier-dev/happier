@@ -31,7 +31,6 @@ import { presentSharePrincipal } from '../sharePrincipalPresentation';
 import { useShareViewerProfile } from '../useShareViewerProfile';
 import { useActiveHomeSettling } from '@/components/navigation/connectionStatus/HomeReachabilityGate';
 import { useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
-import { describeMachineShareTrust } from './machineShareTrust';
 import { isMachineShareAuthorityLoss, machineShareLevelLabel, presentMachineShareFailure } from './machineShareFailure';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { useTeamGroupNameProjectionDisplayNames } from '@/hooks/teams/useTeamGroupDisplayNames';
@@ -136,25 +135,25 @@ export function useMachineShareController(input: Readonly<{ machineId: string; m
     // machine, the person and the role it gives, so "Share a machine" is never a bare question.
     confirmUserAction.current = async ({ actionId, input, context, preview }) => {
         if (!scope) return false;
-        const presentation = presentActionApproval({ actionId, actionArgs: input, preview, kind: 'confirmation', subject: machineName });
         const grant = actionId === 'machines.access.grant.set' ? MachineAccessGrantSetInputV1Schema.safeParse(input) : null;
-        let message: string | null = null;
+        const principalName = grant?.success ? names.current.get(sessionAccessSubjectKey(grant.data.principal)) ?? null : null;
+        const { guestExecution, hostsHome } = trustRef.current;
+        const presentation = presentActionApproval({ actionId, actionArgs: input, preview, kind: 'confirmation', subject: machineName,
+            machineAccessNames: { machine: machineName, principal: principalName,
+                execution: { placement: guestExecution.placement, isolation: guestExecution.isolation, recipient: !isCustodian, hostsHome } } });
+        // The request's own description says what it allows and whom to trust; the card's body doesn't say it again.
+        let message = presentation.summary;
         // When a policy asks to confirm a member's own choice, it says what that choice means for their Account.
         if (grant?.success && grant.data.restrictSelf !== undefined) message = grant.data.restrictSelf
             ? t('machines.sharing.accessClass.restrictedForMeDetail', { machine: machineName })
             : t('machines.sharing.accessClass.firstUseBody', { machine: machineName,
                 owner: stateRef.current.response?.custodian.displayName || t('shareSheet.person') });
-        else if (grant?.success && grant.data.level) {
-            const trust = describeMachineShareTrust(trustRef.current.guestExecution.placement, !isCustodian, machineName,
-                trustRef.current.guestExecution.isolation, trustRef.current.hostsHome);
-            message = [[names.current.get(sessionAccessSubjectKey(grant.data.principal)) ?? t('shareSheet.person'), machineShareLevelLabel(grant.data.level),
-                ...(grant.data.accessClass ? [`${t('machines.sharing.accessClass.grantLabel')}: ${accessClassLabel(grant.data.accessClass)}`] : [])].join(' · '),
-                trust.lead, trust.detail].join('\n\n');
-        }
+        else if (grant?.success && grant.data.level) message = [
+            [principalName ?? t('shareSheet.person'), machineShareLevelLabel(grant.data.level)].join(' · '), message].filter(Boolean).join('\n\n');
         const { confirmActionReview } = await import('@/components/approvals/ActionConfirmationReview');
         return confirmActionReview({ actionId, actionArgs: input, preview,
             principalNames: new Map(names.current),
-            title: presentation.title ?? t('approvals.untitled'), summary: message,
+            title: presentation.title ?? t('approvals.untitled'), summary: message, summaryPlacement: 'host',
             confirmLabel: presentation.confirmLabel ?? t('approvals.approve'), irreversible: presentation.destructive === true,
             serverId: context.serverId ?? scope?.serverId, ...(context.signal ? { signal: context.signal } : {}) });
     };

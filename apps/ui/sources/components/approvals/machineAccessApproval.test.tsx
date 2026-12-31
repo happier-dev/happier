@@ -99,6 +99,39 @@ describe('machine sharing requests', () => {
         }
     });
 
+    it.each([
+        ['member', 'machines.sharing.memberUsersLead', 'machines.sharing.memberUsersDetail'],
+        ['sharedAgent', 'machines.sharing.trustedOsLead', 'machines.sharing.trustedOsDetail'],
+        ['unknown', 'machines.sharing.recipientTrustLead', 'machineDetailPage.security.admin.isolationUnknown'],
+    ] as const)('words whom to trust from how other people\'s work runs there (%s)', async (runAs, lead, detail) => {
+        const home = await harness.addHome({ name: 'Home', serverUrl: `https://share-trust-${runAs}.test`, accountId: 'viewer' });
+        harness.answer(home, 'POST /v1/session-access/principals/resolve', { body: { v: 1, principals: [recipients[0]!.resolved] } });
+        // Another device may never have read that Machine: its card then claims no shared user.
+        if (runAs !== 'unknown') {
+            const base = createMachineFixture({ id: namedMachineId, metadata: createMachineMetadataFixture({ displayName: 'Build runner', platform: 'linux',
+                agentIsolation: { enabled: true, ...(runAs === 'member' ? { memberProvisioning: 'linuxUsersV1' as const } : {}) } }) });
+            storage.getState().applyMachines([{ ...base, daemonState: { ...base.daemonState!,
+                agentIsolation: { kind: 'effective', platform: 'linux', agentUser: 'happier-agent' } } }], true, { sourceServerId: home });
+        }
+        const machine = runAs === 'unknown' ? t('machines.sharing.approval.unnamed.machine') : 'Build runner';
+        const target = { serverId: home, machineId: runAs === 'unknown' ? unnamedMachineId : namedMachineId };
+        for (const [actionId, title, actionArgs] of [
+            ['machines.access.grant.set', 'Share a machine', { ...target, principal: person, level: 'view' }],
+            ['machines.access.prepareKeys', 'Prepare secure machine access', target],
+        ] as const) {
+            const screen = await renderScreen(<ApprovalPreviewSummary preview={{ actionId, actionArgs, summary: `${title}.` }}
+                request={{ actionId, actionArgs, status: 'open' }} serverId={home} />);
+            try {
+                await vi.waitFor(() => {
+                    const text = screen.getTextContent();
+                    expect(text.split(t(lead, { machine }))).toHaveLength(2);
+                    expect(text.split(t(detail, { machine }))).toHaveLength(runAs === 'unknown' ? 1 : 2);
+                    expect(text.includes(t('machines.sharing.trustedOsDetail', { machine }))).toBe(runAs === 'sharedAgent');
+                });
+            } finally { await screen.unmount(); }
+        }
+    });
+
     it('never shows the stored Machine id while only the header of a share request is loaded', () => {
         expect(resolveApprovalRequestTitle({ storedTitle: storedShare('Share a machine', unnamedMachineId), actionId: 'machines.access.grant.set' }))
             .toMatchObject({ title: t('actionPresentation.title', { actionId: 'machines.access.grant.set', source: 'Share a machine', subject: null }), detail: null });

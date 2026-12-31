@@ -2,10 +2,11 @@ import { MachineAccessGrantRemoveInputV1Schema, MachineAccessGrantSetInputV1Sche
     MachineAccessPrepareKeysInputV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { describeApprovalActionFields, type ApprovalActionReference } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 
+import { describeMachineShareTrust, type MachineShareExecution } from '@/components/sharing/machines/machineShareTrust';
 import { t } from '@/text';
 
-/** Names a surface read for a sharing request; null while a name is unknown to this viewer. */
-export type MachineAccessApprovalNames = Readonly<{ machine: string | null; principal: string | null }>;
+/** What a surface read for a sharing request; null while a fact is unknown to this viewer. */
+export type MachineAccessApprovalNames = Readonly<{ machine: string | null; principal: string | null; execution: MachineShareExecution | null }>;
 
 type MachineAccessRequest = Readonly<{ actionId: string; actionArgs?: unknown }>;
 
@@ -40,8 +41,11 @@ export function describeMachineAccessApproval(request: MachineAccessRequest & Re
         if (!name) return t(`machines.sharing.approval.unnamed.${kind}`);
         return kind === 'account' ? name : t(`machines.sharing.approval.${kind}`, { name });
     };
-    const trust = [request.machineAccessNames?.machine ? t('machines.sharing.trustedOsLead', { machine }) : null,
-        t('machines.sharing.trustedOsDetail', { machine })].filter(Boolean).join(' ');
+    const execution = request.machineAccessNames?.execution;
+    const { lead, detail } = describeMachineShareTrust(execution?.placement ?? null, execution?.recipient ?? true, machine,
+        execution?.isolation, execution?.hostsHome);
+    // A Machine this device never read gets no statement about how work runs there.
+    const trust = execution ? `${lead} ${detail}` : lead;
     if (request.actionId === 'machines.access.grant.set') {
         const { data } = MachineAccessGrantSetInputV1Schema.safeParse(request.actionArgs);
         if (!data) return null;

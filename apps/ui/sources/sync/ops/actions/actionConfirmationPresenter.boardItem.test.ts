@@ -299,6 +299,28 @@ describe('Action confirmations', () => {
         } finally { account.dispose(); }
     });
 
+    it('words a sharing confirmation from how the Machine runs other people\'s work', async () => {
+        const serverId = await homes.addHome({ name: 'Sharing', serverUrl: 'https://share-press.example.test', accountId: 'alice' });
+        homes.answer(serverId, 'POST /v1/session-access/principals/resolve', { body: { v: 1, principals: [] } });
+        const base = createMachineFixture({ id: 'machine-shared' });
+        const { storage } = await import('@/sync/domains/state/storage');
+        storage.setState({ machineListByServerId: { [serverId]: [{ ...base, metadata: { ...base.metadata!, displayName: 'Build runner', platform: 'linux',
+            agentIsolation: { enabled: true, memberProvisioning: 'linuxUsersV1' } } }] }, machineListStatusByServerId: { [serverId]: 'idle' } });
+        const account = await captureLazyActionAccountContext(serverId);
+        try {
+            const present = createActionConfirmationPresenter(account);
+            for (const [actionId, input] of [
+                ['machines.access.grant.set', { serverId, machineId: base.id, principal: { kind: 'account', accountId: 'bob' }, level: 'view' }],
+                ['machines.access.prepareKeys', { serverId, machineId: base.id }],
+            ] as const) {
+                await present({ actionId, input, context: { surface: 'ui', serverId } });
+                const message = vi.mocked(Modal.confirm).mock.calls.at(-1)?.[1] ?? '';
+                expect(message).toContain(t('machines.sharing.memberUsersLead', { machine: 'Build runner' }));
+                expect(message).not.toContain(t('machines.sharing.trustedOsDetail', { machine: 'Build runner' }));
+            }
+        } finally { account.dispose(); }
+    });
+
     it('says that the button comes from another person', async () => {
         const serverId = await homes.addHome({ name: 'Board', serverUrl: 'https://board-press.example.test', accountId: 'alice' });
         const present = createActionConfirmationPresenter({ serverId, accountId: 'alice', assertCurrent: () => {} } as Parameters<typeof createActionConfirmationPresenter>[0]);

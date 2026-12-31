@@ -580,8 +580,8 @@ export function presentSessionSpawnNewAgentIsolationFailure(
         ? result.launchError?.pluginCodeRefusal?.remedy ?? result.launchError?.agentIsolationRefusal?.remedy : undefined;
     if (!remedy) return false;
     const message = resolveSessionSpawnNewResultFailureMessage(result, requestId);
-    if (remedy.kind === 'ask_machine_manager') alert(t('common.error'), message);
-    else alert(t('common.error'), message, [
+    if (remedy.kind === 'ask_machine_manager') alert(t('session.startFailure.title'), message);
+    else alert(t('session.startFailure.title'), message, [
         { text: t('machineDetailPage.subPages.security'), onPress: () => navigate(machinePageHref({
             door: 'rail', target: remedy.target, tab: { id: 'security' },
         })) },
