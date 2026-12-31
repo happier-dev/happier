@@ -23,8 +23,9 @@ it('returns a Session command tied to the pending computer approval and retains 
     controller: { machineId: 'controller', installationId: 'installation' }, teamAcquireDelegated: true,
   } } });
   let output = '';
-  vi.spyOn(process.stdout, 'write').mockImplementation((chunk, callback) => {
+  vi.spyOn(process.stdout, 'write').mockImplementation((chunk, ...args) => {
     output += String(chunk);
+    const callback = args.find(argument => typeof argument === 'function');
     if (typeof callback === 'function') callback();
     return true;
   });
@@ -37,7 +38,10 @@ it('returns a Session command tied to the pending computer approval and retains 
       agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
       directory: { kind: 'path', path: '/workspace' }, sessionPlacement: placement,
     },
-    requestId, managedSelection: null, explicitHome: true, json: true, getServerProfile: async () => null, executeAcquire,
+    requestId, managedSelection: null, explicitHome: true, json: true, getServerProfile: async () => ({
+      id: 'profile', name: 'Profile', serverUrl: 'https://home.test', webappUrl: '',
+      createdAt: 0, updatedAt: 0, lastUsedAt: 0,
+    }), executeAcquire,
   })).resolves.toBe(true);
   const envelope = JSON.parse(output);
   expect(envelope).toMatchObject({ ok: true, data: { kind: 'approval_request_created', artifactId: 'computer-approval',

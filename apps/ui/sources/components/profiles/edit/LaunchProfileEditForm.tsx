@@ -6,7 +6,7 @@ import { ProfileEditForm, type ProfileEditFormProps } from './ProfileEditForm';
 import { SlimProfileEditForm, type AcknowledgePresetSave, type SlimProfileEditFormProps } from './SlimProfileEditForm';
 
 export type LaunchProfileEditFormProps = Omit<ProfileEditFormProps, 'profile' | 'onSave' | 'header'>
-    & Pick<SlimProfileEditFormProps, 'scope' | 'folderChanged' | 'sourcePresetName' | 'teamId' | 'createsTeamPreset' | 'addressed'> & Readonly<{
+    & Pick<SlimProfileEditFormProps, 'scope' | 'folderChanged' | 'sourcePresetName' | 'teamId' | 'createsTeamPreset' | 'addressed' | 'isDraft'> & Readonly<{
     profile: AiLaunchProfile;
     onSave: (profile: AiLaunchProfile, secretBindings?: ProfileRecordV1['secretBindings'],
         acknowledge?: AcknowledgePresetSave) => boolean | Promise<boolean>;
