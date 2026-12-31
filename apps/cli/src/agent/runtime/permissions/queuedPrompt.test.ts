@@ -4,6 +4,7 @@ import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
 import { claimedPendingInputOriginal, nativePendingVerifiedPresentWriter } from '@/api/types';
 import { prepareSessionInputForProviderDispatch } from '@/agent/runtime/turns/prepareSessionInputForProviderDispatch';
 import { parseSpecialCommand } from '@/cli/parsers/specialCommands';
+import { resolveSessionFollowTurnEventV1, SessionFollowInputV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import { formatFileReviewNoteV1 } from '@happier-dev/protocol/messages/structured/fileReviewNoteV1';
 import { deriveSessionInputActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 
@@ -139,9 +140,15 @@ describe('combinePermissionModeQueuedPrompts', () => {
     expect(canRetainCollectedSessionMessage(first, queuedPrompt('next', nextCause), [first])).toBe(true);
   });
 
+  const reportDelivery = (delivery: 'wake' | 'next_turn') => {
+    const sourceTurn = { id: 'report-turn', status: 'completed' } as const;
+    return SessionFollowInputV1Schema.parse({ v: 1, delivery,
+      original: { sourceSessionId: 'helper', sourceTurn }, event: resolveSessionFollowTurnEventV1(sourceTurn) });
+  };
+
   it('keeps helper reports with the owner message and a person message after their own agent reports', () => {
     const owner = deriveCause('owner', 'owner');
-    const report = [{ localInputId: 'report', userMessageSeq: 2, delivery: { delivery: 'next_turn' as const } }];
+    const report = [{ localInputId: 'report', userMessageSeq: 2, delivery: reportDelivery('next_turn') }];
     const ownerPrompt = queuedPrompt('owner', owner);
     const reportPrompt = queuedPrompt('report', undefined, report);
     expect(canRetainCollectedSessionMessage(reportPrompt, ownerPrompt, [reportPrompt])).toBe(true);
@@ -163,7 +170,7 @@ describe('combinePermissionModeQueuedPrompts', () => {
       origin: null, inputAdmissionReceipt: { v: 1, issuer: 'authenticatedMachine' } });
     expect(reportCause).toMatchObject({ requester: null });
     const report = queuedPrompt('report', reportCause, [{ localInputId: 'report', userMessageSeq: 2,
-      delivery: { delivery: 'wake' as const } }] as unknown as PermissionModeQueuedPrompt['followDeliveries']);
+      delivery: reportDelivery('wake') }]);
     queue.pushIsolate(queuedPrompt('guest', guestCause).message, mode);
     queue.pushIsolate({ ...report.message, nobodyTyped: true }, mode);
     queue.pushIsolate(queuedPrompt('owner', deriveCause('owner', 'owner')).message, mode);
@@ -185,7 +192,7 @@ describe('combinePermissionModeQueuedPrompts', () => {
       { text: 'open', localId: 'open' },
       [],
       [{ text: '', localId: 'report', pendingClaimUpdatedAt: 42, followDeliveries: [{
-        localInputId: 'report', userMessageSeq: null, delivery: { delivery: 'next_turn' as const },
+        localInputId: 'report', userMessageSeq: null, delivery: reportDelivery('next_turn'),
       }] }],
     );
     expect(combined.collectedSessionMessages).toEqual([{ kind: 'follow', localId: 'report', userMessageSeq: null, claimUpdatedAt: 42 }]);

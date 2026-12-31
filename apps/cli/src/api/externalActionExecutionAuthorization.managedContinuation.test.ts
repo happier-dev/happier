@@ -50,7 +50,7 @@ import { ApiMachineClient } from '@/api/apiMachine';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { authorizeMachineRpcRequest, verifyMachineRpcAdmissionCurrent } from '@/api/machine/machineRpcAuthorization';
 import { prepareInstalledRequesterAccountActionContext, prepareRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
-import { openManagedCreationActionCodecV1, sealManagedCreationActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { openManagedCreationActionCodecV1, sealManagedCreationActionCodecV1, type ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { AccountSettingsSchema } from '@happier-dev/protocol';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
@@ -608,7 +608,7 @@ describe('managed continuation through the ordinary public Action transport', ()
         const parent = { ...root, binding: { ...root.binding, custodianAccountId: 'company', accountEncryptionMode: 'plain' as const } };
         const target = { kind: 'machine' as const, machineId: 'guest' };
         const decision = { status: 'available', value: { afterMinutes: null }, source: 'member', lock: null, groupConflict: false } as const;
-        const received: ReturnType<typeof openManagedCreationActionCodecV1>[] = [];
+        const received: (ExternalActionRequesterInvocationV1 | undefined)[] = [];
         vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
             if (url.endsWith('/controller/context')) return {
                 status: 200,
@@ -625,14 +625,14 @@ describe('managed continuation through the ordinary public Action transport', ()
             } });
             received.push(openManagedCreationActionCodecV1({ authorization, envelope, machineId: target.machineId,
                 installationId: 'guest-installation', serverIdentityId: 'srv_home',
-                installationXWing: installationXWingFixture(keyPair.secretKey), includeInvocation: true }));
+                installationXWing: installationXWingFixture(keyPair.secretKey), includeInvocation: true })?.invocation);
             return { status: 409, data: { code: 'action_not_admitted', requestId: 'creation' } };
         });
         await dispatchManagedSessionStart({ input, continuation, authorization: parent,
             invocation: { caller: { kind: 'host' }, surface: 'ui', authority: 'present_user',
                 sessionCreationDefaults: { context: {}, authoredChoices: {}, sessionMessageCollect: decision } },
             installationId: 'installation', privateKey: keyPair.secretKey, serverHttpBaseUrl: 'https://home.example' });
-        expect(received[0]?.invocation?.sessionCreationDefaults).toEqual({
+        expect(received[0]?.sessionCreationDefaults).toEqual({
             context: {}, authoredChoices: {}, sessionMessageCollect: decision,
         });
     });

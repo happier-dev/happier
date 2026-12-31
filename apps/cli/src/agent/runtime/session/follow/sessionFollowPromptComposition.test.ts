@@ -5,6 +5,7 @@ import { resolveSessionFollowSelectedDeliveryV1 } from '@happier-dev/protocol/se
 import { projectSessionFollowFrontierFromSourceV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowFrontierV1';
 import { SessionFollowSourceProjectionResponseV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceProjectionV1';
 import { claimedPendingInputOriginal } from '@/api/types';
+import type { ApiSessionClient } from '@/api/session/sessionClient';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { createProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/createHandler';
@@ -27,7 +28,7 @@ import { normalizeInteractionTransientQuestionsV1, toStructuredQuestionPermissio
 import { deriveSessionInputActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 
 async function runCollectedTurns(
-  session: ReturnType<typeof createMutableApiSessionClientFixture>,
+  session: ApiSessionClient,
   queue: MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>,
   reconciler: ReturnType<typeof createSessionFollowContextReconciler>,
   pendingIds: readonly string[],

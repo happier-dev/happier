@@ -2444,15 +2444,16 @@ describe('captured Account Action response decoding', () => {
             const { sealOwnResourceDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
             const { DiscussionMessageV1Schema, DiscussionSummaryV1Schema } = await import('@happier-dev/protocol/discussions/models');
             const { createDiscussionStoredContentCodec } = await import('./discussions/discussionActions');
-            const codec = createDiscussionStoredContentCodec({ mode: 'e2ee', dataKey: discussionKey, dataEncryptionKey: null });
+            const dataEncryptionKey = encodeBase64(await sealOwnResourceDataKeyEnvelopeV1({ purpose: 'discussion',
+                contentRoot: deriveAccountContentRootV2(requesterSecret), dataKey: discussionKey, randomBytes: getRandomBytes }), 'base64');
+            const codec = createDiscussionStoredContentCodec({ mode: 'e2ee', dataKey: discussionKey, dataEncryptionKey });
             const { discussionId: _discussionId, content: _content, mentionedAccountIds: _mentions, ...latestMessage } = DiscussionMessageV1Schema.parse({
                 id: 'question', discussionId: reviewer.discussionId, localId: 'question', seq: 1, authorAccountId: captured.accountId,
                 accountActor: { v: 1, accountId: captured.accountId, profile: null }, producerV1: null,
                 content: await codec.seal({ v: 1, parts: [{ t: 'text', text: 'Please review.' }] }), mentionedAccountIds: [], createdAt: 1 });
             homes.answer(serverId, `/v1/discussions/${reviewer.discussionId}`, { body: { discussion: DiscussionSummaryV1Schema.parse({
                 id: reviewer.discussionId, ownerAccountId: captured.accountId, encryptionMode: 'e2ee', anchor: null, access: 'owner', keyReadiness: true,
-                dataEncryptionKey: encodeBase64(await sealOwnResourceDataKeyEnvelopeV1({ purpose: 'discussion', contentRoot: deriveAccountContentRootV2(requesterSecret),
-                    dataKey: discussionKey, randomBytes: getRandomBytes }), 'base64'), creationLocalId: 'create',
+                dataEncryptionKey, creationLocalId: 'create',
                 titleContent: await codec.seal({ v: 1, title: 'Review', ...(caller === 'a Discussion from before its id was sealed' ? {}
                     : { discussionId: refusedReviewer ? 'another-discussion' : reviewer.discussionId }) }),
                 latestMessage, messageSeq: 1, lastReadSeq: 1, unreadCount: 0, unreadMentionCount: 0, recentAuthorAccountIds: [captured.accountId], archivedAt: null,

@@ -19,9 +19,10 @@ import {
 describe('SpawnDaemonSessionRequestSchema', () => {
   it.each([5, null])('carries the receiving Session collection setting %j only at birth', (afterMinutes) => {
     const request = { directory: '/workspace', sessionMessageCollect: { afterMinutes } };
-    const admitted = pickDefinedSpawnSessionOptions(SpawnDaemonSessionRequestSchema.parse(request));
+    const parsed = SpawnDaemonSessionRequestSchema.parse(request);
+    const admitted = pickDefinedSpawnSessionOptions(parsed);
     expect(admitted.sessionMessageCollect).toEqual({ afterMinutes });
-    expect(omitLaunchScopedSpawnOptions(admitted)).not.toHaveProperty('sessionMessageCollect');
+    expect(omitLaunchScopedSpawnOptions({ ...admitted, directory: parsed.directory })).not.toHaveProperty('sessionMessageCollect');
     expect(SpawnDaemonSessionRequestSchema.safeParse({
       ...request,
       existingSessionId: 'earlier-session',

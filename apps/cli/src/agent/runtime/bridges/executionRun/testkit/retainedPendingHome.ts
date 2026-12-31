@@ -233,7 +233,9 @@ export function createRetainedPendingHome(options: Readonly<{
       if (event === SESSION_PENDING_EXECUTION_RUN_BLOCK_EVENT_V2) {
         const request = SessionPendingExecutionRunBlockRequestV2Schema.parse(raw);
         assertSession(request.sessionId);
-        const state = target(request.recipient.runId);
+        if (request.recipient.kind !== 'execution_run') throw new Error('Expected an execution Run recipient');
+        const { runId } = request.recipient;
+        const state = target(runId);
         const row = state.rows.find(input => input.localId === request.localId);
         if (request.reason === 'preparation_pending') {
           const result = !row ? { ok: false as const, error: 'not-found' as const }
@@ -244,7 +246,7 @@ export function createRetainedPendingHome(options: Readonly<{
           if (result.ok && result.didUpdate) {
             state.claimed = undefined;
             state.claimedAction = undefined;
-            options.onEnqueued(request.recipient.runId, ++state.version);
+            options.onEnqueued(runId, ++state.version);
           }
           return SessionPendingExecutionRunBlockResponseV2Schema.parse({ v: 2, recipient: request.recipient,
             localId: request.localId, result: { ...result, ...(result.ok ? {

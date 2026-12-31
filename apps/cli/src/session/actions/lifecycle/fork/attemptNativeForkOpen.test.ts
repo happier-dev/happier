@@ -394,7 +394,7 @@ describe('attemptNativeForkOpen', () => {
             credentials,
             ...(hasAdmittedSettingsCustody ? { birthContext: {
                 requesterSettings: createInvocationSavedSecretOperationContextV1({
-                    credentials, serverHttpBaseUrl: resolveServerHttpBaseUrl(), isCurrent: async () => true,
+                    credentials, snapshot: null, serverHttpBaseUrl: resolveServerHttpBaseUrl(), isCurrent: async () => true,
                 }),
             } } : {}),
             parentSessionId: 'host-parent',
