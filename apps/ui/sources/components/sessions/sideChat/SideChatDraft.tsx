@@ -33,9 +33,10 @@ export function SideChatDraft(props: Readonly<{
     // draft keeps the subject it was made from.
     const contextReader = useOptionalCurrentUiContextReader();
     const keepsOwnSubject = !recordPin && props.params?.draftId !== undefined;
-    const readSubject = React.useCallback(() => keepsOwnSubject ? null
-        : contextReader?.readCurrentUiContext(recordPin, scope)?.entity?.label ?? null, [contextReader, keepsOwnSubject, recordPin, scope]);
-    const subject = React.useSyncExternalStore(contextReader?.subscribe ?? noSubjectSubscription, readSubject, noSubject);
+    const subjectReader = props.withdrawn || keepsOwnSubject ? null : contextReader;
+    const readSubject = React.useCallback(() =>
+        subjectReader?.readCurrentUiContext(recordPin, scope)?.entity?.label ?? null, [subjectReader, recordPin, scope]);
+    const subject = React.useSyncExternalStore(subjectReader?.subscribe ?? noSubjectSubscription, readSubject, noSubject);
     const initial = React.useMemo(() => ({
         spawnServerId: scope.serverId, ...props.params, draftServerId: scope.serverId, draftAccountId: scope.accountId,
     }), [props.params, scope]);
