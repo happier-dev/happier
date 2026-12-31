@@ -277,6 +277,22 @@ describe('An Artifact opened at the version its link names', () => {
         await screen.unmount();
     });
 
+    it.each([
+        ['a returned result', { returns: { earlier: 'maker', later: 'maker' }, canAccept: true }, true],
+        ['a Document somebody may only read', { access: 'view' }, false],
+    ] as const)('goes to the newest version of %s in the same place', async (_what, of, accepts) => {
+        const { screen } = await openVersion({ v2: 'Two customers replied.', v3: 'Nine customers replied.', ownTitle: true,
+            acceptance: { 2: { acceptedAt: 12_345 }, 3: null }, ...of });
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Two customers replied.'));
+        await screen.pressByTestIdAsync('artifact:viewLatest');
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Nine customers replied.'));
+        expect(screen.findByTestId('artifact:earlierVersion')).toBeNull();
+        expect(screen.findByTestId('artifact:version')).not.toBeNull();
+        expect(screen.findByTestId('artifact:accept') !== null).toBe(accepts);
+        expect(navigation.push).not.toHaveBeenCalled();
+        await screen.unmount();
+    });
+
     it('shows the version chosen in its head in the same place', async () => {
         const { screen } = await openVersion({ v2: 'Two customers replied.', v3: 'Nine customers replied.', ownTitle: true });
         await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Two customers replied.'));

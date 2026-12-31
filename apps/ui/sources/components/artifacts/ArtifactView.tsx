@@ -54,7 +54,7 @@ import { artifactKindFact, artifactKindLabel } from './artifactKindPresentation'
 import { presentLockedArtifact } from './presentLockedArtifact';
 import { ArtifactFileProvenance, ArtifactProvenanceLabel, readArtifactProvenanceFallback, type ArtifactFileProvenanceAddress } from './ArtifactProvenance';
 import { useArtifactAudience } from './useArtifactAudience';
-import { useArtifactOperations } from './useArtifactOperations';
+import { readArtifactOperationCapabilities, useArtifactOperations } from './useArtifactOperations';
 import { useArtifactNetworkEditor } from './useArtifactNetworkEditor';
 import { isArtifactKindRefused, readArtifactKindRefusalHeader, useArtifactBody } from './useArtifactBody';
 import { ArtifactBodyActionsProvider, useArtifactBodyActionsHost, type ArtifactBodyActions } from './artifactBodyActions';
@@ -195,14 +195,18 @@ function ArtifactVersionView(props: React.ComponentProps<typeof ArtifactView> & 
     const read = useArtifactVersion(props.artifactId, props.bodyVersion, props.lifetime);
     const router = useRouter();
     const latestHref = artifactViewRoute(props.artifactId, { serverId: read.lifetime?.scope.serverId });
-    // A pane shows it in the same place; a page keeps the earlier version for Back.
     const latestVersion = read.latest?.bodyVersion;
     const { onOpened } = props;
     const latest = read.latest;
     React.useEffect(() => { if (latest) onOpened?.(latest); }, [latest, onOpened]);
+    const shown = read.result?.artifact ?? latest;
+    // A result stays one: its newest version opens in the same place, as its version menu does. Any other Document's page
+    // leads to the page it is edited on, except for a reader, who would find less there than here.
+    const staysHere = props.presentation === 'pane'
+        || shown !== null && (readReturnedMark(shown) !== null || !readArtifactOperationCapabilities(latest).canEdit);
     const viewLatest = () => {
-        if (props.presentation === 'page') router.push(latestHref as never);
-        else if (props.onChooseVersion && latestVersion !== undefined) props.onChooseVersion(latestVersion);
+        if (staysHere && props.onChooseVersion && latestVersion !== undefined) props.onChooseVersion(latestVersion);
+        else if (props.presentation === 'page') router.push(latestHref as never);
         else router.pushRetainingCurrent(latestHref as never);
     };
     const opened = read.latest?.isDecrypted ? read.latest : null;
@@ -225,6 +229,12 @@ function ArtifactVersionView(props: React.ComponentProps<typeof ArtifactView> & 
     return <ArtifactDocumentView {...props} artifact={null} pressed={props.artifact} body={read} latestVersion={latestVersion}
         earlier={read.latest?.bodyVersion !== undefined && read.latest.bodyVersion > props.bodyVersion
             ? { latest: read.latest, bodyVersion: props.bodyVersion, onViewLatest: viewLatest } : null} />;
+}
+
+/** Marks work that came back: whose it is, and when. Null for any other Document. */
+function readReturnedMark(artifact: DecryptedArtifact) {
+    const header = artifact.rawHeader ?? artifact.header;
+    return header == null ? null : readArtifactReturnedV1(header);
 }
 
 /** A newer version exists than the one that is open. */
@@ -504,8 +514,7 @@ function readFacts(artifact: DecryptedArtifact, collaboration: DocCollaboration 
         ? { key: 'version', text: t('artifacts.browser.facts.version', { n: collaboration.version }), icon: kind.icon }
         : { key: 'kind', text: fileFacts ?? kind.label, icon: kind.icon };
     // A page snapshot is dated by what it shows, not by when it was filed.
-    const header = artifact.rawHeader ?? artifact.header;
-    const returned = header == null ? null : readArtifactReturnedV1(header);
+    const returned = readReturnedMark(artifact);
     const snapshotAt = returned?.by.kind === 'account' && returned.source ? returned.at : null;
     // Open suggestions on the version being read, beside it (lab K1-A "Revision 14 · 1 suggestion"). Pressing it
     // shows the suggestion with Accept and Decline: beside its passage, or on a phone, its thread.
@@ -550,7 +559,7 @@ function ArtifactProvenanceChip(props: ArtifactFactsProps & Readonly<{ dated?: b
     const provenance = readArtifactProvenance(props.artifact);
     const header = props.artifact.rawHeader ?? props.artifact.header;
     // What an agent gave back says whose work it is, whatever kind of file it is and wherever it lay.
-    const returned = header == null ? null : readArtifactReturnedV1(header);
+    const returned = readReturnedMark(props.artifact);
     // Bundled HTML publications can name a directory in the same source envelope.
     if (provenance && returned === null && header?.mime !== ARTIFACT_HTML_BUNDLE_MIME_V1) {
         return <ArtifactFileProvenance provenance={provenance} createdAt={props.artifact.createdAt}
