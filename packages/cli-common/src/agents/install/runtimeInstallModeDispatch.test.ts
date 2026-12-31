@@ -7,6 +7,7 @@ import type { AgentCliInstallPlan } from '../install.js';
 import type { RuntimeInstallLifecycleContext } from './runtimeInstallLifecycleContext.js';
 
 const runtimeSpec = getAgentCliRuntimeSpec('codex')!;
+const missingCommand = 'definitely-not-a-command-for-cli-common-tests';
 
 const plan: AgentCliInstallPlan = {
     agentId: runtimeSpec.id,
@@ -16,7 +17,7 @@ const plan: AgentCliInstallPlan = {
     docsUrl: runtimeSpec.docsUrl ?? null,
     commands: [
         {
-            cmd: 'definitely-not-a-command-for-cli-common-tests',
+            cmd: missingCommand,
             args: [],
             requiresAdmin: false,
             note: null,
@@ -37,21 +38,21 @@ const lifecycleContext: RuntimeInstallLifecycleContext = {
 
 describe('runRuntimeInstallModeDispatch', () => {
     it('returns the vendor recipe failure result for a missing command', async () => {
-        await expect(
-            runRuntimeInstallModeDispatch({
-                runtimeSpec,
-                plan,
-                env: { PATH: '' },
-                lifecycleContext,
-                acceptResolvedAfterFailure: true,
-                deps: {},
-            }),
-        ).resolves.toEqual({
-            ok: false,
+        const { plan: returnedPlan, logPath, ...failure } = await runRuntimeInstallModeDispatch({
+            runtimeSpec,
             plan,
-            logPath: lifecycleContext.logPath,
-            errorCode: 'command-not-found',
-            errorMessage: 'Command not found: definitely-not-a-command-for-cli-common-tests',
+            env: { PATH: '' },
+            lifecycleContext,
+            acceptResolvedAfterFailure: true,
+            deps: {},
         });
+        expect(returnedPlan).toEqual(plan);
+        expect(logPath).toBe(lifecycleContext.logPath);
+        expect(failure).toEqual({
+            ok: false,
+            errorCode: 'command-not-found',
+            errorMessage: expect.stringMatching(/\S/),
+        });
+        expect(JSON.stringify(failure)).not.toContain(missingCommand);
     });
 });
