@@ -432,7 +432,7 @@ type EngineSessionConversation = EngineConversation & {
   readMetadata(): Metadata | null;
   stopSession(): Promise<unknown>;
   stopNativeSubagent(toolId: string): Promise<ReturnType<typeof NativeSubagentControlResultV1Schema.parse>>;
-  readSessionClient(): import('@/mcp/startHappyServer').HappyMcpSessionClient;
+  readSessionClient(): ApiSessionClient & import('@/mcp/startHappyServer').HappyMcpSessionClient;
   readMetadataWrites(): readonly (Metadata | null)[];
   endRuntime(): Promise<void>;
   readTranscriptSources: EngineConversation['readAppTranscriptSources'];
@@ -609,7 +609,10 @@ export async function openSession(
         sessionId: fixtureSessionId, workingDirectory: engine.cwd, provider, request,
         enqueueAgent: write, enqueueUser: write, clearAssistantSnapshot: () => {},
       }),
-      reconcileSessionInputForProviderDispatch: async () => 'admitted', onUserMessage: next => { receive = next; } } });
+      reconcileSessionInputForProviderDispatch: async ({ localId }) =>
+        [...closedTranscript, ...written].some(row => row instanceof EngineAppInputRow && row.localId === localId)
+          ? 'admitted' : 'outcomeUnknown',
+      onUserMessage: next => { receive = next; } } });
   if (engine.onAgentState) {
     const updateAgentState = session.updateAgentState.bind(session);
     vi.spyOn(session, 'updateAgentState').mockImplementation(updater => updateAgentState(state => {
@@ -921,7 +924,7 @@ export async function openSession(
         const witness = operations.readActiveTurnAdmissionWitness?.();
         return witness ? { ...witness, agentStartCaller: { kind: 'session' as const, sessionId: session.sessionId, starterDepth: 0, turnDepth: 0 } } : null;
       },
-    }) as import('@/mcp/startHappyServer').HappyMcpSessionClient,
+    }) as ApiSessionClient & import('@/mcp/startHappyServer').HappyMcpSessionClient,
     readMetadataWrites: () => metadataWrites.slice(),
     endRuntime: () => close({ kind: 'exit', code: 0 }),
     readRefusals: () => [...refused.values()],

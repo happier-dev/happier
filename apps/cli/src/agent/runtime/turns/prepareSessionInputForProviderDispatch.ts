@@ -17,7 +17,7 @@ import { logger } from '@/ui/logger';
 import { projectNativeAgentSessionHostServiceError } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionBoundaryError';
 import { renderRunFollowNotice } from '@/agent/runtime/session/follow/sessionFollowNotice';
 import { claimedPendingInputOriginal } from '@/api/types';
-import { normalizePermissionModeQueuedPromptLocalIds, type PermissionModeQueuedPrompt } from '@/agent/runtime/permissions/queuedPrompt';
+import { normalizePermissionModeQueuedPromptLocalIds, type PermissionModeQueuedPrompt, type PermissionModeQueuedPromptMode } from '@/agent/runtime/permissions/queuedPrompt';
 import { SessionInputDispatchAdmissionError } from '@/api/session/sessionInputDispatchAdmissionError';
 import type { SessionClientInteractionApi } from '@/api/session/client/transport/sessionClientInteractionApi';
 import { isAbortLikeError } from '@/agent/runtime/lifecycle/classifyAbortLikeError';
@@ -264,6 +264,7 @@ export function renderSessionInputProviderPrompt(input: SessionInputProviderProm
 /** The shared final host preparation boundary for normal input and in-flight steer. */
 export async function prepareSessionInputForProviderDispatch(input: Readonly<{
   prompt: PermissionModeQueuedPrompt;
+  mode?: Pick<PermissionModeQueuedPromptMode, 'providerPromptAlreadyResolved'>;
   transformedUserText: string;
   providerNativeCommand: boolean;
   signal: AbortSignal;
@@ -314,13 +315,18 @@ export async function prepareSessionInputForProviderDispatch(input: Readonly<{
     }
     catch { logger.debug('[Usage composition] Session detail retention unavailable'); }
   };
+  // The host queues Plan continuation from the running turn's admission. Its
+  // synthetic input ID has no Pending original and its requester is already resolved.
+  const reusesTurnAdmission = input.mode?.providerPromptAlreadyResolved === true && !input.prompt.hostContextOnly;
   return {
+    reusesTurnAdmission,
     async assertAdmission(): Promise<boolean> {
       // Context-only input has its own host admission boundary. Every durable
       // protected input must re-enter Pending after arbitrary-duration prompt
       // preparation: materialization into the local queue is custody, not a
       // grant to dispatch an input that has since been discarded.
-      if (input.prompt.hostContextOnly || (!input.prompt.discussionAddressing && !input.prompt.causalPermissionAuthority)) return true;
+      if (reusesTurnAdmission || input.prompt.hostContextOnly
+        || (!input.prompt.discussionAddressing && !input.prompt.causalPermissionAuthority)) return true;
       const reconcile = services?.reconcileSessionInputForProviderDispatch;
       const localIds = normalizePermissionModeQueuedPromptLocalIds(input.prompt);
       if (!reconcile || localIds.length === 0) throw new SessionInputDispatchAdmissionError('outcomeUnknown');

@@ -130,6 +130,7 @@ export async function createProtectedFirstInputHomeHarness({ artifactPublication
             deliverSocketReply?: (packet: SessionSocketReply) => unknown | Promise<unknown>;
             sealedStart?: true | 'terminal';
             encrypted?: boolean;
+            advertiseHomeIdentity?: boolean;
             loopbackHomeUrl?: string;
             metadata?: Partial<Metadata>;
             detailRateLimit?: Readonly<{ max: number; window: string }>;
@@ -581,10 +582,13 @@ export async function createProtectedFirstInputHomeHarness({ artifactPublication
                 if (!priorGet) throw new Error(`Unexpected Pending GET ${pathname}`);
                 return await priorGet(url, ...args);
             });
+            const advertisedHomeId = options.advertiseHomeIdentity
+                ? await getOrCreateServerIdentityId()
+                : artifactPublication ? terminalBinding?.homeId : undefined;
             vi.stubGlobal('fetch', async () => Response.json(FeaturesResponseSchema.parse({
                 features: { sharing: { pendingQueueV2: { enabled: true } },
                     ...(artifactPublication ? { sessions: { enabled: true } } : {}) }, capabilities: {
-                    ...(artifactPublication && terminalBinding ? { serverIdentity: { serverIdentityId: terminalBinding.homeId } } : {}),
+                    ...(advertisedHomeId ? { serverIdentity: { serverIdentityId: advertisedHomeId } } : {}),
                     session: { pendingInput: { protocolVersion: 5 }, runtimeActivity: { protocolVersion: 2 }, publisherAuthority: { protocolVersion: 1 } },
                 },
             })));

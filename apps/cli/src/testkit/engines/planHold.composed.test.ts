@@ -7,6 +7,8 @@ import { accountSettingsParse, API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema, F
 import { projectRequesterAgentStartPolicyV1 } from '@/daemon/sessionEncryption/requesterAgentStartPolicy';
 import { createHappierMcpServer } from '@/mcp/createHappierMcpServer';
 import { createSessionDaemonAuthorityFixture } from '@/mcp/runtime/sessionDaemonAuthority.testkit';
+import { SessionInputAdmissionReceiptV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+
 import { createProtectedFirstInputHomeHarness } from '@/testkit/backends/protectedFirstInputHome.composed.testkit';
 import { auth } from '../../../../server/sources/app/auth/auth';
 import { preparePlainAccountApiTokenLabel } from '../../../../server/sources/testkit/privateLabelFixture';
@@ -375,6 +377,141 @@ it('lets a message join the running turn of Claude, which takes Plan during the 
     await conversation.dispose();
   }
 }), 20_000);
+
+it.each([
+  { sender: 'the owner', accountId: 'engine-account', localId: 'unknown-person-input', relayed: false },
+  { sender: 'an unrelated Account', accountId: 'other-account', localId: 'plan-continuation:other-account', relayed: false },
+  { sender: 'a shared editor', accountId: 'shared-editor', localId: 'plan-continuation:shared-editor', relayed: false },
+  { sender: "another Session's Agent", accountId: 'foreign-account', localId: 'plan-continuation:foreign-agent', relayed: true },
+])('refuses a protected input from $sender ($localId) with no Home original',
+  ({ accountId, localId, relayed }) => withCodexEngine(async engine => {
+    const sessionId = 'plan-admission-target';
+    let enqueue!: () => void;
+    const conversation = await openSession({ ...engine, fixtureSessionId: sessionId, onRunnerInputQueue(queue) {
+      enqueue = () => queue.pushIsolate({
+        text: 'Continue the previous request in Plan mode.',
+        localId,
+        ...(relayed ? { nobodyTyped: true as const } : {}),
+        causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
+        actionRequestAttributionV1: {
+          requestRef: localId,
+          requester: { accountId },
+          persona: { serverId: 'home', sessionId },
+          origin: relayed ? { kind: 'session', session: { serverId: 'home', sessionId: 'foreign-session' }, messageId: 'foreign-message' } : null,
+        },
+      }, { permissionMode: 'default' });
+    } }, null);
+    const client = conversation.readSessionClient();
+    const reconciled = vi.spyOn(client, 'reconcileSessionInputForProviderDispatch');
+    const settlement = vi.spyOn(client, 'observeProviderInputSettlement');
+    try {
+      enqueue();
+      await vi.waitFor(() => expect(settlement).toHaveBeenCalledWith(expect.objectContaining({
+        localId, kind: 'rejected_before_effect',
+        diagnostic: expect.objectContaining({ code: 'session_input_admission_unavailable' }),
+      })));
+      expect(reconciled.mock.calls.map(([input]) => input.localId)).toEqual([localId]);
+      expect(engine.vendor.prompts).toHaveLength(0);
+    } finally {
+      settlement.mockRestore();
+      reconciled.mockRestore();
+      await conversation.dispose();
+    }
+  }), 20_000);
+
+describe('encrypted Session Plan continuation on Home', () => {
+  let home: Awaited<ReturnType<typeof createProtectedFirstInputHomeHarness>>;
+
+  beforeAll(async () => { home = await createProtectedFirstInputHomeHarness(); });
+  afterAll(async () => { await home?.close(); });
+
+  it.each([
+    { agent: 'Codex', withEngine: withCodexEngine, requester: 'owner' },
+    { agent: 'OpenCode', withEngine: withOpenCodeEngine, requester: 'owner' },
+    { agent: 'Codex', withEngine: withCodexEngine, requester: 'shared editor' },
+    { agent: 'OpenCode', withEngine: withOpenCodeEngine, requester: 'shared editor' },
+  ] as const)('$agent continues the admitted request from the $requester', ({ withEngine, requester }) => withEngine(async engine => {
+    const text = 'Show me the plan for the change';
+    const stored = await home.createSession(text, {
+      encrypted: true, advertiseHomeIdentity: true, enqueueViaAccountHttp: true, enqueueImmediately: false,
+      metadata: { path: engine.cwd, flavor: engine.agentId },
+    });
+    try {
+      const isOwner = requester === 'owner';
+      const localId = isOwner ? await stored.enqueueOwnerInput(text) : await stored.enqueueSharedInput(text);
+      const admittedAccount = SessionInputAdmissionReceiptV1Schema.parse(
+        (await stored.readPending()).find(row => row.localId === localId)?.inputAdmissionReceipt,
+      ).actorAccountId;
+      expect(admittedAccount).toEqual(expect.any(String));
+      expect(admittedAccount === stored.accountId).toBe(isOwner);
+      const reconciled = vi.spyOn(stored.client, 'reconcileSessionInputForProviderDispatch');
+      const conversation = await openSession(engine, null, undefined, undefined, stored);
+      const client = conversation.readSessionClient();
+      const runtime = createHappierMcpServer(client, {
+        accountSettings: accountSettingsParse({}), credentials: stored.credentials,
+      });
+      try {
+        const first = await vi.waitFor(async () => {
+          expect(engine.vendor.prompts).toHaveLength(1);
+          const witness = conversation.readActiveTurnAdmissionWitness();
+          expect(witness).toMatchObject({
+            inputId: localId, causalPermissionAuthority: { kind: 'admittedSessionInputV1' },
+            actionRequestAttributionV1: { requestRef: localId, requester: { accountId: admittedAccount } },
+          });
+          const projection = await stored.client.readSessionTurnsProjection();
+          expect(projection?.turns).toEqual([
+            expect.objectContaining({ turnId: witness?.turnId, status: 'in_progress' }),
+          ]);
+          return witness;
+        }, { timeout: 5_000 });
+        expect(reconciled.mock.calls.map(([input]) => input.localId)).toEqual([localId]);
+        const entered = await runtime.executeTool({
+          toolName: 'action_execute', args: { actionId: 'session.mode.set', input: { modeId: 'plan' } },
+        });
+        if (isOwner) {
+          expect(entered, JSON.stringify(entered)).toMatchObject({ ok: true });
+        } else {
+          expect(entered).toMatchObject({ ok: false, errorCode: 'permission_denied' });
+          // Exercise the native host handoff with this editor's active turn. The Action
+          // remains owner-only, as asserted above.
+          const completeSwitch = await client.applySessionPlanConfinement?.('plan');
+          if (typeof completeSwitch !== 'function') throw new Error('The active turn could not prepare a Plan continuation');
+          await conversation.chooseMode('plan');
+          completeSwitch();
+        }
+        await vi.waitFor(() => {
+          expect(reconciled.mock.calls.map(([input]) => input.localId)).toEqual([localId]);
+          expect(engine.vendor.prompts[1]).toMatchObject({ mode: 'plan', readOnlyWorkspace: true });
+        }, { timeout: 5_000 });
+        expect(engine.vendor.prompts).toHaveLength(2);
+        expect(conversation.readActiveTurnAdmissionWitness()).toMatchObject({
+          causalPermissionAuthority: first?.causalPermissionAuthority,
+          actionRequestAttributionV1: first?.actionRequestAttributionV1,
+        });
+        await engine.vendor.say('Here is the confined plan for the request');
+        await engine.vendor.finishTurn();
+        await vi.waitFor(async () => {
+          const projection = await stored.client.readSessionTurnsProjection();
+          expect(projection?.turns).toHaveLength(2);
+          expect(projection?.turns.find(turn => turn.turnId === first?.turnId)?.terminalAt).toEqual(expect.any(Number));
+          expect(projection?.turns.filter(turn => turn.status === 'completed')).toHaveLength(1);
+          const transcript = await stored.readTranscript();
+          expect(transcript.some(row => JSON.stringify(stored.openTranscriptContent(row.content)).includes('Here is the confined plan'))).toBe(true);
+        }, { timeout: 5_000 });
+
+        await conversation.chooseMode('');
+        const nextId = await stored.enqueueOwnerInput('Start implementing the plan');
+        await vi.waitFor(() => expect(reconciled.mock.calls.map(([input]) => input.localId)).toEqual([localId, nextId]));
+      } finally {
+        await runtime.mcp.close();
+        await conversation.dispose();
+        reconciled.mockRestore();
+      }
+    } finally {
+      await stored.close();
+    }
+  }), 30_000);
+});
 
 describe('limited API token input to a held Session', () => {
   let home: Awaited<ReturnType<typeof createProtectedFirstInputHomeHarness>>;

@@ -1833,6 +1833,7 @@ export async function runPermissionModePromptLoop(opts: {
         recordPreparationPhase('agent_context_transform');
         const preparedDispatch = await prepareSessionInputForProviderDispatch({
           prompt: message.message,
+          mode: message.mode,
           transformedUserText: transformedDispatchPrompt,
           providerNativeCommand,
           signal: inputAbortSignal,
@@ -1869,9 +1870,9 @@ export async function runPermissionModePromptLoop(opts: {
         }
         recordPreparationPhase('checkpoint');
 
-        const requestedBy = opts.turnRequester
-          ? await opts.turnRequester.resolve(message.message, inputAbortSignal)
-          : message.message.actionRequestAttributionV1;
+        const requestedBy = preparedDispatch.reusesTurnAdmission || !opts.turnRequester
+          ? message.message.actionRequestAttributionV1
+          : await opts.turnRequester.resolve(message.message, inputAbortSignal);
         const hostContextOnly = message.message.hostContextOnly;
         // Required workflow text is already FIN-materialized, not optional context.
         let preparedHostContext: HostPreparedContext | null = hostContextOnly?.kind === 'session_follow'

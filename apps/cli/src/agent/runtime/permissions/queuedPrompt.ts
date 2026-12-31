@@ -47,6 +47,7 @@ export type PermissionModeQueuedPromptMode = Readonly<{
   appendSystemPrompt?: string | null;
   modelSelection?: SessionModelRef;
   suppressUserEcho?: boolean;
+  /** Set by the host for prepared prompts. In the queue only, reuses the originating turn's admission. */
   providerPromptAlreadyResolved?: boolean;
   /** Exact admitted-input authority; this is part of the batching identity. */
   causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
