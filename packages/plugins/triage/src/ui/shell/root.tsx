@@ -59,7 +59,7 @@ import { PullRequestFailureDetails } from '../../sessions/pullRequestGlance/Pull
 import { sameTriageSourceIdentity } from '../../corpus/identity/components.js';
 import { INTERNAL_TASK_SOURCE_RECORD_V1 } from '../../internalTasks/configuration.js';
 import { INTERNAL_TASK_SOURCE_LABEL_V1, isInternalTaskReferenceV1, readInternalTaskSourceNameV1 } from '../../internalTasks/identity.js';
-import { findInternalTaskStartActionV1 } from '../../internalTasks/taskStart.js';
+import { findInternalTaskStartActionV1, readInternalTaskStartBlockV1 } from '../../internalTasks/taskStart.js';
 import type { TriageTakeTaskV1 } from '../../actions/entrySessionProtocol.js';
 import { selectObservationInstance, type CorpusExplicitOpenSelectionV1 } from '../../corpus/selection/selectObservationInstance.js';
 import { buildTriageEntryDetailLaunchInput, type TriageEntryDetailLaunchInputV1 } from '../../composer/entryDetailLaunchInput.js';
@@ -2370,7 +2370,8 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
       ...(takeAction === undefined ? {} : { take: { disabled: isSelecting, onTake: takeTask,
         // A Task shared for viewing offers no transitions, so nothing to take.
         canTake: (item: TriageListItemV1) => (item.task?.transitions?.length ?? 0) > 0
-          && (item.task?.readiness?.ready === true || releasedClaims.has(item.key)) } }) }),
+          && (item.task?.readiness?.ready === true
+            || (releasedClaims.has(item.key) && readInternalTaskStartBlockV1(item.task?.readiness) === undefined)) } }) }),
     [beforeTaskDelete, isSelecting, onCollectionOpenChange, onTaskDeleted, refresh, releasedClaims, rowPinHandlers, takeAction, takeTask],
   );
   const itemAnatomy = useTriageListAnatomyV1({

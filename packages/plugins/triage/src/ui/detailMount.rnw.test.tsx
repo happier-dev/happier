@@ -7633,6 +7633,69 @@ it.each([false, true])('says after the pause that a separately shared grandchild
     } finally { await graph.kit.dispose(); }
 });
 
+it.each([
+    ['destination', 'Show the basket', 'After “Show the basket”'],
+    ['missing', '1 blocker you can’t see here', 'Waits for something you can’t see here'],
+] as const)('names once what a waiting Task needs (%s) and restores Start when it can be taken', async (blockerId, label, line) => {
+    const graph = await graphFixture();
+    try {
+        const { parentId: _parent, ...task } = graph.readStored('old');
+        graph.rows.get('todo.old')!.value = { ...task, blockedBy: [blockerId] };
+        graph.rows.get('todo.destination')!.value = { ...graph.readStored('destination'), title: 'Show the basket' };
+        const openNewSession = vi.fn<NonNullable<PluginUiTestkitHostHandlers['openNewSession']>>();
+        const waiting = await openGraphPage(graph, 'old', { openNewSession });
+        await waiting.findByRole('button', { name: 'Ask' });
+        await pressGraphButton(waiting, 'More actions');
+        await waiting.findByRole('menuitem', { name: 'Investigate' });
+        const isWorkLaunch = ({ name }: { name?: string }) => /^(?:Start(?:$| with | a Session)|Send to a Session|Review first)/u.test(name ?? '');
+        const controls = [...await waiting.queryAllByRole('button'), ...await waiting.queryAllByRole('menuitem')];
+        expect(controls.filter(isWorkLaunch).map(({ name }) => name)).toEqual([]);
+        expect(openNewSession).not.toHaveBeenCalled();
+        await seesText(label);
+        expect(document.body.textContent).not.toContain(line);
+
+        mounted.splice(mounted.indexOf(waiting), 1);
+        await act(async () => { await waiting.dispose(); });
+        graph.rows.set(`todo.${blockerId}`, { version: 1,
+            value: { ...graph.readStored('destination'), id: blockerId, state: 'completed', done: true } });
+        const ready = await openGraphPage(graph, 'old', { openNewSession });
+        await vi.waitFor(async () => {
+            const start = (await ready.queryAllByRole('button')).find(isWorkLaunch);
+            expect(start).toBeDefined();
+        });
+        expect(document.body.textContent).not.toContain(line);
+    } finally { await graph.kit.dispose(); }
+});
+
+it('says on a Task what its job waits for, until somebody has begun it', async () => {
+    const graph = await graphFixture();
+    try {
+        graph.rows.get('todo.other')!.value = { ...graph.readStored('other'), group: true, blockedBy: ['destination'] };
+        graph.rows.get('todo.destination')!.value = { ...graph.readStored('destination'), title: 'Show the basket' };
+        const waiting = await openGraphPage(graph, 'old');
+        await seesText('After “Show the basket”');
+        mounted.splice(mounted.indexOf(waiting), 1);
+        await act(async () => { await waiting.dispose(); });
+
+        graph.rows.get('todo.old')!.value = { ...graph.readStored('old'), state: 'started' };
+        const begun = await openGraphPage(graph, 'old');
+        await begun.findByRole('button', { name: 'More actions' });
+        expect(document.body.textContent).not.toContain('After “Show the basket”');
+    } finally { await graph.kit.dispose(); }
+});
+
+it('names an inherited blocker on the job page and keeps its piece out of Start', async () => {
+    const graph = await graphFixture();
+    try {
+        graph.rows.get('todo.other')!.value = { ...graph.readStored('other'), group: true, blockedBy: ['destination'] };
+        graph.rows.get('todo.destination')!.value = { ...graph.readStored('destination'), title: 'Show the basket' };
+        const page = await openGraphPage(graph, 'other');
+        await seesText('After “Show the basket”');
+        expect(await page.queryByRole('button', { name: 'Start Existing task' })).toBeUndefined();
+        expect(await page.queryByRole('button', { name: 'Start 1 Task' })).toBeUndefined();
+    } finally { await graph.kit.dispose(); }
+});
+
 it('pauses a job on the Tasks page, reopens its child and clears the pause', async () => {
     const graph = await graphFixture();
     try {

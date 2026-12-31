@@ -140,15 +140,18 @@ const todoHold = defineProtocolObject({
   at: defineProtocolNumber(), by: TodoAssigneeV1ProtocolSchema, reason: defineProtocolString().optional(),
 }, { policy: 'closed' });
 const onHoldReason = defineProtocolLiteral('on_hold');
+const openBlockerReason = defineProtocolLiteral('blocker_not_terminal');
 const ordinaryReadinessReasons = [
   defineProtocolLiteral('task_terminal'), defineProtocolLiteral('task_review_pending'), defineProtocolLiteral('task_claimed'),
   defineProtocolLiteral('task_group'),
-  defineProtocolLiteral('blocker_unreadable'), defineProtocolLiteral('blocker_not_terminal'),
+  defineProtocolLiteral('blocker_unreadable'),
 ] as const;
-export const TodoReadinessReasonV1ProtocolSchema = defineProtocolUnion([...ordinaryReadinessReasons, onHoldReason]);
+export const TodoReadinessReasonV1ProtocolSchema = defineProtocolUnion([...ordinaryReadinessReasons, openBlockerReason, onHoldReason]);
 export const TodoReadinessV1ProtocolSchema = defineProtocolUnion([
   defineProtocolObject({ ready: defineProtocolLiteral(true) }, { policy: 'closed' }),
   defineProtocolObject({ ready: defineProtocolLiteral(false), reason: defineProtocolUnion(ordinaryReadinessReasons) }, { policy: 'closed' }),
+  defineProtocolObject({ ready: defineProtocolLiteral(false), reason: openBlockerReason,
+    blockerTitles: defineProtocolArray(defineProtocolString()).optional() }, { policy: 'closed' }),
   defineProtocolObject({ ready: defineProtocolLiteral(false), reason: onHoldReason, taskId: taskIdentity, hold: todoHold }, { policy: 'closed' }),
 ]);
 export type TodoReadinessV1 = ReturnType<typeof TodoReadinessV1ProtocolSchema.parse>;
@@ -384,6 +387,7 @@ export function createTodoStateReaderV1(
 export function resolveTodoReadinessV1(todo: Pick<TodoItemV1, 'done' | 'state' | 'attemptBinding' | 'blockedBy' | 'group'>,
   graph: {
     blockerState: (blocker: TodoBlocker) => TodoStateV1 | undefined;
+    blockerDisplay?: (blocker: TodoBlocker) => Readonly<{ key: string; title: string }> | undefined;
     ancestors?: readonly Pick<TodoItemV1, 'blockedBy'>[] | null;
     hold: () => { taskId: string; hold: NonNullable<TodoItemV1['hold']> } | 'unreadable' | undefined;
   }): TodoReadinessV1 {
@@ -394,14 +398,19 @@ export function resolveTodoReadinessV1(todo: Pick<TodoItemV1, 'done' | 'state' |
   if (todo.group) return { ready: false, reason: 'task_group' };
   if (graph.ancestors === null) return { ready: false, reason: 'blocker_unreadable' };
   let blocked = false;
+  let titles: Map<string, string> | undefined;
   for (const source of [todo, ...(graph.ancestors ?? [])]) {
     for (const blocker of source.blockedBy ?? []) {
       const state = graph.blockerState(blocker);
       if (state === undefined) return { ready: false, reason: 'blocker_unreadable' };
-      if (!isTodoBlockerFinishedV1(state)) blocked = true;
+      if (isTodoBlockerFinishedV1(state)) continue;
+      blocked = true;
+      const display = graph.blockerDisplay?.(blocker);
+      if (display !== undefined) (titles ??= new Map()).set(display.key, display.title);
     }
   }
-  if (blocked) return { ready: false, reason: 'blocker_not_terminal' };
+  if (blocked) return { ready: false, reason: 'blocker_not_terminal',
+    ...(titles === undefined ? {} : { blockerTitles: [...titles.values()] }) };
   if (resolveTodoStateV1(todo) === 'ready_for_review') return { ready: false, reason: 'task_review_pending' };
   return todo.attemptBinding ? { ready: false, reason: 'task_claimed' } : { ready: true };
 }

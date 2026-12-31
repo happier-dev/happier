@@ -215,6 +215,13 @@ export async function readTodoReadinessGraphV1(
     readiness: (row: TaskGraphRow) => resolveTodoReadinessV1(row.todo, {
       ancestors: readAncestors(row),
       blockerState: blocker => blockerState(blocker, row.ownerAccountId),
+      blockerDisplay: blocker => {
+        const address = readTaskBlockerAddressV1(blocker, row.ownerAccountId);
+        if (!address) return undefined;
+        const key = buildTaskAddressKeyV1(address);
+        const title = rows.get(key)?.todo.title;
+        return title === undefined ? undefined : { key, title };
+      },
       hold: () => readHold(row),
     }),
     canReadParent: (row: TaskGraphRow) => {

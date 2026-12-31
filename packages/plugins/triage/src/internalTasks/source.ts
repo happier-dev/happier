@@ -293,7 +293,7 @@ export function readPassInternalTaskList(context: TaskListReadContext): Promise<
   return read;
 }
 
-async function readTask(localRef: TriageSourceEntryLocalRefV1, context: TaskReadContext): Promise<TaskRead | null> {
+export async function readInternalTask(localRef: TriageSourceEntryLocalRefV1, context: TaskReadContext): Promise<TaskRead | null> {
   try {
     const ownerAccountId = localRef.collisionScope === 'personal' ? undefined : internalTaskOwnerAccountIdV1(localRef, '')!;
     const result = await context.services.actions.execute('tasks.internal.read', { taskId: localRef.entryId,
@@ -521,8 +521,8 @@ export async function getInternalTask(input: TriageGetInputV1, context: TriageDa
       return null;
     });
   const [result, prefetchedRelations] = knownOwner !== undefined
-    ? await Promise.all([readTask(input.localRef, context), readChildren(knownOwner, input.localRef.entryId)])
-    : [await readTask(input.localRef, context), undefined];
+    ? await Promise.all([readInternalTask(input.localRef, context), readChildren(knownOwner, input.localRef.entryId)])
+    : [await readInternalTask(input.localRef, context), undefined];
   if (result === null) return { kind: 'unresolved', localRef: input.localRef, failure: UNAVAILABLE };
   if (result.status === 'present_content_withheld') {
     return { kind: result.status, localRef: internalTaskLocalRefV1(result.address.taskId,
@@ -548,7 +548,7 @@ export async function getInternalTask(input: TriageGetInputV1, context: TriageDa
       const inventory = await admitted;
       holderTask = inventory?.todos.find(candidate => candidate.id === holder && ownerOf(candidate, inventory) === owner);
     } else {
-      const holderRead = await readTask(internalTaskLocalRefV1(holder, owner === result.scope.accountId ? undefined : owner), context)
+      const holderRead = await readInternalTask(internalTaskLocalRefV1(holder, owner === result.scope.accountId ? undefined : owner), context)
         .catch(error => {
           if (context.signal.aborted) throw error;
           return null;
@@ -815,7 +815,7 @@ export async function readInternalTaskSessionLinks(input: TriageSourceReadSessio
   }
 
   if (!isInternalTaskConfiguredInstanceV1(input.instance) || !admitsRef(input.localRef)) return { kind: 'failed', failure: INVALID_ADDRESS };
-  const read = await readTask(input.localRef, context);
+  const read = await readInternalTask(input.localRef, context);
   if (read === null) return { kind: 'failed', failure: UNAVAILABLE };
   if (read.status !== 'applied') return { kind: 'failed', failure: { class: read.status === 'failed' ? 'transient' : 'permission', code: read.reason,
     ...(read.status === 'present_content_withheld' ? { detail: TRIAGE_EXACT_READ_CONTENT_WITHHELD_MESSAGE_V1 } : {}) } };

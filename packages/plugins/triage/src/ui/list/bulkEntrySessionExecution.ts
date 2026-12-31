@@ -8,6 +8,7 @@ import {
     type TriageStartEntrySessionInputV1,
     type TriageStartEntrySessionResultV1,
 } from '../../actions/entrySessionProtocol.js';
+import { readInternalTaskStartBlockV1 } from '../../internalTasks/taskStart.js';
 import { openLinkedSession } from '../../sessions/entrySessionOpen.js';
 import { mintTriageOpaqueIdV1 } from '../../opaqueId.js';
 import type { TriageActionV1 } from '../../settings/actions.js';
@@ -197,20 +198,31 @@ export async function runTriageBulkEntrySessionStartsV1(input: Readonly<{
         throw new PluginError({ code: 'reason' in admission ? admission.reason : 'unavailable' });
     }
     const keyOf = (ownerAccountId: string, taskId: string) => JSON.stringify([ownerAccountId, taskId]);
-    const held = new Set(admission?.todos.flatMap(todo => todo.readiness?.ready === false && todo.readiness.reason === 'on_hold'
-        ? [keyOf(todo.ownerAccountId ?? admission.scope.accountId, todo.id)] : []));
-    const heldUnits = new Set(admission ? unitsToAdmit.filter(unit => unit.entries.some(entry => {
-        if (!isInternalTaskReferenceV1(entry.entryRef)) return false;
-        const owner = internalTaskOwnerAccountIdV1(entry.entryRef, admission.scope.accountId);
-        return owner !== null && held.has(keyOf(owner, entry.entryRef.entryId));
-    })).map(unit => unit.creationKey) : []);
+    const unitsRefused = new Map<string, 'on_hold' | 'task_not_ready'>();
+    if (admission) {
+        const blocked = new Map(admission.todos.flatMap(todo => {
+            const reason = readInternalTaskStartBlockV1(todo.readiness);
+            return reason === undefined ? [] : [[keyOf(todo.ownerAccountId ?? admission.scope.accountId, todo.id), reason] as const];
+        }));
+        for (const unit of unitsToAdmit) {
+            for (const entry of unit.entries) {
+                if (!isInternalTaskReferenceV1(entry.entryRef)) continue;
+                const owner = internalTaskOwnerAccountIdV1(entry.entryRef, admission.scope.accountId);
+                const reason = owner === null ? undefined : blocked.get(keyOf(owner, entry.entryRef.entryId));
+                if (reason === undefined) continue;
+                unitsRefused.set(unit.creationKey, reason);
+                break;
+            }
+        }
+    }
     return await runTriageBulkEntrySessions<TriageBulkStartedSessionOutcomeV1, TriageBulkSelectedEntryV1>({
         units: input.units,
         signal: input.signal,
         isStopped: input.isStopped,
         start: async (unit) => {
-            if (heldUnits.has(unit.creationKey)) {
-                const start = { v: 1, type: 'creationFailed', failureCode: 'on_hold' } as const;
+            const failureCode = unitsRefused.get(unit.creationKey);
+            if (failureCode !== undefined) {
+                const start = { v: 1, type: 'creationFailed', failureCode } as const;
                 return { start, entries: projectTriageBulkEntryOutcomesV1({
                     entries: unit.entries, start, secondaryLinks: [], compose: 'notRequested',
                 }) };

@@ -15,7 +15,11 @@ const REFUSED: Readonly<Record<string, Readonly<{ key: string; title: string }>>
 });
 
 export function readTaskGiveRefusalV1(result: TriageStartEntrySessionResultV1 | undefined): string | null {
-  return result?.type === 'linkPending' && result.takeRefusal !== undefined ? result.takeRefusal : null;
+  if (result?.type === 'linkPending') return result.takeRefusal ?? null;
+  if (result?.type === 'creationFailed' && (result.failureCode === 'task_not_ready' || result.failureCode === 'on_hold')) {
+    return result.failureCode;
+  }
+  return null;
 }
 
 /** The claim a press made, once its Session has the request; a delivery still to be repeated keeps its own notice. */

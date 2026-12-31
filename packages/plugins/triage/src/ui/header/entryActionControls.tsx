@@ -200,6 +200,7 @@ export type TriageEntryActionControlsPropsV1 = Readonly<{
   /** The source's name as the reader knows it ("GitHub"), for the copy that says whose answer the write reports. */
   sourceLabel?: string;
   /** Why no new work can start here now ("New work is paused"); starts stay visible and off with it. */
+  hideStart?: boolean;
   startDisabledReason?: string | undefined;
   /**
    * Receives the primary agent action's Start and Send to a Session while it can start (`null` otherwise), so the
@@ -415,8 +416,9 @@ export function TriageEntryActionControls(
   const fixAvailable = reviewWork !== 'unresolved' && reviewWork !== 'nothingToFix';
   const offered = React.useMemo(() => {
     const planned = planTriageOfferedActionsV1(actions, workflowSubject);
-    return fixAvailable && !isWorked ? planned : planned.filter((action) => readTriageActionIntentV1(action) !== 'fix');
-  }, [actions, workflowSubject, fixAvailable, isWorked]);
+    return planned.filter(action => (!props.hideStart || readLaunchDisabledReason(action, props.startDisabledReason) === undefined)
+      && ((fixAvailable && !isWorked) || readTriageActionIntentV1(action) !== 'fix'));
+  }, [actions, workflowSubject, fixAvailable, isWorked, props.hideStart, props.startDisabledReason]);
   const [refusal, setRefusal] = React.useState<TriageEntryActionRefusalV1 | null>(null);
   const catalogRecovered = refusal?.kind === 'catalogUnavailable' && props.accountCatalogReadable === true;
   if (catalogRecovered) setRefusal(null);
@@ -441,7 +443,7 @@ export function TriageEntryActionControls(
   // The story's agent chapter borrows this row's primary agent press. The handle is stable (it reads the current
   // request and press at the moment it is used) and is republished only when the press becomes or stops being
   // available, so lending it never rerenders the detail on each row render.
-  const agentPrimary = target.kind === 'refused' ? null
+  const agentPrimary = target.kind === 'refused' || props.hideStart ? null
     : readTriageEntryPrimaryActionV1(offered, reviewPreparation, workflowSubject, viewerIsAuthor);
   const agentRequest = target.kind === 'refused' || agentPrimary === null || agentPrimary.target.kind !== 'agent'
     || isTriageActionBlockedV1(agentPrimary, reviewPreparation) ? null
@@ -501,10 +503,14 @@ export function TriageEntryActionControls(
   const takeCreatedTaskStart = props.takeCreatedTaskStart;
   React.useEffect(() => {
     const { request, press: start } = latestAgent.current;
+    if (props.hideStart && target.kind === 'entry') {
+      takeCreatedTaskStart?.(target.entryRef, target.sourceInstanceId);
+      return;
+    }
     if (request === null || readTriageActionIntentV1(request.action) === 'ask') return;
     const createdStart = takeCreatedTaskStart?.(request.entryRef, request.sourceInstanceId);
     if (createdStart !== undefined) start({ ...request, launchMode: 'start', createdStart });
-  }, [agentRequest?.action, agentRequest?.entryRef, agentRequest?.sourceInstanceId, takeCreatedTaskStart]);
+  }, [agentRequest?.action, agentRequest?.entryRef, agentRequest?.sourceInstanceId, props.hideStart, takeCreatedTaskStart, target]);
   const onAgentEntry = props.onAgentEntry;
   const agentAvailable = agentRequest !== null;
   React.useEffect(() => {
@@ -550,7 +556,7 @@ export function TriageEntryActionControls(
   // action needs a prepared workspace because it SAID so, and a subject that
   // happens to be a pull request is not by itself a claim about preparation.
   const primaryActionId = readTriagePrimaryActionIdV1(offered, reviewPreparation, { workflowSubject, viewerIsAuthor });
-  const primary = readTriageEntryPrimaryActionV1(offered, reviewPreparation, workflowSubject, viewerIsAuthor);
+  const primary = props.hideStart ? null : readTriageEntryPrimaryActionV1(offered, reviewPreparation, workflowSubject, viewerIsAuthor);
   // The primary keeps its place and press; only its emphasis yields where the fix is not what the entry asks for.
   const decisionFirst = props.agentAtWork === true || (reviewWork !== null && reviewWork !== 'fix')
     || (nothingFound && primary !== null && readTriageActionIntentV1(primary) === 'fix');

@@ -1224,7 +1224,7 @@ describe('the Session-start Action a mounted header can actually press', () => {
         const context = await createContext(collections, invoker, async (actionId, input) => {
             calls.push(String(actionId));
             if (actionId === 'session.archive') return { success: true, sessionId: 'session-a' };
-            if (actionId !== 'tasks.internal.transition') return await (invoker.execute as (id: unknown, value: unknown) => Promise<unknown>)(actionId, input);
+            if (actionId !== 'tasks.internal.read' && actionId !== 'tasks.internal.transition') return await (invoker.execute as (id: unknown, value: unknown) => Promise<unknown>)(actionId, input);
             const answer = await executeInternalTaskAction({ actionId, input, scope, port, requireCurrent: () => {}, createId: () => 'unused' });
             return answer;
         });
@@ -1272,7 +1272,7 @@ describe('the Session-start Action a mounted header can actually press', () => {
             deliveryResult: { status: 'rejected', code: 'session_input_archived' },
         });
         expect(pending).not.toHaveProperty('taskClaim');
-        expect(calls).toEqual(['session.spawn_new', 'tasks.internal.transition', 'session.message.send', 'tasks.internal.transition', 'session.archive']);
+        expect(calls).toEqual(['tasks.internal.read', 'session.spawn_new', 'tasks.internal.transition', 'session.message.send', 'tasks.internal.transition', 'session.archive']);
         expect(rows.get('todo.task-1')).toMatchObject({ version: 6, value: { state: 'unstarted' } });
 
         if (pending.type !== 'openPending') throw new Error('Expected delivery to need a retry');
@@ -1309,7 +1309,7 @@ describe('the Session-start Action a mounted header can actually press', () => {
             type: 'linkPending', sessionId: 'session-c', sessionAddress: { sessionId: 'session-c' },
             takeRefusal: 'task_claimed', failure: { codes: ['task_claimed'] },
         });
-        expect(calls).toEqual(['session.spawn_new', 'tasks.internal.transition', 'session.archive']);
+        expect(calls).toEqual(['tasks.internal.read', 'session.spawn_new', 'tasks.internal.transition', 'session.archive']);
         expect(takeWrites).toBe(3);
         expect(invoker.callsFor('session.message.send')).toHaveLength(2);
         expect(describeTriageEntrySessionPhaseV1({ kind: 'settled', result: conflict })).toMatchObject({
@@ -1354,6 +1354,7 @@ describe('the Session-start Action a mounted header can actually press', () => {
         const display = { locator: testkitLocator(), scopeLabel: 'Tasks' };
         const context = await createContext(collections, invoker, async (id, input) => id === 'tasks.internal.transition'
             ? InternalTaskTransitionOutputSchema.parse(await run(id, input))
+            : id === 'tasks.internal.read' ? run(id, input)
             : (invoker.execute as (id: unknown, value: unknown) => Promise<unknown>)(id, input));
         if (delivery === 'Fix start refused') {
             const link = registeredHandler(TRIAGE_LINK_ENTRY_TO_SESSION_ACTION_LOCAL_ID_V1);
@@ -2203,7 +2204,9 @@ describe('the Session-start Action a mounted header can actually press', () => {
         const invoker = createTestkitActionInvoker({ spawn: [spawnSuccess(), spawnSuccess()] });
         let actions: readonly TriageActionV1[] = [];
         const context = await createContext(collections, invoker, async (id, input) => {
-            if (id === 'tasks.internal.transition') return executeInternalTaskAction({ actionId: id, input, scope, port, requireCurrent() {}, createId: () => 'unused' });
+            if (id === 'tasks.internal.read' || id === 'tasks.internal.transition') {
+                return executeInternalTaskAction({ actionId: id, input, scope, port, requireCurrent() {}, createId: () => 'unused' });
+            }
             if (typeof id === 'object') return { v: 1, availability: 'parsed', actions, revision: 'r1' };
             return (invoker.execute as (id: unknown, value: unknown) => Promise<unknown>)(id, input);
         });
@@ -2546,6 +2549,39 @@ describe('the Session-start Action a mounted header can actually press', () => {
             } finally { controller.dispose(); }
         });
 
+    it.each(['open', 'missing'] as const)('refuses a waiting Task with a blocker that is %s before creating a Session', async kind => {
+        const graph = await graphFixture();
+        try {
+            const parent = graph.rows.get('todo.other')!;
+            const blockerId = kind === 'open' ? 'destination' : 'missing';
+            parent.value = { ...graph.readStored('other'), group: true, blockedBy: [blockerId] };
+            const invoker = createTestkitActionInvoker({ spawn: [spawnSuccess()] });
+            const { collections } = createTestkitCorpusCollections();
+            const context = await createContext(collections, invoker, async (id, input) =>
+                id === 'tasks.internal.read' || id === 'tasks.internal.transition'
+                    ? graph.invoke(id, input)
+                    : (invoker.execute as (id: unknown, value: unknown) => Promise<unknown>)(id, input));
+            const input = {
+                v: 1, entryRef: graph.ref('old'), display: { locator: testkitLocator(), scopeLabel: 'Tasks' },
+                workspaceMode: 'reference_only', finalOpen: 'suppressed',
+                destination: NEW_DESTINATION, take: { expectedVersion: 1 },
+            } as const;
+            const start = registeredHandler(TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1);
+            const refused = TriageStartEntrySessionResultV1Schema.parse(await start(input, context));
+
+            expect(invoker.callsFor('session.spawn_new')).toHaveLength(0);
+            expect(refused).toMatchObject({ type: 'creationFailed', failureCode: 'task_not_ready' });
+
+            graph.rows.set(`todo.${blockerId}`, { version: 1,
+                value: { ...graph.readStored('destination'), id: blockerId, state: 'completed', done: true } });
+            expect(TriageStartEntrySessionResultV1Schema.parse(await start(input, context))).toMatchObject({ type: 'linked' });
+            expect(invoker.callsFor('session.spawn_new')).toHaveLength(1);
+            expect(graph.readStored('old').attemptBinding?.sessionId).toBe('session-a');
+        } finally {
+            await graph.kit.dispose();
+        }
+    });
+
     it.each(['start', 'hand over', 'give to an existing draft'] as const)('reports a paused Task when asked to %s', async operation => {
         const graph = await graphFixture();
         try {
@@ -2558,9 +2594,10 @@ describe('the Session-start Action a mounted header can actually press', () => {
             const display = { locator: testkitLocator(), scopeLabel: 'Tasks' };
             const invoker = createTestkitActionInvoker({ spawn: [spawnSuccess()] });
             const { collections } = createTestkitCorpusCollections();
-            const context = await createContext(collections, invoker, async (id, input) => id === 'tasks.internal.transition'
-                ? graph.invoke(id, input)
-                : (invoker.execute as (id: unknown, value: unknown) => Promise<unknown>)(id, input));
+            const context = await createContext(collections, invoker, async (id, input) =>
+                id === 'tasks.internal.read' || id === 'tasks.internal.transition'
+                    ? graph.invoke(id, input)
+                    : (invoker.execute as (id: unknown, value: unknown) => Promise<unknown>)(id, input));
             const existing = operation === 'give to an existing draft';
             const result = await registeredHandler(TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1)({
                 v: 1, entryRef, display, workspaceMode: 'reference_only', finalOpen: 'suppressed',
@@ -2571,9 +2608,10 @@ describe('the Session-start Action a mounted header can actually press', () => {
                     attachments: [{ entryRef, display, title: task.title }],
                 } }),
             }, context);
-            expect(TriageStartEntrySessionResultV1Schema.parse(result)).toMatchObject({
-                type: 'linkPending', sessionId: existing ? 'recipient' : 'session-a', takeRefusal: 'on_hold',
-            });
+            expect(TriageStartEntrySessionResultV1Schema.parse(result)).toMatchObject(existing
+                ? { type: 'linkPending', sessionId: 'recipient', takeRefusal: 'on_hold' }
+                : { type: 'creationFailed', failureCode: 'on_hold' });
+            expect(invoker.callsFor('session.spawn_new')).toHaveLength(0);
             expect(invoker.callsFor('session.message.send')).toHaveLength(0);
             expect(graph.rows.get('todo.old')?.version).toBe(1);
         } finally {

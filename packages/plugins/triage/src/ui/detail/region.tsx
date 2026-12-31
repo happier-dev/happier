@@ -166,6 +166,9 @@ import { useTriageTaskLeadNotice } from './useTaskLeadNotice.js';
 import { TASK_ALLOW_ACTION, TASK_DELETE_ACTION, TASK_PAUSE_ACTION, taskLifecycleLabel, taskPauseSubtitle } from './useTaskLifecycle.js';
 import { openTriageLinkedEntry, openTriageTasksList } from '../navigation/openLinkedEntry.js';
 import { stageTriageOwnTaskDelete, type TriageOwnTaskDeleteArrival } from '../taskDraftHandoff.js';
+import { readInternalTaskStartBlockV1 } from '../../internalTasks/taskStart.js';
+import { useTriagePluralCount } from '../pluralCount.js';
+import { readTriageTaskWaitLabelV1 } from './job/jobWords.js';
 import { jobInventoryTaskKey } from './job/jobModel.js';
 import { TaskWriteNotice } from './TaskWriteNotice.js';
 import { internalTaskLocalRefV1, isPersonalTaskReferenceV1 } from '../../internalTasks/identity.js';
@@ -480,6 +483,7 @@ function TriageEntryScopedActionRegion(props: Readonly<{
   leadAction?: React.ReactElement;
   /** The ordinary draft for this Task, opened with this sentence; nothing starts until it is sent. */
   investigate?: true;
+  hideStart?: boolean;
   startDisabledReason?: string | undefined;
   comparisonRead?: Readonly<{
     operation: PluginUiTargetedContributionOperationV1;
@@ -963,6 +967,7 @@ function TriageEntryScopedActionRegion(props: Readonly<{
         } })}
         {...(props.worked === undefined ? {} : { worked: props.worked })}
         startWithheld={props.startWithheld}
+        hideStart={props.hideStart}
         startDisabledReason={props.startDisabledReason}
         {...(props.workflowSubject !== 'errorIssue' || props.target.kind !== 'entry' ? {} : {
           taskDraft: { title: props.presentation.label, originError: { entryRef: props.target.entryRef,
@@ -1681,8 +1686,12 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
     : pause?.by.kind === 'session' ? linkedSessionStates.get(pause.by.sessionId)?.state?.agent?.displayName : undefined;
   const acceptedByName = acceptedPersonId !== undefined ? pauseNames?.get(acceptedPersonId)
     : acceptedBy?.kind === 'session' ? linkedSessionStates.get(acceptedBy.sessionId)?.state?.agent?.displayName : undefined;
-  const startDisabledReason = snapshot?.taskReadiness?.ready === false && snapshot.taskReadiness.reason === 'on_hold'
-    ? text('plugins.triage.tasks.hold.startDisabled', 'New work is paused') : undefined;
+  const taskStartBlock = readInternalTaskStartBlockV1(snapshot?.taskReadiness);
+  const waitingToStart = taskStartBlock === 'task_not_ready';
+  const count = useTriagePluralCount();
+  const waitingLabel = waitingToStart ? readTriageTaskWaitLabelV1(snapshot?.taskReadiness, text, count) : undefined;
+  const startDisabledReason = taskStartBlock === 'on_hold'
+    ? text('plugins.triage.tasks.hold.startDisabled', 'New work is paused') : waitingLabel;
   const [pausedHereKey, setPausedHereKey] = React.useState<string | null>(null);
   const ownsTask = taskReview !== null && (taskReview.access === 'owner'
     || isPersonalTaskReferenceV1(row.entryRef, context.accountScope?.accountId));
@@ -1986,7 +1995,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   // Where a Happier Task offers Start. A Task with a worker changes hands only through "Hand over…", and a finished
   // one is opened again first, so neither offers a plain Start; while a person is asked or has it, Start waits in the menu.
   const taskStart = !isInternalTaskReferenceV1(row.entryRef) ? 'first'
-    : terminalTask || startedStillReading || (handover !== undefined && !handover.released) ? 'none'
+    : waitingToStart || terminalTask || startedStillReading || (handover !== undefined && !handover.released) ? 'none'
       : personHasTask ? 'menu' : 'first';
   const storyAgentEntry = isInternalTaskReferenceV1(row.entryRef)
     && (!canWriteTask || (taskStart === 'none' && handover === undefined)) ? null : agentEntry;
@@ -2022,6 +2031,10 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
         testID={TRIAGE_DETAIL_TASK_SCROLL_TEST_ID_V1}>
       <Stack gap={job.model === null ? 'xlarge' : 'medium'} style={job.model === null && !headInStory ? DETAIL_TASK_AIR_STYLE_V1 : undefined}>
       {headInStory ? <Tabs.Lead /> : null}
+      {/* The Task's own blockers stand by name in its chapter; only what holds the job around it is said here. */}
+      {waitingLabel === undefined || (task.relations.blockedBy?.open ?? 0) > 0
+        || (taskReview?.state !== 'unstarted' && taskReview?.state !== 'backlog') ? null
+        : <Text variant="meta" tone="secondary" value={waitingLabel} />}
       <TriageTaskStory
         task={task}
         top={top}
@@ -2472,6 +2485,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
           onOpenTask={taskLinks.openTask}
           {...(worked === undefined ? {} : { worked })}
           {...(handover === undefined || task.edit === null || task.edit.disabled ? {} : { handover })}
+          hideStart={waitingToStart}
           startDisabledReason={startDisabledReason}
           jobLead={task.complete != null || startedStillReading || (isInternalTaskReferenceV1(row.entryRef) && terminalTask) ? null
             : job.shown.model !== null ? { model: job.shown.model, isPhase: job.path.length > 0 }

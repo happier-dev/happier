@@ -1081,6 +1081,8 @@ export type TriageTaskRelationChapterV1 = Readonly<{
   summary?: string;
   /** Nothing stands in it, and nothing is being said there: a page that has a better place for the first one leaves it out. */
   empty?: boolean;
+  /** How many of its Tasks still hold this one. */
+  open?: number;
 }>;
 
 /** Where the detail places a task's parts (lab t1: status leads the action row, relations are chapters). */
@@ -1588,6 +1590,7 @@ export function TriageEditTaskScope(props: Readonly<{
     blockedBy: blockers === null ? null : {
       title: triageTaskFieldTitleV1(text, 'blockedBy'),
       empty: blockedBy.length === 0 && !noticeAtBlockers,
+      open: blockers.open,
       // The chapter says the relation's state beside its title ("1 open", "None yet"); its sheet holds only rows.
       ...(blockers.loading || blockers.failed ? {} : {
         summary: blockedBy.length === 0 ? text('plugins.triage.tasks.relations.none', 'None yet')

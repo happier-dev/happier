@@ -1,5 +1,6 @@
 import { isInternalTaskReferenceV1 } from '../internalTasks/identity.js';
-import { readInternalTaskStartTextV1 } from '../internalTasks/taskStart.js';
+import { readInternalTaskStartBlockV1, readInternalTaskStartTextV1 } from '../internalTasks/taskStart.js';
+import { readInternalTask } from '../internalTasks/source.js';
 import { releaseInternalTaskForSession, takeInternalTaskForSession } from '../internalTasks/takeForSession.js';
 import { executeInContext } from './contextActions.js';
 import { REVIEW_START_ACTION_ID } from './actionIdsReview.js';
@@ -633,6 +634,13 @@ export async function startTriageEntrySessionInContext(
     existingPlacement?: TriageEntrySessionActionDepsV1['existingPlacement'],
 ): Promise<TriageStartEntrySessionResultV1> {
     const take = effectiveTriageSessionTake(input);
+    if (input.destination.kind !== 'existing' && input.resume === undefined && input.approvalArtifactId === undefined
+        && take !== undefined && 'expectedVersion' in take && isInternalTaskReferenceV1(input.entryRef)) {
+        const current = await readInternalTask(input.entryRef, context);
+        const failureCode = current === null ? 'unavailable' : current.status !== 'applied' ? current.reason
+            : readInternalTaskStartBlockV1(current.todo.readiness);
+        if (failureCode !== undefined) return { v: 1, type: 'creationFailed', failureCode };
+    }
     const takeWillDeliver = take !== undefined && 'kind' in take && input.delivery !== undefined
         && (input.resume === undefined || input.resume.phase === 'creationPending' || input.resume.delivery === undefined);
     if (takeWillDeliver) {

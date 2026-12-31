@@ -3,6 +3,7 @@ import { readTriageTaskDueV1 } from './taskDue.js';
 export { readTriageTaskDueV1 } from './taskDue.js';
 import { Avatar, ProgressRing, Row, Text, useAccountActorName, type CollectionAnatomy, type PluginTranslate } from '@happier-dev/plugin-ui';
 import type { TriageEntryRefV1, TriageEntryRelationsV1 } from '@happier-dev/triage-protocol/v1';
+import { readTriageUnseenTaskWaitLabelV1 } from '../detail/job/jobWords.js';
 import type { TodoReadinessV1 } from '@happier-dev/plugin-sdk/protocol';
 import { TriageTaskStatusLabel } from '../detail/taskFields.js';
 import type { TriageListItemV1 } from './sections.js';
@@ -111,7 +112,7 @@ export function readTriageTaskBlockerLabelV1(text: PluginTranslate, readiness: T
   if (readiness.reason === 'on_hold') {
     return self?.working === true && readiness.taskId !== self.taskId ? null : text('plugins.triage.tasks.progress.paused', 'Paused');
   }
-  if (readiness.reason === 'blocker_unreadable') return text('plugins.triage.tasks.progress.blockerUnavailable', 'Blocker unavailable');
+  if (readiness.reason === 'blocker_unreadable') return readTriageUnseenTaskWaitLabelV1(text);
   if (readiness.reason !== 'blocker_not_terminal') return null;
   return name ? text('plugins.triage.tasks.progress.blockedBy', 'Blocked by {name}', { name })
     : text('plugins.triage.tasks.progress.blocked', 'Blocked');

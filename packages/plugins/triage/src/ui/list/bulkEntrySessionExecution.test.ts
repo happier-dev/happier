@@ -198,6 +198,8 @@ function executionHarness(input: Readonly<{
     };
 }
 
+import { graphFixture } from '../../internalTasks/taskGraph.test-support.js';
+
 describe('bulk Session execution lifecycle', () => {
     it.each([
         { previousStart: undefined },
@@ -258,6 +260,29 @@ describe('bulk Session execution lifecycle', () => {
         for (const answer of result) expect(answer).toMatchObject({
             status: 'settled', outcome: { start: { type: 'creationFailed', failureCode: 'on_hold' } },
         });
+    });
+
+    it('starts the ready selection without dispatching the waiting Task', async () => {
+        const graph = await graphFixture();
+        try {
+            graph.rows.get('todo.old')!.value = { ...graph.readStored('old'), blockedBy: ['destination'] };
+            const harness = executionHarness({ spawnSessionIds: ['ready-session'] });
+            const units = ['old', 'destination'].map(id => unit(id, [{
+                ...selectedEntry(id), entryRef: graph.ref(id),
+            }]));
+            const result = await runTriageBulkEntrySessionStartsV1({
+                host: { ...harness.host, executeAction: (id, input, options) => id === 'tasks.internal.list'
+                    ? graph.invoke(id, input)
+                    : harness.host.executeAction(id, input, options) },
+                units, action: action('send'), destination: 'oneSessionPerEntry', promptText: 'Start each Task',
+                settlement: SETTLEMENT, signal: new AbortController().signal,
+            });
+            expect(harness.startInputs.map(input => input.entryRef.entryId)).toEqual(['destination']);
+            expect(result[0]).toMatchObject({
+                status: 'settled', outcome: { start: { type: 'creationFailed', failureCode: 'task_not_ready' } },
+            });
+            expect(result[1]).toMatchObject({ status: 'settled', outcome: { start: { sessionId: 'ready-session' } } });
+        } finally { await graph.kit.dispose(); }
     });
 
     it('refuses an attachment-only direct start before creating a Session', async () => {

@@ -252,7 +252,7 @@ function withTaskFactsWitness(fragment: PluginJsonSchema): PluginJsonSchema {
             // Optional label collections, automation repository selectors and the preview branch carry
             // provider-sized names. Exclude them from this finite sub-envelope rather than invent maxima.
             Object.entries(fragment.properties)
-                .filter(([key]) => !['labels', 'labelColors', 'pullRequestAutomation', 'previewHead', 'retained'].includes(key))
+                .filter(([key]) => !['labels', 'labelColors', 'blockerTitles', 'pullRequestAutomation', 'previewHead', 'retained'].includes(key))
                 .map(([key, child]): [string, PluginJsonSchema] => [key,
                 ['configuredSources', 'lanes', 'continuations'].includes(key) && child.type === 'array'
                     ? { ...withTaskFactsWitness(child), maxItems: MAX_TRIAGE_LIST_SOURCE_BATCH_V1 }
@@ -267,7 +267,7 @@ function withTaskFactsWitness(fragment: PluginJsonSchema): PluginJsonSchema {
                     editFields: ['title'], transitions: [{ id: 'start', label: 'Start', state: { presentation: 'active', stage: 'started' } }],
                 } } : key === 'taskReadiness' && child.anyOf !== undefined
                     // Hold metadata has its own envelope test below. Keep the finite readiness arms here.
-                    ? { ...child, anyOf: child.anyOf.filter(arm => arm.properties?.reason?.const !== 'on_hold') }
+                    ? { ...child, anyOf: child.anyOf.filter(arm => arm.properties?.reason?.const !== 'on_hold').map(withTaskFactsWitness) }
                     : key === 'facts' && child.type === 'array'
                     ? { ...withTaskFactsWitness(child), maxItems: 4 }
                     : withTaskFactsWitness(child),

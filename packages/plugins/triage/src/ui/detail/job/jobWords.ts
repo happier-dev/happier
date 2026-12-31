@@ -5,6 +5,8 @@ import { formatTriageDateTime } from '../../triageIntlCache.js';
 import { useTriagePluralCount, type TriagePluralCountV1 } from '../../pluralCount.js';
 import { triageTaskStatusCategoryV1 } from '@happier-dev/triage-protocol/v1';
 import { internalTaskStateV1 } from '../../../internalTasks/source.js';
+import type { TodoReadinessV1 } from '@happier-dev/plugin-sdk/protocol';
+import { projectTriageDisplayTextV1 } from '@happier-dev/triage-protocol/v1';
 import type { TriageJobModel, TriageJobPhase, TriageJobPiece, TriageJobTask } from './jobModel.js';
 
 /** Who has a Task, as its rows name them. */
@@ -79,6 +81,29 @@ export function triageJobPhaseMarks(phase: TriageJobPhase): readonly PiecePictur
   return phase.pieces.map(piece => ({ key: piece.key, state: piece.group, step: piece.column }));
 }
 
+export function readTriageUnseenTaskWaitLabelV1(text: ReturnType<typeof usePluginTranslation>): string {
+  return text('plugins.triage.tasks.job.waitsUnseen', 'Waits for something you can’t see here');
+}
+
+export function readTriageTaskWaitLabelV1(
+  readiness: TodoReadinessV1 | undefined,
+  text: ReturnType<typeof usePluginTranslation>,
+  count: TriagePluralCountV1,
+  previousNames: readonly string[] = [],
+): string | undefined {
+  if (readiness?.ready !== false) return undefined;
+  if (readiness.reason === 'blocker_unreadable') {
+    return readTriageUnseenTaskWaitLabelV1(text);
+  }
+  if (readiness.reason !== 'blocker_not_terminal') return undefined;
+  const names = readiness.blockerTitles?.map(title => projectTriageDisplayTextV1(title).value).filter(Boolean) ?? previousNames;
+  const [name] = names;
+  if (name === undefined) return text('plugins.triage.tasks.progress.blocked', 'Blocked');
+  return names.length === 1
+    ? text('plugins.triage.tasks.job.waitsFor', 'After “{name}”', { name })
+    : count('tasks.job.waitsForMore', names.length - 1, { one: 'After “{name}” and {count} more', other: 'After “{name}” and {count} more' }, { name });
+}
+
 export function useTriageJobWords(model: TriageJobModel): TriageJobWords {
   const text = usePluginTranslation();
   const count = useTriagePluralCount();
@@ -114,15 +139,10 @@ export function useTriageJobWords(model: TriageJobModel): TriageJobWords {
     const pieceReason: TriageJobWords['pieceReason'] = piece => {
       if (piece.group === 'waiting') {
         const names = piece.after.flatMap(key => open.has(key) ? [titles.get(key) ?? ''] : []).filter(name => name !== '');
-        if (names.length > 0) {
-          return names.length === 1
-            ? text('plugins.triage.tasks.job.waitsFor', 'After “{name}”', { name: names[0]! })
-            : count('tasks.job.waitsForMore', names.length - 1, { one: 'After “{name}” and {count} more', other: 'After “{name}” and {count} more' }, { name: names[0]! });
-        }
-        if (piece.waitsFor.some(wait => wait.kind === 'unreadable')) {
-          return text('plugins.triage.tasks.job.waitsUnseen', 'Waits for something you can’t see here');
-        }
-        return undefined;
+        const readiness = piece.readiness ?? (piece.waitsFor.some(wait => wait.kind === 'unreadable')
+          ? { ready: false, reason: 'blocker_unreadable' }
+          : names.length === 0 ? undefined : { ready: false, reason: 'blocker_not_terminal' });
+        return readTriageTaskWaitLabelV1(readiness, text, count, names);
       }
       return FINISHED.has(piece.group) || piece.heldCount === 0 ? undefined
         : count('tasks.job.heldBy', piece.heldCount, { one: '{count} waits for it', other: '{count} wait for it' });

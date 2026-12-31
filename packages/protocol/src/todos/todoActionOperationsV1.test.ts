@@ -965,7 +965,7 @@ describe('Internal Task Action revisions', () => {
       executeInternalTaskAction({ actionId, input, port, scope: { serverId: 'home', accountId: 'account' },
         requireCurrent() {}, createId: () => 'unused', claimant: { sessionId: 'worker' } });
     expect(await run('tasks.internal.read', { taskId: 'phase' })).toMatchObject({ todo: { state } });
-    const readiness = ready ? { ready: true } : { ready: false, reason: 'blocker_not_terminal' };
+    const readiness = ready ? { ready: true } : { ready: false, reason: 'blocker_not_terminal', blockerTitles: ['Phase'] };
     expect(await run('tasks.internal.read', { taskId: 'waiting' })).toMatchObject({ todo: { readiness } });
     expect(await run('tasks.internal.list', {})).toMatchObject({
       todos: expect.arrayContaining([expect.objectContaining({ id: 'waiting', readiness })]),
@@ -1532,7 +1532,7 @@ describe('Internal Task Action revisions', () => {
       mutate: async () => { throw new Error('A read must not write'); },
     } };
     const listed = await executeInternalTaskAction({ ...base, actionId: 'tasks.internal.list', input: {} });
-    const readiness = { ready: false, reason: 'blocker_not_terminal' };
+    const readiness = { ready: false, reason: 'blocker_not_terminal', blockerTitles: ['Open'] };
     expect(listed).toMatchObject({ todos: expect.arrayContaining([expect.objectContaining({ id: 'task', readiness })]) });
     expect(await executeInternalTaskAction({ ...base, actionId: 'tasks.internal.read', input: { taskId: 'task' } }))
       .toMatchObject({ status: 'applied', todo: { id: 'task', readiness } });
