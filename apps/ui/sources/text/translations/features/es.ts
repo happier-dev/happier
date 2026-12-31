@@ -13542,7 +13542,7 @@ const machineDetailPageTranslations = { es: translated({
                 reading: "Leyendo lo que se ejecuta…",
                 unavailable: "No se pudo leer lo que se ejecuta. Abre Procesos para reintentarlo.",
                 empty: ({ machine }) => `Nada de lo que Happier inició se está ejecutando en ${machine}.`,
-                tableLabel: ({ machine }) => `Lo que Happier inició en ${machine} y usa más memoria`,
+                tableLabel: ({ machine }) => `Lo que Happier inició en ${machine}, ordenado por memoria`,
             },
             inbox: {
                 aMachine: "Una máquina",

@@ -13656,7 +13656,7 @@ const machineDetailPageTranslations = { de: translated({
                 reading: "Lese, was läuft …",
                 unavailable: "Konnte nicht lesen, was läuft. Öffne Prozesse, um es erneut zu versuchen.",
                 empty: ({ machine }) => `Auf ${machine} läuft nichts, was Happier gestartet hat.`,
-                tableLabel: ({ machine }) => `Was Happier auf ${machine} gestartet hat, mit dem meisten Speicher`,
+                tableLabel: ({ machine }) => `Was Happier auf ${machine} gestartet hat, nach Speicher sortiert`,
             },
             inbox: {
                 aMachine: "Ein Rechner",

@@ -368,6 +368,19 @@ describe('buildMachineProcessesView', () => {
       'o:service:website',
     ]);
   });
+
+  it('opens an owner onto its processes, and keeps one line that counts them until the answer holds them', () => {
+    const answer = createProcessesAnswer();
+    const input = { scope: 'happier', sort: { key: 'memory', direction: 'descending' }, ownersOnly: true, openable: true, limit: 2 } as const;
+    const unread = buildMachineProcessesView({ ...input, answer: { ...answer, owners: answer.owners.map((owner) => ({ ...owner, members: [] })) } });
+    // A single process is its owner: only what holds more than one opens.
+    expect(keys(unread.items)).toEqual(['o:session:refactor', 'f:o:session:refactor', 'o:service:website']);
+    expect(byKey(unread.items, 'f:o:session:refactor')).toMatchObject({ kind: 'fold', reason: 'unread', count: 8, parentKey: 'o:session:refactor' });
+    const read = keys(buildMachineProcessesView({ ...input, answer }).items);
+    expect(read.slice(0, 2)).toEqual(['o:session:refactor', 'p:tsgo']);
+    expect(read).toContain('p:vitest');
+    expect(read.some((key) => key.startsWith('f:') || key.startsWith('l:'))).toBe(false);
+  });
 });
 
 describe('the Left behind filter (widgets\u2019 Clean up)', () => {

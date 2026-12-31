@@ -539,7 +539,11 @@ export type CollectionSort = Readonly<{
   orders?: readonly Readonly<{ key: string; label: string }>[];
   /** Named orders that a non-title column may expose through the same order owner. */
   orderColumns?: Readonly<Record<string, readonly string[]>>;
-  onChange: (key: string) => void;
+  /**
+   * Omitted, the order is shown, not offered: its column's title carries the arrow in ink and nothing in the header is a
+   * control. The table's own `accessibilityLabel` then says the order.
+   */
+  onChange?: (key: string) => void;
 }>;
 
 /**
@@ -3561,7 +3565,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
       ))}
     </View>
   ), [accessibility.textScale, anatomy.columnTitles.title, enclosingPageSheet, listColumns, palette?.rowDivider, props.hideListColumnHeader, props.testID, measuredAccessoryWidth, sheetTable, flatTextInsetPx, theme.colors.divider]);
-  const pageSheetHeader = useMemo(() => listColumnsHeader ?? (!pageSections || (grouped && !pageTable) || sort === undefined || sortedField === undefined ? null : (
+  const pageSheetHeader = useMemo(() => listColumnsHeader ?? (!pageSections || (grouped && !pageTable) || sort?.onChange === undefined || sortedField === undefined ? null : (
     <View
       testID={props.testID === undefined ? undefined : `${props.testID}:sheet-header`}
       // Its order stands over the rows' figures (`rowValueEndPx`). Laid flat, it starts on the rows' marks and its
@@ -3578,6 +3582,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
           ...(sortedField.sortHelp === undefined ? {} : { sortHelp: sortedField.sortHelp }) }}
         fieldKey={sortedField.key}
         sort={sort}
+        onChange={sort.onChange}
         cellStyle={sheetSortCellStyle}
         {...(props.testID === undefined ? {} : { testID: `${props.testID}:sort:${sortedField.key}` })}
       />
@@ -4150,7 +4155,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
   // A data grid that read no rows still names its columns: the result has a shape even when it is empty.
   const emptyGridHeader = gridScroll && (anatomy.fields?.length ?? 0) > 0;
   const headerBar = (hasRows || loadingFirstWindow || namedOrderHeader || emptyGridHeader) && wide && presentation === 'table';
-  const sortableHeader = props.sort !== undefined && (namedOrderHeader || columns.some((column) => column.sortable));
+  const sortableHeader = props.sort?.onChange !== undefined && (namedOrderHeader || columns.some((column) => column.sortable));
   // Columns with a second header line (a type under a name) stand in a taller bar.
   // A flat section's table, and a table with no card of its own (one lying on the page: a catalogue's tables, a result
   // grid), rules its header between its text edges, where its rows' hairlines run, never across the row fills' bleed
@@ -4227,17 +4232,19 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
               resizeHandle={resizeHandle(column)}
               {...(props.testID === undefined ? {} : { testID: `${props.testID}:sort:${column.key}` })}
             />
-          ) : column.sortable && props.sort !== undefined && column.fieldKey !== null ? (
+          ) : column.sortable && props.sort?.onChange !== undefined && column.fieldKey !== null ? (
             <CollectionSortHeader
               key={column.key}
               column={column as ResolvedColumn<unknown>}
               fieldKey={column.fieldKey}
               sort={props.sort}
+              onChange={props.sort.onChange}
               resizeHandle={resizeHandle(column)}
               {...(props.testID === undefined ? {} : { testID: `${props.testID}:sort:${column.fieldKey}` })}
             />
           ) : (
             <CollectionPlainHeader key={column.key} column={column as ResolvedColumn<unknown>} sortableHeader={sortableHeader}
+              {...(props.sort !== undefined && column.fieldKey !== null && column.fieldKey === props.sort.key ? { shownSort: props.sort } : {})}
               resizeHandle={resizeHandle(column)} />
           )
         ))}</TableHeaderTraversalContext.Provider>
@@ -4857,7 +4864,7 @@ function CollectionOrderHeader(props: Readonly<{
         {...(props.testID === undefined ? {} : { testID: props.testID })}
         items={orders.map((order) => ({ id: order.key, label: order.label, kind: 'radio' as const, radioGroupId: radioGroup }))}
         radioGroups={[{ id: radioGroup, accessibilityLabel: title, selectedId: selected?.key ?? null }]}
-        onSelect={props.sort.onChange}
+        onSelect={(key) => { props.sort.onChange?.(key); }}
       />
       {current === undefined ? null : <CollectionSortArrow sort={props.sort} testID={props.testID} />}
       {props.resizeHandle}
@@ -4872,16 +4879,19 @@ function CollectionOrderHeader(props: Readonly<{
 function CollectionPlainHeader(props: Readonly<{
   column: ResolvedColumn<unknown>;
   sortableHeader: boolean;
+  /** The order the rows stand in, on its own column, where the table shows it without offering another. */
+  shownSort?: CollectionSort;
   resizeHandle: ReactNode;
 }>): ReactElement {
-  const { column, resizeHandle } = props;
+  const { column, resizeHandle, shownSort } = props;
   const resizable = resizeHandle != null;
   const cellRef = useTableHeaderStop(false);
   const label = (
     <>
       <View style={sortHeaderStyle}>
-        <HappierText variant="meta" tone={column.key === 'title' ? 'neutral' : 'muted'} numberOfLines={1}>{column.title}</HappierText>
+        <HappierText variant="meta" tone={column.key === 'title' || shownSort !== undefined ? 'neutral' : 'muted'} numberOfLines={1}>{column.title}</HappierText>
         <ColumnReferenceMark column={column} />
+        {shownSort === undefined ? null : <CollectionSortArrow sort={shownSort} />}
       </View>
       <ColumnSubtitle column={column} />
     </>
@@ -4901,6 +4911,7 @@ function CollectionSortHeader(props: Readonly<{
   column: ResolvedColumn<unknown>;
   fieldKey: string;
   sort: CollectionSort;
+  onChange: (key: string) => void;
   resizeHandle?: ReactNode;
   testID?: string;
   /** Outside the table's columns (a list's sheet bar) the title keeps its own width. */
@@ -4909,7 +4920,7 @@ function CollectionSortHeader(props: Readonly<{
   const active = props.sort.key === props.fieldKey;
   const cellRef = useTableHeaderStop(active);
   const theme = useHappierUiTheme();
-  const onChange = props.sort.onChange;
+  const onChange = props.onChange;
   const fieldKey = props.fieldKey;
   const help = props.column.sortHelp;
   const renderTooltip = useOptionalPluginUiPresentationHost()?.renderPassiveControlTooltip;

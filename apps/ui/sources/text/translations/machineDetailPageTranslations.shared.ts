@@ -1293,7 +1293,7 @@ export const english = {
             reading: 'Reading what is running…',
             unavailable: 'Couldn’t read what is running. Open Processes to try again.',
             empty: ({ machine }: { machine: string }) => `Nothing Happier started is running on ${machine}.`,
-            tableLabel: ({ machine }: { machine: string }) => `What Happier started on ${machine}, using the most memory`,
+            tableLabel: ({ machine }: { machine: string }) => `What Happier started on ${machine}, sorted by memory`,
         },
         inbox: {
             aMachine: 'A machine',

@@ -122,7 +122,7 @@ export type ProcessesAnatomyInput = Readonly<{
 }>;
 
 const ABSENT_FIGURE = '—';
-/** The phone table's name keeps about two words beside its two figures; longer ones end in an ellipsis. */
+/** The phone table's name keeps about a word a line beside its two figures; past its two lines it ends in an ellipsis. */
 const PHONE_TABLE_TITLE_MIN_WIDTH_PX = 84;
 
 export function formatProcessCpu(value: number | null): string {
@@ -152,6 +152,7 @@ export function describeProcessesItemTitle(
     case 'leftBehind':
       return describeProcessTitle(item.row);
     case 'fold':
+      if (item.reason === 'unread') return t('machineProcesses.owners.processCount', { count: item.count });
       return item.reason === 'mcp'
         ? t('machineProcesses.fold.mcp', { count: item.count })
         : t('machineProcesses.fold.idle', { count: item.count });
@@ -480,7 +481,8 @@ function PhoneTableTitle(props: Readonly<{ item: ProcessesItem; input: Processes
   return (
     <View pointerEvents="box-none" style={styles.phoneTitle}>
       <View pointerEvents="none" style={styles.phoneText}>
-        <Text numberOfLines={1} style={styles.phoneName}>{props.title}</Text>
+        {/* Beside two figures and the row's menu one line is ten letters: a second one names the process. */}
+        <Text numberOfLines={2} style={styles.phoneName}>{props.title}</Text>
         <View style={styles.phoneWhere}><ProcessRowWhere item={item} input={input} /></View>
       </View>
       {input.readOnly ? null : <ProcessRowPorts item={item} input={input} />}
@@ -687,7 +689,7 @@ export function useProcessesCollectionAnatomy(
     const fields: CollectionField<ProcessesItem>[] = phoneTable
       ? [
           { key: 'cpu', title: t('machineProcesses.columns.cpu'), minWidth: 44, priority: 3, align: 'end', sortable: true, render: cpu },
-          { ...memoryField, minWidth: 64 },
+          { ...memoryField, minWidth: 58 },
         ]
       : input.compact
       ? [memoryField]

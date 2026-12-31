@@ -13647,7 +13647,7 @@ const machineDetailPageTranslations = { ca: translated({
                 reading: "Llegint què s'executa…",
                 unavailable: "No s'ha pogut llegir què s'executa. Obre Processos per tornar-ho a provar.",
                 empty: ({ machine }) => `Res que Happier hagi iniciat s'executa a ${machine}.`,
-                tableLabel: ({ machine }) => `El que Happier ha iniciat a ${machine} i fa servir més memòria`,
+                tableLabel: ({ machine }) => `El que Happier ha iniciat a ${machine}, ordenat per memòria`,
             },
             inbox: {
                 aMachine: "Una màquina",

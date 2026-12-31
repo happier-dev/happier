@@ -11,6 +11,7 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHo
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { createProcessesAnswer } from '@/components/machines/processes/testkit/processesAnswerFixture';
+import { measureMountedCollections } from '@/dev/testkit/render/renderInCollectionLayout';
 import { CapacityBar } from '@happier-dev/plugin-ui/presentation';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { MachineResourcesPolicyV1Schema } from '@happier-dev/protocol/machines/resources/machineResourcesPolicyV1';
@@ -192,6 +193,14 @@ it('keeps three changing process and storage publications at their leaves while 
     for (const row of Object.values(counts)) expect(row.alerts).toBe(0);
     expect(counts.processes).toEqual({ vitals: 0, alerts: 0, processes: 3, disk: 0 });
     expect(counts.storage).toEqual({ vitals: 0, alerts: 0, processes: 0, disk: 3 });
+    // The rows' processes are read only while an owner is open, by the Processes tab's own read.
+    const trees = () => boundary.rpc.mock.calls.filter(([rpc]) => rpc.method === RPC_METHODS.MACHINES_PROCESSES_LIST
+        && JSON.stringify(rpc).includes('"view":"tree"')).length;
+    expect(trees()).toBe(0);
+    await measureMountedCollections(screen, { width: 1200 });
+    await act(async () => { screen.findByTestId(`machine-processes-row-o:${owner.rowId}:branch`)!.props.onPress({ stopPropagation: () => {} }); });
+    await waitForHomeGovernance(() => expect(trees()).toBe(1));
+    await waitForHomeGovernance(() => expect(screen.findByTestId('machine-processes-row-p:tsgo')).not.toBeNull());
     await screen.unmount();
 });
 

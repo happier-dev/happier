@@ -8714,6 +8714,17 @@ describe('grid', () => {
   });
 });
 
+it('shows an order it does not offer: the arrow on its column, and no control in the header', () => {
+  const fields = ['cpu', 'memory'].map((key) => ({ key, title: key, sortable: true, minWidth: 80, priority: 10, render: () => '0' }));
+  const view = mount({ grouped: false, anatomy: { ...anatomy, fields }, sort: { key: 'memory', direction: 'descending' } });
+  try {
+    view.measure(1440);
+    expect(view.container.textContent).toContain('memory↓');
+    expect(view.container.textContent).not.toContain('cpu↓');
+    expect(view.query('collection:sort:memory')).toBeNull();
+  } finally { view.unmount(); }
+});
+
 it('describes a sortable field from its existing pointer and keyboard control', async () => {
   const help = 'Sorted using available readings. Sort again to update the order.';
   const field = { key: 'cpu', title: 'CPU', sortable: true, sortHelp: help, minWidth: 80, priority: 10, render: () => '0%' };

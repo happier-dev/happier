@@ -13682,7 +13682,7 @@ const machineDetailPageTranslations = { pl: translated({
                 reading: "Odczytywanie tego, co działa…",
                 unavailable: "Nie udało się odczytać tego, co działa. Otwórz Procesy, aby spróbować ponownie.",
                 empty: ({ machine }) => `Na ${machine} nie działa nic, co uruchomił Happier.`,
-                tableLabel: ({ machine }) => `Co Happier uruchomił na ${machine}, według użycia pamięci`,
+                tableLabel: ({ machine }) => `Co Happier uruchomił na ${machine}, posortowane według pamięci`,
             },
             inbox: {
                 aMachine: "Maszyna",

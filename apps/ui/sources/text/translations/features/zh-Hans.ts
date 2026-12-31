@@ -13542,7 +13542,7 @@ const machineDetailPageTranslations = { 'zh-Hans': translated({
                 reading: "正在读取正在运行的内容…",
                 unavailable: "无法读取正在运行的内容。打开“进程”重试。",
                 empty: ({ machine }) => `${machine} 上没有 Happier 启动的运行中项目。`,
-                tableLabel: ({ machine }) => `Happier 在 ${machine} 上启动、占用内存最多的项`,
+                tableLabel: ({ machine }) => `Happier 在 ${machine} 上启动的内容，按内存占用排序`,
             },
             inbox: {
                 aMachine: "某台机器",

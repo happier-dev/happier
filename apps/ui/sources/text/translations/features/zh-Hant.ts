@@ -13563,7 +13563,7 @@ const machineDetailPageTranslations = { 'zh-Hant': translated({
                 reading: "正在讀取正在執行的內容…",
                 unavailable: "無法讀取正在執行的內容。開啟「處理程序」重試。",
                 empty: ({ machine }) => `${machine} 上沒有 Happier 啟動的執行中項目。`,
-                tableLabel: ({ machine }) => `Happier 在 ${machine} 上啟動、占用記憶體最多的項目`,
+                tableLabel: ({ machine }) => `Happier 在 ${machine} 上啟動的內容，依記憶體用量排序`,
             },
             inbox: {
                 aMachine: "某台機器",

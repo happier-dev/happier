@@ -13655,7 +13655,7 @@ const machineDetailPageTranslations = { it: translated({
                 reading: "Lettura di ciò che è in esecuzione…",
                 unavailable: "Impossibile leggere ciò che è in esecuzione. Apri Processi per riprovare.",
                 empty: ({ machine }) => `Niente di ciò che Happier ha avviato è in esecuzione su ${machine}.`,
-                tableLabel: ({ machine }) => `Ciò che Happier ha avviato su ${machine} e usa più memoria`,
+                tableLabel: ({ machine }) => `Ciò che Happier ha avviato su ${machine}, in ordine di memoria`,
             },
             inbox: {
                 aMachine: "Una macchina",

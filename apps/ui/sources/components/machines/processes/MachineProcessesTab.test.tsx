@@ -390,6 +390,16 @@ it('says on a phone under the table, not in its narrow name column, how many pro
     device.type = null;
   }
 });
+it('gives a process name two lines on a phone, where one beside the figures and the menu is ten letters', async () => {
+  device.type = 'phone';
+  try {
+    const { screen } = await mount({ answer: createProcessesAnswer() });
+    const names = screen.root.findAll((node) => node.props.numberOfLines === 2).map((node) => textOf(node));
+    expect(names).toContain('Session');
+  } finally {
+    device.type = null;
+  }
+});
 it('keeps the vitals above "Nothing running" while the machine is short on memory, and leaves a calm one quiet', async () => {
   const quiet = createProcessesAnswer();
   const nothing = { ...quiet, leftBehind: [], owners: quiet.owners.filter(owner => owner.owner.kind === 'happier') };

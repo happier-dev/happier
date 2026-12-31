@@ -74,7 +74,7 @@ export type ProcessesProcessItem = Node &
 export type ProcessRowReadings = Readonly<{ cpu: ScopedProcessCpuReadingV1; memory: ScopedProcessMemoryReadingV1 }>;
 export type ProcessesFoldItem = Node &
   Figures &
-  Readonly<{ kind: 'fold'; count: number; reason: 'idle' | 'mcp' }>;
+  Readonly<{ kind: 'fold'; count: number; reason: 'idle' | 'mcp' | 'unread' }>;
 export type ProcessesLeftBehindItem = Node &
   Figures &
   Readonly<{ kind: 'leftBehind'; row: LeftBehindRowV1 }>;
@@ -114,6 +114,11 @@ export type MachineProcessesViewInput = Readonly<{
   unfolded?: ReadonlySet<string>;
   /** Owners only, biggest first (the Overview's "Using the most", VU-7). */
   ownersOnly?: boolean;
+  /**
+   * With `ownersOnly`: an owner still opens onto its processes. An owner whose processes the answer does not hold yet
+   * keeps one folded line that counts them.
+   */
+  openable?: boolean;
   /** Session Resources shows the selected Session's root as a process and keeps associated owners separate. */
   sessionId?: string;
   /** With `sessionId`: the scoped answer's readings by process ref, carried onto the process items. */
@@ -424,7 +429,12 @@ function buildOwner(
       if (item.kind === 'process') emit(item.key);
     }
   };
-  if (!input.ownersOnly) emit(ownerKey);
+  const opens = !input.ownersOnly || input.openable === true;
+  if (opens) emit(ownerKey);
+  if (input.openable && owner.members.length === 0 && owner.totals.processCount > 1) {
+    descendants.push({ kind: 'fold', key: `f:${ownerKey}`, parentKey: ownerKey, group, count: owner.totals.processCount, reason: 'unread',
+      cpuPercent: owner.totals.cpuPercent ?? null, memoryBytes: owner.totals.memoryBytes });
+  }
   return {
     owner: {
       kind: 'owner',
@@ -439,7 +449,7 @@ function buildOwner(
       rootLevel: owner.root?.level ?? 'unknown',
       // A list draws a linked owner as one row, so that row carries the listeners of everything it holds.
       ports: group === 'linked' ? owner.members.flatMap(row => row.ports ?? []) : absorbedRoot?.ports ?? [],
-      hasChildren: members.length > 0 && !input.ownersOnly,
+      hasChildren: members.length > 0 && opens,
       matchCount: query ? matched : null,
     },
     descendants,

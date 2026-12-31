@@ -13680,7 +13680,7 @@ const machineDetailPageTranslations = { fr: translated({
                 reading: "Lecture de ce qui s'exécute…",
                 unavailable: "Impossible de lire ce qui s'exécute. Ouvre Processus pour réessayer.",
                 empty: ({ machine }) => `Rien de ce que Happier a lancé ne tourne sur ${machine}.`,
-                tableLabel: ({ machine }) => `Ce que Happier a lancé sur ${machine}, par mémoire utilisée`,
+                tableLabel: ({ machine }) => `Ce que Happier a lancé sur ${machine}, trié par mémoire`,
             },
             inbox: {
                 aMachine: "Une machine",

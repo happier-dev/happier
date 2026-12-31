@@ -13691,7 +13691,7 @@ const machineDetailPageTranslations = { ru: translated({
                 reading: "Чтение того, что запущено…",
                 unavailable: "Не удалось прочитать, что запущено. Откройте «Процессы», чтобы повторить.",
                 empty: ({ machine }) => `На ${machine} не запущено ничего, что начал Happier.`,
-                tableLabel: ({ machine }) => `Что Happier запустил на ${machine}, по использованию памяти`,
+                tableLabel: ({ machine }) => `Что Happier запустил на ${machine}, по объёму памяти`,
             },
             inbox: {
                 aMachine: "Машина",

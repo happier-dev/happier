@@ -13602,7 +13602,7 @@ const machineDetailPageTranslations = { ja: translated({
                 reading: "実行中の内容を読み込み中…",
                 unavailable: "実行中の内容を読み取れませんでした。プロセスを開いて再試行してください。",
                 empty: ({ machine }) => `${machine} では Happier が起動したものは実行されていません。`,
-                tableLabel: ({ machine }) => `${machine} で Happier が起動し、メモリを最も使っているもの`,
+                tableLabel: ({ machine }) => `${machine} で Happier が起動したもの（メモリ使用量順）`,
             },
             inbox: {
                 aMachine: "マシン",
