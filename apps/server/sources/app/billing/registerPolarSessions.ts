@@ -324,15 +324,17 @@ export function registerPolarSessions(
                 if (existing.status === "none") return unavailable();
                 const smaller = vault.tier.storageBytes < existing.tier.storageBytes;
                 if (smaller && existing.pendingTier?.id === vault.tier.id) return await settled("unchanged");
-                if (existing.subscription.cancel_at_period_end === true && renewalShown !== true) return await changedPlan("plan_ending");
-                if (existing.tier.id === vault.tier.id && existing.pendingTier) {
-                    await writePolarSubscriptionChange(() => polar.clearPendingSubscriptionUpdate(existing.subscription.id));
-                    return await settled("changed");
-                }
+                const ending = existing.subscription.cancel_at_period_end === true;
+                if (ending && renewalShown !== true) return await changedPlan("plan_ending");
                 if (existing.tier.id === vault.tier.id) {
-                    if (existing.subscription.cancel_at_period_end !== true) return await settled("unchanged");
-                    await writePolarSubscriptionChange(() => polar.resumeSubscription(existing.subscription.id));
-                    return await settled("changed", "resumed");
+                    if (existing.pendingTier) {
+                        await writePolarSubscriptionChange(() => polar.clearPendingSubscriptionUpdate(existing.subscription.id));
+                    }
+                    if (ending) {
+                        await writePolarSubscriptionChange(() => polar.resumeSubscription(existing.subscription.id));
+                        return await settled("changed", "resumed");
+                    }
+                    return await settled(existing.pendingTier ? "changed" : "unchanged");
                 }
                 await switchPolarSubscriptionProduct(polar, request.userId, existing.subscription, vault.tier.polarProductId,
                     smaller ? "next_period" : "invoice");

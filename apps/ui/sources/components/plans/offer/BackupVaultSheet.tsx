@@ -160,7 +160,7 @@ export function BackupVaultSheet(props: BackupVaultSheetProps) {
         setError({ message: t('planSurface.checkFailed') });
         return;
       }
-      // Keeping the size someone has only takes back the planned one, so there is nothing to review.
+      // Keeping a renewing Vault at its current size only clears the planned change.
       const keeps = plannedBackupVaultBytes(current) !== undefined && next.storageBytes === current.storageBytes;
       const confirmed = keeps || await Modal.confirm(
         t('planSurface.addOnVaultTitle'),
@@ -174,7 +174,7 @@ export function BackupVaultSheet(props: BackupVaultSheetProps) {
       // The note above says that a subscription set to end renews again.
       const vaultSubscriptionId = current.subscriptionId;
       const result = await actions.executeConfirmed(BILLING_PLAN_CHANGE_ACTION_ID_V1, {
-        offerId, renewalShown: true, ...(vaultSubscriptionId && { vaultSubscriptionId }),
+        offerId, ...(!keeps && { renewalShown: true }), ...(vaultSubscriptionId && { vaultSubscriptionId }),
       }, context);
       if (!scope.isCurrent()) return;
       if (!result.ok) {

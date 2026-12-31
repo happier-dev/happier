@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { BACKUP_VAULT_CHECKOUT_EMAIL_PATH, type AccountPlanResponseV1, type PlanDefinitionV1 } from '@happier-dev/protocol';
 import { SESSION_RETENTION_SUMMARY_PATH_V1 } from '@happier-dev/protocol/retention/sessionRetentionSummaryV1';
-import { BILLING_PLAN_CANCEL_PATH_V1, BILLING_PLAN_CHANGE_PATH_V1, SERVER_MONITOR_ADD_ON_PACK_SIZE } from '@happier-dev/protocol/plans/accountPlanV1';
+import { BILLING_PLAN_CANCEL_PATH_V1, BILLING_PLAN_CHANGE_PATH_V1, BillingPlanChangeInputV1Schema, SERVER_MONITOR_ADD_ON_PACK_SIZE } from '@happier-dev/protocol/plans/accountPlanV1';
 import { SUPPORTER_PROFILE_PATH_V1 } from '@happier-dev/protocol/plans/supporterV1';
 import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
 
@@ -940,8 +940,23 @@ describe('PlanSupporterScreen', () => {
         } }) });
         homes.answer(serverId, 'POST /v1/billing/checkout', { status: 409, body: { error: 'polar_subscription_active' } });
         let unconfirmed = true;
-        homes.answer(serverId, `POST ${BILLING_PLAN_CHANGE_PATH_V1}`, { select: () => {
+        const ending = { ...renewing, renews: false };
+        const plannedSize = { nextStorageLimitBytes: small.storageBytes };
+        let endsBeforeChange = false;
+        const confirmation = createDeferred<boolean>();
+        homes.answer(serverId, `POST ${BILLING_PLAN_CHANGE_PATH_V1}`, { select: (input) => {
             if (unconfirmed) return { status: 503, body: { error: 'plan_change_unconfirmed' } };
+            if (endsBeforeChange) {
+                endsBeforeChange = false;
+                subscription = ending;
+            }
+            if (subscription.renews === false) {
+                if (!BillingPlanChangeInputV1Schema.parse(input).renewalShown) {
+                    return { status: 409, body: { error: 'plan_ending' } };
+                }
+                subscription = renewing;
+                return { body: { status: 'changed', vaultChange: 'resumed' } };
+            }
             subscription = renewing;
             return { body: { status: 'changed' } };
         } });
@@ -978,8 +993,7 @@ describe('PlanSupporterScreen', () => {
             await sheet.pressByTestIdAsync(`backup-vault-size:${small.offerId}`);
             expect(sheet.findByTestId('backup-vault-confirm')).toBeNull();
 
-            // Nothing is bought by keeping a size, so nothing is reviewed. An unconfirmed answer stays until the plan shows it.
-            const reviews = modal.confirm!.mock.calls.length;
+            const confirmations = modal.confirm!.mock.calls.length;
             modal.alert!.mockClear();
             await sheet.pressByTestIdAsync(`backup-vault-size:${large.offerId}`);
             await sheet.pressByTestIdAsync('backup-vault-confirm');
@@ -990,17 +1004,43 @@ describe('PlanSupporterScreen', () => {
             expect(row()).toContain(formatBackupVaultSubscription(renewing));
             expect(sheet.getTextContent()).not.toContain(line);
             expect(sheet.findByTestId('backup-vault-confirm')).toBeNull();
-            expect(modal.confirm!.mock.calls).toHaveLength(reviews);
+            expect(modal.confirm!.mock.calls).toHaveLength(confirmations);
             expect(modal.alert).not.toHaveBeenCalled();
-            expect(homes.requestsFor(BILLING_PLAN_CHANGE_PATH_V1).map(({ input }) => input)).toEqual(
-                [small, large, large].map(({ offerId }) => ({ offerId, renewalShown: true, vaultSubscriptionId: renewing.subscriptionId })));
+            const requests = () => homes.requestsFor(BILLING_PLAN_CHANGE_PATH_V1).map(({ input }) => input);
+            const keepInput = { offerId: large.offerId, vaultSubscriptionId: renewing.subscriptionId };
+            expect.soft(requests()).toEqual([
+                { ...keepInput, offerId: small.offerId, renewalShown: true },
+                keepInput,
+                keepInput,
+            ]);
 
-            // An ending Vault has no next size, whatever was planned before it was cancelled.
-            await publish({ ...renewing, renews: false, nextStorageLimitBytes: small.storageBytes });
-            expect(sheet.getTextContent()).toContain(formatBackupVaultSubscription({ ...renewing, renews: false }));
+            await publish({ ...renewing, ...plannedSize });
+            await sheet.pressByTestIdAsync(`backup-vault-size:${large.offerId}`);
+            expect(sheet.getTextContent()).toContain(keep);
+            endsBeforeChange = true;
+            await sheet.pressByTestIdAsync('backup-vault-confirm');
+            await vi.waitFor(() => expect(requests()).toHaveLength(4));
+            expect.soft(requests().at(-1)).toEqual(keepInput);
+            expect(modal.confirm!.mock.calls).toHaveLength(confirmations);
+            await vi.waitFor(() => expect(sheet?.getTextContent()).toContain(t('planSurface.planEnding')));
+            expect(sheet.getTextContent()).toContain(formatBackupVaultSubscription(ending));
+            expect(row()).toContain(formatBackupVaultSubscription(ending));
             expect(sheet.getTextContent()).not.toContain(line);
             expect(sheet.getTextContent()).toContain(t('planSurface.vaultSheet.renew', { price: `${formatMinorAmount(1500, 'usd')}${t('planSurface.perMonthShort')}` }));
+            expect(modal.alert).not.toHaveBeenCalled();
+
+            subscription = { ...ending, ...plannedSize };
+            modal.confirm!.mockImplementationOnce(() => confirmation.promise);
+            await sheet.pressByTestIdAsync('backup-vault-confirm');
+            await vi.waitFor(() => expect(modal.confirm!.mock.calls).toHaveLength(confirmations + 1));
+            expect(modal.confirm!.mock.lastCall?.[1]).toContain(t('planSurface.vaultChangeNote'));
+            expect(requests()).toHaveLength(4);
+
+            await act(async () => confirmation.resolve(true));
+            await vi.waitFor(() => expect(sheet?.getTextContent()).toContain(formatBackupVaultSubscription(renewing)));
+            expect(requests().at(-1)).toEqual({ ...keepInput, renewalShown: true });
         } finally {
+            confirmation.resolve(false);
             await sheet?.unmount();
             await screen.unmount();
             binding.dispose();

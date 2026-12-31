@@ -207,11 +207,16 @@ describe("Backup Vault add-on vertical (web-only checkout + dedicated B2 entitle
         const subscriptions: Array<Record<string, unknown>> = [];
         let failOrderRead = false;
         let loseChangeReply = false;
+        let failResume = false;
         const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
             const url = new URL(String(input));
             const changed = init?.method === "PATCH" ? subscriptions.find(item => url.pathname === `/v1/subscriptions/${item.id}`) : undefined;
             if (changed) {
                 const change = JSON.parse(String(init?.body));
+                if (failResume && change.cancel_at_period_end === false) {
+                    failResume = false;
+                    return new Response("{}", { status: 503 });
+                }
                 if (change.product_id) {
                     if (change.proration_behavior === "next_period") {
                         changed.pending_update = { product_id: change.product_id };
@@ -486,12 +491,17 @@ describe("Backup Vault add-on vertical (web-only checkout + dedicated B2 entitle
             expect((await deliverWebhook()).statusCode).toBe(200);
 
             // A second plan read sees the same scheduled size without calling Polar.
-            const changeSize = async (tier: string, answer: object = { status: "changed" }) => {
+            const changeVaultSize = async (tier: string, consent: { renewalShown?: true }) => {
                 const shown = await readPlan();
-                const response = await app.inject({
+                return app.inject({
                     method: "POST", url: "/v1/billing/plan-switch", headers,
-                    payload: { offerId: `backup_vault:${tier}`, vaultSubscriptionId: shown.backupVaultSubscription?.subscriptionId, renewalShown: true },
+                    payload: { offerId: `backup_vault:${tier}`, vaultSubscriptionId: shown.backupVaultSubscription?.subscriptionId, ...consent },
                 });
+            };
+            const confirmedRenewal = { renewalShown: true } as const;
+            const changeSize = async (tier: string, answer: object = { status: "changed" },
+                consent: { renewalShown?: true } = confirmedRenewal) => {
+                const response = await changeVaultSize(tier, consent);
                 expect(response.statusCode, response.body).toBe(200);
                 expect.soft(response.json()).toEqual(answer);
                 return (await readVault())?.tierId;
@@ -506,7 +516,7 @@ describe("Backup Vault add-on vertical (web-only checkout + dedicated B2 entitle
             expect(fetchImpl.mock.calls).toHaveLength(beforeReopen);
             expect(await changeSize("vault_100gb", { status: "unchanged" })).toBe("vault_500gb");
             expect.soft((await readPlan()).backupVaultSubscription).toHaveProperty("nextStorageLimitBytes", 100 * GB);
-            expect(await changeSize("vault_500gb")).toBe("vault_500gb");
+            expect(await changeSize("vault_500gb", { status: "changed" }, {})).toBe("vault_500gb");
             expect.soft((await readPlan()).backupVaultSubscription).not.toHaveProperty("nextStorageLimitBytes");
             expect.soft(fetchImpl.mock.calls.slice(beforeSchedule)
                 .filter(([, init]) => init?.method === "PATCH")
@@ -516,6 +526,39 @@ describe("Backup Vault add-on vertical (web-only checkout + dedicated B2 entitle
                 { product_id: VAULT_100GB_PRODUCT_ID, proration_behavior: "next_period" },
                 { pending_update: null },
             ]);
+
+            const beforeRefusal = providerWrites();
+            Object.assign(vault100, { cancel_at_period_end: true });
+            const refused = await changeVaultSize("vault_500gb", {});
+            expect(refused.statusCode, refused.body).toBe(409);
+            expect(refused.json()).toEqual({ error: "plan_ending" });
+            expect(providerWrites()).toEqual(beforeRefusal);
+            expect((await readPlan()).backupVaultSubscription).toMatchObject({ renews: false });
+
+            const resumed = { status: "changed", vaultChange: "resumed" };
+            const pendingSize = { product_id: VAULT_100GB_PRODUCT_ID };
+            const subscriptionPatchesSince = (start: number) => fetchImpl.mock.calls.slice(start)
+                .filter(([input, init]) => new URL(String(input)).pathname === `/v1/subscriptions/${vault100.id}` && init?.method === "PATCH")
+                .map(([, init]) => JSON.parse(String(init?.body)));
+            Object.assign(vault100, { pending_update: pendingSize });
+            const beforeResume = fetchImpl.mock.calls.length;
+            expect(await changeSize("vault_500gb", resumed)).toBe("vault_500gb");
+            expect.soft(subscriptionPatchesSince(beforeResume)).toEqual([{ pending_update: null }, { cancel_at_period_end: false }]);
+            expect.soft((await readPlan()).backupVaultSubscription).toMatchObject({ storageBytes: 500 * GB, renews: true });
+            expect((await readPlan()).backupVaultSubscription).not.toHaveProperty("nextStorageLimitBytes");
+
+            Object.assign(vault100, { cancel_at_period_end: true, pending_update: pendingSize });
+            const beforeRetry = fetchImpl.mock.calls.length;
+            failResume = true;
+            const interrupted = await changeVaultSize("vault_500gb", confirmedRenewal);
+            expect(interrupted.statusCode, interrupted.body).toBe(503);
+            expect(interrupted.json()).toEqual({ error: "plan_change_unconfirmed" });
+            expect((await readPlan()).backupVaultSubscription).toMatchObject({ storageBytes: 500 * GB, renews: false });
+            expect(await changeSize("vault_500gb", resumed)).toBe("vault_500gb");
+            expect(subscriptionPatchesSince(beforeRetry)).toEqual([
+                { pending_update: null }, { cancel_at_period_end: false }, { cancel_at_period_end: false },
+            ]);
+            expect((await readPlan()).backupVaultSubscription).toMatchObject({ storageBytes: 500 * GB, renews: true });
 
             expect(await changeSize("vault_100gb", { status: "changed", vaultChange: "scheduled" })).toBe("vault_500gb");
             Object.assign(vault100, { product_id: replacementProductId, pending_update: null });
