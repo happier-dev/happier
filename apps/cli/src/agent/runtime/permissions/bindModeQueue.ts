@@ -322,8 +322,12 @@ export function registerPermissionModeMessageQueueBinding(opts: {
     // the sole path that still reaches the compatibility reader below.
     const workStartPreferencesV1 = receipt.success ? readWorkStartPreferencesV1(message.meta) : undefined;
     const planMetadata = workStartPreferencesV1?.bigWork === 'show_plan_first' ? session.getMetadataSnapshot?.() : null;
+    // Leaving Plan after the last answer ended releases the plan, also when that came before this message.
     const workStartPlanModeUpdatedAt = workStartPreferencesV1?.bigWork === 'show_plan_first'
-      ? (planMetadata ? readAcpSessionModeIntentFromMetadata(planMetadata)?.updatedAt : undefined) ?? 0 : undefined;
+      ? Math.min(
+        (planMetadata ? readAcpSessionModeIntentFromMetadata(planMetadata)?.updatedAt : undefined) ?? 0,
+        session.getLatestTurnObservedAtMs?.() ?? Infinity,
+      ) : undefined;
     const admittedStructuredInput = readAdmittedHappierStructuredInputV1FromMeta(message.meta);
     const actionRequestAttributionV1 = message.actionRequestAttributionV1
       ? materializeActionRequestAttributionV1(message.actionRequestAttributionV1) : undefined;
@@ -1071,6 +1075,7 @@ type PermissionModeQueueSessionBinding = {
   onUserMessage: (handler: SessionProviderInputConsumer) => void;
   updateMetadata: (updater: (current: Metadata) => Metadata) => Promise<void> | void;
   getMetadataSnapshot?: () => Metadata | null | undefined;
+  getLatestTurnObservedAtMs?: ApiSessionClient['getLatestTurnObservedAtMs'];
   hasSessionManager?: () => boolean;
   refreshSessionSnapshotFromServerBestEffort?: (opts?: { reason: 'connect' | 'waitForMetadataUpdate' }) => Promise<void>;
   /** Committed transcript seq used to suppress replay of exact host-consumed local commands. */

@@ -4102,6 +4102,10 @@ export class ApiSessionClient extends EventEmitter {
             ? this.materializationRuntime.getLatestTurnStatusObservedAt() ?? null : null;
     }
 
+    getLatestTurnObservedAtMs(): number | null {
+        return this.materializationRuntime.getLatestTurnStatusObservedAt() ?? null;
+    }
+
     private readSessionFollowRuleSourceFacts() {
         const ownerAccountId = this.metadataAuthorityKind === 'owner' ? readAccountIdFromToken(this.token) : null;
         if (!ownerAccountId || this.closed) return null;

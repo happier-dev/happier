@@ -539,8 +539,11 @@ describe('encrypted Session Plan continuation on Home', () => {
           await conversation.chooseMode('');
           expect(resolveSessionModeKind(conversation.readMetadata())).toBeNull();
           expect(conversation.readActiveTurnAdmissionWitness()).toMatchObject(preferences);
-          expect(await call('session.spawn_new', helper)).toMatchObject({ ok: true, result: { sessionId: helperId } });
-          expect(daemon?.actionRequestCount).toBe(1);
+          // The running answer keeps the read-only permission it began with.
+          expect(await call('session.spawn_new', helper)).toMatchObject({
+            ok: false, errorCode: 'permission_exceeds_ceiling', error: expect.stringContaining('unavailable in read-only mode'),
+          });
+          expect(daemon?.actionRequestCount).toBe(0);
         }
         await engine.vendor.finishTurn();
         await vi.waitFor(async () => {
@@ -552,7 +555,7 @@ describe('encrypted Session Plan continuation on Home', () => {
           expect(transcript.some(row => JSON.stringify(stored.openTranscriptContent(row.content)).includes('Here is the confined plan'))).toBe(true);
         }, { timeout: 5_000 });
 
-        if (!isOwner) await conversation.chooseMode('');
+        await conversation.chooseMode('');
         const start = 'Start implementing the plan';
         const nextId = await stored.enqueueOwnerInput(start, undefined, isOwner ? preferences : undefined);
         await vi.waitFor(() => {
@@ -561,6 +564,11 @@ describe('encrypted Session Plan continuation on Home', () => {
             text: expect.stringContaining(start), readOnlyWorkspace: false,
           });
         });
+        if (isOwner) {
+          expect(await call('session.spawn_new', helper)).toMatchObject({ ok: true, result: { sessionId: helperId } });
+          expect(daemon?.actionRequestCount).toBe(1);
+          expect(resolveSessionModeKind(conversation.readMetadata())).toBeNull();
+        }
         await engine.vendor.finishTurn();
       } finally {
         await runtime.mcp.close();
