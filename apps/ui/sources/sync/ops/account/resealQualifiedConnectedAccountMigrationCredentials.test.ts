@@ -13,6 +13,7 @@ import {
   projectQualifiedConnectedAccountCredentialPlaintextV1} from '@happier-dev/protocol/connect/legacyConnectedServiceCompatibility';
 
 import {
+  qualifiedConnectedAccountLegacyProjectionKeys,
   resealQualifiedConnectedAccountMigrationCredentials,
 } from './resealQualifiedConnectedAccountMigrationCredentials';
 
@@ -31,6 +32,31 @@ const material = {
 };
 
 describe('resealQualifiedConnectedAccountMigrationCredentials', () => {
+  it('keeps an ended sign-in out of the qualified projection while retaining other missing modes', () => {
+    expect(qualifiedConnectedAccountLegacyProjectionKeys([
+      {
+        ref,
+        status: 'needs_reauth',
+        authenticationModeId: null,
+        revisionSemantics: 'revisioned',
+        credentialRevision: 'csr_1234567890123456789012',
+        configurationReady: false,
+        configurationRevision: null,
+        scopes: [],
+      },
+      {
+        ref: { ...ref, accountId: 'still-connected' },
+        status: 'connected',
+        authenticationModeId: null,
+        revisionSemantics: 'revisioned',
+        credentialRevision: 'csr_1234567890123456789012',
+        configurationReady: false,
+        configurationRevision: null,
+        scopes: [],
+      },
+    ])).toEqual(new Set([JSON.stringify(['openai', 'still-connected'])]));
+  });
+
   it.each(['e2ee', 'plain'] as const)(
     'reseals a mapped built-in to %s through the historical plaintext codec',
     async (toMode) => {
@@ -194,6 +220,34 @@ describe('resealQualifiedConnectedAccountMigrationCredentials', () => {
       },
       randomBytes: (length) => new Uint8Array(length),
     })).rejects.toThrow('credential revision is unavailable for migration');
+    expect(fetchCredential).not.toHaveBeenCalled();
+  });
+
+  it('leaves a retired sign-in for the legacy migration path', async () => {
+    const fetchCredential = vi.fn(async () => {
+      throw new Error('must not fetch a retired sign-in');
+    });
+
+    await expect(resealQualifiedConnectedAccountMigrationCredentials({
+      toMode: 'e2ee',
+      writePolicy: PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE,
+      material,
+      accounts: [{
+        ref,
+        status: 'needs_reauth',
+        authenticationModeId: null,
+        revisionSemantics: 'revisioned',
+        credentialRevision: 'csr_1234567890123456789012',
+        configurationReady: false,
+        configurationRevision: null,
+        scopes: [],
+      }],
+      fetchCredential,
+      fetchConfiguration: async () => {
+        throw new Error('must not fetch a retired configuration');
+      },
+      randomBytes: (length) => new Uint8Array(length),
+    })).resolves.toEqual([]);
     expect(fetchCredential).not.toHaveBeenCalled();
   });
 });

@@ -1,3 +1,7 @@
+import { AccountProfileResponseSchema } from '@happier-dev/protocol/account/profile';
+import { ConnectedServiceCredentialRecordV1Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
+import { ConnectedServiceIdSchema } from '@happier-dev/protocol/connect/connected-service-bindings';
+import { openConnectedServiceCredentialCiphertext } from '@happier-dev/protocol/connect/connectedServiceCipher';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
@@ -24,6 +28,12 @@ import { enableErrorHandlers } from '@/app/api/utils/enableErrorHandlers';
 import type { Fastify as AccountApi } from '@/app/api/types';
 import { registerAccountEncryptionMigrateRoutes } from './registerAccountEncryptionMigrateRoutes';
 import { registerAccountEncryptionRoutes } from './registerAccountEncryptionRoutes';
+import { registerAccountProfileRoute } from './registerAccountProfileRoute';
+import { registerConnectedServiceCredentialRoutesV2 } from '../connect/connectedServicesV2/registerConnectedServiceCredentialRoutesV2';
+import { registerConnectedServiceCredentialRoutesV3 } from '../connect/connectedServicesV3/registerConnectedServiceCredentialRoutesV3';
+import { registerQualifiedConnectedAccountCredentialRoutesV4 } from '../connect/qualifiedConnectedAccounts/registerQualifiedConnectedAccountCredentialRoutesV4';
+import { mutateQualifiedConnectedServiceCredential } from '../connect/qualifiedConnectedAccounts/credentialRepository';
+import { resolveLegacyServiceAccountTokenIdentityFields } from '../connect/qualifiedConnectedAccounts/identity';
 import { artifactsRoutes } from '../artifacts/artifactsRoutes';
 import { registerDeploymentRoutes } from '../deployments/deploymentRoutes';
 import type { AccountEncryptionMigrateRequest } from '@happier-dev/protocol/account/encryptionMigrate';
@@ -46,6 +56,10 @@ import { Encryption } from '../../../../../../ui/sources/sync/encryption/encrypt
 import { ArtifactEncryption } from '../../../../../../ui/sources/sync/encryption/artifactEncryption';
 import { createUiTaskResourceCrypto } from '../../../../../../ui/sources/sync/encryption/taskResourceCrypto';
 import type { AccountScopedStorageContext } from '../../../../../../ui/sources/sync/encryption/accountStorageContext';
+import { getConnectedServiceCredentialSealed } from '../../../../../../ui/sources/sync/api/account/apiConnectedServicesV2';
+import { getConnectedServiceCredentialPlain } from '../../../../../../ui/sources/sync/api/account/apiConnectedServicesV3';
+import { getQualifiedConnectedAccountCredentialV4, getQualifiedConnectedAccountConfigurationV4 } from '../../../../../../ui/sources/sync/api/account/apiQualifiedConnectedAccountsV4';
+import type { ServerFetch } from '../../../../../../ui/sources/sync/http/client';
 import { settingsParse } from '../../../../../../ui/sources/sync/domains/settings/settings';
 import { DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1,
     MACHINE_PLAIN_DATA_KEY_MARKER, decodeBase64, encodeBase64 } from '@happier-dev/protocol';
@@ -97,23 +111,43 @@ describe('UI to v7 Server conversion preserves absent Settings', () => {
                 ...(encryptionMode === 'plain' && enrollment ? { targetRecipientHomeId: enrollment.binding.homeId,
                     targetAccountRecipient: projectVerifiedOtherResourceRecipientV1(enrollment.binding) } : {}) };
         };
+        const headers = buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION);
+        const request: ServerFetch = async (url, init) => {
+            const response = await app.inject({ method: 'GET', url, headers: { ...headers, ...Object.fromEntries(new Headers(init?.headers)) } });
+            return new Response(response.body, { status: response.statusCode });
+        };
+        const readProfile = async () => {
+            const response = await request('/v1/account/profile');
+            expect(response.status).toBe(200);
+            return AccountProfileResponseSchema.parse(await response.json());
+        };
+        const readQualification = {
+            fetchQualifiedConnectedAccountCredential: (ref: Parameters<typeof getQualifiedConnectedAccountCredentialV4>[1]) =>
+                getQualifiedConnectedAccountCredentialV4(credentials, ref, { request }),
+            fetchQualifiedConnectedAccountConfiguration: (ref: Parameters<typeof getQualifiedConnectedAccountConfigurationV4>[1]) =>
+                getQualifiedConnectedAccountConfigurationV4(credentials, ref, { request }),
+        };
         const build = async (source: Record<string, unknown> | null, directives: AccountEncryptionMigrationStorageDirectives = storageDirectives) => {
             const current = await db.account.findUniqueOrThrow({ where: { id: account.id } });
             const fingerprints = deriveAccountEncryptionMigrationKeyFingerprints(current);
             const { sourceStorage, targetWritePolicy } = await transition();
-            const common = { expectedAccountVersion: current.seq, expectedSettingsVersion: current.settingsVersion,
+            const profile = await readProfile();
+            const connectedServiceProfiles = profile.connectedServicesV2.flatMap(service => service.profiles.map(({ profileId }) => ({
+                serviceId: ConnectedServiceIdSchema.parse(service.serviceId), profileId,
+            })));
+            const common = { ...readQualification, expectedAccountVersion: current.seq, expectedSettingsVersion: current.settingsVersion,
                 expectedSigningKeyFingerprint: fingerprints.signingKeyFingerprint, expectedContentKeyFingerprint: fingerprints.contentKeyFingerprint,
-                settings: settingsParse(source ?? {}), rawSettings: source, connectedServiceProfiles: [], automations: [], storageDirectives: directives };
+                settings: settingsParse(source ?? {}), rawSettings: source, connectedServiceProfiles, qualifiedConnectedAccounts: profile.connectedAccountsV4, automations: [], storageDirectives: directives };
             // The boundary must retain the nullable Settings baseline, including a present empty object.
             const targetEnrollment = enrollment ?? await createFirstAccountPqEnrollmentFromRecoverySecretV1({
                 homeId: await getOrCreateServerIdentityId(), accountId: account.id, recoverySecret: secret, randomBytes: tweetnacl.randomBytes,
             });
             return sourceStorage.mode === 'e2ee' ? buildAccountEncryptionMigrateToPlainRequest({ ...common, sourceStorage,
-                fetchConnectedServiceCredentialSealed: async () => { throw new Error('No Connected Accounts in this fixture'); },
+                fetchConnectedServiceCredentialSealed: identity => getConnectedServiceCredentialSealed(credentials, identity, { request }),
                 decryptAutomationTemplateRaw: async () => { throw new Error('No Automations in this fixture'); } })
                 : buildAccountEncryptionMigrateToE2eeRequest({ ...common, accountId: account.id, keyProof, targetMaterial: material, targetWritePolicy,
                     recipientProof: { targetAccountRecipient: targetEnrollment },
-                    fetchConnectedServiceCredentialPlain: async () => { throw new Error('No Connected Accounts in this fixture'); } });
+                    fetchConnectedServiceCredentialPlain: identity => getConnectedServiceCredentialPlain(credentials, identity, { request }) });
         };
         const app = Fastify({ logger: false });
         enableSchemaValidation(app);
@@ -129,10 +163,106 @@ describe('UI to v7 Server conversion preserves absent Settings', () => {
         const api = app as unknown as AccountApi;
         enableErrorHandlers(api);
         registerAccountEncryptionMigrateRoutes(api);
-        const send = (payload: AccountEncryptionMigrateRequest) => app.inject({ method: 'POST', url: '/v1/account/encryption/migrate', payload,
-            headers: buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION) });
-        return { account, app, build, send, transition, credentials, encryption };
+        registerAccountProfileRoute(api);
+        registerConnectedServiceCredentialRoutesV2(api, { credentialMaxLen: 220_000 });
+        registerConnectedServiceCredentialRoutesV3(api);
+        registerQualifiedConnectedAccountCredentialRoutesV4(api);
+        const send = (payload: AccountEncryptionMigrateRequest) => app.inject({ method: 'POST', url: '/v1/account/encryption/migrate', payload, headers });
+        return { account, app, build, send, transition, credentials, encryption, material, readProfile, ...readQualification };
     }
+
+    it('seals and opens an ended Google sign-in using the profile and credential routes served by Home', async () => {
+        const { account, app, build, send, material, readProfile, fetchQualifiedConnectedAccountCredential } = await fixture('plain', {});
+        try {
+            const identity = { serviceId: 'gemini', profileId: 'ended-google' } as const;
+            const legacy = resolveLegacyServiceAccountTokenIdentityFields({ ...identity, credentialKind: 'oauth' });
+            const ref = {
+                service: { pluginId: legacy.servicePluginId, localId: legacy.serviceLocalId },
+                accountId: legacy.connectedAccountId,
+            };
+            const record = ConnectedServiceCredentialRecordV1Schema.parse({
+                v: 1, ...identity, kind: 'oauth', createdAt: 1, updatedAt: 1, expiresAt: null, token: null,
+                oauth: { accessToken: 'fixture-access', refreshToken: 'fixture-refresh', idToken: null,
+                    scope: null, tokenType: null, providerAccountId: null, providerEmail: null },
+            });
+            const created = await mutateQualifiedConnectedServiceCredential({
+                accountId: account.id, ref, expectedCredentialRevision: null, authenticationModeId: legacy.authenticationModeId,
+                content: { t: 'plain', v: record }, metadata: { displayName: 'Ended Google', kind: 'oauth', scopes: [] },
+                legacyIdentity: identity,
+            });
+            if (created.status !== 'written') throw new Error(created.status);
+            const readRow = () => db.serviceAccountToken.findFirstOrThrow({ where: { accountId: account.id },
+                select: { id: true, token: true } });
+            const original = await readRow();
+            const expectEnded = async () => {
+                const profile = await readProfile();
+                expect(profile.connectedServicesV2).toEqual([expect.objectContaining({ serviceId: 'gemini',
+                    profiles: [expect.objectContaining({ profileId: identity.profileId, status: 'needs_reauth' })] })]);
+                expect(profile.connectedAccountsV4).toEqual([expect.objectContaining({
+                    ref, authenticationModeId: null, status: 'needs_reauth',
+                })]);
+            };
+            await expectEnded();
+            await expect(fetchQualifiedConnectedAccountCredential(ref)).resolves.toMatchObject({
+                content: { t: 'plain', v: record }, authenticationModeId: null,
+                health: { v: 1, status: 'needs_reauth', reconnectRequired: true },
+            });
+
+            const turnedOn = await send(await build({}));
+            expect(turnedOn.statusCode, turnedOn.body).toBe(200);
+            expect(await db.account.findUniqueOrThrow({ where: { id: account.id }, select: { encryptionMode: true } }))
+                .toEqual({ encryptionMode: 'e2ee' });
+            const sealed = await fetchQualifiedConnectedAccountCredential(ref);
+            expect(sealed.content.t).toBe('encrypted');
+            if (sealed.content.t !== 'encrypted') throw new Error('Expected the stored credential to be encrypted');
+            expect(openConnectedServiceCredentialCiphertext({ material, ciphertext: sealed.content.c })).toMatchObject({ value: record });
+            const encrypted = await readRow();
+            expect(encrypted.id).toBe(original.id);
+            expect(encrypted.token).not.toEqual(original.token);
+            await expectEnded();
+
+            const turnedOff = await send(await build({}));
+            expect(turnedOff.statusCode, turnedOff.body).toBe(200);
+            expect(await db.account.findUniqueOrThrow({ where: { id: account.id }, select: { encryptionMode: true } }))
+                .toEqual({ encryptionMode: 'plain' });
+            await expect(fetchQualifiedConnectedAccountCredential(ref)).resolves.toMatchObject({ content: { t: 'plain', v: record } });
+            expect((await readRow()).id).toBe(original.id);
+            await expectEnded();
+        } finally { await app.close(); }
+    });
+
+    it('rejects an omitted active encrypted connected account through Home', async () => {
+        const { account, app, build, send, material, readProfile } = await fixture('e2ee', {});
+        try {
+            const identity = { serviceId: 'openai', profileId: 'active-token' } as const;
+            const legacy = resolveLegacyServiceAccountTokenIdentityFields({ ...identity, credentialKind: 'token' });
+            const ref = {
+                service: { pluginId: legacy.servicePluginId, localId: legacy.serviceLocalId },
+                accountId: legacy.connectedAccountId,
+            };
+            const record = ConnectedServiceCredentialRecordV1Schema.parse({
+                v: 1, ...identity, kind: 'token', createdAt: 1, updatedAt: 1, expiresAt: null,
+                token: { token: 'fixture-token', providerAccountId: null, providerEmail: null },
+            });
+            const created = await mutateQualifiedConnectedServiceCredential({
+                accountId: account.id, ref, expectedCredentialRevision: null, authenticationModeId: legacy.authenticationModeId,
+                content: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+                    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+                    kind: 'connected_service_credential', material, payload: record, randomBytes: tweetnacl.randomBytes,
+                }) },
+                metadata: { kind: 'token', scopes: [] }, legacyIdentity: identity,
+            });
+            expect(created.status).toBe('written');
+            expect((await readProfile()).connectedAccountsV4).toEqual([
+                expect.objectContaining({ ref, authenticationModeId: legacy.authenticationModeId, status: 'connected' }),
+            ]);
+            const rejected = await send({ ...await build({}), connectedServices: { action: 'assert_empty' } });
+            expect(rejected.statusCode, rejected.body).toBe(400);
+            expect(rejected.json()).toEqual({ error: 'connected_services_not_empty' });
+            expect(await db.account.findUniqueOrThrow({ where: { id: account.id }, select: { encryptionMode: true } }))
+                .toEqual({ encryptionMode: 'e2ee' });
+        } finally { await app.close(); }
+    });
 
     it('rejects the former client default object for a zero-row Settings inventory with the recorded HTTP refusal', async () => {
         const { account, app, build, send } = await fixture('e2ee', null);

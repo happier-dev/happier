@@ -1,3 +1,4 @@
+import { BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID } from '@happier-dev/protocol';
 import { expect, it } from 'vitest';
 import { AccountScopedResealCompletionRequestSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { ACCOUNT_SETTINGS_REMOTE_ALERT_POLICY_HTTP_HEADER, ACCOUNT_SETTINGS_REMOTE_ALERT_POLICY_HTTP_VALUE, AccountSettingsV2UpdateRequestSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
@@ -80,12 +81,14 @@ it.each([
     { predecessorFormat: 'outgoing C2', unreadableCredential: true, legacyUnfenced: true },
     { predecessorFormat: 'outgoing C2', unreadableCredential: false, legacyUnfenced: true },
     { predecessorFormat: 'current C2', unreadableCredential: true, missingHistory: true },
-    { predecessorFormat: 'outgoing C2', unreadableCredential: true, legacyUnfenced: true, missingMode: true },
+    { predecessorFormat: 'outgoing C2', unreadableCredential: false, legacyUnfenced: true, missingMode: true },
+    { predecessorFormat: 'outgoing C2', unreadableCredential: false, missingMode: true, connectedHealth: true },
 ] as const)('resumes selected re-seal for $predecessorFormat (unreadable credential: $unreadableCredential)', async scenario => {
     const { predecessorFormat, unreadableCredential } = scenario;
     const legacyUnfenced = 'legacyUnfenced' in scenario;
     const missingHistory = 'missingHistory' in scenario;
     const authenticationModeId = 'missingMode' in scenario ? null : 'manual';
+    const retiredSignIn = 'missingMode' in scenario && !('connectedHealth' in scenario);
     const original = Uint8Array.from({ length: 32 }, (_, index) => index + 1);
     const outgoing = { type: 'legacy', secret: original, contentRoot: deriveAccountContentRootV2(original) } as const;
     const secret = new Uint8Array(32).fill(19);
@@ -103,7 +106,9 @@ it.each([
             kind: 'account_settings', material: missingHistory ? current : outgoing, payload: document, ...writePolicy, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: writePolicy.accountScopedWriteV2At ?? null }),
             randomBytes: length => new Uint8Array(length).fill(23),
         });
-    const ref = { service: { pluginId: 'happier', localId: 'mcp-sign-in' }, accountId: 'credential-a' };
+    const ref = { service: 'missingMode' in scenario
+        ? BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID.gemini.service
+        : { pluginId: 'happier', localId: 'mcp-sign-in' }, accountId: 'credential-a' };
     const previousRevision = 'csr_0123456789ABCDEFGHJKMNPQRS';
     const currentRevision = 'csr_1123456789ABCDEFGHJKMNPQRS';
     const credential = { v: 1, values: { token: 'fixture-only-credential' } };
@@ -164,6 +169,9 @@ it.each([
                         revisionSemantics: legacyUnfenced ? 'legacy_unfenced' : 'revisioned',
                         credentialRevision: legacyUnfenced ? null : previousRevision,
                         configurationRevision: null, content: { t: 'encrypted', c: credentialCiphertext }, metadata: { scopes: [] },
+                        ...(retiredSignIn || ('connectedHealth' in scenario)
+                            ? { health: { v: 1, status: retiredSignIn ? 'needs_reauth' as const : 'connected' as const, reconnectRequired: retiredSignIn } }
+                            : {}),
                     }));
                 }
                 trace.push('credential-replace');
@@ -188,7 +196,8 @@ it.each([
             if (origin === 'http://rotated-reseal.test' && path === '/v1/account/encryption/reseal/complete') {
                 trace.push('complete');
                 const body = AccountScopedResealCompletionRequestSchema.parse(JSON.parse(String(init?.body)));
-                expect(body).toMatchObject({ expectedSettingsVersion: 6, credentials: [{ ref, revision: currentRevision }],
+                expect(body).toMatchObject({ expectedSettingsVersion: 6,
+                    credentials: authenticationModeId === null ? [] : [{ ref, revision: currentRevision }],
                     accountXWingPk: Buffer.from(recipient.publicKey).toString('base64url') });
                 return Response.json({ accountScopedResealComplete: true });
             }
@@ -202,9 +211,14 @@ it.each([
                 : authenticationModeId === null
                     ? ['credential-read', 'credential-reconnect', 'read', 'history', 'replace']
                     : ['credential-read', 'history', 'credential-reconnect', 'read', 'replace']);
+        } else if ('connectedHealth' in scenario) {
+            await expect(attempt).rejects.toThrow('account_scoped_reseal_credential_unreadable');
+            expect(trace).toEqual(['credential-read', 'credential-reconnect', 'read', 'history', 'replace']);
         } else {
             await attempt;
-            expect(trace).toEqual(['credential-read', 'history', 'credential-replace', 'read', 'replace', 'complete']);
+            expect(trace).toEqual(authenticationModeId === null
+                ? ['credential-read', 'read', 'history', 'replace', 'complete']
+                : ['credential-read', 'history', 'credential-replace', 'read', 'replace', 'complete']);
         }
     } finally {
         encryption.retireAccountMaterial();

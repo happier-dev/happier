@@ -10,6 +10,7 @@ import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect
 import { isLegacyAuthCredentials } from '@/auth/storage/tokenStorage';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { resolveCurrentAccountScopedCryptoMaterialSnapshot } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
+import { isConnectedAccountSignInRetired } from '@/sync/domains/connectedServices/parseDisplayableCredentialHealthStatus';
 import { captureLazyActionAccountContext, withActionAccountRequestSignal } from '@/sync/ops/actions/actionAccountContext';
 import { createUiConnectedAccountCredentialPersistence } from '@/sync/ops/connectedAccounts/connectedAccountCredentialPersistence';
 import type { Encryption } from '@/sync/encryption/encryption';
@@ -84,6 +85,10 @@ export async function runSelectedAccountReseal(
             let credentialUnreadable = false;
             for (const ref of refs) {
                 const outcome = await persistence.reconcileCredentialMutation(ref, async credential => {
+                    if (credential !== null && isConnectedAccountSignInRetired({
+                        status: credential.health?.status,
+                        authenticationModeId: credential.authenticationModeId,
+                    })) return { status: 'absent' } as const;
                     if (credential === null || credential.content.t === 'plain') return { status: 'absent' } as const;
                     const basis = { ref, expectedConfigurationRevision: credential.configurationRevision };
                     const fence = credential.revisionSemantics === 'legacy_unfenced'

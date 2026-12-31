@@ -2929,7 +2929,7 @@ export async function verifySelectedCredentialResealRevisionsInTx(
         select: {
             id: true, token: true, metadata: true, vendor: true, profileId: true,
             servicePluginId: true, serviceLocalId: true, qualifiedServiceDigest: true,
-            connectedAccountId: true, qualifiedIdentityDigest: true,
+            connectedAccountId: true, qualifiedIdentityDigest: true, authenticationModeId: true,
         },
     });
     for (const row of rows) {
@@ -2940,6 +2940,10 @@ export async function verifySelectedCredentialResealRevisionsInTx(
         });
         if (!content) return false;
         if (content.t === 'plain') continue;
+        // An ended sign-in has no current writer. Its encrypted row remains in the mode-switch inventory.
+        if (row.authenticationModeId !== null && projectQualifiedConnectedAccountPublicAuthenticationModeId({
+            service: ref.service, authenticationModeId: row.authenticationModeId,
+        }) === null) continue;
         if (metadata.credentialRevision === null
             || metadata.credentialRevision !== revisions.get(qualifiedConnectedAccountMigrationKey(ref))) return false;
         const rejection = await readAccountScopedWritePolicyRejectionInTx(tx, accountId, fence, {
@@ -3270,6 +3274,9 @@ export async function readQualifiedConnectedServiceCredential(params: Readonly<{
             service: ref.service,
             authenticationModeId: credential.authenticationModeId,
         });
+    const health = authenticationModeId === null
+        ? { ...credential.health, v: 1 as const, status: "needs_reauth" as const, reconnectRequired: true }
+        : credential.health;
     return credential.revisionSemantics === "revisioned"
         ? {
             status: "resolved" as const,
@@ -3282,7 +3289,7 @@ export async function readQualifiedConnectedServiceCredential(params: Readonly<{
                 metadata: credential.metadata,
                 ...(credential.createdSavedSecretResourceIds ? { createdSavedSecretResourceIds: credential.createdSavedSecretResourceIds } : {}),
                 ...(credential.exportProjection ? { exportProjection: credential.exportProjection } : {}),
-                ...(credential.health ? { health: credential.health } : {}),
+                ...(health ? { health } : {}),
             },
         }
         : {
@@ -3295,7 +3302,7 @@ export async function readQualifiedConnectedServiceCredential(params: Readonly<{
                 content: credential.content,
                 metadata: credential.metadata,
                 ...(credential.exportProjection ? { exportProjection: credential.exportProjection } : {}),
-                ...(credential.health ? { health: credential.health } : {}),
+                ...(health ? { health } : {}),
             },
         };
 }

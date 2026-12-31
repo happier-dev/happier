@@ -8,6 +8,7 @@ import type { AccountScopedContentCryptoMaterial, AdmittedAccountWritePolicy, Re
 import type { AccountEncryptionMigrateConnectedServicesDirective } from '@happier-dev/protocol/account/encryptionMigrate';
 import type { QualifiedConnectedAccountConfigurationSnapshotV4, QualifiedConnectedAccountCredentialSnapshotV4, QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
+import { isConnectedAccountSignInRetired } from '@/sync/domains/connectedServices/parseDisplayableCredentialHealthStatus';
 
 type MigrationItem = Extract<
   AccountEncryptionMigrateConnectedServicesDirective,
@@ -19,6 +20,7 @@ export function qualifiedConnectedAccountLegacyProjectionKeys(
 ): ReadonlySet<string> {
   const keys = new Set<string>();
   for (const account of accounts) {
+    if (isConnectedAccountSignInRetired(account)) continue;
     for (const [serviceId, compatibility] of Object.entries(
       BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID,
     )) {
@@ -125,6 +127,7 @@ export async function resealQualifiedConnectedAccountMigrationCredentials(
   const items: MigrationItem[] = [];
 
   for (const account of params.accounts) {
+    if (isConnectedAccountSignInRetired(account)) continue;
     if (account.revisionSemantics !== 'revisioned') {
       throw new Error(
         'Qualified connected-account credential revision is unavailable for migration',
