@@ -2719,3 +2719,37 @@ it.each([
     controller.abort();
   }
 });
+
+it.each(["Edit comment", "Reply"])("keeps an active %s draft selectable when comments become view-only", async label => {
+  const panel = document.createElement("aside");
+  const controller = new AbortController();
+  const comment = plainComment("mine", "My comment", 1);
+  const page = (commentMode: "open" | "view_only") =>
+    Response.json({ ...openReview, commentMode, comments: [comment], nextBeforeSeq: null });
+  const fetch = vi.fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(page("open"))
+    .mockResolvedValueOnce(page("view_only"))
+    .mockResolvedValueOnce(page("open"));
+  const field = () => panel.querySelector<HTMLTextAreaElement>(`textarea[aria-label="${label}"]`);
+  try {
+    mountPublicShareReviewPanel(panel, { client: createPanelClient(fetch), review: openReview,
+      encrypted: false, storage: null, signal: controller.signal });
+    await vi.waitFor(() => expect(panel.querySelector("[data-comment-thread=mine]")).not.toBeNull());
+    clickButton(panel, label === "Reply" ? "Reply" : "Edit");
+    expect(field()?.readOnly).toBe(false);
+    field()!.value = "Unsent draft";
+    field()!.dispatchEvent(new Event("input", { bubbles: true }));
+    document.dispatchEvent(new Event("visibilitychange"));
+    await vi.waitFor(() => expect(panel.querySelector("[data-comments-composer]")).toBeNull());
+    expect(field()?.value).toBe("Unsent draft");
+    expect(field()?.readOnly).toBe(true);
+    expect(panel.querySelector("[data-comment-thread=mine] [data-primary]")).toBeNull();
+    document.dispatchEvent(new Event("visibilitychange"));
+    await vi.waitFor(() => expect(panel.querySelector("[data-comments-composer]")).not.toBeNull());
+    expect(field()?.value).toBe("Unsent draft");
+    expect(field()?.readOnly).toBe(false);
+    expect(fetch.mock.calls.map(([, init]) => init?.method)).toEqual(["GET", "GET", "GET"]);
+  } finally {
+    controller.abort();
+  }
+});

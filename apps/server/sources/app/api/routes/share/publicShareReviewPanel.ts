@@ -459,7 +459,8 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         if (editing === comment.id) {
             const area = element('textarea', { rows: '2', 'data-comment-draft': 'edit', 'aria-label': 'Edit comment' });
             area.value = editDraft?.text ?? comment.opened?.text ?? '';
-            onList(area, 'input', () => { editDrafts.set(comment.id, { text: area.value }); });
+            area.readOnly = !canPost();
+            if (!area.readOnly) onList(area, 'input', () => { editDrafts.set(comment.id, { text: area.value }); });
             const row = element('div', { 'data-comment-actions': '' });
             if (canPost()) row.append(writeButton('Save', () => {
                 const next = area.value.trim();
@@ -534,7 +535,8 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         if (replying !== comment.id) return;
         const area = element('textarea', { rows: '2', 'data-comment-draft': 'reply', 'aria-label': 'Reply', placeholder: 'Reply…' });
         area.value = replyDrafts.get(comment.id)?.text ?? '';
-        onList(area, 'input', () => {
+        area.readOnly = !canPost();
+        if (!area.readOnly) onList(area, 'input', () => {
             client.discardPostDraft(comment.id);
             replyDrafts.set(comment.id, { text: area.value });
         });
