@@ -6548,6 +6548,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           retireRecoveryInput();
           return true;
         }).catch(error => {
+          retireRecoveryInput();
           logger.debug('[EXECUTION RUN] Could not rejoin Pending after preparation wait', { runId, error });
         });
       },

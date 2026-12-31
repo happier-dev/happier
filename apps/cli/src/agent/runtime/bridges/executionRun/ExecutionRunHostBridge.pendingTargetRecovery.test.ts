@@ -1002,6 +1002,92 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
     }
   }, 50_000);
 
+  it('retires a claimed recovery binding when preparation rejoin loses Home', async () => {
+    const home = await createProtectedFirstInputHomeHarness();
+    try {
+      const attachment = ComposerAttachmentInputV1Schema.parse({
+        v: 1, instanceId: 'review-quote', attachment: { pluginId: 'happier.review', localId: 'comment' },
+        key: 'quote', value: { comment: 'Quoted review detail' }, presentation: { label: 'Review', typeLabel: 'Comment' },
+      });
+      const session = await home.createSession('', { enqueueImmediately: false, pairedTerminal: true,
+        executionRunPending: true, hostReturnedAnswers: true,
+        transformSessionInputBeforeCommit: async payload => ({ ...payload, preparedComposerAttachments: [attachment] }),
+      });
+      let manager: ExecutionRunHostBridge | undefined;
+      let notifyPendingTarget!: (runId: string) => Promise<void>;
+      try {
+        const { sessionId } = session;
+        let preparationAttempted = false;
+        ({ manager, notifyPendingTarget } = createHarness(false, false, undefined, sessionId, session.client,
+          undefined, undefined, undefined, undefined, undefined, async () => {
+            preparationAttempted = true;
+            return { attachments: [{ instanceId: attachment.instanceId, status: 'unavailable', retryable: true }] };
+          }));
+        session.client['executionRunPendingTargetListeners'].clear();
+        const originalList = session.client.listExecutionRunPendingDeliveryStatuses.bind(session.client);
+        let listCalls = 0;
+        let rejoinFailureConsumed = false;
+        const rejoinFailure = Promise.withResolvers<void>();
+        vi.spyOn(session.client, 'listExecutionRunPendingDeliveryStatuses').mockImplementation(async runId => {
+          listCalls += 1;
+          if (preparationAttempted && !rejoinFailureConsumed) {
+            rejoinFailureConsumed = true;
+            rejoinFailure.resolve();
+            throw new Error('Home connection lost during preparation rejoin');
+          }
+          return await originalList(runId);
+        });
+        const provider = new Map<string, ReturnType<typeof createNativeSessionBoundary>>();
+        nativeOpen.mockImplementation(request => {
+          if (request.kind === 'resume') return provider.get(request.providerSessionId)!.open(request);
+          const id = `provider-run-${provider.size}`;
+          const native = createNativeSessionBoundary(() => id);
+          provider.set(id, native);
+          return native.open(request);
+        });
+        const starter = await manager.start({ sessionId, cwd: directory, instructions: 'starter', intent: 'delegate',
+          backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, permissionMode: 'read_only',
+          retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response', localInputId: 'start-starter' });
+        let native: ReturnType<typeof createNativeSessionBoundary> | undefined;
+        await vi.waitFor(() => {
+          native = [...provider.values()].find(value => value.inputs.some(input => input.inputIds.includes('start-starter')));
+          expect(native).toBeDefined();
+        }, { timeout: 5000 });
+        native!.complete(JSON.stringify({ runRef: { runId: 'native-run', callId: 'native-call', backendId: 'claude',
+          backendTarget: { kind: 'builtInAgent', agentId: 'claude' } }, summary: 'Initial answer', deliverables: [], generatedAtMs: 1 }));
+        await manager.waitForTerminal(starter.runId);
+        await native!.whenDisposed();
+        const localId = 'rejoin-lost';
+        expect(await session.client.enqueueSessionUserMessageWithDisposition({ localId, text: localId,
+          recipient: { kind: 'execution_run', runId: starter.runId }, requestedAction: { v: 2, kind: 'recover_execution_run' },
+          meta: { [HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]: { v: 1, composerAttachments: [attachment] } },
+        })).toMatchObject({ status: 'accepted' });
+        await notifyPendingTarget(starter.runId);
+        await vi.waitFor(() => expect(preparationAttempted).toBe(true), { timeout: 5000 });
+        await vi.waitFor(async () => expect((await session.readPending()).find(row => row.localId === localId)?.deliveryState).toBe(null));
+        const binding = (session.client as unknown as { executionRunPendingBindings: Map<string, { foregroundState?: () => string }> })
+          .executionRunPendingBindings.get(starter.runId);
+        expect(binding?.foregroundState?.()).toBe('active_unsteerable');
+        const recoveries = (manager as unknown as { boundedRecoveryInputs: Map<string, unknown> }).boundedRecoveryInputs;
+        const firstRecovery = recoveries.get(starter.runId);
+        await rejoinFailure.promise;
+        expect(listCalls).toBeGreaterThanOrEqual(3);
+
+        await vi.waitFor(() => expect(recoveries.has(starter.runId)).toBe(false), { timeout: 1000 });
+        expect((session.client as unknown as { executionRunPendingBindings: Map<string, unknown> })
+          .executionRunPendingBindings.has(starter.runId)).toBe(false);
+        session.client['notifyExecutionRunPendingTarget'](starter.runId);
+        await manager.reconcilePendingExecutionRunTarget(starter.runId);
+        expect(recoveries.get(starter.runId)).not.toBe(firstRecovery);
+        expect((session.client as unknown as { executionRunPendingBindings: Map<string, unknown> })
+          .executionRunPendingBindings.get(starter.runId)).not.toBe(binding);
+      } finally {
+        await manager?.dispose();
+        await session.close();
+      }
+    } finally { await home.close(); }
+  }, 50_000);
+
   it('leaves a resting bounded Run closed when its queued return was removed before claim, including after reconnect', async () => {
     const harness = createHarness();
     const runId = 'run-1';
