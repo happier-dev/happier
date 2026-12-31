@@ -1218,6 +1218,7 @@
   "plugins.triage.tasks.job.startTasks.one": "Démarrer {count} tâche",
   "plugins.triage.tasks.job.startTasks.other": "Démarrer {count} tâches",
   "plugins.triage.tasks.job.removeLine": "Supprimer ce lien",
+  "plugins.triage.tasks.job.openChat": "Ouvrir le chat",
   "plugins.triage.tasks.job.startPhase": "Démarrer {name}",
   "plugins.triage.tasks.job.needs": "A besoin de",
   "plugins.triage.tasks.job.addNeed": "Ajouter ce dont elle a besoin",

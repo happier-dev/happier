@@ -126,6 +126,39 @@ it('leads to a begun phase for as long as something in it can start, and then to
   await fixture.getByRole('button', { name: 'Start 2 Tasks' });
 });
 
+it('leads to the chat of the Session that leads the job where nothing starts, and never on a phase', async () => {
+  const waiting = { ...model, pieces: model.pieces.map(piece => ({ ...piece, group: 'waiting' as const })),
+    phases: model.phases.map(phase => ({ ...phase, task: { ...model.root, key: 'build', title: 'Build' }, pieces: phase.pieces.map(piece => ({ ...piece, group: 'waiting' as const })) })) };
+  const opened: unknown[] = [];
+  const Lead = (job: NonNullable<Parameters<typeof useTriageJobLead>[0]>) => <>{useTriageJobLead(job)}</>;
+  const show = (job: Parameters<typeof Lead>[0]) => mount(() => <TriageJobStartScope model={job.model} sourceInstanceId="11111111-1111-4111-8111-111111111111"
+    canStart configuredActions={{ actions, resolveForExecution: vi.fn() }}><Lead {...job} /></TriageJobStartScope>, {
+    executeAction: ({ action, input }) => { opened.push([action, input]); return { status: 'opened' } as never; } });
+
+  await show({ model: waiting, isPhase: false, leadSessionId: 'planner' });
+  await pressButton('Open the chat');
+  expect(opened).toEqual([['session.open', expect.objectContaining({ sessionId: 'planner' })]]);
+  await act(async () => { await fixture.dispose(); });
+
+  // Somebody who can't open it is offered nothing.
+  await show({ model: waiting, isPhase: false });
+  expect(await fixture.queryByRole('button', { name: 'Open the chat' })).toBeUndefined();
+  await act(async () => { await fixture.dispose(); });
+  await show({ model: waiting, isPhase: true, leadSessionId: 'planner' });
+  expect(await fixture.queryByRole('button', { name: 'Open the chat' })).toBeUndefined();
+  await act(async () => { await fixture.dispose(); });
+
+  await show({ model, isPhase: false, leadSessionId: 'planner' });
+  await fixture.getByRole('button', { name: 'Start 2 Tasks' });
+  expect(await fixture.queryByRole('button', { name: 'Open the chat' })).toBeUndefined();
+  await act(async () => { await fixture.dispose(); });
+
+  // A job that was finished starts nothing more, and what was said about it stays one press away.
+  await show({ model: { ...model, root: { ...model.root, state: 'completed' } }, isPhase: false, leadSessionId: 'planner' });
+  await fixture.getByRole('button', { name: 'Open the chat' });
+  expect(await fixture.queryByRole('button', { name: 'Start 2 Tasks' })).toBeUndefined();
+});
+
 it('keeps Start visible and explains a paused job with no currently free Tasks', async () => {
   const resolveForExecution = vi.fn();
   await mount(function Surface() {

@@ -2484,6 +2484,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
       const askReopen = top.ask.reopen;
       const pinned = props.pushed === true && actionRegionAvailable && !answering && !headActionEnabled;
       const detailBody = renderDetailBody(task, top, answering || pinned);
+      const jobChat = job.shown.model === null ? undefined : job.activity.get(job.shown.model.root.key);
       const inJobStart = (page: React.ReactNode) => (
         <TriageJobStartScope model={job.shown.model} sourceInstanceId={selected?.sourceInstanceId ?? ''} canStart={selected !== null && task.edit !== null}
           disabledReason={startDisabledReason} configuredActions={props.actions}
@@ -2534,8 +2535,10 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
           {...(handover === undefined || task.edit === null || task.edit.disabled ? {} : { handover })}
           hideStart={waitingToStart}
           startDisabledReason={startDisabledReason}
-          jobLead={task.complete != null || startedStillReading || (isInternalTaskReferenceV1(row.entryRef) && terminalTask) ? null
-            : job.shown.model !== null ? { model: job.shown.model, isPhase: job.path.length > 0 }
+          jobLead={task.complete != null || startedStillReading ? null
+            : job.shown.model !== null ? { model: job.shown.model, isPhase: job.path.length > 0,
+              ...(jobChat?.readable === true ? { leadSessionId: jobChat.sessionId } : {}) }
+            : isInternalTaskReferenceV1(row.entryRef) && terminalTask ? null
               : taskStart !== 'first' || (isInternalTaskReferenceV1(row.entryRef) && task.relations.subTasks !== null) ? null : undefined}
           {...(headActionEnabled || reopen == null || task.relations.subTasks !== null ? {} : { leadAction: askReopen !== null ? <Button variant="secondary" size="small" icon={<Icon name="refresh" size="small" />}
             title={text('plugins.triage.tasks.reopen', 'Open again')} disabled={reopen.disabled} onPress={askReopen.press} /> : <Action.Control

@@ -1,8 +1,9 @@
 import * as React from 'react';
-import { Button, Item, ItemGroup, Menu, Row, Stack, usePluginHostApi, usePluginTheme } from '@happier-dev/plugin-ui';
+import { Button, Icon, Item, ItemGroup, Menu, Row, Stack, usePluginHostApi, usePluginTheme, usePluginTranslation } from '@happier-dev/plugin-ui';
 import { HappierChevron, PinnedLeadAction } from '@happier-dev/plugin-ui/components';
 import { readTriageActionTitleKeyV1 } from '../../../settings/actions.js';
 import { openTriageLinkedEntry } from '../../navigation/openLinkedEntry.js';
+import { useLinkedSessionOpen } from '../useLinkedSessionOpen.js';
 import { triageJobMissingComputerTitle } from './JobMissing.js';
 import type { TriageJobModel, TriageJobTask } from './jobModel.js';
 import { useTriageJobWords, type TriageJobWords } from './jobWords.js';
@@ -26,21 +27,40 @@ export const useTriageJobStartHere = (): Start | null => React.useContext(JobSta
 const nextPhase = (phases: TriageJobModel['phases']): TriageJobTask | null =>
   phases.find(({ task, pieces }) => task !== null && pieces.some(({ group }) => group === 'can_start'))?.task ?? null;
 
-type JobLead = Readonly<{ model: TriageJobModel; isPhase: boolean }>;
+type JobLead = Readonly<{
+  model: TriageJobModel; isPhase: boolean;
+  /** The Session that leads the whole job, where this person can open it. */
+  leadSessionId?: string;
+}>;
 
 /** What leads the job: its own start, the phase to open next, or nothing. */
 function readLead(start: Start | null, { model, isPhase }: JobLead): 'start' | TriageJobTask | null {
-  if (start === null) return null;
+  // A job that has ended starts nothing more.
+  if (start === null || model.root.state === 'completed' || model.root.state === 'canceled') return null;
   const startsHere = isPhase || start.running !== null || start.disabledReason !== undefined
     || model.phases.every(({ task }) => task === null);
   return startsHere ? showsStart(start) ? 'start' : null : nextPhase(model.phases);
 }
 
+/** Whether a start leads the job's row of actions; the chat of the Session that leads it then stands in the menu. */
+export const useTriageJobStartLeads = (job: JobLead | null): boolean => {
+  const start = useTriageJobStartHere();
+  return job !== null && readLead(start, job) !== null;
+};
+
 /** The job's lead for a row of actions, or `null` where nothing leads and the row's other controls take its room. */
 export function useTriageJobLead(job: JobLead | null | undefined): React.ReactElement | null | undefined {
   const start = useTriageJobStartHere();
   if (job == null) return job;
-  return readLead(start, job) === null ? null : <TriageJobLead {...job} />;
+  if (readLead(start, job) !== null) return <TriageJobLead {...job} />;
+  return job.isPhase || job.leadSessionId === undefined ? null : <TriageJobChat sessionId={job.leadSessionId} />;
+}
+
+function TriageJobChat({ sessionId }: Readonly<{ sessionId: string }>): React.ReactElement {
+  const { busySessionId, open } = useLinkedSessionOpen();
+  const text = usePluginTranslation();
+  return <Button testID="triage-job-chat" variant="secondary" size="small" singleLine icon={<Icon name="chat" size="small" />} busy={busySessionId !== null}
+    title={text('plugins.triage.tasks.job.openChat', 'Open the chat')} onPress={() => { void open(sessionId); }} />;
 }
 
 /** A job with phases leads to its next phase; a phase, or a job without any, starts its free Tasks from here. */

@@ -1218,6 +1218,7 @@
   "plugins.triage.tasks.job.startTasks.one": "Inicia {count} tasca",
   "plugins.triage.tasks.job.startTasks.other": "Inicia {count} tasques",
   "plugins.triage.tasks.job.removeLine": "Treu aquesta línia",
+  "plugins.triage.tasks.job.openChat": "Obre el xat",
   "plugins.triage.tasks.job.startPhase": "Inicia {name}",
   "plugins.triage.tasks.job.needs": "Necessita",
   "plugins.triage.tasks.job.addNeed": "Afegeix el que necessita",

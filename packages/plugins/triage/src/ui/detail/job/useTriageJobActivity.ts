@@ -5,7 +5,9 @@ import { selectAgentState, type TriageListSessionReads } from '../../list/useLis
 import { readTriageEntryAgentStateV1 } from '../agentState.js';
 import type { TriageJobActivity, TriageJobModel } from './jobModel.js';
 
-export type TriageJobPieceActivity = TriageJobActivity & Readonly<{ sessionId: string; agentId?: string; agentName?: string; brandPluginId?: string }>;
+export type TriageJobPieceActivity = TriageJobActivity & Readonly<{ sessionId: string; agentId?: string; agentName?: string; brandPluginId?: string;
+  /** This person can open the Session. */
+  readable?: true }>;
 const NO_IDS: readonly string[] = [];
 // `pending_input` is a message the agent hasn't taken yet: nobody waits for the person.
 const waitsForPerson = (state: ReturnType<typeof selectAgentState> | null | undefined): boolean => state?.taskClaimFacts?.questionPending === true
@@ -66,7 +68,8 @@ export function useTriageJobActivity(model: TriageJobModel | null, listReads?: T
       });
     }
     if (lead !== undefined && rootKey !== undefined) {
-      activity.set(rootKey, { sessionId: lead, questionWaiting: waitsForPerson((listReads?.get(lead) ?? sessions.get(lead))?.state) });
+      const state = (listReads?.get(lead) ?? sessions.get(lead))?.state;
+      activity.set(rootKey, { sessionId: lead, questionWaiting: waitsForPerson(state), ...(state == null ? {} : { readable: true }) });
     }
     return activity;
   }, [lead, rootKey, statusPieces, listReads, sessions]);
