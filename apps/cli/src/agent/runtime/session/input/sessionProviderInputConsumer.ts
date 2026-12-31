@@ -25,6 +25,7 @@ import type {
   MessageBatch,
   PendingMaterializationReconcileWhenEmpty,
   ProviderInputActionRequiredDisposition,
+  ProviderInputGroupUnavailableDisposition,
   SessionProviderInputConsumer,
   SessionProviderInputConsumerSession,
   SessionInputLiveWork,
@@ -42,6 +43,21 @@ type WakeWinner =
   | { kind: 'admission'; changed: boolean }
   | { kind: 'context_only'; changed: boolean };
 
+export class ProviderInputGroupUnavailableError extends Error {
+  readonly code: 'connected_service_auth_group_authority_group_missing' | 'no_eligible_member';
+  readonly failureCause: Readonly<{ code: ProviderInputGroupUnavailableError['code']; phase: 'turn_start'; failureReason: 'unknown' }>;
+
+  constructor(reason: ProviderInputGroupUnavailableDisposition['reason']) {
+    const code = reason === 'group_missing'
+      ? 'connected_service_auth_group_authority_group_missing'
+      : 'no_eligible_member';
+    super(code);
+    this.name = 'ProviderInputGroupUnavailableError';
+    this.code = code;
+    this.failureCause = { code, phase: 'turn_start', failureReason: 'unknown' };
+  }
+}
+
 export class PendingQueueMaterializationAuthError extends Error {
   constructor() {
     super('Pending queue materialization stopped after supervisor authentication failure');
@@ -53,6 +69,7 @@ export type SessionProviderInputConsumerOptions<Mode, Message> = Readonly<{
   messageQueue: MessageQueue2<Mode, Message>;
   session: SessionProviderInputConsumerSession;
   readInputLocalIds?: (message: Message) => readonly string[];
+  appliesToProviderInput?: (scope: ProviderInputActionRequiredDisposition) => boolean;
   beforeCollectQueuedBatch?: (() => void | Promise<void>) | null;
   readQueuedFollowWakeLocalIds?: () => readonly string[];
   beforePendingMaterialize?: (() => boolean | Promise<boolean>) | null;
@@ -247,10 +264,15 @@ export function createSessionProviderInputConsumer<Mode, Message>(
     for (const listener of liveWorkListeners) listener(report);
   };
   const admissionKey = (scope: ProviderInputActionRequiredDisposition) =>
-    `${scope.reason}\u0000${scope.serviceId}\u0000${scope.groupId}`;
+    `${scope.reason === 'generation_pending' ? scope.reason : 'group_unavailable'}\u0000${scope.serviceId}\u0000${scope.groupId}`;
   const admissions = new Map<string, ProviderInputActionRequiredDisposition>();
-  const readAdmission = (): ProviderInputActionRequiredDisposition | null =>
-    admissions.values().next().value ?? null;
+  const appliesToProviderInput = opts.appliesToProviderInput ?? (() => true);
+  const readAdmission = (): ProviderInputActionRequiredDisposition | null => {
+    for (const admission of admissions.values()) {
+      if (appliesToProviderInput(admission)) return admission;
+    }
+    return null;
+  };
   const admissionWaiters = new Set<() => void>();
   const providerInputDispatchCustody = new AsyncLocalStorage<{ active: boolean }>();
   let activeProviderInputDispatches = 0;
@@ -470,7 +492,7 @@ export function createSessionProviderInputConsumer<Mode, Message>(
 
   const runProviderInputDispatch = async <Value>(dispatchOpts: Readonly<{
     abortSignal: AbortSignal;
-    onGroupUnavailable?: () => never;
+    onGroupUnavailable?: (admission: ProviderInputGroupUnavailableDisposition) => never;
     dispatch: () => Promise<Value>;
   }>): Promise<Readonly<{ status: 'dispatched'; value: Value }> | Readonly<{ status: 'cancelled' }>> => {
     while (true) {
@@ -479,7 +501,7 @@ export function createSessionProviderInputConsumer<Mode, Message>(
       }
       const admission = readAdmission();
       if (admission) {
-        if (admission.reason === 'group_unavailable') dispatchOpts.onGroupUnavailable?.();
+        if (admission.reason !== 'generation_pending') dispatchOpts.onGroupUnavailable?.(admission);
         if (!await waitForAdmissionChange(dispatchOpts.abortSignal)) {
           return { status: 'cancelled' };
         }
@@ -528,8 +550,8 @@ export function createSessionProviderInputConsumer<Mode, Message>(
         releaseExactAdmission();
         return { status: 'cancelled' };
       }
-      const hasOtherAdmission = [...admissions.keys()].some(
-        (candidate) => candidate !== key,
+      const hasOtherAdmission = [...admissions].some(
+        ([candidate, admission]) => candidate !== key && appliesToProviderInput(admission),
       );
       if (hasOtherAdmission) {
         if (!await waitForAdmissionChange(dispatchOpts.abortSignal)) {
@@ -698,7 +720,7 @@ export function createSessionProviderInputConsumer<Mode, Message>(
       admissions.set(admissionKey(disposition), disposition);
       markPassDirty();
       notifyAdmissionChanged();
-      if (enforcement?.waitForCurrentWork !== false) {
+      if (enforcement?.waitForCurrentWork !== false && appliesToProviderInput(disposition)) {
         await Promise.all([
           waitForActiveProviderInputDispatches(),
           waitForActivePendingMaterializationTurns(),
@@ -743,8 +765,17 @@ export function createSessionProviderInputConsumer<Mode, Message>(
     readProviderInputAdmission() {
       return readAdmission() ?? { kind: 'admitted' };
     },
+    findUnavailableGroup(applies) {
+      for (const admission of admissions.values()) {
+        if (admission.reason !== 'generation_pending' && applies(admission)) return admission;
+      }
+      return null;
+    },
     async waitUntilProviderInputAdmitted(waitOpts) {
-      return await waitUntil(() => readAdmission() === null, waitOpts.abortSignal);
+      return await waitUntil(() => {
+        const admission = readAdmission();
+        return admission === null || (admission.reason !== 'generation_pending' && waitOpts.hasModelChange?.() === true);
+      }, waitOpts.abortSignal);
     },
     runProviderInputDispatch,
     runProviderInputDispatchFromAdmission,
@@ -763,7 +794,7 @@ export function createSessionProviderInputConsumer<Mode, Message>(
         }
         const canTakeInput = () => {
           const admission = readAdmission();
-          return admission === null || (waitOpts.takeInputForGroupRefusal === true && admission.reason === 'group_unavailable');
+          return admission === null || (waitOpts.takeInputForGroupRefusal === true && admission.reason !== 'generation_pending');
         };
         const batch = await waitForNextInput({
           ...opts,

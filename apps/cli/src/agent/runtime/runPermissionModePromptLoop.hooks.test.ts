@@ -92,12 +92,14 @@ function createRuntime() {
   };
 }
 
-it('returns a pending prompt with the no-eligible-member refusal when the daemon reports an empty pool', async () => {
+it('keeps the original pending prompt and sends it once after the deleted pool stops serving the model', async () => {
   const abort = new AbortController();
   const startup = createDeferred<void>();
   const queue = createModeQueue();
   const runtime = createRuntime();
-  const localId = 'pending-after-key-removal';
+  const localId = 'pending-after-pool-deletion';
+  const { onPromptFailure, issues } = createPromptFailureObserver();
+  let activeService = 'cursor';
   let pending = true;
   const observeProviderInputSettlement = vi.fn(async () => true);
   const session = createMutableApiSessionClientFixture<Metadata>({
@@ -115,12 +117,13 @@ it('returns a pending prompt with the no-eligible-member refusal when the daemon
   const consumer = createSessionProviderInputConsumer({
     messageQueue: queue,
     session: createSessionProviderInputConsumerSessionAdapter(session),
+    appliesToProviderInput: ({ serviceId }) => serviceId === activeService,
   });
   const rpc = new RpcHandlerManager({ scopePrefix: 'session', encryptionMode: 'plain', logger: () => {} });
   registerSessionProviderInputAdmissionRpc({ consumer, rpcHandlerRegistrar: rpc });
   await expect(rpc.handleRequest({
     method: `session:${SESSION_RPC_METHODS.SESSION_PROVIDER_INPUT_ADMISSION}`,
-    params: { action: 'enforce', reason: 'group_unavailable', serviceId: 'cursor', groupId: 'pool' },
+    params: { action: 'enforce', reason: 'group_missing', serviceId: 'cursor', groupId: 'pool' },
   })).resolves.toMatchObject({ status: 'enforced' });
   const loop = runPermissionModePromptLoop({
     providerName: 'Cursor', agentMessageType: 'qwen', explicitPermissionMode: undefined,
@@ -130,17 +133,22 @@ it('returns a pending prompt with the no-eligible-member refusal when the daemon
     messageBuffer: new MessageBuffer(), shouldExit: () => abort.signal.aborted,
     getAbortSignal: () => abort.signal, keepAlive() {}, setThinking() {}, sendReady() {},
     currentPermissionModeUpdatedAt: 0, setCurrentPermissionMode() {}, setCurrentPermissionModeUpdatedAt() {},
-    formatPromptErrorMessage: String, onStartupSettled: () => startup.resolve(), registerProviderAcceptedEffect() {},
+    formatPromptErrorMessage: String, onStartupSettled: () => startup.resolve(), onPromptFailure, registerProviderAcceptedEffect() {},
   });
   try {
     await startup.promise;
-    await new Promise<void>(resolve => setImmediate(resolve));
+    await vi.waitFor(() => expect(issues).toEqual([
+      expect.objectContaining({ code: 'connected_service_auth_group_authority_group_missing' }),
+    ]));
     expect(runtime.sendTurnPrompt).not.toHaveBeenCalled();
-    expect(observeProviderInputSettlement).toHaveBeenCalledWith(expect.objectContaining({
-      kind: 'rejected_before_effect', localId, reason: 'provider_rejected_before_acceptance',
-      diagnostic: expect.objectContaining({ code: 'no_eligible_member' }),
-      retireLocalCustodyAfterDurableBlock: true,
-    }));
+    expect(observeProviderInputSettlement).not.toHaveBeenCalled();
+
+    activeService = 'openai';
+    consumer.notifyInputReadinessChanged();
+    await vi.waitFor(() => expect(runtime.sendTurnPrompt).toHaveBeenCalledTimes(1));
+    expect(runtime.sendTurnPrompt).toHaveBeenCalledWith(
+      expect.stringContaining('Send this once the pool works'), expect.objectContaining({ localId }),
+    );
   } finally {
     abort.abort();
     await loop;

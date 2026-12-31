@@ -92,6 +92,7 @@ import {
   resolveFirstPartyLegacyConnectedServiceIdForQualifiedServiceKey,
   resolveFirstPartyQualifiedConnectedAccountServiceForLegacyServiceId,
 } from '@/plugins/projection/registry/connectedAccountPurposeCompatibility';
+import { readModelOnlyConnectedAccountServiceIds, readNativeModelConnectedAccountServiceId } from './requestAuth/agentPurposeDeclarations';
 import {
   resolveQualifiedRequestAuthPurposeBindingsFromSnapshot,
   type AgentSpawnQualifiedPurposeBindingSnapshot,
@@ -690,6 +691,7 @@ async function resolveCredentialBindings(params: Readonly<{
   refuseSharedPoolMember?: (poolName: string) => never;
   agentId: CatalogAgentId;
   modelId?: string;
+  modelServiceId?: ConnectedAccountServiceKey;
   credentials: StoredCredentials;
   ownMachine: boolean;
   selections: ReadonlyArray<ConnectedServiceBindingSelection>;
@@ -713,6 +715,7 @@ async function resolveCredentialBindings(params: Readonly<{
   admittedProfiles: ReadonlyMap<ConnectedAccountServiceKey, Awaited<ReturnType<typeof readQualifiedSpawnProfile>>>;
   preparedProfiles: ReadonlyMap<ConnectedAccountServiceKey, PreparedSpawnProfile>;
   qualifiedAccountApi: ConnectedServiceQualifiedAuthGroupApi;
+  unavailableSecondaryModelPools: readonly ConnectedAccountServiceKey[];
   teamGroupMember: AdmittedTeamGroupMember | undefined;
   deferredTeamGroupMember: DeferredTeamGroupMember | undefined;
 }>> {
@@ -742,6 +745,7 @@ async function resolveCredentialBindings(params: Readonly<{
     preparedProfile?: Readonly<{ serviceId: ConnectedAccountServiceKey; profile: PreparedSpawnProfile }>;
     teamGroupMember?: AdmittedTeamGroupMember;
     deferredTeamGroupMember?: DeferredTeamGroupMember;
+    unavailableSecondaryModelPool?: ConnectedAccountServiceKey;
   }>;
 
   const resolveSelection = async (
@@ -782,6 +786,8 @@ async function resolveCredentialBindings(params: Readonly<{
       return {};
     }
 
+    const modelId = !params.modelServiceId || params.modelServiceId === selection.serviceId
+      ? params.modelId : undefined;
     const group = await qualifiedAccountApi.readGroup({
       service: qualifiedService,
       groupId: selection.groupId,
@@ -816,21 +822,21 @@ async function resolveCredentialBindings(params: Readonly<{
       const selected = selectConnectedServiceAuthGroupCandidate({
         ...state,
         policy: state.policy.strategy === 'manual' ? { ...state.policy, strategy: 'priority' } : state.policy,
-        modelId: params.modelId,
-        providerLimitId: params.modelId,
+        modelId,
+        providerLimitId: modelId,
         nowMs: params.nowMs,
         allowCurrentProfileRetry: true,
       });
       if (!selected.decisionTrace.orderedEligibleCandidates.some(candidate => candidate.profileId === state.activeProfileId)) {
         const activeExclusion = selected.excluded.find(member => member.profileId === state.activeProfileId);
         if (selected.reason === 'no_eligible_members') {
-          if (activeExclusion?.reason === 'plan_unavailable' && params.modelId
+          if (activeExclusion?.reason === 'plan_unavailable' && modelId
             && resolveConnectedServiceAuthGroupModelEligibilityBlocker({
               state: state.activeProfileId ? state.memberStatesByProfileId.get(state.activeProfileId) : null,
-              modelId: params.modelId,
+              modelId,
               nowMs: params.nowMs,
             })) {
-            throw new ConnectedServiceSpawnModelUnavailableError(params.modelId);
+            throw new ConnectedServiceSpawnModelUnavailableError(modelId);
           }
           throw new ConnectedServiceSpawnNoEligibleMemberError(
             selected.excluded, selection.serviceId, resolveEarliestRetryAtMs(selected.excluded),
@@ -889,7 +895,7 @@ async function resolveCredentialBindings(params: Readonly<{
     const credentialRefreshService = params.credentialRefreshService;
     const selectedGroup = await observeCurrentConnectedServiceMaterializationPhase('group_selection', () => maybeSelectGroupActiveProfileForSpawn({
       agentId: params.agentId,
-      ...(params.modelId ? { modelId: params.modelId } : {}),
+      ...(modelId ? { modelId } : {}),
       group,
       state,
       serviceId: selection.serviceId,
@@ -985,10 +991,30 @@ async function resolveCredentialBindings(params: Readonly<{
 
   // Resolve independent per-service selections concurrently while preserving deterministic
   // selection order for bindings and first-error precedence.
-  const settledSelections = await Promise.allSettled(params.selections.map((selection) => resolveSelection(selection)));
+  const unavailableSecondaryModelPools: ConnectedAccountServiceKey[] = [];
+  const modelOnlyServices = params.modelServiceId
+    ? readModelOnlyConnectedAccountServiceIds(params.qualifiedPurposeBindingSnapshot?.authorizedPurposes)
+    : undefined;
+  const settledSelections = await Promise.allSettled(params.selections.map(async (selection): Promise<ResolvedSelectionOutcome> => {
+    try {
+      return await resolveSelection(selection);
+    } catch (error) {
+      // Only a known unavailable model-only Pool can be omitted from this launch.
+      if (
+        selection.kind !== 'group' || selection.serviceId === params.modelServiceId
+        || !modelOnlyServices?.has(selection.serviceId) || !(
+          (error instanceof ConnectedServiceSpawnAuthGroupAuthorityError && error.kind === 'group_missing')
+          || error instanceof ConnectedServiceSpawnNoEligibleMemberError
+          || (error instanceof ConnectedServiceSpawnProfileActionRequiredError && error.status === 'needs_reauth')
+        )
+      ) throw error;
+      return { unavailableSecondaryModelPool: selection.serviceId };
+    }
+  }));
   for (const settled of settledSelections) {
     if (settled.status === 'rejected') throw settled.reason;
     const outcome = settled.value;
+    if (outcome.unavailableSecondaryModelPool) unavailableSecondaryModelPools.push(outcome.unavailableSecondaryModelPool);
     if (outcome.teamGroupMember !== undefined) teamGroupMember = outcome.teamGroupMember;
     if (outcome.deferredTeamGroupMember) {
       // A Run has one Team model payer. Keep all other purposes on their admitted accounts.
@@ -1005,7 +1031,8 @@ async function resolveCredentialBindings(params: Readonly<{
     if (outcome.groupSelection) groupSelections.set(outcome.groupSelection.serviceId, outcome.groupSelection.selection);
   }
 
-  return { credentialBindings, groupSelections, admittedProfiles, preparedProfiles, qualifiedAccountApi, teamGroupMember, deferredTeamGroupMember };
+  return { credentialBindings, groupSelections, admittedProfiles, preparedProfiles, qualifiedAccountApi,
+    unavailableSecondaryModelPools, teamGroupMember, deferredTeamGroupMember };
 }
 
 type ConnectedServiceResolvedGroupSelection = Readonly<{
@@ -1542,8 +1569,14 @@ async function resolveConnectedServiceSpawnBindings(params: Omit<SpawnAuthAdmiss
   });
   const nowMs = (params.nowMs ?? (() => Date.now()))();
   const ownMachine = params.ownMachine ?? !isSignedInOnAnotherAccountsMachine(params.credentials);
+  const modelServiceId = readNativeModelConnectedAccountServiceId({
+    modelId: params.modelId,
+    configuredServiceIds: authoredSelections.map(selection => selection.serviceId),
+    authorizedPurposes: authoredPurposeSnapshot?.authorizedPurposes,
+  });
   const resolvedBindings = await resolveCredentialBindings({
     agentId: params.agentId,
+    modelServiceId,
     qualifiedPurposeBindingSnapshot: authoredPurposeSnapshot,
     signal: params.signal,
     admitTeamGroupMember: params.admitTeamGroupMember,
@@ -1569,28 +1602,44 @@ async function resolveConnectedServiceSpawnBindings(params: Omit<SpawnAuthAdmiss
   const deferred = resolvedBindings.deferredTeamGroupMember;
   let selections = authoredSelections;
   let qualifiedPurposeBindingSnapshot = authoredPurposeSnapshot;
-  if (borrowed) {
-    selections = authoredSelections.map(selection =>
-      selection.serviceId === borrowed.selection.serviceId ? borrowed.selection : selection);
-    qualifiedPurposeBindingSnapshot = borrowed.purposes;
-  } else if (deferred && admittedBindings) {
-    selections = authoredSelections.filter(selection => selection.serviceId !== deferred.serviceId);
+  const suppressedServiceIds = new Set(resolvedBindings.unavailableSecondaryModelPools);
+  if (deferred) suppressedServiceIds.add(deferred.serviceId);
+  if (suppressedServiceIds.size && admittedBindings) {
+    selections = authoredSelections.filter(selection => !suppressedServiceIds.has(selection.serviceId));
     if (!selections.length) return null;
     const remaining = filterSuppressedConnectedServiceBindings({
       bindings: admittedBindings,
-      suppressConnectedServiceIds: [deferred.serviceId],
+      suppressConnectedServiceIds: [...suppressedServiceIds],
     }).bindings;
     qualifiedPurposeBindingSnapshot = remaining ? params.resolveQualifiedPurposeBindingSnapshot?.(remaining) ?? null : null;
   }
+  if (borrowed) {
+    selections = selections.map(selection =>
+      selection.serviceId === borrowed.selection.serviceId ? borrowed.selection : selection);
+    qualifiedPurposeBindingSnapshot = resolvedBindings.unavailableSecondaryModelPools.length
+      ? {
+          ...borrowed.purposes,
+          bindings: borrowed.purposes.bindings.filter(binding => {
+            const service = binding.target.kind === 'account' ? binding.target.account.service : binding.target.service;
+            return !suppressedServiceIds.has(buildQualifiedPluginContributionKey(service));
+          }),
+        }
+      : borrowed.purposes;
+  }
   assertQualifiedPurposeAuthorityForSelections({ selections, snapshot: qualifiedPurposeBindingSnapshot });
-  return { selections, qualifiedPurposeBindingSnapshot, resolvedBindings, ownMachine };
+  const unavailableSecondaryModelPoolIds = new Set<string>(resolvedBindings.unavailableSecondaryModelPools);
+  const retainedSecondaryModelBindings = admittedBindings && unavailableSecondaryModelPoolIds.size
+    ? Object.fromEntries(Object.entries(admittedBindings.bindingsByServiceId)
+        .filter(([serviceId]) => unavailableSecondaryModelPoolIds.has(serviceId)))
+    : undefined;
+  return { selections, qualifiedPurposeBindingSnapshot, resolvedBindings, ownMachine, retainedSecondaryModelBindings };
 }
 
 export async function admitConnectedServiceAuthForSpawn(params: SpawnAuthAdmissionInput) {
   const observed = await observeConnectedServiceMaterializationPhase(params, 'credential_binding_resolution',
     () => resolveConnectedServiceSpawnBindings(params));
   if (!observed) return null;
-  const { selections, resolvedBindings, qualifiedPurposeBindingSnapshot, ownMachine } = observed;
+  const { selections, resolvedBindings, qualifiedPurposeBindingSnapshot, ownMachine, retainedSecondaryModelBindings } = observed;
 
   const credentialRevisionsByServiceId = new Map<
     ConnectedAccountServiceKey,
@@ -1682,6 +1731,7 @@ export async function admitConnectedServiceAuthForSpawn(params: SpawnAuthAdmissi
     groupSelections,
     credentialRevisionsByServiceId,
     qualifiedPurposeBindingSnapshot,
+    retainedSecondaryModelBindings,
     credentialBindings: buildCurrentSpawnCredentialBindings({ selections, groupSelections, credentialRevisionsByServiceId }),
   };
 }
@@ -1720,6 +1770,7 @@ function admitGrantedConnectedServiceAuthForSpawn(params: Pick<SpawnAuthInput,
     groupSelections,
     credentialRevisionsByServiceId,
     qualifiedPurposeBindingSnapshot,
+    retainedSecondaryModelBindings: undefined,
     credentialBindings: buildCurrentSpawnCredentialBindings({ selections, groupSelections, credentialRevisionsByServiceId }),
   };
 }
@@ -1742,6 +1793,7 @@ export async function resolveConnectedServiceAuthForSpawn(params: SpawnAuthInput
   cleanupOnFailure: (() => void | Promise<void>) | null;
   cleanupOnExit: (() => void | Promise<void>) | null;
   connectedServicesBindings: ConnectedServicesBindingsV2;
+  retainedConnectedServices?: ConnectedServicesBindingsV2;
   targetMaterializedRoot?: string | null;
   requestAuthMaterializedRoot?: string | null;
   materializedStateObservationBinding?: ConnectedServiceMaterializedStateObservationBinding;
@@ -1842,6 +1894,16 @@ export async function resolveConnectedServiceAuthForSpawn(params: SpawnAuthInput
       return {
         ...materialized,
         connectedServicesBindings,
+        ...(admitted.retainedSecondaryModelBindings ? {
+          // A later model selection can still address the Session's authored Pool.
+          retainedConnectedServices: {
+            v: 2,
+            bindingsByServiceId: {
+              ...connectedServicesBindings.bindingsByServiceId,
+              ...admitted.retainedSecondaryModelBindings,
+            },
+          },
+        } : {}),
         requestAuthPurposeBindings,
         qualifiedPurposeBindingSnapshot,
         ...(materializationPurposeLease

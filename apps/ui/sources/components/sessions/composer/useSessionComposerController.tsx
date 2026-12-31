@@ -462,7 +462,7 @@ import { resolveSessionViewRuntimeDisplayState } from "@/components/sessions/she
 import { useSessionViewExternalControlFooter } from "@/components/sessions/shell/view/useSessionViewExternalControlFooter";
 import type { resolveExternalSessionRuntimePresentation } from "@/components/sessions/presentation/externalSessionRuntimePresentation";
 import type { resolveExternalSessionIdentityPresentation } from "@/components/sessions/presentation/externalSessionIdentityPresentation";
-import { formatSessionFailureLine } from "@/components/sessions/presentation/sessionRuntimeIssuePresentation";
+import { formatSessionFailureLine, presentModelChangeFailureCause } from "@/components/sessions/presentation/sessionRuntimeIssuePresentation";
 import { resolvePermissionRequestWait, resolveSessionComposerNotice, resolveSessionViewConnectionStatus, type SessionViewPendingQueueAction, type SessionViewPendingQueueLine, type SessionViewProviderBindingLine } from "@/components/sessions/shell/view/resolveSessionViewConnectionStatus";
 import { isPendingMessageForRecipient } from "@/sync/domains/pending/pendingMessageRecipient";
 import { releaseHomeCloudCredentialBlockedPending } from "@/sync/domains/session/input/releaseHomeCloudCredentialBlockedPending";
@@ -4731,6 +4731,16 @@ export function useSessionComposerController({
                     || (result.errorCode === 'owner_unavailable' && machineReachability === 'unreachable'))) return true;
             setModelTransitionActionRequired(null);
             if (presentUnavailableModelTransition(result)) return false;
+            const recovery = transition.success && !transition.data.ok
+                ? presentModelChangeFailureCause(transition.data.status, transition.data.failureCause, transition.data.requestedSelection?.modelId)
+                : null;
+            if (recovery?.recovery === 'choose_model') {
+                Modal.alert(t('common.error'), recovery.message, [
+                    { text: t('common.cancel'), style: 'cancel' },
+                    { text: t('session.providerBinding.chooseModelAction'), onPress: openSessionModelPicker },
+                ]);
+                return false;
+            }
             Modal.alert(t('common.error'), resolveActionExecutionFailureMessage(result, failureFallback) ?? failureFallback);
             return false;
         } catch (error) {
@@ -4743,6 +4753,7 @@ export function useSessionComposerController({
         actionExecutor,
         agentId,
         canSelectModel,
+        openSessionModelPicker,
         presentUnavailableModelTransition,
         durableModelSelectionIntentUpdatedAt,
         machineReachability,

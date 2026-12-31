@@ -70,6 +70,7 @@ import { isAgentNativeResumeIdentityMismatchError } from '@/session/agentTransit
 import {
   createSessionProviderInputConsumer,
   PendingQueueMaterializationAuthError,
+  ProviderInputGroupUnavailableError,
 } from '@/agent/runtime/session/input/sessionProviderInputConsumer';
 import type { RegisterProviderAcceptedEffect, SessionProviderInputRejectedBeforeEffectReason } from '@happier-dev/agent-session-host/providerInputOutcome';
 import type {
@@ -99,7 +100,6 @@ import { SESSION_MODEL_UNCONFIRMED_DIAGNOSTIC } from '@/providers/sessions/sessi
 import type { HostedSessionModelTransitionResult, RunPromptWithActiveModelSelection, SessionModelTransitionRestart } from '@/providers/sessions/sessionModelTransitionCoordinator';
 import type { SessionRouteModelTransitionDividerV2 } from '@happier-dev/protocol/sessions/agentTransitionDivider';
 import { INPUT_STOPPED_BEFORE_READ, PROVIDER_REJECTED_BEFORE_ACCEPTANCE, TEAM_ACCESS_REMOVED } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
-import { readSessionStartupFailurePreview } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
 export { projectSessionComposerAttachmentDispatchInput } from '@/agent/runtime/turns/prepareSessionInputForProviderDispatch';
 export type { ComposerAttachmentDispatchResolver } from '@/agent/runtime/turns/prepareSessionInputForProviderDispatch';
@@ -248,12 +248,6 @@ type PreTurnFailure = Readonly<{
   reason?: SessionProviderInputRejectedBeforeEffectReason;
   diagnostic?: AgentRuntimeDiagnosticDataV1;
 }>;
-
-const emptyConnectedAccountPoolFailure: PreTurnFailure = {
-  code: 'no_eligible_member',
-  message: readSessionStartupFailurePreview('no_eligible_member') ?? 'no_eligible_member',
-  retryable: false,
-};
 
 class PreTurnPromptFailure extends Error {
   /** A closed Provider refusal, read by the runtime-issue owner for its recovery. */
@@ -1153,10 +1147,30 @@ export async function runPermissionModePromptLoop(opts: {
       await settleStoppedInput(message);
       continue;
     }
+    const readRequestedModelSelection = () => message.mode.modelSelection ?? opts.readArmedModelSelection?.() ?? null;
+    const hasModelChange = () => {
+      const requested = readRequestedModelSelection();
+      return requested !== null && opts.isActivePromptModelSelection?.(requested) === false;
+    };
+    const waitForConnectedPool = async (
+      heldMessage: QueuedPermissionModeMessage,
+      error: ProviderInputGroupUnavailableError,
+    ) => {
+      await inputConsumer.waitForPreparationRetry(normalizePermissionModeQueuedPromptLocalIds(heldMessage.message), async () => {
+        await opts.onPromptFailure?.(error, { preparingPrompt: false, startupPhase: 'turn_start' });
+        await opts.sendReady();
+        await inputConsumer.waitUntilProviderInputAdmitted({ abortSignal: inputAbortSignal, hasModelChange });
+      });
+      if (inputAbortSignal.aborted) {
+        await settleStoppedInput(heldMessage);
+      } else {
+        pending = heldMessage;
+      }
+    };
     const admission = inputConsumer.readProviderInputAdmission();
-    if (admission.kind === 'action_required' && admission.reason === 'group_unavailable' && !message.message.hostContextOnly) {
-      await observePreTurnFailureSettlement({ session: opts.session, message: message.message, error: emptyConnectedAccountPoolFailure });
-      await opts.sendReady();
+    if (admission.kind === 'action_required' && admission.reason !== 'generation_pending'
+      && !message.message.hostContextOnly && !hasModelChange()) {
+      await waitForConnectedPool(message, new ProviderInputGroupUnavailableError(admission.reason));
       continue;
     }
     turnInFlight = true;
@@ -1186,7 +1200,6 @@ export async function runPermissionModePromptLoop(opts: {
     }
 
     const causalAuthority = message.mode.causalPermissionAuthority;
-    const readRequestedModelSelection = () => message.mode.modelSelection ?? opts.readArmedModelSelection?.() ?? null;
     const readCallerInputFailure = (): PreTurnFailure | null => {
       const constraints = message.mode.callerInputConstraints;
       if (!constraints) return null;
@@ -1448,7 +1461,7 @@ export async function runPermissionModePromptLoop(opts: {
         return (
           await inputConsumer.runProviderInputDispatch({
             abortSignal: inputAbortSignal,
-            onGroupUnavailable: () => { throw new PreTurnPromptFailure(emptyConnectedAccountPoolFailure); },
+            onGroupUnavailable: ({ reason }) => { throw new ProviderInputGroupUnavailableError(reason); },
             dispatch,
           })
         ).status;
@@ -2156,6 +2169,14 @@ export async function runPermissionModePromptLoop(opts: {
         continue;
       }
     } catch (error) {
+      if (error instanceof ProviderInputGroupUnavailableError) {
+        await releaseReplaySeedBeforeProviderDispatch().catch(() => undefined);
+        handledPreTurnFailure = true;
+        shouldSendReady = false;
+        turnInFlight = false;
+        await waitForConnectedPool(message, error);
+        continue;
+      }
       const awaitingPool = isConnectedServicePoolAdmissionPending(error);
       const directCredentialWithdrawn = isDirectCredentialWithdrawalAdmissionRefusal(error);
       if (awaitingPool || directCredentialWithdrawn) {

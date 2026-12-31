@@ -1,7 +1,7 @@
 import { ConnectedAccountPurposeDeclarationsV1Schema, selectAgentConnectedAccountPurposesForSessionSource } from '@happier-dev/protocol/connect/connected-account-purposes';
 import { ConnectedAccountRequestAuthUsesV1Schema } from '@happier-dev/protocol/connect/connected-account-request-auth';
 import { buildQualifiedPluginContributionKey, PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugins/contribution-identity';
-import type { ConnectedServiceBindingsV2, ConnectedAccountPurposeDeclarationV1, PluginContributionIdentityV1, QualifiedConnectedAccountPurposeV1, QualifiedConnectedAccountRequestAuthUseV1 } from '@happier-dev/protocol';
+import type { ConnectedAccountServiceKey, ConnectedServiceBindingsV2, ConnectedAccountPurposeDeclarationV1, PluginContributionIdentityV1, QualifiedConnectedAccountPurposeV1, QualifiedConnectedAccountRequestAuthUseV1 } from '@happier-dev/protocol';
 import type { ConnectedAccountPurposeAuthorizationScope } from '../purposeBindings/ConnectedAccountPurposeBindingOwner';
 import type { PluginSystemToolContributionV1 } from '@happier-dev/protocol/plugins/contributions/system-tools';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
@@ -65,7 +65,42 @@ export type AgentSpawnPurposeContributions = Readonly<{
  * a matching declared legacy Connected Service.
  */
 export type AgentSpawnPurposeAuthorizationScope = ConnectedAccountPurposeAuthorizationScope
-    & Pick<ConnectedAccountPurposeDeclarationV1, 'credentialKinds' | 'materializationKinds' | 'exclusiveGroup'>;
+    & Pick<ConnectedAccountPurposeDeclarationV1, 'credentialKinds' | 'materializationKinds' | 'exclusiveGroup' | 'nativeModelIdPrefix' | 'required'>;
+
+/** Model-only services can be unused while a different connected account serves the model. */
+export function readModelOnlyConnectedAccountServiceIds(
+    purposes: readonly AgentSpawnPurposeAuthorizationScope[] = [],
+): ReadonlySet<string> {
+    const modelServices = new Set<string>();
+    const otherServices = new Set<string>();
+    for (const purpose of purposes) {
+        const services = purpose.nativeModelIdPrefix && !purpose.required ? modelServices : otherServices;
+        for (const service of purpose.serviceRefs) services.add(buildQualifiedPluginContributionKey(service));
+    }
+    for (const serviceId of otherServices) modelServices.delete(serviceId);
+    return modelServices;
+}
+
+/** Read the configured Account route from the same model namespaces used by the Model Picker. */
+export function readNativeModelConnectedAccountServiceId(input: Readonly<{
+    modelId: string | undefined;
+    configuredServiceIds: Iterable<string>;
+    authorizedPurposes: readonly AgentSpawnPurposeAuthorizationScope[] | undefined;
+}>): ConnectedAccountServiceKey | undefined {
+    if (!input.modelId || !input.authorizedPurposes) return undefined;
+    const configured = new Set(input.configuredServiceIds);
+    let match: ConnectedAccountServiceKey | undefined;
+    for (const purpose of input.authorizedPurposes) {
+        if (!purpose.nativeModelIdPrefix || !input.modelId.startsWith(purpose.nativeModelIdPrefix)) continue;
+        for (const service of purpose.serviceRefs) {
+            const serviceId = buildQualifiedPluginContributionKey(service);
+            if (!configured.has(serviceId)) continue;
+            if (match !== undefined && match !== serviceId) return undefined;
+            match = serviceId;
+        }
+    }
+    return match;
+}
 
 export type AgentSpawnQualifiedPurposeDeclarationSnapshot = Readonly<{
     purposes: readonly QualifiedConnectedAccountPurposeV1[];
@@ -239,6 +274,8 @@ export function resolveAgentSpawnPurposeDeclarations(input: Readonly<{
                 ...(declaration.credentialKinds ? { credentialKinds: declaration.credentialKinds } : {}),
                 ...(declaration.materializationKinds ? { materializationKinds: declaration.materializationKinds } : {}),
                 ...(declaration.exclusiveGroup ? { exclusiveGroup: declaration.exclusiveGroup } : {}),
+                ...(declaration.nativeModelIdPrefix ? { nativeModelIdPrefix: declaration.nativeModelIdPrefix } : {}),
+                ...(declaration.required ? { required: true } : {}),
             });
         }),
     );

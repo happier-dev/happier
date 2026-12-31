@@ -93,7 +93,7 @@ export type ActiveTurnPendingPumpOptions = Omit<DrainPendingOptions, 'abortSigna
 
 export type WaitForNextProviderInputOptions = Readonly<{
   abortSignal: AbortSignal;
-  /** The prompt loop can take user input to settle a refusal while the pool is unavailable. */
+  /** The prompt loop can retain the original input while the selected pool is unavailable. */
   takeInputForGroupRefusal?: boolean;
   beforeCollectQueuedBatch?: (() => void | Promise<void>) | null;
   readQueuedFollowWakeLocalIds?: () => readonly string[];
@@ -125,10 +125,10 @@ export type SessionProviderInputConsumer<Mode, Message> = Readonly<{
     /** Invoked synchronously after the queue's positive check; false means withdrawn. */
     commit: () => Promise<boolean>;
   }>) => Promise<'committed' | 'deferred' | 'withdrawn'>;
-  waitUntilProviderInputAdmitted: (opts: { abortSignal: AbortSignal }) => Promise<boolean>;
+  waitUntilProviderInputAdmitted: (opts: { abortSignal: AbortSignal; hasModelChange?: () => boolean }) => Promise<boolean>;
   runProviderInputDispatch: <Value>(opts: Readonly<{
     abortSignal: AbortSignal;
-    onGroupUnavailable?: () => never;
+    onGroupUnavailable?: (admission: ProviderInputGroupUnavailableDisposition) => never;
     dispatch: () => Promise<Value>;
   }>) => Promise<
     | Readonly<{ status: 'dispatched'; value: Value }>
@@ -157,14 +157,19 @@ export type SessionProviderInputConsumer<Mode, Message> = Readonly<{
     epochId?: string;
   }>) => Promise<Readonly<{ status: 'cleared' | 'not_matched' }>>;
   readProviderInputAdmission: () => ProviderInputAdmissionDisposition;
+  findUnavailableGroup: (
+    applies: (scope: ProviderInputGroupUnavailableDisposition) => boolean,
+  ) => ProviderInputGroupUnavailableDisposition | null;
 }>;
 
-export type ProviderInputActionRequiredDisposition = Readonly<{
+export type ProviderInputGroupUnavailableDisposition = Readonly<{
   kind: 'action_required';
-  reason: 'group_unavailable';
+  reason: 'group_unavailable' | 'group_missing';
   serviceId: string;
   groupId: string;
-}> | Readonly<{
+}>;
+
+export type ProviderInputActionRequiredDisposition = ProviderInputGroupUnavailableDisposition | Readonly<{
   kind: 'action_required';
   reason: 'generation_pending';
   serviceId: string;

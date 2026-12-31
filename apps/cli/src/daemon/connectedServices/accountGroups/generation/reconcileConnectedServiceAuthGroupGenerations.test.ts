@@ -447,6 +447,7 @@ describe('live connected-service projection reconciliation', () => {
       sessionId: 'live-session',
       serviceId: 'happier.agent.codex/openai-codex',
       groupId: 'team',
+      reason: 'group_missing',
     });
   });
 

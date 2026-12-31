@@ -7436,6 +7436,42 @@ describe('SessionView (direct sessions)', () => {
     expect(modalAlertSpy).not.toHaveBeenCalled();
   });
 
+  it('lets the person reopen the model picker after a deleted pool refuses their choice', async () => {
+    const code = 'connected_service_auth_group_authority_group_missing';
+    const agentTargetKey = 'agent:happier.agent.codex/codex';
+    const purpose = { consumer: { pluginId: 'acme.gateway', localId: 'gateway' }, purpose: 'inference' };
+    const service = { pluginId: 'acme.gateway', localId: 'accounts' };
+    const ref = { source: 'connected_account' as const, purpose, endpointTemplateId: 'api', agentTargetKey, modelId: 'gpt-5.6-luna' };
+    const binding = { purpose, target: { kind: 'group' as const, service, groupId: 'deleted' } };
+    const activeSelection = { agentTargetKey, providerConnectionId: null, modelId: 'gpt-5.6-sol' };
+    const modelSelectionIntentV2 = { v: 2, updatedAt: 17, ref: { source: 'native', agentTargetKey, modelId: activeSelection.modelId } };
+    featureEnabledState.providers = true;
+    const { directSessionV1: _direct, ...metadata } = storageState.sessions.s1.metadata;
+    storageState.sessions.s1 = { ...storageState.sessions.s1, active: true, accessLevel: 'owner', access: createSessionAccessFixture('owner'),
+      metadata: { ...metadata, modelSelectionIntentV2, connectedServices: { v: 2, bindingsByServiceId: {
+        'acme.gateway/accounts': { source: 'connected', selection: 'profile', profileId: 'personal' },
+      } } } };
+    const transition = vi.fn(() => SessionModelTransitionResultV1Schema.parse({
+      ok: false, status: 'unsupported', activeSelection,
+      requestedSelection: { agentTargetKey, providerConnectionId: null, modelId: ref.modelId },
+      reason: code, failureCause: { code, phase: 'turn_start', failureReason: 'unknown' },
+    }));
+    modelTransitionReply = transition;
+    const screen = await renderSessionViewAndSettle({ routeServerId: 'server-route-1' });
+    const picker = await mountSessionModelPicker(screen);
+
+    await act(async () => { expect(await picker.props.onSelect(ref, binding)).toBe(false); });
+    expect(transition).toHaveBeenCalledWith(expect.objectContaining({ selection: ref, connectedAccountBinding: binding }));
+    expect(modalAlertSpy).toHaveBeenCalledWith('common.error', `session.startFailure.cause.${code}`, expect.any(Array));
+    const buttons = modalAlertSpy.mock.lastCall?.[2] as Array<{ text: string; onPress?: () => void }>;
+    const choose = buttons.find(button => button.text === 'session.providerBinding.chooseModelAction');
+    expect(choose).toBeDefined();
+    const previousPickerRequest = findAgentInput(screen).props.openModelPickerRequestKey;
+    await act(async () => { choose?.onPress?.(); });
+    expect(findAgentInput(screen).props.openModelPickerRequestKey).not.toBe(previousPickerRequest);
+    expect(storageState.sessions.s1.metadata.modelSelectionIntentV2).toEqual(modelSelectionIntentV2);
+  });
+
   describe('while the computer has not answered the model choice yet', () => {
     const agentTargetKey = 'agent:happier.agent.muse/muse';
     const before = { agentTargetKey, providerConnectionId: null, modelId: 'meta/muse-spark-1.3-contributor' };

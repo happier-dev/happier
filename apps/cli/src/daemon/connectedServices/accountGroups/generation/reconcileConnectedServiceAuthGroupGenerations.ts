@@ -276,6 +276,7 @@ export async function reconcileConnectedServiceAuthGroupGenerationForRuntimeTarg
         const result = await params.consumer.consumeUnavailable({
           serviceId: scope.serviceId,
           groupId: scope.groupId,
+          reason: group ? 'group_unavailable' : 'group_missing',
           sessions: [{ sessionId, activity: 'live' }],
           ...(params.signal ? { signal: params.signal } : {}),
         });

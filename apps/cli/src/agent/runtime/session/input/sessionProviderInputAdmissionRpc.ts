@@ -289,7 +289,7 @@ const groupEnforceSchema = z.object({
   action: z.literal('enforce'),
   serviceId: z.string().check(z.trim(), z.minLength(1)),
   groupId: z.string().check(z.trim(), z.minLength(1)),
-  reason: z.optional(z.enum(['group_unavailable', 'generation_pending'])),
+  reason: z.optional(z.enum(['group_unavailable', 'group_missing', 'generation_pending'])),
   epochId: z.optional(z.string().check(z.trim(), z.minLength(1))),
 });
 const admissionRequestSchema = z.union([
@@ -355,7 +355,7 @@ export function registerSessionProviderInputAdmissionRpc<Mode, Message>(params: 
             }
           : {
               kind: 'action_required' as const,
-              reason: 'group_unavailable' as const,
+              reason: request.reason ?? 'group_unavailable',
               serviceId: request.serviceId,
               groupId: request.groupId,
             };

@@ -445,6 +445,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     | Readonly<{ status: 'dispatched'; value: void }>
     | Readonly<{ status: 'cancelled' }>
   >;
+  onArmedModelSelection?: () => void;
   readRuntimeModelId?: () => Promise<string | null> | string | null;
   subscribeRuntimeModelChanges?: (
     handler: (currentModelId?: string | null, committedNativeSelection?: boolean) => void,
@@ -1375,7 +1376,10 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     // The durable intent names a purpose. The armed choice also knows the exact account the person picked.
     const connectedAccountBinding = proposal.connectedAccountBinding ?? (isDeepStrictEqual(armedSelection?.ref, connectedAccountSelection)
       ? armedSelection?.connectedAccountBinding : undefined);
-    const armProposal = () => ({ ref: proposal.modelRef, connectedAccountBinding });
+    const armProposal = () => {
+      armedSelection = { ref: proposal.modelRef, connectedAccountBinding };
+      params.onArmedModelSelection?.();
+    };
     const matchesConnectedAccountRoute = (target: AuthorizedSessionModelTransitionTarget) => connectedAccountSelection !== null
       && target.connectedAccountSelection !== undefined
       && areConnectedAccountSessionModelRefsEqual({
@@ -1708,7 +1712,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
 
     if (target.policy === 'restart_session' && !proposal.restartRuntime
       && !reopensConnectedAccount && !(runtimeClosed && sameOpenedTarget)) {
-      armedSelection = armProposal();
+      armProposal();
       // The admitted selection itself needs a restart only when its Provider
       // binding changed after admission (endpoint/credential/re-consent). Name
       // that closed Provider refusal so callers present its restart recovery.
@@ -1722,7 +1726,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
 
     if (proposal.applyTiming === 'next_prompt' || ((reopensConnectedAccount || runtimeClosed) && !proposal.restartRuntime)
       || (proposal.source === 'metadata' && armedSelection && isDeepStrictEqual(armedSelection.ref, proposal.modelRef))) {
-      armedSelection = armProposal();
+      armProposal();
       await settleBeforeRuntimeEffect(proposal, { ok: true, status: 'armed',
         activeSelection: activeTarget.selection, requestedSelection: proposal.selection });
       return;
@@ -1973,7 +1977,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
       return;
     }
     if (applied.status !== 'applied' && applied.status !== 'deferred') {
-      if (applied.status === 'requires_restart') armedSelection = armProposal();
+      if (applied.status === 'requires_restart') armProposal();
       const promptRefused = applied.status !== 'requires_restart' && proposal.source === 'prompt';
       if (replacementLifetimeEnded && activeTeam !== undefined) {
         // The next reopen returns to the account that worked, until an Agent is open again and names its own.

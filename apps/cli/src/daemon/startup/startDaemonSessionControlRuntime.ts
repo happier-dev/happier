@@ -2128,7 +2128,7 @@ export async function startDaemonSessionControlRuntime(
       previousTarget: ConnectedServiceRuntimeTarget | null;
       registeredTarget: ConnectedServiceRuntimeTarget;
     }>,
-  ) => void = () => {};
+  ) => void | Promise<void> = () => {};
   const resolveHotApplyRuntimeTargetContext = (tracked: TrackedSession) => {
     const agentId = resolveTrackedSessionCatalogAgentId(tracked);
     const materializationIdentity =
@@ -12020,7 +12020,7 @@ export async function startDaemonSessionControlRuntime(
           exactSelection),
     );
   };
-  advanceProviderInputAdmissionsAfterHotApplyRegistration = ({
+  advanceProviderInputAdmissionsAfterHotApplyRegistration = async ({
     previousTarget,
     registeredTarget,
   }) => {
@@ -12065,11 +12065,31 @@ export async function startDaemonSessionControlRuntime(
         admission.targetWitness.revision !== previousTarget.revision
       )
         continue;
-      enforcedUnavailableProviderInputAdmissions.set(scopeKey, {
+      const currentAdmission = {
         ...admission,
         target: registeredTarget,
         targetWitness: registeredWitness,
-      });
+      };
+      enforcedUnavailableProviderInputAdmissions.set(scopeKey, currentAdmission);
+      const hasReplacement = registeredTarget.connectedServiceSelections.some(selection =>
+        selection.serviceId === admission.serviceId
+        && (selection.kind === 'profile' || selection.groupId !== admission.groupId),
+      );
+      if (!hasReplacement) continue;
+      try {
+        const outcome = await requestProviderInputAdmissionForTarget(registeredTarget, {
+          action: 'clear',
+          serviceId: admission.serviceId,
+          groupId: admission.groupId,
+          applicationSettled: true,
+        }, registeredWitness);
+        if (outcome.status === 'admitted' && outcome.value.status !== 'enforced'
+          && enforcedUnavailableProviderInputAdmissions.get(scopeKey) === currentAdmission) {
+          enforcedUnavailableProviderInputAdmissions.delete(scopeKey);
+        }
+      } catch (error) {
+        logger.warn('[DAEMON RUN] Replaced pool admission could not be cleared', serializeAxiosErrorForLog(error));
+      }
     }
   };
   const resolveSharedGenerationTargetMaterializedEnv = async (
@@ -12346,7 +12366,7 @@ export async function startDaemonSessionControlRuntime(
         void runtimeAuthRecoveryScheduler.wakeAfterPoolSwitch(applied).catch(error =>
           logger.warn('[DAEMON RUN] Usage-limit check after a pool switch failed', serializeAxiosErrorForLog(error)));
       },
-      enforceGroupUnavailable: async ({ sessionId, serviceId, groupId }) => {
+      enforceGroupUnavailable: async ({ sessionId, serviceId, groupId, reason }) => {
         await assertSessionAccountCurrent(sessionId, accountContext);
         const target = sessionRuntimeRegistry.getBySessionId(sessionId);
         if (!target) return;
@@ -12358,7 +12378,7 @@ export async function startDaemonSessionControlRuntime(
           target,
           {
             action: 'enforce',
-            reason: 'group_unavailable',
+            reason,
             serviceId,
             groupId,
           },
@@ -13283,11 +13303,23 @@ export async function startDaemonSessionControlRuntime(
     const scheduled = runtimeTargetReconciliationTail.then(async () => {
       const currentTarget = resolveCurrentRuntimeGenerationTarget(offeredTarget);
       if (!currentTarget) return;
+      // A reopened Session can retain a configured Pool that could not supply
+      // launch auth. The legacy projection cannot settle that qualified scope.
+      const unappliedQualifiedPools = new Set(
+        params.resolveQualifiedConnectedAccountV4Support?.() === 'advertised'
+          ? parseConnectedServiceBindingSelections(currentTarget.connectedServicesBindingsRaw).flatMap(selection =>
+              selection.kind === 'group' && parseQualifiedPluginContributionKey(selection.serviceId)
+                && !currentTarget.activeBindings.some(binding => binding.serviceId === selection.serviceId && binding.groupId === selection.groupId)
+                ? [selection.serviceId] : [])
+          : [],
+      );
       const result = await reconcileRuntimeTargetGenerationForTarget(
         currentTarget,
         sessionMetadata,
         requireFreshProjection,
         directCredentialDelivery,
+        'passive_projection',
+        unappliedQualifiedPools.size ? unappliedQualifiedPools : undefined,
       );
       if (result && !directCredentialDelivery) {
         await finishRuntimeTargetProjection(currentTarget, result, false, undefined, null);

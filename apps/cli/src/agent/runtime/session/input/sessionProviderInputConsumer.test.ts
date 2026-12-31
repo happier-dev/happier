@@ -20,6 +20,32 @@ import {
 } from './sessionProviderInputConsumer';
 
 describe('createSessionProviderInputConsumer', () => {
+  it('dispatches through an unavailable secondary pool and resumes a held input after the applied pool changes', async () => {
+    let activeService = 'openai';
+    const consumer = createSessionProviderInputConsumer({
+      messageQueue: new MessageQueue2<{ id: string }, string>(() => 'hash'),
+      session: { waitForMetadataUpdate: () => new Promise<boolean>(() => {}) },
+      appliesToProviderInput: ({ serviceId }) => serviceId === activeService,
+    });
+    await consumer.enforceProviderInputAdmission({
+      kind: 'action_required', reason: 'group_unavailable', serviceId: 'anthropic', groupId: 'pool',
+    });
+    expect(consumer.readProviderInputAdmission()).toEqual({ kind: 'admitted' });
+    const signal = new AbortController().signal;
+    const dispatch = vi.fn(async () => 'sent');
+    await expect(consumer.runProviderInputDispatch({ abortSignal: signal, dispatch }))
+      .resolves.toEqual({ status: 'dispatched', value: 'sent' });
+
+    activeService = 'anthropic';
+    expect(consumer.readProviderInputAdmission()).toMatchObject({ reason: 'group_unavailable' });
+    const held = consumer.runProviderInputDispatch({ abortSignal: signal, dispatch });
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    activeService = 'openai';
+    consumer.notifyInputReadinessChanged();
+    await expect(held).resolves.toEqual({ status: 'dispatched', value: 'sent' });
+    expect(dispatch).toHaveBeenCalledTimes(2);
+  });
+
   it('lets user input win during the final context-only recheck, retaining the taken item for its own later turn', async () => {
     const barrier = createDeferred<boolean>();
     const batch = { message: 'required workflow step', mode: { id: 'mode' }, isolate: true, hash: 'step-1' };

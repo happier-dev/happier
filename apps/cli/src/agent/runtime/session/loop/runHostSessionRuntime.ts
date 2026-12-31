@@ -239,7 +239,16 @@ import {
   type HostSessionRuntimeFactoryResult as SharedHostSessionRuntimeFactoryResult,
 } from '@/agent/runtime/session/loop/factoryResult';
 import { createSwapAwareRpcHandlerRegistrar } from '@/agent/runtime/session/loop/createSwapAwareRpcHandlerRegistrar';
-import { createSessionProviderInputConsumer, holdProviderInputForRecovery } from '@/agent/runtime/session/input/sessionProviderInputConsumer';
+import {
+  createSessionProviderInputConsumer,
+  holdProviderInputForRecovery,
+  ProviderInputGroupUnavailableError,
+} from '@/agent/runtime/session/input/sessionProviderInputConsumer';
+import {
+  readModelOnlyConnectedAccountServiceIds,
+  readNativeModelConnectedAccountServiceId,
+  resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn,
+} from '@/daemon/connectedServices/requestAuth/agentPurposeDeclarations';
 import { createSessionIdleCompactionScheduler } from '@/agent/runtime/session/createSessionIdleCompactionScheduler';
 import { resolveSessionIdleCompactionSeed } from '@/settings/agents/idleCompactionSeed';
 import {
@@ -2706,6 +2715,35 @@ async function runHostedSessionRuntime(
       ? { isMediatorContributionCurrent: config.isMediatorContributionCurrent }
       : {}),
   });
+  const configuredConnectedServices = runtimeOpts.launchControlMetadata.connectedServices;
+  const configuredModelServices = Object.entries(configuredConnectedServices?.bindingsByServiceId ?? {})
+    .flatMap(([serviceId, binding]) => binding.source === 'connected' ? [serviceId] : []);
+  const authorizedModelPurposes = resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn({
+    agentId: policyAgentId,
+    contributions: policyCatalog,
+    catalogEntry: agentToolCapabilities,
+  })?.authorizedPurposes ?? [];
+  const nativeModelServices = readModelOnlyConnectedAccountServiceIds(authorizedModelPurposes);
+  const readModelPool = (target: AuthorizedSessionModelTransitionTarget | undefined) => {
+    const binding = target?.connectedAccountBinding?.target;
+    if (binding) return {
+      serviceId: buildQualifiedPluginContributionKey(binding.kind === 'group' ? binding.service : binding.account.service),
+      groupId: binding.kind === 'group' ? binding.groupId : null,
+    };
+    const selection = target?.selection ?? startupActiveModelRef;
+    if (!selection || selection.providerConnectionId !== null) return undefined;
+    const serviceId = readNativeModelConnectedAccountServiceId({
+      modelId: selection.modelId,
+      configuredServiceIds: configuredModelServices,
+      authorizedPurposes: authorizedModelPurposes,
+    });
+    return serviceId ? { serviceId, groupId: undefined } : undefined;
+  };
+  const admissionMatchesModelPool = (
+    scope: Readonly<{ serviceId: string; groupId: string }>,
+    pool: NonNullable<ReturnType<typeof readModelPool>>,
+  ) => scope.serviceId === pool.serviceId
+    && (pool.groupId === undefined || scope.groupId === pool.groupId);
   const readAppliedConnectedAccount = (): ConnectedServiceFailureSelection | null => {
     const activeTarget = modelTransitionCoordinator?.readActiveTarget();
     const purposeTarget = activeTarget?.connectedAccountBinding?.target;
@@ -2993,6 +3031,12 @@ async function runHostedSessionRuntime(
   const { commitHostEvent: commitContextOnlyHostEvent, commitContextOnlyWorkerEvents, commitWorkerUpdateEvents } = workerUpdatePublication;
   inputConsumer = createSessionProviderInputConsumer({
     messageQueue,
+    appliesToProviderInput: (scope) => {
+      const pool = readModelPool(modelTransitionCoordinator?.readActiveTarget());
+      return !pool
+        || (scope.serviceId !== pool.serviceId && !nativeModelServices.has(scope.serviceId))
+        || admissionMatchesModelPool(scope, pool);
+    },
     readInputLocalIds: normalizePermissionModeQueuedPromptLocalIds,
     session: createSessionProviderInputConsumerSessionAdapter(currentLifecycleSession, {
       readNativeRuntimeActivitySnapshot: () => runtimeActivityProjection?.readAgentRuntimeSnapshot()
@@ -4303,6 +4347,7 @@ async function runHostedSessionRuntime(
       && startupSeed.modelSelection.ref.source === 'native' && acceptedLaunchBinding
       ? { intent: startupSeed.modelSelection, binding: acceptedLaunchBinding } : undefined,
     initialActiveTargetConfirmed: false,
+    onArmedModelSelection: () => inputConsumer?.notifyInputReadinessChanged(),
     requestProviderRefresh: daemonModelTransitionAuthorizer?.refresh,
     conversation: { agentId: policyAgentId, hasMessages: sessionIsNew === false
       && (currentLifecycleSession.getLastObservedMessageSeq?.() ?? 0) > 0 },
@@ -4336,7 +4381,13 @@ async function runHostedSessionRuntime(
     isCurrentRun: () => modelTransitionOwnerCurrent,
     checkCurrentPublisherAuthority:
       checkCurrentModelPublisherAuthority,
-    authorize: authorizeModelTransition,
+    authorize: async (selection, constraints) => {
+      const target = await authorizeModelTransition(selection, constraints);
+      const pool = readModelPool(target);
+      const unavailable = pool && inputConsumer?.findUnavailableGroup(scope => admissionMatchesModelPool(scope, pool));
+      if (unavailable) throw new ProviderInputGroupUnavailableError(unavailable.reason);
+      return target;
+    },
     publishIntent: async (selection, expected, requiredBefore) => {
       const modelIntent = { selection, ...(expected ? { expected } : {}), ...(requiredBefore ? { requiredBefore } : {}),
         notBefore: lastAcceptedModelIntentUpdatedAt + 1 };

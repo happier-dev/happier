@@ -967,6 +967,10 @@ export function presentModelChangeFailureCause(
     if (isModelChangeMachineUnreachable(status, failureCause)) {
         return { message: t('session.modelTransitionFailure.cause.owner_unavailable'), recovery: null };
     }
+    if (status !== null) {
+        const recovery = presentSessionStartupFailureRecovery([code]);
+        if (recovery?.recovery === 'choose_account') return { message: recovery.message, recovery: 'choose_model' };
+    }
     if (status === 'apply_failed' && (code === 'session_team_credential_binding_rejected' || isDirectSharedSignInWaitCodeV1(code))) {
         const message = resolveSessionStartupFailureCause(code, undefined, failureCause);
         return message ? { message, recovery: 'choose_model' } : null;

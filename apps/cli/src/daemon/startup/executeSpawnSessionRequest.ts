@@ -1340,7 +1340,7 @@ export async function executeSpawnSessionRequest(
                                     operationAuthority: managedProviderOperationAuthority.forPurposeBindingOwner(owner) } : null }
                                 : { accountAuthority: null };
                         } } : {}) } : {}),
-                options: { ...options, directory },
+                options: { ...options, directory, modelSelection: providerModelSelection },
                 effectiveBackendTarget: effectiveBackendTargetV2,
                 catalogAgentId,
                 ...(providerModelSelection ? { modelSelection: providerModelSelection } : {}),
@@ -2233,7 +2233,8 @@ export async function executeSpawnSessionRequest(
                 providerBindingAttempt,
                 managedPurpose: daemonProviderLaunch.managedPurpose,
                 retainedConnectedServices: retainedAutomaticBindings
-                    ?? ((poolTeamLaunch && poolConnectedServices) || daemonProviderLaunch.retainedConnectedServices),
+                    ?? ((poolTeamLaunch && poolConnectedServices) || daemonProviderLaunch.retainedConnectedServices)
+                    ?? connectedServiceAuth?.retainedConnectedServices,
                 managedTarget: controllerWorkspace ? undefined : sessionTarget?.target,
                 providerAgentTargetKey,
                 providerDiagnosticRedactionLease,
@@ -2661,7 +2662,7 @@ export async function executeSpawnSessionRequest(
                 providerBindingLaunchHandoff: spawnEnvironment.providerBindingLaunchHandoff ?? null,
                 unsetEnvKeys: spawnEnvironment.unsetEnvKeys,
                 processEnv: params.processEnv ?? process.env,
-                effectiveConnectedServicesBindings,
+                effectiveConnectedServicesBindings: connectedServiceAuth?.retainedConnectedServices ?? effectiveConnectedServicesBindings,
                 connectedServiceSelectionsEnv: connectedServiceAuth?.env,
                 catalogAgentId,
                 connectedServiceAuthSessionId,

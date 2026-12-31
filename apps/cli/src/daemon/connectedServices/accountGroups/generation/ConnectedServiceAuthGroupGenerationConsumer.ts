@@ -109,6 +109,7 @@ export class ConnectedServiceAuthGroupGenerationConsumer {
       sessionId: string;
       serviceId: ConnectedAccountServiceKey;
       groupId: string;
+      reason: 'group_missing' | 'group_unavailable';
     }>): Promise<void>;
     clearAdoptedGeneration(input: Readonly<{
       sessionId: string;
@@ -155,6 +156,7 @@ export class ConnectedServiceAuthGroupGenerationConsumer {
   async consumeUnavailable(input: Readonly<{
     serviceId: ConnectedAccountServiceKey;
     groupId: string;
+    reason?: 'group_missing' | 'group_unavailable';
     sessions: readonly Pick<LocalGenerationSession, 'sessionId' | 'activity'>[];
     signal?: AbortSignal;
   }>): Promise<Readonly<{ acknowledgeable: boolean; recordedSessionCount: number }>> {
@@ -169,6 +171,7 @@ export class ConnectedServiceAuthGroupGenerationConsumer {
           sessionId: session.sessionId,
           serviceId: input.serviceId,
           groupId: input.groupId,
+          reason: input.reason ?? 'group_unavailable',
         });
         return { ok: true as const };
       } catch (error) {

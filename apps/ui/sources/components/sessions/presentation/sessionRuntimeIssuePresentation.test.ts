@@ -787,6 +787,21 @@ describe('closed startup-failure recovery copy', () => {
         });
     });
 
+    it('explains a deleted pool and offers model selection when a model change is blocked', () => {
+        const status = 'unsupported';
+        const code = 'connected_service_auth_group_authority_group_missing';
+        const failureCause = { code, phase: 'turn_start', failureReason: 'unknown' } as const;
+        const refused = issue({ code: formatSessionModelTransitionFailureCode(status), source: 'agent_session_error', failureCause });
+        const message = t('session.startFailure.cause.connected_service_auth_group_authority_group_missing');
+
+        expect(presentSessionActivationFailure(undefined, refused)).toEqual({ message, recovery: 'choose_model' });
+        const activeSelection = { agentTargetKey: 'agent:happier.agent.fixture/fixture', providerConnectionId: null, modelId: 'own-model' };
+        expect(resolveActionExecutionErrorMessage({
+            code: status,
+            details: { ok: false, status, activeSelection, requestedSelection: { ...activeSelection, modelId: 'requested-model' }, failureCause },
+        }, 'Unknown failure')).toBe(message);
+    });
+
     it('says to retry when the Session machine returns after a model-change failure', async () => {
         await useLanguage('en');
         const status = 'apply_failed';
