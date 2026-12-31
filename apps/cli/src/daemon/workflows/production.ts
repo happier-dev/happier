@@ -20,7 +20,7 @@ import type { WorkflowInvocationDetailV1 } from '@happier-dev/protocol/workflows
 import type { WorkflowRunUpdateResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { projectSessionModelRefToExecutionModelSelection, readSessionModelRefProviderConnectionId } from '@happier-dev/protocol/providers/selection/v2';
 import { readAuthoredSessionModelSelection } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
-import { createWorkflowRunRevisionHistoryV1, projectWorkflowRunStepLimitsV1, projectWorkflowRunStepSettingsV1, readWorkflowRunEditedLeafV1, readWorkflowRunStarterAccountIdV1, readWorkflowRunStepSettingsV1, readWorkflowRunUneditedSelectionV1, type WorkflowRunEditedLeafV1 } from '@happier-dev/protocol/workflows/workflowRunRevisionV1';
+import { createWorkflowRunRevisionHistoryV1, projectWorkflowRunStepLimitsV1, projectWorkflowRunStepSettingsV1, readWorkflowRunEditedLeafV1, readWorkflowRunStarterAccountIdV1, readWorkflowRunStepSettingsV1, readWorkflowRunUneditedSelectionV1, workflowRunStepSignInMatchesV1, type WorkflowRunEditedLeafV1 } from '@happier-dev/protocol/workflows/workflowRunRevisionV1';
 import { WorkflowPaidWorkMonthV1Schema, type WorkflowRunRevisionAdmittedSubmissionV1, type WorkflowRunRevisionRecordV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { AnalyticsViewReadInputV1Schema, AnalyticsViewSeriesInputV1Schema, AnalyticsViewSourceEstimateV1Schema, DatabaseStatementReadSavedQueryInputV1Schema,
   type DatabaseStatementReadSavedQueryInputV1 } from '@happier-dev/database-protocol/v1';
@@ -2631,7 +2631,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
         const requestedModel = comparableModel(selection);
         let held: WorkflowRunEditedLeafV1 | undefined;
         for (const donor of choices) {
-          if (donor.role?.roleId !== roleId) continue;
+          if (donor.role?.roleId !== roleId || !workflowRunStepSignInMatchesV1(prior ?? original, donor)) continue;
           if (!roleId && ((requestedAgent !== undefined
             && (requestedAgent === null || donor.selection.agentTarget == null || !backendTargetKeysMatch(donor.selection.agentTarget, requestedAgent)))
             || !sameStrictJsonValue(requestedModel ?? null, comparableModel(donor.selection) ?? null))) continue;

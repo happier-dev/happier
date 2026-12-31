@@ -2,6 +2,8 @@ import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
 import { sameStrictJsonValue, type JsonValue } from '../json/strictJsonValue.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { readSessionModelRefProviderConnectionId } from '../providers/selection/v2.js';
+import { readAuthoredSessionModelSelection } from '../teams/credentials/sessionBindingIntentV1.js';
 import { ResolvedRoleV1Schema } from '../prompts/roles/rolesV1.js';
 import { z } from '../zodRuntimePolicy.js';
 import { WorkflowMaterializedLeafV1Schema, type WorkflowAcceptedSnapshotV1, type WorkflowMaterializedLeafV1 } from './workflowDefinitionV1.js';
@@ -161,6 +163,23 @@ export function workflowRunUpdateRequestDigestV1(request: Readonly<{
 }
 
 const sameOptions = { omitUndefinedObjectMembers: true } as const;
+
+type WorkflowRunStepSignIn = Pick<WorkflowRunEditedLeafV1, 'selection' | 'admittedPresetSecretBindingsV1'>;
+
+export function workflowRunStepSignInMatchesV1(current: WorkflowRunStepSignIn, choice: WorkflowRunStepSignIn): boolean {
+  const signIn = ({ selection, admittedPresetSecretBindingsV1 }: WorkflowRunStepSignIn) => {
+    const model = readAuthoredSessionModelSelection(selection);
+    return {
+      providerConnectionId: model ? readSessionModelRefProviderConnectionId(model.ref) : null,
+      connectedServices: selection.connectedServices,
+      teamCredentialBindings: selection.teamCredentialBindings,
+      secretReferenceOverlay: selection.secretReferenceOverlay,
+      profileId: selection.profileId,
+      admittedPresetSecretBindingsV1,
+    };
+  };
+  return sameStrictJsonValue(signIn(current), signIn(choice), sameOptions);
+}
 
 export function readWorkflowRunActionLiteralInputsV1(block: WorkflowActionLeafV1): Readonly<Record<string, JsonValue>> {
   return Object.fromEntries(Object.entries(block.input).flatMap(([field, binding]) =>

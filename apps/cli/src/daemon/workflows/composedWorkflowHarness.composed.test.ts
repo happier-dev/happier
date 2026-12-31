@@ -508,6 +508,7 @@ async function sealDirectAccepted(input: Readonly<{
   actionRequestAttributionV1?: ActionRequestAttributionV1;
   authenticatedStarterV1?: NonNullable<WorkflowAcceptedOriginV1['authenticatedStarterV1']>;
   readWorkflowDefinition?: Parameters<typeof materializeWorkflowAcceptedSnapshotV1>[0]['effects']['readWorkflowDefinition'];
+  readLaunchProfile?: Parameters<typeof materializeWorkflowAcceptedSnapshotV1>[0]['effects']['readLaunchProfile'];
 }>): Promise<string> {
   const runAuthorization = input.authorization ?? authorization;
   const acceptedMachineId = input.machineId ?? machineId;
@@ -520,6 +521,7 @@ async function sealDirectAccepted(input: Readonly<{
     effects: {
       resolveTargetAvailability: async () => true,
       ...(input.readWorkflowDefinition ? { readWorkflowDefinition: input.readWorkflowDefinition } : {}),
+      readLaunchProfile: input.readLaunchProfile,
       readActionContract: async actionId => {
         const spec = getActionSpec(ActionIdSchema.parse(actionId));
         return freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(spec));
@@ -9564,13 +9566,23 @@ describe.each(['plain', 'e2ee'] as const)('composed exact result live/recovery p
   });
 });
 
+const heldRoleCase = { engineKind: 'Role' as const, clearModel: false, donorHasModel: false, startedWithoutModel: false };
 it.each([
-  { engineKind: 'Role' as const, clearModel: false, donorHasModel: false, startedWithoutModel: false },
+  heldRoleCase,
+  ...(['connected account', 'Team credential', 'Preset secret'] as const).flatMap(signIn =>
+    [false, true].map(sameSignIn => ({ ...heldRoleCase, signIn, sameSignIn }))),
+  ...(['Role', 'model'] as const).flatMap(engineKind =>
+    [false, true].map(sameSignIn => ({
+      ...heldRoleCase, engineKind, donorHasModel: true, signIn: 'Provider connection' as const, sameSignIn,
+    }))),
   { engineKind: 'model' as const, clearModel: false, donorHasModel: true, startedWithoutModel: false },
   { engineKind: 'model' as const, clearModel: true, donorHasModel: true, startedWithoutModel: false },
   { engineKind: 'model' as const, clearModel: true, donorHasModel: false, startedWithoutModel: false },
   { engineKind: 'model' as const, clearModel: false, donorHasModel: true, startedWithoutModel: true },
-])('lets another Run editor select a whole $engineKind held by a different step (clear model: $clearModel, donor model: $donorHasModel, started without model: $startedWithoutModel)', async ({ engineKind, clearModel, donorHasModel, startedWithoutModel }) => {
+])('lets another Run editor select a whole $engineKind held by a different step (clear model: $clearModel, donor model: $donorHasModel, started without model: $startedWithoutModel, sign-in: $signIn, same: $sameSignIn)', async scenario => {
+  const { engineKind, clearModel, donorHasModel, startedWithoutModel } = scenario;
+  const signIn = 'signIn' in scenario ? scenario.signIn : undefined;
+  const sameSignIn = 'sameSignIn' in scenario && scenario.sameSignIn;
   const runId = randomUUID();
   const directory = await projectDirectory();
   const starterAccountId = 'starting-member';
@@ -9580,24 +9592,55 @@ it.each([
   if (runCrypto.mode !== 'e2ee') throw new Error('Expected the encrypted Run key');
   const roleId = 'run-reviewer';
   const roleInstruction = 'Check the held review criteria.';
+  const providerConnectionId = signIn === 'Provider connection' ? 'review-provider' : null;
   const modelSelection = { v: 1 as const, updatedAt: 1, ref: {
-    agentTargetKey: buildBackendTargetKeyV2(agentTarget), providerConnectionId: null, modelId: 'held-model',
+    agentTargetKey: buildBackendTargetKeyV2(agentTarget), providerConnectionId, modelId: 'held-model',
   } };
   const useRole = engineKind === 'Role';
-  const donorEngine = useRole ? { roleId } : donorHasModel ? { modelSelection } : {};
-  const startedEngine = useRole || startedWithoutModel ? undefined
-    : { modelSelection: { ...modelSelection, ref: { ...modelSelection.ref, modelId: 'model-to-remove' } } };
+  const profile = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'release-review',
+    name: 'Release review', createdAt: 1, updatedAt: 1,
+    envVarRequirements: [{ name: 'TOKEN', kind: 'secret', required: true }] });
+  const signInSelection = {
+    ...(signIn === 'connected account' ? { connectedServices: ConnectedServiceBindingsV2IngressSchema.parse({
+      v: 2, bindingsByServiceId: {
+        'happier.agent.claude/anthropic': { source: 'connected', selection: 'profile', profileId: 'review-account' },
+      },
+    }) } : {}),
+    ...(signIn === 'Team credential' ? { teamCredentialBindings: [{
+      v: 1 as const, slot: { kind: 'connected_service_purpose' as const, purpose: {
+        consumer: { pluginId: 'happier.agent.codex', localId: 'codex' }, purpose: 'repository_api',
+      } }, resourceId: 'review-resource', expectedResourceRevision: 3, deliveryMode: 'direct' as const,
+    }] } : {}),
+    ...(signIn === 'Preset secret' ? { profileId: profile.id } : {}),
+  };
+  const donorEngine = useRole ? { roleId, ...signInSelection } : donorHasModel ? { modelSelection } : {};
+  const startedEngine = (useRole && !providerConnectionId) || startedWithoutModel ? undefined
+    : { modelSelection: { ...modelSelection, ref: { ...modelSelection.ref,
+      providerConnectionId: sameSignIn ? providerConnectionId : null, modelId: 'model-to-remove' } } };
   const editorEngine = useRole ? { roleId } : clearModel || startedWithoutModel ? undefined
     : { modelSelection: { ...modelSelection, updatedAt: 2 } };
-  const waitEngine = !useRole && donorHasModel ? { execution: { modelSelection } } : undefined;
+  const waitEngine = !useRole && donorHasModel && !providerConnectionId ? { execution: { modelSelection } } : undefined;
+  // These cases exercise save without starting a Session or contacting a model Provider.
+  const saveOnlyStep: Partial<WorkflowStep> = signIn === 'Preset secret' || providerConnectionId ? {
+    onlyWhen: { kind: 'compare', operator: 'eq', left: { kind: 'literal', value: 1 }, right: { kind: 'literal', value: 2 } },
+  } : {};
   const definition: WorkflowDefinitionV1 = {
     version: 1, inputs: [], defaults: retainedConversationDefaults(),
     roles: [{ roleId, name: 'Run reviewer', runsAs: { kind: 'session' },
-      engine: { agentTargetKey: buildBackendTargetKeyV2(agentTarget) },
+      engine: { agentTargetKey: buildBackendTargetKeyV2(agentTarget),
+        ...(providerConnectionId ? { modelId: modelSelection.ref.modelId, providerConnectionId } : {}) },
       instructions: roleInstructionsFromTextV1(roleInstruction) }],
-    blocks: [step('wait', waitEngine), step('next', startedEngine ? { execution: startedEngine } : {}), step('review', { execution: donorEngine })],
+    blocks: [
+      step('wait', waitEngine),
+      step('next', { ...saveOnlyStep, ...(signIn === 'Preset secret'
+        ? { execution: { ...(sameSignIn ? signInSelection : {}), conversation: { kind: 'fresh' } } }
+        : startedEngine ? { execution: startedEngine } : sameSignIn ? { execution: signInSelection } : {}) }),
+      step('review', { ...saveOnlyStep, execution: signIn === 'Preset secret'
+        ? { ...donorEngine, conversation: { kind: 'fresh' } } : donorEngine }),
+    ],
   };
   const acceptedEnvelope = await sealDirectAccepted({ runId, directory, definition, runCrypto, accountId: starterAccountId,
+    readLaunchProfile: async id => id === profile.id ? { ...profile, secretBindings: { TOKEN: 'review-secret' } } : null,
     authenticatedStarterV1: { requestRef: 'original-start', requester: { serverId: 'server-1', accountId: starterAccountId } } });
   const accepted = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ ...runCrypto,
     binding: { v: 1, purpose: 'accepted_snapshot', accountId: starterAccountId, runId },
@@ -9606,10 +9649,24 @@ it.each([
   const review = accepted.content.materializedLeaves.find(leaf => leaf.blockId === 'review');
   if (!review) throw new Error('Missing the donor step’s admitted choices');
   if (useRole) expect(review.role?.roleId).toBe(roleId);
-  else if (donorHasModel) expect(review.selection.modelSelection?.ref).toMatchObject({ modelId: 'held-model' });
-  else expect(review.selection.modelSelection).toBeUndefined();
+  if (signIn) expect(review.selection).toMatchObject(signInSelection);
+  if (providerConnectionId) {
+    expect(review.selection.modelSelection?.ref).toMatchObject({ providerConnectionId });
+    const next = accepted.content.materializedLeaves.find(leaf => leaf.blockId === 'next');
+    expect(next?.selection.modelSelection?.ref).toMatchObject({
+      providerConnectionId: sameSignIn ? providerConnectionId : null,
+    });
+  }
+  if (signIn === 'Preset secret') expect(review.admittedPresetSecretBindingsV1?.bindings)
+    .toMatchObject({ TOKEN: { ref: 'review-secret' } });
+  if (!useRole) {
+    if (donorHasModel) expect(review.selection.modelSelection?.ref).toMatchObject({ modelId: 'held-model' });
+    else expect(review.selection.modelSelection).toBeUndefined();
+  }
   const choice = { ...readWorkflowRunEditedLeafV1(review), blockId: 'next' };
-  const revised = { ...definition, blocks: [definition.blocks[0]!, { ...step('next', editorEngine ? { execution: editorEngine } : {}),
+  const revised = { ...definition, blocks: [definition.blocks[0]!, { ...step('next', { ...saveOnlyStep, ...(signIn === 'Preset secret'
+      ? { execution: { ...editorEngine, conversation: { kind: 'fresh' } } }
+      : editorEngine ? { execution: editorEngine } : {}) }),
     ...(startedWithoutModel ? { document: { text: 'Changed instructions only', references: [], attachments: [] } } : {}) }, definition.blocks[2]!] };
   const settings = readWorkflowRunStepSettingsV1(revised.blocks[1]!);
   if (!settings) throw new Error('Missing step settings');
@@ -9645,7 +9702,11 @@ it.each([
     await entered.promise;
     await expect(submit('engine-with-new-profile', { ...choice, selection: { ...choice.selection, profileId: 'foreign-profile' } }))
       .resolves.toEqual({ kind: 'needs_new_start' });
-    if (clearModel && donorHasModel) {
+    if (signIn && !sameSignIn) {
+      const checkpoint = storage.checkpointEnvelope();
+      await expect(submit('held-engine')).resolves.toEqual({ kind: 'needs_new_start' });
+      expect(storage.checkpointEnvelope()).toBe(checkpoint);
+    } else if (clearModel && donorHasModel) {
       await expect(submit('held-engine')).resolves.toEqual({ kind: 'needs_new_start' });
       const refused = await storage.execute({ operation: 'run-revisions.read', runId, selector: {
         recordId: workflowRunRevisionRecordIdV1(runId, editorAccountId, 'held-engine'),
@@ -9653,7 +9714,7 @@ it.each([
       expect((refused as { revisionRecord?: unknown }).revisionRecord).toBeNull();
     } else {
       await expect(submit('held-engine')).resolves.toEqual({ kind: 'accepted', revision: 1 });
-      if (clearModel) {
+      if (clearModel || providerConnectionId) {
         const recordId = workflowRunRevisionRecordIdV1(runId, editorAccountId, 'held-engine');
         const record = await storage.execute({ operation: 'run-revisions.read', runId, selector: { recordId } });
         const stored = openWorkflowRunRevisionRecordV1({ ...runCrypto, accountId: starterAccountId, runId,
@@ -9666,13 +9727,18 @@ it.each([
     await expect(running).resolves.toMatchObject({ state: 'succeeded' });
   }
   const enqueuedTexts = sessionInput.enqueue.mock.calls.map(([request]) => request.text);
+  if (signIn === 'Preset secret' || providerConnectionId) {
+    expect(enqueuedTexts).toEqual([expect.stringContaining('wait')]);
+    return;
+  }
   expect(enqueuedTexts).toHaveLength(3);
   expect(enqueuedTexts[0]).toContain('wait');
   expect(enqueuedTexts[2]).toContain('review');
   if (!startedWithoutModel) expect(enqueuedTexts[1]).toContain('next');
   if (useRole) {
     expect(sessionInput.enqueue.mock.calls[0]?.[0].text).not.toContain(roleInstruction);
-    expect(sessionInput.enqueue.mock.calls[1]?.[0].text).toContain(roleInstruction);
+    if (signIn && !sameSignIn) expect(sessionInput.enqueue.mock.calls[1]?.[0].text).not.toContain(roleInstruction);
+    else expect(sessionInput.enqueue.mock.calls[1]?.[0].text).toContain(roleInstruction);
     expect(sessionInput.enqueue.mock.calls[2]?.[0].text).toContain(roleInstruction);
   }
   if (startedWithoutModel) expect(sessionInput.enqueue.mock.calls[1]?.[0].text).toContain('Changed instructions only');
