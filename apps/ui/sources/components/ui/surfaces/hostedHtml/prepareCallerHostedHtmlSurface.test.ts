@@ -36,7 +36,8 @@ describe('prepareCallerHostedHtmlSurface', () => {
             network: undefined,
         });
         expect(prepared.advertisedHostMethods).toEqual(['context']);
-        expect(Object.keys(prepared).sort()).toEqual(['advertisedHostMethods', 'capabilityManifest', 'frameSource', 'kind']);
+        expect(prepared.callerConnect).toBe(false);
+        expect(Object.keys(prepared).sort()).toEqual(['advertisedHostMethods', 'callerConnect', 'capabilityManifest', 'frameSource', 'kind']);
     });
 
     it('advertises only the requested Actions that the caller-hosted frame can invoke', async () => {
@@ -50,6 +51,7 @@ describe('prepareCallerHostedHtmlSurface', () => {
         });
         expect(prepared).toMatchObject({
             kind: 'admitted',
+            callerConnect: true,
             capabilityManifest: { requested: { actions: ['homes.connect'] } },
         });
     });
