@@ -346,7 +346,7 @@ describe("oidcIdentityProvider.connect (integration)", () => {
             httpTimeoutSeconds: 5,
         }, "test-runtime", undefined, { teamId: "team-1", connectionId: "connection-1", allow: connectionAllow });
         const nextRequest = (allow: typeof anyone, connectionAllow: typeof anyone) =>
-            providerWith(allow, connectionAllow).enforceLoginEligibility({
+            providerWith(allow, connectionAllow).enforceLoginEligibility?.({
                 accountId: account.id, env: process.env, policy: resolveAuthPolicyFromEnv(process.env),
             });
 
