@@ -79,6 +79,7 @@ vi.mock('@/sync/domains/transfers/runtime/transferRuntime', async importOriginal
 }));
 
 const { createPagePinnedBarSlot, PagePinnedBarHost, PagePinnedBarSlotContext } = await import('@/components/ui/layout/PagePinnedBarSlot');
+const { ReviewTryItAdded } = await import('./ReviewTryItAdded');
 const { ReviewTryItReport } = await import('./ReviewTryItReport');
 const { projectTryItExpectations } = await import('./tryItReport');
 type Props = React.ComponentProps<typeof ReviewTryItReport>;
@@ -755,4 +756,20 @@ it.each([['of a typed address', null], ['of a known commit', '4f2a91c07be1d2f3']
     expect(before.join(' ')).not.toContain('All 1,284 transactions');
     expect(screen.getTextContent()).toContain(t('reviewWalkthrough.detail.tryIt.compare.comparedWith'));
   } finally { dispose(); }
+});
+
+it('gives the keyboard back to the line when Escape leaves its field', async () => {
+  const focused: unknown[] = [];
+  const add = vi.fn(async () => null);
+  const screen = await renderScreen(<ReviewTryItAdded added={{ expectations: [], canAdd: true, add, draft: { current: { key: 'round', text: '' } } }} />,
+    { createNodeMock: ({ props: node }) => ({ focus: () => focused.push(node.testID ?? node['data-testid']), blur: () => {} }) });
+  try {
+    expect(focused).toEqual([]);
+    await screen.pressByTestIdAsync('review-try-it:add');
+    focused.length = 0;
+    await act(async () => { screen.findByTestId('review-try-it:add-input')!.props.onKeyPress({ nativeEvent: { key: 'Escape' } }); });
+    expect(screen.findHostByTestId('review-try-it:add-input')).toBeNull();
+    expect(focused).toEqual(['review-try-it:add']);
+    expect(add).not.toHaveBeenCalled();
+  } finally { await screen.unmount(); }
 });
