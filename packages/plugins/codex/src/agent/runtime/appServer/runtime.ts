@@ -3515,6 +3515,10 @@ export function createCodexAppServerRuntime(
       type: 'function', name: tool.name, description: tool.description, inputSchema: tool.inputSchema,
     }));
     const opensEphemeralThread = !requestedThreadId && params.backgroundTask === true;
+    const prefetchedModelsResponse = !params.initialProviderBinding && modelsBinding
+      ? appServerClient.request('model/list', {})
+      : undefined;
+    void prefetchedModelsResponse?.catch(() => undefined);
     const response = requestedThreadId
       ? await resumeThread(requestedThreadId)
       : await requestThreadOpen('thread/start', {
@@ -3602,7 +3606,8 @@ export function createCodexAppServerRuntime(
       const controls = await readCodexAppServerModels({ client: appServerClient,
         currentModelId: threadModelId,
         currentReasoningEffort: currentReasoningEffort ?? nativeThreadEffort?.value,
-        currentServiceTier });
+        currentServiceTier,
+        ...(prefetchedModelsResponse ? { modelsResponsePromise: prefetchedModelsResponse } : {}) });
       if (!disposed && client === appServerClient) {
         if (controls.modelsObserved) {
           modelsSnapshot = { ...modelsSnapshot, models: controls.availableModels, observedAt: Date.now(),
