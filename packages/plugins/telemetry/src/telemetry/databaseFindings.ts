@@ -134,15 +134,18 @@ export function createDatabaseFindingPublisher(runtime: CaptureRuntime, context:
                 partition,
                 eligible.map(({ finding }) => terminalFindingKey(finding.observation.evidenceIdentity)),
             );
+            const reports: { finding: CapturedDatabaseFindingV1; normalizedShape: string;
+                report: NonNullable<SelectedFindingSubject['report']> }[] = [];
             for (const { finding, normalizedShape, report } of eligible) {
                 if (report) {
-                    await report(finding, normalizedShape);
+                    reports.push({ finding, normalizedShape, report });
                     continue;
                 }
                 if (!seen?.has(terminalFindingKey(finding.observation.evidenceIdentity))) {
                     await context.services.events.plugin.emit(CAPTURED_DATABASE_FINDING_EVENT_REF_V1.localId, finding);
                 }
             }
+            return reports;
         }
         // A newly arrived parent can complete a trace whose query spans were committed earlier.
         const querySource = source.kind === 'environment' ? 'otlp' : 'wire';
@@ -154,11 +157,14 @@ export function createDatabaseFindingPublisher(runtime: CaptureRuntime, context:
                 : { repeatedQueries: analyzeCaptureQueryRepetitions(trace.summaries) };
             const projected = await project({ summaries: trace.summaries, ...evidence }, trace.traceId, trace.endpointKeys);
             if (!projected.length) continue;
-            await runtime.ingest.exclusive(async () => {
+            const reports = await runtime.ingest.exclusive(async () => {
                 if (!stillActive()) return;
                 // Clear can run while collecting evidence or resolving its bindings.
-                await retain(projected, await runtime.store.traceDatabaseMemberKeys(partition, trace.traceId, querySource));
+                return retain(projected, await runtime.store.traceDatabaseMemberKeys(partition, trace.traceId, querySource));
             });
+            for (const { finding, normalizedShape, report } of reports ?? []) {
+                await report(finding, normalizedShape);
+            }
         }
     };
 }

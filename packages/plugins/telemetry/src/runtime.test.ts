@@ -516,6 +516,55 @@ describe('capture runtime through real HTTP and SQLite', () => {
         }
     });
 
+    it('does not hold the ingest writer while a Worktree finding report is pending', async () => {
+        const f = await fixture();
+        const reportStarted = Promise.withResolvers<void>();
+        const releaseReport = Promise.withResolvers<void>();
+        const subject = projectAutomationDatabaseFindingSubjectV1(worktreeSource.serverId, worktreeDatabaseMember);
+        const publisher = createDatabaseFindingPublisher(f.runtime, {
+            signal: new AbortController().signal,
+            services: { logger: { warn() {} }, events: { plugin: {
+                async emit() { throw new Error('The pending report should own this finding'); },
+                subscribe() { throw new Error('Finding publication does not subscribe'); },
+            } } },
+        });
+        try {
+            await f.runtime.ingest.exclusive(() => f.runtime.ingest.write([
+                { kind: 'span', id: 'report-request', source: 'otlp', at: 1,
+                    worktree: partition, traceId, spanId, spanKind: 2, endpointRoute: '/orders' },
+                ...[1, 2].map(index => ({
+                    kind: 'query' as const, id: `report-query-${index}`, source: 'wire' as const, at: index + 1,
+                    worktree: partition, traceId, spanId: `1234567890abcde${index}`, parentSpanId: spanId,
+                    executionIdentity: `report-execution-${index}`, databaseMemberKey: worktreeDatabaseMemberKey,
+                    shape: 'SELECT ?', statementKind: 'select' as const, parameterIdentity: `report-parameter-${index}`,
+                })),
+            ]));
+            const publication = publisher({ source: worktreeSource, sourceScope: worktreeSourceScope, partition, traceIds: [traceId],
+                async selectSubjects(trace) {
+                    return new Map(trace.worktreeRepetitions?.map(repetition => [repetition, {
+                        subject,
+                        report: async () => { reportStarted.resolve(); await releaseReport.promise; },
+                    }]));
+                },
+            });
+            await reportStarted.promise;
+            f.runtime.observeWire([{ id: 'unrelated-wire', kind: 'transaction', connectionId: 'wire', startedAt: 3,
+                durationMs: 1, outcome: 'commit', executionIds: [],
+            }], { partition });
+            await new Promise<void>(resolve => setImmediate(resolve));
+            expect(await f.runtime.store.list({ worktree: partition, kind: 'transaction', limit: 10 })).toEqual([
+                expect.objectContaining({ id: 'unrelated-wire' }),
+            ]);
+            releaseReport.resolve();
+            await publication;
+            await f.runtime.ingest.settled();
+        } finally {
+            releaseReport.resolve();
+            await f.runtime.ingest.settled();
+            f.close();
+        }
+    });
+
     it.each([false, true])('admits a projected Worktree finding only from retained evidence (cleared = %s)', async cleared => {
         const f = await fixture();
         const sqlReads = vi.spyOn(f.db, 'query');
