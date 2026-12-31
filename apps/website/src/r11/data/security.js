@@ -29,10 +29,11 @@ const more = (links) => `<nav class="ed-more" aria-label="More about this">${lin
 const linked = (text, open) => text.replace('<1>', open).replace('</1>', '</a>');
 const entry = ({ title, body }) => `<b class="se-dt">${title}</b><span class="se-dd">${body}</span>`;
 
-/** What docs security/index.mdx adds to the list for encrypted Accounts: names and paths some features store readable. */
+/** Docs security/index.mdx has the one list for encrypted Accounts. This names the kinds and links to it. */
+const READABLE_LIST_URL = 'https://docs.happier.dev/security#what-the-server-can-see';
 const NAMES = {
-  title: 'Names and paths that some features need',
-  body: 'Device names and Team names. The email addresses, organisation identifiers and display names of connected AI accounts, and the names of account groups. The source and destination folders of Workspace Sync, and the names of shared folders. The machine identifier and project folder of a Review comment. Traffic from a private preview of a local service, while it passes through your Home.',
+  title: 'What some features need',
+  body: `Some features need names, email addresses, folder paths or messages your Home can read, also on an encrypted Account. ${away(READABLE_LIST_URL, 'Read the list →')}`,
 };
 
 /** What post-quantum covers and what it doesn't: [what, how, 'yes' | 'part' | 'no', the word for it]. Sources, row by row: whats-new.mdx "Native peer
@@ -134,7 +135,7 @@ export default {
       title: 'We know when you wrote.<br>Not what you&nbsp;wrote.',
       lede: 'On an encrypted Account the relay still sees times, sizes and ids. Ask it anything.',
       html: `${seer.html}${facts([
-        ['What stays in the open', 'Account, device and session ids, timestamps, sizes, which side wrote, counters for unread and pending, and token counts and costs. <a href="#relay-ledger">Read the whole list</a>'],
+        ['What stays in the open', 'Account, device and session ids, timestamps, sizes, which side wrote, counters for unread and pending, and token counts and costs. <a href="#relay-ledger">See what the relay stores</a>'],
         ['Encrypted is the default', 'A fresh standalone relay requires end-to-end encrypted storage and refuses plaintext writes.'],
         ['Plaintext is a choice', 'A Home can offer plaintext mode. Then its server can read the transcript, and that is the point of the setting. <a href="#architecture">How the storage policy works</a>'],
       ])}`,
