@@ -78,8 +78,11 @@ export function observeWebRetainedPresentationLayout(node: unknown, measure: () 
             for (const animation of ancestor.getAnimations?.() ?? []) {
                 if (animations.has(animation)) continue;
                 animations.add(animation);
+                // A busy Chromium settles `finished` while it still reports the frame where the motion began.
+                // The frame callback that follows runs after the motion's own end, before that frame is painted.
                 const settled = () => { if (active) { measure(); observeAnimations(); } };
-                void animation.finished.then(settled, settled);
+                const afterMotion = () => { requestAnimationFrame(settled); };
+                void animation.finished.then(afterMotion, afterMotion);
             }
         }
     };
