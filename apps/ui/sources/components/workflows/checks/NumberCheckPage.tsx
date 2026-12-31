@@ -45,6 +45,7 @@ import { t } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { admitInternalRouteHref } from '@/utils/path/routeUtils';
+import { AutomationTriggerReferenceV1Schema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 
 import { CheckMessageCurve } from './CheckLimitChart';
@@ -102,6 +103,7 @@ export function NumberCheckPage() {
 function SavedNumberCheck(props: Readonly<{ metric: MetricCheckRow; lifetime: ServerAccountScopeLifetime; presented: boolean; hostedSigner: HostedCheckNowSigner | null; crossing: number | null }>) {
     const { metric, lifetime, presented, hostedSigner } = props;
     const { automationId, triggerId } = metric;
+    const checkRef = React.useMemo(() => AutomationTriggerReferenceV1Schema.parse({ automationId, triggerId }), [automationId, triggerId]);
     const { serverId } = lifetime.scope;
     const router = useRouter();
     const shown = React.useMemo(() => [metric], [metric]);
@@ -137,7 +139,7 @@ function SavedNumberCheck(props: Readonly<{ metric: MetricCheckRow; lifetime: Se
             record={record} sealed={sealed} viewTitle={viewId ? viewTitle ?? metricCheckTitle(named) : null} looker={machine}
             channelOptions={channels.result?.kind === 'ready' ? channels.result.options : []}
             change={viewId ? { artifactId: viewId, lifetime, canApprove: readInstalledBrokerClient() !== null } : null}
-            others={viewId ? <><CheckTellsOthers checkRef={metric} scope={lifetime.scope} />
+            others={viewId ? <><CheckTellsOthers checkRef={checkRef} scope={lifetime.scope} />
                 <SharedChecksOfChart artifactId={viewId} name={viewTitle ?? metricCheckTitle(named)} scope={lifetime.scope} /></> : null}
             onOpenView={viewId ? () => router.push(artifactViewRoute(viewId, { serverId })) : null}
             onOpenLook={route => router.push(admitInternalRouteHref(route))} onOpenWorkflow={() => router.push(resolveTriggerEditorHref({ automationId, triggerId, serverId }))} />
