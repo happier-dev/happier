@@ -2954,6 +2954,7 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
 
   it.each([
     { scenario: 'poll', delivery: 'poll' },
+    { scenario: 'poll with a failed history gap report', delivery: 'poll' },
     { scenario: 'push', delivery: 'push' },
     { scenario: 'push with a Plain refresh failure', delivery: 'push' },
     { scenario: 'push with a failed history gap report', delivery: 'push' },
@@ -3021,7 +3022,10 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
     let interruptGapReport = false;
     const gapReportStarted = Promise.withResolvers<void>();
     const failGapReport = Promise.withResolvers<void>();
-    const pair = await createStubSep3415McpPair({
+    let homeRejectsPollGap = false;
+    const finishReplayGapReport = Promise.withResolvers<void>();
+    const replayGapReportStarted = Promise.withResolvers<void>();
+    const peerHandlers: Parameters<typeof createStubSep3415McpPair>[0] = {
       listEvents: () => [descriptor],
       onStreamRequest: ({ cursor, arguments: args }, requestId) => {
         expect(args).toEqual(sourceConfig.input);
@@ -3032,6 +3036,9 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
         pollCursors.push(cursor);
         if (pollCursors.length === 2) return { events: [], cursor, hasMore: true, nextPollMs: 1 };
         if (pollCursors.length === 3) return secondGap.promise;
+        if (scenario === 'poll with a failed history gap report' && pollCursors.length === 5) {
+          return { events: [], cursor: 'cur-after-second-gap', truncated: true, hasMore: false, nextPollMs: 60_000 };
+        }
         if (pollCursors.length > 3) return { events: [], cursor, hasMore: false, nextPollMs: 60_000 };
         return {
           events: [{ eventId: 'release-1', name, timestamp: '2026-12-09T13:00:00.000Z',
@@ -3039,7 +3046,9 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
           truncated: true, cursor: 'cur-release', hasMore: true,
         };
       },
-    });
+    };
+    const pair = await createStubSep3415McpPair(peerHandlers);
+    let restartedPair: typeof pair | undefined;
     const admitted: Array<ReturnType<typeof AutomationEventAdmitHttpRequestV1Schema.parse>['input']> = [];
     const statuses: Array<ReturnType<typeof AutomationEventSourceStatusReportV1Schema.parse>> = [];
     const response = <T>(data: T) => ({ data, status: 200, statusText: 'OK', headers: new AxiosHeaders(),
@@ -3098,6 +3107,13 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
           await failGapReport.promise;
           throw new Error('Home did not accept the gap report');
         }
+        if (status.kind === 'source' && status.code === 'historyGap') {
+          if (homeRejectsPollGap) throw new Error('Home did not accept the poll gap report');
+          if (restartedPair) {
+            replayGapReportStarted.resolve();
+            await finishReplayGapReport.promise;
+          }
+        }
         statuses.push(status);
         return response({});
       }
@@ -3120,6 +3136,10 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
         async connectMcpEventServer(serverId) {
           expect(serverId).toBe(sourceConfig.serverId);
           opens += 1;
+          if (scenario === 'poll with a failed history gap report' && opens === 2) {
+            restartedPair = await createStubSep3415McpPair(peerHandlers);
+            return { client: restartedPair.client, close: restartedPair.close };
+          }
           return { client: pair.client, close: pair.close };
         },
         mcpEvents: { resolveTransport: () => null, checkpointStore },
@@ -3218,7 +3238,32 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       expect(requestCurrentIntent).not.toHaveBeenCalled();
       expect(statuses.at(-1)).toMatchObject({ ...selector, state: 'baselined', code: 'none' });
       expect([...checkpointStore.cursors.values()]).toEqual(['cur-release']);
-      if (delivery === 'poll') {
+      if (scenario === 'poll with a failed history gap report') {
+        homeRejectsPollGap = true;
+        secondGap.resolve({ events: [], cursor: 'cur-after-second-gap', truncated: true, hasMore: true });
+        await vi.waitFor(() => expect(pollCursors).toHaveLength(4), { timeout: 2_500 });
+        expect(checkpointStore.saveCalls.map(({ cursor }) => cursor)).toEqual(['cur-release']);
+        expect(pollCursors[3]).toBe('cur-release');
+        expect(statuses.at(-1)).toMatchObject({ state: 'baselined', code: 'none' });
+
+        present = false;
+        revision += 1;
+        invalidate();
+        await vi.waitFor(() => expect(registry!.getMcpEventOpenConnectionCount()).toBe(0));
+        homeRejectsPollGap = false;
+        present = true;
+        revision += 1;
+        invalidate();
+        await replayGapReportStarted.promise;
+        expect(pollCursors[4]).toBe('cur-release');
+        expect(checkpointStore.saveCalls.map(({ cursor }) => cursor)).toEqual(['cur-release']);
+        finishReplayGapReport.resolve();
+        await vi.waitFor(() => {
+          expect(statuses.at(-1)).toMatchObject({ ...selector, state: 'attention', code: 'historyGap' });
+          expect(checkpointStore.saveCalls.map(({ cursor }) => cursor)).toEqual(['cur-release', 'cur-after-second-gap']);
+        });
+        expect(admitted.map(({ payload }) => payload.eventId)).toEqual(['release-1']);
+      } else if (delivery === 'poll') {
         secondGap.resolve({ events: [], cursor: 'cur-after-second-gap', truncated: true, hasMore: false });
         await vi.waitFor(() => {
           expect(statuses.at(-1)).toMatchObject({ state: 'attention', code: 'historyGap' });
@@ -3312,9 +3357,10 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       await vi.waitFor(() => expect(registry!.getMcpEventOpenConnectionCount()).toBe(0));
     } finally {
       failGapReport.resolve();
+      finishReplayGapReport.resolve();
       secondGap.resolve({ events: [], hasMore: false });
       await registry?.dispose();
-      await pair.close();
+      await Promise.all([pair.close(), restartedPair?.close()]);
       get.mockRestore();
       post.mockRestore();
       features.mockRestore();

@@ -1415,7 +1415,8 @@ export function createSep3415EventObserverManager(
                 pollCompleted || !positionLoaded ? undefined : await readPeerRefusal(error),
                 pollCompleted || !positionLoaded ? 'admissionUnavailable' : MCP_EVENT_SOURCE_UNAVAILABLE,
               );
-              if (gapReport) await gapReport;
+              // A failed status report must not stop polling from the last saved cursor.
+              if (gapReport) await gapReport.catch(() => undefined);
               await abortableDelay(backoffMs, signal);
               backoffMs = Math.min(maxBackoffMs, backoffMs * 2);
             }

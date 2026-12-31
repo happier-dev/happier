@@ -212,8 +212,7 @@ export function assembleAutomationRuntime(input: Readonly<{
                         : (status.code ?? (status.state === 'observing' ? 'none' : MCP_EVENT_SOURCE_UNAVAILABLE)),
                     ...(status.observedAt === undefined ? {} : { lastObservedAt: status.observedAt }),
                 }, { signal, admission: status.admissionStatus !== undefined,
-                    requireDelivery: adopted.definition.observationTransport.kind === 'socket'
-                        && status.code === 'historyGap' && status.admissionStatus === undefined });
+                    requireDelivery: status.code === 'historyGap' && status.admissionStatus === undefined });
             },
             onCatalogRefreshed: (serverId, entries) => {
                 if (entries.length === 0) {
