@@ -7,7 +7,9 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { createTestAuth } from '../../src/testkit/auth';
-import { seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
+import { decodeStoredCredentials } from '../../../../apps/cli/src/persistence';
+import { readExternalSessionLink } from '../../../../apps/ui/sources/sync/domains/session/external/readExternalSessionLink';
+import { buildTestAccountCliAuthCredentials, seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
 import { startTestDaemon, type StartedDaemon } from '../../src/testkit/daemon/daemon';
 import { createTestAccountMachineRpcClient, unwrapDataKeyRpcResult } from '../../src/testkit/syntheticAgent/rpcClient';
 import { fetchSessionMetadataV2 } from '../../src/testkit/sessionHandoffMetadata';
@@ -20,10 +22,6 @@ function jsonlLine(value: unknown): string {
 
 function responseItemLine(params: { timestamp: string; payload: Record<string, unknown> }): string {
     return jsonlLine({ type: 'response_item', timestamp: params.timestamp, payload: params.payload });
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-    return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 describe('core e2e: direct Codex session detach watcher release', () => {
@@ -120,12 +118,32 @@ describe('core e2e: direct Codex session detach watcher release', () => {
         }));
         const sessionId = (linkResult as { sessionId: string }).sessionId;
 
-        const attach = await machineRpc.call(`${seeded.machineId}:${RPC_METHODS.DAEMON_EXTERNAL_SESSION_ATTACH}`, {
-            machineId: seeded.machineId,
+        const credentials = decodeStoredCredentials(buildTestAccountCliAuthCredentials({
+            auth: { ...auth, token: seeded.token },
+            mode: 'dataKey',
+        }));
+        if (!credentials) throw new Error('Expected the signed-in test Account credentials');
+        const metadataBeforeAttach = await fetchSessionMetadataV2({
+            baseUrl: server.baseUrl,
+            token: auth.token,
             sessionId,
-            providerId: 'codex',
+            credentials,
+        });
+        const linkForAttach = readExternalSessionLink(metadataBeforeAttach);
+        expect(linkForAttach).toMatchObject({
+            agentId: 'codex',
+            machineId: seeded.machineId,
             remoteSessionId,
-            source: { kind: 'codexHome', home: 'user' },
+            source: { kind: 'codexHome', home: 'user', homePath: codexHomeDir },
+        });
+        if (!linkForAttach) throw new Error('Expected the persisted External Session link');
+
+        const attach = await machineRpc.call(`${linkForAttach.machineId}:${RPC_METHODS.DAEMON_EXTERNAL_SESSION_ATTACH}`, {
+            machineId: linkForAttach.machineId,
+            sessionId,
+            agentId: linkForAttach.agentId,
+            remoteSessionId: linkForAttach.remoteSessionId,
+            source: linkForAttach.source,
             ttlMs: 30_000,
         });
         const attachResult = unwrapDataKeyRpcResult(attach, 'direct Codex attach before detach release');
@@ -160,12 +178,12 @@ describe('core e2e: direct Codex session detach watcher release', () => {
             baseUrl: server.baseUrl,
             token: auth.token,
             sessionId,
-            machineKeys: [auth.accountMachineKey],
+            credentials,
         });
-        const externalSession = isRecord(metadataAfterDetach.externalSessionV1) ? metadataAfterDetach.externalSessionV1 : null;
+        const externalSession = readExternalSessionLink(metadataAfterDetach);
         expect(externalSession).toEqual(expect.objectContaining({
             v: 1,
-            providerId: 'codex',
+            agentId: 'codex',
             remoteSessionId,
         }));
         expect(externalSession).not.toHaveProperty('lastKnownActivityAtMs');
