@@ -1060,7 +1060,7 @@ const checkCommentFactShape = {
   body: CommentBodySchema,
   commentId: NodeIdSchema.optional(),
   mode: defineProtocolLiteral('update_only').optional(),
-  /** Shown under the text. A title is Markdown, like the body. */
+  /** Shown under the text. An empty set removes pictures; omission preserves them on a same-text retry. */
   pictures: defineProtocolArray(defineProtocolObject({
     title: defineProtocolString({ minLength: 1 }),
     jpegBase64: defineProtocolString({ minLength: 1 }),

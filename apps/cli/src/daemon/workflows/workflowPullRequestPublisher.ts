@@ -198,15 +198,17 @@ export function createWorkflowPullRequestPublisher(deps: Readonly<{
           note('pull_request_results_unavailable');
         }
       }
-      const pictures: Array<{ title: string; jpegBase64: string }> = [];
+      // A settled Run reopening without its stills has no replacement picture set.
+      let pictures: Array<{ title: string; jpegBase64: string }> | undefined;
       if (detailed && finished?.readStill) {
+        pictures = [];
         for (const { title, recordId } of listWorkflowPullRequestPictures(detailed, policy)) {
           const still = await finished.readStill(recordId);
           if (still) pictures.push({ title, jpegBase64: Buffer.from(still).toString('base64') });
         }
       }
       const comment = detailed?.comment ? { mark, body: renderWorkflowPullRequestComment(detailed),
-        ...(pictures.length > 0 ? { pictures } : {}),
+        ...(pictures === undefined ? {} : { pictures }),
         ...(detailed.comment === 'update_only' ? { mode: detailed.comment } : {}) } : undefined;
       if (status) {
         await call(actions.status, { ...body, state: status, context: `Happier checks / ${mark}`,

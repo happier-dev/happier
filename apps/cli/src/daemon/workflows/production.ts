@@ -4699,7 +4699,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         } } : {}),
         ...(publication ? { publishPullRequest: () => publication.publishFinished({
           result,
-          ...(testStills.size > 0 ? { readStill: async (recordId?: string) =>
+          ...(!publicationRecovery ? { readStill: async (recordId?: string) =>
             await testStills.get(recordId ?? store.checkpoint.rootRecordId) } : {}),
           ...(accepted.definition.purpose === 'suite' && pullRequestComment !== 'off'
             ? { readInvocations: () => store.listByLifecycle({ runId: run.id, lifecycles: WORKFLOW_INVOCATION_LIFECYCLES_V1 }) } : {}),

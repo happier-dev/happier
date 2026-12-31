@@ -11343,7 +11343,10 @@ it.each([undefined, 'none', 'failed', 'all'] as const)('shows pictures of a suit
     expect(await readPictureColour(kit.provider.uploads[0]!.body!)).toBe('green');
     expect(kit.provider.comments.get('comment-1')).toMatch(/!\[red\]\(<https:\/\/github\.com\/user-attachments\/assets\/picture-1>\)/);
     expect(kit.provider.stub.materializations.every(value => value.account?.accountId === CONFIGURED_ACCOUNT.accountId)).toBe(true);
+    const postedComment = kit.provider.comments.get('comment-1');
     await red.replay();
+    expect(kit.provider.comments.get('comment-1')).toBe(postedComment);
+    expect(kit.provider.uploads).toHaveLength(shown.length);
     // A connection that GitHub takes no pictures from leaves text and link.
     kit.provider.answerUploads(() => ({ status: 404, headers: {}, body: { message: 'Not Found' } }));
     const next = commit('Still failing');

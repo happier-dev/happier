@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 import type { TriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
 
 import { decodeGithubJsonResponse, type GithubApiResponseV1 } from '../../observations/githubApiClient.js';
@@ -335,7 +337,7 @@ async function readCheckComment(input: CheckCommentInput, marker: string, depend
   return listed.match ?? { kind: 'absent' as const };
 }
 
-/** Starts the pictures of a check comment; the text before it is what two comments are compared by. */
+/** Starts the pictures of a check comment, including comments published before the picture set was recorded. */
 const CHECK_PICTURES = '\n\n<!-- happier-check-pictures -->';
 
 /** Pictures decorate the comment: at the first refusal it stands with those GitHub already took. */
@@ -364,7 +366,7 @@ async function uploadCheckPictures(pictures: NonNullable<CheckCommentInput['pict
       break;
     }
   }
-  return { failure, markdown: shown.length > 0 ? `${CHECK_PICTURES}\n${shown.join('\n\n')}` : '' };
+  return { failure, markdown: shown.length > 0 ? `\n${shown.join('\n\n')}` : '' };
 }
 
 export async function publishGithubCheckComment(input: CheckCommentInput,
@@ -376,12 +378,22 @@ export async function publishGithubCheckComment(input: CheckCommentInput,
   let head = await admitGithubPublicationHead(input, dependencies);
   if (head.kind !== 'admitted') return head;
   if (existing.kind === 'failed') return existing;
-  // A repeat keeps the pictures the comment has, also when it brings none or GitHub refused them before.
-  if (existing.kind === 'found'
-    && (existing.body === input.body + text || existing.body.split(CHECK_PICTURES)[0] === input.body)) {
-    return { kind: 'applied', effect: 'alreadySatisfied', commentId: existing.id };
-  }
   if (existing.kind === 'absent' && input.mode === 'update_only') return { kind: 'absent' };
+
+  const pictureSet = input.pictures?.length
+    ? createHash('sha256').update(JSON.stringify(input.pictures.map(({ title, jpegBase64 }) => [title, jpegBase64]))).digest('hex')
+    : undefined;
+  const pictureHeader = pictureSet === undefined ? undefined
+    : `${CHECK_PICTURES}\n<!-- happier-check-picture-set:${pictureSet} -->`;
+  if (existing.kind === 'found') {
+    const sameTextWithoutPictures = pictureHeader === undefined && existing.body === input.body + text;
+    const sameTextWithPictures = input.pictures === undefined
+      ? existing.body.startsWith(input.body + CHECK_PICTURES + '\n')
+      : pictureHeader !== undefined && existing.body.startsWith(input.body + pictureHeader + '\n');
+    if (sameTextWithoutPictures || sameTextWithPictures) {
+      return { kind: 'applied', effect: 'alreadySatisfied', commentId: existing.id };
+    }
+  }
 
   const repositoryId = readGithubRepositoryIdFromCollisionScope(input.localRef.collisionScope);
   const pictures = repositoryId !== null && input.pictures?.length
@@ -391,7 +403,8 @@ export async function publishGithubCheckComment(input: CheckCommentInput,
     head = await admitGithubPublicationHead(input, dependencies);
     if (head.kind !== 'admitted') return head;
   }
-  const body = `${input.body}${pictures?.markdown ?? ''}${text}`;
+  // Keep the requested set even after a partial upload so an exact repeat can reuse the comment.
+  const body = pictures ? `${input.body}${pictureHeader}${pictures.markdown}${text}` : input.body + text;
   dependencies.signal.throwIfAborted();
   const targetId = head.facts.nodeId;
   const result = existing.kind === 'found'

@@ -153,7 +153,7 @@ const jpeg = (text: string) => Buffer.from(text).toString('base64');
 const pictures = [{ title: 'Checkout', jpegBase64: jpeg('first') }, { title: 'Sign in', jpegBase64: jpeg('second') }];
 const pictureAddress = (number: number) => `https://github.com/user-attachments/assets/picture-${number}`;
 
-it('shows the pictures it was given under the comment and uploads none for a repeat', async () => {
+it('updates pictures independently of the text and keeps one comment across repeats and removal', async () => {
   const fixture = provider();
   await usingActions(fixture, async invoke => {
     expect(await invoke(COMMENT_ACTION, { ...publication, pictures })).toEqual({ kind: 'applied', effect: 'changed', commentId: 'comment-1' });
@@ -166,13 +166,22 @@ it('shows the pictures it was given under the comment and uploads none for a rep
       expect(await invoke(COMMENT_ACTION, repeat)).toEqual({ kind: 'applied', effect: 'alreadySatisfied', commentId: 'comment-1' });
     }
     expect(fixture.comments.get('comment-1')).toBe(comment);
-    // The next Run says something else and brings its own picture.
-    expect(await invoke(COMMENT_ACTION, { ...publication, body: 'Next result', pictures: [pictures[1]] })).toMatchObject({ effect: 'changed' });
+    // The same report can be sent with different media, even under the same title.
+    const changed = { ...publication, pictures: [{ ...pictures[0], jpegBase64: jpeg('replacement') }] };
+    expect(await invoke(COMMENT_ACTION, changed)).toEqual({ kind: 'applied', effect: 'changed', commentId: 'comment-1' });
     expect(fixture.comments.get('comment-1')).not.toContain(pictureAddress(1));
-    expect(fixture.comments.get('comment-1')).toContain(pictureAddress(3));
+    expect(fixture.comments.get('comment-1')).toContain(`![Checkout](<${pictureAddress(3)}>)`);
+
+    expect(await invoke(COMMENT_ACTION, { ...publication, pictures: [] })).toEqual({
+      kind: 'applied', effect: 'changed', commentId: 'comment-1',
+    });
+    expect(fixture.comments.get('comment-1')).not.toContain('![');
+    expect(await invoke(COMMENT_ACTION, publication)).toEqual({
+      kind: 'applied', effect: 'alreadySatisfied', commentId: 'comment-1',
+    });
   });
-  expect(fixture.writes.map(write => write.operation)).toEqual(['create', 'edit']);
-  expect(fixture.uploads.map(upload => Buffer.from(upload.body!).toString())).toEqual(['first', 'second', 'second']);
+  expect(fixture.writes.map(write => write.operation)).toEqual(['create', 'edit', 'edit']);
+  expect(fixture.uploads.map(upload => Buffer.from(upload.body!).toString())).toEqual(['first', 'second', 'replacement']);
   const { searchParams, pathname } = new URL(fixture.uploads[0]!.url);
   expect(pathname).toBe('/user-attachments/assets');
   expect(Object.fromEntries(searchParams)).toEqual({ name: 'test-1.jpg', content_type: 'image/jpeg',
