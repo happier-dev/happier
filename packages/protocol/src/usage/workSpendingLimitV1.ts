@@ -73,13 +73,18 @@ export function workSpendingLimitMeasureV1(basis: WorkSpendingLimitV1['basis']) 
 function readWorkUsageMeasurement(accounting: WorkUsageAccounting | undefined, measure: WorkUsageMeasure,
   omitsOtherAccounts: boolean) {
   const cost = measure === 'tokens' || !accounting ? null : resolveUsageCostBasis(accounting.totals.cost, measure);
-  const amount = !accounting ? null : measure === 'tokens'
-    ? resolveUsageMeasuredTokens(accounting.totals.tokens).total
+  const tokens = measure === 'tokens' && accounting ? resolveUsageMeasuredTokens(accounting.totals.tokens) : null;
+  const amount = !accounting ? null : measure === 'tokens' ? tokens?.total ?? null
     : cost ? (cost.currency === 'USD' ? cost.amountUsd : null)
       : resolveEffectiveUsageCostUsd(accounting.totals.cost, measure);
-  const bound = measure === 'tokens' ? readUsageCoverageTotalBound(accounting?.coverage, 'tokens')
-    : readUsageCostTotalBound(accounting, measure);
-  return { cost, amount, bound: omitsOtherAccounts && bound === 'exact' ? 'at_least' as const : bound };
+  // ACP Agents report usage without naming its source. What they measured was still used: a lower bound.
+  // Not so for a total made from parts, which can hold the cache twice.
+  const unnamed = amount !== null && !tokens?.fromParts && accounting?.coverage?.status === 'unknown'
+    ? { ...accounting, coverage: { ...accounting.coverage, status: 'partial' as const } } : undefined;
+  const measured = unnamed ?? accounting;
+  const bound = measure === 'tokens' ? readUsageCoverageTotalBound(measured?.coverage, 'tokens')
+    : readUsageCostTotalBound(measured, measure);
+  return { cost, amount, bound: (omitsOtherAccounts || unnamed) && bound === 'exact' ? 'at_least' as const : bound };
 }
 
 export function readWorkUsageTotalV1(accounting: WorkUsageAccounting | undefined, measure: WorkUsageMeasure,

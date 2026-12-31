@@ -36,6 +36,27 @@ describe('job spending limit', () => {
       .toEqual({ status: 'unresolved', amount: null, bound: 'unknown' });
   });
 
+  it('counts what an Agent measured without naming its usage source as a lower bound', () => {
+    const limit = spending.WorkSpendingLimitV1Schema.parse({ ...moneyLimit, basis: 'tokens', unit: 'total_tokens', amount: '10' });
+    const unnamed = (reasons: UsageAccountingCoverageReason[], tokens: number) => {
+      const value = accounting([billed], reasons, tokens);
+      return { ...value, coverage: { ...value.coverage!, status: 'unknown' as const } };
+    };
+    expect(spending.decideWorkSpendingLimitV1(limit, unnamed(['unknown_source', 'incomplete_history'], 14)))
+      .toEqual({ status: 'reached', amount: 14, bound: 'at_least', response: 'pause' });
+    expect(spending.decideWorkSpendingLimitV1(limit, unnamed(['unknown_source'], 9)))
+      .toEqual({ status: 'below_limit', amount: 9, bound: 'at_least' });
+    expect(spending.decideWorkSpendingLimitV1(limit, unnamed(['unknown_source', 'missing_baseline'], 14)))
+      .toEqual({ status: 'unresolved', amount: 14, bound: 'partial' });
+    // Without a total the parts can hold the cache twice: 8 with 6 cached, 6 cached, 1 out are 9, not 15.
+    const parts = unnamed(['unknown_source'], 0);
+    expect(spending.decideWorkSpendingLimitV1(limit, { ...parts, totals: { ...parts.totals,
+      tokens: { ...createEmptyUsageTokens(), total: null, input: 8, cacheRead: 6, output: 1 } } }))
+      .toEqual({ status: 'unresolved', amount: 15, bound: 'unknown' });
+    expect(spending.decideWorkSpendingLimitV1(spending.WorkSpendingLimitV1Schema.parse(moneyLimit), unnamed(['unknown_source'], 14)))
+      .toEqual({ status: 'reached', amount: 2, bound: 'at_least', response: 'pause' });
+  });
+
   it('treats a measured empty population as zero in the selected money basis', () => {
     const limit = spending.WorkSpendingLimitV1Schema.parse(moneyLimit);
     const empty = accounting([], [], 0);
