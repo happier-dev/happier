@@ -69,7 +69,7 @@ describe('ApiMachineClient Account changes fallbacks', () => {
             if (historyResponse) return historyResponse;
             throw new Error(`Unexpected current catalog request: ${path}`);
         });
-        const client = new ApiMachineClient(credentials.token, machine);
+        const client = new ApiMachineClient(credentials.token, machine, undefined, { installedCredentials: credentials });
         client.onConnectedServicesProjection(async () => {});
         try {
             const catchUp = () => (client as unknown as { syncChangesOnConnect(options: { reason: 'live' }): Promise<void> })
@@ -119,7 +119,7 @@ describe('ApiMachineClient Account changes fallbacks', () => {
         let machineSnapshots = 0;
         // The authenticated ApiClient is the injected Machine snapshot boundary.
         const client = new ApiMachineClient(credentials.token, machine, undefined,
-            { loadMachine: async () => { machineSnapshots += 1; return machine; } });
+            { installedCredentials: credentials, loadMachine: async () => { machineSnapshots += 1; return machine; } });
         await client.getMachineRoleRpcHandlerManager().invokeLocal(RPC_METHODS.CAPABILITIES_DESCRIBE, {});
         vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
         const reconciliations: string[] = [];
@@ -200,7 +200,7 @@ describe('ApiMachineClient Account changes fallbacks', () => {
             if (historyResponse) return historyResponse;
             throw new Error(`Unexpected fallback catalog request: ${path}`);
         });
-        const client = new ApiMachineClient(credentials.token, machine);
+        const client = new ApiMachineClient(credentials.token, machine, undefined, { installedCredentials: credentials });
         client.onConnectedServicesProjection(async () => {});
         try {
             await (client as unknown as { syncChangesOnConnect(options: { reason: 'reconnect' }): Promise<void> })
