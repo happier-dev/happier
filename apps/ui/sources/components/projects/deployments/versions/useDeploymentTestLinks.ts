@@ -82,7 +82,7 @@ export function useDeploymentTestLinks(
                         if (result.ok || !lifetime.isCurrent()) return;
                         Modal.alert(t('common.error'), resolveActionExecutionFailureMessage({
                             ok: false, errorCode: result.code, failureCause: projectPluginUiOpenSurfaceFailureCauseV1(result.reason),
-                        }, unavailable));
+                        }, unavailable) ?? unavailable);
                     }), { tag: 'deployment-design-built' });
                 },
             });
