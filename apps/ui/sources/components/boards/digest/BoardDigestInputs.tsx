@@ -8,6 +8,7 @@ import { useWorkBoard, useWorkBoardReadState, useWorkBoardSummaries } from '@/co
 import { ActionInputFields, formatActionInputFieldChoice, type ActionFieldOption } from '@/components/sessions/actions/ActionInputFields';
 import type { InputFieldOptionsState } from '@/components/sessions/actions/inputFieldOptionsStore';
 import type { ResolveSessionActionFieldOptions } from '@/components/sessions/actions/sessionActionFieldOptions';
+import { readWidgetViewTitle, useWidgetViewTitles, widgetDescriptorWithViewTitle } from '@/components/widgets/frame/widgetFrameTitle';
 import { useWidgetInstanceDescriptors } from '@/components/widgets/surface/useWidgetInstanceDescriptor';
 import { readWidgetDescriptor, resolveWidgetInstanceTitle } from '@/components/widgets/widgetCatalog';
 import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
@@ -61,11 +62,12 @@ function useBoardDigestChoices(input: DigestInput): ResolveSessionActionFieldOpt
     const savedWidgetIds = React.useMemo(() => instances.flatMap(({ definition }) => definition.kind === 'artifact' ? [definition.artifactId] : []), [instances]);
     useArtifactTitleProjections(scope, savedWidgetIds);
     const descriptors = useWidgetInstanceDescriptors(scope, instances, candidates);
+    const viewTitles = useWidgetViewTitles(instances, scope);
     const chosen = readBoardDigestWidgetIds(input.widgets);
     const boardOptions: readonly ActionFieldOption[] = boards.map(({ id, name }) => ({ value: id, label: name }));
     const widgetOptions: readonly ActionFieldOption[] = board === null ? [] : [
         ...(board.widgets ?? []).map((placement, index) => ({ value: placement.ref.instanceId,
-            label: resolveWidgetInstanceTitle(placement.instance, descriptors[index]) })),
+            label: resolveWidgetInstanceTitle(placement.instance, widgetDescriptorWithViewTitle(descriptors[index], readWidgetViewTitle(placement.instance, viewTitles))) })),
         ...chosen.filter(id => !board.widgets?.some(placement => placement.ref.instanceId === id))
             .map(id => ({ value: id, label: t('boards.digest.removedTitle') })),
     ];

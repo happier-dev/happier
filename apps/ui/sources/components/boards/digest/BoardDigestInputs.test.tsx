@@ -7,6 +7,8 @@ import { buildWorkBoardArtifactHeaderV1 } from '@happier-dev/protocol/boards/wor
 import { applyWorkBoardIntentV1, createWorkBoardV1, type WorkBoardsV1 } from '@happier-dev/protocol/boards/workBoardV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { buildWidgetDefinitionArtifactHeaderV1, type WidgetDefinitionV1, type WidgetInstanceV1 } from '@happier-dev/protocol/widgets';
+import { ANALYTICS_VIEWS_PLUGIN_ID, ANALYTICS_VIEW_WIDGET_ID } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
+import { ANALYTICS_VIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { REPORTS_BOARD_DIGEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 
 import { workBoardWidgetSurface } from '@/components/boards/model/workBoardEntityDrop';
@@ -107,5 +109,24 @@ it('names a saved widget where its Board was never opened', async () => {
     </runtime.Wrapper>);
     try {
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('Revenue, Orders this week'));
+    } finally { await screen.unmount(); }
+});
+
+it('names two Data Views in the digest before their Board opens, respecting a widget rename', async () => {
+    const viewOne = '44444444-4444-4444-8444-000000000011';
+    const viewTwo = '44444444-4444-4444-8444-000000000012';
+    const board = '33333333-3333-4333-8333-000000000003';
+    await store(viewOne, { kind: ANALYTICS_VIEW_ARTIFACT_KIND_V1, title: 'Referrers' }, {});
+    await store(viewTwo, { kind: ANALYTICS_VIEW_ARTIFACT_KIND_V1, title: 'Visits' }, {});
+    const viewWidget = (id: string, artifactId: string): WidgetInstanceV1 => ({
+        v: 1, id, definition: { kind: 'installed', surface: { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_WIDGET_ID } },
+        bindings: { artifactId: { kind: 'value', value: artifactId } },
+    });
+    await storeBoard(board, [viewWidget('referrals', viewOne), { ...viewWidget('traffic', viewTwo), displayName: 'Traffic this week' }]);
+    const screen = await renderScreen(<runtime.Wrapper>
+        <BoardDigestInputText name="widgets" input={{ boardId: board, widgets: [{ widgetId: 'referrals' }, { widgetId: 'traffic' }] }} />
+    </runtime.Wrapper>);
+    try {
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Referrers, Traffic this week'));
     } finally { await screen.unmount(); }
 });
