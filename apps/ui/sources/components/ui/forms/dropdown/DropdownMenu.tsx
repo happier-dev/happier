@@ -1205,6 +1205,8 @@ function DropdownMenuOpenPopover(hostProps: DropdownMenuLevelProps & Readonly<{
 
     const ownFooter = typeof props.footer === 'function' ? props.footer(selection) : props.footer;
     const footer = props.footerNote ? <>{ownFooter}<DropdownMenuFooterNoteLine note={props.footerNote} /></> : ownFooter;
+    // A sheet insets its footer itself, on the edge its rows start on.
+    const sheetFooter = props.footerNote ? <>{ownFooter}<DropdownMenuFooterNoteLine note={props.footerNote} insetPx={0} /></> : ownFooter;
     const renderMenu = ({ maxHeight, maxWidth, placement, presentation, pushesSubmenus, requestClose }: PopoverRenderProps) => {
         requestPopoverCloseRef.current = requestClose;
         // A phone's menu pushes its submenus in place: no hover intent opens or closes them.
@@ -1351,7 +1353,7 @@ function DropdownMenuOpenPopover(hostProps: DropdownMenuLevelProps & Readonly<{
             boundaryRef={props.popoverBoundaryRef}
             phonePresentation={phonePresentation}
             // The sheet body can scroll independently of the results. Its frame pins the footer outside both.
-            sheetFooter={footer == null ? props.popoverSheetFooter : <>{footer}{props.popoverSheetFooter}</>}
+            sheetFooter={sheetFooter == null ? props.popoverSheetFooter : <>{sheetFooter}{props.popoverSheetFooter}</>}
             accessibilityLabel={props.popoverAccessibilityLabel}
             sheetSubtitle={props.popoverSheetSubtitle}
             sheetHeader={props.popoverSheetHeader}
@@ -1367,13 +1369,13 @@ function DropdownMenuOpenPopover(hostProps: DropdownMenuLevelProps & Readonly<{
 const NOTE_GLYPH_LINE = Typography.variant('meta');
 
 /** A menu's closing note on its rows' columns (`footerNote`). */
-function DropdownMenuFooterNoteLine(props: Readonly<{ note: DropdownMenuFooterNote }>) {
+function DropdownMenuFooterNoteLine(props: Readonly<{ note: DropdownMenuFooterNote; insetPx?: number }>) {
     const { theme } = useUnistyles();
     return (
         <View testID={props.note.testID} style={{
             flexDirection: 'row',
             alignItems: 'flex-start',
-            paddingHorizontal: MENU_ROW_METRICS.paddingHorizontalPx,
+            paddingHorizontal: props.insetPx ?? MENU_ROW_METRICS.paddingHorizontalPx,
             paddingTop: MENU_ROW_METRICS.sectionPaddingVerticalPx,
             paddingBottom: MENU_ROW_METRICS.paddingVerticalPx,
             // The words start just before the row titles: the glyph column, then the title gap less one small step.

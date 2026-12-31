@@ -512,7 +512,8 @@ function CrewEditorHeader(props: Readonly<{
         ? { testID: 'crew.create', title: t('crews.create'), disabled: props.offline || props.rosterBlocked || !name.trim() || model.pending === 'identity', onPress: create }
         : props.start ? { testID: 'crew.start', title: t('crews.start'), ...props.start } : undefined;
 
-    return <PageHeader title={name || t('crews.newCrew')} alwaysShowTitle markSpan="title" actionsPlacement="page"
+    // A new crew's Create goes where every new thing's does, a phone's bar included; a saved crew keeps Start by its name.
+    return <PageHeader title={name || t('crews.newCrew')} alwaysShowTitle markSpan="title" actionsPlacement={creating ? undefined : 'page'}
         meta={props.meta} leading={props.leading}
         titleEditor={editable ? { testID: 'crew.name', accessibilityLabel: t('crews.name'), placeholder: creating ? t('crews.namePlaceholder') : t('crews.name'),
             autoFocus: creating && !crew.name, value: name, onChangeText: nameField.onChangeText, onCommit: nameField.onBlur } : undefined}
