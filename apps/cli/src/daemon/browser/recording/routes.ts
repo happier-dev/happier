@@ -6,6 +6,7 @@ import type { BrowserRecordingOutcomeReasonV1, BrowserRecordingActionChapterV1 }
 import type { RecordingStopContext, BrowserRecordingDaemonService } from '../../recording/service';
 import type { RecordingOperationContext } from '../../recording/sessionMediaHost';
 import { deriveSessionBrowserProfileId } from '../profiles/store';
+import { logger } from '@/ui/logger';
 
 export type BrowserRecordingStartContext = Readonly<{
   browserRecordingEnabled: boolean;
@@ -79,7 +80,12 @@ export function createBrowserRecordingRoutes(input: Readonly<{
 
     async beginRunFilm(start, requesterAccountId) {
       const started = await startRecording(start, undefined, requesterAccountId);
-      if (started.status !== 'started') return { finish: async () => captureUnavailable, discard: async () => {} };
+      if (started.status !== 'started') {
+        logger.warn('[recording] Run film start refused', {
+          browserSessionId: start.browserSessionId, viewId: start.viewId, reasonCode: started.reason.code,
+        });
+        return { finish: async () => captureUnavailable, discard: async () => {} };
+      }
       const { recordingId } = started.recording;
       const finish = async (): Promise<RunBrowserFilm> => {
         const result = await input.service.stopRecording({ recordingId, automatic: true });

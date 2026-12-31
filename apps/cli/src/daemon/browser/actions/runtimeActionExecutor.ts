@@ -1,9 +1,10 @@
 import { BROWSER_REQUEST_RULES_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { BrowserRequestRulesReadInputV1Schema, BrowserRequestRulesSetInputV1Schema } from '@happier-dev/protocol/browser/requestRules/v1';
 import { readWorkflowOperationProblemCopyV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import { projectActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { projectActionExecuteFailure, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { readArtifactWorkspaceFile } from '@/session/actions/publishArtifactFromWorkspaceFile';
+import { logger } from '@/ui/logger';
 import { ACTION_ID_FAMILIES_V1, isBrowserBridgeActionIdV1, isBrowserExtensionActionIdV1, isBrowserProfileActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import type { PublicActionInputById } from '@happier-dev/protocol/actions/actionSpecs';
 import { requiredMachineRoleForBrowserAction } from '@happier-dev/protocol/actions/browserMachineRole';
@@ -359,7 +360,12 @@ async function executeBrowserControlAction(
       targetKind: view.target.kind, adapterKind: view.adapterKind, renderEngineKind: view.engineKind,
       captureKind: 'cdpScreencast', fidelity: 'cdp', navigationGeneration: view.navigationGeneration ?? 0,
       mimeType: RECORDING_VIDEO_MIME_TYPE, retentionClass: 'preSend',
-    }, film.requesterAccountId)).catch(() => undefined);
+    }, film.requesterAccountId)).catch((error: unknown) => {
+      logger.warn('[recording] Run film start failed', {
+        browserSessionId, viewId: view.viewId, failureCause: projectActionFailureCauseV1(error, 'recording.capture_start'),
+      });
+      return undefined;
+    });
     film.retainFinish({
       finish: async () => (await handle)?.finish() ?? { kind: 'unavailable', reason: 'capture_unavailable' },
       discard: async () => (await handle)?.discard(),

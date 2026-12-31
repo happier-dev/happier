@@ -98,6 +98,60 @@ describe('browser recording daemon routes', () => {
     }
   });
 
+  it('logs the encoder refusal while a Run film remains unavailable to the App', async () => {
+    const { Logger, bindProcessLogger } = await import('@/ui/logger');
+    const { createFfmpegBrowserRecordingStreamFrameEncoderFactory } = await import('../../recording/ffmpegStreamEncoder');
+    const { createBrowserRecordingCdpScreencastCaptureAdapter } = await import('./adapters/cdpScreencast');
+    const { createBrowserRecordingDaemonService } = await import('./service');
+    const { resolveBrowserRecordingStartContext } = await import('./startContext');
+    const { createBrowserRecordingRoutes } = await import('./routes');
+    const directory = await mkdtemp(join(tmpdir(), 'happier-workflow-film-diagnostics-'));
+    const logFilePath = join(directory, 'daemon.log');
+    const scopedLogger = new Logger({ logFilePath, pruneCurrentProcessLogs: false, allowDangerousRemoteLogging: false });
+    const restoreLogger = bindProcessLogger(scopedLogger);
+    const service = createBrowserRecordingDaemonService({
+      captureAdapters: [createBrowserRecordingCdpScreencastCaptureAdapter({
+        encoderFactory: createFfmpegBrowserRecordingStreamFrameEncoderFactory({
+          workingDirectory: directory,
+          resolveFfmpegBinaryPath: async () => null,
+        }),
+        transport: { start: async () => { throw new Error('CDP cannot start before encoder acquisition'); } },
+      })],
+      mediaWriter: { persistRecording: async () => { throw new Error('Unexpected Session media save'); }, discardRecording: async () => {} },
+    });
+    try {
+      const routes = createBrowserRecordingRoutes({
+        service,
+        resolveStartContext: resolveBrowserRecordingStartContext({
+          hasCdpScreencast: true, hasLiveStreamCaptureRegistry: false, hasNativeViewCapture: false,
+        }),
+      });
+      const handle = await routes.beginRunFilm!({
+        browserSessionId: 'workflow-browser',
+        viewId: 'test-view',
+        targetKind: 'externalUrl',
+        adapterKind: 'chromiumSidecar',
+        renderEngineKind: 'streamedSurface',
+        captureKind: 'cdpScreencast',
+        fidelity: 'cdp',
+        navigationGeneration: 1,
+        mimeType: 'video/mp4',
+        retentionClass: 'preSend',
+      }, 'admitted-requester');
+      await expect(handle.finish()).resolves.toEqual({ kind: 'unavailable', reason: 'capture_unavailable' });
+      scopedLogger.flushSync();
+      const log = await readFile(logFilePath, 'utf8').catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== 'ENOENT') throw error;
+        return '';
+      });
+      expect(log).toContain('encoder_unavailable');
+    } finally {
+      restoreLogger();
+      await service.dispose();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it('discards an active Run film by stopping capture and canceling its encoder', async () => {
     const { createMachineLiveStreamCaptureRegistry } = await import('../../peer/mediation/stream/captureRegistry');
     const { createFfmpegBrowserRecordingStreamFrameEncoderFactory } = await import('../../recording/ffmpegStreamEncoder');
