@@ -36,8 +36,8 @@ export type PluginCollectionSharingActionInputById = {
     };
     readonly "plugins.collections.shared.put": {
         value: Record<string, JsonValue>;
-        expectedRevision: number;
         ownerAccountId: string;
+        expectedRevision: number;
         collectionRef: ActionDtoShape_0209542ace379966;
     } & {
         clientId?: string | undefined;

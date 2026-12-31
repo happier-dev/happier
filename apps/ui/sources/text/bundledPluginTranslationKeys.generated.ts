@@ -12285,6 +12285,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.newTaskHint'
     | 'plugins.triage.tasks.noCreateSource'
     | 'plugins.triage.tasks.notAskedEncrypted'
+    | 'plugins.triage.tasks.notes.empty'
     | 'plugins.triage.tasks.order.after'
     | 'plugins.triage.tasks.order.before'
     | 'plugins.triage.tasks.order.external'
@@ -12385,6 +12386,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.steps.youAdded'
     | 'plugins.triage.tasks.steps.youAsked'
     | 'plugins.triage.tasks.steps.youDone'
+    | 'plugins.triage.tasks.steps.youMadeFrom'
+    | 'plugins.triage.tasks.steps.youMadeFrom.one'
     | 'plugins.triage.tasks.steps.youSaved'
     | 'plugins.triage.tasks.steps.youSavedWith'
     | 'plugins.triage.tasks.steps.youTook'
@@ -25000,6 +25003,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.newTaskHint",
   "plugins.triage.tasks.noCreateSource",
   "plugins.triage.tasks.notAskedEncrypted",
+  "plugins.triage.tasks.notes.empty",
   "plugins.triage.tasks.order.after",
   "plugins.triage.tasks.order.before",
   "plugins.triage.tasks.order.external",
@@ -25100,6 +25104,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.steps.youAdded",
   "plugins.triage.tasks.steps.youAsked",
   "plugins.triage.tasks.steps.youDone",
+  "plugins.triage.tasks.steps.youMadeFrom",
+  "plugins.triage.tasks.steps.youMadeFrom.one",
   "plugins.triage.tasks.steps.youSaved",
   "plugins.triage.tasks.steps.youSavedWith",
   "plugins.triage.tasks.steps.youTook",
