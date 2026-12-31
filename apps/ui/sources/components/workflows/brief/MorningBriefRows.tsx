@@ -115,14 +115,14 @@ export function LeftOutCard({ testID, gaps, serverId }: Readonly<{ testID: strin
             </View>
             <Text variant="body" style={styles.quiet}>{t('morningBrief.leftOutBody')}</Text>
         </View>
-        {shown ? gaps.map(gap => <GapRow key={gap.source.sessionId} testID={`${testID}.${gap.source.sessionId}`} gap={gap} serverId={serverId} />) : null}
+        {shown ? gaps.map((gap, index) => <GapRow key={gap.source.sessionId} testID={`${testID}.${gap.source.sessionId}`} gap={gap} serverId={serverId} showDivider={index < gaps.length - 1} />) : null}
     </SurfaceCard>;
 }
 
-function GapRow({ testID, gap, serverId }: Readonly<{ testID: string; gap: MorningBriefGap; serverId: string }>) {
+function GapRow({ testID, gap, serverId, showDivider }: Readonly<{ testID: string; gap: MorningBriefGap; serverId: string; showDivider: boolean }>) {
     const open = useOpenLead(serverId);
     const say = (reads: MorningBriefGap['missing']) => joinList(reads.map(read => t(`morningBrief.reads.${read}`)));
-    return <Item testID={testID} leftElement={<LeadMark sessionId={gap.source.sessionId} serverId={serverId} />} title={useLeadName(gap.source, serverId)} subtitleLines={0}
+    return <Item testID={testID} showDivider={showDivider} leftElement={<LeadMark sessionId={gap.source.sessionId} serverId={serverId} />} title={useLeadName(gap.source, serverId)} subtitleLines={0}
         subtitle={[gap.missing.length ? t('morningBrief.missing', { what: say(gap.missing) }) : null, gap.partly.length ? t('morningBrief.partly', { what: say(gap.partly) }) : null].filter(Boolean).join(' ')}
         onPress={() => open(gap.source.sessionId)} />;
 }

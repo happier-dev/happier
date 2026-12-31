@@ -66,14 +66,14 @@ export type MorningBriefNews = Readonly<{ key: string }> & (
     | Readonly<{ kind: 'decision'; row: Extract<Change, { decision: unknown }> }>
     | Readonly<{ kind: 'result'; row: Result }>);
 
-/** What is new, in the brief's own order: what changed, then what came of it. */
+/** What is new, the newest first; what has no time stands last. */
 export function listMorningBriefNews(brief: MorningDigestV1): readonly MorningBriefNews[] {
     return [
         ...brief.changes.map((row): MorningBriefNews => 'recap' in row
             ? { key: `lead:${row.source.sessionId}`, kind: 'lead', row }
             : { key: `decision:${row.source.sessionId}:${row.decision.requestId}`, kind: 'decision', row }),
         ...brief.usefulResults.map((row): MorningBriefNews => ({ key: `result:${row.link.artifactId}:${row.link.bodyVersion}`, kind: 'result', row })),
-    ];
+    ].sort((left, right) => (right.row.at ?? 0) - (left.row.at ?? 0));
 }
 
 /** Leads that were read whole and had nothing to say. A lead with a gap isn't quiet: nobody knows. */

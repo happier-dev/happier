@@ -45,7 +45,7 @@ const { writeMorningBriefText } = await import('./MorningBriefSendSheet');
 const { HomeMorningBrief } = await import('@/components/hub/HomeMorningBrief');
 const { presentReadyHome } = await import('@/components/hub/homeArrival');
 const { WorkflowRunMorningBrief } = await import('./WorkflowRunMorningBrief');
-const { findMorningBrief, isMorningBriefToday, listQuietLeads } = await import('./morningBrief');
+const { findMorningBrief, isMorningBriefToday, listMorningBriefNews, listQuietLeads } = await import('./morningBrief');
 
 const HOME_ID = 'srv_shop';
 const TRIGGER = '3b1c54b8-7f3c-4a5e-9d0e-6f0a1c2b3d4e';
@@ -162,6 +162,13 @@ describe('Morning brief', () => {
         await screen.pressByTestIdAsync('brief.left-out.which');
         expect(screen.findByTestId('brief.left-out.release')).toBeTruthy();
         expect(listQuietLeads(createMorningBriefFixture(AT)).map(source => source.sessionId)).toEqual(['desk']);
+    });
+
+    it('tells what is new from the newest back, whatever kind it is', () => {
+        const brief = createMorningBriefFixture(AT);
+        const [recap, merged] = brief.changes;
+        const changes = [{ ...merged!, at: null }, recap!];
+        expect(listMorningBriefNews({ ...brief, changes }).map(news => news.kind)).toEqual(['lead', 'result', 'decision']);
     });
 
     it('writes the same things as plain words for a copy', () => {
