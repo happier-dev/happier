@@ -262,7 +262,6 @@ export function createUiProductionHooksVitestConfig(): UserConfig {
         { find: 'expo-video', replacement: uiDev('expoVideoStub.ts') },
         ...createVitestExpoRouterAliases(uiDev('')),
         ...createVitestGestureHandlerAliases(uiDev('')),
-        { find: /^reanimated-color-picker$/, replacement: uiDev('testkit/mocks/reanimatedColorPickerModule.ts') },
         { find: 'react-native-webview', replacement: uiDev('reactNativeWebviewStub.ts') },
         { find: /^expo$/, replacement: uiDev('expoStub.ts') },
         { find: 'expo-notifications', replacement: uiDev('expoNotificationsStub.ts') },
