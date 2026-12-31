@@ -360,6 +360,12 @@ export function acquireTriageListWindow(
         let tasksChangedWhileIdle = false;
         const internalTaskSource = () => store.observationSnapshot().configuredSources
           .find(source => sameTriageSourceIdentity(source.source, INTERNAL_TASK_SOURCE_V1));
+        const readMissedTaskChanges = () => {
+          if (!tasksChangedWhileIdle || clients.size === 0) return;
+          tasksChangedWhileIdle = false;
+          const source = internalTaskSource();
+          if (source !== undefined) void store.refreshSources([source.sourceInstanceId]);
+        };
         const observeTasks = (data: AccountDataObserver | null) => {
           if (!data || taskObservation !== null) return;
           const controller = new AbortController();
@@ -385,10 +391,14 @@ export function acquireTriageListWindow(
               task.ownerAccountId === change.accountId ? undefined : task.ownerAccountId) };
             if (store.refreshTaskRelations(source.sourceInstanceId, entryRef)) return;
             let taskEntry: ReturnType<typeof projectInternalTaskExactListEntryV1>;
+            // Leaving the page cancels this read, so its change stays unread for the next visit.
+            const readSignal = observation?.signal;
+            const missed = () => { tasksChangedWhileIdle = true; };
+            readSignal?.addEventListener('abort', missed, { once: true });
             void reobserveTriagePostMutationRow(client, { entryRef }, snapshot.window?.lanes ?? [], source.sourceInstanceId, {
               // The retained window outlives its creator's mount facade.
               // Exact reads borrow the same live client's scope as transport.
-              signal: observation?.signal, sharedScope: clientScope,
+              signal: readSignal, sharedScope: clientScope,
               onExactRead: (read, observation) => {
                 taskEntry = projectInternalTaskExactListEntryV1(read, observation.entryRef, observation.sourceInstanceId);
               },
@@ -403,7 +413,7 @@ export function acquireTriageListWindow(
               },
             }).catch(() => {
               // Keep the retained row on transport failure; explicit Refresh remains recovery.
-            });
+            }).finally(() => { readSignal?.removeEventListener('abort', missed); });
           }, { signal: controller.signal }).then(watch => {
             if (controller.signal.aborted) watch.dispose();
             else controller.signal.addEventListener('abort', () => watch.dispose(), { once: true });
@@ -455,11 +465,7 @@ export function acquireTriageListWindow(
             });
             observeChanges();
             observeTasks(observedClient);
-            if (tasksChangedWhileIdle) {
-              tasksChangedWhileIdle = false;
-              const source = internalTaskSource();
-              if (source !== undefined) void store.refreshSources([source.sourceInstanceId]);
-            }
+            readMissedTaskChanges();
             publishReadiness();
             let registered = true;
             return () => {
@@ -470,6 +476,7 @@ export function acquireTriageListWindow(
               if (remaining > 0 && current) current.leases = remaining;
               else clients.delete(client);
               observeChanges();
+              readMissedTaskChanges();
               publishReadiness();
             };
           },

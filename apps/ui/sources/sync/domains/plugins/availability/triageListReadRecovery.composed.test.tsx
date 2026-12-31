@@ -215,8 +215,9 @@ it('shows another client’s saved plan while Tasks is open and after leaving, w
     const { createAccountTokenForTests } = await import('@/dev/testkit/fixtures/accountToken');
     const { decodeBase64StoredJsonContentEnvelope } = await import('@/sync/encryption/base64StoredJsonContent');
     const { executeInternalTaskAction } = await import('@happier-dev/protocol/todos/todoActionOperationsV1');
-    const { TaskResourcesListResponseV1Schema, TaskResourceSelectionV1Schema } =
+    const { TASK_RESOURCE_DELETE_SUFFIX_V1, TaskResourcesListResponseV1Schema, TaskResourceSelectionV1Schema } =
         await import('@happier-dev/protocol/todos/taskResourceV1');
+    const { buildTaskResourceChangeEntityIdV1 } = await import('@happier-dev/protocol/todos/taskResourceAddressV1');
     const { createPlainSessionByIdResponseFixture, createSessionFixture } =
         await import('@/dev/testkit/fixtures/sessionFixtures');
     const { createTodoAccountKvTransport } = await import('@/sync/domains/todos/todoAccountKvTransport');
@@ -235,8 +236,18 @@ it('shows another client’s saved plan while Tasks is open and after leaving, w
             return { status: response.status, body: await response.json() };
         } });
     }
+    let heldTaskRead: Promise<void> | undefined;
+    // Only the page's own read waits; the other client's write reads on.
+    const waitForPageRead = async (init?: RequestInit) => {
+        if (new Headers(init?.headers).get('authorization') !== `Bearer ${writerCredentials.token}`) await heldTaskRead;
+    };
+    const taskOf = ({ key, version, value }: { key: string; version: number; value: string }) => ({
+        ownerAccountId: accountId, taskId: key.slice('todo.'.length), version,
+        content: decodeBase64StoredJsonContentEnvelope(value), access: 'owner' as const, encryptionMode: 'plain' as const, encryptedDataKey: null,
+    });
     const listTasks = vi.fn();
-    account.home.answer(account.serverId, 'GET /v1/tasks', { select: (_body, { url }) => {
+    account.home.answer(account.serverId, 'GET /v1/tasks', { select: async (_body, { url, init }) => {
+        await waitForPageRead(init);
         const query = new URL(url).searchParams.get('selection');
         const selection = query === null ? null : TaskResourceSelectionV1Schema.parse(JSON.parse(query));
         const selected = selection === null ? null : new Set(selection.tasks
@@ -244,18 +255,15 @@ it('shows another client’s saved plan while Tasks is open and after leaving, w
         if (selection === null) listTasks();
         return { body: TaskResourcesListResponseV1Schema.parse({
             ...(selection === null ? {} : { selectionApplied: true }),
-            tasks: [...rows.values()].flatMap(({ key, version, value }) =>
-                key === 'todo.index' || (selected !== null && !selected.has(key)) ? [] : [{
-                    ownerAccountId: accountId, taskId: key.slice('todo.'.length), version,
-                    content: decodeBase64StoredJsonContentEnvelope(value), access: 'owner', encryptionMode: 'plain', encryptedDataKey: null,
-                }]),
+            tasks: [...rows.values()].flatMap(row =>
+                row.key === 'todo.index' || (selected !== null && !selected.has(row.key)) ? [] : [taskOf(row)]),
         }) };
     } });
     const writerCredentials = { token: createAccountTokenForTests(accountId, {
         currentAccount: true, signInId: 'other-device',
     }) };
 
-    const changes: Array<{ kind: 'kv'; cursor: number; entityId: 'self'; changedAt: number; hint: { keys: string[] } }> = [];
+    const changes: Array<{ kind: 'kv'; cursor: number; entityId: string; changedAt: number; hint?: { keys: string[] } }> = [];
     account.home.answer(account.serverId, 'GET /v2/changes', { select: (_input, request) => {
         const after = Number(new Headers(request.init?.headers).get(CHANGES_AFTER_CURSOR_HTTP_HEADER)
             ?? new URL(request.url).searchParams.get('after') ?? 0);
@@ -281,11 +289,13 @@ it('shows another client’s saved plan while Tasks is open and after leaving, w
         account.home.answer(account.serverId, `GET /v2/sessions/${sessionId}`, {
             body: createPlainSessionByIdResponseFixture(createSessionFixture({ id: sessionId })),
         });
+        expect(await writeTask(cursor, 'tasks.internal.create', { plan: { source: { kind: 'session_work', id: runId }, sessionId,
+            title, tasks: [{ id: runId, title: 'First helper' }, { id: `${runId}-second`, title: 'Second helper' }] } }), diagnostic())
+            .toMatchObject({ status: 'plan_applied' });
+    }
+    async function writeTask(cursor: number, actionId: 'tasks.internal.create' | 'tasks.internal.delete', input: unknown) {
         const saved = await executeInternalTaskAction({
-            actionId: 'tasks.internal.create',
-            input: { plan: { source: { kind: 'session_work', id: runId }, sessionId,
-                title, tasks: [{ id: runId, title: 'First helper' }, { id: `${runId}-second`, title: 'Second helper' }] } },
-            scope, port, requireCurrent() {}, createId: () => 'unused',
+            actionId, input, scope, port, requireCurrent() {}, createId: () => `task-${cursor}`,
             resources: {
                 accountId, requireCurrent() {},
                 request: async ({ method, path, body }) => {
@@ -303,9 +313,9 @@ it('shows another client’s saved plan while Tasks is open and after leaving, w
                 },
             },
         });
-        expect(saved, diagnostic()).toMatchObject({ status: 'plan_applied' });
         await act(async () => runtime.handleUpdate({ id: `task-save-${cursor}`, seq: cursor, createdAt: cursor,
             body: { t: 'account-change', changeKinds: ['kv'], entityIds: ['self'] } }));
+        return saved;
     }
 
     await savePlan(101, 'Saved while the page is open');
@@ -324,4 +334,56 @@ it('shows another client’s saved plan while Tasks is open and after leaving, w
     await setPageOpen(true);
     await waitForHomeGovernance(() => expect(screen.getTextContent(), diagnostic()).toContain('Saved while the page is closed'));
     expect(listTasks).toHaveBeenCalledTimes(2);
+
+    const saveSingle = async (title: string) => {
+        const cursor = 101 + changes.length;
+        const key = `todo.task-${cursor}`;
+        account.home.answer(account.serverId, `GET /v1/tasks/${accountId}/task-${cursor}`, { select: async (_body, { init }) => {
+            await waitForPageRead(init);
+            const row = rows.get(key);
+            return row === undefined ? { status: 404, body: { error: 'task_not_found' } } : { body: taskOf(row) };
+        } });
+        account.home.answer(account.serverId, `DELETE /v1/tasks/${accountId}/task-${cursor}${TASK_RESOURCE_DELETE_SUFFIX_V1}`, { select: () => {
+            rows.delete(key);
+            const deleted = 101 + changes.length;
+            changes.push({ kind: 'kv', cursor: deleted, changedAt: deleted,
+                entityId: buildTaskResourceChangeEntityIdV1({ ownerAccountId: accountId, taskId: `task-${cursor}` }) });
+            return { body: { deleted: true } };
+        } });
+        expect(await writeTask(cursor, 'tasks.internal.create', { fields: { title } }), diagnostic()).toMatchObject({ status: 'applied' });
+        await waitForHomeGovernance(() => expect(screen.getTextContent(), diagnostic()).toContain(title));
+        return `task-${cursor}`;
+    };
+    const deleteTask = async (taskId: string) => {
+        const cursor = 101 + changes.length;
+        expect(await writeTask(cursor, 'tasks.internal.delete', { taskId }), diagnostic()).toMatchObject({ status: 'deleted' });
+        await waitForHomeGovernance(() => expect(runtime.changesCursor).toBe(String(cursor)));
+    };
+    const goneWhileAway = await saveSingle('Deleted while the page is closed');
+    const goneOnLeaving = await saveSingle('Deleted just before leaving');
+    await setPageOpen(false);
+    await deleteTask(goneWhileAway);
+    await setPageOpen(true);
+    await waitForHomeGovernance(() => expect(screen.getTextContent(), diagnostic()).not.toContain('Deleted while the page is closed'));
+
+    // Leaving cancels the changed Task's own read. The next visit still has to learn the change.
+    const held = Promise.withResolvers<void>();
+    heldTaskRead = held.promise;
+    await deleteTask(goneOnLeaving);
+    await setPageOpen(false);
+    heldTaskRead = undefined;
+    held.resolve();
+    await setPageOpen(true);
+    await waitForHomeGovernance(() => expect(screen.getTextContent(), diagnostic()).not.toContain('Deleted just before leaving'));
+
+    // A change of several Tasks reads the whole source, and leaving must not lose that either.
+    const heldList = Promise.withResolvers<void>();
+    heldTaskRead = heldList.promise;
+    await savePlan(101 + changes.length, 'Saved just before leaving');
+    await waitForHomeGovernance(() => expect(runtime.changesCursor).toBe(String(100 + changes.length)));
+    await setPageOpen(false);
+    heldTaskRead = undefined;
+    heldList.resolve();
+    await setPageOpen(true);
+    await waitForHomeGovernance(() => expect(screen.getTextContent(), diagnostic()).toContain('Saved just before leaving'));
 });
