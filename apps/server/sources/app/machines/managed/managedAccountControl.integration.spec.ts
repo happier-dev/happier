@@ -24,7 +24,10 @@ import { resolveEffectiveMachineRoleInTx, resolveMachineAdmission } from '@/app/
 import { getManagedMachine } from './managedRead';
 import { readManagedPendingActivationHoldReasonInTx } from './managedWake';
 import { validateManagedCreationBirthInTx } from './managedCreationBirth';
-import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { openManagedOneOffSetupContentV1, sealManagedOneOffSetupContentV1 } from '@happier-dev/protocol/machines/managed/managedOneOffSetupContentV1';
 import { readExternalActionManagedAcquireResourceInTx, resolveManagedActionMachineAdmissionInTx } from '@/app/auth/externalActionManagedAdmission';
 import { resolveMachineSetup } from './machineSetup';
 import { admitManagedInstallationPurpose } from './managedInstallation';
@@ -417,12 +420,66 @@ describe('Account-owned managed control without a controller', () => {
         const post = (path: string, payload: InjectOptions['payload'], extra: IncomingHttpHeaders = {}) => app.inject({ method: 'POST',
             url: `/v1/machines/managed/controller/${path}`, payload, headers: { ...headers, ...extra } });
         try {
+            const privateOwner = await db.account.create({ data: { encryptionMode: 'e2ee' } });
+            const setup = { scripts: [{ body: 'printf W42-unsubmitted-private-setup' }] };
+            const setupInput = { ...input.input, reviewedFacts: { ...reviewedFacts, setup } };
+            const privateHeaders = { 'x-test-user-id': privateOwner.id };
+            const privateRequestId = randomUUID();
+            const rawPrivateRequest = { ...input, requestId: privateRequestId, input: setupInput };
+            const refused = await post('admit', rawPrivateRequest, privateHeaders);
+            expect(refused.statusCode, refused.body).toBe(409);
+            expect(refused.json()).toMatchObject({ code: 'invalid_request' });
+            expect(await db.managedMachine.count({ where: { custodianAccountId: privateOwner.id } })).toBe(0);
+
+            const material = { type: 'dataKey' as const, machineKey: tweetnacl.randomBytes(32) };
+            const oneOffSetupContent = sealManagedOneOffSetupContentV1({ homeId, requestId: privateRequestId, setup, material,
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }) });
+            const privateInput = { ...input.input, oneOffSetupContent };
+            const originalAction = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: privateRequestId, input: privateInput });
+            const privateRequest = { ...input, requestId: privateRequestId, input: privateInput,
+                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(originalAction) };
+            const sealedAdmission = await post('admit', privateRequest, privateHeaders);
+            expect(sealedAdmission.statusCode, sealedAdmission.body).toBe(200);
+            const { id: privateManagedId } = sealedAdmission.json().machine;
+            const privateWhere = { id: privateManagedId };
+            const retained = await db.managedMachine.findUniqueOrThrow({ where: privateWhere });
+            expect(retained).toMatchObject({ allocation: 'unsubmitted', presetId: null, machineSetup: { setup: {}, state: 'pending' },
+                admittedInput: { computeInput: { oneOffSetupContent } } });
+            expect(sealedAdmission.body).not.toContain(setup.scripts[0]!.body);
+            expect(JSON.stringify(retained)).not.toContain(setup.scripts[0]!.body);
+            expect(openManagedOneOffSetupContentV1({ homeId, requestId: privateRequestId, material, content: oneOffSetupContent }))
+                .toEqual({ status: 'opened', setup });
+            expect(openManagedOneOffSetupContentV1({ homeId, requestId, material, content: oneOffSetupContent })).toMatchObject({ status: 'unavailable' });
+            const resealed = sealManagedOneOffSetupContentV1({ homeId, requestId: privateRequestId, setup, material,
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }) });
+            expect(resealed.c).not.toBe(oneOffSetupContent.c);
+            const replayed = await post('admit', { ...privateRequest, input: { ...privateInput, oneOffSetupContent: resealed } }, privateHeaders);
+            expect(replayed.statusCode, replayed.body).toBe(200);
+            expect(replayed.json()).toMatchObject({ replayed: true, machine: { id: privateManagedId } });
+            expect((await post('admit', { ...privateRequest, input: input.input }, privateHeaders)).json())
+                .toMatchObject({ code: 'request_conflict' });
+            expect((await post('admit', rawPrivateRequest, privateHeaders)).json()).toMatchObject({ code: 'invalid_request' });
+            expect((await db.managedMachine.findUniqueOrThrow({ where: privateWhere })).admittedInput).toEqual(retained.admittedInput);
+            expect((await post('admit', privateRequest)).json()).toMatchObject({ code: 'invalid_request' });
+
+            const plainRequest = { ...input, requestId: randomUUID(), input: setupInput };
+            const plain = await post('admit', plainRequest);
+            expect(plain.statusCode, plain.body).toBe(200);
+            const plainRetained = await db.managedMachine.findUniqueOrThrow({ where: { id: plain.json().machine.id } });
+            expect(plainRetained)
+                .toMatchObject({ allocation: 'unsubmitted', presetId: null, machineSetup: { setup: {}, state: 'pending' }, reviewedFacts: { setup } });
+            expect(plainRetained.admittedInput).not.toHaveProperty('computeInput.reviewedFacts.setup');
+            expect((await post('admit', plainRequest)).json()).toMatchObject({ replayed: true, machine: { id: plainRetained.id } });
+            expect((await post('admit', { ...plainRequest, input: {
+                ...setupInput, reviewedFacts: { ...reviewedFacts, setup: { scripts: [{ body: 'printf changed' }] } },
+            } })).json()).toMatchObject({ code: 'request_conflict' });
             const admitted = await post('admit', input);
             expect(admitted.statusCode, admitted.body).toBe(200);
             const machine = admitted.json().machine;
             expect(machine).toMatchObject({ custodianAccountId: owner.id, enrollmentAccountId: owner.id,
                 allocation: 'unsubmitted', reviewedFacts });
             expect(machine.controller).toBeUndefined();
+            expect(machine.machineSetup).toBeUndefined();
             expect(await db.machine.count({ where: { accountId: owner.id } })).toBe(0);
             expect(await db.accountPluginIntent.count({ where: { accountId: owner.id } })).toBe(0);
             expect((await post('admit', input)).json()).toMatchObject({ replayed: true, machine: { id: machine.id } });

@@ -12,7 +12,7 @@ import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch'
 import { createDefaultActionExecutor } from './defaultActionExecutor';
 import type { ArtifactCreateRequest } from '@/sync/domains/artifacts/artifactTypes';
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
-import { ExternalActionRequestEnvelopeV2Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { ExternalActionRequestEnvelopeV1Schema, ExternalActionRequestEnvelopeV2Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { openExternalActionRequestV2, prepareExternalActionResponseV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
@@ -21,14 +21,15 @@ import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/appr
 import { captureLazyActionAccountContext } from './actionAccountContext';
 import { createServedMachineActionRelay, servedMachineActionRelayInstallationPublicKey } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
-import { createAccountEncryptionCurrentnessFixtureForCredentials, createPlainAccountActionAdmissionHttpResponse } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createAccountEncryptionCurrentnessFixtureForCredentials, createE2eeAccountScopedStorageFixture, createPlainAccountActionAdmissionHttpResponse } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { ActionOperationSnapshotV1Schema } from '@happier-dev/protocol/actions/operations/v1';
 import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
 import { ActionsSettingsV1Schema, setScopedActionApprovalPreference } from '@happier-dev/protocol/actions/actionSettings';
 import { ManagedMachineEnrollmentIdentityV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { replacePluginAccountAvailabilityProjection, clearPluginAccountAvailabilityProjection } from '@/sync/domains/plugins/availability/projection';
-import { ManagedMachineActionOutputSchemasV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { ManagedAcquireInputV1Schema, ManagedMachineActionOutputSchemasV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { openManagedOneOffSetupContentV1 } from '@happier-dev/protocol/machines/managed/managedOneOffSetupContentV1';
 import { buildManagedConfigurationFactsV1 } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 import { createPluginJsonSchemaZodValueAdapter } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 
@@ -95,12 +96,14 @@ describe('managed native UI Action frontdoor', () => {
                 role: 'check', input: {} }]);
         } finally { account.dispose(); }
     });
-    it.each(['forged-exec', 'forged-provider', 'changed-title', 'authentic', 'native-selected'] as const)('admits only the host-selected provisioner before role review (%s)', async variant => {
+    it.each(['forged-exec', 'forged-provider', 'changed-title', 'authentic', 'native-selected', 'private-setup'] as const)('admits only the host-selected provisioner before role review (%s)', async variant => {
         const target = await upsertServerProfile({ serverUrl: 'https://selected-provisioner-admission.test' });
         await setServerProfileIdentityForUrl(target.serverUrl, 'srv_selected_provider');
         const token = `e30.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'account-a', tokenEpoch: 3,
             provenance: { v: 1, kind: 'account', authority: 'present_user' } })), 'base64url')}.signature`;
-        vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({ token });
+        const privateCredentials = { token, secret: encodeBase64(new Uint8Array(32).fill(19), 'base64url') };
+        const isPrivateSetup = variant === 'private-setup';
+        vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue(isPrivateSetup ? privateCredentials : { token });
         replacePluginAccountAvailabilityProjection({ scope: { serverId: resolveServerProfileScopeIdForIdentifier(target.id), accountId: 'account-a' },
             snapshot: { availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [] } });
         const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
@@ -110,11 +113,18 @@ describe('managed native UI Action frontdoor', () => {
             const path = new URL(String(rawUrl)).pathname;
             const artifact = artifacts.handle(path, init);
             if (artifact) return artifact;
+            if (isPrivateSetup) {
+                if (path === '/v1/account/encryption') return Response.json({ mode: 'e2ee', updatedAt: 1 });
+                if (path === '/v1/account/encryption/currentness') {
+                    return Response.json(createAccountEncryptionCurrentnessFixtureForCredentials(privateCredentials));
+                }
+                if (path === '/v2/account/settings') return Response.json({ content: null, version: 0 });
+            }
             const plainAccount = createPlainAccountActionAdmissionHttpResponse(path); if (plainAccount) return plainAccount;
             if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {
                 actionsSettingsV1: { v: 1, actions: { 'action.invoke': { approvalRequiredSurfaces: ['ui'] } } },
             } }, version: 1 });
-            if (variant === 'native-selected' && path === '/v1/machines/read-batch') {
+            if ((variant === 'native-selected' || isPrivateSetup) && path === '/v1/machines/read-batch') {
                 machineReads++;
                 return answerMachineRows(new URL(String(rawUrl)), init, [
                     { ...createPlainMachineRowFixture({ id: 'controller', accountId: 'account-a' }), installationId: 'installation' },
@@ -145,6 +155,50 @@ describe('managed native UI Action frontdoor', () => {
             optionStatus: 'current', prerequisites: [], billing: selected.descriptor.billing, retentionCapabilities: selected.descriptor.retention,
             machineOverride: { retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false },
         });
+        if (isPrivateSetup) {
+            const setup = { scripts: [{ body: 'printf W42-App-private-one-off-setup' }] };
+            const requestId = 'w42-account-one-off-setup';
+            const homeId = 'srv_selected_provider';
+            const input = {
+                enrollmentIdentity,
+                selection: { kind: 'one-off', homeId, launch,
+                    retention: reviewedFacts.retention, wakeOnAcceptedMessage: reviewedFacts.wakeOnAcceptedMessage },
+                reviewedFacts: { ...reviewedFacts, setup },
+            };
+            const prepared = await executor.prepare('machines.managed.acquire', input, { ...context, actionRequestId: requestId }, { reviewOnly: true });
+            if (prepared.kind !== 'ready' || !prepared.operation) throw new Error(JSON.stringify(prepared));
+            const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId, input: prepared.operation.normalizedInput });
+            const operand = ManagedAcquireInputV1Schema.parse(envelope.input);
+            expect(operand).toHaveProperty('oneOffSetupContent.t', 'encrypted');
+            expect(JSON.stringify(envelope)).not.toContain(setup.scripts[0]!.body);
+            expect(operand).not.toHaveProperty('reviewedFacts.setup');
+            expect(openManagedOneOffSetupContentV1({ homeId, requestId,
+                material: createE2eeAccountScopedStorageFixture(privateCredentials).material,
+                content: 'oneOffSetupContent' in operand ? operand.oneOffSetupContent : undefined,
+            })).toEqual({ status: 'opened', setup });
+            if (!('oneOffSetupContent' in operand) || !operand.oneOffSetupContent) throw new Error('Expected sealed setup');
+            const sealedInput = { ...input, reviewedFacts, oneOffSetupContent: operand.oneOffSetupContent };
+            const controller = { machineId: 'controller', installationId: 'installation' };
+            const rejectedInputs = [
+                { ...input, oneOffSetupContent: operand.oneOffSetupContent },
+                { ...sealedInput, selection: { ...input.selection, controller }, reviewedFacts: { ...reviewedFacts, controller } },
+                { ...sealedInput, selection: { ...input.selection, attachWorkspace: true } },
+            ];
+            const rejected = { ok: false, errorCode: 'invalid_parameters' };
+            const confirmation = holdNativeConfirmation();
+            confirmation.settle(false);
+            for (const [index, rejectedInput] of rejectedInputs.entries()) {
+                const invocation = { ...context, actionRequestId: `${requestId}-invalid-${index}` };
+                const prepared = await executor.prepare('machines.managed.acquire', rejectedInput, invocation);
+                expect.soft(prepared).toEqual({ kind: 'settled', result: expect.objectContaining(rejected) });
+                expect.soft(await executor.execute('machines.managed.acquire', rejectedInput, invocation)).toMatchObject(rejected);
+            }
+            expect(confirmation.presented).toEqual([]);
+            expect(artifacts.list()).toHaveLength(0);
+            expect(effects).toEqual([]);
+            expect(machineReads).toBe(0);
+            return;
+        }
         if (controller) clearPluginAccountAvailabilityProjection();
         const actionInput = { enrollmentIdentity,
             selection: { kind: 'one-off', homeId: 'srv_selected_provider', launch, ...(controller ? { controller } : {}),

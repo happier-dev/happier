@@ -1,6 +1,10 @@
 import { createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { projectVerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { sealManagedOneOffSetupContentV1 } from '@happier-dev/protocol/machines/managed/managedOneOffSetupContentV1';
+import { finishOwnCreationSetup } from './managedCreationSetup';
+import { sealOwnResourceDataKey } from '@/api/encryption/resourceDataKey';
+import { resolveCliAccountContentStorageForIdentity } from '@/api/client/accountKvJsonTransport';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createDeferred } from '@/testkit/async/deferred';
 import axios from 'axios';
@@ -177,6 +181,135 @@ describe('admitted Machine setup snapshot lifetime', () => {
     expect(fixture.machine.metadata?.setup?.sources).toEqual([
       { kind: 'accountPreset', presetId, presetRevision: 2, setupRevision: 1, contentEncryptionMode: mode, setup: {} }, direct,
     ]);
+  });
+  it('opens and runs only Account-authored automatic creation setup', async () => {
+    const token = `header.${Buffer.from(JSON.stringify({ sub: 'alice' })).toString('base64url')}.creation-setup`;
+    const { createRequesterCurrentnessSocketHarness } = await import('@/testkit/backends/requesterCurrentnessSocketHarness');
+    const { acquireRequesterAccountEncryptionCurrentness } = await import('@/api/client/accountEncryptionCurrentnessObservation');
+    const channel = await createRequesterCurrentnessSocketHarness();
+    const serverHttpBaseUrl = channel.serverUrl;
+    const fixture = await createNativeSoftwareInstallFixture({ scenario: 'apt', accountEncryptionMode: 'e2ee', token, serverHttpBaseUrl });
+    const currentness = acquireRequesterAccountEncryptionCurrentness({ accountId: 'alice', token, serverBaseUrl: serverHttpBaseUrl });
+    onTestFinished(async () => { await currentness.dispose(); await channel.close(); });
+    await currentness.read(undefined, { waitForReconnect: 'one_attempt' });
+    nativeTerminal.autoExit = true;
+    const target = { homeId: 'srv_home', machineId: fixture.machine.id };
+    const presetId = 'creation-preset';
+    const managedContinuation = { managedId: 'managed-preset', creationRequestId: 'preset-creation', expectedIntentRevision: 0,
+      acquireRequestEnvelopeDigest: 'a'.repeat(43) };
+    const setup = { scripts: [{ body: 'echo account-authored-creation', affects: 'none' as const }] };
+    const launch = { provider: { pluginId: 'example.cloud', localId: 'sandbox' }, schemaVersion: 1, name: 'Cloud', choices: {} };
+    const nativeResult = { kind: 'bound' as const, resource: { contributionRef: launch.provider, schemaVersion: 1, value: { id: 'guest' } } };
+    const content = { t: 'plain' as const, v: { v: 1, name: 'Cloud', launch, setup, nativeResult } };
+    const { signedXWingRecipient } = await createAccountSealCurrentnessFixture(fixture.credentials, target.homeId);
+    if (!signedXWingRecipient) throw new Error('Expected the Account recipient');
+    const project = async (authored: boolean) => {
+      const sealed = await transitionManagedMachinePresetContentEncryptionModeV1({ presetId, fromMode: 'plain', toMode: 'e2ee',
+      source: { content, recipientEnvelope: null }, accountId: 'alice', targetContentPublicKey: null,
+      targetAccountRecipient: projectVerifiedOtherResourceRecipientV1(signedXWingRecipient.binding),
+      ...(authored ? { sealOwnDataKey: async dataKey =>
+        sealOwnResourceDataKey(fixture.credentials.encryption, 'machine-preset', dataKey) } : {}), randomBytes });
+      if (!sealed) throw new Error('Expected a sealed Preset');
+      return projectManagedMachinePresetForRecipientV1({ ...sealed, recipientAccountId: 'alice' });
+    };
+    let projection = await project(false);
+    const preset = { id: presetId, revision: 1 };
+    const sources = [{ kind: 'accountPresetOpaque' as const, presetId, presetRevision: 1, contentEncryptionMode: 'e2ee' as const },
+      { kind: 'direct' as const, setup: {} }];
+    const post = vi.spyOn(axios, 'post').mockImplementation(async url => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/v1/machines/setup/resolve') return { status: 200, data: {
+        sources: [{ ...sources[0], presetContent: projection }, sources[1]],
+        creation: { managedId: managedContinuation.managedId, preset },
+      } };
+      if (path === '/v1/machines/setup/report') return { status: 200, data: {} };
+      if (path !== '/v1/machines/managed/actions/list') throw new Error(`Unexpected Home request: ${path}`);
+      return { status: 200, data: { machines: [{ presetContent: projection, machine: {
+        id: managedContinuation.managedId, homeId: target.homeId, custodianAccountId: 'alice',
+        preset: { ...preset, contentEncryptionMode: 'e2ee' }, allocation: 'bound', creationState: 'active', desired: 'start',
+        desiredWhen: 'now', intentRevision: 0, enrolledMachineId: target.machineId, retention: { kind: 'until-delete' },
+        wakeOnAcceptedMessage: false, creationRequestId: managedContinuation.creationRequestId, machineSetup: { state: 'skipped' },
+      } }] } };
+    });
+    onTestFinished(() => post.mockRestore());
+    const open = () => finishOwnCreationSetup({ ...target, requestId: managedContinuation.creationRequestId, startup: true,
+      credentials: fixture.credentials, serverHttpBaseUrl, isCurrent: async () => true,
+      signal: new AbortController().signal, observeOperation: async () => { throw new Error('No setup owed on this read'); } });
+    const contextFor = (actionId: 'machines.setup.plan' | 'machines.setup.apply') => {
+      const context = fixture.context(actionId);
+      return { ...context, authority: 'account_automation' as const, externalActionExecutionAuthorization: {
+        ...context.externalActionExecutionAuthorization!, binding: { ...context.externalActionExecutionAuthorization!.binding, managedContinuation },
+      } };
+    };
+    const planSetup = () => fixture.machineSetupPlan({ input: { ...target, sources, mode: 'effects' },
+      context: contextFor('machines.setup.plan') });
+    const refused = await open();
+    expect({ read: refused.failure, plan: await planSetup() }).toMatchObject({
+      read: { ok: false, errorCode: 'saved_content_authorship_required', effectAttempted: false },
+      plan: { ok: false, errorCode: 'saved_content_authorship_required' },
+    });
+    expect(nativeTerminal.launches).toEqual([]);
+    expect(fixture.metadataWrites).toEqual([]);
+
+    projection = await project(true);
+    expect((await open()).failure).toBeNull();
+    const result = await planSetup();
+    expect(result).not.toHaveProperty('errorCode');
+    const plan = MachineSetupPlanResultV1Schema.parse(result);
+    const applied = await fixture.apply({ input: { ...target, desiredRevision: plan.desiredRevision,
+      sources: plan.sources, recipePlans: plan.recipePlans ?? [] }, context: contextFor('machines.setup.apply') });
+    expect(applied).toMatchObject({ operationId: expect.any(String) });
+    expect(nativeTerminal.launches).toHaveLength(1);
+    expect(fixture.machine.metadata?.setup?.sources).toEqual([
+      { ...sources[0], kind: 'accountPreset', setup }, sources[1],
+    ]);
+  });
+  it.each(['plain', 'e2ee', 'wrong-creation'] as const)('opens the admitted one-off on the installation without returning its recipe (%s)', async mode => {
+    const fixture = await createNativeSoftwareInstallFixture({ scenario: 'apt', accountEncryptionMode: mode === 'plain' ? 'plain' : 'e2ee' });
+    nativeTerminal.autoExit = true;
+    const direct = { kind: 'direct' as const, setup: {} };
+    const setup = { scripts: [{ body: 'echo private-one-off-setup', affects: 'none' as const }] };
+    const managedContinuation = { managedId: 'managed-one-off', creationRequestId: 'original-creation', expectedIntentRevision: 0 };
+    const contextFor = (actionId: 'machines.setup.plan' | 'machines.setup.apply') => {
+      const context = fixture.context(actionId);
+      return { ...context, externalActionExecutionAuthorization: { ...context.externalActionExecutionAuthorization!,
+        binding: { ...context.externalActionExecutionAuthorization!.binding, managedContinuation } } };
+    };
+    const target = { homeId: 'srv_home', machineId: fixture.machine.id };
+    const originalSources = fixture.machine.metadata?.setup?.sources;
+    const storage = await resolveCliAccountContentStorageForIdentity({
+      credentials: fixture.credentials, currentness: fixture.accountEncryptionCurrentness,
+    });
+    const setupContent = storage.mode === 'plain' ? { t: 'plain', v: setup } : sealManagedOneOffSetupContentV1({
+      homeId: target.homeId, requestId: mode === 'wrong-creation' ? 'another-creation' : managedContinuation.creationRequestId,
+      material: storage.material, writePolicy: storage.admittedWritePolicy, setup,
+    });
+    const post = vi.spyOn(axios, 'post').mockImplementation(async url => ({
+      status: 200,
+      data: new URL(String(url)).pathname === '/v1/machines/setup/report'
+        ? {} : { sources: [direct], creation: { managedId: managedContinuation.managedId,
+          requestId: managedContinuation.creationRequestId, setupContent } },
+    }));
+    onTestFinished(() => post.mockRestore());
+    const result = await fixture.machineSetupPlan({ input: { ...target, sources: [direct], mode: 'effects' },
+      context: contextFor('machines.setup.plan') });
+    if (mode === 'wrong-creation') {
+      expect(result).toMatchObject({ ok: false, errorCode: 'machine_setup_content_unavailable' });
+      expect(nativeTerminal.launches).toEqual([]);
+      expect(fixture.machine.metadata?.setup?.sources).toEqual(originalSources);
+      return;
+    }
+    expect(result).toMatchObject({ sources: [direct], recipePlans: [] });
+    expect(JSON.stringify(result)).not.toContain('private-one-off-setup');
+    const plan = MachineSetupPlanResultV1Schema.parse(result);
+    const applied = await fixture.apply({ input: { ...target, desiredRevision: plan.desiredRevision,
+      sources: plan.sources, recipePlans: plan.recipePlans ?? [] }, context: contextFor('machines.setup.apply') });
+    expect(applied).toMatchObject({ operationId: expect.any(String) });
+    expect(fixture.machine.metadata?.setup?.sources).toEqual([{ kind: 'direct', setup }]);
+    expect(post.mock.calls.filter(([url]) => String(url).endsWith('/v1/machines/setup/report')).map(([, body]) => body))
+      .toEqual(['running', 'succeeded'].map(state => expect.objectContaining({ state, managedId: managedContinuation.managedId,
+        creationRequestId: managedContinuation.creationRequestId })));
+    expect(JSON.stringify(post.mock.calls.map(([, body]) => body))).not.toContain('private-one-off-setup');
   });
   it('refuses a Setup review that names a service outside Happier-managed custody', async () => {
     const fixture = await createNativeSoftwareInstallFixture({ scenario: 'apt', accountEncryptionMode: 'plain' });

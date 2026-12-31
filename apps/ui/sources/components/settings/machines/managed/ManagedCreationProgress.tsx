@@ -298,7 +298,7 @@ export function ManagedCreationProgress(props: Readonly<{ machine: ManagedMachin
     return <>
         {showSetup ? <ItemGroup>
             <Item title={setupActionPending === 'retry' ? t('managedMachines.creation.setupRunning', { name: machine.launch.name })
-                : setup?.state === 'failed' ? t('managedMachines.creation.setupFailed', { name: machine.launch.name })
+                : setup?.state === 'failed' && !setup.interrupted ? t('managedMachines.creation.setupFailed', { name: machine.launch.name })
                 : t('managedMachines.creation.interruptedTitle')} titleLines={0}
                 mode="info" showChevron={false}
                 testID="managed-machine.setup" accessoryLayout="adaptive"
@@ -306,7 +306,7 @@ export function ManagedCreationProgress(props: Readonly<{ machine: ManagedMachin
                     {skipSetup ? <RoundButton title={t('managedMachines.creation.skipSetup')} display="inverted" size="small"
                         testID="managed-machine.setup-skip" onPress={skipSetup}
                         loading={setupActionPending === 'skip'} disabled={setupActionsDisabled === true && setupActionPending !== 'skip'} /> : null}
-                    {retrySetup ? <RoundButton title={t('managedMachines.creation.retrySetup')} display="secondary" size="small"
+                    {retrySetup ? <RoundButton title={t(setup?.interrupted ? 'managedMachines.creation.continueSetup' : 'managedMachines.creation.retrySetup')} display="secondary" size="small"
                         testID="managed-machine.setup-retry" onPress={retrySetup}
                         loading={setupActionPending === 'retry'} disabled={setupActionsDisabled === true && setupActionPending !== 'retry'} /> : null}
                 </View> : undefined} />

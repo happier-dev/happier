@@ -306,11 +306,15 @@ export function createManagedPresetHydrator(input: Readonly<{
         mode: 'plain' | 'e2ee';
         projection: unknown;
         owner?: ManagedMachinePresetV1['owner'];
+        requireAccountAuthorship?: boolean;
         signal?: AbortSignal;
     }>): Promise<ManagedMachinePresetContentV1> {
         const opened = await withVerifiedAccount(params.mode, 'open', params.signal, account => {
-            if (account.openDataKey) return openManagedMachinePresetRecipientProjectionWithDataKeyV1({
-                presetId: params.presetId, projection: params.projection, openDataKey: account.openDataKey });
+            const { openDataKey } = account;
+            if (openDataKey) return openManagedMachinePresetRecipientProjectionWithDataKeyV1({
+                presetId: params.presetId, projection: params.projection,
+                openDataKey: envelope => openDataKey(envelope, params.requireAccountAuthorship) });
+            if (params.requireAccountAuthorship) return null;
             return params.mode === 'plain'
                 ? openManagedMachinePresetRecipientProjectionV1({ presetId: params.presetId, mode: params.mode, projection: params.projection })
                 : account.accountKey === undefined ? null : openManagedMachinePresetRecipientProjectionV1({
@@ -326,20 +330,23 @@ export function createManagedPresetHydrator(input: Readonly<{
      * selected this Account's envelope; it must not be re-selected as a
      * custodian carrier or retained as a report-capable snapshot.
      */
-    async function openReadWithPresetFiles(read: ManagedMachineReadV1, signal?: AbortSignal): Promise<Readonly<{
+    async function openReadWithPresetFiles(read: ManagedMachineReadV1, signal?: AbortSignal, requireAccountAuthorship = false): Promise<Readonly<{
         machine: ManagedMachineFullV1;
         presetProjectFiles?: ManagedMachinePresetContentV1['projectFiles'];
     }>> {
-        if (!isManagedOpaquePresetReadV1(read)) return { machine: ManagedMachineFullV1Schema.parse(read) };
+        if (!isManagedOpaquePresetReadV1(read)) {
+            if (requireAccountAuthorship) throw new ManagedMachineControllerError('saved_content_authorship_required');
+            return { machine: ManagedMachineFullV1Schema.parse(read) };
+        }
         const opened = await openRecipientProjection({ presetId: read.machine.preset.id,
-            mode: read.machine.preset.contentEncryptionMode, projection: read.presetContent, signal });
+            mode: read.machine.preset.contentEncryptionMode, projection: read.presetContent, signal, requireAccountAuthorship });
         const full = hydrateManagedOpaquePresetMachineV1({ machine: read.machine, opened });
         if (!full) throw new ManagedMachineControllerError('credential_unavailable');
         return { machine: full, presetProjectFiles: opened.projectFiles };
     }
 
-    async function openRead(read: ManagedMachineReadV1, signal?: AbortSignal): Promise<ManagedMachineFullV1> {
-        return (await openReadWithPresetFiles(read, signal)).machine;
+    async function openRead(read: ManagedMachineReadV1, signal?: AbortSignal, requireAccountAuthorship = false): Promise<ManagedMachineFullV1> {
+        return (await openReadWithPresetFiles(read, signal, requireAccountAuthorship)).machine;
     }
 
     /** The Home's current preset audience and persisted Account mode; null when it is unreadable. */

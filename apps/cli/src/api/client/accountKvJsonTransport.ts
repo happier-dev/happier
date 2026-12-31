@@ -36,7 +36,7 @@ export type CliAccountKvJsonTransportParams = Readonly<{
   resolveAuthorizationHeaders: (request: AccountKvAuthorizationRequest) =>
     Readonly<Record<string, string>> | null | Promise<Readonly<Record<string, string>> | null>;
 }>;
-class AccountKvJsonTransportError extends Error {
+export class AccountKvJsonTransportError extends Error {
   constructor(readonly code: string, message: string, readonly status?: number) {
     super(message, { cause: createActionExecuteFailureError({ ok: false, errorCode: code, error: message }) });
   }

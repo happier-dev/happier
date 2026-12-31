@@ -632,6 +632,118 @@ describe("managed acquisition durable authority", () => {
         expect(await db.managedMachine.count({ where: { admittedActionRequestId: 'setup-create' } })).toBe(1);
     });
 
+    it.each(['plain', 'e2ee'] as const)('resolves %s one-off setup only for its enrolled creation and keeps retry and skip on that Machine', async mode => {
+        const { MachineSetupResolveResultV1Schema } = await import('@happier-dev/protocol/machines/managed/actionsV1');
+        const { MANAGED_HOME_CREATION_PATH_V1 } = await import('@happier-dev/protocol/machines/managed/homeCreationV1');
+        const homeId = `srv_${'a'.repeat(32)}`;
+        const owner = await db.account.create({ data: { encryptionMode: mode } });
+        const outsider = await db.account.create({ data: { encryptionMode: mode } });
+        const guest = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id,
+            metadata: '{}', installationId: crypto.randomUUID() } });
+        const launch = { provider: { pluginId: 'fixture.setup', localId: 'vm' }, schemaVersion: 1, name: 'One-off', choices: {} };
+        const selection = { kind: 'one-off', homeId, launch, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false };
+        const setup = { scripts: [{ body: 'echo admitted one-off' }] };
+        const reviewedFacts = ManagedConfigurationFactsV1Schema.parse({ launch, optionStatus: 'current',
+            prerequisites: [], billing: { location: 'cloud', stoppedBilling: 'billed' }, retentionCapabilities: { supportedIntents: ['delete'] },
+            retention: selection.retention, wakeOnAcceptedMessage: false });
+        const creationRequestId = crypto.randomUUID();
+        const { sealManagedOneOffSetupContentV1 } = await import('@happier-dev/protocol/machines/managed/managedOneOffSetupContentV1');
+        const setupContent = mode === 'plain' ? { t: 'plain', v: setup }
+            : sealManagedOneOffSetupContentV1({
+                homeId, requestId: creationRequestId, setup,
+                material: { type: 'dataKey', machineKey: tweetnacl.randomBytes(32) },
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+            });
+        const row = await db.managedMachine.create({ data: { homeId, custodianAccountId: owner.id,
+            admittedActionRequestId: creationRequestId, admittedInput: { enrollmentAccountId: owner.id,
+                requestEnvelopeDigest: 'a'.repeat(64), computeInput: { selection, reviewedFacts,
+                    ...(setupContent.t === 'encrypted' ? { oneOffSetupContent: setupContent } : {}) } },
+            launch, reviewedFacts: mode === 'plain' ? { ...reviewedFacts, setup } : reviewedFacts,
+            retention: selection.retention, wakeOnAcceptedMessage: false,
+            allocation: 'bound', enrolledMachineId: guest.id,
+            resource: { contributionRef: launch.provider, schemaVersion: 1, value: { id: guest.id } },
+            machineSetup: { setup: {}, state: 'pending' } } });
+
+        const app = fastify().withTypeProvider<ZodTypeProvider>();
+        app.setValidatorCompiler(validatorCompiler); app.setSerializerCompiler(serializerCompiler);
+        let actorAccountId = owner.id;
+        let continuationId: string | undefined = row.id;
+        app.decorate('authenticate', async (request: FastifyRequest) => {
+            const guestSignIn = request.url === MANAGED_HOME_CREATION_PATH_V1;
+            const signedSetup = request.url.startsWith('/v1/machines/setup/');
+            Object.assign(request, createAuthenticatedRouteRequest({ userId: actorAccountId,
+                authTokenLegacy: false, authMachineId: guestSignIn ? guest.id : null,
+                ...(signedSetup ? { externalActionExecutionAuthorized: true, externalActionExecutionMachineId: guest.id,
+                    externalActionEffectActionId: 'machines.setup.apply', externalActionExecutionRequestId: 'apply',
+                    externalActionExecutionCustodianAccountId: owner.id,
+                    ...(continuationId ? { externalActionExecutionAuthorizationBinding: {
+                        admittedMachineRole: 'manage', managedContinuation: { managedId: continuationId },
+                    } } : {}) } : {}),
+            }), { headers: request.headers, params: request.params, query: request.query });
+        });
+        registerManagedMachineRoutes(app);
+        onTestFinished(() => app.close());
+        const sources = [{ kind: 'direct', setup: {} }];
+        const target = { homeId, machineId: guest.id };
+        const resolve = (candidate = sources) => app.inject({ method: 'POST', url: '/v1/machines/setup/resolve',
+            payload: { ...target, sources: candidate } });
+        const resolved = await resolve();
+        expect(resolved.statusCode, resolved.body).toBe(200);
+        expect(MachineSetupResolveResultV1Schema.parse(resolved.json())).toEqual({
+            sources, creation: { managedId: row.id, requestId: creationRequestId, setupContent },
+        });
+        if (mode === 'e2ee') expect(resolved.body).not.toContain(setup.scripts[0].body);
+        const substituted = await resolve([{ kind: 'direct', setup }]);
+        expect(substituted.json()).toEqual({ code: 'intent_changed' });
+        continuationId = crypto.randomUUID();
+        expect((await resolve()).json()).toEqual({ code: 'resource_mismatch' });
+        continuationId = undefined;
+        expect((await resolve()).json()).toEqual({ sources });
+        continuationId = row.id;
+        actorAccountId = outsider.id;
+        expect((await resolve()).statusCode).toBe(403);
+        actorAccountId = owner.id;
+
+        const homeCreation = (settled?: { requestId: string; errorCode: string }) => app.inject({ method: 'POST',
+            url: MANAGED_HOME_CREATION_PATH_V1, payload: { ...target, ...(settled ? { settled } : {}) } });
+        expect((await homeCreation()).json()).toEqual({ creation: { managedId: row.id, requestId: creationRequestId } });
+        if (mode === 'e2ee') {
+            const errorCode = 'machine_setup_content_unavailable';
+            expect((await homeCreation({ requestId: crypto.randomUUID(), errorCode })).json()).toEqual({ code: 'request_conflict' });
+            expect((await homeCreation({ requestId: creationRequestId, errorCode })).json()).toEqual({ creation: null });
+            expect((await db.managedMachine.findUniqueOrThrow({ where: { id: row.id } })).machineSetup).toEqual({
+                setup: {}, state: 'failed', errorCode, settledAtMs: expect.any(Number),
+            });
+            expect((await homeCreation()).json()).toEqual({ creation: null });
+        }
+
+        const report = (state: 'running' | 'failed' | 'succeeded', operationId: string, requestId = creationRequestId) =>
+            app.inject({ method: 'POST', url: '/v1/machines/setup/report', payload: {
+                ...target, managedId: row.id, creationRequestId: requestId, state, operation: { operationId },
+                ...(state === 'failed' ? { errorCode: 'setup_failed' } : {}),
+            } });
+        expect((await report('running', 'first', crypto.randomUUID())).json()).toEqual({ code: 'intent_changed' });
+        continuationId = undefined;
+        expect((await report('running', 'first')).statusCode).toBe(403);
+        continuationId = row.id;
+        const running = await report('running', 'first');
+        expect(running.statusCode, running.body).toBe(200);
+        const failed = await report('failed', 'first');
+        expect(failed.statusCode, failed.body).toBe(200);
+        expect(failed.json()).toMatchObject({ machine: { id: row.id, enrolledMachineId: guest.id,
+            machineSetup: { setup: {}, state: 'failed', errorCode: 'setup_failed' } } });
+        expect((await report('running', 'retry')).statusCode).toBe(200);
+        expect((await report('succeeded', 'first')).json()).toEqual({ code: 'intent_changed' });
+        expect((await report('failed', 'retry')).statusCode).toBe(200);
+        const skipped = await app.inject({ method: 'POST', url: '/v1/machines/managed/actions/setup.skip',
+            payload: { homeId, managedId: row.id, expectedIntentRevision: 0 } });
+        expect(skipped.statusCode, skipped.body).toBe(200);
+        expect(skipped.json()).toMatchObject({ id: row.id, enrolledMachineId: guest.id,
+            machineSetup: { state: 'skipped' } });
+        expect((await report('running', 'after-skip')).json()).toEqual({ code: 'intent_changed' });
+        expect((await resolve()).json()).toEqual({ code: 'intent_changed' });
+    });
+
     it('applies admitted setup to the requester guest while the controller custodian inherits Manage', async () => {
         const homeId = `srv_${'a'.repeat(32)}`;
         const custodian = await db.account.create({ data: { encryptionMode: 'plain' } });

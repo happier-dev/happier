@@ -463,9 +463,9 @@ export function createDaemonMachineBootstrapRuntime(
   };
   let workflowRecovery: WorkflowRecovery | null = null;
   const workflowRecoveryCancellation = new AbortController();
-  const finishCreationSetup = async (machine: ApiMachineClient, homeId: string, machineId: string, requestId: string, signal: AbortSignal) => {
+  const finishCreationSetup = async (machine: ApiMachineClient, homeId: string, machineId: string, requestId: string, signal: AbortSignal, startup?: true) => {
     const { finishOwnCreationSetup } = await import('@/machines/setup/managedCreationSetup');
-    return await finishOwnCreationSetup({ homeId, machineId, requestId, signal,
+    return await finishOwnCreationSetup({ homeId, machineId, requestId, signal, ...(startup ? { startup } : {}),
       credentials: params.credentials, serverHttpBaseUrl: readMachineSkillHomeUrl(),
       isCurrent: async () => !signal.aborted && connectedApiMachine === machine
         && !params.isShuttingDown() && configuration.activeServerId === automationHomeId,
@@ -482,7 +482,7 @@ export function createDaemonMachineBootstrapRuntime(
       const { finishHomeCreation } = await import('@/machines/setup/finishHomeCreation');
       await finishHomeCreation({ homeId, machineId, signal, credentials: params.credentials, serverHttpBaseUrl: readMachineSkillHomeUrl(),
         isCurrent: async () => !signal.aborted && connectedApiMachine === machine && !params.isShuttingDown(),
-        finishSetup: requestId => finishCreationSetup(machine, homeId, machineId, requestId, signal) });
+        finishSetup: requestId => finishCreationSetup(machine, homeId, machineId, requestId, signal, true) });
     })().catch(error => {
       if (!signal.aborted) logger.warn('[DAEMON RUN] Could not finish what this computer was made for', serializeAxiosErrorForLog(error));
     }).finally(() => { homeCreation = undefined; });
@@ -1202,8 +1202,8 @@ export function createDaemonMachineBootstrapRuntime(
         requesterHomeServerIdentityId: homeIdentity ?? undefined,
         ...(requesterWorkAttributionV1 ? { requesterWorkAttributionV1 } : {}),
         ...(coordinateWorkflowRun ? { coordinateWorkflowRun } : {}),
-        ...(automationApiMachine && homeIdentity ? { finishOwnCreationSetup: (requestId, signal) =>
-          finishCreationSetup(automationApiMachine, homeIdentity, runtimeMachineId, requestId, signal) } : {}),
+        ...(automationApiMachine && homeIdentity ? { finishOwnCreationSetup: async (requestId, signal) =>
+          (await finishCreationSetup(automationApiMachine, homeIdentity, runtimeMachineId, requestId, signal)).failure } : {}),
         recoverWorkflowRuns: async (runId, requester, signal) => {
           if (!requester) return await workflowRecovery?.('control', signal, runId);
           if (!automationApiMachine || !params.createWorkflowRecoveryForMachine || !runId) return;

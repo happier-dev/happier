@@ -358,14 +358,14 @@ describe('Account managed creation through the app Action executor', () => {
             actionsSettings: ActionsSettingsV1Schema.parse({ v: 1 }),
         });
         const result = await executor.execute('machines.managed.acquire', input, context);
-        if (provider === 'railway' && creation === 'one-off') {
+        if (provider === 'railway') {
             expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'request_conflict' });
             expect(admissions).toEqual([expect.objectContaining({ requestId: 'browser-managed-create',
-                input: expect.objectContaining({ selection: input.selection, enrollmentIdentity }) })]);
+                input: expect.objectContaining({ selection: input.selection, enrollmentIdentity,
+                    ...(creation === 'setup' ? { reviewedFacts: expect.objectContaining({ setup: { scripts: [{ body: 'true' }] } }) } : {}),
+                }) })]);
         } else {
-            expect(result, JSON.stringify(result)).toMatchObject({ ok: false,
-                errorCode: creation === 'setup' ? 'admission_unavailable' : 'provider_unavailable' });
-            if (creation === 'setup') expect(result).toMatchObject({ failureCause: { nativeErrorReason: 'app_cannot_run_creation_setup' } });
+            expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'provider_unavailable' });
             expect(admissions).toEqual([]);
         }
         expect(paths.filter(path => path.includes('/sandboxes'))).toEqual([]);

@@ -65,7 +65,7 @@ it('starts the Session exactly as the App handed it over, so nothing goes back t
   });
 
   await finishHomeCreation({ credentials: { token, encryption: null }, serverHttpBaseUrl: 'https://home.example', homeId, machineId,
-    isCurrent: async () => true, signal: new AbortController().signal, finishSetup: async () => null });
+    isCurrent: async () => true, signal: new AbortController().signal, finishSetup: async () => ({ homeCreation: true, failure: null }) });
 
   expect(settled).toEqual([]);
   expect(starts).toEqual([expect.objectContaining({
@@ -95,7 +95,7 @@ it('starts no kept Run when this computer holds the keys of an encrypted Account
   });
 
   await finishHomeCreation({ credentials: { token, encryption: { type: 'legacy', secret: new Uint8Array(32).fill(7) } },
-    serverHttpBaseUrl: 'https://home.example', homeId, machineId, isCurrent: async () => true, signal: new AbortController().signal, finishSetup: async () => null });
+    serverHttpBaseUrl: 'https://home.example', homeId, machineId, isCurrent: async () => true, signal: new AbortController().signal, finishSetup: async () => ({ homeCreation: true, failure: null }) });
 
   expect(settled).toEqual([{ requestId: 'press-1', errorCode: 'account_mode_downgrade_unverified' }]);
 });

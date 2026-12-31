@@ -226,8 +226,8 @@ export function createManagedMachineV1Schema<Launch extends z.core.$ZodType, Nat
     ...base,
     ...managedHomeControlFieldsV1(),
   }).check(z.superRefine((value, context) => {
-    if (value.machineSetup && !value.preset) {
-      context.addIssue({ code: 'custom', path: ['machineSetup'], message: 'Setup requires its admitted preset.' });
+    if (value.machineSetup && !value.preset && value.controller) {
+      context.addIssue({ code: 'custom', path: ['machineSetup'], message: 'Controller setup requires its admitted preset.' });
     }
     if ((value.resource?.devcontainerObservation || value.devcontainerChild) && !value.controller) {
       context.addIssue({ code: 'custom', path: ['controller'], message: 'A local child requires its physical controller.' });

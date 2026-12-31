@@ -23,7 +23,8 @@ import { reportRefusedComputeSpendingLimit } from '@/app/sandboxes/computeNotice
 import { homeComputerContent, loadHomeCompute, requireHomeComputerStartInTx, reserveHomeComputerInTx } from '@/app/sandboxes/homeComputeProviders';
 import { sandboxReserveTx } from '@/app/sandboxes/sandboxLedger';
 import { ManagedMachineFullV1Schema, type ManagedControllerV1, type ManagedMachineV1, type ValidatedLaunchSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
-import { createManagedConfigurationFactsV1Schema } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
+import { managedMachineSetupHasWorkV1 } from '@happier-dev/cli-common/machines/managed/presetAcquire';
+import { createManagedConfigurationFactsV1Schema, ManagedConfigurationFactsV1ReadSchema } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 import { createPluginJsonSchemaZodValueAdapter } from "@happier-dev/protocol/plugins/actions/json-schema-validation";
 import { db, isPrismaUniqueConstraintError } from "@/storage/db";
 import { isMachineRetainedWakeEligibleV1, resolveHomeMadeMachineRetentionV1, resolveMachineRetentionNativeIntentV1, resolveMachineRetentionPolicyV1 } from "@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1";
@@ -38,6 +39,7 @@ import {
     readManagedAcquisitionIdentity,
     requireReviewedManagedOneOffEnrollment,
     projectManagedAcquisitionComputeInput,
+    projectManagedAcquisitionComputeIdentity,
     readManagedEnrollmentAccountId,
     readManagedAdmissionState,
     readManagedAcquisitionDigest,
@@ -312,14 +314,35 @@ async function admitManagedAcquireWithScope(params: ManagedAcquireParams & Reado
             throw new ManagedMachineError('invalid_request');
         }
         if (!review.controller && params.custodianAccountId !== params.requesterAccountId) throw new ManagedMachineError('permission_denied');
+        const oneOff = isPresetAcquire(request.input) ? undefined : request.input;
+        const controllerlessOneOff = oneOff && !review.controller && !attaching ? oneOff : undefined;
+        const oneOffSetup = controllerlessOneOff?.reviewedFacts?.setup;
+        const oneOffSetupContent = oneOff?.oneOffSetupContent;
+        const hasOneOffSetup = oneOffSetupContent !== undefined || managedMachineSetupHasWorkV1(oneOffSetup);
+        const requireOneOffSetupMode = async (tx: Tx) => {
+            if (oneOffSetupContent === undefined && oneOffSetup === undefined) return;
+            if (!controllerlessOneOff || oneOffSetupContent !== undefined && oneOffSetup !== undefined) {
+                throw new ManagedMachineError('invalid_request');
+            }
+            const account = await tx.account.findUnique({
+                where: { id: params.requesterAccountId }, select: { encryptionMode: true },
+            });
+            if (account?.encryptionMode !== (oneOffSetupContent === undefined ? 'plain' : 'e2ee')) {
+                throw new ManagedMachineError('invalid_request');
+            }
+        };
         // The Workflow continuation retains its original transport for private
         // retry comparison; an E2EE transport remains ciphertext at Home.
-        const admittedInputIdentity = (presetRevision: number | null = null) => ({
-            computeInput: projectNativeJsonValueForTransport(projectManagedAcquisitionComputeInput(withSelectedPresetRevision(request.input, presetRevision))),
-            continuation: request.continuationPresent && params.requestEnvelopeDigest ? { requestEnvelopeDigest: params.requestEnvelopeDigest,
-                ...(params.workflowRoot ? { workflowRoot: projectNativeJsonValueForTransport(params.workflowRoot) } : {}) } : null,
-            ...(request.acquisitionMode ? { acquisitionMode: request.acquisitionMode } : {}),
-            ...(request.reuseIdle ? { reuseIdle: true as const } : {}) });
+        const projectAdmittedInput = (presetRevision: number | null = null, replay = false) => {
+            const computeInput = projectManagedAcquisitionComputeInput(withSelectedPresetRevision(request.input, presetRevision));
+            return {
+                computeInput: projectNativeJsonValueForTransport(replay ? projectManagedAcquisitionComputeIdentity(computeInput) : computeInput),
+                continuation: request.continuationPresent && params.requestEnvelopeDigest ? { requestEnvelopeDigest: params.requestEnvelopeDigest,
+                    ...(params.workflowRoot ? { workflowRoot: projectNativeJsonValueForTransport(params.workflowRoot) } : {}) } : null,
+                ...(request.acquisitionMode ? { acquisitionMode: request.acquisitionMode } : {}),
+                ...(request.reuseIdle ? { reuseIdle: true as const } : {}),
+            };
+        };
         const hostedEscrowArmingGrantId = params.hostedPreset ? params.hostedEscrowArmingGrantId : undefined;
         const privateAllocationId = params.hostedPreset ? params.privateProvisionAllocationId : undefined;
         if (privateAllocationId && hostedEscrowArmingGrantId) throw new ManagedMachineError('request_conflict');
@@ -336,6 +359,7 @@ async function admitManagedAcquireWithScope(params: ManagedAcquireParams & Reado
             ? workflowRunSandboxClaimWhere(request.requestId, params.requesterAccountId, params.workflowRunControllerId)
             : undefined;
         const existingAdmission = async (tx: Tx) => {
+            await requireOneOffSetupMode(tx);
             const existing = await tx.managedMachine.findUnique({ where: { homeId_admittedActionRequestId: { homeId: review.homeId, admittedActionRequestId: request.requestId } } });
             if (claim && !await tx.automationRun.findFirst({
                 where: { ...claim, managedCreationId: existing?.id ?? null }, select: { id: true },
@@ -345,7 +369,11 @@ async function admitManagedAcquireWithScope(params: ManagedAcquireParams & Reado
                 || readManagedEnrollmentAccountId(existing) !== params.requesterAccountId) throw new ManagedMachineError("request_conflict");
             requireReviewedManagedOneOffEnrollment(existing);
             const acquisition = readManagedAcquisitionIdentity(existing.admittedInput);
-            if (!sameManagedInput(acquisition, admittedInputIdentity(existing.presetRevision))) throw new ManagedMachineError("request_conflict");
+            if (!sameManagedInput(acquisition, projectAdmittedInput(existing.presetRevision, true))) throw new ManagedMachineError("request_conflict");
+            if (controllerlessOneOff) {
+                const retainedFacts = ManagedConfigurationFactsV1ReadSchema.safeParse(existing.reviewedFacts);
+                if (!sameManagedInput(retainedFacts.data?.setup, oneOffSetup)) throw new ManagedMachineError('request_conflict');
+            }
             const retainedAdmission = readManagedAdmissionState(existing.admittedInput);
             const retainedDigest = readManagedAcquisitionDigest(retainedAdmission);
             if ((privateAllocationId && existing.id !== privateAllocationId)
@@ -540,7 +568,7 @@ async function admitManagedAcquireWithScope(params: ManagedAcquireParams & Reado
                         // Its setup never ended, so the Home takes it up again for this request.
                         const claimed = await findAndClaimStoppedHostedPresetMachineInTx(tx, { homeId: review.homeId, requesterAccountId: params.requesterAccountId,
                             presetId: preset.id, runId: request.requestId, selection: { ...free.selection, eligible: free.selection.eligible.slice(0, 1) },
-                            press: { ...admittedInputIdentity(preset.revision), requestEnvelopeDigest: params.requestEnvelopeDigest, homeCreation } });
+                            press: { ...projectAdmittedInput(preset.revision), requestEnvelopeDigest: params.requestEnvelopeDigest, homeCreation } });
                         if (!claimed) throw new ManagedMachineError('request_conflict');
                         afterTx(tx, () => emitHostedPresetWake(free.neverReported ? { kind: 'run', runId: request.requestId }
                             : { kind: 'machine', machineId: claimed.enrolledMachineId }));
@@ -679,7 +707,7 @@ async function admitManagedAcquireWithScope(params: ManagedAcquireParams & Reado
                         kind: 'run' as const, source: { kind: 'workflow_run' as const, runId: workflowComputer.runId },
                     } }
                     : request.input.creationScopeRetention;
-                const admittedInput = { ...admittedInputIdentity(preset.revision),
+                const admittedInput = { ...projectAdmittedInput(preset.revision),
                     ...(ownControllerStart && !selected.delegated && selected.preset.owner.kind === 'account'
                         && selected.preset.owner.accountId === params.requesterAccountId && !homeProvided && !homeCreation
                         ? { controllerFullEnrollment: true as const } : {}),
@@ -801,6 +829,7 @@ async function admitManagedAcquireWithScope(params: ManagedAcquireParams & Reado
                 ...(prepared ? { resource: prepared.resource, workspaceAttachment: prepared.platform } : {}),
                 retention: policy.retention, wakeOnAcceptedMessage: policy.wakeOnAcceptedMessage,
                 ...(reviewedFacts ? { reviewedFacts } : {}),
+                ...(hasOneOffSetup ? { machineSetup: { setup: {}, state: 'pending' as const } } : {}),
             };
             const declared = createManagedMachineDeclaredSchema(declaration.launchSchema, declaration.resourceSchema);
             const parsed = declared.safeParse(candidate);
@@ -843,7 +872,7 @@ async function admitManagedAcquireWithScope(params: ManagedAcquireParams & Reado
                 ...(prepared ? { id: canonical.id } : {}),
                 homeId: canonical.homeId, custodianAccountId: canonical.custodianAccountId,
                 controllerMachineId: canonical.controller?.machineId ?? null, controllerInstallationId: canonical.controller?.installationId ?? null,
-                admittedActionRequestId: request.requestId, admittedInput: { ...admittedInputIdentity(),
+                admittedActionRequestId: request.requestId, admittedInput: { ...projectAdmittedInput(),
                     ...(ownControllerStart ? { controllerFullEnrollment: true as const } : {}),
                     ...(guestCli ? { guestCli } : {}),
                     ...(!canonical.reviewedFacts ? { acquireProvisioner: {

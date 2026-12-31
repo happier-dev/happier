@@ -130,7 +130,9 @@ export function managedCreationSetup(machine: ManagedMachineReadSnapshotV1, oper
         : setup.state === 'failed'
             ? setup.operation?.operationId === HOSTED_BOOTSTRAP_LOGIN_RETIREMENT ? ['delete'] : ['retrySetup', 'continueWithoutSetup', 'delete']
             : retryPending ? ['retrySetup'] : [];
-    return { ...setup, recoveryActions };
+    const interrupted = setup.errorCode === 'machine_setup_content_unavailable'
+        || setup.errorCode === 'account_encryption_currentness_unavailable';
+    return { ...setup, recoveryActions, interrupted };
 }
 
 /**

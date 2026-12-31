@@ -57,6 +57,7 @@ import { isSessionArchiveOperationCurrent, resolveSessionArchiveAddress, type Se
 import { isTransientConnectivityError, readServerUnreachableFetchCode, readServerUnreachableModuleLoadCode, SERVER_UNREACHABLE_ERROR_CODE, ServerReachabilityOfflineError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { ServerScopedTransportUnavailableError } from '@/sync/runtime/homeCarrier';
 import { AccountStorageCurrentnessUnavailableError } from '@/sync/encryption/accountStorageReadFailure';
+import { resolveAccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
 import type { ApprovalStaleReason } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { executeSessionMessageReplyReview } from './sessionMessageReplyReview';
 import { SESSION_CONTINUATION_INSPECT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/sessionAgentTransitionActionIdsV1';
@@ -443,7 +444,7 @@ import { executeApiTokenAction, type ApiTokenActionTransport } from './apiTokenA
 import { createMachinePoolActionClient, MachinePoolActionError } from '@/sync/api/machines/machinePoolActions';
 import { MACHINE_POOL_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/pools/actionIdsV1';
 import { createMachinePresetActionClient, MachinePresetActionError } from '@/sync/api/machines/managedMachinePresets';
-import { MANAGED_CANCEL_ACTION_ID_V1, MANAGED_GET_ACTION_ID_V1, MACHINE_SETUP_UPDATES_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { MANAGED_ACQUIRE_ACTION_ID_V1, MANAGED_CANCEL_ACTION_ID_V1, MANAGED_GET_ACTION_ID_V1, MACHINE_SETUP_UPDATES_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { createManagedMachineActionClient, ManagedMachineActionError, type ManagedMachineGetBatchMember } from '@/sync/api/machines/managedMachineActions';
 import { executeManagedMachineNativeAction as dispatchManagedMachineNativeAction, isManagedMachineRetainedControlAction, prepareUiManagedPresetAcquire } from '@/sync/api/machines/managedMachineOrigination';
 import { executeUiManagedMachinePresetCapture, executeUiManagedProvisionerList, prepareUiManagedProvisionerAdmission } from './managedProvisionerAction';
@@ -457,7 +458,9 @@ import { subscribeActionOperationByRequestId } from '@/sync/domains/actionOperat
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import { createUiManagedMachineReferenceReader, createUiMachineDeploymentReferenceReader } from './managedMachineReferenceDeps';
 import { resolveActionOriginationPreferenceFailureV1 } from '@happier-dev/protocol/actions/executor/actionOriginationPreferences';
-import { unwrapManagedMachineReadV1, isManagedPresetAcquireInputV1, ManagedMachineActionIdV1Schema, ManagedMachineActionInputSchemasV1, type ManagedMachineActionIdV1, type ManagedMachineActionOutputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { managedMachineSetupHasWorkV1 } from '@happier-dev/cli-common/machines/managed/presetAcquire';
+import { sealManagedOneOffSetupContentV1 } from '@happier-dev/protocol/machines/managed/managedOneOffSetupContentV1';
+import { unwrapManagedMachineReadV1, isManagedPresetAcquireInputV1, ManagedAcquireInputV1Schema, ManagedMachineActionIdV1Schema, ManagedMachineActionInputSchemasV1, type ManagedMachineActionIdV1, type ManagedMachineActionOutputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { createUiEphemeralRunnerAction } from './ephemeralRunnerAction';
 import { writeUiSessionStateField } from '@/sync/state/engine';
 import { admitDeclaredSessionVoicePreferenceV1, readBuiltInSessionVoiceDeclarationV1 } from '@happier-dev/protocol/sessions/instructions/sessionVoicePreferenceV1';
@@ -7788,6 +7791,30 @@ function deferActionPort<T>(create: () => T): () => T {
       ? await executor.execute(actionId, input, confirmInFlow ? bindPresentUserActionConfirmation(actionId, input, context) : context) : result;
   };
 
+  // Both the standalone Machines form and New Session use the Account Action.
+  // Seal before its confirmation digest, replay identity, or receipt sees the operand.
+  const prepareManagedOneOffSetupOperand = async (input: unknown, context: ActionExecutorContext): Promise<unknown> => {
+    if (!accountContext || context.surface !== 'ui' || !isPresentUserHostInvocation(context) || !context.actionRequestId) return input;
+    const parsed = ManagedAcquireInputV1Schema.safeParse(input);
+    if (!parsed.success || isManagedPresetAcquireInputV1(parsed.data) || parsed.data.selection.controller
+      || parsed.data.selection.attachWorkspace || parsed.data.oneOffSetupContent || parsed.data.reviewedFacts?.setup === undefined) return input;
+    const { setup, ...reviewedFacts } = parsed.data.reviewedFacts;
+    if (!managedMachineSetupHasWorkV1(setup)) return { ...parsed.data, reviewedFacts };
+    const storage = await resolveAccountScopedStorageContext(accountContext.credentials, {
+      request: accountContext.request, serverId: accountContext.serverId, signal: context.signal, usage: 'fresh-authority',
+    });
+    accountContext.assertCurrent();
+    if (storage.mode === 'plain') return input;
+    return {
+      ...parsed.data,
+      reviewedFacts,
+      oneOffSetupContent: sealManagedOneOffSetupContentV1({
+        homeId: parsed.data.selection.homeId, requestId: context.actionRequestId, setup,
+        material: storage.material, writePolicy: storage.writePolicy,
+      }),
+    };
+  };
+
   const executeAction = async (actionId: ActionId, input: unknown, context?: ActionExecutorContext, confirmInFlow = false): Promise<ActionExecuteResult> => {
     input = normalizeTerminalHomeInput(actionId, input);
     let resolved = resolveContext(context, input, actionId);
@@ -7803,6 +7830,7 @@ function deferActionPort<T>(create: () => T): () => T {
           runtimeAccountId: resolved.runtimeAccountId ?? resolved.expectedAccountId },
         execute: () => executor.executeAdmittedClientAction(actionId, input, resolved) });
     }
+    if (actionId === MANAGED_ACQUIRE_ACTION_ID_V1) input = await prepareManagedOneOffSetupOperand(input, resolved);
     const targeted = await resolveWorkflowStartTarget(actionId, input, resolved);
     if ('ok' in targeted) return targeted;
     resolved = targeted;
@@ -7887,6 +7915,7 @@ function deferActionPort<T>(create: () => T): () => T {
           readAccountSettingsSnapshot);
         if (unavailable) return { kind: 'settled', result: unavailable };
       }
+      if (actionId === MANAGED_ACQUIRE_ACTION_ID_V1) input = await prepareManagedOneOffSetupOperand(input, resolved);
       const targeted = await resolveWorkflowStartTarget(actionId, input, resolved);
       if ('ok' in targeted) return { kind: 'settled', result: project(targeted) };
       resolved = targeted;
@@ -8837,6 +8866,18 @@ function executeManagedNativeActionWithApprovalObservation(params: Readonly<{
   });
 }
 
+/** Reject an ambiguous setup operand before Account or controller routing can prepare an approval. */
+function readManagedOneOffSetupInputFailure(actionId: ActionId, input: unknown): ActionExecuteFailure | null {
+  if (actionId !== MANAGED_ACQUIRE_ACTION_ID_V1 || !isRecord(input) || input.oneOffSetupContent === undefined) return null;
+  const parsed = ManagedAcquireInputV1Schema.safeParse(input);
+  if (!parsed.success) return actionInputValidationFailure(parsed.error);
+  if (isManagedPresetAcquireInputV1(parsed.data) || parsed.data.selection.controller
+    || parsed.data.selection.attachWorkspace || parsed.data.reviewedFacts?.setup !== undefined) {
+    return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters', effectAttempted: false };
+  }
+  return null;
+}
+
 export function createDefaultActionExecutor(opts?: DefaultActionExecutorOptions): DefaultActionExecutor {
   const local = readPreCaptureDemoExecutor(opts);
   if (local) return local;
@@ -8925,6 +8966,8 @@ export function createDefaultActionExecutor(opts?: DefaultActionExecutorOptions)
     return result;
   };
   const executeAction = async (actionId: ActionId, input: unknown, context?: UiActionExecutorContext, confirmInFlow = false): Promise<ActionExecuteResult> => {
+    const setupFailure = readManagedOneOffSetupInputFailure(actionId, input);
+    if (setupFailure) return setupFailure;
     const authorInput = actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 ? opts?.sessionMessageAuthoringInput : undefined;
     const prepareAuthoredInput = (settings?: ActionAdmissionSettings['settings']) => {
       if (!authorInput) return { ok: true as const, input };
@@ -9023,6 +9066,8 @@ export function createDefaultActionExecutor(opts?: DefaultActionExecutorOptions)
     execute: executeAction,
     executeConfirmed: (actionId, input, context) => executeAction(actionId, input, context, true),
     prepare: async (actionId, input, context, options) => {
+      const setupFailure = readManagedOneOffSetupInputFailure(actionId, input);
+      if (setupFailure) return { kind: 'settled', result: setupFailure };
       const { openRoute, archiveOperation, reviewedManagedMachine, voiceSpeechSource, ...actionContext } = context ?? {};
       const custodyFailure = opts?.filesystemActionDelivery?.actionId === actionId ? null : resolveUiFilesystemTransferCustodyFailure(actionId, input);
       if (custodyFailure) return { kind: 'settled', result: custodyFailure };

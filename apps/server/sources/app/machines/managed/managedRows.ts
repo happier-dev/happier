@@ -21,6 +21,7 @@ import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSch
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { ManagedCreationScopeRetentionV1Schema, ManagedHostedLifecycleV1Schema, createManagedMachineV1Schema, RetainedManagedLaunchSnapshotV1Schema, type ManagedMachineV1, type ValidatedLaunchSnapshotV1, type RetainedManagedLaunchSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { ManagedAdmissionComputeInputV1Schema, ManagedAdmissionPresetContentV1Schema, ManagedControllerCurrentnessV1Schema, ManagedControlAdmissionInputV1Schema, isManagedPresetAcquireInputV1, type ManagedControllerCurrentnessV1, type ManagedAdmissionInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import type { MachineSetupV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
 import { ManagedMachinePresetLaunchNameOverrideV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { ManagedBrokerRentalAnswerV1Schema, ManagedForegroundPairingV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedNativeResourceIdentityCommitmentV1Schema } from '@happier-dev/protocol/machines/managed/nativeResourceIdentityCommitmentV1';
@@ -345,12 +346,26 @@ export function readManagedOpaquePresetContentOverride(row: Pick<StoredManagedMa
     return 'presetContentOverride' in input ? input.presetContentOverride : undefined;
 }
 
+/** Plain controllerless setup lives in the row's canonical reviewed facts. */
+function projectManagedOneOffSetupIdentity(input: NonNullable<StoredManagedAdmission['computeInput']>): NonNullable<StoredManagedAdmission['computeInput']> {
+    if (input.selection.kind !== 'one-off' || input.selection.controller || input.reviewedFacts?.setup === undefined) return input;
+    const { setup: _setup, ...reviewedFacts } = input.reviewedFacts;
+    return { ...input, reviewedFacts };
+}
+
 /** Optional replacement content is carried separately from the admitted request identity. */
 export function projectManagedAcquisitionComputeInput(input: ManagedAdmissionInputV1['input']): NonNullable<StoredManagedAdmission['computeInput']> {
-    if (!isManagedPresetAcquireInputV1(input)) return input;
+    if (!isManagedPresetAcquireInputV1(input)) return projectManagedOneOffSetupIdentity(input);
     // A replay returns the first retained ciphertext even when a retry carries another one.
     const { presetContentOverride: _override, keepReady: _admissionOnly, ...computeInput } = input;
     return computeInput;
+}
+
+export function projectManagedAcquisitionComputeIdentity(input: NonNullable<StoredManagedAdmission['computeInput']>) {
+    const computeInput = projectManagedOneOffSetupIdentity(input);
+    if (!('oneOffSetupContent' in computeInput) || computeInput.oneOffSetupContent === undefined) return computeInput;
+    // The guest uses the first retained recipe. A newly sealed copy has the same replay identity.
+    return { ...computeInput, oneOffSetupContent: true };
 }
 
 export function readManagedAcquisitionIdentity(value: unknown) {
@@ -363,7 +378,7 @@ export function readManagedAcquisitionIdentity(value: unknown) {
     // signed request digest binds those bytes; replay identity is structural.
     return { computeInput: computeInput?.selection.kind === 'preset'
         ? createStoredReadSchema(StoredManagedOpaquePresetComputeInputSchema).parse(computeInput)
-        : computeInput, continuation, ...(acquisitionMode ? { acquisitionMode } : {}), ...(reuseIdle ? { reuseIdle } : {}) };
+        : computeInput && projectManagedAcquisitionComputeIdentity(computeInput), continuation, ...(acquisitionMode ? { acquisitionMode } : {}), ...(reuseIdle ? { reuseIdle } : {}) };
 }
 
 /** A pending pre-review one-off cannot resume enrollment under an inferred identity. */
@@ -1004,7 +1019,9 @@ export function readManagedCreationSetup(row: StoredManagedMachine): Readonly<{
     state: NonNullable<ManagedMachineV1['machineSetup']>['state'] | undefined;
     runnable: boolean;
     preset: Readonly<{ id: string; revision: number; setupRevision?: number; contentEncryptionMode: 'plain' | 'e2ee' }> | undefined;
+    oneOff: Readonly<{ requestId: string; setupContent: { t: 'plain'; v: MachineSetupV1 } | { t: 'encrypted'; c: string } }> | undefined;
 }> {
+    const admission = readManagedAdmissionState(row.admittedInput);
     const machine = projectManagedMachine(row);
     const opaque = isStoredOpaquePresetMachine(row);
     const state = machine.machineSetup?.state;
@@ -1012,10 +1029,20 @@ export function readManagedCreationSetup(row: StoredManagedMachine): Readonly<{
     const preset = machine.preset && recorded ? { id: machine.preset.id, revision: machine.preset.revision,
         ...(machine.preset.setupRevision === undefined ? {} : { setupRevision: machine.preset.setupRevision }),
         contentEncryptionMode: machine.preset.contentEncryptionMode } : undefined;
-    const digest = readManagedAcquisitionDigest(readManagedAdmissionState(row.admittedInput));
+    const computeInput = admission.computeInput;
+    // A controllerless one-off retains progress separately from the reviewed content.
+    const plainSetup = 'reviewedFacts' in machine ? machine.reviewedFacts?.setup : undefined;
+    const oneOffSetup = row.presetId === null && row.controllerMachineId === null && state !== undefined
+        && computeInput?.selection.kind === 'one-off'
+        ? ('oneOffSetupContent' in computeInput ? computeInput.oneOffSetupContent : undefined)
+            ?? (plainSetup ? { t: 'plain' as const, v: plainSetup } : undefined)
+        : undefined;
+    const oneOff = oneOffSetup && { requestId: row.admittedActionRequestId, setupContent: oneOffSetup };
+    const digest = readManagedAcquisitionDigest(admission);
     // A computer its Home created retains its acquisition digest in hex; signed continuations carry these bytes in base64url.
     return { requestEnvelopeDigest: digest && /^[0-9a-f]{64}$/u.test(digest) ? Buffer.from(digest, 'hex').toString('base64url') : digest, state,
-        runnable: recorded && state !== 'succeeded' && state !== 'skipped' && !isHostedBootstrapLoginRetirement(machine.machineSetup), preset };
+        runnable: recorded && state !== 'succeeded' && state !== 'skipped' && !isHostedBootstrapLoginRetirement(machine.machineSetup),
+        preset, oneOff };
 }
 
 type ManagedPublicationRoles = Awaited<ReturnType<typeof resolveEffectiveMachineAccessForMachinesInTx>>;

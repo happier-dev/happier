@@ -57,6 +57,31 @@ describe('Home-created computer reads the retained Plain start', () => {
         } };
     }
 
+    it('returns the bound App preset request to its enrolled daemon through the existing creation read', async () => {
+        const { ask, launch, managed, preset } = await fixture();
+        await db.managedMachine.update({ where: { id: managed.id }, data: {
+            admittedInput: {
+                enrollmentAccountId: managed.custodianAccountId,
+                computeInput: { selection: { kind: 'preset', homeId: managed.homeId, id: managed.presetId, revision: 1 } },
+                requestEnvelopeDigest: 'app-preset-request',
+                continuation: null,
+            },
+            presetRevision: 1,
+            retention: { kind: 'until-delete' },
+            launch: { ...launch, content: { t: 'plain', v: {
+                ...preset, setup: { scripts: [{ body: 'echo preset-ready', affects: 'none' }] },
+            } } },
+        } });
+        await withAuthenticatedTestApp(registerManagedMachineRoutes, async app => {
+            const response = await captureSqlTelemetry(() => app.inject(ask));
+            expect(response.result.statusCode).toBe(200);
+            expect(response.result.json()).toEqual({
+                creation: { managedId: managed.id, requestId: managed.admittedActionRequestId },
+            });
+            expect(response.summary).toMatchObject({ ormCount: 1, txCount: 0 });
+        });
+    });
+
     it('serves the same authored Windows operand with and without a retained preset choice', async () => {
         const { agentStart, ask, launch, managed, preset } = await fixture();
         const creation = { managedId: managed.id, requestId: managed.admittedActionRequestId, agentStart };

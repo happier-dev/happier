@@ -1,5 +1,7 @@
 import { installationRecipientAnswerFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
+import { readExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { sealMachineInstallationKeySelfBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { isManagedOpaquePresetReadV1, ManagedAcquireInputV1Schema, ManagedControlAdmissionInputV1Schema,
     ManagedControllerReportV1Schema, ManagedControllerResizeReportV1Schema,
@@ -19,6 +21,8 @@ import { HomeSessionDefaultsProjectionV1Schema } from '@happier-dev/protocol/hom
 import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
+import { getRandomBytes } from '@/platform/cryptoRandom';
+import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import nacl from 'tweetnacl';
 import { createHydratedPlainMachineFixture, createMachineReadBatchResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
@@ -100,11 +104,16 @@ afterEach(async () => {
     vi.restoreAllMocks();
 });
 
-export function registerManagedAccountHostTests(host: 'native' | 'browser') {
+type ReplayHome = (body: unknown) => Promise<Response>;
+
+export function registerManagedAccountHostTests(host: 'native' | 'browser',
+    openReplayHome?: (target: Readonly<{ homeId: string; accountId: string }>) => Promise<ReplayHome>) {
 const cases: ReadonlyArray<[string, boolean, 'machines.managed.delete' | 'machines.managed.cancel' | null, boolean, boolean, boolean, boolean, ('bound' | 'unknown')?]> = host === 'native' ? [
     ['native', false, null, false, false, false, false],
     ['native refused roles seed', false, null, false, false, false, false],
     ['native E2EE one-off', false, null, false, false, false, false],
+    ['native E2EE one-off refuses unsealed authored setup', false, null, false, false, false, false],
+    ['native E2EE one-off with authored setup', true, null, false, false, false, false],
     ['native opaque E2EE preset', false, null, false, false, true, false],
     ['native opaque E2EE preset with authored setup', true, null, false, false, true, false],
     ['native Home payload one-off', false, null, false, false, false, false],
@@ -119,6 +128,7 @@ const cases: ReadonlyArray<[string, boolean, 'machines.managed.delete' | 'machin
     ['native reconnected delete Plain preset', false, 'machines.managed.delete', true, false, true, false],
 ] : [
     ['browser', true, null, false, false, false, false],
+    ['browser Plain one-off with authored setup', true, null, false, false, false, false],
     ['browser opaque Plain preset', true, null, false, false, true, false],
     ['browser opaque Plain preset with authored setup', true, null, false, false, true, false],
     ['browser Home payload export', true, null, false, false, false, false],
@@ -138,7 +148,10 @@ const cases: ReadonlyArray<[string, boolean, 'machines.managed.delete' | 'machin
     ['browser retained acquisition Delete bound', false, 'machines.managed.delete', false, false, false, false, 'bound'],
     ['browser retained acquisition Delete unknown', false, 'machines.managed.delete', false, false, false, false, 'unknown'],
 ];
-it.each(cases)('%s host carries the designed Create/Send review through the public Account path', async (label, startAgent, cleanupAction, alreadyAbsent, stoppedCleanup, opaquePreset, keylessE2ee, uncertainDelete) => {
+const selectedCases: typeof cases = openReplayHome
+    ? [['native E2EE one-off after lost admission reply with authored setup', false, null, false, false, false, false]]
+    : cases;
+it.each(selectedCases)('%s host carries the designed Create/Send review through the public Account path', async (label, startAgent, cleanupAction, alreadyAbsent, stoppedCleanup, opaquePreset, keylessE2ee, uncertainDelete) => {
     const homePayload = label.includes('Home payload');
     const exportedHomePayload = label.includes('Home payload export');
     const homePayloadArchive = { target: { os: 'linux' as const, arch: 'x64' as const },
@@ -150,11 +163,15 @@ it.each(cases)('%s host carries the designed Create/Send review through the publ
     const delegatedPolicy = label.includes('delegated policy');
     const refusedRoles = label.includes('refused roles seed');
     const plainPreset = label.includes('Plain preset');
-    const authoredSetup = label.endsWith('with authored setup');
+    const authoredSetup = (label.endsWith('with authored setup') || label.endsWith('refuses unsealed authored setup'));
+    let enrolledContextReads = 0;
+    let observedSetupWait: (() => void) | undefined;
     const reconnectedDelete = label.includes('reconnected delete');
     const brokerPreset = label === 'native opaque E2EE preset';
     const presetMode = plainPreset ? 'plain' as const : 'e2ee' as const;
-    const e2eeAccount = opaquePreset && !plainPreset || label === 'native E2EE one-off';
+    const e2eeAccount = opaquePreset && !plainPreset || label.startsWith('native E2EE one-off');
+    const oneOffAuthoredSetup = authoredSetup && !opaquePreset;
+    const authoredScript = 'printf w42-one-off-only > first-session-marker';
     if (host === 'native') vi.stubGlobal('__TAURI_INTERNALS__', { invoke: () => null });
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
     const { bindPresentUserActionConfirmation } = await import('@/sync/ops/actions/presentUserConfirmation');
@@ -175,6 +192,10 @@ it.each(cases)('%s host carries the designed Create/Send review through the publ
     const encryption = e2eeAccount ? await createEncryptionFromAuthCredentials(e2eeCredentials) : null;
     const serverUrl = 'https://native-managed-account.test';
     const homeId = 'srv_native_managed_account';
+    const lostAdmissionReply = label.includes('lost admission reply');
+    const droppedAdmissionReply = new TypeError('Home admitted the creation but its reply was lost');
+    let replayHomeFailure: unknown;
+    let replayHome: ReplayHome | undefined;
     const sealingCurrentness = e2eeAccount ? await createSealingLegacyAccountEncryptionCurrentnessFixture({ accountId, homeId,
         secret: decodeBase64(e2eeCredentials.secret, 'base64url') }) : null;
     const serverId = await homes.addHome({ name: 'Native managed', serverUrl, accountId, credentials, serverIdentityId: homeId,
@@ -251,7 +272,8 @@ it.each(cases)('%s host carries the designed Create/Send review through the publ
     const retention = { kind: 'until-delete' as const };
     const enrollmentIdentity = { kind: 'guestProcess' as const, role: 'sandbox' as const };
     const reviewedFacts = ManagedConfigurationFactsV1Schema.parse({ launch, provisioner, retention, retentionCapabilities: provisioner.retention,
-        billing: provisioner.billing, optionStatus: 'current', prerequisites: [], wakeOnAcceptedMessage: false });
+        billing: provisioner.billing, optionStatus: 'current', prerequisites: [], wakeOnAcceptedMessage: false,
+        ...(oneOffAuthoredSetup ? { setup: { scripts: [{ body: authoredScript }] } } : {}) });
     const privatePresetName = 'Private opaque preset';
     const privateLaunchName = 'Private opaque base launch';
     const privateOverrideName = 'Private opaque machine name';
@@ -301,8 +323,17 @@ it.each(cases)('%s host carries the designed Create/Send review through the publ
             expect(input).toMatchObject({ machineId: 'joined', policy: { active: ['sessions'] } });
             return { status: 'applied', policy: { active: ['sessions'] }, metadataVersion: 1 };
         } });
-    const guest = guestRoles.machine;
-    const installationPublicKey = encodeBase64(nacl.sign.keyPair.fromSecretKey(guestRoles.installationPrivateKey).publicKey, 'base64url');
+    const guestKeys = nacl.sign.keyPair.fromSecretKey(guestRoles.installationPrivateKey);
+    const guestInstallation = installationRecipientAnswerFixture(guestKeys, guestRoles.machine.installationId!);
+    const guestContentRoot = e2eeAccount && !keylessE2ee
+        ? resolveAccountScopedCryptoMaterialFromCredentials(e2eeCredentials, true, true).contentRoot : undefined;
+    const guest = { ...guestRoles.machine, installationXWingPublicKey: guestInstallation.installationXWingPublicKey,
+        ...(guestContentRoot ? { accessClass: 'full' as const,
+            installationKeySelfBindingV1: sealMachineInstallationKeySelfBindingV1({ contentRoot: guestContentRoot, randomBytes: getRandomBytes,
+                target: { homeId, accountId, machineId: guestRoles.machine.id, installationId: guestInstallation.installationId,
+                    installationPublicKey: guestKeys.publicKey,
+                    installationXWingPublicKey: decodeBase64(guestInstallation.installationXWingPublicKey, 'base64url') } }),
+        } : {}) };
     const guestSessions = await createExternalActionAccountHttpBoundary({ serverUrl, serverIdentityId: homeId,
         accountId, machineId: guest.id,
         actionId: 'session.spawn_new', tokenEpoch: 0,
@@ -468,17 +499,19 @@ it.each(cases)('%s host carries the designed Create/Send review through the publ
                 || path === '/v1/actions/machines.roles.set/execution-authorization') {
                 const actionId = path === '/v1/actions/machines.roles.set/execution-authorization' ? 'machines.roles.set' : 'session.spawn_new';
                 const body = ExternalActionExecutionAuthorizationRequestV1Schema.parse(await new Response(init?.body).json());
+                const machineRuntimeDemand = readExternalActionMachineRuntimeDemandV1(actionId, body.envelope);
                 guestContinuation = body.managedContinuation;
                 if (actionId === 'session.spawn_new') guestStartRequestId = body.envelope.requestId;
                 if (refusedRoles && actionId === 'machines.roles.set') {
                     return Response.json({ code: 'permission_denied' }, { status: 403 });
                 }
                 return Response.json({ v: 1, token: 'guest-creation-proof',
-                    installationRecipient: installationRecipientAnswerFixture({ publicKey: installationPublicKey }, guest.installationId!), binding: {
+                    installationRecipient: guestInstallation, binding: {
                     serverIdentityId: homeId, accountId, authentication: { kind: 'account', tokenEpoch: 0 },
                     actionId, requestId: body.envelope.requestId, target: { kind: 'machine', machineId: 'joined' },
                     machineId: 'joined', installationId: guest.installationId, custodianAccountId: accountId,
                     accountEncryptionMode: encryption ? 'e2ee' : 'plain',
+                    ...(machineRuntimeDemand ? { machineRuntimeDemand } : {}),
                     requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(body.envelope),
                     managedContinuation: { ...body.managedContinuation, acquireRequestEnvelopeDigest: acquireDigest },
                 } });
@@ -503,6 +536,22 @@ it.each(cases)('%s host carries the designed Create/Send review through the publ
             if (path.endsWith('/controller/admit')) {
                 admissions++;
                 const body = await new Response(init?.body).json();
+                if (openReplayHome) {
+                    let response: Response;
+                    try {
+                        replayHome ??= await openReplayHome({ homeId, accountId });
+                        response = await replayHome(body);
+                        managed = ManagedMachineV1Schema.parse((await response.clone().json()).machine);
+                    } catch (error) {
+                        replayHomeFailure = error;
+                        throw error;
+                    }
+                    if (admissions === 1) {
+                        acquireDigest = body.requestEnvelopeDigest;
+                        throw droppedAdmissionReply;
+                    }
+                    return response;
+                }
                 admittedPresetPolicy = body.presetPolicy;
                 const admittedGuestCli = homeFeatures.capabilities.guestCli;
                 if (exportedHomePayload) {
@@ -554,11 +603,24 @@ it.each(cases)('%s host carries the designed Create/Send review through the publ
                         allocation: 'unsubmitted', creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 0 });
                     return Response.json({ machine: managed, presetContent: admittedPresetContent, presetContentOverride, replayed: false });
                 }
+                if (oneOffAuthoredSetup) {
+                    const admitted = ManagedAcquireInputV1Schema.parse(body.input);
+                    if (admitted.selection.kind !== 'one-off') throw new Error('Expected one-off admission');
+                    if (e2eeAccount) {
+                        expect(admitted).toHaveProperty('oneOffSetupContent.t', 'encrypted');
+                        expect(admitted.reviewedFacts?.setup).toBeUndefined();
+                        expect(JSON.stringify(body)).not.toContain(authoredScript);
+                    } else {
+                        expect(admitted.reviewedFacts?.setup).toEqual(reviewedFacts.setup);
+                        expect(admitted).not.toHaveProperty('oneOffSetupContent');
+                    }
+                }
                 managed = ManagedMachineV1Schema.parse({ id: 'managed-1', homeId, custodianAccountId: accountId,
                     enrollmentAccountId: accountId, enrollmentIdentity: body.input.enrollmentIdentity,
                     ...(admittedGuestCli === undefined ? {} : { guestCli: admittedGuestCli }),
                     launch: body.input.selection.launch, retention: body.input.selection.retention,
                     reviewedFacts: body.input.reviewedFacts,
+                    ...(oneOffAuthoredSetup ? { machineSetup: { setup: {}, state: 'pending' } } : {}),
                     allocation: 'unsubmitted', creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 0,
                     wakeOnAcceptedMessage: false });
                 return Response.json({ machine: managed, replayed: false });
@@ -613,11 +675,14 @@ it.each(cases)('%s host carries the designed Create/Send review through the publ
                 return Response.json({ machine: managed });
             }
             if (path.endsWith('/controller/current') || path.endsWith('/controller/enrollment-context')) return Response.json({ machine: managed });
-            if (path.endsWith('/controller/context')) return Response.json({ machine: managed,
+            if (path.endsWith('/controller/context')) {
+                if (authoredSetup && managed?.enrolledMachineId && ++enrolledContextReads === 2) observedSetupWait?.();
+                return Response.json({ machine: managed,
                 ...(exportedHomePayload ? { guestCli: { ...homeFeatures.capabilities.guestCli!, payloads: [homeRetryArchive] } } : {}),
                 ...(opaquePreset && admittedPresetContent ? { presetContent: admittedPresetContent,
                     ...(presetContentOverride === undefined ? {} : { presetContentOverride }) } : {}),
-                requestId: 'native-managed-create', enrollmentInstallation: { machineId: 'joined', ...installationRecipientAnswerFixture({ publicKey: installationPublicKey }, guest.installationId!) } });
+                requestId: 'native-managed-create', enrollmentInstallation: { machineId: 'joined', ...guestInstallation } });
+            }
             if (path === '/v1/auth/response') {
                 approvals++;
                 managed = ManagedMachineV1Schema.parse({ ...managed, enrolledMachineId: 'joined' });
@@ -849,12 +914,14 @@ it.each(cases)('%s host carries the designed Create/Send review through the publ
         let serviceInstalled = false;
         const commands = new Map<string, string>();
         let enrollmentRoles: unknown;
-        const session = { id: 'sbx_one', sourceSandboxName: 'happier-managed-1', projectId: 'prj_one', createdAt: 919,
+        const managedId = () => managed?.id ?? 'managed-1';
+        const sandboxName = () => `happier-${managedId()}`;
+        const session = { id: 'sbx_one', get sourceSandboxName() { return sandboxName(); }, projectId: 'prj_one', createdAt: 919,
             networkPolicy: { mode: 'allow-all' } };
         const snapshot = { id: 'snap_one', sourceSessionId: session.id, projectId: 'prj_one', createdAt: 1100, status: 'created' };
-        const named = () => ({ sandbox: { name: 'happier-managed-1', createdAt: 1000, currentSessionId: session.id,
+        const named = () => ({ sandbox: { name: sandboxName(), createdAt: 1000, currentSessionId: session.id,
             ...(vendorStopped ? { currentSnapshotId: snapshot.id } : {}),
-            persistent: true, status: vendorStopped ? 'stopped' : 'running', tags: { 'happier-managed-id': 'managed-1' },
+            persistent: true, status: vendorStopped ? 'stopped' : 'running', tags: { 'happier-managed-id': managedId() },
             expiresAt: Date.now() + 300000, networkPolicy: { mode: 'allow-all' } }, session });
         native.fetch.mockImplementation(async (url, init) => {
             const address = new URL(String(url));
@@ -865,7 +932,7 @@ it.each(cases)('%s host carries the designed Create/Send review through the publ
             if (path === '/v9/projects/prj_one') return Response.json({ id: 'prj_one' });
             if (path === '/v2/teams/team_one') return Response.json({ id: 'team_one', billing: { plan: 'pro' } });
             if (path === '/v4/sandboxes') { allocations++; return Response.json(named()); }
-            if (path === '/v2/sandboxes/happier-managed-1') {
+            if (path === `/v2/sandboxes/${sandboxName()}`) {
                 if (label.endsWith('authored failure')) {
                     authoredNativeFailure = new PluginError({ code: 'credential_unavailable',
                     message: 'Sign in to the selected cloud account.', remediation: { kind: 'retry' },
@@ -979,6 +1046,41 @@ it.each(cases)('%s host carries the designed Create/Send review through the publ
         const context = bindPresentUserActionConfirmation('machines.managed.acquire', input, { surface: 'ui', authority: 'present_user',
             serverId, serverIdentityId: homeId, runtimeAccountId: accountId, actionRequestId: 'native-managed-create',
             actionsSettings: ActionsSettingsV1Schema.parse({ v: 1 }) });
+        if (label.endsWith('refuses unsealed authored setup')) {
+            const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+            const { createHostReviewedChildPortV1 } = await import('@happier-dev/protocol/actions/actionExecutor');
+            const { executeUiManagedAccountAcquire } = await import('./managedMachineAccountAcquire');
+            const account = await captureLazyActionAccountContext(serverId);
+            onTestFinished(() => account.dispose());
+            const automationContext = { ...context, surface: 'agent' as const, authority: 'account_automation' as const };
+            const hostReviewedChild = createHostReviewedChildPortV1({ actionId: 'machines.managed.acquire', input,
+                context: automationContext, reviewAdmitted: true });
+            await expect(executeUiManagedAccountAcquire({ account, input, requestId: 'native-managed-create',
+                context: { ...automationContext, hostReviewedChild } })).rejects.toMatchObject({ code: 'machine_setup_content_unavailable' });
+            expect({ admissions, allocations }).toEqual({ admissions: 0, allocations: 0 });
+            return;
+        }
+        if (lostAdmissionReply) {
+            const { scopedHomeActionExecutor } = await import('@/sync/ops/actions/scopedHomeActionExecutor');
+            const execute = scopedHomeActionExecutor(lifetime.scope);
+            const replayContext = { surface: 'ui' as const, authority: 'present_user' as const,
+                serverId, expectedAccountId: accountId, actionRequestId: 'native-managed-create' };
+            const first = await execute.confirmed('machines.managed.acquire', input, replayContext);
+            expect(first).toMatchObject({ ok: false });
+            if (replayHomeFailure) throw replayHomeFailure;
+            expect(homeBoundaryFailures).toEqual([droppedAdmissionReply]);
+            expect(admissions, JSON.stringify({ first, homePaths })).toBe(1);
+            expect(managed).toMatchObject({ allocation: 'unsubmitted', machineSetup: { state: 'pending' } });
+            expect(allocations).toBe(0);
+            const firstManagedId = managed!.id;
+
+            const replayed = await execute.confirmed('machines.managed.acquire', input, replayContext);
+            if (replayHomeFailure) throw replayHomeFailure;
+            expect(replayed, JSON.stringify(replayed)).toMatchObject({ ok: true, result: { managedId: firstManagedId } });
+            expect({ admissions, allocations }).toEqual({ admissions: 2, allocations: 1 });
+            expect(homeBodies.join('\n')).not.toContain(authoredScript);
+            return;
+        }
         if (homePayload && !exportedHomePayload) {
             const refused = await executor.execute('machines.managed.acquire', input, context);
             expect({ admissions, allocations, machineRpcs, approvals }, JSON.stringify(refused)).toEqual({ admissions: 0, allocations: 0, machineRpcs: 0, approvals: 0 });
@@ -1064,7 +1166,8 @@ it.each(cases)('%s host carries the designed Create/Send review through the publ
             const { runManagedMachineCreation } = await import('@/components/settings/machines/managed/managedMachineCreation');
             let acquisition: ManagedMachineAcquisitionDraft = { requestId: 'native-managed-create', selection: input.selection };
             const progress: ManagedMachineCreationProgress[] = [];
-            const created = await runManagedMachineCreation({
+            const waitingForSetup = new Promise<void>(resolve => { observedSetupWait = resolve; });
+            const creation = runManagedMachineCreation({
                 draft: { selection: input.selection, receipt: reviewedFacts, enrollmentIdentity,
                     ...('presetContentOverride' in input ? { presetContentOverride: input.presetContentOverride } : {}) },
                 acquisition,
@@ -1073,15 +1176,29 @@ it.each(cases)('%s host carries the designed Create/Send review through the publ
                 onApprovalPending: () => { throw new Error('The designed review must answer default confirmation'); },
             });
             if (authoredSetup) {
-                expect({ admissions, allocations, guestDispatches }, JSON.stringify(created)).toEqual({ admissions: 0, allocations: 0, guestDispatches: 0 });
-                expect(managed).toBeUndefined();
-                expect(created).toMatchObject({ kind: 'failed', code: 'admission_unavailable',
-                    failureCause: { nativeErrorReason: 'app_cannot_run_creation_setup' } });
-                const { describeManagedCreationProgress } = await import('@/components/settings/machines/managed/managedCreationProgressPresentation');
-                const refusal = progress.at(-1);
-                expect(refusal?.kind).toBe('failed');
-                expect(describeManagedCreationProgress('Computer', refusal!).failureMessage).toBe(
-                    'errors.presetSetupNeedsCreatingComputer');
+                await Promise.race([waitingForSetup, creation.then(result => {
+                    throw new Error(`The App completed before the enrolled daemon reported setup: ${JSON.stringify(result)}`);
+                })]);
+                expect(managed).toMatchObject({ id: 'managed-1', enrolledMachineId: 'joined' });
+                expect({ admissions, allocations, guestDispatches }).toEqual({ admissions: 1, allocations: 1, guestDispatches: 0 });
+                managed = ManagedMachineV1Schema.parse({ ...managed, machineSetup: {
+                    ...(oneOffAuthoredSetup ? { setup: {} } : {}), state: 'succeeded',
+                } });
+                const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+                publishHomeAccountChange(serverId);
+            }
+            const created = await creation;
+            if (authoredSetup) {
+                expect(created, JSON.stringify({ outcome: created.kind, code: created.kind === 'failed' ? created.code : undefined,
+                    guestDispatches, homePaths: homePaths.slice(-12) })).toMatchObject({ kind: 'enrolled',
+                    machine: { id: 'managed-1', enrolledMachineId: 'joined' } });
+                expect(guestDispatches).toBe(1);
+                expect(homePaths.some(path => path.includes('machines.setup.plan') || path.includes('machines.setup.apply'))).toBe(false);
+                if (oneOffAuthoredSetup) {
+                    expect(created).toMatchObject({ machine: { machineSetup: { state: 'succeeded' } } });
+                    expect(homePaths).not.toContain('/v1/machines/presets/create');
+                    if (e2eeAccount) expect(homeBodies.join('\n')).not.toContain(authoredScript);
+                }
                 return;
             }
             if (label.startsWith('browser bootstrap failure recovery')) {

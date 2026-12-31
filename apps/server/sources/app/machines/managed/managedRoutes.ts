@@ -53,8 +53,8 @@ import { admitManagedAcquire, workflowRunSandboxClaimWhere } from "./managedAcqu
 import { readPluginInstallationPublisherHeaderValue } from '@/app/plugins/installations/publisherProof';
 import { DEFAULT_AUTOMATION_WORKER_PUBLISHER_DEPENDENCIES, resolveExactAutomationWorkerPublisher, resolveWorkflowAutomationWorkerPublisher } from '@/app/api/routes/automations/automationWorkerPublisher';
 import { submitManagedAcquire, reportManagedAcquire, createManagedBootstrapCredential, requireManagedEnrollmentRowInTx, admitManagedControl, submitManagedIntent, reportManagedIntent, admitManagedPolicy, prepareManagedPolicy, reportManagedStoppedObservationInTx } from "./managedMutations";
-import { ManagedControllerDeclarationError, ManagedMachineError, readManagedMachineInTx, requireCurrentManagedMachineInTx, requireCurrentManagedMachineRowInTx, projectManagedMachine, requireManagedControllerInTx, requireManagedControllerFromFacts, requireManagedHomeInTx, sameManagedInput, readManagedCurrentRequestId, readManagedSettledRebuildRequestId, isAcceptedManagedDelete, readManagedAdmissionState, readManagedController, readManagedEnrollmentAccountId, readManagedOpaquePresetContent, readManagedOpaquePresetContentOverride, projectManagedControllerAccess, inManagedMachinePublicationTx, requireReviewedManagedOneOffEnrollment, readManagedJsonEqualityOperand, type ManagedPairingBinding, type StoredManagedMachine } from "./managedRows";
-import { isHomeProvidedMachine, isHomeRunManagedMachine } from "./managedMachineProjection";
+import { ManagedControllerDeclarationError, ManagedMachineError, readManagedMachineInTx, requireCurrentManagedMachineInTx, requireCurrentManagedMachineRowInTx, projectManagedMachine, requireManagedControllerInTx, requireManagedControllerFromFacts, requireManagedHomeInTx, sameManagedInput, readManagedCurrentRequestId, readManagedSettledRebuildRequestId, isAcceptedManagedDelete, hasBoundManagedLifecycle, readManagedAdmissionState, readManagedCreationSetup, readManagedController, readManagedEnrollmentAccountId, readManagedOpaquePresetContent, readManagedOpaquePresetContentOverride, projectManagedControllerAccess, inManagedMachinePublicationTx, requireReviewedManagedOneOffEnrollment, readManagedJsonEqualityOperand, type ManagedPairingBinding, type StoredManagedMachine } from "./managedRows";
+import { isHomeProvidedMachine, isHomeRunManagedMachine, isStoredOpaquePresetMachine } from "./managedMachineProjection";
 import { getManagedMachine, getManagedMachineBatch, listManagedMachines, cancelManagedCreation, cancelManagedWaitingRun, admitsManagedTargetInTx, hasManagedRequesterRepositoryCacheInTx, readManagedPairingBinding, revokePendingManagedPairingInTx } from "./managedRead";
 import { readHostedForegroundPairingManagedId } from "./hostedForegroundPairing";
 import { readScheduledManagedCreationRunInTx, scheduledManagedCreationRunWhere } from './managedCreationBirth';
@@ -62,7 +62,7 @@ import { isPairingPresentUserSignIn } from "@/app/api/utils/requirePresentUser";
 import { admitManagedWakeOriginInTx, bindPresetAcquiredMachineToAutomationRunInTx, readAdmittedManagedWakeTargetsInTx, readManagedWakeTargets } from './managedWake';
 import { markPendingActivationFailed } from '@/app/session/pending/pendingMessageService';
 import { emitPendingChanged } from '@/app/session/pending/publishPendingMutation';
-import { resolveMachineSetup, reportMachineSetup, recordManagedBootstrapInstalledInTx, skipManagedMachineSetup } from './machineSetup';
+import { resolveMachineSetup, reportMachineSetup, recordManagedBootstrapInstalledInTx, settleManagedOneOffSetupBeforeApplyInTx, skipManagedMachineSetup } from './machineSetup';
 import { MANAGED_CONTROLLER_WORKSPACE_CLI_REPORT_PATH_V1, ManagedControllerWorkspaceCliReportV1Schema,
     ManagedControllerWorkspaceCliReportOutputV1Schema } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 import { readSessionTeamCredentialNativeSelectionInTx } from '@/app/teams/credentials/nativeDeliveryRead';
@@ -542,12 +542,26 @@ export function registerManagedMachineRoutes(app: Fastify, options: Readonly<{
             const readOrSettle = async (tx: Tx) => {
                 const row = await tx.managedMachine.findFirst({ where: { homeId, enrolledMachineId: machineId, custodianAccountId: request.userId,
                     controllerMachineId: null, creationState: 'active', desired: 'start', archivedAt: null } });
-                const { homeCreation } = row ? readManagedAdmissionState(row.admittedInput) : {};
-                if (!row || !homeCreation?.pending) return { creation: null };
+                if (!row) return { creation: null };
+                const { homeCreation, enrollmentAccountId, workflowRunId, continuation } = readManagedAdmissionState(row.admittedInput);
                 if (settled) {
+                    if (!homeCreation?.pending) {
+                        if (settled.errorCode && !homeCreation && enrollmentAccountId === request.userId && !workflowRunId
+                            && !continuation?.workflowRoot && hasBoundManagedLifecycle(row) && !isHomeRunManagedMachine(row)) {
+                            await settleManagedOneOffSetupBeforeApplyInTx(tx, row, { requestId: settled.requestId, errorCode: settled.errorCode });
+                        }
+                        return { creation: null };
+                    }
                     if (settled.requestId !== row.admittedActionRequestId) throw new ManagedMachineError('request_conflict');
                     await settleManagedHomeCreationInTx(tx, row.id, settled.errorCode, undefined, settled.requestId);
                     return { creation: null };
+                }
+                if (!homeCreation?.pending) {
+                    if (homeCreation || enrollmentAccountId !== request.userId || workflowRunId || continuation?.workflowRoot
+                        || !hasBoundManagedLifecycle(row) || isHomeRunManagedMachine(row)) return { creation: null };
+                    const setup = readManagedCreationSetup(row);
+                    if ((!setup.oneOff && (!setup.preset || !isStoredOpaquePresetMachine(row))) || !setup.requestEnvelopeDigest || !setup.runnable || setup.state === 'failed') return { creation: null };
+                    return { creation: { managedId: row.id, requestId: row.admittedActionRequestId } };
                 }
                 const preset = ManagedMachinePresetStoredContentV1Schema.parse(readManagedOpaquePresetContent(row).content);
                 return ManagedHomeCreationOutputV1Schema.parse({ creation: { managedId: row.id, requestId: row.admittedActionRequestId,

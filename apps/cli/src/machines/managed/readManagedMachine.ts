@@ -65,10 +65,10 @@ export async function readManagedMachine(input: ReadManagedMachineInput): Promis
 
 /** Private-fact consumers delegate the exact recipient projection to the captured Account-custody owner. */
 export async function openManagedMachineRead(input: Readonly<{
-  credentials: StoredCredentials; serverHttpBaseUrl: string; read: ManagedMachineReadV1; signal?: AbortSignal;
+  credentials: StoredCredentials; serverHttpBaseUrl: string; read: ManagedMachineReadV1; signal?: AbortSignal; requireAccountAuthorship?: boolean;
 }>): Promise<ManagedMachineFullV1> {
   return await createManagedPresetHydrator({ credentials: input.credentials, serverUrl: input.serverHttpBaseUrl })
-    .openRead(input.read, input.signal);
+    .openRead(input.read, input.signal, input.requireAccountAuthorship);
 }
 
 export async function readManagedMachineFull(input: ReadManagedMachineInput & Readonly<{

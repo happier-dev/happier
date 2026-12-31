@@ -8,9 +8,11 @@ import {
 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { projectManagedMachineSetupCreationSourcesV1 } from '@happier-dev/cli-common/machines/managed';
 import type { MachineAccessRoleV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
 import { getActivePrismaRuntime } from '@/storage/db';
+import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { resolveEffectiveMachineRoleInTx } from '@/app/machines/machineAccess';
 import { classifyMachineAvailabilityState } from '@/app/machines/machineStateGuards';
@@ -25,6 +27,7 @@ import {
     readStoredOpaquePresetLaunch,
     storeOpaquePresetLaunch,
     readManagedAdmissionState,
+    readManagedCreationSetup,
     markManagedBootstrapInstalled,
 } from './managedRows';
 
@@ -53,21 +56,32 @@ async function requireTargetInTx(tx: Tx, params: Readonly<{
     return machine;
 }
 
-function requireCreationTarget(row: StoredManagedMachine, input: MachineSetupPresetApplyInputV1 | MachineSetupReportInputV1) {
+type CreationSetupTarget = MachineSetupPresetApplyInputV1 | MachineSetupReportInputV1
+    | Readonly<{ homeId: string; machineId: string; creationRequestId: string }>;
+
+function requireCreationTarget(row: StoredManagedMachine, input: CreationSetupTarget) {
     const targetMatches = 'target' in input
         ? row.controllerMachineId === input.target.controller.machineId
             && row.controllerInstallationId === input.target.controller.installationId
             && readManagedAdmissionState(row.admittedInput).acquisitionMode === 'resource-bound'
         : row.enrolledMachineId === input.machineId;
-    if (row.homeId !== input.homeId || !targetMatches
-        || row.presetId !== input.presetId || row.presetRevision !== input.presetRevision
+    const originMatches = 'creationRequestId' in input
+        ? row.presetId === null && row.controllerMachineId === null && row.admittedActionRequestId === input.creationRequestId
+        : row.presetId === input.presetId && row.presetRevision === input.presetRevision;
+    if (row.homeId !== input.homeId || !targetMatches || !originMatches
         || row.creationState !== 'active' || row.archivedAt !== null || row.allocation !== 'bound'
         || row.desired === 'delete') throw new ManagedMachineError('intent_changed');
 }
 
-function requireCreationSetup(row: StoredManagedMachine, input: MachineSetupPresetApplyInputV1 | MachineSetupReportInputV1) {
+function requireCreationSetup(row: StoredManagedMachine, input: CreationSetupTarget) {
     requireCreationTarget(row, input);
+    if ('creationRequestId' in input && !readManagedCreationSetup(row).oneOff) throw new ManagedMachineError('intent_changed');
     return readSetup(row);
+}
+
+function requireOneOffSetupCustody(row: StoredManagedMachine, actorAccountId: string, custodianAccountId: string): void {
+    if (actorAccountId !== custodianAccountId || row.custodianAccountId !== custodianAccountId
+        || readManagedEnrollmentAccountId(row) !== custodianAccountId) throw new ManagedMachineError('permission_denied');
 }
 
 /** Opaque preset setup keeps only lifecycle state; its setup recipe is daemon-private content. */
@@ -163,6 +177,20 @@ export async function resolveMachineSetup(params: Readonly<{
         }
         const row = await tx.managedMachine.findUnique({ where: { enrolledMachineId: input.machineId } });
         if (params.creationManagedId && row?.id !== params.creationManagedId) throw new ManagedMachineError('resource_mismatch');
+        if (params.creationManagedId && row !== null && row.presetId === null) {
+            requireOneOffSetupCustody(row, params.actorAccountId, target.accountId);
+            const sources = projectManagedMachineSetupCreationSourcesV1({ oneOff: true });
+            if ('purpose' in input || !sameStrictJsonValue(input.sources, sources)) throw new ManagedMachineError('intent_changed');
+            requireCreationTarget(row, { homeId: input.homeId, machineId: input.machineId, creationRequestId: row.admittedActionRequestId });
+            const creation = readManagedCreationSetup(row);
+            if (!creation.oneOff || creation.state === 'skipped') throw new ManagedMachineError('intent_changed');
+            const account = await tx.account.findUnique({ where: { id: target.accountId }, select: { encryptionMode: true } });
+            const mode = account && resolveEffectiveAccountEncryptionModeFromAccountRow(account);
+            if (mode?.status !== 'ready' || (mode.mode === 'plain') !== (creation.oneOff.setupContent.t === 'plain')) {
+                throw new ManagedMachineError('account_mode_mismatch');
+            }
+            return { sources, creation: { managedId: row.id, ...creation.oneOff } };
+        }
         if (row !== null && isStoredOpaquePresetMachine(row)) {
             const match = (source: MachineSetupSourceApplyEntryV1): source is MachineSetupOpaquePresetSourceV1 => source.kind === 'accountPresetOpaque'
                 && source.presetId === row.presetId && source.presetRevision === row.presetRevision;
@@ -246,6 +274,25 @@ export async function recordManagedBootstrapInstalledInTx(tx: Tx, row: StoredMan
     return current;
 }
 
+/** A guest can fail before it admits Apply, including when it cannot open the recipe. */
+export async function settleManagedOneOffSetupBeforeApplyInTx(tx: Tx, row: StoredManagedMachine, input: Readonly<{
+    requestId: string; errorCode: string;
+}>): Promise<void> {
+    const creation = readManagedCreationSetup(row);
+    if (!creation.oneOff || !row.enrolledMachineId) return;
+    if (creation.oneOff.requestId !== input.requestId) throw new ManagedMachineError('request_conflict');
+    requireOneOffSetupCustody(row, row.custodianAccountId, row.custodianAccountId);
+    if (creation.state !== 'pending') return;
+    const setup = readSetup(row);
+    if (setup.operation) return;
+    const changed = await tx.managedMachine.updateMany({ where: { id: row.id, homeId: row.homeId,
+        enrolledMachineId: row.enrolledMachineId, admittedActionRequestId: input.requestId,
+        creationState: 'active', archivedAt: null, allocation: 'bound', desired: 'start',
+        machineSetup: { equals: storedSetupEquality(row) },
+    }, data: { machineSetup: { ...setup, state: 'failed', errorCode: input.errorCode, settledAtMs: Date.now() } } });
+    if (changed.count === 1) await invalidateManagedMachineInTx(tx, row);
+}
+
 /** Reports change the exact admitted target's creation stage and current operation. */
 export async function reportMachineSetup(params: Readonly<{
     actorAccountId: string; custodianAccountId: string; input: MachineSetupReportInputV1;
@@ -268,6 +315,10 @@ export async function reportMachineSetup(params: Readonly<{
             requireCreationTarget(row, input);
             const current = await recordManagedBootstrapInstalledInTx(tx, row);
             return { machine: await projectManagedMachineForActorInTx(tx, current, params.actorAccountId) };
+        }
+        if ('creationRequestId' in input) {
+            if (!params.creationManagedId) throw new ManagedMachineError('permission_denied');
+            requireOneOffSetupCustody(row, params.actorAccountId, params.custodianAccountId);
         }
         const opaque = isStoredOpaquePresetMachine(row);
         const setup = opaque ? requireOpaqueCreationSetup(row, input) : requireCreationSetup(row, input);
@@ -319,29 +370,21 @@ export async function skipManagedMachineSetup(params: Readonly<{
         if (await readCurrentServerIdentityId(process.env, tx) !== input.homeId) throw new ManagedMachineError('permission_denied');
         const row = await readManagedMachineInTx(tx, input);
         await requireManagedCreationAccessInTx(tx, row, params.actorAccountId);
-        if (row.intentRevision !== input.expectedIntentRevision || !row.enrolledMachineId || !row.presetId || row.presetRevision === null) {
+        if (row.intentRevision !== input.expectedIntentRevision || !row.enrolledMachineId) {
             throw new ManagedMachineError('intent_changed');
         }
-        if (isStoredOpaquePresetMachine(row)) {
-            const setup = requireOpaqueCreationSetup(row, { homeId: row.homeId, machineId: row.enrolledMachineId,
-                presetId: row.presetId, presetRevision: row.presetRevision });
-            if (setup.state === 'skipped') return projectManagedMachineReadForActorInTx(tx, row, params.actorAccountId);
-            if (setup.state === 'succeeded' || setup.state === 'running') throw new ManagedMachineError('intent_changed');
-            const changed = await tx.managedMachine.updateMany({ where: { id: row.id, intentRevision: row.intentRevision,
-                creationState: 'active', archivedAt: null, desired: { not: 'delete' }, machineSetup: { equals: storedSetupEquality(row) } },
-                data: { machineSetup: { state: 'skipped', ...(setup.operation ? { operation: setup.operation } : {}) } } });
-            if (changed.count !== 1) throw new ManagedMachineError('intent_changed');
-            const current = await tx.managedMachine.findUniqueOrThrow({ where: { id: row.id } });
-            await invalidateManagedMachineInTx(tx, current);
-            return projectManagedMachineReadForActorInTx(tx, current, params.actorAccountId);
-        }
-        const setup = requireCreationSetup(row, { homeId: row.homeId, machineId: row.enrolledMachineId,
-            presetId: row.presetId, presetRevision: row.presetRevision });
+        const target = { homeId: row.homeId, machineId: row.enrolledMachineId };
+        const preset = row.presetId && row.presetRevision !== null
+            ? { ...target, presetId: row.presetId, presetRevision: row.presetRevision } : undefined;
+        const setup = preset && isStoredOpaquePresetMachine(row)
+            ? requireOpaqueCreationSetup(row, preset)
+            : requireCreationSetup(row, preset ?? { ...target, creationRequestId: row.admittedActionRequestId });
         if (setup.state === 'skipped') return projectManagedMachineReadForActorInTx(tx, row, params.actorAccountId);
         if (setup.state === 'succeeded' || setup.state === 'running') throw new ManagedMachineError('intent_changed');
         const changed = await tx.managedMachine.updateMany({ where: { id: row.id, intentRevision: row.intentRevision,
-            creationState: 'active', archivedAt: null, desired: { not: 'delete' }, machineSetup: { equals: readManagedJsonEqualityOperand(row.machineSetup) } },
-            data: { machineSetup: { setup: setup.setup, state: 'skipped', ...(setup.operation ? { operation: setup.operation } : {}) } } });
+            creationState: 'active', archivedAt: null, desired: { not: 'delete' }, machineSetup: { equals: storedSetupEquality(row) } },
+            data: { machineSetup: { state: 'skipped', ...('setup' in setup ? { setup: setup.setup } : {}),
+                ...(setup.operation ? { operation: setup.operation } : {}) } } });
         if (changed.count !== 1) throw new ManagedMachineError('intent_changed');
         const current = await tx.managedMachine.findUniqueOrThrow({ where: { id: row.id } });
         await invalidateManagedMachineInTx(tx, current);

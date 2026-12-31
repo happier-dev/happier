@@ -32,7 +32,7 @@ type HomeCreationHost = Pick<Parameters<typeof finishOwnCreationSetup>[0], 'cred
  * Run has the id of the press as well, so an App that is still open joins it.
  */
 export async function finishHomeCreation(input: HomeCreationHost & Readonly<{
-  finishSetup(requestId: string): Promise<ActionExecuteFailure | null>;
+  finishSetup(requestId: string): ReturnType<typeof finishOwnCreationSetup>;
 }>): Promise<void> {
   const { credentials, serverHttpBaseUrl, homeId, machineId, signal, isCurrent } = input;
   const post = async (settled?: Readonly<{ requestId: string; errorCode?: string }>) => {
@@ -44,8 +44,16 @@ export async function finishHomeCreation(input: HomeCreationHost & Readonly<{
   const creation = await post();
   if (!creation) return;
   const { managedId, requestId, agentStart, projectFiles } = creation;
-  let failure = await input.finishSetup(requestId);
+  const setup = await input.finishSetup(requestId);
   signal.throwIfAborted();
+  let { failure } = setup;
+  if (!setup.homeCreation && !agentStart) {
+    if (failure && isActionOutcomeUnknownErrorCodeV1(failure.errorCode)) {
+      throw Object.assign(new Error(failure.errorCode), { code: failure.errorCode });
+    }
+    if (failure) await post({ requestId, errorCode: failure.errorCode });
+    return;
+  }
   const runStart = readManagedAcquireRunStartV1(agentStart);
   if (!failure && runStart) failure = await refuseEncryptedAccount(input);
   if (!failure && runStart) {

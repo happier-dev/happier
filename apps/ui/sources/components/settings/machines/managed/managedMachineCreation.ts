@@ -36,7 +36,7 @@ import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServe
 import { readObservedMachineDaemonStateVersion } from '@/sync/domains/machines/resolveServerScopedMachines';
 import { storage } from '@/sync/domains/state/storage';
 import type { Machine } from '@/sync/domains/state/storageTypes';
-import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { watchManagedMachineChanges } from '@/sync/domains/machines/watchManagedMachineChanges';
 import { createFrontDoorActionExecute, type FrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { waitForUiBrokerRentalEnrollment } from '@/sync/api/machines/brokerRentalAccountEnrollment';
 import { captureActionAccountTransport, captureLazyActionAccountContext, withActionAccountRequestSignal } from '@/sync/ops/actions/actionAccountContext';
@@ -53,7 +53,7 @@ import { buildManagedInstallationRetryInput, canRetryManagedInstallation, manage
 import { buildManagedMachineDeleteInput, isManagedMachineGone, qualifyManagedMachineDeleteReview, readManagedMachineDeleteRefusal, readManagedMachineDeleteSubject, sendAnsweredManagedMachineDelete } from '@/components/settings/machines/managed/managedMachineDeleteReview';
 import { supportedMachineRetentionEffectsV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import { readStartsWithoutAccountKey } from './cloudMachineDefaultAccess';
-import { prepareMachineSetupPresetApplyInput } from './machineSetupApply';
+import { prepareMachineSetupPresetApplyInput, prepareManagedOneOffSetupRetry } from './machineSetupApply';
 import type { ForegroundManagedCreationSetup, UiActionSentRequest } from '@/sync/api/externalActionAccountTransport';
 import { managedMachineOperationMatchesResource, readManagedInstallationPromptSnapshot, readManagedMachineBootstrapObservation } from '@/sync/domains/actionOperations/managedMachineOperation';
 import { answerManagedCreationEstablish, answerManagedCreationPrompt } from './managedCreationPrompt';
@@ -479,12 +479,12 @@ async function continueManagedMachineCreation(input: ManagedMachineCreationRun |
     let controller = acquisition.managedId && input.workflowComputerStart ? undefined
         : deferredAuthorPreset ? draft.presetOrigin.controller : draft?.receipt.controller;
     /** Everything sent here follows a press, and that press is the answer to an "Ask". */
-    const executeConfirmed = async (actionId: ManagedMachineActionIdV1 | 'machines.managed.bootstrap.respond' | 'action.operations.cancel', actionInput: unknown, nativeTarget?: string, actionRequestId?: string) =>
+    const executeConfirmed = async (actionId: ManagedMachineActionIdV1 | 'machines.managed.bootstrap.respond' | 'action.operations.cancel', actionInput: unknown, nativeTarget?: string, actionRequestId?: string, actionContext: ActionExecutorContext = context) =>
         awaitActionApprovalResult<unknown, { kind: 'completed'; value: unknown } | { kind: 'failed'; code: string; failure?: ActionExecuteFailure }>({
             signal: input.signal,
             execute: async callbacks => {
                 const result = await execute.confirmed(actionId, actionInput, {
-                    ...context, ...(nativeTarget ? { executionRunTargetMachineId: nativeTarget } : {}), ...(actionRequestId ? { actionRequestId } : {}),
+                    ...actionContext, ...(nativeTarget ? { executionRunTargetMachineId: nativeTarget } : {}), ...(actionRequestId ? { actionRequestId } : {}),
                 });
                 const outcome = classifyHomeActionOutcome(result);
                 if (outcome.kind === 'failed') return { kind: 'failed' as const, code: homeDomainFailureCode(outcome.failure),
@@ -543,52 +543,45 @@ async function continueManagedMachineCreation(input: ManagedMachineCreationRun |
         progress: (row: ManagedMachineReadSnapshotV1) => ManagedMachineCreationProgress,
         answerPairing?: typeof answerForegroundPairing,
         handsBackWhenReady?: (row: ManagedMachineReadSnapshotV1) => boolean): Promise<ManagedMachineReadSnapshotV1 | null> => {
-        const { id } = row;
-        let observedMachineId: string | undefined;
-        let guest: ReturnType<typeof observeServerScopedMachine> | undefined;
-        const daemonReady = () => {
-            const machine = guest?.read();
-            return machine != null && isMachineOnline(machine) === true && readObservedMachineDaemonStateVersion(machine) > 0;
-        };
-        const followGuest = () => {
-            const machineId = handsBackWhenReady?.(row) ? row.enrolledMachineId : undefined;
-            if (observedMachineId === machineId) return;
-            guest?.stop();
-            observedMachineId = machineId;
-            guest = machineId ? observeServerScopedMachine(input.scope.serverId, machineId, () => {
-                if (daemonReady()) changed();
-            }) : undefined;
-        };
-        let changed = () => {};
-        const unsubscribe = subscribeHomeAccountChange(event => {
-            if (event.managedMachineChangedIds ? event.managedMachineChangedIds.includes(id) : event.managedMachineInventoryAffect !== false) changed();
-        }, { serverIds: [input.scope.serverId] });
-        const retired = () => changed();
-        input.signal.addEventListener('abort', retired, { once: true });
-        try {
-            followGuest();
-            while (works(row) && !daemonReady()) {
-                // Listening starts before the read, so a change between the two is not missed.
-                const next = new Promise<void>(resolve => { changed = resolve; });
-                input.onProgress(progress(row));
-                let pairing: ManagedForegroundPairingV1 | undefined;
-                const latest = await read(undefined, answerPairing ? candidate => { pairing = candidate; } : undefined);
-                if (!latest) return null;
-                row = latest;
+        return await watchManagedMachineChanges({ serverId: input.scope.serverId, managedId: row.id, signal: input.signal }, async (nextChange, wake) => {
+            let observedMachineId: string | undefined;
+            let guest: ReturnType<typeof observeServerScopedMachine> | undefined;
+            const daemonReady = () => {
+                const machine = guest?.read();
+                return machine != null && isMachineOnline(machine) === true && readObservedMachineDaemonStateVersion(machine) > 0;
+            };
+            const followGuest = () => {
+                const machineId = handsBackWhenReady?.(row) ? row.enrolledMachineId : undefined;
+                if (observedMachineId === machineId) return;
+                guest?.stop();
+                observedMachineId = machineId;
+                guest = machineId ? observeServerScopedMachine(input.scope.serverId, machineId, () => {
+                    if (daemonReady()) wake();
+                }) : undefined;
+            };
+            try {
                 followGuest();
-                if (works(row) && !daemonReady()) {
-                    if (pairing) await answerPairing?.(row, pairing);
+                while (works(row) && !daemonReady()) {
+                    // Listening starts before the read, so a change between the two is not missed.
+                    const next = nextChange();
                     input.onProgress(progress(row));
-                    await next;
+                    let pairing: ManagedForegroundPairingV1 | undefined;
+                    const latest = await read(undefined, answerPairing ? candidate => { pairing = candidate; } : undefined);
+                    if (!latest) return null;
+                    row = latest;
+                    followGuest();
+                    if (works(row) && !daemonReady()) {
+                        if (pairing) await answerPairing?.(row, pairing);
+                        input.onProgress(progress(row));
+                        await next;
+                    }
+                    if (!current()) return null;
                 }
-                if (!current()) return null;
+                return row;
+            } finally {
+                guest?.stop();
             }
-            return row;
-        } finally {
-            input.signal.removeEventListener('abort', retired);
-            unsubscribe();
-            guest?.stop();
-        }
+        });
     };
     const deletes = input.reviewEnrolledDelete || input.setupRecovery === 'delete';
     const cancelByRequest = deletes && !acquisition.managedId;
@@ -975,13 +968,15 @@ async function continueManagedMachineCreation(input: ManagedMachineCreationRun |
         if (!canRecoverSetup) return fail('setup_recovery_unavailable');
         const actionId = input.setupRecovery === 'retry' ? 'machines.setup.apply' as const : 'machines.managed.setup.skip' as const;
         let actionInput: unknown = { homeId: machine.homeId, managedId: machine.id, expectedIntentRevision: machine.intentRevision };
+        let recoveryContext: ActionExecutorContext = context;
         if (input.setupRecovery === 'retry') {
-            if (!machine.preset || !machine.machineSetup) return fail('setup_recovery_unavailable');
+            if (!machine.machineSetup) return fail('setup_recovery_unavailable');
             const changed = readPickedContentRefusal(machine);
             if (changed) return fail(changed.errorCode, undefined, undefined, changed);
-            const prepared = await prepareMachineSetupPresetApplyInput({ executeAction: execute, context,
-                homeId: machine.homeId, machineId: enrolledMachineId,
-                preset: { ...machine.preset, setup: 'setup' in machine.machineSetup ? machine.machineSetup.setup : undefined }, isCurrent: current });
+            const prepared = machine.preset
+                ? await prepareMachineSetupPresetApplyInput({ executeAction: execute, context, homeId: machine.homeId, machineId: enrolledMachineId,
+                    preset: { ...machine.preset, setup: 'setup' in machine.machineSetup ? machine.machineSetup.setup : undefined }, isCurrent: current })
+                : await prepareManagedOneOffSetupRetry({ executeAction: execute, context, machine, isCurrent: current });
             if (!current()) return fail('continuation_retired');
             if (!prepared) {
                 input.onProgress({ kind: 'idle' });
@@ -989,8 +984,9 @@ async function continueManagedMachineCreation(input: ManagedMachineCreationRun |
             }
             if (!prepared.ok) return fail(homeDomainFailureCode(homeDomainFailureFromActionFailure(prepared)), undefined, undefined, prepared);
             actionInput = prepared.input;
+            if ('context' in prepared) recoveryContext = prepared.context;
         }
-        const result = await executeConfirmed(actionId, actionInput);
+        const result = await executeConfirmed(actionId, actionInput, undefined, undefined, recoveryContext);
         if (!current()) return fail('continuation_retired');
         if (result.kind === 'failed') return fail(result.code, undefined, undefined, result.failure);
         const setupResult = ManagedMachineActionOutputSchemasV1[actionId].parse(result.value);

@@ -1,4 +1,4 @@
-import { readRetainedManagedOpaqueSetupSourcesV1 } from '@happier-dev/cli-common/machines/managed';
+import { prepareManagedMachineSetupApplyInput, readRetainedManagedOpaqueSetupSourcesV1 } from '@happier-dev/cli-common/machines/managed';
 import {
     deriveMachineSetupAppChildrenV1, machineSetupSourceApplyOriginKeyV1, MachineSetupPlanResultV1Schema,
     type MachineSetupAppChildV1, type MachineSetupPlanInputV1, type MachineSetupPlanResultV1, type MachineSetupPlanUnavailableTargetV1,
@@ -9,6 +9,7 @@ import { machineSetupSourceOriginKeyV1, type MachineSetupSourceEntryV1, type Mac
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
+import type { ManagedMachineReadSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { prepareMachineSetupSourcesApplyInput, type MachineSetupAdmittedApply, type MachineSetupPreparedApply, type MachineSetupReviewTarget } from './machineSetupReview';
 import { readMachineSetupSoftwareCurrentPlan } from './machineSetupSoftware';
 import { machineSetupPresetApplySource, machineSetupPresetSource, type MachineSetupPresetInput } from './machineSetupPresetChoices';
@@ -132,6 +133,33 @@ export type MachineSetupAdmittedPresetApply = MachineSetupAdmittedApply & Readon
     retryTarget?: (machineId: string, request: MachineSetupPresetRetryContext, phase: 'beforeApply' | 'afterApply') =>
         Promise<MachineSetupAdmittedPresetApply | ActionExecuteFailure>;
 }>;
+
+/** Reviews the retained one-off on the enrolled installation and carries that same continuation into Apply. */
+export async function prepareManagedOneOffSetupRetry(params: Readonly<{
+    executeAction: ReturnType<typeof createDefaultActionExecutor>['execute'];
+    context: ActionExecutorContext;
+    machine: Pick<ManagedMachineReadSnapshotV1, 'homeId' | 'id' | 'enrolledMachineId' | 'creationRequestId' | 'intentRevision'>;
+    isCurrent(): boolean;
+}>) {
+    const { machine } = params;
+    if (!machine.enrolledMachineId || !machine.creationRequestId) {
+        return { ok: false as const, error: 'setup_recovery_unavailable', errorCode: 'setup_recovery_unavailable' };
+    }
+    const context: ActionExecutorContext = { ...params.context, invocationServices: { ...params.context.invocationServices,
+        managedContinuation: { managedId: machine.id, creationRequestId: machine.creationRequestId, expectedIntentRevision: machine.intentRevision },
+    } };
+    const input = await prepareManagedMachineSetupApplyInput({
+        target: { homeId: machine.homeId, machineId: machine.enrolledMachineId }, creation: { oneOff: true },
+        readPlan: async plan => {
+            const result = await params.executeAction('machines.setup.plan', plan, context);
+            if (!params.isCurrent()) return { ok: false, errorCode: 'continuation_retired', error: 'continuation_retired' };
+            const outcome = classifyHomeActionOutcome(result);
+            if (outcome.kind === 'completed') return { ok: true, result: outcome.result };
+            return result.ok ? { ok: false, errorCode: 'approval_required', error: 'approval_required' } : result;
+        },
+    });
+    return 'ok' in input ? input : { ok: true as const, input, context };
+}
 
 /** Review the preset once, then replace its source copy in each exact target's plan. */
 export async function prepareMachineSetupPresetApplyInput(params: MachineSetupPresetReviewRequest & Readonly<{

@@ -6,7 +6,7 @@ import { observeMachineSetupInitialPresence } from './initialPresence';
 import { homedir } from 'node:os';
 import type { ActionExecuteResult, ActionExecutorDeps } from '@happier-dev/protocol';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
-import { MachineSetupResolveResultV1Schema, MachineSetupResolvedSourceV1Schema, type MachineSetupReportInputV1,
+import { MachineSetupResolveResultV1Schema, MachineSetupResolvedSourceV1Schema, type MachineSetupReportInputV1, type MachineSetupCreationOriginV1,
   machineSetupSourceApplyOriginKeyV1,
   type MachineSetupResolvedSourceV1, type MachineSetupSourceApplyV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import type { MachineSetupNativeSshHostKeyV1 } from '@happier-dev/protocol/machines/setup/backupReceiverV1';
@@ -19,6 +19,8 @@ import { isMachineSetupRecipeItemV1, readMachineSetupAppIdentityV1 } from '@happ
 import { machineSetupSourceOriginKeyV1, mutateMachineSetupDesiredV1, reviewMachineSetupSourceChangeV1,
   MachineSetupSourceV1Schema, hasOnlyLocalSetupSources, type MachineSetupDesiredV1, type MachineSetupSourceV1 } from '@happier-dev/protocol/machines/setup/machineSetupSourcesV1';
 import type { ApiMachineClient } from '@/api/apiMachine';
+import { AccountKvJsonTransportError, resolveCliAccountContentStorageContext, withCliReadRecoveryHistory } from '@/api/client/accountKvJsonTransport';
+import { openManagedOneOffSetupContentV1 } from '@happier-dev/protocol/machines/managed/managedOneOffSetupContentV1';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -106,7 +108,7 @@ async function resolveLocalMachineSetupSources(params: Readonly<{
   retained?: ReadonlyMap<string, MachineSetupSourceV1[number]>;
   signal?: AbortSignal;
 }>): Promise<Readonly<{ sources: MachineSetupSourceV1; resolvedSources: MachineSetupResolvedSourceV1;
-  creation?: Readonly<{ managedId: string; preset: Readonly<{ id: string; revision: number }> }> }> | null> {
+  creation?: MachineSetupCreationOriginV1 }> | null> {
   const resolved = params.resolved;
   if (!resolved || !('sources' in resolved)) return null;
   const pending = params.sources.filter(source => !params.retained?.has(machineSetupSourceApplyOriginKeyV1(source)));
@@ -123,25 +125,58 @@ async function resolveLocalMachineSetupSources(params: Readonly<{
       resolvedSources: resolvedSources.data,
       ...(resolved.creation === undefined ? {} : { creation: resolved.creation }) };
   };
+  const binding = params.context.externalActionExecutionAuthorization?.binding;
+  const creation = resolved.creation;
+  if (creation && 'requestId' in creation) {
+    const continuation = binding?.managedContinuation;
+    if (!binding || !continuation || continuation.managedId !== creation.managedId || continuation.creationRequestId !== creation.requestId
+      || binding.accountId !== binding.custodianAccountId || !sameStrictJsonValue(resolved.sources, requested)) return null;
+    const content = creation.setupContent;
+    if (content.t === 'plain' && binding.accountEncryptionMode === 'plain') {
+      return finish([{ kind: 'direct', setup: content.v }]);
+    }
+    const unavailable = () => createActionExecuteFailureError({ ok: false,
+      error: 'machine_setup_content_unavailable', errorCode: 'machine_setup_content_unavailable', effectAttempted: false });
+    if (content.t !== 'encrypted' || binding.accountEncryptionMode !== 'e2ee') throw unavailable();
+    const read = { credentials: params.runtime.credentials, serverBaseUrl: params.runtime.serverHttpBaseUrl, signal: params.signal };
+    const storage = await resolveCliAccountContentStorageContext(read).catch(error => {
+      if (error instanceof AccountKvJsonTransportError && error.code === 'account_storage_currentness_unavailable') throw unavailable();
+      throw error;
+    });
+    if (storage.mode !== 'e2ee') throw unavailable();
+    const open = { homeId: binding.serverIdentityId, requestId: creation.requestId, content, material: storage.material };
+    const current = openManagedOneOffSetupContentV1(open);
+    const opened = current.status === 'opened' ? current : await withCliReadRecoveryHistory(
+      { ...read, admittedCurrentness: storage.currentness },
+      async history => openManagedOneOffSetupContentV1({ ...open, predecessorHistory: await history.read() }),
+    );
+    if (opened.status !== 'opened') throw unavailable();
+    return finish([{ kind: 'direct', setup: opened.setup }]);
+  }
   if (hasOnlyLocalSetupSources(pending)) {
     if (!sameStrictJsonValue(resolved.sources, requested)) return null;
     return finish(pending);
   }
+  const requireAccountAuthorship = binding?.managedContinuation !== undefined && !binding.managedContinuation.controller
+    && binding.accountEncryptionMode === 'e2ee' && params.context.authority === 'account_automation';
+  if (requireAccountAuthorship && (binding.accountId !== binding.custodianAccountId
+    || binding.accountId !== readAccountIdFromToken(params.runtime.credentials.token))) throw createActionExecuteFailureError({
+      ok: false, errorCode: 'permission_denied', error: 'permission_denied', effectAttempted: false,
+    });
   // Home selects the actor's recipient envelope; installed custody still owns native effects.
   const requester = readRequesterAccountActionTransportContext(params.context.externalActionExecutionAuthorization);
-  const binding = params.context.externalActionExecutionAuthorization?.binding;
   const foreignWithoutCustody = !requester && binding !== undefined && binding.accountId !== binding.custodianAccountId;
-  const hydrator = createManagedPresetHydrator({ credentials: requester?.credentials ?? params.runtime.credentials,
+  const hydrator = createManagedPresetHydrator({ credentials: requireAccountAuthorship ? params.runtime.credentials : requester?.credentials ?? params.runtime.credentials,
     serverUrl: params.runtime.serverHttpBaseUrl });
   const opened = await hydrateManagedOpaqueSetupSourcesV1({ sources: requested, resolvedSources: resolved.sources,
-    ...(requester?.machineSetupPreset ? { requesterPreset: requester.machineSetupPreset } : {}),
+    ...(!requireAccountAuthorship && requester?.machineSetupPreset ? { requesterPreset: requester.machineSetupPreset } : {}),
     open: async source => {
       // Another person's E2EE copy opens only with their own admitted custody, never the custodian's key.
       // Plain content is server-readable by contract and uses no key.
       if (foreignWithoutCustody && source.mode === 'e2ee') throw createActionExecuteFailureError({ ok: false,
         errorCode: 'requester_account_context_unavailable', error: 'requester_account_context_unavailable', effectAttempted: false });
       return await hydrator.openRecipientProjection({ presetId: source.presetId,
-        mode: source.mode, projection: source.projection, signal: params.signal });
+        mode: source.mode, projection: source.projection, signal: params.signal, requireAccountAuthorship });
     } });
   if (!opened) return null;
   let index = 0;
@@ -411,7 +446,8 @@ export function createMachineSetupPlanAction(params: Readonly<{
     return withAdministratorPrerequisite('errorCode' in appPrepared ? appPrepared : projectMachineSetupPlanResult({ ...appPrepared,
       ...(candidatePreset === undefined ? {} : { candidatePreset }),
     }, resolvedSources,
-      current.status === 'ready' && current.policy.sources.some(source => source.kind === 'accountPreset') || wireSources?.some(source => source.kind === 'accountPresetOpaque')
+      context.externalActionExecutionAuthorization?.binding.managedContinuation || wireSources?.some(source => source.kind === 'accountPresetOpaque')
+        || current.status === 'ready' && current.policy.sources.some(source => source.kind === 'accountPreset')
         ? reviewedWireSources : undefined));
   };
 }
@@ -496,7 +532,7 @@ function createMachineSetupTargetAction(params: MachineSetupActionParameters, mo
       const custody = createProjectNativeInvocationCustody(operation);
       let secrets: Awaited<ReturnType<typeof prepareMachineSetupSecretEnvironment>> | undefined;
       let processCredentials: Promise<Awaited<ReturnType<ApiMachineClient['prepareConnectedAccountProcessEnvironment']>>> | undefined;
-      let creation: Readonly<{ managedId: string; preset: Readonly<{ id: string; revision: number }> }> | undefined;
+      let creation: MachineSetupCreationOriginV1 | undefined;
       let recipeLease: PluginRuntimeRegistryLease | undefined;
       const acquireRecipes = async () => recipeLease ??= await (
         (await import('@/plugins/runtime/reload/runtimeLease')).acquireAuthoritativePluginRuntimeRegistryLease)();
@@ -509,8 +545,9 @@ function createMachineSetupTargetAction(params: MachineSetupActionParameters, mo
         if (!creation) return;
         try {
           await request('/v1/machines/setup/report', { homeId: input.homeId, machineId: input.machineId,
-            presetId: creation.preset.id, presetRevision: creation.preset.revision, managedId: creation.managedId, state,
-            operation: { operationId }, ...(errorCode ? { errorCode } : {}) } satisfies MachineSetupReportInputV1);
+            ...('preset' in creation ? { presetId: creation.preset.id, presetRevision: creation.preset.revision }
+              : { creationRequestId: creation.requestId }),
+            managedId: creation.managedId, state, operation: { operationId }, ...(errorCode ? { errorCode } : {}) } satisfies MachineSetupReportInputV1);
         } catch (error) {
           if (state === 'running') throw error;
           // Publishing a settled outcome cannot replace the native result.
@@ -712,7 +749,7 @@ function createMachineSetupTargetAction(params: MachineSetupActionParameters, mo
               operationId, actionId: mode === 'remove' ? 'machines.setup.remove' : 'machines.setup.apply', signal: cancellationSignal });
             return await (await processCredentials).produce(environment, processSignal);
           },
-          ...(input.preset ? { preset: input.preset } : creation ? { preset: creation.preset } : {}), requesterAccountId, userHomeDirectory: homedir(),
+          ...(input.preset ? { preset: input.preset } : creation && 'preset' in creation ? { preset: creation.preset } : {}), requesterAccountId, userHomeDirectory: homedir(),
           ...(elevation ? { elevation } : {}), operation, signal: cancellationSignal, terminalSessions,
           readDaemonProof,
           settleNative: () => custody.release(),
@@ -856,7 +893,7 @@ function createMachineSetupTargetAction(params: MachineSetupActionParameters, mo
           }
           if (result.ok && mode === 'apply') {
             try { await params.apiMachine.publishMachineSetupApplied(reviewedRecipePlans.map(entry => entry.plan), current.policy); }
-            catch (error) { logger.warn('[Machine setup] Applied inventory publication failed', error); }
+            catch (error) { logger.warn('[Machine setup] Applied inventory publication failed', projectActionFailureCauseV1(error, phase)); }
           }
         }
         if (reportedRunning) await report(result.ok ? 'succeeded' : 'failed', result.ok ? undefined : result.errorCode);

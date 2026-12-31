@@ -13,6 +13,7 @@ export { waitForMachineSetupOperationV1 } from '../setup/waitForMachineSetupOper
 import * as mini from '../../zodRuntimePolicy.js';
 import { CanonicalCiphertextSchema } from './managedMachinePresetContentCarrierV1.js';
 import { MachineSetupV1Schema } from './machineSetupV1.js';
+import { ManagedOneOffSetupContentV1Schema } from './managedOneOffSetupEnvelopeV1.js';
 import { lazyDefinition, lazyZodSchema } from '../../lazyZodSchema.js';
 import { projectNativeJsonValueForTransport, sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import { computeCanonicalDomainSeparatedDigest } from '../../crypto/canonicalDigest.js';
@@ -577,9 +578,17 @@ export const MachineSetupCombinedPlanResultV1Schema: z.ZodMiniObject<{
   review: WorkflowCombinedActionHostReviewV1Schema,
 }));
 export type MachineSetupCombinedPlanResultV1 = z.infer<typeof MachineSetupCombinedPlanResultV1Schema>;
-const MachineSetupCreationOriginV1Schema = lazyZodSchema(() => z.strictObject({ managedId: id(),
-  preset: z.strictObject({ id: id(), revision: revision() }),
+const MachineSetupPresetCreationOriginV1Schema = lazyZodSchema(() => z.strictObject({
+  managedId: id(), preset: z.strictObject({ id: id(), revision: revision() }),
 }));
+const MachineSetupCreationOriginV1Schema = lazyZodSchema(() => z.union([
+  MachineSetupPresetCreationOriginV1Schema,
+  z.strictObject({ managedId: id(), requestId: id(), setupContent: z.discriminatedUnion('t', [
+    z.strictObject({ t: z.literal('plain'), v: MachineSetupV1Schema }),
+    z.strictObject({ t: z.literal('encrypted'), c: id() }),
+  ]) }),
+]));
+export type MachineSetupCreationOriginV1 = z.infer<typeof MachineSetupCreationOriginV1Schema>;
 /** Private Home read purpose: origin matching never certifies attachment copies. */
 export const MachineSetupResolveInputV1Schema = lazyZodSchema(() => z.union([
   MachineSetupSourcesApplyInputV1Schema,
@@ -593,7 +602,7 @@ export const MachineSetupResolveInputV1Schema = lazyZodSchema(() => z.union([
 export type MachineSetupResolveInputV1 = z.infer<typeof MachineSetupResolveInputV1Schema>;
 export const MachineSetupResolveResultV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ sources: MachineSetupResolvedSourceV1Schema, creation: z.optional(MachineSetupCreationOriginV1Schema) }),
-  z.strictObject({ purpose: z.literal('creationOrigin'), creation: z.optional(MachineSetupCreationOriginV1Schema) }),
+  z.strictObject({ purpose: z.literal('creationOrigin'), creation: z.optional(MachineSetupPresetCreationOriginV1Schema) }),
 ]));
 const MachineSetupReportStateV1Schema = z.enum(['running', 'succeeded', 'failed']);
 export const MachineSetupReportInputV1Schema = lazyZodSchema(() => z.union([
@@ -601,6 +610,8 @@ export const MachineSetupReportInputV1Schema = lazyZodSchema(() => z.union([
   managedId: id(), state: MachineSetupReportStateV1Schema,
   operation: z.strictObject({ operationId: id() }), errorCode: z.optional(z.string().check(z.minLength(1))),
   })),
+  z.strictObject({ homeId: id(), machineId: id(), managedId: id(), creationRequestId: id(),
+    state: MachineSetupReportStateV1Schema, operation: z.strictObject({ operationId: id() }), errorCode: z.optional(id()) }),
   z.strictObject({ homeId: id(), managedId: id(), presetId: id(), presetRevision: revision(),
     target: z.strictObject({ kind: z.literal('bound'), controller: ManagedControllerV1Schema, sessionId: z.optional(id()) }),
     state: MachineSetupReportStateV1Schema, operation: z.strictObject({ operationId: id() }),
@@ -639,6 +650,7 @@ export const ManagedAcquireInputV1Schema: z.ZodMiniUnion<readonly [
         enrollmentIdentity: typeof ManagedMachineEnrollmentIdentityV1Schema;
         agentStart: z.ZodMiniOptional<typeof ManagedAcquireAgentStartV1Schema>;
         reviewedFacts: z.ZodMiniOptional<typeof ManagedConfigurationFactsV1Schema>;
+        oneOffSetupContent: z.ZodMiniOptional<typeof ManagedOneOffSetupContentV1Schema>;
     }, z.core.$strict>,
     z.ZodMiniObject<{
         selection: typeof ManagedPresetSelectionV1Schema;
@@ -656,7 +668,7 @@ export const ManagedAcquireInputV1Schema: z.ZodMiniUnion<readonly [
     }, z.core.$strict>,
 ]> = lazyZodSchema(() => z.union([
   z.strictObject({ selection: ManagedOneOffSelectionV1Schema, creationScopeRetention: z.optional(ManagedCreationScopeRetentionChoiceV1Schema), enrollmentIdentity: ManagedMachineEnrollmentIdentityV1Schema, agentStart: z.optional(ManagedAcquireAgentStartV1Schema),
-    reviewedFacts: z.optional(ManagedConfigurationFactsV1Schema) }),
+    reviewedFacts: z.optional(ManagedConfigurationFactsV1Schema), oneOffSetupContent: z.optional(ManagedOneOffSetupContentV1Schema) }),
   z.strictObject({ selection: ManagedPresetSelectionV1Schema, creationScopeRetention: z.optional(ManagedCreationScopeRetentionChoiceV1Schema), controller: z.optional(ManagedControllerV1Schema),
     retention: z.optional(RetentionV1Schema), wakeOnAcceptedMessage: mini.optional(mini.boolean()),
     /** Same-DEK private admission delta (including enrollment identity); Home stores only this tagged carrier. */

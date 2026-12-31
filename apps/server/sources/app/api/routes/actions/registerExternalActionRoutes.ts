@@ -738,11 +738,12 @@ function requireManagedCreationChild(row: StoredManagedMachine, actionId: string
     const acquisition = readManagedAdmissionState(row.admittedInput);
     const policyChild = isManagedEnrollmentPolicyChildActionIdV1(actionId);
     const creationSetup = policyChild ? undefined : readManagedCreationSetup(row);
-    // The wire address carries only the admitted preset; the recipe stays with its keyholder.
-    // The setup revision is an optional part of that address, so a caller that omits it still names this creation.
+    // The wire carries only the admitted creation address; the guest resolves its retained recipe.
+    // A preset setup revision is optional, so omitting it still names the same creation.
     const creationPreset = creationSetup?.preset;
-    const matchesCreationSources = (sources: unknown) => creationPreset !== undefined
-        && [creationPreset, { ...creationPreset, setupRevision: undefined }].some(preset =>
+    const matchesCreationSources = (sources: unknown) => creationSetup?.oneOff
+        ? sameManagedInput(sources, projectManagedMachineSetupCreationSourcesV1({ oneOff: true }))
+        : creationPreset !== undefined && [creationPreset, { ...creationPreset, setupRevision: undefined }].some(preset =>
             sameManagedInput(sources, projectManagedMachineSetupCreationSourcesV1({ preset, setup: {} })));
     const administrator = actionId === MACHINE_ADMIN_ACCESS_SET_ACTION_ID_V1;
     const isolation = actionId === MACHINE_AGENT_ISOLATION_PREVIEW_ACTION_ID_V1 || actionId === MACHINE_AGENT_ISOLATION_SET_ACTION_ID_V1;

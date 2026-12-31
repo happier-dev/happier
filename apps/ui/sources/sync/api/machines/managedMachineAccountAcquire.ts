@@ -55,7 +55,7 @@ import { runUiManagedMachineEnrollment, readUiManagedMachineEnrollmentCapabiliti
     type UiManagedMachineEnrollmentDependencies } from './managedMachineEnrollment';
 import { createMachinePresetActionClient, MachinePresetActionError } from './managedMachinePresets';
 import { createUiManagedHostedSsh, usesUiManagedHostedSsh } from './managedMachineHostedSsh';
-import { appManagedCreationSetupRefusal, readAppManagedPresetSetupRefusal } from '@/sync/domains/machines/appManagedCreationSetupRefusal';
+import { readAppManagedPresetSetupRefusal } from '@/sync/domains/machines/appManagedCreationSetupRefusal';
 import { readManagedCreationSetupSecrets } from './readManagedCreationSetupSecrets';
 import { prepareUiBrokerRentalStart } from './brokerRentalAccountStart';
 
@@ -308,10 +308,17 @@ export async function hydrateUiManagedOpaquePreset(params: Readonly<{
 
 function readUiManagedAccountRequestEnvelopeDigest(params: Omit<UiManagedAccountRecipeParams, 'input'>,
     input: ManagedAcquireInputV1): string {
-    return params.context.externalActionExecutionAuthorization?.binding.requestEnvelopeDigest
-        ?? computeExternalActionRequestEnvelopeDigestV1(params.context.originalActionEnvelope ?? ExternalActionRequestEnvelopeV1Schema.parse({
-            v: 1, requestId: params.requestId, input,
-        }));
+    const signedDigest = params.context.externalActionExecutionAuthorization?.binding.requestEnvelopeDigest;
+    if (signedDigest !== undefined) return signedDigest;
+    const envelope = params.context.originalActionEnvelope ?? ExternalActionRequestEnvelopeV1Schema.parse({
+        v: 1, requestId: params.requestId, input,
+    });
+    if (envelope.input !== null && typeof envelope.input === 'object' && 'oneOffSetupContent' in envelope.input) {
+        // Home compares setup presence and retains the original sealed recipe.
+        const { oneOffSetupContent: _ciphertext, ...publicInput } = envelope.input;
+        return computeExternalActionRequestEnvelopeDigestV1({ ...envelope, input: publicInput });
+    }
+    return computeExternalActionRequestEnvelopeDigestV1(envelope);
 }
 
 /** An Action that names only the Preset has no opened one beside it. */
@@ -454,9 +461,8 @@ export async function executeUiManagedAccountAcquire(params: Omit<UiManagedAccou
     if (!delivery.available) throw new ManagedMachineControllerError(delivery.code ?? 'provider_unavailable');
     if (!isManagedPresetAcquireInputV1(params.input)) {
         const admitted = readUiManagedAccountAdmission(params.context);
-        if (params.input.reviewedFacts?.setup !== undefined) {
-            const { errorCode, failureCause } = appManagedCreationSetupRefusal;
-            throw new ManagedMachineControllerError(errorCode, undefined, undefined, failureCause);
+        if (admitted.input.reviewedFacts?.setup !== undefined && await params.account.resolveAccountMode(params.signal) === 'e2ee') {
+            throw new ManagedMachineControllerError('machine_setup_content_unavailable');
         }
         const client = createUiManagedAccountHome({ ...params, provisioner: admitted.provisioner });
         const acquired = await executeManagedMachineAcquire({
@@ -485,8 +491,12 @@ export async function executeUiManagedAccountAcquire(params: Omit<UiManagedAccou
             if (!availability.available) throw new ManagedMachineControllerError(availability.code ?? 'provider_unavailable');
         }
         const prepared = await preparation.prepare(preset, params.input.presetContentOverride);
-        const setupRefusal = readAppManagedPresetSetupRefusal(prepared.opened.setup);
-        if (setupRefusal) throw new ManagedMachineControllerError(setupRefusal.errorCode, undefined, undefined, setupRefusal.failureCause);
+        const ownAppPreset = !delegated && !params.context.workflowComputerStart && preset.owner.kind === 'account'
+            && preset.owner.accountId === params.account.accountId && !preset.controller && !preset.controllerPoolId;
+        if (!ownAppPreset) {
+            const setupRefusal = readAppManagedPresetSetupRefusal(prepared.opened.setup);
+            if (setupRefusal) throw new ManagedMachineControllerError(setupRefusal.errorCode, undefined, undefined, setupRefusal.failureCause);
+        }
         if (host === 'browser') requireUiManagedBootstrapSupport(preparation.provisioner, false);
         if (qualifyPolicy) {
             const policy = resolveMachineRetentionPolicyV1({ billing: preparation.provisioner.billing,
@@ -597,9 +607,6 @@ host: 'browser' | 'native', normalizer?: UiManagedAccountMachineNormalizer) {
                 preflight: async current => {
                     if (action !== 'machines.managed.acquire' || host !== 'browser' || !machine.preset) {
                         requireUiManagedBootstrapSupport(provisioner, hostedSsh !== undefined);
-                    }
-                    if ((action !== 'machines.managed.acquire' || machine.preset) && machine.reviewedFacts?.setup !== undefined) {
-                        throw new ManagedMachineControllerError('admission_unavailable');
                     }
                     await hostedSsh?.preflight(client.home.correlation(current));
                 },
