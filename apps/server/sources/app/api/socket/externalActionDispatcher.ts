@@ -1407,7 +1407,7 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
             ? result.machineAvailabilityDiagnostic : undefined;
         if (forwarded.kind === 'failed' || !forwarded.value.ok || shutdownRefusal) {
             // Read only plaintext admission and transport diagnostics.
-            const diagnostic = shutdownRefusal ?? (forwarded.kind === 'ready' && 'machineAvailabilityDiagnostic' in forwarded.value
+            const diagnostic = shutdownRefusal ?? (forwarded.kind === 'ready' && !forwarded.value.ok && 'machineAvailabilityDiagnostic' in forwarded.value
                 ? forwarded.value.machineAvailabilityDiagnostic : undefined);
             if (managedAdmission && !submittedUnknown && diagnostic) {
                 return acknowledgeUnavailableAcquire(managedAdmission.machine.id, diagnostic);
