@@ -491,6 +491,7 @@ COPY --from=server-runtime --chown=node:node /repo/packages/databases /repo/pack
 COPY --from=server-runtime --chown=node:node /repo/packages/deployment-protocol /repo/packages/deployment-protocol
 COPY --from=server-runtime --chown=node:node /repo/packages/deployments /repo/packages/deployments
 COPY --from=server-runtime --chown=node:node /repo/packages/email-transports-protocol /repo/packages/email-transports-protocol
+COPY --from=server-runtime --chown=node:node /repo/packages/forge-ci /repo/packages/forge-ci
 COPY --from=server-runtime --chown=node:node /repo/packages/iroh-native /repo/packages/iroh-native
 COPY --from=server-runtime --chown=node:node /repo/packages/peer-mediation /repo/packages/peer-mediation
 COPY --from=server-runtime --chown=node:node /repo/packages/peer-transport /repo/packages/peer-transport
@@ -527,6 +528,7 @@ COPY --from=server-runtime --chown=node:node /repo/packages/plugins/machine-upst
 COPY --from=server-runtime --chown=node:node /repo/packages/plugins/machine-vercel /repo/packages/plugins/machine-vercel
 COPY --from=server-runtime --chown=node:node /repo/packages/plugins/review-coderabbit /repo/packages/plugins/review-coderabbit
 COPY --from=server-runtime --chown=node:node /repo/packages/plugins/review-deepsec /repo/packages/plugins/review-deepsec
+COPY --from=server-runtime --chown=node:node /repo/packages/plugins/scm-github /repo/packages/plugins/scm-github
 COPY --from=server-runtime --chown=node:node /repo/packages/plugins/seo /repo/packages/plugins/seo
 COPY --from=server-runtime --chown=node:node /repo/packages/plugins/social /repo/packages/plugins/social
 COPY --from=server-runtime --chown=node:node /repo/packages/plugins/telemetry /repo/packages/plugins/telemetry
