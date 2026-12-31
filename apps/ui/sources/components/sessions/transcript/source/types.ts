@@ -43,6 +43,8 @@ export type SessionTranscriptActions = Readonly<{
     answerUserAction(params: Pick<SessionUserActionResponseRpcParamsV1, 'id' | 'turnId' | 'requestCreatedAt' | 'handoverLocalId'> & (
         | (Pick<SessionUserActionResponseRpcParamsV1, 'answerDetails'> & Required<Pick<SessionUserActionResponseRpcParamsV1, 'answers'>> & { decision?: never; liveQuestionAnswer?: true })
         | { decision: 'reject'; answers?: never }
+        /** Keeps the question open without asking for it now. */
+        | { disposition: 'later'; decision?: never; answers?: never }
     )): Promise<void | 'waiting'>;
     abort(): Promise<void>;
     /**

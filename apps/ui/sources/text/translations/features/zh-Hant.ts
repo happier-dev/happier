@@ -24209,7 +24209,7 @@ const widgetDefinitionTranslations = { 'zh-Hant': {
         yourWidgetsHint: "由你或你的代理程式建立",
         yourWidget: "你的小工具",
         moreInSource: "來源中的內容比這裡顯示的更多。",
-        groupKnown: "這個我知道",
+        groupKnown: "這個我知道", groupKnownNow: '現在我知道了', groupReading: '正在閱讀…',
         groupNeedsYou: "這裡需要你",
         groupAsks: "我會問你",
         groupTotal: ({ count }: Readonly<{ count: string }>) => `共 ${count}`,

@@ -164,6 +164,8 @@ export function renderDeclarativeNode(node: unknown, context: DeclarativeNodeRen
         incompleteText: t('widgetDefinition.moreInSource'),
         countedGroupsWords: {
             states: { known: t('widgetDefinition.groupKnown'), needsYou: t('widgetDefinition.groupNeedsYou'), asks: t('widgetDefinition.groupAsks') },
+            knownNow: t('widgetDefinition.groupKnownNow'),
+            reading: t('widgetDefinition.groupReading'),
             total: (count) => t('widgetDefinition.groupTotal', { count }),
             example: (line) => t('sessionWork.cameBack.person.said', { line }),
             markUnit: (count) => t('widgetDefinition.groupMarkUnit', { count }),

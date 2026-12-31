@@ -87,8 +87,9 @@ export function createAppSessionTranscriptActions(
                 ...(params.handoverLocalId ? { handoverLocalId: params.handoverLocalId } : {}),
                 ...(params.decision === 'reject'
                     ? { decision: 'reject' as const }
+                    : params.answers === undefined ? { disposition: params.disposition }
                     : { answers: buildSessionUserActionAnswerItems(params.answers, params.answerDetails) }),
-            }, params.decision !== 'reject' && params.liveQuestionAnswer ? { ...context, liveQuestionAnswer: true } : context);
+            }, params.answers !== undefined && params.liveQuestionAnswer ? { ...context, liveQuestionAnswer: true } : context);
             requireActionSuccess(result);
             const retained = readRetainedSessionAnswer(result.result);
             if (retained) {

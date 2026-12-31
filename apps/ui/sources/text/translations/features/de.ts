@@ -23820,7 +23820,7 @@ const widgetDefinitionTranslations = { de: {
         yourWidgetsHint: "von dir oder deinen Agents erstellt",
         yourWidget: "Dein Widget",
         moreInSource: "Die Quelle enthält mehr, als hier zu sehen ist.",
-        groupKnown: "Das weiß ich",
+        groupKnown: "Das weiß ich", groupKnownNow: 'Das weiß ich jetzt', groupReading: 'Liest…',
         groupNeedsYou: "Hier brauche ich dich",
         groupAsks: "Ich frage dich",
         groupTotal: ({ count }: Readonly<{ count: string }>) => `${count} insgesamt`,

@@ -1,7 +1,7 @@
 import * as React from 'react';
 
 import type { DecisionHistoryRow } from '@/activity/history/decisionHistoryTypes';
-import { describeRecordedAnswers, type QuestionArtifactReference } from '@/components/tools/renderers/workflow/askUserQuestionContent';
+import { describeAnswersWithQuestions, describeRecordedAnswers, type QuestionArtifactReference } from '@/components/tools/renderers/workflow/askUserQuestionContent';
 import { readQuestionFormAnswers } from '@/components/tools/renderers/workflow/questionFormAnswers';
 import { useSessionDisplayNameSource } from '@/sync/store/hooks';
 import { useKnownAccountActor } from '@/components/account/useKnownAccountActor';
@@ -87,7 +87,7 @@ export function readDecisionPicture(row: Pick<DecisionHistoryRow, 'questions' | 
 /** Question and answer in one line, as a lesson needs them; the corrected answer once there is one, and never a secret. */
 export function describeWholeDecision(row: DecisionHistoryRow, corrected?: QuestionCorrectionDraft | null): string {
     const answers = corrected ? describeRecordedAnswers(row.questions ?? [], corrected) : row.answer?.described;
-    return (row.questions ?? []).filter(question => !question.isSecret).map(question => `${question.question} ${answers?.[question.answerKey] ?? ''}`.trim()).join(' · ');
+    return describeAnswersWithQuestions(row.questions ?? [], answers);
 }
 
 export function describeCorrectionFailure(reason: QuestionCorrectionFailureReason): string {

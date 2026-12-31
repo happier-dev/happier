@@ -24325,7 +24325,7 @@ const widgetDefinitionTranslations = { ca: {
         yourWidgetsHint: "fets per tu o pels teus agents",
         yourWidget: "El teu giny",
         moreInSource: "La font té més dades de les que es mostren.",
-        groupKnown: "Això ho sé",
+        groupKnown: "Això ho sé", groupKnownNow: 'Ara això ho sé', groupReading: 'S’està llegint…',
         groupNeedsYou: "Aquí et necessito",
         groupAsks: "T’ho preguntaré",
         groupTotal: ({ count }: Readonly<{ count: string }>) => `${count} en total`,

@@ -93,6 +93,12 @@ export function QuestionNoteField(props: Readonly<{
   );
 }
 
+/** Whether the person's own words need no more than the one line of the card's foot. */
+export function answerFitsFoot(question: Question): boolean {
+  return !question.isSecret && !question.page && (question.options.length === 0 || Boolean(question.freeform))
+    && question.freeform?.inputMode !== 'multiLine';
+}
+
 /** The one line that answers in the person's own words, beside the button that sends it (lab story 6, a Project's Overview). */
 export const QuestionOwnAnswerField = React.forwardRef<React.ComponentRef<typeof FieldTextInput>, Readonly<{
   form: QuestionFormState;

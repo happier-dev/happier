@@ -24351,7 +24351,7 @@ const widgetDefinitionTranslations = { ru: {
         yourWidgetsHint: "созданы вами или вашими агентами",
         yourWidget: "Ваш виджет",
         moreInSource: "В источнике больше данных, чем показано.",
-        groupKnown: "Это я знаю",
+        groupKnown: "Это я знаю", groupKnownNow: 'Теперь это я знаю', groupReading: 'Чтение…',
         groupNeedsYou: "Здесь нужна твоя помощь",
         groupAsks: "Я тебя спрошу",
         groupTotal: ({ count }: Readonly<{ count: string }>) => `Всего: ${count}`,

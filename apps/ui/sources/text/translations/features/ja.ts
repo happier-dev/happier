@@ -24248,7 +24248,7 @@ const widgetDefinitionTranslations = { ja: {
         yourWidgetsHint: "あなたやエージェントが作成",
         yourWidget: "あなたのウィジェット",
         moreInSource: "ソースには表示以上のデータがあります。",
-        groupKnown: "わかっています",
+        groupKnown: "わかっています", groupKnownNow: 'もうわかっています', groupReading: '読んでいます…',
         groupNeedsYou: "ここはあなたが必要です",
         groupAsks: "毎回確認します",
         groupTotal: ({ count }: Readonly<{ count: string }>) => `合計 ${count}`,

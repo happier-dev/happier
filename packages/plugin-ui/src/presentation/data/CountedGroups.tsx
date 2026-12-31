@@ -5,6 +5,7 @@ import { Path } from 'react-native-svg';
 import { useOptionalHappierUiTypography } from '../../environment/context.js';
 import type { HappierUiTheme } from '../../environment/types.js';
 import { HappierDecorativeSvg } from '../content/DecorativeSvg.js';
+import { HappierSpinner } from '../feedback/Spinner.js';
 import { readHappierVisibleLayoutWidth } from '../layout/pageMetrics.js';
 import type { HappierLayoutChangeEvent, HappierPortableStyle } from '../portableTypes.js';
 import { resolveHappierToneTextColor } from '../semantics.js';
@@ -35,6 +36,10 @@ export type HappierCountedGroup = Readonly<{
 /** The host's words; amounts arrive already written in the reader's locale. */
 export type HappierCountedGroupsWords = Readonly<{
   states: Readonly<Record<HappierCountedGroupState, string>>;
+  /** A group that needed the person, once they answered its question. */
+  knownNow: string;
+  /** Said in place of the total while the author still reads. */
+  reading: string;
   total: (count: string) => string;
   /** An example as it was said or written, in the reader's quotation marks. */
   example: (line: string) => string;
@@ -116,12 +121,17 @@ function useGroupText(theme: HappierUiTheme, oneLine: boolean): GroupText {
   }, [oneLine, theme, typography]);
 }
 
-function State(props: Readonly<{ state: HappierCountedGroupState; word: string; theme: HappierUiTheme; text: GroupText }>) {
+/** The person's answer is what the group waited for: from then on it is known, whatever the author last wrote. */
+function stands(group: HappierCountedGroup): HappierCountedGroupState | 'knownNow' {
+  return group.state === 'needsYou' && group.request?.state === 'answered' ? 'knownNow' : group.state;
+}
+
+function State(props: Readonly<{ state: HappierCountedGroupState | 'knownNow'; word: string; theme: HappierUiTheme; text: GroupText }>) {
   const { theme, text } = props;
   const needsYou = props.state === 'needsYou';
   return <View style={{ flexDirection: 'row', alignItems: 'center', columnGap: HAPPIER_DATA_METRICS.comparisonGapPx, flexShrink: 1 }}>
     {needsYou ? <HappierStatusDot color={theme.colors.attention} />
-      : props.state === 'known' ? <HappierDecorativeSvg width={CHECK_PX} height={CHECK_PX}>
+      : props.state === 'known' || props.state === 'knownNow' ? <HappierDecorativeSvg width={CHECK_PX} height={CHECK_PX}>
         <Path d="M2.5 7.75 5.5 10.75 11.75 4" fill="none" stroke={theme.colors.secondaryText} strokeWidth={1.1} strokeLinecap="round" strokeLinejoin="round" />
       </HappierDecorativeSvg> : null}
     <HappierText style={{ ...(needsYou ? text.needsYou : text.state), flexShrink: 1 }}>{props.word}</HappierText>
@@ -146,22 +156,27 @@ export function HappierCountedGroups(props: HappierCountedGroupsProps) {
   const amount = (value: number) => formatHappierDataValue(value, text.locale);
   const total = words.total(amount(props.groups.reduce((sum, group) => sum + group.count, 0)));
   const countWidth = Math.ceil(Math.max(2, amount(largest).length) * (groupText.count.fontSize ?? theme.typography.body.fontSize) * text.drawn.scale * COUNT_CHARACTER_EM);
-  return <View testID={props.testID} role="list" accessibilityLabel={`${props.label}, ${total}`}
+  const sum = props.reading ? words.reading : unit > 1 ? `${total} · ${words.markUnit(amount(unit))}` : total;
+  return <View testID={props.testID} role="list" accessibilityLabel={[props.label, props.sourceName, props.reading ? words.reading : total].filter(Boolean).join(', ')}
     onLayout={(event: HappierLayoutChangeEvent) => {
       const visible = readHappierVisibleLayoutWidth(event.nativeEvent.layout.width);
       if (visible !== null) setMeasured(visible);
     }}>
-    <HappierText testID={props.testID ? `${props.testID}-total` : undefined} tabularNumbers style={{ ...text.caption, paddingBottom: theme.spacing.xsmall }}>
-      {unit > 1 ? `${total} · ${words.markUnit(amount(unit))}` : total}
-    </HappierText>
+    <View style={{ flexDirection: 'row', alignItems: 'center', columnGap: theme.spacing.small, paddingBottom: theme.spacing.xsmall }}>
+      <HappierText testID={props.testID ? `${props.testID}-total` : undefined} tabularNumbers style={{ ...text.caption, flexShrink: 1 }}>
+        {props.sourceName ? `${props.sourceName} · ${sum}` : sum}
+      </HappierText>
+      {props.reading ? <HappierSpinner size={CHECK_PX} color={theme.colors.secondaryText} /> : null}
+    </View>
     {props.groups.map((group, index) => {
-      const word = words.states[group.state];
+      const stand = stands(group);
+      const word = stand === 'knownNow' ? words.knownNow : words.states[stand];
       const marks = <Marks testID={props.testID ? `${props.testID}-marks-${index}` : undefined} count={Math.ceil(group.count / unit)}
-        perLine={perLine} color={group.state === 'needsYou' ? theme.colors.attention : theme.colors.mutedText} />;
+        perLine={perLine} color={stand === 'needsYou' ? theme.colors.attention : theme.colors.mutedText} />;
       const name = <HappierText style={groupText.name}>{group.name}</HappierText>;
       const example = group.example ? <HappierText style={groupText.example} numberOfLines={1}>{words.example(group.example)}</HappierText> : null;
       const count = <HappierText style={{ ...groupText.count, textAlign: 'right', minWidth: countWidth }} tabularNumbers>{amount(group.count)}</HappierText>;
-      const state = <State state={group.state} word={word} theme={theme} text={groupText} />;
+      const state = <State state={stand} word={word} theme={theme} text={groupText} />;
       return <View key={index} role="listitem" accessible testID={props.testID ? `${props.testID}-group-${index}` : undefined}
         accessibilityLabel={[group.name, amount(group.count), word, group.example].filter(Boolean).join(', ')}
         style={{ borderTopWidth: index === 0 ? 0 : 1, borderTopColor: theme.colors.divider,

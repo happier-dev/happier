@@ -15,6 +15,7 @@ import { LazyToolInlineBody } from '@/components/tools/shell/views/LazyToolInlin
 import { buildPermissionPromptModel } from '@/components/tools/shell/permissions/presentation/buildPermissionPromptModel';
 import { t } from '@/text';
 import { PresentedQuestionRequest, type QuestionPresentation } from '@/components/tools/renderers/workflow/useQuestionForm';
+import { QuestionStandsAlone } from '@/components/tools/renderers/workflow/QuestionCard';
 import { Icon } from '@/components/ui/icons/Icon';
 import type { PromptResponseOrigin } from '@/components/tools/shell/permissions/executionRunPromptResponseTarget';
 import {
@@ -103,7 +104,7 @@ const GenericUserActionPromptCard = React.memo(function GenericUserActionPromptC
     const title = <Text style={styles.title} numberOfLines={1}>{headerText.title}</Text>;
 
     return (
-        <View testID="user-action-prompt-card" style={[styles.container, chrome === 'inline' ? styles.containerInline : null, speaksHere && styles.containerSpeaks]}>
+        <View testID="user-action-prompt-card" style={[styles.container, chrome === 'inline' || speaksHere ? styles.containerInline : null, speaksHere && styles.containerSpeaks]}>
             {speaksHere ? null : props.inRow && isQuestion ? (
                 // The question itself says what it continues with; that an answer is awaited is said here.
                 props.questionPresentation !== 'set' && rowState && !answerWaits ? (
@@ -151,6 +152,7 @@ const GenericUserActionPromptCard = React.memo(function GenericUserActionPromptC
             </View>}
 
             <View style={[styles.preview, chrome === 'card' || props.answersInFoot ? styles.previewCard : null, speaksHere && styles.previewSpeaks]}>
+                <QuestionStandsAlone.Provider value={speaksHere}>
                 <PresentedQuestionRequest.Provider value={presentedQuestion}>
                     <LazyToolInlineBody
                         mode="timeline"
@@ -171,6 +173,7 @@ const GenericUserActionPromptCard = React.memo(function GenericUserActionPromptC
                         setHeaderActions={speaksHere ? undefined : setHeaderActions}
                     />
                 </PresentedQuestionRequest.Provider>
+                </QuestionStandsAlone.Provider>
             </View>
         </View>
     );
@@ -204,16 +207,13 @@ const styles = StyleSheet.create((theme) => ({
         paddingHorizontal: { xs: theme.space.s2, md: theme.space.s6 },
         paddingTop: { xs: 0, md: theme.space.s2 },
     },
-    // Lab `.bc`.
+    // The question brings its own card, whose shadow is not cut.
     containerSpeaks: {
-        borderRadius: 16,
-        paddingHorizontal: 0,
-        paddingTop: 0,
-        boxShadow: theme.colors.shadowLevels[2].boxShadow,
+        overflow: 'visible',
     },
     previewSpeaks: {
-        paddingHorizontal: { xs: theme.space.s16, md: theme.space.s20 },
-        paddingTop: { xs: theme.space.s16, md: 18 },
+        paddingHorizontal: 0,
+        paddingBottom: 0,
     },
     containerInline: {
         borderRadius: 0,

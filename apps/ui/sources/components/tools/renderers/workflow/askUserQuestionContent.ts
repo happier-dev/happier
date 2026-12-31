@@ -1,4 +1,5 @@
-import { buildAgentRequestSemanticSummary } from '@happier-dev/protocol/activity/agentRequestSummary';
+import { SESSION_NEEDS_YOU_RAISE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { buildAgentRequestSemanticSummary, isAskUserQuestionToolName } from '@happier-dev/protocol/activity/agentRequestSummary';
 import { formatStructuredQuestionAnswer, StructuredQuestionAnswerDetailsV1Schema } from '@happier-dev/protocol/tools/structuredQuestionAnswersV1';
 import { InteractionTransientQuestionArtifactReferenceV1Schema, type InteractionTransientQuestionArtifactReferenceV1 } from '@happier-dev/protocol/plugins/interactions/transientV1';
 import type { ToolViewProps } from '../core/_registry';
@@ -223,6 +224,11 @@ export function isDismissedQuestion(
         || (result?.status === 'declined');
 }
 
+/** A question the agent raised through Happier belongs to the conversation; it is not a call of its own tool. */
+export function isRaisedQuestion(tool: ToolViewProps['tool']): boolean {
+    return tool.permission?.source === SESSION_NEEDS_YOU_RAISE_ACTION_ID_V1 && isAskUserQuestionToolName(tool.name);
+}
+
 /** Whether the question's own body says that it ended without an answer, beside what was asked. */
 export function questionBodySaysItEnded(tool: ToolViewProps['tool'], normalizedToolName: string): boolean {
     return normalizedToolName === 'AskUserQuestion'
@@ -246,6 +252,12 @@ export function describeRecordedAnswers(
             question.options.find((option) => option.answerValue === value)?.label ?? value);
         return [question.answerKey, formatStructuredQuestionAnswer(chosen, details?.[question.answerKey])];
     }));
+}
+
+/** A sentence that still says later what was asked and answered; a secret question stays out. */
+export function describeAnswersWithQuestions(questions: readonly Question[], answers: Readonly<Record<string, string>> | null | undefined): string {
+    return questions.filter(question => !question.isSecret)
+        .map(question => `${question.question} ${answers?.[question.answerKey] ?? ''}`.trim()).join(' · ');
 }
 
 /** What the chosen choices mean, in the asker's own words; several each keep their name. */

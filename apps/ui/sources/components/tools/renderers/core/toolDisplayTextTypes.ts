@@ -14,6 +14,8 @@ export type ToolDisplayTextContext = Readonly<{
     messages?: readonly Message[];
     workflowRun?: SessionWorkflowRunSnapshotV1 | null;
     accountScope?: ServerAccountScope | null;
+    /** The question is its own card or line, without a tool's name above it. */
+    questionStandsAlone?: boolean;
 }>;
 export type ToolDisplayTextProjector = (tool: ToolCall, metadata?: Metadata | null, context?: ToolDisplayTextContext) => readonly ToolDisplayTextBlock[];
 

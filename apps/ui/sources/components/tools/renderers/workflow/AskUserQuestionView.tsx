@@ -79,7 +79,13 @@ import { QuestionHelpLine } from '@/components/questions/askSomebody/QuestionHel
 import { QuestionMenu } from '@/components/questions/askSomebody/QuestionMenu';
 import { useQuestionHelp } from '@/components/questions/askSomebody/useQuestionHelp';
 import { QuestionAnswerPage, QuestionHeldAnswer, QuestionKeptPicture } from './QuestionAnswerMedia';
-import { QuestionFields, QuestionNoteField, QuestionOwnAnswerField, type OwnAnswerPlace } from './QuestionFields';
+import { answerFitsFoot, QuestionFields, QuestionNoteField, QuestionOwnAnswerField, type OwnAnswerPlace } from './QuestionFields';
+import { AnsweredQuestion } from './AnsweredQuestion';
+import { ForSessionOwner, QuestionCard, QuestionLine, QuestionStandsAlone } from './QuestionCard';
+import { canCorrect } from '@/sync/ops/questionCorrection/questionCorrection';
+import { readMemoryActionOutcome, type MemoryActionOutcome } from '@/sync/ops/promptLibrary/memoryDocuments';
+import { SESSION_NEEDS_YOU_RAISE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { readSessionBotV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
 import { TellLeadNote } from './TellLeadNote';
 import { readCompletedQuestionAnswer } from '@/activity/history/projectDecisionHistory';
 import type { QuestionCorrectionTarget } from '@/sync/ops/questionCorrection/questionCorrectionTypes';
@@ -87,6 +93,7 @@ import { readSessionExplicitStopV1FromMetadata } from '@happier-dev/protocol/ses
 import { readSessionQuestionHandoverV1 } from '@happier-dev/protocol/sessions/permissions/questionV1';
 import { useAskUserQuestionAnsweredByLabel, useAskUserQuestionHandler } from './useAskUserQuestionHandler';
 import {
+    describeAnswersWithQuestions,
     describeChosenMeaning,
     describeRecordedAnswers,
     isDismissedQuestion,
@@ -280,9 +287,10 @@ export const projectAskUserQuestionDisplayText: ToolDisplayTextProjector = (tool
         const keptAnswer = tool.permission?.questionAnswer ?? readAskUserQuestionResult(tool.result);
         const answers = describeRecordedAnswers(input.questions, keptAnswer);
         return input.questions.flatMap((question, index) => [
-            ...toolTextBlock(`tool-question-${index}-answer-label`, question.question),
+            ...toolTextBlock(`tool-question-${index}-answer-label`, context?.questionStandsAlone ? question.header ?? question.question : question.question),
             ...toolTextBlock(`tool-question-${index}-answer`, answers?.[question.answerKey]),
-            ...toolTextBlock(`tool-question-${index}-meaning`, describeChosenMeaning(question, readRecordedChoiceValues(question, keptAnswer))),
+            // Its one line says the answer; what the answer means is read on the card it opens.
+            ...(context?.questionStandsAlone ? [] : toolTextBlock(`tool-question-${index}-meaning`, describeChosenMeaning(question, readRecordedChoiceValues(question, keptAnswer)))),
         ]);
     }
     const declaration = resolveDeclaredAskUserQuestionDialog(behavior, normalized?.happierDialog);
@@ -542,9 +550,13 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
         ),
     );
     const presentedQuestion = React.useContext(PresentedQuestionRequest);
+    const standsAlone = React.useContext(QuestionStandsAlone);
+    // A question left for later is one line until the person takes it up again.
+    const [takenUp, setTakenUp] = React.useState(false);
+    const putOff = activeMatchingRequest?.deferred === true && presentedQuestion?.request.deferred !== true && !takenUp;
     const pendingUserActionRequest = source.usePendingUserActionRequest
         ? source.usePendingUserActionRequest(isRunning && executionRun === undefined ? toolCallId : null,
-            presentedQuestion?.request.deferred === true)
+            takenUp || presentedQuestion?.request.deferred === true)
         : (() => {
             const pending = source.usePendingRequests();
             return isRunning && executionRun === undefined && toolCallId
@@ -675,7 +687,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
         ? executionRun.respond !== undefined && toolCallId !== null && !executionRun.pendingRequestIds.has(toolCallId)
         : request !== undefined;
     const withdrawn = executionRun === undefined && isRunning && activeMatchingRequest != null
-        && !hasActiveAskUserQuestionRequest;
+        && !putOff && !hasActiveAskUserQuestionRequest;
     const waitsForMachine = executionRun === undefined && request !== undefined && requestWaitsForMachine(sourceInteraction, request);
     const eligible = isRunning && canApprovePermissions && hasActiveAskUserQuestionRequest && !waitsForMachine;
     const questionScope = accountScopeResolution.kind === 'bound' ? accountScopeResolution.scope : null;
@@ -735,6 +747,8 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
     const ownAnswerFieldRef = React.useRef<React.ComponentRef<typeof QuestionOwnAnswerField>>(null);
     const [rememberOpen, setRememberOpen] = React.useState(false);
     const [remembered, setRemembered] = React.useState(false);
+    /** What became of keeping the answer that was just sent with Remember this. */
+    const [keptOutcome, setKeptOutcome] = React.useState<MemoryActionOutcome | null>(null);
     const memoryScope = accountScopeResolution.kind === 'bound' ? accountScopeResolution.scope : null;
     const memorySource = React.useMemo(() => (executionRun === undefined && questionV1?.lasting === true
         && !containsSecret && memoryScope && sessionId && messageId ? { scope: memoryScope, sessionId, messageId } : null),
@@ -1012,6 +1026,23 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
         }
     }, [sessionId, toolCallId, actions, executionRun, canInteract, source, answerRequestKey, request, formRequest, isEditor, updateForm, grouped, groupedQuestionId, settleGroupedQuestion, requestAccountId]);
 
+    // A Bot asks again only when the person comes back to it: its question can wait, where another one is dismissed.
+    const canPutOff = standsAlone && !grouped && !presentedQuestion?.request.deferred && request?.source === SESSION_NEEDS_YOU_RAISE_ACTION_ID_V1
+        && request.createdAt !== null && !givenAway && activeMatchingRequest?.currentHandler?.kind === 'person' && readSessionBotV1(ownerMetadata?.bot) !== null;
+    const handleLater = async () => {
+        if (!canInteract || !isEditor() || !actions || !request || request.createdAt === null) return;
+        updateForm(current => ({ ...current, busy: true }));
+        try {
+            await actions.answerUserAction({ id: request.id, disposition: 'later', requestCreatedAt: request.createdAt,
+                ...(request.turnId ? { turnId: request.turnId } : {}) });
+            setTakenUp(false);
+        } catch (error) {
+            reportQuestionResponseFailure(error, answerRequestKey);
+        } finally {
+            updateForm(current => ({ ...current, busy: false }));
+        }
+    };
+
     const answerOff = answersHeld || isSubmitting || answerUnconfirmed;
     // In a set the window has the one Send, and leaving a question out needs no button of its own.
     const showActions = presentation !== 'set' && (asks || isSubmitting || answerUnconfirmed);
@@ -1022,7 +1053,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
     const dismissFromMenu = useEventCallback(() => { void handleDismiss(); });
     const answersInFoot = presentedQuestion?.answersInFoot === true;
     const mayAsk = questionHelp.mayAsk;
-    const offersMenu = showActions && (mayAsk || answersInFoot);
+    const offersMenu = showActions && (mayAsk || answersInFoot || canPutOff);
     const questionMenu = React.useMemo(() => offersMenu
         ? <QuestionMenu onAsk={mayAsk ? askFromMenu : undefined} onDismiss={dismissFromMenu} disabled={answerOff} />
         : null, [offersMenu, mayAsk, askFromMenu, dismissFromMenu, answerOff]);
@@ -1107,6 +1138,17 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
         );
     }
 
+    if (putOff && isRunning) {
+        return (
+            <ToolSectionView>
+                <QuestionLine testID="ask-user-question.for-later" icon="clock"
+                    action={canApprovePermissions ? { testID: 'ask-user-question.take-up', label: t('tools.askUserQuestion.doItNow'), onPress: () => setTakenUp(true) } : undefined}>
+                    {`${t('tools.askUserQuestion.forLater')}: ${questions.map(question => question.question).join(' · ')}`}
+                </QuestionLine>
+            </ToolSectionView>
+        );
+    }
+
     // The asker withdrew it: the reason replaces the form; nothing is left to answer. An answer given before that stays below.
     if (!submissionOutcome && !unsentAnswer && requestEnded) {
         const reason = tool.permission?.status === 'canceled'
@@ -1172,7 +1214,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
         const secretAnswers = tool.permission?.questionAnswer?.secretAnsweredQuestionIds;
         const answerRows = questions.map((q, qIndex) => {
             // Only that it was given; the form can't be sent without it, so this device knows before the receipt arrives.
-            if (q.isSecret) return { key: `${q.answerKey}:${qIndex}`, qIndex, label: q.header ?? q.question, question: q.question,
+            if (q.isSecret) return { key: `${q.answerKey}:${qIndex}`, qIndex, label: q.header ?? q.question, header: q.header, question: q.question,
                 value: submissionOutcome === 'answered' || secretAnswers?.includes(q.answerKey) ? t('tools.askUserQuestion.secretGiven') : '', meaning: undefined, choiceValue: undefined };
             // A recorded answer comes from the Home, where another device may have answered.
             const selected = recordedAnswer ? undefined : selections.get(qIndex);
@@ -1203,7 +1245,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                 : readRecordedChoiceValues(q, recordedAnswer);
             const hasAnswer = chosenValues.some(value => value.trim())
                 || Boolean((recordedAnswer ? recordedDetails?.[q.answerKey]?.freeText : freeform.value)?.trim());
-            return { key: `${q.answerKey}:${qIndex}`, qIndex, label: q.header ?? q.question, question: q.question,
+            return { key: `${q.answerKey}:${qIndex}`, qIndex, label: q.header ?? q.question, header: q.header, question: q.question,
                 value: selectedLabels ?? '', answer: hasAnswer ? selectedLabels : undefined,
                 meaning: describeChosenMeaning(q, chosenValues), choiceValue: chosenValues.length === 1 ? chosenValues[0] : undefined };
         });
@@ -1225,13 +1267,29 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
             answer: tellableRows.map(row => row.answer).join('; '),
             decisions: tellableRows,
         } : null;
+        const answerer = tool.permission?.answeredBy;
+        const answeredByReader = answerer?.kind === 'person' && answerer.accountId === requestAccountId;
+        const keepable = rememberSeed && !rememberedInCard && !(hasBotMemory && (botMemoryState.kind === 'reading' || keptOutcome === 'applied' || keptOutcome === 'pending'));
+        const changeable = botMemoryState.kind === 'saved' && correction !== null && canCorrect(correction).ok;
         return (
             <ToolSectionView>
                 <View
-                    style={styles.submittedContainer}
+                    style={standsAlone ? undefined : styles.submittedContainer}
                     accessibilityLiveRegion="polite"
                 >
-                    <View style={styles.answerGrid}>
+                    {standsAlone ? <>
+                        <AnsweredQuestion rows={answerRows} questions={questions} messageId={messageId} byline={answeredByReader ? null : answeredByLabel}
+                            recorded={recordedAnswer ?? buildQuestionFormAnswers(questions, form)}
+                            kept={botMemoryState.kind === 'saved' ? botMemoryState : null}
+                            onChange={changeable ? botMemory.change : undefined}
+                            onRemember={keepable ? () => setRememberOpen(true) : undefined} rememberRef={rememberAnchorRef}
+                            renderPicture={(picture, role, testID) => <QuestionKeptPicture serverId={source.serverId ?? undefined} picture={picture} role={role} testID={testID} />} />
+                        {keptOutcome === null || keptOutcome === 'applied' || rememberedInCard ? null : (
+                            <Text testID="ask-user-question.not-remembered" style={styles.stateByline}>
+                                {t(keptOutcome === 'pending' ? 'memoryContext.memory.pending' : 'tools.askUserQuestion.notRemembered')}
+                            </Text>
+                        )}
+                    </> : <View style={styles.answerGrid}>
                         {answerRows.map((row) => (
                             <View key={row.key} style={styles.submittedItem}>
                                 <ToolFindText messageId={messageId} blockId={`tool-question-${row.qIndex}-answer-label`} text={row.question} style={styles.submittedQuestion} />
@@ -1240,8 +1298,8 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                                     testID={`ask-user-question.meaning:${row.qIndex}`} text={row.meaning} style={styles.submittedMeaning} /> : null}
                             </View>
                         ))}
-                    </View>
-                    {requestEnded && unsentAnswer ? null : (
+                    </View>}
+                    {standsAlone || (requestEnded && unsentAnswer) ? null : (
                         <View style={styles.stateHeader}>
                             <Icon name="check" size={14} color={theme.colors.text.tertiary} />
                             <Text style={styles.stateByline}>{answeredByLabel ?? t('tools.askUserQuestion.answered')}</Text>
@@ -1250,7 +1308,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                     )}
                     {waitingAnswer ? <><WaitingQuestionEntry /><PermissionAnswerWaitingNotice question testIDPrefix="ask-user-question" /></> : null}
                     {unsentNotice}
-                    {rememberSeed ? (
+                    {rememberSeed && !standsAlone ? (
                         <View style={styles.footer}>
                             <Text style={styles.footerHint}>{t('tools.askUserQuestion.lasting')}</Text>
                             <View ref={rememberAnchorRef} collapsable={false}>
@@ -1339,13 +1397,23 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
     // the choices where the foot has no room for it (a phone, several questions) or it needs its own line of help.
     const answerFieldInFoot = showActions
         && (answersInFoot || !grouped && !isPhone && Boolean(firstQuestion?.options.length) && !firstQuestion?.freeform?.description) && questions.length === 1 && firstQuestion !== undefined
-        && !firstQuestion.isSecret && !firstQuestion.page && (firstQuestion.options.length === 0 || Boolean(firstQuestion.freeform))
-        && firstQuestion.freeform?.inputMode !== 'multiLine';
+        && answerFitsFoot(firstQuestion);
     const composerAnswer = composerQuestion ? sendFooter?.composer : undefined;
     const ownAnswer: OwnAnswerPlace | undefined = answerFieldInFoot
         ? { place: 'foot', ...(answersInFoot ? { write: () => { ownAnswerFieldRef.current?.focus(); } } : {}) }
         : composerAnswer ? { place: 'message', typed: composerAnswer.typed, write: composerAnswer.write } : undefined;
     const recommendation = resolveAskUserQuestionRecommendation({ recommendation: questionV1?.recommendation, questions });
+    // A lasting question to a Bot is answered and kept in one press (lab agents-at-work-1227, story 5).
+    const remembers = standsAlone && !grouped ? rememberAnswer : undefined;
+    const sendAnswer = () => {
+        if (!remembers) return handleSubmit();
+        const payload = buildQuestionFormAnswers(questions, form);
+        const reason = questions.map(question => describeChosenMeaning(question, readRecordedChoiceValues(question, payload)) ?? question.description ?? question.question).join('\n');
+        return remembers.send({ text: describeAnswersWithQuestions(questions, describeRecordedAnswers(questions, payload)), reason },
+            result => setKeptOutcome(readMemoryActionOutcome(result)));
+    };
+    const quietSubmit = questionV1?.mode === 'continue' && !standsAlone;
+    const submitWords = remembers ? t('tools.askUserQuestion.rememberThis') : submitLabel;
     // Enter on a chosen answer or in a one-line typed answer sends a complete form; in a group the group's one Send does.
     const submitFromKeyboard = () => {
         if (!canInteract || !allQuestionsAnswered) return false;
@@ -1353,7 +1421,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
             if (!sendFooter.single) return false;
             void sendFooter.group.send();
         } else {
-            void handleSubmit();
+            void sendAnswer();
         }
         return true;
     };
@@ -1363,7 +1431,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
             testID="ask-user-question.submit"
             hitReach={theme.space.s12 / 2}
             accessibilityRole="button"
-            accessibilityLabel={submitLabel}
+            accessibilityLabel={submitWords}
             accessibilityState={{
                 disabled: !allQuestionsAnswered || answerOff,
                 busy: isSubmitting,
@@ -1371,22 +1439,34 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
             style={[
                 styles.submitButton,
                 styles.submitButtonTrailing,
-                questionV1?.mode === 'continue' && styles.submitButtonQuiet,
+                quietSubmit && styles.submitButtonQuiet,
                 (!allQuestionsAnswered || answerOff) && styles.submitButtonDisabled,
             ]}
-            onPress={() => { void handleSubmit(); }}
+            onPress={() => { void sendAnswer(); }}
             disabled={!allQuestionsAnswered || answerOff}
             activeOpacity={0.7}
         >
             {isSubmitting ? (
-                <ActivitySpinner size="small" color={questionV1?.mode === 'continue' ? theme.colors.text.primary : theme.colors.button.primary.tint} />
+                <ActivitySpinner size="small" color={quietSubmit ? theme.colors.text.primary : theme.colors.button.primary.tint} />
             ) : (
-                <Text style={[styles.submitButtonText, questionV1?.mode === 'continue' && styles.submitButtonTextQuiet]}>{submitLabel}</Text>
+                <Text style={[styles.submitButtonText, quietSubmit && styles.submitButtonTextQuiet]}>{submitWords}</Text>
             )}
         </PermissionDecisionButton>
     );
 
+    const laterAction = canPutOff && showActions && sessionId ? (
+        <ForSessionOwner sessionId={sessionId} serverId={source.serverId} otherwise={dismissAction}>
+            <PermissionDecisionButton testID="ask-user-question.later" hitReach={theme.space.s12 / 2} accessibilityRole="button"
+                accessibilityLabel={t('tools.askUserQuestion.later')} accessibilityState={{ disabled: answerOff, busy: isSubmitting }}
+                style={[styles.submitButton, styles.dismissButton, answerOff && styles.submitButtonDisabled]}
+                onPress={() => { void handleLater(); }} disabled={answerOff} activeOpacity={0.7}>
+                <Text style={[styles.submitButtonText, styles.submitButtonTextQuiet]}>{t('tools.askUserQuestion.later')}</Text>
+            </PermissionDecisionButton>
+        </ForSessionOwner>
+    ) : dismissAction;
+
     return (
+        <QuestionCard>
         <ToolSectionView>
             <View testID="ask-user-question" style={styles.container}>
                 {input?.title ? (
@@ -1509,7 +1589,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                         ) : null}
                         {!dismissInBar ? <View style={[styles.footerActions, noteInFoot && styles.footerWithNote]}>
                             {noteInFoot ? <QuestionNoteField form={form} questionIndex={0} canInteract={canInteract} onChange={editForm} onPersonEdit={markPersonEdit} /> : null}
-                            {answersInFoot ? null : dismissAction}
+                            {answersInFoot ? null : laterAction}
                             {answerFieldInFoot && firstQuestion ? <QuestionOwnAnswerField ref={ownAnswerFieldRef} form={form} question={firstQuestion}
                                 placeholder={t(answersInFoot ? 'tools.askUserQuestion.writeAnswer' : 'tools.askUserQuestion.replyInOwnWords')}
                                 canInteract={canInteract} onChange={editForm} onSubmitKey={submitFromKeyboard} /> : null}
@@ -1519,5 +1599,6 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                 )}
             </View>
         </ToolSectionView>
+        </QuestionCard>
     );
 });

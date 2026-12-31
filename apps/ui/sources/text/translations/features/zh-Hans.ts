@@ -24188,7 +24188,7 @@ const widgetDefinitionTranslations = { 'zh-Hans': {
         yourWidgetsHint: "由你或你的智能体创建",
         yourWidget: "你的小组件",
         moreInSource: "来源中的内容比这里显示的更多。",
-        groupKnown: "这个我知道",
+        groupKnown: "这个我知道", groupKnownNow: '现在我知道了', groupReading: '正在阅读…',
         groupNeedsYou: "这里需要你",
         groupAsks: "我会问你",
         groupTotal: ({ count }: Readonly<{ count: string }>) => `共 ${count}`,

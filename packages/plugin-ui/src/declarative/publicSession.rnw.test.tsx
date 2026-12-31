@@ -8,6 +8,7 @@ import { PluginDeclarativeNodeV2Schema } from '@happier-dev/protocol/plugins/con
 import { projectWidgetSnapshotPreviewV1, WidgetSnapshotDocumentV1Schema } from '@happier-dev/protocol/widgets';
 import { publicSessionDeclarativeDocument as document } from './publicSession.fixture.testSupport.js';
 import { createDeclarativeTextResolver } from './declarativeNodes.js';
+import { HappierCountedGroups } from '../presentation/data/CountedGroups.js';
 import { projectHappierUiEnvironment } from '../environment/projectEnvironment.js';
 import { buildArtifactHtmlDocumentV1 } from '@happier-dev/plugin-sdk/ui';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
@@ -90,6 +91,29 @@ describe('public Session portable declarative rendering', () => {
                     .reduce((count, path) => count + (path.getAttribute('d')?.match(/z/giu)?.length ?? 0), 0);
             })).toEqual(marks);
         } finally { mounted.unmount(); }
+    });
+    it('names the source, says that it still reads instead of a sum, and calls an answered group known', () => {
+        const group = { count: 3, example: 'My teapot arrived with a broken lid.', state: 'needsYou' as const };
+        const words = { states: { known: 'I know this', needsYou: 'I need you here', asks: 'I’ll ask you' }, knownNow: 'I know this now', reading: 'Reading…',
+            total: (count: string) => `${count} in all`, example: (line: string) => `“${line}”`, markUnit: (count: string) => `each mark is ${count}` };
+        const draw = (reading?: true) => mountThroughReactNativeWeb(createElement(HappierCountedGroups, { label: 'Questions', sourceName: 'Email', words, theme: createSurfaceContext().theme,
+            ...(reading ? { reading } : {}), groups: [
+                { ...group, name: 'Waiting', request: { id: 'q1', state: 'pending' } },
+                { ...group, name: 'Broken', request: { id: 'q2', state: 'answered' } },
+            ] }));
+        const read = draw();
+        try {
+            const list = read.container.querySelector('[role="list"]')!;
+            expect(list.getAttribute('aria-label')).toBe('Questions, Email, 6 in all');
+            expect(list.textContent).toContain('Email · 6 in all');
+            expect([...list.querySelectorAll('[role="listitem"]')].map(row => row.getAttribute('aria-label'))).toEqual([
+                'Waiting, 3, I need you here, My teapot arrived with a broken lid.', 'Broken, 3, I know this now, My teapot arrived with a broken lid.']);
+        } finally { read.unmount(); }
+        const reading = draw(true);
+        try {
+            expect(reading.container.textContent).toContain('Email · Reading…');
+            expect(reading.container.textContent).not.toContain('in all');
+        } finally { reading.unmount(); }
     });
     it('renders the authored multi-series chart after snapshot projection while excluding undisplayed data', () => {
         const authored = getActionSpec('session.board.item.upsert').inputSchema.parse({ ...externalChartVisual,
