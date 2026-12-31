@@ -328,10 +328,24 @@ describe('SessionFileDetailsView (binary)', () => {
 
   it('reports a picture as not displayable only after loading it has failed', async () => {
     const { SessionFileDetailsView } = await import('./SessionFileDetailsView');
+    const committedTexts: string[] = [];
+    const recordCommit = () => { committedTexts.push(screen.getTextContent()); };
+    const details = (isActive: boolean, onRender: () => void = () => {}) => (
+      <React.Profiler id="file-details" onRender={onRender}>
+        <SessionFileDetailsView sessionId="s1" scopeId="session:s1" filePath="photo.jpg" isActive={isActive} />
+      </React.Profiler>
+    );
 
-    const screen = await renderScreen(<SessionFileDetailsView sessionId="s1" scopeId="session:s1" filePath="photo.jpg" />);
+    const screen = await renderScreen(details(true));
     await vi.waitFor(() => expect(screen.findAllHostsByTestId('file-image-preview-loading')).toHaveLength(1));
     expect(screen.getTextContent()).not.toContain(t('files.cannotDisplayBinary'));
+
+    // Returning to the tab starts loading again and must not flash the notice first.
+    await screen.update(details(false));
+    await screen.update(details(true, recordCommit));
+    expect(screen.findAllHostsByTestId('file-image-preview-loading')).toHaveLength(1);
+    expect(committedTexts.length).toBeGreaterThan(0);
+    expect(committedTexts.join('\n')).not.toContain(t('files.cannotDisplayBinary'));
 
     await act(async () => photoDownload.resolve({ success: false, error: 'Machine disconnected' }));
     await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('files.cannotDisplayBinary')));

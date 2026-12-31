@@ -53,6 +53,17 @@ describe('FileBinaryState (image previews)', () => {
         expect(screen.getTextContent()).not.toContain(NOTICE);
     });
 
+    it('drops the notice when the same picture draws after all', async () => {
+        const uri = 'file:///cache/flaky.jpg';
+        const screen = await renderScreen(<PhotoState uri={uri} />);
+        await act(async () => screen.findAllByType('Image')[0].props.onError?.({ nativeEvent: { error: 'decode failed' } }));
+        await screen.update(<PhotoState uri={null} />);
+
+        await screen.update(<PhotoState uri={uri} />);
+        await act(async () => screen.findAllByType('Image')[0].props.onLoad?.({ nativeEvent: { source: { uri, width: 1, height: 1 } } }));
+        expect(screen.getTextContent()).not.toContain(NOTICE);
+    });
+
     it('shows progress instead of the notice while the picture is still loading', async () => {
         const screen = await renderScreen(<PhotoState uri={null} loading />);
 

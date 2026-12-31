@@ -199,6 +199,7 @@ export function FileBinaryState({ theme, filePath, imagePreviewUri, imagePreview
                             resizeMode="contain"
                             style={{ width: '100%', height: '100%' }}
                             accessibilityLabel={getBasename(filePath)}
+                            onLoad={() => setUndrawableImageUri(null)}
                             onError={() => setUndrawableImageUri(imagePreviewUri)}
                         />
                     )}

@@ -459,10 +459,11 @@ export function SessionFileDetailsView(props: SessionFileDetailsViewProps) {
 
     const previewTooLarge = error === t('files.fileTooLargeToPreview');
     const fatalError = Boolean(error) && !previewTooLarge && !diffContent && !fileContent;
+    const imagePreviewEnabled = isActive && fileContent?.isBinary === true && typeof fileContent.binaryMime === 'string' && fileContent.binaryMime.startsWith('image/');
     const binaryImagePreview = useSessionImagePreview({
         sessionId,
         filePath,
-        enabled: isActive && fileContent?.isBinary === true && typeof fileContent.binaryMime === 'string' && fileContent.binaryMime.startsWith('image/'),
+        enabled: imagePreviewEnabled,
         cacheKey: snapshotSignature ?? lineSelectionFingerprint,
         mimeType: fileContent?.binaryMime ?? null,
         sizeBytes: fileContent?.binarySizeBytes ?? null,
@@ -483,6 +484,9 @@ export function SessionFileDetailsView(props: SessionFileDetailsViewProps) {
         return <FileErrorState theme={theme} filePath={filePath} error={error ?? t('common.error')} onRetry={onRefresh} />;
     }
     const showDownloadAction = downloadActionsAvailable && (!isWorkspaceFile || previewTooLarge || isBinaryFile);
+    // An enabled preview still reports `disabled` until its effect has started the read.
+    const imagePreviewLoading = binaryImagePreview.status === 'loading'
+        || (imagePreviewEnabled && binaryImagePreview.status === 'disabled');
     const imagePreviewUri = binaryImagePreview.status === 'loaded' ? binaryImagePreview.uri : null;
     const imagePreviewSvgXml = binaryImagePreview.status === 'loaded' ? binaryImagePreview.svgXml : null;
     const fileHeaderRightElement =
@@ -674,7 +678,7 @@ export function SessionFileDetailsView(props: SessionFileDetailsViewProps) {
                             filePath={filePath}
                             imagePreviewUri={imagePreviewUri}
                             imagePreviewSvgXml={imagePreviewSvgXml}
-                            imagePreviewLoading={binaryImagePreview.status === 'loading'}
+                            imagePreviewLoading={imagePreviewLoading}
                             sessionId={sessionId}
                             videoMimeType={fileContent?.binaryMime?.startsWith('video/') ? fileContent.binaryMime : null}
                             videoPreviewRevision={fileContent?.binaryPreviewRevision}
