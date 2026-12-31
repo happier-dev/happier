@@ -2047,6 +2047,7 @@ describe('New Session ACP catalog authority and retained authoring', () => {
         rememberedProfile?: 'missing' | 'available';
         definitionInventory?: boolean;
         includeCodex?: boolean;
+        declareClaudeSessionModes?: boolean;
         includeOpenCode?: boolean;
         serverIdentityId?: string;
         prepareHome?: Parameters<typeof restoreServerAccountForTest>[0]['prepareHome'];
@@ -2174,10 +2175,12 @@ describe('New Session ACP catalog authority and retained authoring', () => {
                 lastUsedAgent: 'claude', lastUsedBackendTarget: input.target,
                 ...(input.actionsSettings ? { actionsSettingsV1: input.actionsSettings } : {}) } });
         storage.getState().applyMachines([machine, ...(input.unreadMachine ? [input.unreadMachine] : [])], false, { sourceServerId: scope.serverId });
+        const { getAgentSessionModeDescriptor } = await import('@happier-dev/agents/sessionModes');
         const agentCapabilities = { surfaces: [], sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } };
         const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 1, agentsById: {
             claude: { id: 'claude', identity: { pluginId: 'happier.agent.claude', localId: 'claude' }, isBuiltIn: true,
-                title: 'Claude', capabilities: agentCapabilities },
+                title: 'Claude', capabilities: agentCapabilities,
+                ...(input.declareClaudeSessionModes ? { sessionModeDescriptor: getAgentSessionModeDescriptor('claude') } : {}) },
             ...(input.includeCodex ? { codex: { id: 'codex',
                 identity: { pluginId: 'happier.agent.codex', localId: 'codex' }, isBuiltIn: true,
                 title: 'Codex', capabilities: agentCapabilities } } : {}),
@@ -2846,7 +2849,7 @@ describe('New Session ACP catalog authority and retained authoring', () => {
         } finally { await hook.unmount(); }
     });
 
-    it('starts a Crew on the computer the composer shows, though its lead has a fixed computer of its own', async () => {
+    it.each(['Say hello', '/crew Say hello'])('starts a Crew on the computer the composer shows with %s', async (input) => {
         const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
         const { installRealActionExecutorModuleLoader, createServedHomeAccountToken } = await import('@/dev/testkit/harness/actionHomesHttpHarness');
         const { createArtifactStoreBoundary, createPlainArtifactHttpFixture } = await import('@/dev/testkit/harness/artifactStoreBoundary');
@@ -2861,7 +2864,7 @@ describe('New Session ACP catalog authority and retained authoring', () => {
             actionId: 'session.spawn_new', tokenEpoch: 0,
             execute: input => { starts.push(input); return { type: 'success', sessionId: 'started-session' }; } });
         const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => accountId, encryptionMode: 'plain' });
-        const fixture = await restoreCatalogAuthoringFixture({ name: 'crew-computer', target: bundledTarget, seedDraft: false,
+        const fixture = await restoreCatalogAuthoringFixture({ name: 'crew-computer', target: bundledTarget, seedDraft: false, declareClaudeSessionModes: true,
             serverIdentityId: homeId, credentials: { token: createServedHomeAccountToken(accountId, true) },
             externalActionRequest: async (request, init) => {
                 if (request.pathname === '/v2/sessions/lookup-by-tags') return Response.json({ sessions: [] });
@@ -2877,7 +2880,7 @@ describe('New Session ACP catalog authority and retained authoring', () => {
             setup: { kind: 'custom', setup: { placement: { fixed: { serverId: fixture.scope.serverId, machineId: 'the-leads-own' } } } } } });
         artifacts.replaceStoredRow(createPlainArtifactHttpFixture({ id: 'crew-web', isDecrypted: true, title: header.title,
             header, rawHeader: header, body: JSON.stringify(crew), headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 }, accountId));
-        writeNewSessionDraftToRepository({ ...fixture, draft: { input: 'Say hello', targetServerId: fixture.scope.serverId,
+        writeNewSessionDraftToRepository({ ...fixture, draft: { input, targetServerId: fixture.scope.serverId,
             selectedMachineId: null, selectedPath: '/work', agentType: 'claude', backendTarget: bundledTarget,
             acpSessionModeId: null, selectedProfileId: null, selectedSecretId: null, permissionMode: 'default', updatedAt: 1,
             authoredAgentChoice: { kind: 'crew', crewId: 'crew-web' } } });
@@ -2893,7 +2896,11 @@ describe('New Session ACP catalog authority and retained authoring', () => {
             expect(props().statusBadges?.find(badge => badge.key === 'crew-start')?.renderPopover).toBeTypeOf('function');
             act(() => { void props().handleCreateSession(); });
             await vi.waitFor(() => expect(starts).toEqual([expect.objectContaining({
-                executionTarget: expect.objectContaining({ machineId: 'credential-devbox' }) })]), { timeout: 10_000 });
+                crewId: 'crew-web',
+                executionTarget: expect.objectContaining({ machineId: 'credential-devbox' }),
+                initialInput: expect.objectContaining({ text: 'Say hello' }),
+                ...(input.startsWith('/') ? { agentModeId: 'plan' } : {}),
+            })]), { timeout: 10_000 });
         } finally { await hook.unmount(); }
     });
 

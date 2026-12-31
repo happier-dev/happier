@@ -232,7 +232,9 @@ import { buildReviewCommentsOutboundMessage } from "@/sync/domains/input/reviewC
 import { buildReviewCommentsV1MetaPayload } from "@happier-dev/protocol/messages/structured/reviewCommentsInput";
 import { parseReviewCommentsV1 } from "@/sync/domains/input/reviewComments/reviewCommentMeta";
 import { useOpenExecutionRunLauncherDraft } from '@/components/sessions/runs/launcher/useOpenExecutionRunLauncherDraft';
-import { canInvokePromptTemplate, resolveSessionComposerSend, sendsSessionComposerMessage } from "@/sync/domains/input/slashCommands/resolveSessionComposerSend";
+import { resolveSessionPlanModeId } from '@happier-dev/agents/sessionModes';
+import { readAdvertisedAgentCommands } from '@/sync/domains/input/suggestionCommands';
+import { canInvokePromptTemplate, readPlanFirstComposerToken, resolveSessionComposerSend, sendsSessionComposerMessage } from "@/sync/domains/input/slashCommands/resolveSessionComposerSend";
 import { expandPromptTemplateInvocation } from "@/sync/domains/input/slashCommands/expandPromptTemplateInvocation";
 import type { SessionArmedAgentContinuationSubmission, SessionDraftValueFieldId } from "@/sync/domains/input/draftValues/sessionDraftValueTypes";
 import { SESSION_DRAFT_VALUE_SCHEMAS } from "@/sync/domains/input/draftValues/sessionDraftValueTypes";
@@ -4618,9 +4620,10 @@ export function useSessionComposerController({
         }).catch((error: unknown) => presentSessionActionOutcome(error, sessionAccountLifetime)), { tag: 'SessionView.updatePermissionMode' });
     }, [actionExecutor, ownsSession, presentSessionActionOutcome, sessionAccountLifetime, sessionId, sessionRouteServerId, settings.sessionPermissionModeApplyTiming]);
 
-    const updateAcpSessionModeOverride = React.useCallback((modeId: string) => {
-        fireAndForget(applyOrderedComposerSelection(sessionId, sessionRouteServerId, () =>
-            actionExecutor.execute('session.mode.set', buildExistingSessionModeActionInput({
+    const applyAcpSessionModeOverride = React.useCallback((modeId: string, context?: { signal: AbortSignal; expectedAccountId: string }) =>
+        applyOrderedComposerSelection(sessionId, sessionRouteServerId, async () => {
+            context?.signal.throwIfAborted();
+            requireActionSuccess(await actionExecutor.execute('session.mode.set', buildExistingSessionModeActionInput({
                 sessionId,
                 modeId,
                 availableModeIds: sessionModeOptionIds,
@@ -4628,9 +4631,13 @@ export function useSessionComposerController({
                 surface: 'ui',
                 defaultSessionId: sessionId,
                 serverId: sessionRouteServerId,
-            }).then(requireActionSuccess)
-        ).catch((error: unknown) => presentSessionActionOutcome(error, sessionAccountLifetime)), { tag: 'SessionView.updateAcpSessionModeOverride' });
-    }, [actionExecutor, presentSessionActionOutcome, sessionAccountLifetime, sessionId, sessionModeOptionIds, sessionRouteServerId]);
+                ...context,
+            }));
+        }), [actionExecutor, sessionId, sessionModeOptionIds, sessionRouteServerId]);
+    const updateAcpSessionModeOverride = React.useCallback((modeId: string) => {
+        fireAndForget(applyAcpSessionModeOverride(modeId)
+            .catch((error: unknown) => presentSessionActionOutcome(error, sessionAccountLifetime)), { tag: 'SessionView.updateAcpSessionModeOverride' });
+    }, [applyAcpSessionModeOverride, presentSessionActionOutcome, sessionAccountLifetime]);
 
     const publishAcpConfigOptionOverride = React.useCallback(async (configId: string, valueId: string) => {
         try {
@@ -7895,10 +7902,19 @@ export function useSessionComposerController({
     const hasPermissionRedirectTargets = permissionRedirectTargets.length > 0;
     const hasPermissionRedirectNonTextDraft = hasPermissionRedirectTargets && (attachmentDrafts.length > 0 || hasIncludedReviewCommentDrafts
         || composerAttachmentViews.some(attachment => attachment.availability.status === 'ready'));
+    const targetsCurrentAgent = !embedded && !isVoiceComposer && !walkthroughRecipient
+        && !recipientState.recipient && !recipientState.sessionMessage && !recipientState.scmDiffSummaryDiscussion
+        && !armedContinuationTarget && !armedRouteContinuation;
     const resolveComposerInput = React.useCallback((input: Pick<Parameters<typeof resolveSessionComposerSend>[0],
-        'input' | 'emptyInputFallback' | 'promptInvocationsV1'>) => resolveSessionComposerSend({
-        ...input, sessionId, executionRunsEnabled, goalControlsAvailable: providerSupportsEditableSessionGoals,
-    }), [sessionId, executionRunsEnabled, providerSupportsEditableSessionGoals]);
+        'input' | 'emptyInputFallback' | 'promptInvocationsV1' | 'allowPlanFirst'>) => {
+        const allowPlanFirst = targetsCurrentAgent && input.allowPlanFirst !== false;
+        return resolveSessionComposerSend({
+            ...input, sessionId, executionRunsEnabled, goalControlsAvailable: providerSupportsEditableSessionGoals, allowPlanFirst,
+            ...(allowPlanFirst && readPlanFirstComposerToken(input.input) ? {
+                agentId, agentCommands: readAdvertisedAgentCommands(readSessionOwnerMetadataView(storage.getState().sessions[sessionId])),
+            } : {}),
+        });
+    }, [sessionId, executionRunsEnabled, providerSupportsEditableSessionGoals, agentId, targetsCurrentAgent]);
     const redirectPromptInvocations = usePromptLibraryCatalogSelection('invocations',
         snapshot => snapshot.status === 'ready' && !snapshot.stale ? snapshot.value : null,
         sessionAccountScope, { enabled: hasPermissionRedirectTargets, rowOnly: true });
@@ -8384,9 +8400,7 @@ export function useSessionComposerController({
                 value={pendingComposerTextSource ?? composerTextStore}
                 structuredInputPersistence={inputComposerPersistence.structuredInputPersistence}
                 mentionedSessionScope={isReadOnly || pendingComposerDocument || recipientState.sessionMessage || isEmbedWindowContext() ? null : sessionAccountScope}
-                questionReplyEnabled={activeComposerRef.kind === 'session' && !embedded && !isVoiceComposer
-                    && !walkthroughRecipient && !recipientState.recipient && !recipientState.sessionMessage
-                    && !recipientState.scmDiffSummaryDiscussion && !armedContinuationTarget && !armedRouteContinuation
+                questionReplyEnabled={activeComposerRef.kind === 'session' && targetsCurrentAgent
                     && !hasIncludedReviewCommentDrafts && guardComposerState?.kind !== 'stopped'
                     && !externalSessionOperationShell.composerPlaceholderKey && !externalSendUnavailableReason}
                 placeholder={isReadOnly
@@ -8946,9 +8960,11 @@ export function useSessionComposerController({
                         : selectActiveServerAccountScopeForServer(getActiveServerAccountScope(), sessionRouteServerId);
                     const invocationCatalog = invocationScope && canInvokePromptTemplate(messageForResolution)
                         ? await readCurrentPromptLibraryCatalogValue(invocationScope, 'invocations') : null;
-                    if (invocationScope && !areServerAccountScopesEqual(invocationScope, getActiveServerAccountScope())) return;
+                    if (callerSignal.aborted || (invocationScope && !areServerAccountScopesEqual(invocationScope, getActiveServerAccountScope()))) return;
                     const resolved = bypassResolution ? null : resolveComposerInput({
                         input: messageForResolution,
+                        allowPlanFirst: !readSessionComposerMessageIntent(composerForResolution,
+                            sendOptions?.sessionMessage ?? recipientState.sessionMessage ?? undefined),
                         emptyInputFallback: armedContinuationTarget !== null && noAttachmentsOrReview
                             ? t('common.continue') : undefined,
                         promptInvocationsV1: invocationCatalog?.status === 'ready' && !invocationCatalog.stale
@@ -10689,7 +10705,32 @@ export function useSessionComposerController({
                         return;
                     }
 
-                    if (resolved.kind !== 'send') return;
+                    if (resolved.kind === 'planFirst') {
+                        const planModeId = agentId
+                            ? resolveSessionPlanModeId(agentId, currentSessionAgentCatalogEntry?.sessionModeDescriptor)
+                            : null;
+                        if (!planModeId) {
+                            Modal.alert(t('agentInput.mode.plan'), t('agentInput.mode.planFirstUnavailable'));
+                            return;
+                        }
+                        setIsComposerSending(true);
+                        try {
+                            await applyAcpSessionModeOverride(planModeId, redirectActionContext);
+                        } catch (error) {
+                            if (!callerSignal.aborted) {
+                                presentSessionActionOutcome(error, outboundAccountLifetime);
+                                if (error instanceof HappyError && error.code) {
+                                    submissionResult = { ok: false, errorCode: error.code, error: error.message,
+                                        failureCause: error.failureCause, details: error.details, requestId: error.requestId,
+                                        effectAttempted: error.effectAttempted };
+                                }
+                            }
+                            return;
+                        } finally {
+                            if (composerPresentationMountedRef.current) setIsComposerSending(false);
+                        }
+                        if (callerSignal.aborted || !outboundAccountLifetime.isCurrent()) return;
+                    } else if (resolved.kind !== 'send') return;
                     await sendComposerText(resolved.text, composerMessage, sendOptions);
                     } catch (error) {
                         if (!redirectTargets) throw error;

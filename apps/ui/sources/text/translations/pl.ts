@@ -1,4 +1,5 @@
 import { questionProjectKeyTranslations } from './questionProjectKeyTranslations';
+import { planFirstUnavailableText } from './planFirstUnavailableText';
 import { reviewOneByOne } from './features/reviewOneByOne.pl';
 import { reviewImprove } from './features/reviewImprove.pl';
 import { documentReview } from './features/documentReview.pl';
@@ -12730,6 +12731,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       buildDescription: "Domyślne zachowanie",
       plan: "Planowanie",
       planDescription: "Najpierw pomyśl",
+      planFirstUnavailable: planFirstUnavailableText['pl'],
 
       askFirstDescription: 'Pyta o zgodę przed działaniem',
     },

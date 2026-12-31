@@ -1292,7 +1292,11 @@ describe('useNewSessionAttachmentsController (attachments.uploads)', () => {
         }
     });
 
-    it.each(['Investigate this bug', ''])('uploads and sends the staged file with prompt %j', async (text) => {
+    it.each([
+        { text: 'Investigate this bug' },
+        { text: '' },
+        { text: '/crew read notes.txt', planFirstText: 'read notes.txt' },
+    ])('uploads and sends the staged file with prompt $text', async ({ text, planFirstText }) => {
         const { useNewSessionAttachmentsController } = await import('./useNewSessionAttachmentsController');
         const handleCreateSession = vi.fn();
         uploadAttachmentDraftsToSessionSpy.mockResolvedValue({
@@ -1344,6 +1348,7 @@ describe('useNewSessionAttachmentsController (attachments.uploads)', () => {
             await afterCreated({
                 sessionId: 'session-1',
                 effectiveSpawnServerId: 'server-a',
+                planFirstText,
                 sessionTarget: { serverId: 'server-a', accountId: 'account-created', sessionId: 'session-1' },
                 launchAttempt: {
                     attachmentMessageLocalId: 'new-session-attachment-local-1',
@@ -1360,7 +1365,7 @@ describe('useNewSessionAttachmentsController (attachments.uploads)', () => {
         expect(followUpSpawnedSessionWithServerScopeSpy).toHaveBeenCalledWith({
             sessionId: 'session-1',
             targetServerId: 'server-a',
-            initialMessageText: text,
+            initialMessageText: planFirstText ?? text,
             displayText: undefined,
             messageLocalId: 'new-session-attachment-local-1',
             profileId: 'profile-work',

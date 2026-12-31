@@ -1,4 +1,6 @@
 import { parseSessionSlashCommand, type ParsedSessionSlashCommand } from './parseSessionSlashCommand';
+import { resolveAgentPromptSlashCommandsRunAnywhere } from '@happier-dev/agents';
+import { normalizeSlashCommandName } from '@happier-dev/protocol/sessions/slashCommands';
 import { parseCompact } from '@happier-dev/protocol/sessions/messages/special-commands';
 import type { PromptInvocationBehaviorV1, PromptInvocationsV1 } from '@happier-dev/protocol/prompts/library/promptInvocationsV1';
 import { GOAL_SLASH_COMMAND_TOKEN_V1, isPromptInvocationAvailable, normalizePromptInvocationTokenV1, PASSTHROUGH_SLASH_COMMAND_TOKENS_V1 } from '@happier-dev/protocol/prompts/library/promptInvocationsV1';
@@ -10,6 +12,7 @@ import { resolvePromptInvocationComposerSendAction } from './promptInvocationBeh
 export type SessionComposerSendResolution =
     | { kind: 'noop' }
     | { kind: 'send'; text: string }
+    | { kind: 'planFirst'; text: string }
     | ParsedSessionSlashCommand
     | { kind: 'goal'; command: 'open' | 'status' | 'pause' | 'resume' | 'complete' | 'clear' }
     | { kind: 'goal'; command: 'set'; objective: string }
@@ -26,7 +29,7 @@ export type SessionComposerSendResolution =
     };
 
 export function sendsSessionComposerMessage(resolved: SessionComposerSendResolution): boolean {
-    return (resolved.kind === 'send' && !parseCompact(resolved.text).isCompact)
+    return resolved.kind === 'planFirst' || (resolved.kind === 'send' && !parseCompact(resolved.text).isCompact)
         || (resolved.kind === 'template' && resolvePromptInvocationComposerSendAction(resolved.behavior) === 'send');
 }
 
@@ -67,6 +70,10 @@ export function canInvokePromptTemplate(input: string): boolean {
     return trimmed.startsWith('/') && !trimmed.startsWith('//');
 }
 
+export function readPlanFirstComposerToken(input: string): string | undefined {
+    return /^\/(swarm|crew)(?=\s|$)/u.exec(input.trimStart())?.[1];
+}
+
 export function resolveSessionComposerSend(args: {
     input: string;
     /** Prompt for an explicit empty-composer action, without changing its draft. */
@@ -75,6 +82,9 @@ export function resolveSessionComposerSend(args: {
     goalControlsAvailable?: boolean;
     promptInvocationsV1?: PromptInvocationsV1 | null;
     sessionId?: string | null;
+    agentId?: string | null;
+    allowPlanFirst?: boolean;
+    agentCommands?: readonly Readonly<{ command: string }>[];
 }): SessionComposerSendResolution {
     const trimmedStart = args.input.trimStart();
     if (trimmedStart.length === 0 && args.emptyInputFallback) {
@@ -177,6 +187,11 @@ export function resolveSessionComposerSend(args: {
         }
     }
 
-    // Exhaustive guard for future variants.
+    const planFirstToken = args.allowPlanFirst === false ? undefined : readPlanFirstComposerToken(args.input);
+    if (planFirstToken && !args.agentCommands?.some(({ command }) => normalizeSlashCommandName(command) === planFirstToken)
+        && !(args.agentId && resolveAgentPromptSlashCommandsRunAnywhere(args.agentId).includes(planFirstToken))) {
+        const text = trimmedStart.slice(planFirstToken.length + 1).trim();
+        return text ? { kind: 'planFirst', text } : { kind: 'noop' };
+    }
     return { kind: 'send', text: args.input };
 }

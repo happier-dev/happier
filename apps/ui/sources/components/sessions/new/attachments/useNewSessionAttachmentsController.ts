@@ -431,9 +431,8 @@ export function useNewSessionAttachmentsController(params: Readonly<{
             submittedComposerCurrentness?: HandleCreateSessionOptions['submittedComposerCurrentness'];
             composerSnapshot?: import('@happier-dev/protocol/plugins/ui/composer').ComposerSnapshotV1;
         }>) => {
-            const outboundText = hasAttachments
-                ? appendPictureStepNotes(submission.initialPrompt, draftSnapshot)
-                : submission.initialPrompt;
+            const prepareAttachmentText = (text: string) => hasAttachments ? appendPictureStepNotes(text, draftSnapshot) : text;
+            const outboundText = prepareAttachmentText(submission.initialPrompt);
             // Review comments and a post-create first turn wrap or defer the prompt, which hides a
             // first-line TITLE from Session admission. Read it here, before either, and carry the title.
             const titleDirective = readFirstMessageTitle(outboundText);
@@ -470,14 +469,18 @@ export function useNewSessionAttachmentsController(params: Readonly<{
                         displayText: buildReviewCommentsDisplayText({ drafts: resolvedReviewCommentDrafts }),
                     }
                     : undefined;
-                const initialPrompt = reviewComments
-                    ? buildReviewCommentsPromptText({
-                        drafts: resolvedReviewCommentDrafts,
-                        additionalMessage: input.initialPrompt,
-                    })
-                    : homePicturesAvailable && hasAttachments ? input.initialPrompt : submission.initialPrompt;
+                const formatReview = (text: string) => reviewComments
+                    ? buildReviewCommentsPromptText({ drafts: resolvedReviewCommentDrafts, additionalMessage: text })
+                    : text;
+                const initialPrompt = reviewComments || (homePicturesAvailable && hasAttachments)
+                    ? formatReview(input.initialPrompt)
+                    : submission.initialPrompt;
                 submit({
                     inputTextOverride: initialPrompt,
+                    firstTurnComposerInput: {
+                        text: submission.initialPrompt,
+                        prepareText: (text) => formatReview(prepareAttachmentText(text)),
+                    },
                     ...(homePicturesAvailable && hasAttachments ? { homePictureDrafts: draftSnapshot, ...initialTitle } : {}),
                     ...(structuredInput ? { initialInputStructuredInput: structuredInput } : {}),
                     ...(reviewComments ? { initialInputReviewComments: reviewComments, ...initialTitle } : {}),
@@ -505,6 +508,7 @@ export function useNewSessionAttachmentsController(params: Readonly<{
             }) : null;
             submit({
                 initialMessage: 'skip',
+                firstTurnComposerInput: { text: submission.initialPrompt, prepareText: prepareAttachmentText },
                 ...initialTitle,
                 ...(input.submittedComposerCurrentness ? { submittedComposerCurrentness: input.submittedComposerCurrentness } : {}),
                 ...(retryComposer ? {
@@ -531,7 +535,7 @@ export function useNewSessionAttachmentsController(params: Readonly<{
                 ...(temporaryComputerSubmission ? { temporaryComputerSubmission } : {}),
                 // Generic file upload and Temporary Computer need an existing
                 // Session ID; their prepared first turn still enters Message admission.
-                afterCreated: async ({ sessionId, sessionTarget, effectiveSpawnServerId, launchAttempt, preuploadedAttachments, signal, onFirstTurnAccepted }) => {
+                afterCreated: async ({ sessionId, sessionTarget, effectiveSpawnServerId, launchAttempt, planFirstText, preuploadedAttachments, signal, onFirstTurnAccepted }) => {
                     const attachmentMessageLocalId = params.firstMessageRequiresSession
                         ? launchAttempt.firstTurnLocalId : launchAttempt.attachmentMessageLocalId;
                     // Temporary Computer persists this first-turn id before
@@ -543,7 +547,7 @@ export function useNewSessionAttachmentsController(params: Readonly<{
                         : input.deferAcceptedDraftClearToDocument && !hasAttachments && !hasReviewCommentDrafts
                             ? launchAttempt.firstTurnLocalId
                             : (hasAttachments || hasReviewCommentDrafts ? attachmentMessageLocalId : undefined);
-                    const prompt = input.initialPrompt.trim();
+                    const prompt = planFirstText ?? input.initialPrompt.trim();
                     let attachmentsMetaOverrides: Record<string, unknown> | undefined;
 
                     let uploaded: readonly IssuedUploadedAttachment[] = [];

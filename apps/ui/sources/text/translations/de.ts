@@ -1,4 +1,5 @@
 import { questionProjectKeyTranslations } from './questionProjectKeyTranslations';
+import { planFirstUnavailableText } from './planFirstUnavailableText';
 import { reviewOneByOne } from './features/reviewOneByOne.de';
 import { reviewImprove } from './features/reviewImprove.de';
 import { documentReview } from './features/documentReview.de';
@@ -12907,6 +12908,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
             buildDescription: 'Standardverhalten',
             plan: 'Plan',
             planDescription: 'Erst denken',
+            planFirstUnavailable: planFirstUnavailableText['de'],
 
             askFirstDescription: 'Fragt vor Aktionen um Erlaubnis',
         },

@@ -4618,6 +4618,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
                     temporaryComputerTargetScope, exactAccountSettings?.secrets ?? [], ref,
                 );
                 let reviewedAuthoring = { ...effectiveCurrentAuthoringDraft,
+                    ...(submission.startModeId ? { acpSessionModeId: submission.startModeId } : {}),
                     ...(selectedProfileId ? { profileId: selectedProfileId } : {}),
                     organizationPlacement: await prepareNewSessionSpaceMembership({
                         spaceMembership: organizationPlacementState.spaceMembership,
@@ -5468,6 +5469,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
         permissionMode,
         modelMode,
         acpSessionModeId: launchSessionModeId,
+        sessionModeDescriptor: selectedBackendEntry?.agentCatalogEntry.sessionModeDescriptor,
+        preflightAgentCommands: preflightComposerCatalogs?.commands,
         sessionConfigOptionOverrides,
         preflightModels,
         preflightModelsTargetKey,

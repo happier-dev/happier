@@ -97,7 +97,8 @@ import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScop
 import { areSameAgentRoutingIdentity, parsePermissionIntentAlias } from '@happier-dev/agents';
 import { nowServerMs } from '@/sync/runtime/time';
 import { syncReliabilityTelemetry } from '@/sync/runtime/syncReliabilityTelemetry';
-import { canInvokePromptTemplate, resolveSessionComposerSend } from '@/sync/domains/input/slashCommands/resolveSessionComposerSend';
+import { resolveSessionPlanModeId, type AgentSessionModeDescriptor } from '@happier-dev/agents/sessionModes';
+import { canInvokePromptTemplate, readPlanFirstComposerToken, resolveSessionComposerSend, type SessionComposerSendResolution } from '@/sync/domains/input/slashCommands/resolveSessionComposerSend';
 import { executeSessionComposerResolution } from '@/sync/domains/input/slashCommands/executeSessionComposerResolution';
 import { expandPromptTemplateInvocation } from '@/sync/domains/input/slashCommands/expandPromptTemplateInvocation';
 import { resolvePromptInvocationComposerSendAction } from '@/sync/domains/input/slashCommands/promptInvocationBehavior';
@@ -285,6 +286,8 @@ export type CreatedSessionFollowUpContext = Readonly<{
     signal?: AbortSignal;
     effectiveSpawnServerId: string | null;
     launchAttempt: NewSessionLaunchAttempt;
+    /** Already resolved by this Start before its mode was seeded. */
+    planFirstText?: string;
     /**
      * Runner creation has already uploaded and digest-verified its immutable
      * staged bytes. The incumbent post-create owner consumes this projection
@@ -322,6 +325,8 @@ export type HandleCreateSessionOptions = Readonly<{
     afterSend?: NewSessionAfterSendMode;
     managedMachineSetupRecovery?: 'retry' | 'skip' | 'delete';
     initialMessage?: 'send' | 'skip';
+    /** First-turn text before the composer adds file notes or review context. */
+    firstTurnComposerInput?: Readonly<{ text: string; prepareText: (text: string) => string }>;
     botTemplateLeaveNeedsOpen?: true;
     botTemplatePreparedFirstInput?: true;
     inputTextOverride?: string;
@@ -354,6 +359,7 @@ export type HandleCreateSessionOptions = Readonly<{
     startFreshUnderNewAccount?: boolean;
     temporaryComputerSubmission?: Readonly<{
         composer: ComposerSnapshotV1;
+        startModeId?: string;
         /**
          * Review comments frozen at Send. The mounted composer owner is the only
          * place they can still be read, and a Temporary-computer launch settles
@@ -666,6 +672,8 @@ export function useCreateNewSession(params: Readonly<{
      * Applied before the first message is sent.
      */
     acpSessionModeId?: string | null;
+    sessionModeDescriptor?: AgentSessionModeDescriptor | null;
+    preflightAgentCommands?: readonly Readonly<{ command: string }>[];
     sessionConfigOptionOverrides?: AcpConfigOptionOverridesV1 | null;
     preflightModels?: PreflightModelList | null;
     preflightModelsTargetKey?: string | null;
@@ -1065,6 +1073,75 @@ export function useCreateNewSession(params: Readonly<{
             suggestionLinkStarted = true;
             void settleStartedWorkSuggestion(workSuggestion, { serverId, sessionId });
         });
+        const submittedComposerText = opts?.inputTextOverride ?? current.promptStore.getPrompt();
+        const planCandidate = launchesSession
+            ? opts?.firstTurnComposerInput?.text ?? (opts?.initialMessage !== 'skip' ? submittedComposerText : '')
+            : '';
+        const resolveInitialComposerText = (
+            input: string,
+            catalog: ReturnType<typeof getPromptLibraryCatalogValue<'invocations'>>,
+        ) => resolveSessionComposerSend({
+            input,
+            sessionId: null,
+            executionRunsEnabled: current.executionRunsEnabled === true,
+            // A new Session has no callable goal controls until its Agent is attached.
+            goalControlsAvailable: false,
+            promptInvocationsV1: catalog.status === 'ready' && !catalog.stale ? catalog.value : null,
+            agentId: resolveNewSessionBehaviorAgentId(current),
+            allowPlanFirst: !current.sourceContext?.continuation,
+            agentCommands: current.preflightAgentCommands,
+        });
+        let earlyComposerResolution: SessionComposerSendResolution | undefined;
+        let planFirstText: string | undefined;
+        let planFirstModeId: string | undefined;
+        if (!current.sourceContext?.continuation && readPlanFirstComposerToken(planCandidate)) {
+            const target = resolveNewSessionLaunchTargetServerId(current);
+            const readInvocationScope = (start: typeof current) => start.draftScope
+                ?? (target ? selectActiveServerAccountScopeForServer(getActiveServerAccountScope(), target) : null);
+            const scope = readInvocationScope(current);
+            const intent = readLaunchIntent(current);
+            const lifetime = captureActiveServerAccountScopeLifetime();
+            if (scope) {
+                createInFlightRef.current = true;
+                try {
+                    await readCurrentPromptLibraryCatalogValue(scope, 'invocations');
+                } finally {
+                    createInFlightRef.current = false;
+                }
+            }
+            const latest = latestParamsRef.current;
+            if (!mountedRef.current || lifetime?.isCurrent() === false
+                || latest.draftId !== current.draftId || readLaunchIntent(latest) !== intent
+                || (scope ? !areServerAccountScopesEqual(scope, readInvocationScope(latest)) : readInvocationScope(latest) !== null)) {
+                reportAfterCreatedSettlement({ status: 'rejected' });
+                return;
+            }
+            current = latest;
+            earlyComposerResolution = resolveInitialComposerText(planCandidate, getPromptLibraryCatalogValue(scope, 'invocations'));
+            if (earlyComposerResolution.kind === 'noop') {
+                reportAfterCreatedSettlement({ status: 'rejected' });
+                return;
+            }
+            if (earlyComposerResolution.kind === 'planFirst') {
+                const agentId = resolveNewSessionBehaviorAgentId(current);
+                const modeId = agentId ? resolveSessionPlanModeId(agentId, current.sessionModeDescriptor) : null;
+                if (!modeId) {
+                    tell(t('agentInput.mode.plan'), t('agentInput.mode.planFirstUnavailable'));
+                    reportAfterCreatedSettlement({ status: 'rejected' });
+                    return;
+                }
+                planFirstText = opts?.firstTurnComposerInput?.prepareText(earlyComposerResolution.text) ?? earlyComposerResolution.text;
+                planFirstModeId = modeId;
+                current = {
+                    ...current,
+                    acpSessionModeId: modeId,
+                    ...(current.authoringDraft ? { authoringDraft: { ...current.authoringDraft, acpSessionModeId: modeId } } : {}),
+                };
+                earlyComposerResolution = { kind: 'send', text: planFirstText };
+            } else if (earlyComposerResolution.kind === 'send' && planCandidate !== submittedComposerText) {
+                earlyComposerResolution = { kind: 'send', text: submittedComposerText };
+            }
+        }
         // An admitted acquire (including a prewarm or replay) keeps its exact selection and carrier.
         if (current.managedMachineSelection?.selection.kind === 'preset' && !managedAcquisitionRef.current
             && !prewarmRef.current && !opts?.managedMachineSetupRecovery) {
@@ -1479,7 +1556,7 @@ export function useCreateNewSession(params: Readonly<{
                 reportAfterCreatedSettlement({ status: 'rejected' });
                 return;
             }
-            opts = { ...opts, inputTextOverride: opts?.inputTextOverride ?? current.promptStore.getPrompt() };
+            opts = { ...opts, inputTextOverride: submittedComposerText };
             lastCreateOptionsRef.current = opts;
             createInFlightRef.current = true;
             managedCancelRef.current = cancelled;
@@ -1648,7 +1725,7 @@ export function useCreateNewSession(params: Readonly<{
                             } : {}),
                             permissionMode: parsePermissionIntentAlias(submitted.permissionMode) ?? 'default',
                             configurationUpdatedAtMs,
-                            initialMessage: opts.initialMessage === 'skip' ? null : opts.inputTextOverride,
+                            initialMessage: opts.initialMessage === 'skip' ? null : planFirstText ?? opts.inputTextOverride,
                             initialStructuredInput: opts.initialInputStructuredInput,
                             initialReviewComments: opts.initialInputReviewComments,
                             sourceContext: submitted.sourceContext ?? null,
@@ -1944,6 +2021,7 @@ export function useCreateNewSession(params: Readonly<{
                                     }, capturedDraftScope);
                                     if (beforeFirstMessage) await settleSeededAction();
                                     await opts.afterCreated?.({
+                                        planFirstText,
                                         sessionId,
                                         sessionTarget: { ...capturedTargetScope, sessionId },
                                         effectiveSpawnServerId: resolvedTargetServerId,
@@ -1987,7 +2065,12 @@ export function useCreateNewSession(params: Readonly<{
                 });
                 submittedLaunch.attempt(launchAttempt);
                 current.requireConnectedAccountDefaultsReady?.();
-                await current.temporaryComputerLaunch(opts.temporaryComputerSubmission, {
+                const temporarySubmission = opts.temporaryComputerSubmission;
+                await current.temporaryComputerLaunch(planFirstModeId && planFirstText !== undefined ? {
+                    ...temporarySubmission,
+                    startModeId: planFirstModeId,
+                    composer: { ...temporarySubmission.composer, text: planFirstText },
+                } : temporarySubmission, {
                     attachmentMessageLocalId: launchAttempt.attachmentMessageLocalId,
                     firstTurnLocalId: launchAttempt.firstTurnLocalId,
                     present: async (sessionId) => {
@@ -2319,29 +2402,21 @@ export function useCreateNewSession(params: Readonly<{
                     });
                 }
             };
-            const sessionPrompt = opts?.inputTextOverride ?? current.promptStore.getPrompt();
+            const sessionPrompt = submittedComposerText;
             const shouldSendInitialMessage = (opts?.initialMessage ?? 'send') !== 'skip';
             const shouldPrepareInitialMessage = shouldSendInitialMessage && sessionPrompt.trim();
             const invocationScope = current.draftScope ?? selectActiveServerAccountScopeForServer(getActiveServerAccountScope(), resolvedTargetServerId);
             // Only a `/token` prompt reads the catalog, so any other launch never waits on it.
-            if (shouldPrepareInitialMessage && invocationScope && canInvokePromptTemplate(sessionPrompt)) await readCurrentPromptLibraryCatalogValue(invocationScope, 'invocations');
+            if (!earlyComposerResolution && shouldPrepareInitialMessage && invocationScope && canInvokePromptTemplate(sessionPrompt)) {
+                await readCurrentPromptLibraryCatalogValue(invocationScope, 'invocations');
+            }
             if (!isLaunchScopeStillActive() || (invocationScope && !areServerAccountScopesEqual(invocationScope,
                 latestParamsRef.current.draftScope ?? selectActiveServerAccountScopeForServer(getActiveServerAccountScope(), resolvedTargetServerId)))) {
                 settleStalePreparation();
                 return;
             }
-            const invocationCatalog = getPromptLibraryCatalogValue(invocationScope, 'invocations');
             const readInitialMessage = () => shouldPrepareInitialMessage
-                ? resolveSessionComposerSend({
-                    input: sessionPrompt,
-                    sessionId: null,
-                    executionRunsEnabled: current.executionRunsEnabled === true,
-                    // A new session has no live runtime registry yet. Preserve the user's text and
-                    // let the Agent handle `/goal` until the attached runner can advertise the
-                    // callable controls used by the local goal UI.
-                    goalControlsAvailable: false,
-                    promptInvocationsV1: invocationCatalog.status === 'ready' && !invocationCatalog.stale ? invocationCatalog.value : null,
-                })
+                ? earlyComposerResolution ?? resolveInitialComposerText(sessionPrompt, getPromptLibraryCatalogValue(invocationScope, 'invocations'))
                 : null;
             if (homeCloudDraft) {
                 const resolvedInitialMessage = readInitialMessage();
@@ -2597,6 +2672,7 @@ export function useCreateNewSession(params: Readonly<{
                             });
                             try {
                                 await opts?.afterCreated?.({
+                                    planFirstText,
                                     sessionId, sessionTarget: { ...executionAccountScope, sessionId },
                                     effectiveSpawnServerId: resolvedTargetServerId, launchAttempt: createdAttempt,
                                     signal: sourceDraftCancellation.signal,
@@ -4122,6 +4198,7 @@ export function useCreateNewSession(params: Readonly<{
                         if (beforeFirstMessage) await runBuiltInPostSpawnFollowUp();
                         try {
                             await opts?.afterCreated?.({
+                                planFirstText,
                                 sessionId: createdSessionId,
                                 sessionTarget: { ...executionAccountScope, sessionId: createdSessionId },
                                 signal: cancellation.signal,
@@ -4301,7 +4378,7 @@ export function useCreateNewSession(params: Readonly<{
                     : [];
                 const deferredFirstMessageRetained = deferredTemplateDeliveryFailed && deferredFirstMessage && isLaunchScopeStillActive()
                     && preserveCreatedSessionDraftAfterUnacceptedFirstTurn({
-                        scope: executionAccountScope, sessionId: createdSessionId, draftText: deferredFirstMessage.text,
+                        scope: executionAccountScope, sessionId: createdSessionId, draftText: planFirstText ?? deferredFirstMessage.text,
                         messageLocalId: launchAttempt.firstTurnLocalId, attachmentDrafts: deferredFirstMessageDrafts,
                         mentions: deferredFirstMessage.mentions, attachments: deferredFirstMessage.attachments,
                         reviewComments: deferredFirstMessage.reviewComments,

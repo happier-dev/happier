@@ -119,6 +119,17 @@ export function applySessionModePermissionCeiling(
   return resolved.ok ? resolved.effectiveMode : permissionMode;
 }
 
+/** The native mode id that the Agent declares to have Plan semantics. */
+export function resolveSessionPlanModeId(
+  agentId: string,
+  descriptor?: AgentSessionModeDescriptor | null,
+): string | null {
+  const resolved = descriptor === undefined
+    ? getAgentSessionModeDescriptor(normalizeBundledAgentRoutingId(agentId))
+    : descriptor;
+  return resolved?.planModeId ?? null;
+}
+
 export function resolveSessionModeKind(
   metadata: SessionMetadata | null | undefined,
   readDescriptor?: (agentId: string) => AgentSessionModeDescriptor | null | undefined,
@@ -134,7 +145,7 @@ export function resolveSessionModeKind(
   if (intent?.modeId === 'ask-first' && descriptor?.source === 'provider-native' && descriptor.semantics === 'agent-modes') {
     return 'ask-first';
   }
-  const planModeId = descriptor?.planModeId;
+  const planModeId = resolveSessionPlanModeId(routingId, descriptor);
   if (!planModeId) return null;
   if (intent?.modeId === planModeId) return 'plan';
   // The Agent can enter Plan by itself after a mode was chosen here. Only its later report counts, and a

@@ -286,6 +286,13 @@ function readActiveLocaleKey(): Readonly<{ language: string | null; localeBundle
     };
 }
 
+export function readAdvertisedAgentCommands(metadata: ReturnType<typeof readSessionOwnerMetadataView>) {
+    const details = metadata?.slashCommandDetails;
+    return Array.isArray(details) && details.length > 0
+        ? details
+        : (metadata?.slashCommands ?? []).map((command) => ({ command }));
+}
+
 // Get commands from session metadata.
 // `sessionId` is null before a session exists (the new-session composer): action, built-in and
 // default commands plus global prompt templates are still available; session-only templates and session-published
@@ -351,11 +358,7 @@ function getCommandsFromSession(
         seen.add(invocation.command);
         commands.push(invocation);
     }
-    const details = metadata?.slashCommandDetails;
-    const sessionCommands = Array.isArray(details) && details.length > 0
-        ? details
-        : (metadata?.slashCommands ?? []).map((command) => ({ command }));
-    for (const entry of [...sessionCommands, ...normalizedNative]) {
+    for (const entry of [...readAdvertisedAgentCommands(metadata), ...normalizedNative]) {
         const command = normalizeSlashCommandName(entry.command);
         if (!command || seen.has(command)) continue;
         seen.add(command);

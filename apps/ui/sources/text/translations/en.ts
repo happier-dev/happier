@@ -1,4 +1,5 @@
 import { questionProjectKeyTranslations } from './questionProjectKeyTranslations';
+import { planFirstUnavailableText } from './planFirstUnavailableText';
 import { reviewOneByOne } from './features/reviewOneByOne.en';
 import { reviewImprove } from './features/reviewImprove.en';
 import { documentReview } from './features/documentReview.en';
@@ -13786,6 +13787,7 @@ const enAgentInput = {
     buildDescription: 'Default behavior',
     plan: 'Plan',
     planDescription: 'Think first',
+    planFirstUnavailable: planFirstUnavailableText['en'],
 
     askFirstDescription: 'Asks for permission before acting',
   },

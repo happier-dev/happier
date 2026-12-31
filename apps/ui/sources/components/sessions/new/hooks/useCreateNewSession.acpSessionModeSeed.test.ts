@@ -3310,6 +3310,67 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
     )).toBe(true);
   });
 
+  it.each(['/swarm', '/crew'])('starts %s in Plan with ordinary first input, then launches the next draft normally', async (word) => {
+    const { useCreateNewSession, sessionSpawnNewRpcSpy } = await setupHarness();
+    const promptStore = createNewSessionPromptStore(word + ' prepare the winter sale');
+    const params = buildCreateSessionHookParams({ promptStore });
+    const mounted = await renderHook(() => useCreateNewSession(params as Parameters<typeof useCreateNewSession>[0]));
+    await act(async () => { await mounted.getCurrent().handleCreateSession(); });
+    expect(sessionSpawnNewRpcSpy, JSON.stringify(modalAlertSpy.mock.calls)).toHaveBeenLastCalledWith(expect.objectContaining({
+      agentModeId: 'plan', initialInput: expect.objectContaining({ text: 'prepare the winter sale' }),
+    }));
+    const next = await renderHook(() => useCreateNewSession(buildCreateSessionHookParams({
+      promptStore: createNewSessionPromptStore('another session'),
+    }) as Parameters<typeof useCreateNewSession>[0]));
+    await act(async () => { await next.getCurrent().handleCreateSession(); });
+    expect(sessionSpawnNewRpcSpy).toHaveBeenLastCalledWith(expect.objectContaining({
+      initialInput: expect.objectContaining({ text: 'another session' }),
+    }));
+    expect(sessionSpawnNewRpcSpy.mock.lastCall?.[0].agentModeId).toBeFalsy();
+  });
+
+  it('passes the prepared Plan-first text to deferred file admission', async () => {
+    const { useCreateNewSession, sessionSpawnNewRpcSpy } = await setupHarness();
+    const draft = '/crew read notes.txt';
+    const mounted = await renderHook(() => useCreateNewSession(buildCreateSessionHookParams({
+      promptStore: createNewSessionPromptStore(draft),
+    }) as Parameters<typeof useCreateNewSession>[0]));
+    const afterCreated = vi.fn();
+    await act(async () => {
+      await mounted.getCurrent().handleCreateSession({
+        initialMessage: 'skip',
+        firstTurnComposerInput: { text: draft, prepareText: text => text },
+        afterCreated,
+      });
+    });
+    expect(sessionSpawnNewRpcSpy).toHaveBeenCalledWith(expect.objectContaining({ agentModeId: 'plan' }));
+    expect(sessionSpawnNewRpcSpy.mock.lastCall?.[0].initialInput).toBeUndefined();
+    expect(afterCreated).toHaveBeenCalledWith(expect.objectContaining({ planFirstText: 'read notes.txt' }));
+  });
+
+  it('keeps the submitted alias when the selected Agent declares no Plan mode', async () => {
+    const { useCreateNewSession, sessionSpawnNewRpcSpy } = await setupHarness();
+    const text = '/crew read notes.txt';
+    const promptStore = createNewSessionPromptStore(text);
+    const params = buildCreateSessionHookParams({ promptStore });
+    const mounted = await renderHook(() => useCreateNewSession({
+      ...params, sessionModeDescriptor: null,
+    } as Parameters<typeof useCreateNewSession>[0]));
+    await act(async () => { await mounted.getCurrent().handleCreateSession(); });
+    expect(sessionSpawnNewRpcSpy).not.toHaveBeenCalled();
+    expect(promptStore.getPrompt()).toBe(text);
+  });
+
+  it('keeps an empty Plan-first draft without launching', async () => {
+    const { useCreateNewSession, sessionSpawnNewRpcSpy } = await setupHarness();
+    const promptStore = createNewSessionPromptStore('/swarm');
+    const params = buildCreateSessionHookParams({ promptStore });
+    const mounted = await renderHook(() => useCreateNewSession(params as Parameters<typeof useCreateNewSession>[0]));
+    await act(async () => { await mounted.getCurrent().handleCreateSession(); });
+    expect(sessionSpawnNewRpcSpy).not.toHaveBeenCalled();
+    expect(promptStore.getPrompt()).toBe('/swarm');
+  });
+
   it('carries agent mode through the strict V2 Action for staticAgentModes (Claude)', async () => {
     const { useCreateNewSession, sessionSpawnNewRpcSpy, publishModeSpy, sendMessageSpy } = await setupHarness();
     // Claude installs through its vendor's recipe: Create asks once before an Agent the Machine lacks.

@@ -1,4 +1,5 @@
 import { questionProjectKeyTranslations } from './questionProjectKeyTranslations';
+import { planFirstUnavailableText } from './planFirstUnavailableText';
 import { reviewOneByOne } from './features/reviewOneByOne.pt';
 import { reviewImprove } from './features/reviewImprove.pt';
 import { documentReview } from './features/documentReview.pt';
@@ -13003,6 +13004,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
       buildDescription: "Comportamento padrão",
       plan: "Plano",
       planDescription: "Pensar primeiro",
+      planFirstUnavailable: planFirstUnavailableText['pt'],
 
       askFirstDescription: 'Pede permissão antes de agir',
     },

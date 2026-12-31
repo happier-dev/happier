@@ -1,4 +1,5 @@
 import { questionProjectKeyTranslations } from './questionProjectKeyTranslations';
+import { planFirstUnavailableText } from './planFirstUnavailableText';
 import { reviewOneByOne } from './features/reviewOneByOne.ja';
 import { reviewImprove } from './features/reviewImprove.ja';
 import { documentReview } from './features/documentReview.ja';
@@ -13207,6 +13208,7 @@ localTailscale: {
       buildDescription: "デフォルトの動作",
       plan: "プラン",
       planDescription: "最初に考える",
+      planFirstUnavailable: planFirstUnavailableText['ja'],
 
       askFirstDescription: '操作する前に許可を求めます',
     },

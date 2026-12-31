@@ -1,4 +1,5 @@
 import { questionProjectKeyTranslations } from './questionProjectKeyTranslations';
+import { planFirstUnavailableText } from './planFirstUnavailableText';
 import { reviewOneByOne } from './features/reviewOneByOne.ru';
 import { reviewImprove } from './features/reviewImprove.ru';
 import { documentReview } from './features/documentReview.ru';
@@ -12750,6 +12751,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       buildDescription: "Поведение по умолчанию",
       plan: "План",
       planDescription: "Сначала подумать",
+      planFirstUnavailable: planFirstUnavailableText['ru'],
 
       askFirstDescription: 'Запрашивает разрешение перед действием',
     },

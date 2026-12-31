@@ -1,4 +1,5 @@
 import { questionProjectKeyTranslations } from './questionProjectKeyTranslations';
+import { planFirstUnavailableText } from './planFirstUnavailableText';
 import { reviewOneByOne } from './features/reviewOneByOne.zh-Hant';
 import { reviewImprove } from './features/reviewImprove.zh-Hant';
 import { documentReview } from './features/documentReview.zh-Hant';
@@ -10788,6 +10789,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             buildDescription: '預設行為',
             plan: '計畫',
             planDescription: '先思考',
+            planFirstUnavailable: planFirstUnavailableText['zh-Hant'],
 
             askFirstDescription: '執行操作前先徵求同意',
         },

@@ -1,4 +1,5 @@
 import { questionProjectKeyTranslations } from './questionProjectKeyTranslations';
+import { planFirstUnavailableText } from './planFirstUnavailableText';
 import { reviewOneByOne } from './features/reviewOneByOne.ca';
 import { reviewImprove } from './features/reviewImprove.ca';
 import { documentReview } from './features/documentReview.ca';
@@ -12218,6 +12219,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
             buildDescription: 'Comportament predeterminat',
             plan: 'Planifica',
             planDescription: 'Pensa primer',
+            planFirstUnavailable: planFirstUnavailableText['ca'],
 
             askFirstDescription: 'Demana permís abans d’actuar',
         },

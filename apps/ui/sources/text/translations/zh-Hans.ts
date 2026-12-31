@@ -1,4 +1,5 @@
 import { questionProjectKeyTranslations } from './questionProjectKeyTranslations';
+import { planFirstUnavailableText } from './planFirstUnavailableText';
 import { reviewOneByOne } from './features/reviewOneByOne.zh-Hans';
 import { reviewImprove } from './features/reviewImprove.zh-Hans';
 import { documentReview } from './features/documentReview.zh-Hans';
@@ -12558,6 +12559,7 @@ export const zhHans: TranslationStructure = {
       buildDescription: "默认行为",
       plan: "计划",
       planDescription: "先思考",
+      planFirstUnavailable: planFirstUnavailableText['zh-Hans'],
 
       askFirstDescription: '执行操作前先征求许可',
     },

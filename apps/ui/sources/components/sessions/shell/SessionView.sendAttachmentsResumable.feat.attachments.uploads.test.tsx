@@ -2097,7 +2097,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
         }
     });
 
-    it('admits an attachment to the exact Execution Run target instead of refusing it', async () => {
+    it.each(['', '/swarm Read the attachment'])('admits an attachment to the exact Execution Run target (%j)', async (text) => {
         // A Session-owned Execution Run is an ordinary target of canonical Session input
         // admission: the same upload, the same encrypted Session media path, the same
         // settlement. The refusal this replaces existed only because the removed direct
@@ -2139,6 +2139,9 @@ describe('SessionView (attachments.uploads resumable send)', () => {
             });
 
             await act(async () => {
+                invokeTestInstanceHandler(agentInput, 'onChangeText', text, 'AgentInput');
+            });
+            await act(async () => {
                 invokeTestInstanceHandler(agentInput, 'onSend', undefined, 'AgentInput');
             });
 
@@ -2153,7 +2156,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
             expect(resumeSessionSpy).not.toHaveBeenCalled();
             const [sentSessionId, sentText, , sentMetaOverrides, sentOptions] = relayedWriterArgs(expectSingleRelayedSend());
             expect(sentSessionId).toBe('s1');
-            expect(sentText).toBe('');
+            expect(sentText).toBe(text);
             expect(RawIngressStructuredInputV1Schema.parse(sentMetaOverrides?.happierStructuredInputV1)
                 .sessionAttachments).toEqual([{ v: 1, sessionId: 's1', id: 'attachment-upload-1' }]);
             expect(sentMetaOverrides).not.toHaveProperty('happier');
@@ -5381,7 +5384,8 @@ describe('SessionView (attachments.uploads resumable send)', () => {
             }
         });
 
-        it('continues with the selected Agent and receives the new turn in the same Session', async () => {
+        it('passes a Plan word literally to the selected continuation Agent and receives its turn', async () => {
+            const text = '/crew Continue with the selected Agent';
             const reply = 'The selected Agent continued this Session';
             runSessionAgentTransitionSpy.mockImplementationOnce(async ({ request }) => {
                 // This is the daemon/Home network boundary. The composed core-e2e
@@ -5409,6 +5413,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
                 pendingFireAndForget.length = 0;
                 const input = screen.tree && findTestInstanceByTypeWithProps(screen.tree, 'AgentInput', {});
                 if (!input) throw new Error('AgentInput not mounted');
+                await act(async () => { invokeTestInstanceHandler(input, 'onChangeText', text, 'AgentInput'); });
                 await act(async () => { invokeTestInstanceHandler(input, 'onSend', undefined, 'AgentInput'); });
                 await act(async () => { await Promise.all([...pendingFireAndForget]); });
                 await act(async () => {
@@ -5418,7 +5423,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
                 });
                 const messages = originalStorageModule.storage.getState().sessionMessages.s1;
                 expect(Object.values(messages?.messagesById ?? {})).toEqual(expect.arrayContaining([
-                    expect.objectContaining({ kind: 'user-text', localId: armedLocalId }),
+                    expect.objectContaining({ kind: 'user-text', localId: armedLocalId, text }),
                     expect.objectContaining({ kind: 'agent-text', text: reply }),
                 ]));
                 expect(readSessionOwnerMetadataView(originalStorageModule.storage.getState().sessions.s1)?.flavor).toBe('claude');
