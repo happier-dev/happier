@@ -99,7 +99,7 @@ export function useProfilesListModel(params: Readonly<{
     const needsRoles = [...params.customProfiles, ...builtInProfiles].some((profile: PresentedProfile) => !profile.preferredAgentTargetKey && profile.startsAs?.kind === 'role');
     const { entries: roles } = useRoleCatalog(params.serverId, params.addressed, needsRoles);
     const rolesById = React.useMemo(() => new Map(roles.map(entry => [entry.roleId, entry.role])), [roles]);
-    const allProfiles = React.useMemo(() => [...params.customProfiles, ...builtInProfiles], [builtInProfiles, params.customProfiles]);
+    const allProfiles = React.useMemo<PresentedProfile[]>(() => [...params.customProfiles, ...builtInProfiles], [builtInProfiles, params.customProfiles]);
     const needsCrews = allProfiles.some(profile => profile.startsAs?.kind === 'crew');
     const crewActions = useScopedCrewActions(params.addressed ?? params.serverId, needsCrews);
     const crewCatalog = useCrewCollection(crewActions.api, needsCrews && crewActions.ready);
