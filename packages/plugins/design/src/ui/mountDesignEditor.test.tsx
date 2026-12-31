@@ -5409,6 +5409,68 @@ describe('Studio tools on a brand-new Work', () => {
         expect(saved.media?.assets).toContainEqual(expect.objectContaining({ assetId: image.assetId }));
     });
 
+    it.each([
+        { count: 1, refused: 1 },
+        { count: 2, refused: 1 },
+        { count: 2, refused: 2 },
+    ])('rescues $count checkout pictures and saves the draft once when write $refused is refused', async ({ count, refused }) => {
+        const { ref, opened, read, invoke, frameId, copies } = await checkoutStudioFixture();
+        const onStatus = vi.fn<DesignEditorMountInput['onStatus']>();
+        let reopened: Awaited<ReturnType<typeof mountBlank>> | undefined;
+        const openWork = async (id: string) => {
+            reopened = await mountBlank({ opened: copies.get(id)!, executeAction: async (action, value) =>
+                action === 'discussion.list' ? emptyDiscussions : invoke(action, value) });
+        };
+        const refusal = new PluginError({ code: 'version_mismatch', message: 'Checkout edit refused.' });
+        let placementAttempts = 0;
+        const studio = await mountBlank({ opened, onStatus, openWork, executeAction: async (id, value) => {
+            if (id === 'discussion.list') return emptyDiscussions;
+            if (id === DESIGN_ACTION_IDS.edit && ++placementAttempts === refused) throw refusal;
+            return invoke(id, value);
+        } });
+        const bytes = checkoutPictures.slice(0, count);
+        const files = bytes.map((picture, index) => {
+            const file = new File([picture], `picture-${index}.png`, { type: 'image/png' });
+            Object.defineProperty(file, 'arrayBuffer', { value: async () => picture.buffer });
+            return file;
+        });
+        const panel = await openInsertPanel(studio.host, 'uploads');
+        if (count > 1) await act(async () => insertChoice(panel, 'Import assets').click());
+        const chooser = studio.host.querySelector<HTMLInputElement>(count > 1
+            ? 'input[aria-label="Import assets"]' : 'input[aria-label="Insert image"]')!;
+        Object.defineProperty(chooser, 'files', { configurable: true, value: files });
+        await act(async () => chooser.dispatchEvent(new Event('change', { bubbles: true })));
+        if (count > 1) await act(async () => studio.button('Import into design').click());
+        await act(async () => vi.waitFor(() => expect(placementAttempts).toBe(refused)));
+        await vi.waitFor(() => expect(studio.host.querySelector('.dce-repo-notice [role=alert]')).toBeTruthy());
+        const expected = bytes.map(picture => createDesignPackageAssetV1('image/png', picture).assetId);
+        expect((await read()).work.assets).toEqual(expected.slice(0, refused - 1));
+        await act(async () => studio.button('Save copy to Happier Home').click());
+        await vi.waitFor(() => expect(onStatus.mock.lastCall?.[1]?.label).toBe('Open'));
+        await act(async () => onStatus.mock.lastCall![1]!.run());
+
+        const images = (work: typeof opened.work) => Object.values(work.frames[frameId]!.layerTree.nodes)
+            .flatMap(layer => layer.kind === 'element' && layer.tag === 'img' ? [layer.assetId] : []);
+        const copy = [...copies.values()][0]!;
+        expect(images(copy.work)).toEqual(expected);
+        expect(expected.map(id => copy.media?.assets.get(id)?.bytes)).toEqual(bytes);
+        const drawn = [...reopened!.host.querySelectorAll(`[data-dce-placement^="${frameId}:"]`)]
+            .flatMap(placement => [...placement.shadowRoot?.querySelectorAll<HTMLImageElement>('img') ?? []].map(img => img.src));
+        for (const picture of bytes) expect(drawn).toContain(`data:image/png;base64,${btoa(String.fromCharCode(...picture))}`);
+
+        await act(async () => studio.button('Refresh').click());
+        await vi.waitFor(() => expect(studio.host.querySelector('.dce-repo-notice [role=alert]')).toBeNull());
+        await act(async () => studio.button('Undo').click());
+        const saveDraft = onStatus.mock.lastCall?.[1];
+        expect(saveDraft?.label).toBe('Save draft');
+        await act(async () => saveDraft!.run());
+        expect(placementAttempts).toBe(refused);
+        const saved = await read();
+        expect(images(saved.work)).toEqual(expected);
+        expect(saved.media?.assets.map(asset => asset.assetId).sort()).toEqual([...expected].sort());
+        expect(saved.ref).toEqual(ref);
+    });
+
     it.each(['page', 'viewport'] as const)('draws a checkout picture first seen in a %s receipt', async mutation => {
         const image = createDesignPackageAssetV1('image/png', Uint8Array.of(137, 80, 78, 71));
         const work = createPricingWork();

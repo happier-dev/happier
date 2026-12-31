@@ -5201,13 +5201,31 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     let offset = 0;
     // Both Retry controls resume this write at the first unacknowledged group.
     const write: SaveWrite = async (snapshot, refuse, retrying) => {
-      while (offset < groups.length && editable() && !stopped()) {
-        const ids = await placeGroup(frameId, groups[offset]!, snapshot, refuse, retrying);
-        if (!ids?.length) return;
-        inserted.push(...ids);
-        offset++;
-        snapshot = committed ?? snapshot;
-        frameBasis = snapshot.frames[frameId];
+      try {
+        while (offset < groups.length && editable() && !stopped()) {
+          const ids = await placeGroup(frameId, groups[offset]!, snapshot, refuse, retrying);
+          if (!ids?.length) return;
+          inserted.push(...ids);
+          offset++;
+          snapshot = committed ?? snapshot;
+          frameBasis = snapshot.frames[frameId];
+        }
+      } catch (error) {
+        if (repo && !stopped()) {
+          // The visible draft has none of this placement yet, including any groups already saved.
+          for (const group of groups) {
+            const frame = work.frames[frameId];
+            if (!frame) break;
+            const { operations } = placement(group, frame);
+            try {
+              work = foldLayerWrite(frameId, { snapshot: work, operations, asset: group.prepared.asset,
+                expectedFrameRevision: frame.frameRevision }, frame.frameRevision + 1);
+            } catch {
+              // An edit that cannot apply locally still reports the original save failure.
+            }
+          }
+        }
+        throw error;
       }
       if (offset === groups.length) onPlaced?.();
     };
@@ -5224,10 +5242,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       : say('plugins.design.ui.theAssetsCouldNotBePlaced', 'The assets could not be placed in this design.'));
     return undefined;
 
-    async function placeGroup(frameId: string, { prepared: { asset, layerTree }, pickedFile, additionalLayers = [] }: PreparedMediaGroup,
-      snapshot: DesignWorkV1, refuse: RefuseSave, retrying: boolean) {
-      const frame = snapshot.frames[frameId];
-      if (!frame) throw new Error(say('plugins.design.ui.theSelectedFrameIsMissing2', 'The selected frame is missing.'));
+    function placement({ prepared: { asset, layerTree }, additionalLayers = [] }: PreparedMediaGroup,
+      frame: DesignWorkV1['frames'][string]) {
       const replace = target?.replace;
       const [placedId] = layerTree.roots;
       const placedLayer = placedId === undefined ? undefined : layerTree.nodes[placedId];
@@ -5245,6 +5261,14 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           .map(name => [name, next.attributes[name] ?? null] as const)) : {};
         if (Object.keys(attributes).length) operations.push({ op: 'set_attributes', nodeId: replace, attributes });
       }
+      return { operations, ids: replace ? [replace] : layers.flatMap(tree => tree.roots) };
+    }
+
+    async function placeGroup(frameId: string, group: PreparedMediaGroup, snapshot: DesignWorkV1, refuse: RefuseSave, retrying: boolean) {
+      const frame = snapshot.frames[frameId];
+      if (!frame) throw new Error(say('plugins.design.ui.theSelectedFrameIsMissing2', 'The selected frame is missing.'));
+      const { prepared: { asset }, pickedFile } = group;
+      const { operations, ids } = placement(group, frame);
       const alreadyOpened = asset && (repo ? media?.assets.has(asset.assetId) : snapshot.assets.includes(asset.assetId));
       const suppliedAsset = alreadyOpened ? undefined : asset;
       const existingCheckoutAsset = repo && suppliedAsset && suppliedAsset.assetId === workAssetId && snapshot.assets.includes(workAssetId);
@@ -5254,24 +5278,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         ...(existingCheckoutAsset ? { existingCheckoutAsset: true } : {}),
         ...(suppliedAsset && pickedFile ? { pickedFile } : {}),
       };
-      let saved: boolean;
-      try {
-        saved = await writeLayers(snapshot, frameId, expectedFrameRevision, operations, refuse, write);
-      } catch (error) {
-        const draftFrame = work.frames[frameId];
-        if (repo && replace && asset && draftFrame && !stopped()) {
-          try {
-            // Keep the new picture and its bytes in the draft offered by Copy.
-            work = foldLayerWrite(frameId, { ...write, snapshot: work, operations, expectedFrameRevision }, draftFrame.frameRevision + 1);
-          } catch {
-            // A replacement that cannot apply locally still reports the original save failure.
-          }
-        }
-        throw error;
-      }
-      if (!saved) return;
+      if (!await writeLayers(snapshot, frameId, expectedFrameRevision, operations, refuse, write)) return;
       advanceWaitingFrame(frameId, frameBasis);
-      return replace ? [replace] : layers.flatMap(tree => tree.roots);
+      return ids;
     }
   }
 
