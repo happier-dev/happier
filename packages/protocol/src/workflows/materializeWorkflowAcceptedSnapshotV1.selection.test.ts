@@ -841,7 +841,7 @@ describe('accepted Workflow selection bindings', () => {
       defaultPermissionModeByTargetKey: { [agentTargetKey]: 'yolo' }, startsAs: { kind: 'role', roleId },
       connectedAccounts: [{ purpose, choice: { account: 'team', resourceId: resource.id } }], toolCalls: 'hidden',
       envVarRequirements: [{ name: 'TOKEN', kind: 'secret', required: true }], approvalProfileId: 'profile:loose',
-    }), secretBindings: { TOKEN: 'admitted-secret-reference' } };
+    }), profileRecordRevision: 1, secretBindings: { TOKEN: 'admitted-secret-reference' } };
     const reads: string[] = [];
     const effects = { resolveTargetAvailability: available,
       readLaunchProfile: async (id: string) => { reads.push(id); return id === preset.id ? preset : null; },
@@ -866,6 +866,7 @@ describe('accepted Workflow selection bindings', () => {
     if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
     const leaf = accepted.snapshot.materializedLeaves.find(({ blockId }) => blockId === 'start');
     expect(leaf).toMatchObject({
+      selection: { profileRevision: { record: 1 } },
       actionInput: { profileId: preset.id, agentTarget, modelSelection, permissionMode: 'yolo', roleId, initialToolCalls: 'hidden', approvalProfileId: 'profile:loose',
         initialTriggers: [afterTurn], title: { kind: 'unresolved' }, connectedServices: { v: 2 },
         teamCredentialBindings: [{ resourceId: resource.id, expectedResourceRevision: 7 }] },
@@ -923,6 +924,12 @@ describe('accepted Workflow selection bindings', () => {
     expect(buildSessionSpawnNewArgs(projectStart, { surface: 'agent', serverId: 'home', runtimeAccountId: 'account', actionRequestId: 'start', approvalProfileId: 'profile:strict',
       actionCaller: { kind: 'workflowRun', runId: 'run', starterDepth: 1, turnDepth: 1 } })).toMatchObject({ ok: true, args: {
       projectContext: { projectRef: { projectKey: 'docs' } }, approvalProfileId: 'profile:strict' } });
+    const afterEdit = await materialize({ definition: authored, context: chosenContext, effects: { ...effects,
+      readLaunchProfile: async id => id === preset.id ? { ...preset, profileRecordRevision: 2 } : null,
+    } });
+    expect(afterEdit).toMatchObject({ ok: true, snapshot: { materializedLeaves: [{}, {
+      selection: { profileRevision: { record: 2 } },
+    }] } });
     // A replay keeps what the accepted Preset filled in, binds an edited input, and takes no other Preset.
     const replay = { definition: authored, replay: { snapshot: accepted.snapshot }, effects: { ...effects,
       readLaunchProfile: async () => { throw new Error('Replay opened the Preset again'); } } };

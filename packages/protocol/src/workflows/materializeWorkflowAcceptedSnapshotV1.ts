@@ -1255,7 +1255,8 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
     workflowRoles: WorkflowDefinitionV1['roles'], selectedRole?: ResolvedRoleV1,
     fallback?: Readonly<{ actionId: string; fields: readonly string[] }>,
   ): Promise<WorkflowMaterializationFailure | { ok: true; input: Record<string, unknown>; modelSelection?: SessionSpawnNewSelectionV2['modelSelection'];
-    admittedPresetSecretBindingsV1?: AdmittedPresetSecretBindingsV1 }> => {
+    admittedPresetSecretBindingsV1?: AdmittedPresetSecretBindingsV1;
+    profileRevision?: WorkflowResolvedStepSelectionV1['profileRevision'] }> => {
     // What an earlier step decides stays open, and the Preset completes the rest around it.
     const deferred = Object.fromEntries(Object.entries(actionInput).filter(([, value]) => hasUnresolvedValue(value)));
     const known = SessionSpawnNewMachineActionInputV2Schema.safeParse(
@@ -1287,6 +1288,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
       : await input.effects.readSetupConnectedServiceFacts!(choices, prepared.agentTarget, start) });
     if (!completed.ok) return { ok: false, error: sessionStartRefusal(completed.refusal, blockId) };
     return { ok: true, admittedPresetSecretBindingsV1: opened.admittedPresetSecretBindingsV1, modelSelection: completed.input.modelSelection,
+      profileRevision: purpose === 'run' && opened.profile ? readOpenedLaunchProfileRevisionV1(opened.profile) : undefined,
       input: { ...completed.input, ...(start.modelSelection === null ? { modelSelection: null } : {}), ...deferred } };
   };
   const resolveProfileSelection = async (profileId: string | undefined, selection: WorkflowResolvedStepSelectionV1,
@@ -2253,6 +2255,9 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
             if (withoutDefault) {
               sidecar.selection = selection = withoutDefault;
               pendingInput = undefined;
+            }
+            if (completed.profileRevision) {
+              sidecar.selection = selection = { ...selection, profileRevision: completed.profileRevision };
             }
             // The approval profile chosen for this step comes before the Preset's.
             if (chosen.approvalProfileId === undefined && selection.approvalProfileId !== undefined) completedInput.data!.approvalProfileId = selection.approvalProfileId;
