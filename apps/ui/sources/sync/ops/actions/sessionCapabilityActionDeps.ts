@@ -140,7 +140,7 @@ export function createUiSessionCapabilityActionDeps(account: LazyActionAccountCo
             const response = record(readMachineActionRpcResult(raw));
             if (response?.ok !== true) return readPendingProjectMcpPreviewFailureV1(response) ?? { ok: false, reason: 'invalid_input' };
             const parsed = SpawnCapabilitiesPreviewOutputV1Schema.safeParse({ ok: true, machinePlatform: response.machinePlatform,
-                mcp: response.mcp, skills: response.skills, applyTiming: response.applyTiming });
+                mcp: response.mcp, skills: response.skills, applyTiming: response.applyTiming, startDecision: response.startDecision });
             return parsed.success ? parsed.data : { ok: false, reason: 'invalid_input' };
         } catch (failure) {
             assertCurrent(context);
