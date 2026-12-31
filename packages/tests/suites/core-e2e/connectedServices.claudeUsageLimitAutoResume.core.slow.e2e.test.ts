@@ -817,6 +817,55 @@ describe('core e2e: Claude due usage-limit continuation', () => {
     expect((await readIntent(sessionId))?.attemptId).toBe(runtimeAuthRecoveryAttemptId);
   }, 360_000);
 
+  it('Cancel wait keeps the ordered queue quiet through the reset until Resume now', async () => {
+    fiveHourLimit = { utilization: 100, resets_at: new Date(Date.now() + 3600_000).toISOString() };
+    const { sessionId } = await startLimitedSession({ resetDelayMs: 45_000 });
+    const current = fixture!;
+    const query = { baseUrl: current.serverBaseUrl, token: current.auth.token, sessionId };
+    const { metadata, crypto } = await readSessionContent(sessionId);
+    const { issueFingerprint, armedAtMs, runtimeAuthRecoveryAttemptId, nextCheckAtMs } =
+      SessionUsageLimitRecoveryV1Schema.parse(metadata?.sessionUsageLimitRecoveryV1);
+    if (typeof nextCheckAtMs !== 'number') throw new Error('Expected a scheduled check');
+    const messages = [randomUUID(), randomUUID()].map(localId => ({ localId, text: `QUEUED_WORK_${localId}` }));
+    for (const { localId, text } of messages) {
+      expect((await enqueuePendingQueueV2({ ...query, localId, messageRole: 'user', requestedAction: { v: 1, kind: 'enqueue' },
+        ciphertext: encryptStoredSessionPayload({ ...crypto, payload: {
+          role: 'user', content: { type: 'text', text }, localId, meta: { source: 'ui', sentFrom: 'e2e' },
+        } }),
+      })).status).toBe(200);
+    }
+    const queue = async () => (await listPendingQueueV2({ ...query, includeDiscarded: true })).data.pending
+      ?.map(({ localId, status }) => ({ localId, status }));
+    const expectedQueue = messages.map(({ localId }) => ({ localId, status: 'queued' }));
+    const queuedPrompts = () => promptsEndingWith(...messages.map(({ text }) => text));
+    expect(await queue()).toEqual(expectedQueue);
+    expect(await queuedPrompts()).toEqual([]);
+    expect(Date.now()).toBeLessThan(nextCheckAtMs);
+
+    const cancelled = await runUsageLimitAction(sessionId, usageLimitActions.waitResumeCancel,
+      { issueFingerprint, armedAtMs, runtimeAuthRecoveryAttemptId }, 'cancel-wait-with-queue');
+    expect(cancelled).toMatchObject({ ok: true, data: { result: { ok: true, status: 'cancelled' } } });
+    await waitFor(async () => {
+      expect(await queuedPrompts(), 'Cancel wait must not submit queued input to Claude').toEqual([]);
+      expect(await queue(), 'Cancel wait must preserve both pending rows in order').toEqual(expectedQueue);
+      return Date.now() >= nextCheckAtMs;
+    }, { timeoutMs: 60_000, failFast: true, context: 'the ordered queue stays held through the cancelled check' });
+    await expectNoSyntheticAdmission(sessionId);
+    expect((await readIntent(sessionId))?.status).toBe('cancelled');
+
+    fiveHourLimit = { utilization: 0, resets_at: null };
+    await writeFile(`${current.fakeClaudeLogPath}.accept`, 'accept');
+    const resumed = await runUsageLimitAction(sessionId, usageLimitActions.waitResumeEnable,
+      { issueFingerprint, resumePromptMode: 'standard' }, 'resume-now-after-cancel');
+    expect(resumed).toMatchObject({ ok: true, data: { result: { ok: true, status: 'waiting' } } });
+    await waitFor(async () => (await queuedPrompts()).length >= messages.length,
+      { timeoutMs: providerAcceptTimeoutMs, context: 'Claude receives the queued messages after Resume now' })
+      .catch(async (cause: unknown) => {
+        throw new Error(`Queued delivery did not resume; recovery=${await recoveryDiagnostics(sessionId)}; queue=${JSON.stringify(await queue())}`, { cause });
+      });
+    expect(await queuedPrompts()).toEqual(messages.map(({ text }) => text));
+  }, 360_000);
+
   it('delivers fresh instructions sent after reset once the interrupted turn continues', async () => {
     const { sessionId, runnerPid } = await startLimitedSession({ resetDelayMs: 30_000 });
     const current = fixture!;

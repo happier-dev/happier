@@ -232,32 +232,11 @@ export function readPendingSteerCustody(
     return { steerPipelineOpen: heldSteerLocalIds.length > 0 && heldSteerLocalIds.length === unresolved.length, heldSteerLocalIds };
 }
 
-export function readPendingQuotaWait(
+export function holdsPendingSessionInput(
     wait: Readonly<{ armed: boolean; dueAtMs: bigint | number | null }> | null | undefined,
     issue: SessionRuntimeIssueV1 | null,
-): Readonly<{ retryAfter: Date | null }> | null {
-    if (doesUsageLimitWaitHoldMessagesV1(wait)) return { retryAfter: null };
-    const limit = issue?.usageLimit;
-    if (wait?.armed && issue?.source === 'usage_limit' && limit?.quotaScope === 'account'
-        && limit.resetAtMs === null && limit.connectedService?.groupId === null
-        && limit.connectedService.profileId !== null) {
-        return { retryAfter: new Date(issue.occurredAt) };
-    }
-    return null;
-}
-
-function isNewPersonInput(row: PendingInvocationCandidate, retryAfter: Date): boolean {
-    if (!row.createdAt || row.createdAt <= retryAfter || row.deliveryState != null || row.deliveryBlockedReason
-        || row.messageRole !== 'user') return false;
-    const receipt = readStoredSessionInputAdmissionReceipt(row.inputAdmissionReceipt);
-    if (receipt?.verifiedPresentUser !== true
-        || receipt.sentByEmbedVisitor || receipt.nextTurnNote || ('eventKind' in receipt && receipt.eventKind) || receipt.followDeliveryV1) return false;
-    try {
-        const action = normalizePendingRequestedActionV1(row.requestedAction, 'stored');
-        return action.kind === 'enqueue' || action.kind === 'steer_if_active';
-    } catch {
-        return false;
-    }
+): boolean {
+    return doesUsageLimitWaitHoldMessagesV1(wait) || (wait?.armed === true && issue?.source === 'usage_limit');
 }
 
 export type PendingExplicitActionsOnlyReason = 'waiting_for_quota_reset' | 'waiting_for_predecessor';
@@ -270,7 +249,6 @@ export function selectPendingProviderInvocation(params: Readonly<{
     steerPipelineOpen?: boolean;
     /** Set while only what a person or a reset sends now goes to the Agent: why the rest waits. */
     explicitActionsOnly?: PendingExplicitActionsOnlyReason;
-    quotaRetryAfter?: Date;
     allowConditionalSteerPriority?: boolean;
     allowBackgroundSteering?: boolean;
     waitingSendNowLocalIds?: ReadonlySet<string>;
@@ -343,16 +321,11 @@ export function selectPendingProviderInvocation(params: Readonly<{
     }
     let activity: 'idle' | 'active' | 'unknown' | undefined;
     const readRuntimeActivity = () => activity ??= params.readRuntimeActivity();
-    const quotaRetryAfter = params.quotaRetryAfter;
-    // A new human send can reopen ordinary admission for an untimed hold.
-    const reopensQuotaWait = quotaRetryAfter && params.foregroundState === 'ready'
-        && ordered.some(row => isNewPersonInput(row, quotaRetryAfter))
-        && (params.deliveryTiming === 'after_foreground_ready' || readRuntimeActivity() === 'idle');
-    if (params.explicitActionsOnly && !reopensQuotaWait) return { deferredReason: params.explicitActionsOnly };
+    if (params.explicitActionsOnly) return { deferredReason: params.explicitActionsOnly };
     if (waitingForReturnedSteer) return { deferredReason: 'waiting_for_foreground_turn' };
     if (steerPipelineOpen) return { deferredReason: 'waiting_for_predecessor' };
 
-    const backgroundSteering = !reopensQuotaWait && params.allowBackgroundSteering !== false
+    const backgroundSteering = params.allowBackgroundSteering !== false
         ? readBackgroundSteeringInvocation(params.foregroundState, params.deliveryTiming, readRuntimeActivity)
         : null;
     if (backgroundSteering) {

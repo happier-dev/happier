@@ -15,7 +15,7 @@ import { admitDaemonConnectedServices, prepareDaemonConnectedServices } from '@/
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
-import { persistSessionConnectedServiceBindings, repairMissingConnectedServiceMaterializationIdentityForSpawn } from './bindingPersistence';
+import { persistSessionConnectedServiceBindings, releaseReplacedSessionUsageLimitWait, repairMissingConnectedServiceMaterializationIdentityForSpawn } from './bindingPersistence';
 
 // HTTP persistence and Account currentness are genuine network boundaries.
 const http = vi.hoisted(() => ({ read: vi.fn(), patch: vi.fn(), currentness: vi.fn() }));
@@ -101,6 +101,30 @@ describe('applied account metadata persistence', () => {
     })).resolves.toEqual({ endedUsageLimitWait: null });
     expect(http.patch).not.toHaveBeenCalled();
   });
+  it('holds a cancelled pool queue until the admitted account replacement settles', async () => {
+    const cancelled = { v: 1, status: 'cancelled', resumePromptMode: 'standard', issueFingerprint: 'limited-turn',
+      armedAtMs: 1, resetAtMs: 5_000, nextCheckAtMs: null, attemptCount: 0, maxAttempts: 3,
+      lastProbeError: 'usage_limit_recovery_cancelled', runtimeAuthRecoveryAttemptId: 'pool-wait',
+      selectedAuth: { kind: 'group', serviceId, groupId: 'pool', profileId: 'observed' } };
+    const replacement = { v: 2 as const, bindingsByServiceId: { [serviceId]: {
+      source: 'connected' as const, selection: 'profile' as const, profileId: 'replacement',
+    } } };
+    const initial = fixture(cancelled);
+    http.read.mockResolvedValue(initial);
+    const { endedUsageLimitWait } = await persistSessionConnectedServiceBindings({
+      token: credentials.token, credentials, sessionId: initial.id,
+      normalizedBindings: replacement, retainReplacedUsageLimitWait: true,
+    });
+    const first = readPatch(0).patch;
+    expect(first.usageLimitWaitV1).toBeUndefined();
+    expect(endedUsageLimitWait).toMatchObject(cancelled);
+    if (!endedUsageLimitWait) throw new Error('Expected the old account wait to settle with the switch');
+    http.read.mockResolvedValue({ ...initial, metadataVersion: 2, metadata: first.sharedMetadata.ciphertext,
+      ownerMetadata: first.ownerMetadata, displayProjectionV1: first.displayProjectionV1 });
+    await releaseReplacedSessionUsageLimitWait({ credentials, sessionId: initial.id, wait: endedUsageLimitWait });
+    expect(readPatch(1).patch.usageLimitWaitV1).toEqual({ status: 'cleared', dueAtMs: null });
+  });
+
   it.each([false, true])('ends the old account wait only on account replacement (with credential slot: %s)', async (withSlot) => {
     const teamCredentialBindings = withSlot ? [{ v: 1 as const, resourceId: null, slot: {
       kind: 'connected_service_purpose' as const,

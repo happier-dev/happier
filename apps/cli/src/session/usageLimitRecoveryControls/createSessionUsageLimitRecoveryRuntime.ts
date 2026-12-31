@@ -215,12 +215,12 @@ export function createSessionUsageLimitRecoveryRuntime(deps: Readonly<{
       if (request.sessionId !== deps.sessionId) return { ok: false, errorCode: 'invalid_input' };
       if (deps.daemonOwner?.keepsWait()) return daemonOwned;
       if (request.issueFingerprint === undefined) {
-        const intent = await scheduler.cancel(request);
+        const intent = await scheduler.cancel({ ...request, keepPendingQueue: true });
         return intent ? { ok: true, status: 'cancelled', recovery: intent }
           : { ok: false, status: 'inactive', errorCode: 'session_usage_limit_recovery_control_inactive' };
       }
       if (request.runtimeAuthRecoveryAttemptId) return daemonOwned;
-      const cancelled = await scheduler.cancelExact(request);
+      const cancelled = await scheduler.cancelExact({ ...request, keepPendingQueue: true });
       return cancelled.status === 'cancelled' ? { ok: true, status: 'cancelled', recovery: cancelled.intent }
         : { ok: false, errorCode: 'usage_limit_recovery_attempt_superseded' };
     },

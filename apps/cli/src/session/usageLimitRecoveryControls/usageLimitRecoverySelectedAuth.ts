@@ -13,6 +13,8 @@ import type {
   SessionUsageLimitRecoveryV1,
 } from '@happier-dev/protocol';
 
+import { keepsQueueAfterCancellation } from './mergeUsageLimitRecoveryIntent';
+
 function readServiceId(value: unknown): ConnectedAccountServiceKey | null {
   const parsed = ConnectedAccountServiceKeyIngressSchema.safeParse(value);
   return parsed.success ? parsed.data : null;
@@ -76,7 +78,7 @@ export function readUsageLimitWaitOfReplacedAccount(
 ): SessionUsageLimitRecoveryV1 | null {
   const recovery = readSessionUsageLimitRecoveryFromMetadata(metadata);
   const anyPoolMember = recovery?.runtimeAuthRecoveryAttemptId !== undefined;
-  return recovery && isPendingUsageLimitRecoveryStatus(recovery.status)
+  return recovery && (isPendingUsageLimitRecoveryStatus(recovery.status) || keepsQueueAfterCancellation(recovery))
     && matchesCurrentBinding(metadata, recovery.selectedAuth, anyPoolMember)
     && !matchesCurrentBinding({ connectedServices }, recovery.selectedAuth, anyPoolMember) ? recovery : null;
 }

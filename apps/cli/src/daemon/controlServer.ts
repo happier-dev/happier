@@ -3174,7 +3174,7 @@ export function createDaemonControlApp({
       return { ok: true as const, result: inactive };
     }
     if (operation === 'cancel') {
-      const cancelled = await scheduler.cancelExact({ sessionId, attemptId });
+      const cancelled = await scheduler.cancelExact({ sessionId, attemptId, keepPendingQueue: true });
       return { ok: true as const, result: cancelled.length ? { ok: true, status: 'cancelled' } : inactive };
     }
     const result = await checkRuntimeAuthUsageLimitRecovery({

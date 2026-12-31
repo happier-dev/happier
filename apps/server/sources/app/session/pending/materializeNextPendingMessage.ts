@@ -50,7 +50,7 @@ import {
     readBackgroundSteeringInvocation,
     readExactPendingProviderActions,
     readPendingSteerCustody,
-    readPendingQuotaWait,
+    holdsPendingSessionInput,
     RETURNED_CONDITIONAL_STEER_REASON,
     isUnavailablePendingProviderPredecessor,
     selectPendingProviderInvocation,
@@ -735,13 +735,11 @@ async function materializePendingTargetInTx(
             // waits for settlement, except for the existing native steer pipeline.
             const wait = sessionBefore.usageLimitWait;
             const quotaWait = params.targetExecutionRunId === null
-                ? readPendingQuotaWait(wait, wait?.armed && wait.dueAtMs === null
-                    ? parseStoredSessionRuntimeIssue(sessionBefore.lastRuntimeIssue) : null)
-                : null;
+                && holdsPendingSessionInput(wait, wait?.armed && wait.dueAtMs === null
+                    ? parseStoredSessionRuntimeIssue(sessionBefore.lastRuntimeIssue) : null);
             const settlingInput = acceptedDelivering.some(row => foregroundState !== 'active_steerable' || row.providerAction !== 'steer');
             const explicitActionsOnly = quotaWait ? 'waiting_for_quota_reset' as const
                 : settlingInput ? 'waiting_for_predecessor' as const : undefined;
-            const quotaRetryAfter = settlingInput ? undefined : quotaWait?.retryAfter ?? undefined;
             const ignoredProviderPredecessors = new Set([...retainedContextLocalIds, ...acceptedDeliveringIds]);
             const unresolved = delivering.filter(row => !ignoredProviderPredecessors.has(row.localId));
             const { steerPipelineOpen, heldSteerLocalIds } = readPendingSteerCustody(
@@ -888,8 +886,7 @@ async function materializePendingTargetInTx(
                 const readFifoPosition = () => tx.sessionPendingMessage.findFirst({
                     where: fifoScope, orderBy: { position: 'asc' }, select: { position: true },
                 });
-                const canRetryUntimedQuotaWait = quotaRetryAfter && foregroundState === 'ready';
-                const earliest = earliestExact ?? (explicitActionsOnly && !canRetryUntimedQuotaWait ? null : await readFifoPosition());
+                const earliest = earliestExact ?? (explicitActionsOnly ? null : await readFifoPosition());
                 // Keep the selector's existing tie order independent of the database collation.
                 const headCandidates = earliest ? await tx.sessionPendingMessage.findMany({
                     where: { ...(earliestExact ? exactActionWhere : fifoScope), position: earliest.position },
@@ -941,13 +938,6 @@ async function materializePendingTargetInTx(
                         where: fifoScope,
                         select: pendingClaimCandidateSelect,
                     }));
-                } else if (!earliestExact && earliest && canRetryUntimedQuotaWait) {
-                    // Supply later arrivals to prove the wait can lift, alongside the FIFO head.
-                    pendingCandidates.push(...visibleCandidates(await tx.sessionPendingMessage.findMany({
-                        where: { ...fifoScope, position: { gt: earliest.position }, createdAt: { gt: quotaRetryAfter },
-                            deliveryState: null, messageRole: 'user' },
-                        select: pendingClaimCandidateSelect,
-                    })));
                 }
                 if (openingActor) {
                     // A FIFO head with a non-delivering row already supplies all ties for steering.
@@ -975,7 +965,6 @@ async function materializePendingTargetInTx(
                 deliveryTiming,
                 steerPipelineOpen,
                 explicitActionsOnly,
-                quotaRetryAfter,
                 sendAsNewHeadLocalId: sendAsNewHead?.localId,
                 allowConditionalSteerPriority: params.targetExecutionRunId !== null,
                 allowBackgroundSteering: ordinarySessionClaim,

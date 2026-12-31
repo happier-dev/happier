@@ -26,8 +26,15 @@ export async function publishSessionUsageLimitWaitInTx(tx: Tx, input: Readonly<{
 }
 
 /** Ends the wait and tells the Session's Account. The caller holds that Account's cursor. */
-export async function endSessionUsageLimitWaitInTx(tx: Tx, session: Readonly<{ id: string; accountId: string }>): Promise<void> {
-    const ended = await tx.sessionUsageLimitWait.updateMany({ where: { sessionId: session.id, armed: true }, data: ENDED_WAIT });
+export async function endSessionUsageLimitWaitInTx(
+    tx: Tx,
+    session: Readonly<{ id: string; accountId: string }>,
+    options?: Readonly<{ undatedOnly: true }>,
+): Promise<void> {
+    const ended = await tx.sessionUsageLimitWait.updateMany({
+        where: { sessionId: session.id, armed: true, ...(options?.undatedOnly ? { dueAtMs: null } : {}) },
+        data: ENDED_WAIT,
+    });
     if (ended.count === 0) return;
     await markSessionProjectionRecipientsChanged({
         tx, sessionId: session.id, recipientAccountIds: [session.accountId], hint: { usageLimitWaitChanged: true },

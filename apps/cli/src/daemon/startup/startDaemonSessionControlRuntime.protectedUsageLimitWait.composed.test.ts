@@ -565,7 +565,7 @@ it("turns a running protected Session's wait on and off through its daemon, refu
   expect(writes).toHaveLength(before);
   await expect(invoke(waitResumeCancel, cancelInput)).resolves.toMatchObject({ ok: true, status: 'cancelled' });
   await expect.poll(readRecovery).toMatchObject({ status: 'cancelled', issueFingerprint: fingerprint, armedAtMs: recovery.armedAtMs });
-  expect(readWait()).toMatchObject({ status: 'cleared', dueAtMs: null });
+  expect(readWait()).toMatchObject({ status: 'armed', dueAtMs: null });
   expect(reads.includes(`Bearer ${custodianToken}`)).toBe(false);
   expect(reads.includes(`Bearer ${outsiderToken}`), 'Outsider reaches Home only as their own Account').toBe(true);
   expect(writes).toEqual([`Bearer ${token}`, `Bearer ${token}`]);

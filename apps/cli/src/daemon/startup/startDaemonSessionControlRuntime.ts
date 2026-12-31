@@ -73,6 +73,7 @@ export { isRetainedManagedProviderInvocationCurrent } from '@/providers/broker/i
 import { isSupersededRuntimeAuthFailure, settleSupersedingRuntimeAuthGenerationForSource } from '@/daemon/connectedServices/runtimeAuth/supersedingGeneration';
 import { buildRuntimeAuthRecoveryKey } from '../connectedServices/runtimeAuth/runtimeAuthRecoveryKey';
 export { isSupersededRuntimeAuthFailure, settleSupersedingRuntimeAuthGenerationForSource } from '@/daemon/connectedServices/runtimeAuth/supersedingGeneration';
+import { keepsQueueAfterCancellation } from '@/session/usageLimitRecoveryControls/mergeUsageLimitRecoveryIntent';
 import { persistSessionConnectedServiceBindings, releaseReplacedSessionUsageLimitWait, repairMissingConnectedServiceMaterializationIdentityForSpawn } from '@/daemon/connectedServices/sessionAuthSwitch/bindingPersistence';
 import { buildManualSwitchRestartDiagnostic, toConnectedServiceAuthSwitchDiagnosticError, attachConnectedServiceAuthSwitchDiagnostics, logConnectedServiceAuthSwitchResult, connectedServiceAuthGroupGenerationApplyFailure } from '@/daemon/connectedServices/sessionAuthSwitch/diagnostics';
 import { normalizeOptionalString, normalizeRuntimeAuthApplyReason, normalizeNullableGeneration, normalizeSwitchTarget } from '@/daemon/connectedServices/sessionAuthSwitch/targets';
@@ -19130,7 +19131,7 @@ export async function startDaemonSessionControlRuntime(
                 try {
                   await assertSessionAccountCurrent(sessionId, accountContext);
                   const released = await releaseReplacedSessionUsageLimitWait({ credentials: sessionCredentials, sessionId, wait });
-                  if (!released) return;
+                  if (!released || keepsQueueAfterCancellation(released)) return;
                   if (released.runtimeAuthRecoveryAttemptId) {
                     await runtimeAuthRecoveryScheduler.cancelExact({ sessionId, attemptId: released.runtimeAuthRecoveryAttemptId });
                   } else {
@@ -19254,7 +19255,7 @@ export async function startDaemonSessionControlRuntime(
       handleConnectedServiceRuntimeAuthFailure:
         runConnectedServiceRuntimeAuthFailureRecovery,
       handleConnectedServiceUsageLimitWaitResumeCancel: async (input) =>
-        await runtimeAuthRecoveryScheduler.cancelExact(input),
+        await runtimeAuthRecoveryScheduler.cancelExact({ ...input, keepPendingQueue: true }),
       completeModelSourceRuntimeAuthFailure: async ({ sessionId, runtimeIssueFingerprint, turnId, classification }) => {
         if (classification && turnId) {
           // The accepted issue names the account. The request owner supplies its exact credential epoch.
@@ -20708,7 +20709,7 @@ export async function startDaemonSessionControlRuntime(
       sessionId,
       attemptId,
     }) =>
-      await runtimeAuthRecoveryScheduler.cancelExact({ sessionId, attemptId }),
+      await runtimeAuthRecoveryScheduler.cancelExact({ sessionId, attemptId, keepPendingQueue: true }),
     readInputContinuation: sessionInputRecovery.readInputContinuation,
     cancelWorkflowSessionInput: input => cancelSessionInput(input, sessionInputRecovery.cancel, async sessionId => {
       // The Run's signed step admission and Pending retirement precede this callback.

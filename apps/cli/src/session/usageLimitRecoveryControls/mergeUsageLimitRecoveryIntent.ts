@@ -10,6 +10,12 @@ type UsageLimitRecoveryIdentity = Pick<
 
 export { isPendingUsageLimitRecoveryStatus };
 
+export const USER_CANCELLED_USAGE_LIMIT_WAIT = 'usage_limit_recovery_cancelled';
+
+export function keepsQueueAfterCancellation(recovery: SessionUsageLimitRecoveryV1): boolean {
+    return recovery.status === 'cancelled' && recovery.lastProbeError === USER_CANCELLED_USAGE_LIMIT_WAIT;
+}
+
 /**
  * Canonical lifecycle identity. Legacy/non-runtime records retain tuple identity,
  * while a runtime-auth-linked record can match only the exact immutable attempt.

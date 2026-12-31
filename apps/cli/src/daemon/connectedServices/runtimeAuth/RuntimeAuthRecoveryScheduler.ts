@@ -1,3 +1,4 @@
+import { USER_CANCELLED_USAGE_LIMIT_WAIT } from '@/session/usageLimitRecoveryControls/mergeUsageLimitRecoveryIntent';
 import { buildRuntimeAuthRecoveryAttemptId } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { setTimeout, clearTimeout } from 'node:timers';
 import { isDeepStrictEqual } from 'node:util';
@@ -87,7 +88,7 @@ type InputContinuationQuery = InputFailureAddress & Readonly<{
   issue?: SessionRuntimeIssueV1;
 }>;
 type ReadInputReportSource = (sessionId: string, issue?: SessionRuntimeIssueV1) => object | null;
-type RuntimeAuthRecoveryStopAddress = Readonly<{ sessionId: string }> & (
+type RuntimeAuthRecoveryStopAddress = Readonly<{ sessionId: string; keepPendingQueue?: true }> & (
   Readonly<{ attemptId: string }> | (InputFailureAddress & Readonly<{ failureOccurredAt: number }>)
 );
 type SubscribeInputSessionEnd = (
@@ -2368,7 +2369,11 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
           return latest?.inputKey === inputKey && !latest.endedReason
             && (current.status === 'waiting' || current.status === 'checking');
         },
-        selectIntent: current => current && { ...current, terminalReason: 'usage_limit_recovery_cancelled' },
+        selectIntent: current => current && {
+          ...current,
+          terminalReason: USER_CANCELLED_USAGE_LIMIT_WAIT,
+          ...(input.keepPendingQueue ? { lastError: USER_CANCELLED_USAGE_LIMIT_WAIT } : {}),
+        },
       });
       if (result) cancelled.push(result);
     }

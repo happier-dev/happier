@@ -4500,15 +4500,9 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
         let pendingChanged = false;
         let committedWaitCount = 0;
         let latestInput = { localId: 'quota-input', text: 'Continue' };
-        const arrivedBeforeWait = new Date(nowMs - 1);
-        const arrival = new Map<string, Date>();
         const refuse = new Set(['quota-input', 'more-questions', 'waiting-next-1']);
         const presentReceipt = { v: 1, issuer: 'authenticatedAccount', actorAccountId: 'session-guest',
           sessionRelationship: 'sharedEditor', verifiedPresentUser: true } as const;
-        const appReceipt = { v: 1, issuer: 'authenticatedMachine', verifiedPresentUser: true,
-          actorAccountId: 'session-owner', sessionRelationship: 'owner',
-          admittedTarget: { homeId: 'home', accountId: 'session-owner', sessionId,
-            machineId: 'machine', installationId: 'installation' } } as const;
         const nextWaitingInputs = [
           { text: 'Next question 1', localId: 'waiting-next-1', userMessageSeq: 6 },
           { text: 'Next question 2', localId: 'waiting-next-2', userMessageSeq: 7 },
@@ -4520,16 +4514,15 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
         if (singleAccount) {
           // Resolve Home's source with Vitest so its imports keep Home's alias scope.
           const [loadHomeClaim] = Object.values(import.meta.glob<{
-            readPendingQuotaWait(wait: { armed: boolean; dueAtMs: number | null } | undefined,
-              issue: SessionRuntimeIssueV1 | null): Readonly<{ retryAfter: Date | null }> | null;
+            holdsPendingSessionInput(wait: { armed: boolean; dueAtMs: number | null } | undefined,
+              issue: SessionRuntimeIssueV1 | null): boolean;
             selectPendingProviderInvocation(input: {
-              rows: readonly { localId: string; position: number; messageRole: 'user'; createdAt: Date;
-                inputAdmissionReceipt: typeof presentReceipt | typeof appReceipt; requestedAction: { v: 1; kind: 'enqueue' } }[];
+              rows: readonly { localId: string; position: number; messageRole: 'user'; requestedAction: { v: 1; kind: 'enqueue' } }[];
               foregroundState: 'ready'; deliveryTiming: 'after_foreground_ready'; readRuntimeActivity: () => 'idle';
-              explicitActionsOnly?: 'waiting_for_quota_reset'; quotaRetryAfter?: Date;
+              explicitActionsOnly?: 'waiting_for_quota_reset';
             }): Readonly<{ localId: string }> | Readonly<{ deferredReason: string }>;
           }>('../../../../../../../apps/server/sources/app/session/pending/selectPendingProviderInvocation.ts'));
-          const { readPendingQuotaWait, selectPendingProviderInvocation } = await loadHomeClaim();
+          const { holdsPendingSessionInput, selectPendingProviderInvocation } = await loadHomeClaim();
           // Simulate the Home boundary for ordinary Pending claims. The runner must
           // wait for the real daemon reply before it can even attempt one.
           Object.assign(base.session, {
@@ -4553,19 +4546,16 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
               },
             } : {}),
             materializeNextPendingMessageSafely: async (): Promise<MaterializeNextPendingResult> => {
-              const quotaWait = readPendingQuotaWait(
+              const quotaWait = holdsPendingSessionInput(
                 homeWait && { armed: homeWait.status === 'armed', dueAtMs: homeWait.dueAtMs },
                 SessionRuntimeIssueV1Schema.safeParse(rawSession.lastRuntimeIssue).data ?? null,
               );
               const selection = selectPendingProviderInvocation({
                 rows: pendingAtHome.map((input, position) => ({ ...input, position, messageRole: 'user',
-                  createdAt: arrival.get(input.localId) ?? arrivedBeforeWait,
-                  inputAdmissionReceipt: input.localId === 'after-credit' ? appReceipt : presentReceipt,
                   requestedAction: { v: 1, kind: 'enqueue' },
                 })),
                 foregroundState: 'ready', deliveryTiming: 'after_foreground_ready', readRuntimeActivity: () => 'idle',
                 explicitActionsOnly: quotaWait ? 'waiting_for_quota_reset' : undefined,
-                quotaRetryAfter: quotaWait?.retryAfter ?? undefined,
               });
               if ('deferredReason' in selection) {
                 if (selection.deferredReason === 'no_pending') return { type: 'no_pending' };
@@ -4907,8 +4897,10 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
                   });
                   expect(homeWait).toEqual({ status: 'armed', dueAtMs: null });
                   const sendNew = (text: string, localId: string, userMessageSeq: number) => {
-                    arrival.set(localId, new Date(++nowMs));
+                    ++nowMs;
                     pendingAtHome.push({ text, localId, userMessageSeq });
+                    // Model Home's transaction for a new present-user send, covered by the real Home suite.
+                    if (homeWait?.dueAtMs === null) homeWait = projectUsageLimitWait(null);
                     publishPendingChange();
                   };
                   sendNew('Credit is available again', 'after-credit', 4);

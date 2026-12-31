@@ -6,11 +6,16 @@ import type { ConnectedServiceBindingsV2, ConnectedServiceMaterializationIdentit
 import { isPendingUsageLimitRecoveryStatus, readSessionUsageLimitRecoveryFromMetadata, SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY, SessionUsageLimitRecoveryV1Schema } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import type { CatalogAgentId } from '@/agent/catalog/types';
-import { hasSameUsageLimitRecoveryIdentity } from '@/session/usageLimitRecoveryControls/mergeUsageLimitRecoveryIntent';
+import { hasSameUsageLimitRecoveryIdentity, keepsQueueAfterCancellation } from '@/session/usageLimitRecoveryControls/mergeUsageLimitRecoveryIntent';
 import { matchesCurrentBinding, readUsageLimitWaitOfReplacedAccount } from '@/session/usageLimitRecoveryControls/usageLimitRecoverySelectedAuth';
 import { updateSessionMetadataWithRetry } from '@/session/metadata/updateSessionMetadataWithRetry';
 import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
 import { generateConnectedServiceMaterializationIdentityV1 } from "@/daemon/connectedServices/materialization/identity";
+
+function endReplacedWait(recovery: SessionUsageLimitRecoveryV1): SessionUsageLimitRecoveryV1 {
+  return { ...recovery, status: 'cancelled', nextCheckAtMs: null,
+    lastProbeError: keepsQueueAfterCancellation(recovery) ? null : recovery.lastProbeError };
+}
 
 export async function persistSessionConnectedServiceBindings(
   input: Readonly<{
@@ -79,7 +84,7 @@ export async function persistSessionConnectedServiceBindings(
         && hasSameUsageLimitRecoveryIdentity(saved, input.restoredUsageLimitWait) ? input.restoredUsageLimitWait : null;
       const nextMetadata = {
         ...projected,
-        ...(endedWait && !input.retainReplacedUsageLimitWait ? { [SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY]: { ...endedWait, status: 'cancelled', nextCheckAtMs: null } } : {}),
+        ...(endedWait && !input.retainReplacedUsageLimitWait ? { [SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY]: endReplacedWait(endedWait) } : {}),
         ...(restoredWait ? { [SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY]: restoredWait } : {}),
         connectedServicesUpdatedAt: input.savedChoiceUpdatedAt ?? Math.max(Date.now(), existingUpdatedAt + 1),
       };
@@ -100,7 +105,9 @@ export function readPendingWaitForReplacedAccount(
 ): SessionUsageLimitRecoveryV1 | null {
   const current = createStoredReadSchema(SessionUsageLimitRecoveryV1Schema)
     .safeParse(metadata[SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY]).data;
-  return current && isPendingUsageLimitRecoveryStatus(current.status)
+  if (!current) return null;
+  if (keepsQueueAfterCancellation(current)) return hasSameUsageLimitRecoveryIdentity(current, wait) ? current : null;
+  return isPendingUsageLimitRecoveryStatus(current.status)
     && isDeepStrictEqual(current.selectedAuth, wait.selectedAuth) ? current : null;
 }
 
@@ -124,7 +131,7 @@ export async function releaseReplacedSessionUsageLimitWait(input: Readonly<{
       if (!released || !current) return metadata;
       return {
         ...metadata,
-        [SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY]: Object.assign({}, metadata[SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY], { status: 'cancelled', nextCheckAtMs: null }),
+        [SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY]: Object.assign({}, metadata[SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY], endReplacedWait(current)),
       };
     },
   });

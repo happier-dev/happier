@@ -142,6 +142,7 @@ import {
 } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';
 import { resolveEncryptionWriteRejectionCode, type EncryptionPolicyRejectionCode } from "@/app/session/encryptionRejectionCodes";
 import { inPendingQueuePositionTx, peekNextPendingQueuePosition, reserveNextPendingQueuePosition } from "@/app/session/pending/reserveNextPendingQueuePosition";
+import { endSessionUsageLimitWaitInTx } from '@/app/session/metadata/sessionUsageLimitWait';
 import { parseStoredSessionRuntimeIssue, parseStoredSessionTurnTranscriptAnchors } from '@/app/session/turns/parseSessionTurnState';
 import { acquireSessionAccountCursorLocksInTx } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
 import { parseSessionMessageRole, readSuppliedMessageRole, resolveSessionMessageRole } from "@/app/session/messageRole/resolveSessionMessageRole";
@@ -1428,6 +1429,8 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
     if (preparedFirstAdmission && preparedFirstAdmission.authentication.verifiedPresentAccountCredential !== true) {
         return { ok: false, error: 'forbidden', admissionRejectionCode: 'session_input_unauthorized' };
     }
+    const canReleaseUndatedWait = targetExecutionRunId === null && deliveryMode === undefined && !eventKind
+        && (requestedAction.kind === 'enqueue' || requestedAction.kind === 'steer_if_active');
     const noRecipientCursors: SessionAccountChangePublication[] = [];
     return { ok: true, localId, admitInTx: async tx => {
             if (restrictedQuotaContinuation && !await readRunningRestrictedMachineSessionInTx(
@@ -1447,6 +1450,7 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                     pendingVersion: true,
                     runtimeMachineTarget: true,
                     createdByApiTokenId: true,
+                    ...(canReleaseUndatedWait ? { usageLimitWait: { select: { armed: true, dueAtMs: true } } } as const : {}),
                     ...PENDING_ACTIVATION_ARMING_SESSION_SELECT,
                 },
             });
@@ -2578,6 +2582,15 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                     requestEqualityEvidenceV1: true,
                 },
             });
+
+            // Only a newly admitted message can release an undated hold. Retries and older queued work
+            // never reopen it. The claim owner still sends the ordinary queue in order.
+            if (canReleaseUndatedWait && messageRole === 'user' && !foreignDiscussionHold
+                && inputAdmissionReceipt.verifiedPresentUser && !inputAdmissionReceipt.sentByEmbedVisitor
+                && !inputAdmissionReceipt.nextTurnNote && !inputAdmissionReceipt.followDeliveryV1
+                && session.usageLimitWait?.armed && session.usageLimitWait.dueAtMs === null) {
+                await endSessionUsageLimitWaitInTx(tx, { id: sessionId, accountId: session.accountId }, { undatedOnly: true });
+            }
 
             if (replyProgress?.discussion && !replyProgress.workflow) await acknowledgeDiscussionFollowInputInTx(tx, {
                 addressing: replyProgress.discussion, localInputId: localId,

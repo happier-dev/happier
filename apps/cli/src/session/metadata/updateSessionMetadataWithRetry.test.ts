@@ -757,6 +757,45 @@ describe('updateSessionMetadataWithRetry', () => {
     expect(fetchSessionByIdCompatMock).not.toHaveBeenCalled();
   });
 
+  it('ends a cancelled usage-limit hold when the owner saves a different native model', async () => {
+    const credentials = { token: 'token-1', encryption: null };
+    const agentTargetKey = 'agent:happier.agent.codex/codex';
+    const choose = (modelId: string, updatedAt: number) => createModelIntentMetadataCasCandidate({
+      selection: { agentTargetKey, providerConnectionId: null, modelId },
+      nowMs: () => updatedAt,
+    });
+    const metadata = choose('old-model', 10).update(createTestMetadata({
+      flavor: 'codex',
+      sessionUsageLimitRecoveryV1: {
+        v: 1, status: 'cancelled', issueFingerprint: 'limited-turn', resumePromptMode: 'standard',
+        armedAtMs: 20, resetAtMs: 30, nextCheckAtMs: null, attemptCount: 0, maxAttempts: 1,
+        selectedAuth: { kind: 'native' }, lastProbeError: 'usage_limit_recovery_cancelled',
+      },
+    }));
+    const fields = buildSessionMetadataEnvelopeFields({
+      writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
+      credentials, accountEncryptionMode: 'plain', metadata, agentState: null, storedContentMode: 'plain',
+    });
+    patchSessionMetadataEnvelopeTupleMock.mockResolvedValue({
+      success: true, metadataLayoutVersion: 1, sharedMetadata: { version: 4 }, agentState: { version: 8 },
+    });
+
+    await updateSessionMetadataWithRetry({
+      token: credentials.token, credentials, sessionId: 'native-model-after-cancel',
+      rawSession: {
+        metadataLayoutVersion: 1, metadata: fields.sharedMetadata.ciphertext, metadataVersion: 3,
+        ownerMetadata: fields.ownerMetadata, agentState: fields.agentState, agentStateVersion: 7,
+        encryptionMode: 'plain', dataEncryptionKey: null, effectiveAccess: ownerEffectiveAccess,
+      },
+      accountEncryptionCurrentness: plainCurrentness, updater: choose('new-model', 40).update,
+    });
+
+    expect(patchSessionMetadataEnvelopeTupleMock).toHaveBeenLastCalledWith(expect.objectContaining({
+      sessionId: 'native-model-after-cancel',
+      patch: expect.objectContaining({ mode: 'owner', usageLimitWaitV1: { status: 'cleared', dueAtMs: null } }),
+    }));
+  });
+
   it('projects canonical Agent identity while migrating layout-0 without changing local truth', async () => {
     const credentials = {
       token: 'token-1',
