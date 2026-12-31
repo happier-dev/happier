@@ -5577,7 +5577,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       if (args.actionId === WORKFLOW_RUN_CANCEL_ACTION_ID_V1 && args.input.machineId !== undefined) {
         assertRunResourceRestriction(args.context, { machineId: args.input.machineId }, deps.normalizeAbsolutePath);
       } else if (target.project) {
-        const opened = await openAccepted(restrictedRunId, args.context.signal);
+        // The search only reads: its Home lets it send nobody a key.
+        const opened = await (args.actionId === WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1 ? readAccepted : openAccepted)(restrictedRunId, args.context.signal);
         assertRunResourceRestriction(args.context, { machineId: opened.accepted.machineId, project: opened.accepted.workspaceTarget.project }, deps.normalizeAbsolutePath);
         preopenedAccepted = opened;
       } else {

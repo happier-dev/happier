@@ -503,7 +503,7 @@ it.each(['follow-up', 'renewal', 'kilo', 'acp', 'acp-failure', 'external', 'fore
   await coordinating?.catch(() => undefined);
 }, 120_000);
 
-it.each(['direct', 'held', 'refused'] as const)('hands a settled red suite to the real repair start before disposing the claimed requester (%s)', async scenario => {
+it.each(['direct', 'held', 'refused', 'full token', 'limited token', 'CI token'] as const)('hands a settled red suite to the real repair start before disposing the claimed requester (%s)', async scenario => {
   const { randomUUID } = await import('node:crypto');
   const { deriveServerIdFromUrl } = await import('@/server/serverId');
   const { logger } = await import('@/ui/logger');
@@ -519,8 +519,9 @@ it.each(['direct', 'held', 'refused'] as const)('hands a settled red suite to th
   const { setActionApprovalOverride, normalizeActionsSettingsV1 } = await import('@happier-dev/protocol/actions/actionSettings');
   const { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } = await import('@happier-dev/protocol/actions/actionCatalog');
   const accountId = 'repair-requester';
-  const fromPullRequest = scenario !== 'direct';
-  const custodianAccountId = fromPullRequest ? accountId : 'repair-custodian';
+  const fromPullRequest = scenario === 'held' || scenario === 'refused';
+  const byToken = scenario === 'full token' || scenario === 'limited token' || scenario === 'CI token';
+  const custodianAccountId = fromPullRequest || byToken ? accountId : 'repair-custodian';
   const signIn = (id: string) => ({
     token: `e30.${Buffer.from(JSON.stringify({ sub: id,
       provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`,
@@ -620,10 +621,32 @@ it.each(['direct', 'held', 'refused'] as const)('hands a settled red suite to th
       kind: 'workflow', id: `test-${i}`, workflowRef, input: {}, onFailure: { then: 'continue' },
     })),
   });
+  // The search runs with the Run's own token root, so its requests are signed for that root and carry no sign-in.
+  const { API_TOKEN_FULL_GRANT_V1, ExternalActionExecutionAuthorizationV1Schema } = await import('@happier-dev/protocol');
+  const { EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER } =
+    await import('@happier-dev/protocol/actions/externalActionHttpTransportV1');
+  const ciActions = ['workflow.run.start', 'workflow.run.wait', 'workflow.run.get', 'workflow.run.invocations.list',
+    'browser.view.open', 'browser.automation.check', 'browser.automation.click'];
+  const searchActions = ['workflow.run.locator_repair.search', 'workflow.definition.get', 'session.spawn_new'];
+  const credentialId = randomUUID();
+  const tokenRoot = byToken ? ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed-token-run-root', binding: {
+    serverIdentityId: homeServerIdentityId, accountId, principalId: accountId, credentialId, custodianAccountId, machineId,
+    grant: scenario === 'full token' ? API_TOKEN_FULL_GRANT_V1 : { ...API_TOKEN_FULL_GRANT_V1,
+      actions: { families: [], ids: scenario === 'limited token' ? [...ciActions, ...searchActions] : ciActions } },
+    installationId: h.f.installation.installationId, actionId: 'workflow.run.start', requestId: 'suite-start',
+    requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId }, admittedMachineRole: 'manage' } }) : undefined;
+  const expectRequester = (headers: Readonly<Record<string, unknown>> | undefined) => {
+    const effect = headers?.[EXTERNAL_ACTION_EFFECT_ACTION_HEADER];
+    if (!tokenRoot || effect === undefined) return expect(headers?.Authorization).toBe(`Bearer ${credentials.token}`);
+    expect(headers?.[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]).toBe(tokenRoot.token);
+    // The two effects Home admits for this root: apps/server workflowReviewStepPurpose.sqlite.integration.spec.ts.
+    expect(['workflow.run.locator_repair.search', 'workflow.run.start']).toContain(effect);
+  };
   const accepted = pullRequest ? undefined : await materializeWorkflowAcceptedSnapshotV1({ definition, context: {
     source: { kind: 'saved', definitionId, revision, savedBy }, inputs: {}, machineId,
     executionTarget: { kind: 'session' }, workspaceTarget: { project: { machineId, directory: h.cwd, checkoutRootPath: h.cwd } },
-    authorization: { principal: { kind: 'host' } },
+    authorization: tokenRoot ? { principal: { kind: 'api', accountId, principalId: accountId, credentialId },
+      externalActionExecutionAuthorization: tokenRoot } : { principal: { kind: 'host' } },
     origin: { kind: 'direct', authenticatedStarterV1: { requestRef: 'suite-start', requester: { serverId, accountId } } },
   }, admission: { kind: 'user' }, effects: {
     resolveTargetAvailability: async () => true,
@@ -694,7 +717,7 @@ it.each(['direct', 'held', 'refused'] as const)('hands a settled red suite to th
       return { status: 200, data: artifact };
     }
     if (path === WORKFLOW_RUN_STORAGE_HTTP_PATH) {
-      expect(authorization).toBe(`Bearer ${credentials.token}`);
+      expectRequester(options?.headers);
       const operation = WorkflowRunStorageHttpOperationSchema.parse(JSON.parse(JSON.stringify(body)));
       const id = operation.operation === 'list' ? operation.request.runId : 'runId' in operation ? operation.runId : undefined;
       storageOperations.push(`${operation.operation} (${id === searchRunId ? 'search' : id === runId ? 'red' : 'unspecified'})`);
@@ -704,7 +727,7 @@ it.each(['direct', 'held', 'refused'] as const)('hands a settled red suite to th
         readingRepairOccurrences.resolve();
       }
       if (store === search && operation.operation === 'admit') {
-        searchAdmission = authorization;
+        searchAdmission = authorization ?? options?.headers?.[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER];
         enteringSearch.resolve();
         await finishAdmission.promise;
       }
@@ -840,6 +863,17 @@ it.each(['direct', 'held', 'refused'] as const)('hands a settled red suite to th
     return [index.id];
   });
   expect(expected).toHaveLength(2);
+  if (scenario === 'limited token' || scenario === 'CI token') {
+    // A limited token may not start an Agent with steps of its own, whatever Actions it names, and the search is one.
+    await vi.waitFor(() => expect(repairFailure).toMatchObject({
+      code: scenario === 'CI token' ? 'credential_scope_denied' : 'run_access_denied' }), { timeout: 5000 });
+    expect(search.operations()).not.toContain('admit');
+    expect(search.acceptedEnvelope()).toBeNull();
+    expect(storageOperations.includes('get (search)')).toBe(scenario === 'limited token');
+    expect(red.run()).toMatchObject({ state: 'failed', workflowCustodyState: 'settled' });
+    expect(await coordinateAgain?.()).toMatchObject({ state: 'failed', reason: 'workflow_tests_failed' });
+    return;
+  }
   if (github) {
     await vi.waitFor(() => expect(terminalAttempts, JSON.stringify(warnings.mock.calls)).toBe(1), { timeout: 5000 });
     if (scenario === 'held') {
@@ -857,7 +891,7 @@ it.each(['direct', 'held', 'refused'] as const)('hands a settled red suite to th
   await vi.waitFor(() => expect({ admitted: Boolean(searchAdmission) }, JSON.stringify(repairFailure)).toEqual(
     { admitted: true },
   ), { timeout: 5000 });
-  expect(searchAdmission).toBe(`Bearer ${credentials.token}`);
+  expect(searchAdmission).toBe(tokenRoot?.token ?? `Bearer ${credentials.token}`);
   expect(readRequester?.()).toBeTruthy();
   if (scenario === 'refused') {
     expect(red.run()).toMatchObject({ state: 'failed', workflowCustodyState: 'settled' });

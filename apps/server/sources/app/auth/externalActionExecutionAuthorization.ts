@@ -84,7 +84,7 @@ import { TeamCredentialResourceReadInputV1Schema } from '@happier-dev/protocol/t
 import { MachinePresetActionInputSchemasV1, MACHINE_PRESET_PREPARE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
 import { isMachinePresetFiniteOperationActionIdV1, MACHINE_PRESET_ARCHIVE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/machinePresetActionIdsV1';
 import { MACHINE_ISOLATION_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineIsolationActionIdsV1';
-import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, isScopedDetachedRunActionIdV1, REVIEW_START_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WORKFLOW_RUN_GET_ACTION_ID_V1, WORKFLOW_RUN_EDIT_ACTION_ID_V1, WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1, isAccountApiTokenLabelActionIdV1, isReviewInitialRunActionIdV1, isReviewRecordWriteActionIdV1, isReviewScmPreparationEffectV1,
+import { WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, isScopedDetachedRunActionIdV1, REVIEW_START_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WORKFLOW_RUN_GET_ACTION_ID_V1, WORKFLOW_RUN_EDIT_ACTION_ID_V1, WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1, isAccountApiTokenLabelActionIdV1, isReviewInitialRunActionIdV1, isReviewRecordWriteActionIdV1, isReviewScmPreparationEffectV1,
     REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1, isReviewTryItComparisonActionIdV1, isReviewTryItComparisonWorkflowEffectV1, isWorkflowProjectTrustReadActionIdV1, isWorkflowRunActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { isAccountApiTokenApprovalProfileActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { deriveAdmittedDetachedReviewIdV1, isSealedLimitedTokenReviewBindingV1 } from '@happier-dev/protocol/reviews/reviewStart';
@@ -2503,6 +2503,18 @@ export function refuseExternalActionExecutionRequest(phase: ExternalActionAuthor
     return null;
 }
 
+/**
+ * A suite that a token started on its Account's own computer may look for repairs after it ended, when no step may act any
+ * more. This only lets the search read Runs, and only for a token whose grant covers the search and that is still valid.
+ * A computer created for the Run is left out: there the Home follows the creation, not the token.
+ */
+function isTokenRunLocatorRepairSearchEffect(binding: ExternalActionExecutionAuthorizationBindingV1, effectActionId: string): boolean {
+    return !('authentication' in binding) && !binding.managedContinuation && binding.accountId === binding.custodianAccountId
+        && binding.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && effectActionId === WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1
+        && evaluateApiTokenGrantV1({ grant: binding.grant, actionId: effectActionId, target: binding.target,
+            targetMachineId: binding.machineId }).ok;
+}
+
 /** Reviewed readiness spends only a child permitted by the original credential. */
 function readGrantedSessionAgentReadinessChild(binding: ExternalActionExecutionAuthorizationBindingV1,
     child: ReviewedActionChildHttpProofV1 | undefined,
@@ -2827,6 +2839,7 @@ async function readSignedChildPurpose(binding: ExternalActionExecutionAuthorizat
         docDiscussion: isDocDiscussionEffect(binding.actionId, effectActionId),
         docRead: isDocReadEffect(binding.actionId, effectActionId),
         secondOpinion: isSecondOpinionEffect(binding.actionId, effectActionId),
+        locatorRepairSearch: isTokenRunLocatorRepairSearchEffect(binding, effectActionId),
         workflowDiscussion: isWorkflowDiscussionPreparationEffect(binding.actionId, effectActionId),
         workflowDeploymentRead: isWorkflowDeploymentApprovalScopeReadEffect(binding, effectActionId, proof),
         memory: isMemoryExposureReadEffect(binding.actionId, effectActionId),
@@ -7295,9 +7308,10 @@ function isWorkflowRunActionHttpPurpose(verified: VerifiedSignedChildRequest,
     // A Run root's declared read effects keep the root credential and use the effect's own storage purposes.
     const declaredRunRead = verified.binding.actionId === WORKFLOW_RUN_START_ACTION_ID_V1
         && verified.signedChildPurpose.sibling.declaredEffect;
-    const actionId = verified.signedChildPurpose.sibling.reviewWorkflowAction || declaredRunRead
+    const { locatorRepairSearch } = verified.signedChildPurpose.sibling;
+    const actionId = verified.signedChildPurpose.sibling.reviewWorkflowAction || declaredRunRead || locatorRepairSearch
         ? verified.effectActionId : verified.binding.actionId;
-    const allowed = Object.hasOwn(purposes, actionId) ? purposes[actionId] : undefined;
+    const allowed = locatorRepairSearch ? invocationReads.filter(operation => operation !== 'run-key.commit') : Object.hasOwn(purposes, actionId) ? purposes[actionId] : undefined;
     if (!allowed || verified.effectActionId !== actionId
         || !verified.signedChildPurpose.sibling.reviewWorkflowAction && verified.target.kind !== 'machine') return false;
     if (isAccountEncryptionCurrentnessHttpRead(proof)) return true;

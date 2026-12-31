@@ -2240,8 +2240,9 @@ asks for it.
 
 When a test in a suite can't find a control on the page, Happier looks for the one
 that replaced it after the Run. You decide whether to use what it found. Runs for a
-fork's pull request, or started with an API token, don't look by themselves. To
-turn this off for a suite, use **Look for repairs** under **More settings**.
+fork's pull request don't look by themselves. A Run started with an API token looks
+only if the token has full access. To turn this off for a suite, use
+**Look for repairs** under **More settings**.
 
 **Agent for repairs**, below that setting, says which Agent looks. Until you choose
 one, it is the Agent of the failed test, or your default Agent if the test has none.

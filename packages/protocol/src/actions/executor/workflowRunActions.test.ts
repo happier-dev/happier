@@ -669,7 +669,8 @@ it('refuses locator repair search by another person', async () => {
 
 it.each([{ mode: 'plain', scenario: 'accept' }, { mode: 'plain', scenario: 'conflict' }, { mode: 'e2ee', scenario: 'accept' }, { mode: 'plain', scenario: 'group_conflict' }, { mode: 'plain', scenario: 'start_throws' }, { mode: 'plain', scenario: 'changed_child' }, { mode: 'plain', scenario: 'duplicate_leaf' }, { mode: 'plain', scenario: 'child_only' }, { mode: 'plain', scenario: 'removed_child_execution' }, { mode: 'plain', scenario: 'already_updated_changed_leaf' }, { mode: 'plain', scenario: 'suite_engine' }, { mode: 'plain', scenario: 'input_engine' }, { mode: 'plain', scenario: 'child_engine' }, { mode: 'plain', scenario: 'agent_unavailable' },
   { mode: 'plain', scenario: 'unreadable_child' }, { mode: 'plain', scenario: 'second_saved_control' },
-  { mode: 'plain', scenario: 'second_repository_control' }, { mode: 'plain', scenario: 'repository_accept' }, { mode: 'e2ee', scenario: 'captured_browser_open' }, { mode: 'e2ee', scenario: 'captured_browser_profile_only' }] as const)(
+  { mode: 'plain', scenario: 'second_repository_control' }, { mode: 'plain', scenario: 'repository_accept' }, { mode: 'e2ee', scenario: 'captured_browser_open' }, { mode: 'e2ee', scenario: 'captured_browser_profile_only' },
+  { mode: 'e2ee', scenario: 'project_with_owed_team_key' }] as const)(
   'reopens the $mode search for repair $scenario', async ({ mode, scenario }) => {
   const occurrence = '22222222-2222-4222-8222-222222222222';
   const stepId = '33333333-3333-4333-8333-333333333333';
@@ -759,6 +760,7 @@ it.each([{ mode: 'plain', scenario: 'accept' }, { mode: 'plain', scenario: 'conf
   let savedChild = { ...saved, definitionId: childId, definition: childAuthored };
   const base = runSnapshot();
   const { encryption, census } = await currentRunAccountFixture(mode);
+  const teamCensus = scenario === 'project_with_owed_team_key' ? { visibleTeamId: 'team-a', recipients: [await waitingMember()] } : {};
   const keys = new Map<string, Awaited<ReturnType<typeof prepareWorkflowRunDataKeyV1>>>();
   const snapshots = new Map<string, typeof base>();
   const recordRun = async (id: string, request: ReturnType<typeof WorkflowRunStartRequestV1Schema.parse>, state: 'failed' | 'succeeded') => {
@@ -783,9 +785,10 @@ it.each([{ mode: 'plain', scenario: 'accept' }, { mode: 'plain', scenario: 'conf
     const key = await prepareWorkflowRunDataKeyV1({ accountId: 'account-1', encryption, census: keyCensus, randomBytes });
     keys.set(id, key);
     const wrapped = key.recipientKeyEnvelopes[0]?.encryptedDataKey ?? null;
-    snapshots.set(id, { ...base, run: { ...base.run, id, state, workflowCustodyState: 'settled' }, keyCensus: { ...keyCensus, callerDataEncryptionKey: wrapped, dataEncryptionKey: wrapped },
+    snapshots.set(id, { ...base, run: { ...base.run, id, state, workflowCustodyState: 'settled' }, keyCensus: { ...keyCensus, ...teamCensus, callerDataEncryptionKey: wrapped, dataEncryptionKey: wrapped },
       acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
-        ...key.runCrypto, randomBytes, binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId: id }, acceptedSnapshot: source.kind === 'repo' ? { ...accepted.snapshot, repositoryDigests: { [repoRef]: digest } } : accepted.snapshot,
+        ...key.runCrypto, randomBytes, binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId: id }, acceptedSnapshot: source.kind === 'repo' ? { ...accepted.snapshot, repositoryDigests: { [repoRef]: digest } }
+          : { ...accepted.snapshot, ...(scenario === 'project_with_owed_team_key' ? { visibleTeamId: 'team-a' } : {}) },
       })) });
   };
   const recordProgress = (id: string, rowId: string, progressValues: Record<string, unknown>, lifecycle: 'completed' | 'failed',
@@ -859,8 +862,10 @@ it.each([{ mode: 'plain', scenario: 'accept' }, { mode: 'plain', scenario: 'conf
     if (operation.operation === 'invocations.list' && operation.runId === searchId) {
       return { parentRevision: 0, invocations: [searchProgress.index], progressEnvelopesByInvocationId: { [stepId]: searchProgress.contentEnvelope } };
     }
-    throw new Error('unexpected_storage_operation');
+    // The Home refuses run-key.commit here too: a search only reads.
+    throw new Error(`unexpected_storage_operation:${operation.operation}`);
   } }), resolveEncryption: async () => encryption,
+    ...(scenario === 'project_with_owed_team_key' ? { resolveSubjectServerId: async () => runFixtureHomeId, randomBytes } : {}),
   });
   const executor = createActionExecutor({
     workflowAction: createWorkflowActionExecutor({ isWorkflowFeatureEnabled: () => true, definitions: locatorRepairDefinitions, runs: owner }),
@@ -944,6 +949,13 @@ it.each([{ mode: 'plain', scenario: 'accept' }, { mode: 'plain', scenario: 'conf
       .resolves.toMatchObject({ ok: false, errorCode: 'currentness_conflict' });
   }
   const input = { runId, occurrences };
+  if (scenario === 'project_with_owed_team_key') {
+    await expect(executor.execute(WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, input, { ...context,
+      externalActionTarget: { kind: 'machine', machineId: 'machine-a', project: { machineId: 'machine-a', directory: '/repo' } } }))
+      .resolves.toMatchObject({ ok: true, result: { run: { id: searchId } } });
+    expect(snapshots.has(searchId)).toBe(true);
+    return;
+  }
   const admitted = await executor.execute(WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, input, { surface: 'cli', authority: 'present_user' });
   if (scenario === 'agent_unavailable') {
     expect(admitted).toMatchObject({ ok: false, errorCode: 'target_unavailable',
@@ -1249,6 +1261,15 @@ it.each(['Agent', 'personal Role', 'personal Role in a nested Workflow'] as cons
   expect(needs.providerConnectionIds).toEqual(expected.providerConnectionIds);
   expect(needs.startAgentTargets).toEqual(expected.startAgentTargets);
 });
+
+/** Somebody the Home lists for a Run, without a key yet. */
+async function waitingMember() {
+  const { binding, ...proof } = await createFirstAccountPqEnrollmentFromRecoverySecretV1({
+    homeId: runFixtureHomeId, accountId: 'member', recoverySecret: randomBytes(32), randomBytes });
+  return { recipientAccountId: 'member', contentKey: { status: 'unavailable' as const, reason: 'encryption_setup_required' as const },
+    signedXWingRecipient: { ...proof, binding }, recipientEd25519Pk: binding.ed25519Pk, encryptedDataKey: null, recipientContentPublicKeyFingerprint: null,
+    contentPublicKeyFingerprint: projectVerifiedOtherResourceRecipientV1(binding).bindingFingerprint };
+}
 
 async function currentRunAccountFixture(mode: 'plain' | 'e2ee') {
   if (mode === 'e2ee') return currentE2eeRunAccountFixture();
@@ -7199,15 +7220,6 @@ definition:
         source: { kind: 'inline', sourceArtifactId: 'def-1' }, authoredDefinition: reviewed,
       } });
   });
-  /** Somebody the Home lists for a Run, without a key yet. */
-  async function waitingMember() {
-    const { binding, ...proof } = await createFirstAccountPqEnrollmentFromRecoverySecretV1({
-      homeId: runFixtureHomeId, accountId: 'member', recoverySecret: randomBytes(32), randomBytes });
-    return { recipientAccountId: 'member', contentKey: { status: 'unavailable' as const, reason: 'encryption_setup_required' as const },
-      signedXWingRecipient: { ...proof, binding }, recipientEd25519Pk: binding.ed25519Pk, encryptedDataKey: null, recipientContentPublicKeyFingerprint: null,
-      contentPublicKeyFingerprint: projectVerifiedOtherResourceRecipientV1(binding).bindingFingerprint };
-  }
-
   it.each([
     ['named by the start', 'team-a', async () => false, true],
     ["known from the Workflow's own share", undefined, async (workflowId: string, teamId: string) => workflowId === 'def-1' && teamId === 'team-a', true],

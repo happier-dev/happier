@@ -4327,7 +4327,6 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         && result.state === 'failed' && result.reason === WORKFLOW_TESTS_FAILED
         && accepted.definition.purpose === 'suite' && accepted.definition.automaticLocatorRepair !== false
         && isWorkflowLocatorRepairSourceEligible(accepted.source, 'executionSeed' in accepted && accepted.executionSeed !== undefined)
-        && accepted.authorization.principal.kind !== 'api'
         && await allowsAutomaticLocatorRepair(store);
       const followUps = await params.onCommittedTransition?.({ run, result,
         ...(needsLocatorRepair ? { locatorRepair: {
