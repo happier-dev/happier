@@ -4,7 +4,7 @@ import { RequestPluginCollectionQueryV1Schema } from '@happier-dev/protocol/plug
 import { createRecoverySelectedResealHistoryReader, type RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { createCliAccountScopedCryptoMaterialSnapshot } from '@/auth/accountScopedCryptoMaterial';
 import { admitAccountWritePolicy, type AccountScopedContentCryptoMaterial, type AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { snapshotIntentRead, type AccountPluginDeclarationCensus } from '@/plugins/availability/accountReads';
+import { accountPluginIntentReadAnswer, snapshotIntentRead, type AccountPluginDeclarationCensus } from '@/plugins/availability/accountReads';
 import { readCurrentMachineInstallation } from '@/daemon/identity/currentMachineInstallation';
 import axios from '@/api/client/credentialAxios';
 import { PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 } from '@happier-dev/protocol/plugins/data/collectionQueryWireV1';
@@ -13,7 +13,7 @@ import { randomBytes as nodeRandomBytes, randomUUID, timingSafeEqual } from 'nod
 import { readHomeDomainConfirmedRollbackV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { logger } from '@/ui/logger';
 
-import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityCollectionWritersClaimActionOutputV1Schema, PluginAvailabilityIntentReadActionOutputV1Schema } from '@happier-dev/protocol/plugins/availability/actions';
+import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityCollectionWritersClaimActionOutputV1Schema } from '@happier-dev/protocol/plugins/availability/actions';
 import {
     COLLECTION_WRITER_CLAIM_FORMAT_HEADER, COLLECTION_WRITER_SHARED_ACTION_SCHEMAS_V1,
     packCollectionWriterManifestClaimV1,
@@ -1346,7 +1346,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                 if (promote || !isPluginError(error) || error.code !== 'plugin_intent_writable_collections_not_ready') throw error;
                 // The prepare route also refuses a first writer. Confirm absence at the same
                 // Account authority before treating this as an ordinary first publication.
-                const current = snapshotIntentRead(lifecycle.pluginId, PluginAvailabilityIntentReadActionOutputV1Schema.parse(await post({
+                const current = snapshotIntentRead(lifecycle.pluginId, accountPluginIntentReadAnswer.parse(await post({
                     path: PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intent.read'],
                     body: { pluginId: lifecycle.pluginId, omitDeclarations: true },
                     kind: 'read',

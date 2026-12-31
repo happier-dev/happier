@@ -13,7 +13,7 @@ export { PluginAccountPluginIntentV1Schema, type PluginAccountPluginIntentV1 } f
 export { normalizePluginProjectScopeV1, resolvePluginProjectScopeRefusalV1, resolveSessionPluginProjectAdmissionV1, type PluginProjectAdmissionRefusalV1, type PluginProjectScopeV1 } from './accountIntentV1.js';
 import { PluginPortableReleaseManifestV1Schema, type PluginPortableReleaseManifestV1 } from './compatibilityProjectionV1.js';
 import { PluginManifestV2LoadSchema } from '../manifest/load.js';
-import { createStoredReadSchema, defineStoredReadProjection } from '../../json/storedReadSchema.js';
+import { createStoredReadSchema, defineStoredReadProjection, exactAnswerPart } from '../../json/storedReadSchema.js';
 import {
   PluginAccountAvailabilityMaterializationsReadWireEnvelopeV1Schema,
   PluginMachineMaterializationSnapshotV1LoadSchema,
@@ -597,17 +597,17 @@ export const PluginAccountAvailabilityIntentReadResponseV1Schema: z.ZodMiniType<
   availabilityCursor: MachineMaterializationRevisionSchema,
   hostingCapability: PluginUiArtifactHostingCapabilityV1Schema,
   intent: z.nullable(PluginAccountPluginIntentV1Schema),
-  release: z.nullable(PluginReleaseFactsV1LoadSchema),
-  currentDeclaration: z.optional(z.nullable(PluginAccountDeclarationIdentityV1Schema)),
-  machineDeclarations: z.optional(z.readonly(z.array(z.strictObject({
+  release: z.nullable(exactAnswerPart(PluginReleaseFactsV1LoadSchema)),
+  currentDeclaration: z.optional(z.nullable(exactAnswerPart(PluginAccountDeclarationIdentityV1Schema))),
+  machineDeclarations: z.optional(z.readonly(z.array(exactAnswerPart(z.strictObject({
     machineId: z.string().check(z.minLength(1)),
     machineInstallationId: z.string().check(z.minLength(1)),
     declaration: PluginAccountDeclarationIdentityV1Schema,
-  })))),
-  declarationBodies: z.optional(z.readonly(z.array(PluginAccountDeclarationBodyV1Schema))),
-  uiArtifacts: z.readonly(z.array(PluginAccountPluginUiArtifactLinkV1Schema)),
-  packageAssets: z.readonly(z.array(PluginAccountPluginPackageAssetLinkV1Schema)),
-  managedResources: z.optional(z.readonly(z.array(ManagedResourceDependencyV1Schema))),
+  }))))),
+  declarationBodies: z.optional(z.readonly(z.array(exactAnswerPart(PluginAccountDeclarationBodyV1Schema)))),
+  uiArtifacts: z.readonly(z.array(exactAnswerPart(PluginAccountPluginUiArtifactLinkV1Schema))),
+  packageAssets: z.readonly(z.array(exactAnswerPart(PluginAccountPluginPackageAssetLinkV1Schema))),
+  managedResources: z.optional(z.readonly(z.array(exactAnswerPart(ManagedResourceDependencyV1Schema)))),
   managedResourcesReviewed: z.optional(z.boolean()),
 }));
 

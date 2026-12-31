@@ -7,6 +7,7 @@ import { createAuthenticationHttpStatusError, createHttpStatusError, isAuthentic
 import { resolveServerHttpBaseUrl } from './client/serverHttpBaseUrl';
 
 const changesResponseReader = answerReader(ChangesResponseSchema);
+const cursorGoneAnswer = answerReader(CursorGoneErrorSchema);
 
 export {
   ChangeEntrySchema,
@@ -85,7 +86,7 @@ export async function fetchChanges(opts: { token: string; after: number; limit?:
     });
 
     if (response.status === 410) {
-      const parsed = CursorGoneErrorSchema.safeParse(response.data);
+      const parsed = cursorGoneAnswer.safeParse(response.data);
       if (parsed.success) {
         return { status: 'cursor-gone', currentCursor: parsed.data.currentCursor };
       }

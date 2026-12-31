@@ -5,7 +5,7 @@ import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actio
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { PluginAvailabilityActionHttpPathsV1,
     PluginAvailabilityUiArtifactReadActionInputV1Schema, PluginAvailabilityUiArtifactReadActionOutputV1Schema,
-    PluginAvailabilityIntentsListActionOutputV1Schema, PLUGIN_ACCOUNT_AVAILABILITY_INTENT_PAGE_SIZE,
+    PLUGIN_ACCOUNT_AVAILABILITY_INTENT_PAGE_SIZE,
     PluginAvailabilityIntentSetActionInputV1Schema, PluginAvailabilityIntentSetActionOutputV1Schema,
     createPluginAccountBundledSelectionV1, resolvePluginAccountExecutionSelectionV1, isPluginUiReleaseSlotCompatibleWithArtifactLinkV1,
     type PluginAvailabilityIntentReadActionOutputV1, type PluginAccountExecutionSelectionV1 } from '@happier-dev/protocol/plugins/availability';
@@ -15,7 +15,7 @@ import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountA
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { classifyServerEndpointError } from '../../api/client/classifyServerEndpointError';
 import {
-    assertIntentPage, postAvailability, readAvailability, readCurrentAccountPluginEnablementIntents, readCurrentAccountPluginIntent,
+    accountPluginIntentsListAnswer, assertIntentPage, postAvailability, readAvailability, readCurrentAccountPluginEnablementIntents, readCurrentAccountPluginIntent,
     readNamedAccountPluginIntentReads, type AccountReadBinding,
 } from '@/plugins/availability/accountReads';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
@@ -82,7 +82,7 @@ async function readCurrentAccountPluginIntentCensus(input: AccountReadBinding & 
     const reads = new Map<string, PluginAvailabilityIntentReadActionOutputV1>();
     let cursor: string | undefined;
     do {
-        const page = PluginAvailabilityIntentsListActionOutputV1Schema.parse(await readAvailability(input,
+        const page = accountPluginIntentsListAnswer.parse(await readAvailability(input,
             PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list'], {
                 knownPluginIds: knownPluginIds.filter(id => !cursor || id > cursor).slice(0, PLUGIN_ACCOUNT_AVAILABILITY_INTENT_PAGE_SIZE + 1),
                 ...(cursor ? { cursor } : {}),

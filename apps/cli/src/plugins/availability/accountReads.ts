@@ -1,3 +1,5 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
+
 import axios from '@/api/client/credentialAxios';
 import { readWithCommandHomeWait } from '@/api/client/silentHomeWait';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
@@ -10,6 +12,9 @@ import {
     PLUGIN_ACCOUNT_AVAILABILITY_INTENT_PAGE_SIZE, snapshotPluginReleaseFactsV1,
     type PluginAvailabilityIntentReadActionOutputV1,
 } from '@happier-dev/protocol/plugins/availability';
+
+export const accountPluginIntentReadAnswer = answerReader(PluginAvailabilityIntentReadActionOutputV1Schema);
+export const accountPluginIntentsListAnswer = answerReader(PluginAvailabilityIntentsListActionOutputV1Schema);
 
 export type AccountReadBinding = Readonly<{ credentials: StoredCredentials; serverUrl: string; signal?: AbortSignal }>;
 
@@ -58,7 +63,7 @@ export function snapshotIntentRead(pluginId: string, response: PluginAvailabilit
 }
 
 export async function readCurrentAccountPluginIntent(input: AccountReadBinding & Readonly<{ pluginId: string; omitDeclarations?: true }>) {
-    const response = PluginAvailabilityIntentReadActionOutputV1Schema.parse(await readAvailability(input,
+    const response = accountPluginIntentReadAnswer.parse(await readAvailability(input,
         PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intent.read'], { pluginId: input.pluginId,
             ...(input.omitDeclarations ? { omitDeclarations: true } : {}) }));
     return snapshotIntentRead(input.pluginId, response);
@@ -84,7 +89,7 @@ export async function readNamedAccountPluginIntentReads(input: AccountReadBindin
             ...(input.includeDeclarationIdentities ? {} : { omitDeclarations: true }),
             ...(input.omitUiArchivesWithoutOwnerSeal ? { omitUiArchivesWithoutOwnerSeal: true } : {}),
         });
-        const page = PluginAvailabilityIntentsListActionOutputV1Schema.parse(response);
+        const page = accountPluginIntentsListAnswer.parse(response);
         const pageIds = new Set(named);
         if (page.intentReads.some(({ pluginId }) => !pageIds.has(pluginId))
             || page.failedPluginIds.some(pluginId => !pageIds.has(pluginId))) {

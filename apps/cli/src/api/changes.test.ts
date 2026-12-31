@@ -71,10 +71,10 @@ describe('fetchChanges', () => {
     await expect(fetchChanges({ token: 't', after: 0 })).resolves.toMatchObject({ status: 'error' });
   });
 
-  it('parses cursor-gone (410)', async () => {
+  it.each([false, true])('parses cursor-gone (410) with additive answer %s', async (additive) => {
     (axios.get as any).mockResolvedValue({
       status: 410,
-      data: { error: 'cursor-gone', currentCursor: 42 },
+      data: { error: 'cursor-gone', currentCursor: 42, ...(additive ? { newerAnswer: true } : {}) },
     });
 
     const result = await fetchChanges({ token: 't', after: 999 });
