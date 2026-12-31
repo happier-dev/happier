@@ -1608,6 +1608,35 @@ describe('Design Fill', () => {
     expect(kit.host.textContent).not.toContain('Retry 1 failed row');
   });
 
+  it('keeps a pending Social send and its refusal after reopening Fill', async () => {
+    const started = Promise.withResolvers<void>();
+    const capture = Promise.withResolvers<never>();
+    const kit = await mountKit('studio', undefined, {
+      social: true,
+      async dispatch(id) {
+        if (id === DESIGN_ACTION_IDS.lint) return { checks: { contrast: 'passed', safeZone: 'passed',
+          imageResolution: 'passed', altText: 'passed' }, issues: [], summary: { errors: 0, warnings: 0 } };
+        if (id === DESIGN_ACTION_IDS.screenshot) {
+          started.resolve();
+          return capture.promise;
+        }
+        throw new Error(id);
+      },
+    });
+    await kit.press('Fill');
+    await kit.press('Send to Social');
+    await started.promise;
+    await kit.press('Design');
+    await kit.press('Fill');
+    const send = () => [...kit.host.querySelectorAll('button')]
+      .find(button => ['Send to Social', 'Preparing formats…'].includes(button.textContent!.trim()));
+    expect.soft(send()?.disabled).toBe(true);
+    await act(async () => capture.reject(new Error('The Social capture failed.')));
+    expect(kit.host.querySelector('[role="alert"]')?.textContent ?? '').toContain('The Social capture failed.');
+    expect(send()?.disabled).toBe(false);
+    expect(kit.openSurface).not.toHaveBeenCalled();
+  });
+
   it('refuses to send Fill descriptions from before a queued peer refresh', async () => {
     const next = { ...revision, bodyVersion: revision.bodyVersion + 1 };
     const refreshing = Promise.withResolvers<void>();

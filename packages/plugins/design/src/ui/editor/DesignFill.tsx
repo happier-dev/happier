@@ -567,12 +567,14 @@ type FillDraft = Readonly<{
   values: Readonly<Record<string, DesignParameterValue>>;
   fileNames: Readonly<Record<string, string>>;
   imageRead: SingleImageRead | undefined;
+  sendingSocial: boolean;
+  socialError?: string | undefined;
 }>;
 
 /** Keep the Work's Fill input and settlement across changes of surface. */
 export function createDesignFillDraft() {
   let draft: FillDraft = { kind: 'single', perRow: false, formatKey: '', bulk: null, bulkImportProblem: null, creating: false, submitted: undefined,
-    values: {}, fileNames: {}, imageRead: undefined };
+    values: {}, fileNames: {}, imageRead: undefined, sendingSocial: false };
   const listeners = new Set<() => void>();
   let parameters: DesignWorkV1['parameters'];
   let bulkFileRead: Promise<string> | undefined;
@@ -601,6 +603,17 @@ export function createDesignFillDraft() {
       return () => { listeners.delete(listener); };
     },
     set,
+    async sendToSocial(send: () => Promise<void>) {
+      if (draft.sendingSocial) return;
+      set({ sendingSocial: true, socialError: undefined });
+      try {
+        await send();
+      } catch (error) {
+        set({ socialError: await refusalText(error, say('plugins.design.ui.theFormatsCouldNotBe', 'The formats could not be sent to Social.')) });
+      } finally {
+        set({ sendingSocial: false });
+      }
+    },
     clearBulkImportProblem: () => setBulkImportProblem(null),
     async readBulkFile(file: File, load: LoadBulkRows) {
       const read = file.text();
@@ -1503,11 +1516,9 @@ export function DesignFill(props: {
   const { draft } = controls;
   const media = controls.media;
   const fill = useSyncExternalStore(draft.subscribe, draft.getSnapshot);
-  const { kind, perRow, creating, formatKey, submitted: batch, values, fileNames, imageRead } = fill;
+  const { kind, perRow, creating, formatKey, submitted: batch, values, fileNames, imageRead, sendingSocial, socialError } = fill;
   const readingImage = imageRead?.status === 'reading';
   const [addingFormat, setAddingFormat] = useState(false);
-  const [sendingSocial, setSendingSocial] = useState(false);
-  const [socialError, setSocialError] = useState<string>();
   const [downloading, setDownloading] = useState(false);
   const [downloadError, setDownloadError] = useState<string>();
   const [selected, setSelected] = useState(0);
@@ -1582,9 +1593,7 @@ export function DesignFill(props: {
   const sendFilledFormats = () => {
     const result = applyRow(work, media, { values: { ...values } });
     if (!result.ok) return;
-    setSendingSocial(true);
-    setSocialError(undefined);
-    const send = async () => {
+    void draft.sendToSocial(async () => {
       const formats = fillPlacements(work, result.frames).map(({ sourceFrameId, frameId, viewport }) => {
         const frame = result.work.frames[frameId]!;
         const modeId = frame.modeId ?? props.modeId ?? work.themeModes[0]?.id;
@@ -1600,10 +1609,7 @@ export function DesignFill(props: {
         };
       });
       return controls.onSendToSocial!(work, formats, { ...values });
-    };
-    void send().catch(async error => {
-      setSocialError(await refusalText(error, say('plugins.design.ui.theFormatsCouldNotBe', 'The formats could not be sent to Social.')));
-    }).finally(() => setSendingSocial(false));
+    });
   };
   const createBulk = () => {
     const inputRows = bulk.bulk;
