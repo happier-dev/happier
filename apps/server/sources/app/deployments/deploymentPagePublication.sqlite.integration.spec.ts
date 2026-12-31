@@ -27,7 +27,7 @@ import { sealSessionDataKeyBundleV0, openSessionDataKeyBundleV0 } from '@happier
 import { encodeBase64, decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deploymentPageFileAddress, prepareDeploymentPageFiles } from '@happier-dev/protocol/deployments/deploymentPageFilesV1';
 import { readDeploymentArtifactContentV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
-import { type DeploymentVersionDraftV1, DeploymentVersionDraftV1Schema, DeploymentVersionHostedCountedPlanV1Schema, DeploymentVersionListResultV1Schema, DeploymentVersionServingV1Schema, type DeploymentVersionStartInputV1, DeploymentVersionWriteResultV1Schema, DEPLOYMENT_VERSION_TEST_RUNNING_REASON_V1, DEPLOYMENT_VERSION_ONLY_US_OPEN_HTTP_PATH_V1, DeploymentVersionOnlyUsOpenResultV1Schema } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
+import { type DeploymentVersionDraftV1, DeploymentVersionDraftV1Schema, DeploymentVersionHostedCountedPlanV1Schema, DeploymentVersionListResultV1Schema, DeploymentVersionServingV1Schema, DeploymentVersionWriteResultV1Schema, DEPLOYMENT_VERSION_TEST_RUNNING_REASON_V1, DEPLOYMENT_VERSION_ONLY_US_OPEN_HTTP_PATH_V1, DeploymentVersionOnlyUsOpenResultV1Schema } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import { enablePublicFiles } from '@/app/api/utils/enablePublicFiles';
 import { redactHttpRequestUrlForLog } from '@/utils/logging/redactHttpRequestUrlForLog';
 import { redactSentryEvent } from '@/app/monitoring/sentryLogRedaction';
@@ -632,7 +632,7 @@ describe('Deployment page publication', () => {
             const comparisonPage = (text: string) => {
                 const page = preparePageEditorPage({ ...scope, versionId: 'b',
                     draft: { name: null, pageAddress: visitOrigin + '/', where: 'thisPage', versions: [{ id: 'b', entries: [{
-                        id: 'heading', by: { kind: 'person' }, device: 'both', hidden: false,
+                        id: 'heading', by: { kind: 'person' }, device: 'both', hidden: false, partKind: 'heading', partName: null,
                         payload: { kind: 'text', target: { kind: 'id', id: 'heading', matchCount: 1 }, text },
                     }] }] },
                 });
@@ -668,7 +668,7 @@ describe('Deployment page publication', () => {
             const history = () => db.deploymentVersionHistory.findMany({ where: { versionId: live.id }, orderBy: { revision: 'asc' } });
             const beforeHistory = await history();
             const oldFiles = await Promise.all(oldPage.prepared.files.map(async file => (await get(file.address)).rawPayload));
-            const comparisonPublication = (expectedRevision: number | null, current: typeof beforeServing.serving | null) => ({
+            const comparisonPublication = (expectedRevision: number | null, current: Parameters<typeof preparePageEditorServing>[0]['current']) => ({
                 expectedRevision, ...preparePageEditorServing({
                     pages: [edited], versionId: 'b', domainId, current,
                     audience: 'share', share: 40, compareWithToday: true,
@@ -691,7 +691,7 @@ describe('Deployment page publication', () => {
             });
             const counted = { kind: 'hosted', decision: 'manual', content: countedContent, comparison } as const;
             const startComparison = (key: string, expectedRevision: number, publication: ReturnType<typeof comparisonPublication>,
-                plan?: NonNullable<DeploymentVersionStartInputV1['counted']>) =>
+                plan?: object) =>
                 action(DEPLOYMENT_VERSION_START_ACTION_ID_V1, {
                     environmentId: environment.id, key, expectedRevision, shares, publication,
                     newVisitorsUntilMs: plan ? enrollmentEndsAt : null, resultOnMs: plan ? evidenceEndsAt : null,
