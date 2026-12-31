@@ -471,7 +471,7 @@ it('tells web users to continue Vercel enrollment in the native app', async () =
     try {
         const { screen, account, installed } = await openSheet('web', 1, 'web');
         try {
-            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('from the Happier app on your phone or tablet'));
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('projects.deployments.platformLink.brokerPilot.nativeOnly')));
             expect(screen.findByTestId(privateRow)).toBeNull();
             expect(screen.root.findAllByType(DeploymentHostedCredentialField)).toHaveLength(0);
         } finally { await screen.unmount(); await installed?.dispose(); account.dispose(); }
