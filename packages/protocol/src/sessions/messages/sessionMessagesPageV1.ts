@@ -55,12 +55,11 @@ export const SessionMessagePageRowV1Schema = lazyZodSchema(() => z.extend(Sessio
   // An unfamiliar reaction can be omitted from a page without losing the transcript row.
   reactions: defineStoredReadProjection(z.optional(reactions),
     () => z.optional(knownValues(createAnswerReadSchema(ReactionFactV1Schema)))),
-  inputAdmissionReceipt: z.pipe(z.optional(z.unknown()), z.transform((receipt) => {
-    if (receipt === undefined) return undefined;
+  inputAdmissionReceipt: z.optional(z.pipe(z.unknown(), z.transform((receipt) => {
     const parsed = sessionInputAdmissionReceiptAnswer.safeParse(receipt);
     // Keep an unreadable receipt for the input handler to refuse.
     return parsed.success ? parsed.data : receipt;
-  })),
+  }))),
 }));
 export type SessionMessagePageRowV1 = z.infer<typeof SessionMessagePageRowV1Schema>;
 /** Current main-session activity facts captured with this transcript page. */
