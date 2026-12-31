@@ -1034,6 +1034,16 @@ it.each([{ colleague: false }, { colleague: true }])('says what to do when only 
     expect(screen.findByTestId('plan-card-decline')).toBeTruthy();
 });
 
+it('says that the Home can’t be reached when “Don’t do this” gets no answer', async () => {
+    const { screen, respondToPermission } = await renderPlan({ graph: tasks, offered: true });
+    respondToPermission.mockRejectedValueOnce(new HappyError('server_unreachable', true, { code: 'server_unreachable', kind: 'network' }));
+    await screen.pressByTestIdAsync('plan-card-decline');
+    const words = screen.getTextContent();
+    expect(words).toContain('settingsPlugins.targetSelection.unreachableThisHome');
+    expect(words).not.toContain('server_unreachable');
+    expect(screen.findByTestId('plan-card-decline')).toBeTruthy();
+});
+
 it('keeps the edited plan open with the person’s words when the change didn’t arrive', async () => {
     const { screen, respondToPermission } = await renderPlan({ graph: tasks, offered: true, hostFacts: { changes: 'session_owner' } });
     respondToPermission.mockRejectedValueOnce(new HappyError('permission_response_invalid', false, { code: 'permission_response_invalid' }));

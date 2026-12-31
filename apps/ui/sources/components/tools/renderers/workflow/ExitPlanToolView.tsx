@@ -37,6 +37,7 @@ import { PlanCard } from '@/components/sessions/plans/PlanCard';
 import type { PlanCardContent, PlanCardModel, PlanCardState } from '@/components/sessions/plans/planCardModel';
 import { usePlanCardContext } from '@/components/sessions/plans/usePlanCardContext';
 import { getErrorMessage } from '@/utils/errors/getErrorMessage';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { HappierBodyEdgeContext } from '@happier-dev/plugin-ui/presentation';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -415,7 +416,8 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
         : attempt?.status === 'unconfirmed' ? { kind: 'notSent', reason: t('errors.permissionAnswerUnconfirmed') }
         : attempt?.status === 'not_sent' ? { kind: 'notSent', reason: readPlanChangeOwnerOnly(attempt.error) ? t('tools.exitPlanMode.planChangeOwnerOnly')
             // Without a sentence of its own, the refusal is only a code.
-            : notSentWords === readActionErrorCodeV1(attempt.error) ? t('common.requestFailed') : notSentWords }
+            : notSentWords === readActionErrorCodeV1(attempt.error)
+                ? resolveActionExecutionErrorMessage(attempt.error, t('common.requestFailed'), { closedCodesOnly: true }) : notSentWords }
         : canInteract ? { kind: 'waiting' }
         : { kind: 'readOnly', reason: answersHere && isRunning && !canApprovePermissions ? disabledMessage : undefined };
     const hasDecision = Boolean(canInteract) && !isRequestingChanges;
