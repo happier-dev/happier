@@ -12218,8 +12218,12 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.job.isIn'
     | 'plugins.triage.tasks.job.missing.another'
     | 'plugins.triage.tasks.job.missing.asleep'
+    | 'plugins.triage.tasks.job.missing.neededBy'
+    | 'plugins.triage.tasks.job.missing.needs.one'
+    | 'plugins.triage.tasks.job.missing.needs.other'
     | 'plugins.triage.tasks.job.missing.offline'
     | 'plugins.triage.tasks.job.missing.one'
+    | 'plugins.triage.tasks.job.missing.other'
     | 'plugins.triage.tasks.job.missing.runsThere'
     | 'plugins.triage.tasks.job.missing.untilAwake'
     | 'plugins.triage.tasks.job.missing.untilBack'
@@ -24986,8 +24990,12 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.job.isIn",
   "plugins.triage.tasks.job.missing.another",
   "plugins.triage.tasks.job.missing.asleep",
+  "plugins.triage.tasks.job.missing.neededBy",
+  "plugins.triage.tasks.job.missing.needs.one",
+  "plugins.triage.tasks.job.missing.needs.other",
   "plugins.triage.tasks.job.missing.offline",
   "plugins.triage.tasks.job.missing.one",
+  "plugins.triage.tasks.job.missing.other",
   "plugins.triage.tasks.job.missing.runsThere",
   "plugins.triage.tasks.job.missing.untilAwake",
   "plugins.triage.tasks.job.missing.untilBack",
