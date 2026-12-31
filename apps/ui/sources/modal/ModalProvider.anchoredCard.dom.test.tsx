@@ -19,6 +19,8 @@ vi.mock('@/utils/web/radixCjs', async () => {
     const { createRadixCjsRealModule } = await import('@/dev/testkit/mocks/radixCjs');
     return await createRadixCjsRealModule();
 });
+// The browser's host: outside Metro, './ModalDialogHost' resolves to the native one.
+vi.mock('./ModalDialogHost', async () => await import('./ModalDialogHost.web'));
 vi.mock('react-native-keyboard-controller', async () => {
     const { View } = await vi.importActual<typeof import('react-native-web')>('react-native-web');
     return { KeyboardAvoidingView: View };

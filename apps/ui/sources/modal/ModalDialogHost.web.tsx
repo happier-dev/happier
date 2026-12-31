@@ -24,11 +24,12 @@ export type ModalDialogHostProps = Readonly<{
     showBackdrop: boolean;
     modalZIndexBase: number;
     topPlacementDepth: number;
+    shownOnPhone: boolean;
     hideModal: (id: string) => void;
     removeModalNow: (id: string) => void;
 }>;
 
-function HostedCustomModal({ config, hideModal, showBackdrop, visible, onExited, zIndexBase, topPlacementDepth }: Readonly<{
+function HostedCustomModal({ config, hideModal, showBackdrop, visible, onExited, zIndexBase, topPlacementDepth, shownOnPhone }: Readonly<{
     config: CustomModalConfig;
     hideModal: (id: string) => void;
     showBackdrop?: boolean;
@@ -36,6 +37,7 @@ function HostedCustomModal({ config, hideModal, showBackdrop, visible, onExited,
     onExited?: () => void;
     zIndexBase?: number;
     topPlacementDepth?: number;
+    shownOnPhone: boolean;
 }>) {
     // Updating a dependent picker must not change its parent's injected close callback.
     // Otherwise the parent content rerenders and can publish fresh picker props back to this host.
@@ -49,6 +51,7 @@ function HostedCustomModal({ config, hideModal, showBackdrop, visible, onExited,
             onExited={onExited}
             zIndexBase={zIndexBase}
             topPlacementDepth={topPlacementDepth}
+            shownOnPhone={shownOnPhone}
         />
     );
 }
@@ -62,6 +65,7 @@ export function ModalDialogHost({
     showBackdrop,
     modalZIndexBase,
     topPlacementDepth,
+    shownOnPhone,
     hideModal,
     removeModalNow,
 }: ModalDialogHostProps): React.ReactElement | null {
@@ -147,6 +151,7 @@ export function ModalDialogHost({
                         onExited={() => removeModalNow(modal.id)}
                         zIndexBase={modalZIndexBase}
                         topPlacementDepth={topPlacementDepth}
+                        shownOnPhone={shownOnPhone}
                     />
                 </React.Suspense>
             </PluginSurfaceFocusEligibilityProvider>
