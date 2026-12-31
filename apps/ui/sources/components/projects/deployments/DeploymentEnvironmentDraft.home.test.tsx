@@ -143,7 +143,7 @@ async function openDraft(machines: readonly string[], options: Readonly<{ create
     capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true },
   };
   homes.answer(serverId, 'GET /v1/account/saved-secrets/resources?includeHostedWorkerConsents=true', { body: { resources: [savedKey] } });
-  let hostedBrokerEntry;
+  let hostedBrokerEntry: unknown;
   if (options.signed) {
     const custody = bindUiBrokerAccount(account);
     if (custody.kind !== 'bound') throw new Error(`Action custody is ${custody.kind}`);

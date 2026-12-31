@@ -96,7 +96,7 @@ it('saves Environment database editing and agent access in one reviewed revision
   const editing = { actions, serverId: home.scope.serverId, review: { pendingId: null, request() {}, open() {} }, onChanged };
   const element = () => <ListPresentationProvider value="page"><DeploymentEnvironmentSettingsPanel
     detail={{ ...detail, runtimeTargetLink: selectDeploymentRuntimeTargetLinkV1(detail), memberVersions: {}, secretRevisions: [], builtInUrls: [] }}
-    controller={controller} definitionDocument={{ document: '', changed: false, change() {} }} lifetime={context.accountLifetime}
+    controller={controller} definitionDocument={{ document: '', changed: false, change() {}, readDraft: () => null }} lifetime={context.accountLifetime}
     demand={{ mounted: false, visible: false, focused: false }} machineName={id => id} environmentTitle={() => null}
     databaseWorkbenchAvailable focusSection="database-access" editing={editing} /></ListPresentationProvider>;
   const section = 'project-deployments.environment.settings.database-access';
@@ -188,7 +188,7 @@ it('marks an existing Environment as production and takes the mark off again wit
   const actions = createDeploymentActions(context.accountLifetime, detail.environment.projectSourceId);
   const element = (editable: boolean) => <ListPresentationProvider value="page"><DeploymentEnvironmentSettingsPanel
     detail={{ ...detail, runtimeTargetLink: selectDeploymentRuntimeTargetLinkV1(detail), memberVersions: {}, secretRevisions: [], builtInUrls: [] }}
-    controller={controller} definitionDocument={{ document: '', changed: false, change() {} }} lifetime={context.accountLifetime}
+    controller={controller} definitionDocument={{ document: '', changed: false, change() {}, readDraft: () => null }} lifetime={context.accountLifetime}
     demand={{ mounted: false, visible: false, focused: false }} machineName={id => id} environmentTitle={() => null}
     editing={editable ? { actions, serverId: home!.scope.serverId, review: { pendingId: null, request, open() {} }, onChanged } : null} />
   </ListPresentationProvider>;
@@ -227,7 +227,7 @@ it('omits Database access when Database Workbench is disabled and mounts it when
   const renderSettings = (databaseWorkbenchAvailable: boolean) => (
     <ListPresentationProvider value="page"><DeploymentEnvironmentSettingsPanel
       detail={{ ...detail, runtimeTargetLink: selectDeploymentRuntimeTargetLinkV1(detail), memberVersions: {}, secretRevisions: [], builtInUrls: [] }}
-      controller={controller} definitionDocument={{ document: '', changed: false, change() {} }} lifetime={context.accountLifetime}
+      controller={controller} definitionDocument={{ document: '', changed: false, change() {}, readDraft: () => null }} lifetime={context.accountLifetime}
       demand={{ mounted: false, visible: false, focused: false }} machineName={id => id} environmentTitle={() => null}
       databaseWorkbenchAvailable={databaseWorkbenchAvailable} focusSection="database-access" /></ListPresentationProvider>
   );
@@ -274,7 +274,7 @@ it('names a linked database in Settings backups and leads to its page, where its
   try {
     const screen = await renderScreen(<ListPresentationProvider value="page"><DeploymentEnvironmentSettingsPanel
       detail={{ ...read.value, runtimeTargetLink: selectDeploymentRuntimeTargetLinkV1(read.value), memberVersions: {}, secretRevisions: [], builtInUrls: [] }}
-      controller={controller} definitionDocument={{ document: '', changed: false, change() {} }} lifetime={context.accountLifetime}
+      controller={controller} definitionDocument={{ document: '', changed: false, change() {}, readDraft: () => null }} lifetime={context.accountLifetime}
       demand={{ mounted: true, visible: true, focused: true }} machineName={id => id} environmentTitle={() => null}
       onOpenDatabase={onOpenDatabase} databaseWorkbenchAvailable focusSection="backups" /></ListPresentationProvider>);
     await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('projects.deployments.backupSourceDump', { service: 'PostgreSQL 17' })));
@@ -494,7 +494,7 @@ it.each(['plain', 'e2ee'] as const)('saves and removes a literal candidate migra
   const onChanged = vi.fn();
   const editing = { actions, serverId: home.scope.serverId, review: { pendingId: null, request() {}, open() {} }, onChanged };
   const element = () => <ModalProvider><ListPresentationProvider value="page"><DeploymentEnvironmentSettingsPanel detail={detail} controller={controller}
-    definitionDocument={{ document: detail.content.definition.kind === 'stored' ? detail.content.definition.document : '', changed: false, change() {} }}
+    definitionDocument={{ document: detail.content.definition.kind === 'stored' ? detail.content.definition.document : '', changed: false, change() {}, readDraft: () => null }}
     demand={{ mounted: false, visible: false, focused: false }} machineName={id => id} environmentTitle={() => null}
     editing={editing} lifetime={context.accountLifetime} /></ListPresentationProvider></ModalProvider>;
   try {
@@ -596,7 +596,7 @@ it.each(['plain', 'e2ee'] as const)('edits and removes registry access through t
   const actions = createDeploymentActions(context.accountLifetime, detail.environment.projectSourceId);
   const editing = { actions, serverId: home.scope.serverId, review: { pendingId: null, request() {}, open() {} }, onChanged() {} };
   const element = () => <ModalProvider><ListPresentationProvider value="page"><DeploymentEnvironmentSettingsPanel detail={detail} controller={controller}
-    definitionDocument={{ document: detail.content.definition.kind === 'stored' ? detail.content.definition.document : '', changed: false, change() {} }}
+    definitionDocument={{ document: detail.content.definition.kind === 'stored' ? detail.content.definition.document : '', changed: false, change() {}, readDraft: () => null }}
     demand={{ mounted: false, visible: false, focused: false }} machineName={id => id} environmentTitle={() => null}
     editing={editing} lifetime={context.accountLifetime} /></ListPresentationProvider></ModalProvider>;
   try {
@@ -684,7 +684,7 @@ it.each([
   const actions = createDeploymentActions(context.accountLifetime, detail.environment.projectSourceId);
   const editing = { actions, serverId: home.scope.serverId, review: { pendingId: null, request(artifactId: string) { requested.push(artifactId); }, open() {}, openRecovery(destination: string) { recovered.push(destination); } }, onChanged() {} };
   const element = () => <ModalProvider><ListPresentationProvider value="page"><DeploymentEnvironmentSettingsPanel detail={detail} controller={controller}
-    definitionDocument={{ document: detail.content.definition.kind === 'stored' ? detail.content.definition.document : '', changed: false, change() {} }}
+    definitionDocument={{ document: detail.content.definition.kind === 'stored' ? detail.content.definition.document : '', changed: false, change() {}, readDraft: () => null }}
     demand={{ mounted: false, visible: false, focused: false }} machineName={id => id} environmentTitle={() => null}
     editing={editing} lifetime={context.accountLifetime} /></ListPresentationProvider></ModalProvider>;
   try {
@@ -742,7 +742,7 @@ it('opens Environment alert setup before its first deployment instead of showing
   const actions = createDeploymentActions(context.accountLifetime, detail.environment.projectSourceId);
   try {
     const screen = await renderScreen(<ModalProvider><DeploymentEnvironmentSettingsPanel detail={detail} controller={controller}
-      definitionDocument={{ document: detail.content.definition.kind === 'stored' ? detail.content.definition.document : '', changed: false, change() {} }}
+      definitionDocument={{ document: detail.content.definition.kind === 'stored' ? detail.content.definition.document : '', changed: false, change() {}, readDraft: () => null }}
       demand={{ mounted: false, visible: false, focused: false }} machineName={id => id} environmentTitle={() => null}
       editing={{ actions, serverId: home.scope.serverId, review: { pendingId: null, request() {}, open() {} }, onChanged() {} }}
       lifetime={context.accountLifetime} /></ModalProvider>);
@@ -768,7 +768,7 @@ it.each(['backups', 'checks-alerts'] as const)('brings the addressed Settings se
   try {
     // The scroll boundary: a section host reports which section it holds when the page scrolls it into view.
     await renderScreen(<ModalProvider><DeploymentEnvironmentSettingsPanel detail={detail} controller={controller}
-      definitionDocument={{ document: detail.content.definition.kind === 'stored' ? detail.content.definition.document : '', changed: false, change() {} }}
+      definitionDocument={{ document: detail.content.definition.kind === 'stored' ? detail.content.definition.document : '', changed: false, change() {}, readDraft: () => null }}
       demand={{ mounted: false, visible: false, focused: false }} machineName={id => id} environmentTitle={() => null}
       focusSection={section} /></ModalProvider>, {
       createNodeMock: (element) => {
@@ -849,7 +849,7 @@ it.each([
   try {
     const screen = await renderScreen(<ModalProvider><DeploymentEnvironmentSettingsPanel
       detail={{ ...detail, runtimeTargetLink, memberVersions: {}, secretRevisions: [], builtInUrls: [] }} controller={controller}
-      definitionDocument={{ document: '', changed: false, change() {} }} demand={{ mounted: true, visible: true, focused: true }}
+      definitionDocument={{ document: '', changed: false, change() {}, readDraft: () => null }} demand={{ mounted: true, visible: true, focused: true }}
       machineName={id => id} environmentTitle={() => null} focusSection="backups" lifetime={context.accountLifetime}
       review={{ pendingId: null, request() {}, open() {} }} onOpenDatabase={hasDatabasePage ? openDatabase : null}
     /></ModalProvider>);
@@ -944,7 +944,7 @@ it('defers backup schedule and history reads while Settings Backups is hidden an
   const panel = (demand: { mounted: boolean; visible: boolean; focused: boolean }) => (
     <ModalProvider><DeploymentEnvironmentSettingsPanel
       detail={{ ...detail, runtimeTargetLink, memberVersions: {}, secretRevisions: [], builtInUrls: [] }} controller={controller}
-      definitionDocument={{ document: '', changed: false, change() {} }} demand={demand}
+      definitionDocument={{ document: '', changed: false, change() {}, readDraft: () => null }} demand={demand}
       machineName={id => id} environmentTitle={() => null} focusSection="backups" lifetime={context.accountLifetime}
       review={{ pendingId: null, request() {}, open() {} }} onOpenDatabase={null}
     /></ModalProvider>
