@@ -183,7 +183,7 @@ export function registerPolarSessions(
     app: Fastify,
     env: NodeJS.ProcessEnv | undefined,
     polar: ReturnType<typeof createPolarClient> | null,
-    reconcilePlanChange: (accountId: string, request: object) => Promise<void>,
+    reconcilePlanChange: (accountId: string, request: object, markUnverifiedOnProviderError?: boolean) => Promise<void>,
 ): void {
     app.post("/v1/billing/portal", {
         preHandler: [app.authenticate, refuseOtherComputerSignIn],
@@ -306,7 +306,7 @@ export function registerPolarSessions(
         };
         // Polar holds the change; a failed re-read is logged there, settled by the next one, and never reported as a failed change.
         const settled = async (status: "changed" | "unchanged", vaultChange?: "resumed" | "scheduled") => {
-            await reconcilePlanChange(request.userId, request);
+            await reconcilePlanChange(request.userId, request, status === "changed");
             return reply.send({ status, ...(vaultChange && { vaultChange }) });
         };
         if (!isServerFeatureEnabledForRequest("plans", requestEnv)) return unavailable();
@@ -373,7 +373,7 @@ export function registerPolarSessions(
             if (error.status === 402) return reply.code(402).send({ error: "payment_failed" });
             log({ module: "billing", level: "warn" }, "Polar plan change failed");
             if (error instanceof PolarChangeUnconfirmedError) {
-                await reconcilePlanChange(request.userId, request);
+                await reconcilePlanChange(request.userId, request, true);
                 return reply.code(503).send({ error: "plan_change_unconfirmed" });
             }
             return reply.code(503).send({ error: "provider_unavailable" });

@@ -1901,7 +1901,18 @@ describe("Home billing mutations", () => {
         }
     });
 
-    it.each(["set", "cancel"] as const)("marks provider facts unverified after confirmed %s mutation readback failure", async operation => {
+    it.each([
+        { operation: "set", write: "PATCH", status: 200 },
+        { operation: "cancel", write: "DELETE", status: 200 },
+        { operation: "customer-change", write: "PATCH", status: 200 },
+        { operation: "customer-unconfirmed", write: "PATCH", status: 503, error: "plan_change_unconfirmed" },
+        { operation: "plan_ending", status: 409, error: "plan_ending" },
+        { operation: "plan_changed", status: 409, error: "plan_changed" },
+        { operation: "unchanged", status: 200 },
+    ] as const)("marks provider facts on readback failure only after a write ($operation)", async test => {
+        const { operation } = test;
+        const write = "write" in test ? test.write : undefined;
+        const customerChange = operation !== "set" && operation !== "cancel";
         const plusProduct = "897b5f06-d925-45a8-8de7-af2815372d11";
         const proProduct = "897b5f06-d925-45a8-8de7-af2815372d12";
         vi.stubEnv("HAPPIER_PLANS__CONFIG", JSON.stringify({ ...HAPPIER_CLOUD_PLANS_CONFIG_V1,
@@ -1916,6 +1927,7 @@ describe("Home billing mutations", () => {
         const typed = app.withTypeProvider<ZodTypeProvider>();
         enableAuthentication(typed);
         homeGovernanceRoutes(typed);
+        registerAccountPlanRoute(typed);
         const prefix = `000-reconcile-${operation}`;
         const endsAt = Date.now() + 86_400_000;
         const targetId = operation === "set" ? "00000000-0000-4000-8000-000000000001" : "00000000-0000-4000-8000-000000000002";
@@ -1923,7 +1935,7 @@ describe("Home billing mutations", () => {
             id: `${prefix}-subscription`, status: "active", product_id: plusProduct,
             recurring_interval: "month", recurring_interval_count: 1,
             product: { metadata: { happier_kind: "plus", happier_interval: "month" } },
-            current_period_end: new Date(endsAt).toISOString(), cancel_at_period_end: false,
+            current_period_end: new Date(endsAt).toISOString(), cancel_at_period_end: operation === "plan_ending",
             metadata: { reference_id: "" },
         };
         let mutationConfirmed = false;
@@ -1946,6 +1958,7 @@ describe("Home billing mutations", () => {
                 mutationConfirmed = true;
                 subscription.product_id = proProduct;
                 subscription.product.metadata.happier_kind = "pro";
+                if (operation === "customer-unconfirmed") return new Response(null, { status: 503 });
                 return Response.json(subscription);
             }
             if (path === `/v1/subscriptions/${subscription.id}` && init?.method === "DELETE") {
@@ -1958,6 +1971,7 @@ describe("Home billing mutations", () => {
         const originalFetch = globalThis.fetch;
         globalThis.fetch = fetchImpl;
         try {
+            billingRoutes(typed);
             const owner = await db.account.create({ data: {
                 publicKey: `${prefix}-owner`, homeRole: "owner", encryptionMode: "plain",
             } });
@@ -1980,19 +1994,48 @@ describe("Home billing mutations", () => {
             const before = await readPerson();
             expect(before.statusCode, before.body).toBe(200);
             expect(before.json()).toMatchObject({ providerFactsVerified: true, providerPlans: [{ planId: "plus" }] });
-            const mutation = operation === "set"
+            const customerToken = await auth.createToken(target.id, undefined, { signIn: { none: "readiness" },
+                kind: "account", authority: "present_user",
+                authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
+            });
+            const customerHeaders = { authorization: `Bearer ${customerToken}` };
+            const readPlan = async () => {
+                const result = await app.inject({ url: "/v1/account/plan", headers: customerHeaders });
+                expect(result.statusCode, result.body).toBe(200);
+                return AccountPlanResponseV1Schema.parse(result.json()).plan;
+            };
+            const mutation = customerChange
+                ? await app.inject({ method: "POST", url: BILLING_PLAN_CHANGE_PATH_V1, headers: customerHeaders, payload: {
+                    offerId: operation === "unchanged" ? "plus" : "pro", reviewedSource: {
+                        subscriptionId: operation === "plan_changed" ? "previous-subscription" : subscription.id,
+                        planId: "plus", interval: "month", endsAt, renews: operation !== "plan_ending",
+                    },
+                } })
+                : operation === "set"
                 ? await app.inject({ method: "POST", url: "/v1/home/billing/plan/set",
                     headers: { authorization: `Bearer ${token}` }, payload: { accountId: target.id, planId: "pro", reason: "operator_request",
                         effectiveAt: "now", reviewedSource: { subscriptionId: subscription.id, planId: "plus", interval: "month", endsAt, renews: true } } })
                 : await app.inject({ method: "POST", url: "/v1/home/billing/plan/cancel",
                     headers: { authorization: `Bearer ${token}` }, payload: { accountId: target.id, subscriptionId: subscription.id, refundLastOrder: false } });
-            expect(mutation.statusCode, mutation.body).toBe(200);
-            expect(mutation.json()).toMatchObject({ kind: "polar" });
-            expect(calls).toContain(`${operation === "set" ? "PATCH" : "DELETE"} /v1/subscriptions/${subscription.id}`);
+            expect(mutation.statusCode, mutation.body).toBe(test.status);
+            if ("error" in test) {
+                expect(mutation.json()).toEqual({ error: test.error });
+            } else if (customerChange) {
+                expect(BillingPlanChangeResultV1Schema.parse(mutation.json())).toEqual({ status: write ? "changed" : "unchanged" });
+            } else {
+                expect(mutation.json()).toMatchObject({ kind: "polar" });
+            }
+            expect(calls.filter(call => call.startsWith("PATCH ") || call.startsWith("DELETE "))).toEqual(
+                write ? [`${write} /v1/subscriptions/${subscription.id}`] : [],
+            );
             expect(failedRead, calls.join(", ")).toBe(true);
+            if (customerChange) expect(await readPlan()).toMatchObject({ id: "plus", source: "polar" });
             const second = await readPerson();
             expect(second.statusCode, second.body).toBe(200);
-            expect(second.json()).toMatchObject({ providerFactsVerified: false, providerPlans: [] });
+            expect(second.json()).toMatchObject(write
+                ? { providerFactsVerified: false, providerPlans: [] }
+                : { providerFactsVerified: true, providerPlans: [{ planId: "plus" }] });
+            if (!write) return;
             const queue = await app.inject({ method: "POST", url: "/v1/home/billing/queue/list",
                 headers: { authorization: `Bearer ${token}` }, payload: { issue: "provider_recovery", limit: 100 },
             });
@@ -2008,7 +2051,8 @@ describe("Home billing mutations", () => {
             const after = await readPerson();
             expect(after.statusCode, after.body).toBe(200);
             expect(after.json()).toMatchObject({ providerFactsVerified: true,
-                providerPlans: operation === "set" ? [{ planId: "pro" }] : [], });
+                providerPlans: operation === "cancel" ? [] : [{ planId: "pro" }], });
+            if (customerChange) expect(await readPlan()).toMatchObject({ id: "pro", source: "polar" });
         } finally {
             globalThis.fetch = originalFetch;
             vi.unstubAllEnvs();

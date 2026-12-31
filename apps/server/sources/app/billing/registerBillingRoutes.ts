@@ -166,11 +166,12 @@ export function billingRoutes(app: Fastify, deps: Readonly<{ env?: NodeJS.Proces
         await reconcileBillingForRef(ref, {
             polar, revenueCat, supporterRefund: options?.supporterRefund, storeReceiptCorrected: options?.storeReceiptCorrected,
             correctionSubscription: options?.correctionSubscription, env: deps.env ?? await readRequestHomeEnv(request),
+            markUnverifiedOnProviderError: options?.markUnverifiedOnProviderError,
         }, options?.transferFrom);
 
-    registerPolarSessions(app, deps.env, polar, async (accountId, request) => {
+    registerPolarSessions(app, deps.env, polar, async (accountId, request, markUnverifiedOnProviderError) => {
         try {
-            await reconcile(accountId, request);
+            await reconcile(accountId, request, { markUnverifiedOnProviderError });
         } catch (error) {
             // A failed readback leaves the billing change to be verified later.
             log({ module: "billing", level: isProviderError(error) ? "warn" : "error" }, "Plan change verification deferred",
@@ -258,6 +259,7 @@ type BillingReconcile = (ref: string, request: object, options?: Readonly<{
     supporterRefund?: RevenueCatSupporterRefund;
     storeReceiptCorrected?: boolean;
     correctionSubscription?: RevenueCatSubscriptionIdentity;
+    markUnverifiedOnProviderError?: boolean;
 }>) => Promise<unknown>;
 
 /** RevenueCat sends a configured Authorization header with the event. */
