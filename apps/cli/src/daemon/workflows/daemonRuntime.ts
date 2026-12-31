@@ -97,7 +97,6 @@ import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCr
 import { createWorkflowDiscussionResultPublisher } from './workflowDiscussionPublication';
 import { createWorkflowStepReportPreparation, createWorkflowStepReportPublication } from './workflowStepReports';
 import { createDiscussionReplyReturnPublisher } from '@/discussions/discussionReplyReturnPublisher';
-import type { RpcHandlerContext } from '@/api/rpc/types';
 
 import {
   createProductionWorkflowRunCoordinator,
@@ -127,7 +126,6 @@ export async function cleanupTerminalRunLocalServices(input: Readonly<{
   actionExecutor: Pick<ReturnType<typeof createCliActionExecutorFromCredentials>, 'execute'>;
   machineId: string;
   requesterWorkAttributionV1?: RequesterWorkAttributionV1;
-  machineAdmission?: RpcHandlerContext['machineAdmission'];
   run: WorkflowRunSummaryV1;
   accepted: WorkflowAcceptedSnapshotV1;
   readInvocations: () => Promise<readonly WorkflowCoordinatorInvocation[]>;
@@ -158,7 +156,6 @@ export async function cleanupTerminalRunLocalServices(input: Readonly<{
         workspace: input.accepted.workspaceTarget.project,
         ...(input.signal ? { signal: input.signal } : {}),
       }, input.requesterWorkAttributionV1),
-      ...(input.machineAdmission ? { machineAdmission: input.machineAdmission } : {}),
       actionRequestId: createWorkflowActionRequestIdV1({
         runId: input.run.id,
         logicalInvocationId: creatingInvocation.recordId,
@@ -1083,7 +1080,6 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
           ...cleanup,
           actionExecutor,
           machineId: input.machineId,
-          ...(input.savedSecretOperationContext?.machineAdmission ? { machineAdmission: input.savedSecretOperationContext.machineAdmission } : {}),
           ...(requesterWorkAttributionV1 ? { requesterWorkAttributionV1 } : {}),
         }),
         onInvocationSettled: async ({ run, accepted, invocation, encryption, signal, retryFailedPublications }) => {

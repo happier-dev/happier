@@ -4485,7 +4485,7 @@ server.listen(0, '127.0.0.1', () => fs.writeFileSync(${JSON.stringify(portPath)}
         });
         const recover = createWorkflowRunRecoveryReader({ accountId: 'owner', machineId: h.targetWorkspace.machineId, storage: { execute },
             cleanupTerminalRun: input => cleanupTerminalRunLocalServices({
-                ...input, actionExecutor, machineId: h.targetWorkspace.machineId, machineAdmission: h.ingress.machineAdmission,
+                ...input, actionExecutor, machineId: h.targetWorkspace.machineId,
                 requesterWorkAttributionV1: requesterSessionBootstrap.attribution,
             }),
             resolveAccountEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
