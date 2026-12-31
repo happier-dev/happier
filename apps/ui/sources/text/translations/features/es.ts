@@ -23133,7 +23133,7 @@ const voicePresenceTranslations = { es: {
         nativeGuidance: { point: "Señalar", viewerFallback: "La guía en pantalla no está disponible. Usa el visor compartido.", localMacOnly: "La guía en pantalla requiere Happier en el Mac compartido. Usa el visor compartido." },
         runWatch: { start: "Seguir la ejecución con Voice", stop: "Dejar de seguir la ejecución", finished: "La ejecución ha terminado.", failed: "La ejecución falló.", cancelled: "La ejecución se canceló.", unavailable: "No se pudo seguir esta ejecución." },
         sessionWatch: { unnamed: "La sesión", finished: ({ name }) => `${name} ha terminado.`, failed: ({ name }) => `${name} ha fallado.`, cancelled: ({ name }) => `${name} se ha detenido.`, unavailable: ({ name }) => `No se pudo seguir: ${name}.` },
-        heldPicture: { screen: "Imagen de la pantalla", marked: "Imagen con tus marcas", modes: "Puntero", interact: "Interactuar", point: "Señalar", draw: "Dibujar", watchRegion: "Vigilar zona", watch: "Vigilar", stopWatch: "Dejar de vigilar zona", watching: "Vigilando una zona", changed: "La zona ha cambiado.", unavailable: "No se pudo vigilar la zona." },
+        heldPicture: { screen: "Imagen de la pantalla", marked: "Imagen con tus marcas", modes: "Puntero", interact: "Interactuar", point: "Señalar", draw: "Dibujar", screenWatching: "Vigilando la pantalla", screenChanged: "La pantalla ha cambiado.", screenUnavailable: "No se pudo vigilar la pantalla.", watch: "Vigilar", stopWatch: "Dejar de vigilar zona", watching: "Vigilando una zona", changed: "La zona ha cambiado.", unavailable: "No se pudo vigilar la zona." },
         showHappier: 'Mostrar a Happier',
         viewing: 'Viendo',
         controlling: 'Controlando',

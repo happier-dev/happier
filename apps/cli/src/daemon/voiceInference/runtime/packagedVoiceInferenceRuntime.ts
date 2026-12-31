@@ -22,6 +22,7 @@ import {
 } from '../voiceInferenceWorker.shared';
 import { decodeCompressedAudioToWav } from './decodeCompressedAudioToWav';
 import { resolveDaemonVoiceRuntimePackAdapter } from './runtimeFamilyRegistry';
+import { recoverOfflineSpeech, type OfflineSpeechResult } from './recoverOfflineSpeech';
 
 type SherpaGeneratedAudio = Readonly<{
     samples: Float32Array;
@@ -50,13 +51,11 @@ type SherpaOfflineStream = Readonly<{
     acceptWaveform: (input: Readonly<{ samples: Float32Array; sampleRate: number }>) => void;
 }>;
 
-type SherpaOfflineRecognizerResult = Readonly<{ text?: string | null }>;
-
 type SherpaOfflineRecognizer = Readonly<{
     createStream: () => SherpaOfflineStream;
     decode: (stream: SherpaOfflineStream) => void;
-    decodeAsync?: (stream: SherpaOfflineStream) => Promise<SherpaOfflineRecognizerResult>;
-    getResult: (stream: SherpaOfflineStream) => SherpaOfflineRecognizerResult;
+    decodeAsync?: (stream: SherpaOfflineStream) => Promise<OfflineSpeechResult>;
+    getResult: (stream: SherpaOfflineStream) => OfflineSpeechResult;
     free?: () => void;
     delete?: () => void;
     dispose?: () => void;
@@ -465,7 +464,7 @@ async function decodeOfflineRecognizer(
     runtime: SherpaOfflineRecognizer,
     stream: SherpaOfflineStream,
     signal?: AbortSignal | null,
-): Promise<SherpaOfflineRecognizerResult> {
+): Promise<OfflineSpeechResult> {
     throwIfAborted(signal);
     const result = typeof runtime.decodeAsync === 'function'
         ? await runtime.decodeAsync(stream)
@@ -908,14 +907,15 @@ export const voiceInferenceRuntimeEngine = {
         const sttRuntime = await createSttRuntime(input);
         const audio = await readNormalizedWavAudio(input.filePath);
         if (sttRuntime.kind === 'offline') {
-            const stream = sttRuntime.runtime.createStream();
-            stream.acceptWaveform({
-                samples: audio.samples,
-                sampleRate: audio.sampleRate,
-            });
-            const result = await decodeOfflineRecognizer(sttRuntime.runtime, stream, input.signal);
+            const { runtime } = sttRuntime;
+            const decode = (samples: Float32Array) => {
+                const stream = runtime.createStream();
+                stream.acceptWaveform({ samples, sampleRate: audio.sampleRate });
+                return decodeOfflineRecognizer(runtime, stream, input.signal);
+            };
+            const whole = await decode(audio.samples);
             return {
-                text: normalizeTranscriptText(result.text),
+                text: await recoverOfflineSpeech(audio.samples, whole, decode),
                 language: input.language,
             };
         }

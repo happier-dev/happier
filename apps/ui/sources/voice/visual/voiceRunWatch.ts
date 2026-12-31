@@ -1,9 +1,10 @@
 import { EXECUTION_RUN_WAIT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { ExecutionRunWaitResultSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { type ExecutionRunGetResponse, ExecutionRunWaitResultSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import type { SessionSummary } from '@happier-dev/protocol/sessions/control/contract';
 import { isExecutionRunTerminalStatus } from '@happier-dev/protocol/execution/runs/waitForTerminal';
 import type { VoiceVisualRunWatchResult } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
 
+import { resolveExecutionRunTitle } from '@/components/sessions/runs/resolveExecutionRunTitle';
 import { waitForDeferredActionResult } from '@/components/approvals/observeActionApprovalContinuation';
 import { showApprovalReview } from '@/components/approvals/ApprovalReviewInPlace';
 import { Modal } from '@/modal';
@@ -25,6 +26,7 @@ export type WatchedRun = Readonly<{
     sessionId: string | null;
     workspace?: Readonly<{ machineId: string; cwd?: string }>;
     runId: string;
+    title?: string;
 }>;
 
 /** One Run has one watch, whether its button or a spoken request started it. */
@@ -46,8 +48,11 @@ function watchedSessionAddress(scope: ServerAccountScope, sessionId: string): Se
 }
 
 export function startRunWatch(watch: RunWatch, run: WatchedRun): void {
-    watch.start(voiceRunWatchKey(run), operation => waitForWatchedRun(run, operation),
-        run.sessionId === null ? undefined : { address: watchedSessionAddress(run.scope, run.sessionId), runId: run.runId });
+    watch.start(voiceRunWatchKey(run), operation => waitForWatchedRun(run, operation), {
+        runId: run.runId,
+        runTitle: run.title?.trim() || undefined,
+        ...(run.sessionId === null ? {} : { address: watchedSessionAddress(run.scope, run.sessionId) }),
+    });
 }
 
 /** Voice names a Session by its id, so it is looked up first; a code says why there is nothing to watch. */
@@ -78,7 +83,8 @@ export async function startNamedRunWatch(
     const found = await execute('execution.run.get', { sessionId: run.sessionId, runId: run.runId }, presentUser(run.scope, signal));
     if (!found.ok) return found.errorCode;
     if (signal?.aborted) return 'cancelled';
-    startRunWatch(watch, run);
+    const { run: admitted } = found.result as ExecutionRunGetResponse;
+    startRunWatch(watch, { ...run, title: resolveExecutionRunTitle(admitted) });
     return null;
 }
 

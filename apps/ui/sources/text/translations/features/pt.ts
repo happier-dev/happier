@@ -23183,7 +23183,7 @@ const voicePresenceTranslations = { pt: {
         nativeGuidance: { point: "Apontar", viewerFallback: "A orientação no ecrã não está disponível. Usa o visualizador partilhado.", localMacOnly: "A orientação no ecrã requer o Happier no Mac partilhado. Usa o visualizador partilhado." },
         runWatch: { start: "Acompanhar a execução com Voice", stop: "Parar de acompanhar a execução", finished: "A execução terminou.", failed: "A execução falhou.", cancelled: "A execução foi cancelada.", unavailable: "Não foi possível acompanhar essa execução." },
         sessionWatch: { unnamed: "A sessão", finished: ({ name }) => `${name} terminou.`, failed: ({ name }) => `${name} falhou.`, cancelled: ({ name }) => `${name} parou.`, unavailable: ({ name }) => `Não foi possível acompanhar: ${name}.` },
-        heldPicture: { screen: "Imagem do ecrã", marked: "Imagem com as tuas marcas", modes: "Ponteiro", interact: "Interagir", point: "Apontar", draw: "Desenhar", watchRegion: "Vigiar área", watch: "Vigiar", stopWatch: "Parar de vigiar área", watching: "A vigiar uma área", changed: "A área mudou.", unavailable: "Não foi possível vigiar a área." },
+        heldPicture: { screen: "Imagem do ecrã", marked: "Imagem com as tuas marcas", modes: "Ponteiro", interact: "Interagir", point: "Apontar", draw: "Desenhar", screenWatching: "A vigiar o ecrã", screenChanged: "O ecrã mudou.", screenUnavailable: "Não foi possível vigiar o ecrã.", watch: "Vigiar", stopWatch: "Parar de vigiar área", watching: "A vigiar uma área", changed: "A área mudou.", unavailable: "Não foi possível vigiar a área." },
         showHappier: 'Mostrar ao Happier',
         viewing: 'Vendo',
         controlling: 'Controlando',

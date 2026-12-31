@@ -157,9 +157,9 @@ function frameFeed(release: () => void = () => {}) {
     return { subscribe, deliver: (next: VoiceVisualComputerFrame) => deliver(next) };
 }
 
-it('derives the watched region from the person\'s marks, or the whole held picture without any', () => {
+it('uses the person\'s crop or marks when selecting a region', () => {
     const image = { width: 4, height: 2, scale: 1 };
-    expect(readHeldRegion({ v: 1, image, marks: [] })).toEqual({ x: 0, y: 0, width: 4, height: 2 });
+    expect(readHeldRegion({ v: 1, image, marks: [] })).toBeNull();
     expect(readHeldRegion({ v: 1, image, marks: [
         { id: 'a', kind: 'arrow', color: 'red', size: 'm', from: { x: 1, y: 0.5 }, to: { x: 2.5, y: 1 } },
     ] })).toEqual({ x: 1, y: 0, width: 2, height: 1 });

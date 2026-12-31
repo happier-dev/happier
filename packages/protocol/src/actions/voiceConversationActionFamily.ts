@@ -181,7 +181,7 @@ export const VoiceAfterCallNotificationSchema = z.enum([
 ]);
 export type VoiceAfterCallNotification = z.infer<typeof VoiceAfterCallNotificationSchema>;
 const VoiceWatchSummarySchema = lazyZodSchema(() => z.strictObject({
-  id: IdSchema, kind: z.enum(['session', 'run', 'browser', 'marked_region']), label: z.optional(z.string()),
+  id: IdSchema, kind: z.enum(['session', 'run', 'browser', 'marked_region', 'whole_picture']), label: z.optional(z.string()),
 }));
 export type VoiceWatchSummary = z.infer<typeof VoiceWatchSummarySchema>;
 const VoiceWatchListResultSchema = lazyZodSchema(() => z.discriminatedUnion('status', [
@@ -408,7 +408,7 @@ function createVoiceConversationActionSpecs() {
     prompting: { voiceToolSchema: 'inline' },
     surfaceBindings: { voice: {
       inputSchema: z.strictObject({}),
-      toolDescription: 'List active watches when asked or before stopping one. Name every entry in watches; a run’s label is the Session it belongs to. Never read IDs aloud.',
+      toolDescription: 'List active watches when asked or before stopping one. Use each entry’s label and kind. When names match or are missing, distinguish them by their order in the list. Never read IDs aloud.',
     } },
   } : {}),
   ...(id === VOICE_WATCH_STOP_ACTION_ID_V1 ? {

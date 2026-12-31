@@ -256,6 +256,9 @@ export type VoiceVisualWatchSource<K extends VoiceVisualWatchKind> = Readonly<{
     continueOnChange?: boolean;
     subscribe(receive: (event: VoiceWatchEvent<K>) => void, signal: AbortSignal): (() => void) | undefined;
 }>;
+export type VoiceVisualComputerWatchSource = VoiceVisualWatchSource<'region'> & Readonly<{
+    area: 'marked_region' | 'whole_picture';
+}>;
 export type VoiceWatchSource = { [K in VoiceVisualWatchKind]: VoiceVisualWatchSource<K> }[VoiceVisualWatchKind];
 export type VoiceVisualWatchState = Readonly<{ kind: VoiceVisualWatchKind }> & (
     | Exclude<VoiceWatchEvent<VoiceVisualWatchKind>, { status: 'observing' }>
@@ -390,7 +393,7 @@ export type VoiceVisualFeatureModule = Readonly<{
         binding: VoiceVisualComputerBinding,
         subscribeFrames: VoiceVisualComputerFrameSubscription,
         continueOnChange?: boolean,
-    ): VoiceVisualWatchSource<'region'> | null;
+    ): VoiceVisualComputerWatchSource | null;
     createBrowserWatchSource(
         selection: VoiceVisualSelection,
         waitForCondition: (selection: VoiceVisualSelection, signal: AbortSignal) => Promise<VoiceVisualBrowserCondition>,

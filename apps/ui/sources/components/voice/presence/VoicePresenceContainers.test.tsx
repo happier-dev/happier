@@ -415,6 +415,47 @@ describe('VoiceIsland', () => {
         expect(voice.onPrimaryAction).toHaveBeenCalledTimes(1);
     });
 
+    it('holds the phone Island mark across connecting, while a tap still uses its primary action', async () => {
+        host.os = 'ios';
+        const storage = getStorage();
+        const wasEnabled = storage.getState().localSettings.voiceHoldToTalkEnabled;
+        const setHoldEnabled = (enabled: boolean) => act(async () => storage.setState(state => ({
+            localSettings: { ...state.localSettings, voiceHoldToTalkEnabled: enabled },
+        })));
+        const held = { ready: Promise.resolve(true), release: vi.fn(async () => {}), cancel: vi.fn(async () => {}) };
+        const hold = { canHoldToTalk: true, beginHoldToTalk: vi.fn(() => held) };
+        const idle = { ...projection('idle'), ...hold };
+        const listening = { ...projection('listening'), ...hold };
+        const anchorRef = React.createRef<View>();
+        const island = (voice: VoiceAttemptControlProjection) => <VoiceIsland voice={voice} phone width={330}
+            anchorRef={anchorRef} sectionOpen={false} onOpenSection={() => {}} shouldSuppressPress={() => false} />;
+        const mark = () => screen!.findAllByTestId('voice-island-mark').find(node => typeof node.props.onLongPress === 'function');
+        try {
+            await setHoldEnabled(true);
+            screen = await renderScreen(island(idle));
+            expect(mark()).toBeDefined();
+            await act(async () => { mark()!.props.onPressIn(); mark()!.props.onLongPress(); });
+            expect(hold.beginHoldToTalk).toHaveBeenCalledOnce();
+
+            await screen.update(island({ ...projection('connecting'), ...hold }));
+            await screen.update(island(listening));
+            const gesture = screen.findAllByTestId('voice-island-mark-gesture').find(node => node.props.onTouchEnd)!;
+            await act(async () => { gesture.props.onTouchEnd(); mark()!.props.onPress(); });
+            expect(held.release).toHaveBeenCalledOnce();
+            expect(held.cancel).not.toHaveBeenCalled();
+            expect(listening.onPrimaryAction).not.toHaveBeenCalled();
+            expect(idle.onPrimaryAction).not.toHaveBeenCalled();
+
+            await act(async () => { mark()!.props.onPressIn(); mark()!.props.onPress(); });
+            expect(listening.onPrimaryAction).toHaveBeenCalledOnce();
+            await setHoldEnabled(false);
+            expect(mark()).toBeUndefined();
+            screen.pressByTestId('voice-island-mark');
+            expect(listening.onPrimaryAction).toHaveBeenCalledTimes(2);
+            expect(hold.beginHoldToTalk).toHaveBeenCalledOnce();
+        } finally { await setHoldEnabled(wasEnabled); }
+    });
+
     it('lets its quiet line say what the call needs before it repeats the last thing said', async () => {
         const store = getStorage();
         const settings = store.getState().settings;
@@ -622,7 +663,10 @@ describe('VoiceTopBarPresence', () => {
         expect(idle.onPrimaryAction).not.toHaveBeenCalled();
     });
 
-    it('holds the live mark to interrupt a reply and releases without ending Voice', async () => {
+    it.each([
+        { surfaceState: 'listening', canHoldToTalk: true },
+        { surfaceState: 'live', canHoldToTalk: false },
+    ] as const)('releases the held live mark without ending Voice when capture presents as $surfaceState', async ({ surfaceState, canHoldToTalk }) => {
         await act(async () => { getStorage().setState(state => ({
             localSettings: { ...state.localSettings, voiceHoldToTalkEnabled: true },
         })); });
@@ -635,13 +679,16 @@ describe('VoiceTopBarPresence', () => {
         expect(mark).toBeDefined();
         await act(async () => { mark!.props.onPressIn(); mark!.props.onLongPress(); });
         expect(beginHoldToTalk).toHaveBeenCalledOnce();
-        await screen.update(<VoiceTopBarPresence voice={{ ...voice, surfaceState: 'listening' }} />);
+        await screen.update(<VoiceTopBarPresence voice={{ ...voice, surfaceState, canHoldToTalk }} />);
+        expect(held.cancel).not.toHaveBeenCalled();
+        expect(screen.findAllByTestId('voice-top-bar-mark').find(node => typeof node.props.onPressIn === 'function')).toBe(mark);
         const gesture = screen.findAllByTestId('voice-top-bar-mark-gesture').find(node => node.props.onTouchEnd)!;
         await act(async () => { gesture.props.onTouchEnd(); mark!.props.onPress(); });
         expect(held.release).toHaveBeenCalledOnce();
         expect(held.cancel).not.toHaveBeenCalled();
         expect(voice.onPrimaryAction).not.toHaveBeenCalled();
 
+        await screen.update(<VoiceTopBarPresence voice={{ ...voice, surfaceState: 'listening' }} />);
         await act(async () => { mark!.props.onPressIn(); });
         screen.pressByTestId('voice-top-bar-mark');
         expect(voice.onPrimaryAction).toHaveBeenCalledOnce();

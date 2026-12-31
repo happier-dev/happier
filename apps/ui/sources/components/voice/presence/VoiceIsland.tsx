@@ -4,8 +4,12 @@ import { StyleSheet } from 'react-native-unistyles';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
 import { CompanionNoDragRegion } from '@/components/companion/interaction/CompanionNoDragRegion';
+import { VoiceHoldControl } from '@/components/voice/attempt/VoiceHoldButton';
 import type { VoiceAttemptControlProjection } from '@/components/voice/attempt/useVoiceAttemptControl';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import { useLocalSetting } from '@/sync/domains/state/storage';
 import { t } from '@/text';
+import { useHostActivelyFocused } from '@/utils/runtime/useHostActivelyViewed';
 
 import { VoiceCompactTranscript } from './VoiceCompactTranscript';
 import { VoiceMark } from './VoiceMark';
@@ -47,6 +51,9 @@ export const VoiceIsland = React.memo(function VoiceIsland(props: Readonly<{
     const markSize = props.phone ? VOICE_ISLAND_PHONE.mark : VOICE_ISLAND_DESKTOP.mark;
     const testID = props.testID ?? 'voice-island';
     const suppress = props.shouldSuppressPress;
+    const holdEnabled = useLocalSetting('voiceHoldToTalkEnabled');
+    const isActivelyFocused = useHostActivelyFocused();
+    const beginHoldToTalk = useEventCallback(() => suppress() ? null : voice.beginHoldToTalk());
     const onMark = React.useCallback(() => {
         if (suppress()) return;
         voice.onPrimaryAction();
@@ -78,18 +85,23 @@ export const VoiceIsland = React.memo(function VoiceIsland(props: Readonly<{
                 testID={testID}
                 width={props.width}
                 height={height}
-                mark={<HappierPressable
-                    testID={`${testID}-mark`}
-                    accessibilityRole="button"
-                    accessibilityLabel={voice.primaryActionLabel ?? t('voicePresence.talkWithVoice')}
-                    accessibilityHint={voice.primaryActionHint ?? undefined}
-                    onPress={onMark}
-                    // The capsule's inset on the left and half the gap to the body on the right bound the reach.
-                    hitReach={{ left: 4, right: 5 }}
-                    style={[styles.mark, { width: VOICE_ISLAND_MARK_SLOT, height: VOICE_ISLAND_MARK_SLOT, marginVertical: (height - VOICE_ISLAND_MARK_SLOT) / 2 }]}
-                >
-                    <VoiceMark voice={voice} size={markSize} />
-                </HappierPressable>}
+                mark={<VoiceHoldControl testID={`${testID}-mark`} onPress={onMark} isActivelyFocused={isActivelyFocused}
+                    beginHoldToTalk={props.phone && holdEnabled && voice.canHoldToTalk ? beginHoldToTalk : undefined}>
+                    {(press) => (
+                        <HappierPressable
+                            testID={`${testID}-mark`}
+                            accessibilityRole="button"
+                            accessibilityLabel={voice.primaryActionLabel ?? t('voicePresence.talkWithVoice')}
+                            accessibilityHint={voice.primaryActionHint ?? undefined}
+                            // The capsule's inset on the left and half the gap to the body on the right bound the reach.
+                            hitReach={{ left: 4, right: 5 }}
+                            style={[styles.mark, { width: VOICE_ISLAND_MARK_SLOT, height: VOICE_ISLAND_MARK_SLOT, marginVertical: (height - VOICE_ISLAND_MARK_SLOT) / 2 }]}
+                            {...press}
+                        >
+                            <VoiceMark voice={voice} size={markSize} />
+                        </HappierPressable>
+                    )}
+                </VoiceHoldControl>}
                 body={<Pressable
                     testID={`${testID}-body`}
                     accessibilityRole="button"

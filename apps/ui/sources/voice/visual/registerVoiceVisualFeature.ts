@@ -53,6 +53,7 @@ import type {
     VoiceVisualSelection,
     VoiceVisualBrowserCondition,
     VoiceVisualComputerFrameSubscription,
+    VoiceVisualComputerWatchSource,
     VoiceVisualRunWatchResult,
     VoiceVisualWatchState,
 } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
@@ -99,8 +100,10 @@ const nativeSharedActionGuidance = `Use ${VOICE_ACTION_FUNCTION_NAME}, with the 
 type VoiceBrowserOperands = Readonly<Record<string, unknown>> & Partial<VoiceBrowserAutomationOperandsV1>;
 type BrowserObservation = Pick<VoiceVisualBrowserCall, 'observedNavigationGeneration' | 'onPageChanged'>;
 
-/** The Session a watch speaks for, or the one Run of it. */
-type VoiceWatchedSession = Readonly<{ address: SessionAddress; runId?: string }>;
+/** One watched Session or Run, with the Run's Session address when it belongs to one. */
+type VoiceWatchSubject =
+    | Readonly<{ address: SessionAddress; runId?: undefined; runTitle?: undefined }>
+    | Readonly<{ address?: SessionAddress; runId: string; runTitle?: string }>;
 
 type RegisteredVoiceVisualFeature = Omit<VoiceVisualFeatureModule,
     'showDesktopGuidance'
@@ -155,8 +158,8 @@ type RegisteredVoiceVisualFeature = Omit<VoiceVisualFeatureModule,
         subscribe(listener: () => void): () => void;
         /** Voice says the current result aloud, so a screen reader doesn't repeat it. */
         readSpoken(): boolean;
-        /** `about` names the Session whose general notices this watch replaces: the one that holds the Run, or the watched Session itself. */
-        start(runKey: string, wait: (signal: AbortSignal) => Promise<VoiceVisualRunWatchResult>, about?: VoiceWatchedSession): void;
+        /** The subject's Session address identifies which general notices this watch replaces. */
+        start(runKey: string, wait: (signal: AbortSignal) => Promise<VoiceVisualRunWatchResult>, about?: VoiceWatchSubject): void;
         stop(runKey: string): void;
     }>;
     /** Watch the marked region or the whole picture. The viewer button uses the observation preference. */
@@ -313,7 +316,9 @@ function readSharedBrowserObservation(
 }
 
 /** A region watch's state; a continuing Live Watch counts the changes it has reported. */
-export type RegionWatchState = VoiceVisualWatchState | Readonly<{ kind: 'region'; status: 'watching'; changes: number }>;
+export type RegionWatchState = (
+    VoiceVisualWatchState | Readonly<{ kind: 'region'; status: 'watching'; changes: number }>
+) & Readonly<{ area: VoiceVisualComputerWatchSource['area'] }>;
 
 type ComputerGuidancePicturePort = Readonly<{
     primaryDisplayHeight: number;
@@ -435,7 +440,7 @@ export async function registerVoiceVisualFeature(
         BrowserAutomationActionResultV1Schema, BrowserAutomationInterruptedResultV1Schema,
         BrowserReviewedClickPayloadV1Schema,
     }, { actionInputValidationFailure }, { resolveVoiceRunWatchMessage }, { resolveComputerRegionWatchMessage }, { resolveVoiceBrowserWatchMessage },
-        { readSharedBrowserView }] = await Promise.all([
+        { readSharedBrowserView, resolveSharedBrowserViewName }] = await Promise.all([
         import('@happier-dev/protocol/actions/actionIdsBrowser'),
         import('@happier-dev/protocol/actions/actionSpecs'),
         import('@happier-dev/protocol/browser/control/v1'),
@@ -683,19 +688,19 @@ export async function registerVoiceVisualFeature(
     const runWatchListeners = new Set<() => void>();
     const activeRunWatches = new Map<string, {
         watch: ReturnType<typeof registered.createVoiceWatch>;
-        about: VoiceWatchedSession | undefined;
+        about: VoiceWatchSubject | undefined;
         state: VoiceRunWatchState | null;
     }>();
     let lastRunWatch: Readonly<{ key: string; state: VoiceRunWatchState; spoken: boolean }> | null = null;
 
-    function startRunWatch(key: string, wait: (signal: AbortSignal) => Promise<VoiceVisualRunWatchResult>, about?: VoiceWatchedSession) {
+    function startRunWatch(key: string, wait: (signal: AbortSignal) => Promise<VoiceVisualRunWatchResult>, about?: VoiceWatchSubject) {
         if (attempt.signal.aborted || activeRunWatches.has(key)) return;
         const watch = registered.createVoiceWatch(state => {
-            const name = about && !about.runId ? voiceHooks.readSessionName(about.address, 'requested') : undefined;
+            const name = about?.address && !about.runId ? voiceHooks.readSessionName(about.address, 'requested') : undefined;
             const visibleState = name === undefined ? state : { ...state, sessionName: name };
             entry.state = visibleState;
             if (state.status !== 'watching') activeRunWatches.delete(key);
-            if (about) {
+            if (about?.address) {
                 const { address, runId } = about;
                 if (state.status === 'watching') voiceHooks.onSessionWatch(address, runId, 'watching');
                 else if (state.status === 'stopped' && !runId) voiceHooks.onSessionWatch(address, runId, 'told');
@@ -805,6 +810,7 @@ export async function registerVoiceVisualFeature(
     const regionWatchListeners = new Set<() => void>();
     let watchedRegion: {
         binding: VoiceVisualComputerBinding;
+        area: VoiceVisualComputerWatchSource['area'];
         stream?: ComputerWatchStream;
         continuing: boolean;
         changes: number;
@@ -823,12 +829,13 @@ export async function registerVoiceVisualFeature(
     };
     const regionWatch = registered.createVoiceWatch(state => {
         const watched = watchedRegion;
-        if (state.status === 'changed' && watched?.continuing) {
-            publishRegion({ kind: 'region', status: 'watching', changes: ++watched.changes });
+        if (!watched) return;
+        if (state.status === 'changed' && watched.continuing) {
+            publishRegion({ kind: 'region', status: 'watching', area: watched.area, changes: ++watched.changes });
             return;
         }
-        if (watched && state.status !== 'watching') watched.stream = undefined;
-        publishRegion(state);
+        if (state.status !== 'watching') watched.stream = undefined;
+        publishRegion({ ...state, area: watched.area });
     }, error => fireAndForget(Promise.reject(error), { tag: 'VoiceComputer.regionWatch.cleanup' }));
     const showDesktopGuidance: RegisteredVoiceVisualFeature['showDesktopGuidance'] = async (source, presentation) => {
         try {
@@ -957,16 +964,16 @@ export async function registerVoiceVisualFeature(
         readWatches() {
             const watches: VoiceWatchSummary[] = [];
             for (const [id, { about }] of activeRunWatches) {
-                const session = about && about.runId === undefined;
-                // A Run is known by the Session it belongs to; its ID is never read aloud.
-                watches.push({ id, kind: session ? 'session' : 'run',
-                    ...(about ? { label: voiceHooks.readSessionName(about.address, 'requested') } : {}) });
+                const session = about?.address && about.runId === undefined;
+                const label = about?.runTitle ?? (about?.address ? voiceHooks.readSessionName(about.address, 'requested') : undefined);
+                watches.push({ id, kind: session ? 'session' : 'run', ...(label ? { label } : {}) });
             }
             if (watchedBrowser && mounted.browserWatch.isActive(watchedBrowser)) {
-                watches.push({ id: 'browser', kind: 'browser' });
+                const label = resolveSharedBrowserViewName(readSharedBrowserView(watchedBrowser));
+                watches.push({ id: 'browser', kind: 'browser', label });
             }
-            if (regionWatchState?.status === 'watching' && regionWatch.isActive()) {
-                watches.push({ id: 'marked_region', kind: 'marked_region' });
+            if (watchedRegion && regionWatch.isActive()) {
+                watches.push({ id: 'marked_region', kind: watchedRegion.area });
             }
             return watches;
         },
@@ -1270,7 +1277,7 @@ export async function registerVoiceVisualFeature(
                 const continuing = continueOnChange ?? readVoiceVisualPreferences(binding.accountScope).observationMode === 'live_watch';
                 const source = registered.createComputerRegionWatchSource(binding, frames, continuing);
                 if (!source) return 'target_unavailable';
-                watchedRegion = { binding, stream, continuing, changes: 0 };
+                watchedRegion = { binding, area: source.area, stream, continuing, changes: 0 };
                 regionWatchState = null;
                 regionReports = {};
                 return new Promise(resolve => {

@@ -23095,7 +23095,7 @@ const voicePresenceTranslations = { 'zh-Hant': {
         nativeGuidance: { point: "指示", viewerFallback: "螢幕引導無法使用。請使用共享檢視器。", localMacOnly: "螢幕引導需要在共享螢幕的 Mac 上執行 Happier。請使用共享檢視器。" },
         runWatch: { start: "用語音關注執行", stop: "停止關注執行", finished: "執行已結束。", failed: "執行失敗了。", cancelled: "執行已取消。", unavailable: "無法關注此執行。" },
         sessionWatch: { unnamed: "工作階段", finished: ({ name }) => `${name}已完成。`, failed: ({ name }) => `${name}失敗了。`, cancelled: ({ name }) => `${name}已停止。`, unavailable: ({ name }) => `無法關注${name}。` },
-        heldPicture: { screen: "螢幕圖片", marked: "帶有你的標記的圖片", modes: "指標", interact: "操作", point: "指向", draw: "繪製", watchRegion: "監看區域", watch: "監看", stopWatch: "停止監看區域", watching: "正在監看一個區域", changed: "區域已變更。", unavailable: "無法監看此區域。" },
+        heldPicture: { screen: "螢幕圖片", marked: "帶有你的標記的圖片", modes: "指標", interact: "操作", point: "指向", draw: "繪製", screenWatching: "正在監看螢幕", screenChanged: "螢幕內容已變更。", screenUnavailable: "無法監看螢幕。", watch: "監看", stopWatch: "停止監看區域", watching: "正在監看一個區域", changed: "區域已變更。", unavailable: "無法監看此區域。" },
         showHappier: '展示給 Happier',
         viewing: '正在檢視',
         controlling: '正在操作',

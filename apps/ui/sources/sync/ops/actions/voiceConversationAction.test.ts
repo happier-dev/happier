@@ -1053,6 +1053,52 @@ describe('generated OpenAI conversation Actions through the lifecycle owner', ()
             expect(lifecycle.getSnapshot()).toMatchObject({ status: 'connected', micMuted: true });
         } finally { await hook.unmount(); await lifecycle.dispose(); }
     });
+    it('settles release during provider activation and admits the next hold before the old wait finishes', async () => {
+        const { lifecycle, micTrack, micTracks, sent, activationEntered, releaseActivation, publishReadyAdapter, providerRequests, peers } =
+            await createHarness(false, true, true);
+        const { useVoiceAttemptControl } = await import('@/components/voice/attempt/useVoiceAttemptControl');
+        const { renderHook } = await import('@/dev/testkit');
+        storage.setState(state => ({ localSettings: { ...state.localSettings, voiceHoldToTalkEnabled: true } }));
+        const hook = await renderHook(() => useVoiceAttemptControl({ kind: 'global' }));
+        const commits = () => sent().filter(value => value.type === 'input_audio_buffer.commit');
+        const early = hook.getCurrent().beginHoldToTalk();
+        let released: Promise<void> | undefined;
+        try {
+            expect(early).not.toBeNull();
+            await act(async () => { await activationEntered; });
+            expect(lifecycle.getSnapshot()).toMatchObject({ status: 'connecting', canStop: true });
+
+            let settled = false;
+            await act(async () => {
+                released = early!.release().then(() => { settled = true; });
+                await vi.waitFor(() => {
+                    expect(lifecycle.getSnapshot()).toMatchObject({ status: 'disconnected', canStop: false });
+                    expect(settled).toBe(true);
+                });
+            });
+            expect(await early!.ready).toBe(false);
+            expect(providerRequests()).toEqual([]);
+            expect(micTracks).toEqual([]);
+            expect(peers).toEqual([]);
+
+            await act(async () => { await publishReadyAdapter(); });
+            const next = hook.getCurrent().beginHoldToTalk();
+            expect(next).not.toBeNull();
+            await act(async () => { expect(await next!.ready).toBe(true); });
+            expect(micTrack().enabled).toBe(true);
+            await act(async () => { await next!.release(); });
+            await act(async () => { releaseActivation(); });
+            expect(peers).toHaveLength(1);
+            expect(commits()).toHaveLength(1);
+            expect(micTrack().enabled).toBe(false);
+            expect(lifecycle.getSnapshot()).toMatchObject({ status: 'connected', micMuted: true });
+        } finally {
+            releaseActivation();
+            await released;
+            await hook.unmount();
+            await lifecycle.dispose();
+        }
+    });
     it('drives the primary conversation from native hold and toggle events', async () => {
         const secureStorage = (await import('@/dev/testkit/mocks/desktopSecureStorage')).createDesktopSecureStorageBoundary();
         vi.stubGlobal('__TAURI_INTERNALS__', {

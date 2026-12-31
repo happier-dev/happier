@@ -195,6 +195,7 @@ describe('a watch started by speaking', () => {
                 await settled();
                 const answeredBeforePicture = answered;
                 const stateBeforePicture = viewer.feature.regionWatch.read(viewer.binding);
+                const watchesBeforePicture = viewer.feature.readWatches();
                 if (event === 'first picture') {
                     await viewer.show(viewer.raster.uri);
                     expect(await start).toMatchObject({ status: 'completed' });
@@ -210,6 +211,7 @@ describe('a watch started by speaking', () => {
                 }
                 expect(answeredBeforePicture).toBe(false);
                 expect(stateBeforePicture).toBeNull();
+                expect(watchesBeforePicture).toEqual([{ id: 'marked_region', kind: 'whole_picture' }]);
             } finally {
                 share.abort();
                 await viewer.screen.unmount();
@@ -236,8 +238,11 @@ describe('a watch started by speaking', () => {
                 viewer.binding.marks.present(picture);
                 viewer.binding.marks.update(picture, 'person', [{ id: 'marked', kind: 'rectangle', color: 'red', size: 's',
                     rect: { x: 1, y: 1, width: 1, height: 1 } }]);
-                expect(await seedRegionWatch(viewer, call.askFor('Tell me when this changes', 'startVoiceWatch', region)))
-                    .toMatchObject({ status: 'completed' });
+                const started = call.askFor('Tell me when this changes', 'startVoiceWatch', region);
+                await vi.waitFor(() => expect(viewer.watching()).toBe(1));
+                const watchesBeforePicture = viewer.feature.readWatches();
+                expect(await seedRegionWatch(viewer, started)).toMatchObject({ status: 'completed' });
+                expect(watchesBeforePicture).toEqual([{ id: 'marked_region', kind: 'marked_region' }]);
                 call.beginReply('confirmed');
                 call.endReply('confirmed');
                 await settled();
@@ -272,7 +277,7 @@ describe('a watch started by speaking', () => {
             storage.setState({ settings: { ...settings, voice: { ...settings.voice,
                 visual: { ...settings.voice.visual, observationMode: 'live_watch' },
             } } });
-            const reports = () => call.spokenTexts().filter(text => text?.includes(t('voicePresence.heldPicture.changed')));
+            const reports = () => call.spokenTexts().filter(text => text?.includes(t('voicePresence.heldPicture.screenChanged')));
             const viewer = await openSharedViewer(share);
             try {
                 const words = mode === 'continuous' ? 'Keep telling me what changes' : 'Tell me when the number of boxes changes';
@@ -324,7 +329,7 @@ describe('a watch started by speaking', () => {
                 await vi.waitFor(() => expect(call.speaker.sources.length).toBeGreaterThan(playback));
                 await viewer.show(viewer.raster.picture('#00ff00'));
                 await vi.waitFor(() => expect(viewer.feature.regionWatch.read(viewer.binding)).toMatchObject({ changes: 1 }));
-                expect(call.spokenTexts().join('\n')).not.toContain(t('voicePresence.heldPicture.changed'));
+                expect(call.spokenTexts().join('\n')).not.toContain(t('voicePresence.heldPicture.screenChanged'));
                 await viewer.loseStream();
                 await vi.waitFor(() => expect(viewer.feature.regionWatch.read(viewer.binding)).toMatchObject({ status: 'unavailable' }));
                 call.endReply(reply);
@@ -332,7 +337,7 @@ describe('a watch started by speaking', () => {
                 const unavailable = resolveComputerRegionWatchMessage(viewer.feature.regionWatch.read(viewer.binding));
                 expect(unavailable).toBeTruthy();
                 await vi.waitFor(() => expect(call.spokenTexts()).toContainEqual(expect.stringContaining(unavailable)));
-                expect(call.spokenTexts().join('\n')).not.toContain(t('voicePresence.heldPicture.changed'));
+                expect(call.spokenTexts().join('\n')).not.toContain(t('voicePresence.heldPicture.screenChanged'));
             } finally {
                 share.abort();
                 await viewer.screen.unmount();
@@ -1481,9 +1486,8 @@ describe('a Session watched by speaking', () => {
                 call.endReply('display-watched');
                 const listed = await call.askFor('What are you watching?', 'getVoiceWatches', {});
                 expect(listed).toMatchObject({ ok: true, watches: [
-                    // A Run is known by the Session it belongs to; Voice may not read its ID aloud.
-                    { kind: 'run', label: title, id: expect.any(String) },
-                    { kind: 'marked_region' },
+                    { kind: 'run', label: t('runPage.intentTitles.delegate'), id: expect.any(String) },
+                    { kind: 'whole_picture' },
                 ] });
                 expect(listed.watches[0].label).not.toContain(run.runId);
                 const [runWatch] = listed.watches as { id: string }[];
@@ -1495,7 +1499,7 @@ describe('a Session watched by speaking', () => {
                 } } });
                 const privateList = await call.askFor('Stop watching that', 'getVoiceWatches', {});
                 expect(privateList).toMatchObject({
-                    ok: true, watches: [{ id: runWatch!.id }, { kind: 'marked_region' }],
+                    ok: true, watches: [{ id: runWatch!.id }, { kind: 'whole_picture' }],
                 });
                 expect(privateList.watches[0]).not.toHaveProperty('label');
                 call.beginReply('which-watch');
@@ -1515,7 +1519,7 @@ describe('a Session watched by speaking', () => {
                 expect(call.spokenTexts()).toEqual([]);
                 expect(viewer.feature.regionWatch.read(viewer.binding)).toMatchObject({ status: 'watching' });
                 expect(await call.askFor('What are you watching now?', 'getVoiceWatches', {}))
-                    .toMatchObject({ ok: true, watches: [{ kind: 'marked_region' }] });
+                    .toMatchObject({ ok: true, watches: [{ kind: 'whole_picture' }] });
             } finally {
                 finished.resolve();
                 share.abort();
@@ -1728,7 +1732,7 @@ describe('a Session watched by speaking', () => {
     });
 });
 
-function installTwoRunWaits() {
+function installTwoRunWaits(titles?: Readonly<Record<string, string>>) {
     const firstEnded = createDeferred<void>();
     const secondEnded = createDeferred<void>();
     sessionRpc.mockImplementation(async (method, params) => {
@@ -1737,7 +1741,10 @@ function installTwoRunWaits() {
         const run = { runId, callId: `call_${runId}`, sidechainId: `side_${runId}`, intent: 'delegate',
             backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
             permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response', startedAtMs: 1 };
-        if (method.endsWith('.get')) return { run: { ...run, status: 'running' } };
+        if (method.endsWith('.get')) {
+            const title = titles?.[runId];
+            return { run: { ...run, status: 'running', ...(title ? { display: { title } } : {}) } };
+        }
         const first = runId === 'run_first';
         await (first ? firstEnded : secondEnded).promise;
         const status = first ? 'cancelled' : 'succeeded';
@@ -1750,8 +1757,10 @@ const namedRunWatch = (runId: string) => ({ target: { kind: 'run', runId, sessio
 
 describe('a result that still waits to be said', () => {
     it('stops only the named Run when two Runs are active', async () => {
-        const { firstEnded, secondEnded } = installTwoRunWaits();
+        const { firstEnded, secondEnded } = installTwoRunWaits({ run_first: 'Cedar audit', run_second: 'Willow build' });
         try {
+            const { voice } = storage.getState().settings;
+            await environment.configureVoice({ ...voice, privacy: { ...voice.privacy, shareSessionSummary: true } });
             await withCall(async call => {
                 for (const [runId, reply] of [['run_first', 'first_confirmed'], ['run_second', 'second_confirmed']] as const) {
                     expect(await call.askFor('Tell me when this Run is done', 'startVoiceWatch', namedRunWatch(runId)))
@@ -1760,11 +1769,11 @@ describe('a result that still waits to be said', () => {
                     call.endReply(reply);
                 }
                 const list = await call.askFor('What are you watching?', 'getVoiceWatches', {});
-                expect(list).toMatchObject({ ok: true, watches: [{ kind: 'run' }, { kind: 'run' }] });
+                expect(list).toMatchObject({ ok: true, watches: [{ kind: 'run', label: 'Cedar audit' }, { kind: 'run', label: 'Willow build' }] });
                 const [first, second] = list.watches as [{ id: string }, { id: string }];
                 call.beginReply('listed');
                 call.endReply('listed');
-                expect(await call.askFor('Stop watching the first Run', 'stopVoiceWatch', { watchId: first.id }))
+                expect(await call.askFor('Stop watching Cedar audit', 'stopVoiceWatch', { watchId: first.id }))
                     .toMatchObject({ status: 'completed' });
                 call.beginReply('stopped');
                 call.endReply('stopped');

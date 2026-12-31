@@ -1599,7 +1599,8 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                 {notifyScrolls ? null : notifyChoice}
                 {presented && pendingOutboxScope && state.source === 'session_rpc' ? <VoiceRunWatchControl
                     key={runAddressKey}
-                    run={{ scope: pendingOutboxScope, sessionId: props.sessionId, workspace: props.workspace, runId: props.runId }}
+                    run={{ scope: pendingOutboxScope, sessionId: props.sessionId, workspace: props.workspace,
+                        runId: props.runId, title: resolveExecutionRunTitle(state.run) }}
                     running={state.run.status === 'running'}
                 /> : null}
                 {discussionOrigin ? (

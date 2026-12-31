@@ -114,6 +114,21 @@ describe('LocalNeuralSttSettings native model download accessory', () => {
     } finally { text.mockRestore(); }
   });
 
+  it('observes installed files for the default recognition model when the saved device selection is blank', async () => {
+    const manifest = { packId, kind: 'stt_sherpa', model: 'zipformer', version: '1',
+      files: [{ path: 'model.bin', url: 'https://example.test/model.bin', sha256: 'a'.repeat(64), sizeBytes: 1 }] };
+    filesystem.files.set(`${filesystem.root}/${packId}/pack.json`, new TextEncoder().encode(JSON.stringify({ manifest })));
+    filesystem.files.set(`${filesystem.root}/${packId}/model.bin`, new Uint8Array([1]));
+    const cfg = { provider: 'local_neural', localNeural: { assetId: '  ', language: 'en', execution: 'device' } } as const;
+    const setCfg = vi.fn();
+    const screen = await renderScreen(<LocalNeuralSttSettings cfg={cfg} setCfg={setCfg} />);
+    const modelRow = screen.tree.root.findAll(node =>
+      node.props.title === t('settingsVoice.local.localNeuralStt.modelFiles.title') && node.props.detail !== undefined)[0];
+
+    expect(modelRow?.props.detail).toContain(t('settingsVoice.local.localNeuralStt.status.installed'));
+    expect(setCfg).not.toHaveBeenCalled();
+  });
+
   it('keeps the saved model blank when opening daemon Dictation settings', async () => {
     route.pathname = SETTINGS_ROUTES.voiceDictation;
     const cfg = { provider: 'local_neural', localNeural: { assetId: null, language: 'en', execution: 'daemon' } } as const;

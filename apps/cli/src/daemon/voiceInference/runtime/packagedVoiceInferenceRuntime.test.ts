@@ -1000,6 +1000,67 @@ describe('packagedVoiceInferenceRuntime', () => {
         expect(accepted).toEqual([{ sampleRate: 16_000, sampleCount: 32 }]);
     });
 
+    it.each([
+        { name: 'recovers an empty whole decode after a three second pause', parts: [8000, -8000], gap: 3, whole: '', timestamps: [], text: 'Ouvre les paramètres. Du projet.', decodes: 3 },
+        { name: 'recovers the last word after eight seconds', parts: [8000, -8000], gap: 8, whole: 'Send it to', timestamps: [0.16, 0.32, 0.48], text: 'Send it to Willow.', decodes: 2 },
+        { name: 'places recovered speech between the original words', parts: [8000, -8000, 4000], gap: 1, whole: 'Send it to tomorrow.', timestamps: [0.16, 0.32, 0.48, 4.16], text: 'Send it to Willow. tomorrow.', decodes: 2 },
+        { name: 'leaves a separated noise burst out of the transcript', parts: [8000, 6000], gap: 1, whole: 'Send it to.', timestamps: [0.16, 0.32, 0.48], text: 'Send it to.', decodes: 1 },
+        { name: 'keeps a quiet speaker in the whole decode', parts: [128], gap: 0, whole: 'Whisper.', timestamps: [0.16], text: 'Whisper.', decodes: 1 },
+    ])('$name', async ({ parts, gap, whole, timestamps, text, decodes }) => {
+        const sampleRate = 16_000;
+        const input = await createParakeetFixture(await createTempDir());
+        const pcm = Buffer.concat([
+            createMonoPcm16WavBuffer(0, sampleRate),
+            Buffer.alloc((parts.length + (parts.length - 1) * gap) * sampleRate * 2),
+        ]);
+        pcm.writeUInt32LE(pcm.length - 8, 4);
+        pcm.writeUInt32LE(pcm.length - 44, 40);
+        let noise = 17;
+        for (const [part, amplitude] of parts.entries()) {
+            const start = part * (1 + gap) * sampleRate;
+            for (let index = start; index < start + sampleRate; index += 1) {
+                // Keep the span identity on its first sample. The remaining
+                // waveform has a voiced pitch, or a deterministic noise burst.
+                const offset = index - start;
+                noise = (Math.imul(noise, 1_664_525) + 1_013_904_223) >>> 0;
+                const wave = amplitude === 6000 ? noise / 2_147_483_648 - 1 : Math.cos(2 * Math.PI * offset / 96);
+                const magnitude = Math.abs(amplitude) - 2;
+                pcm.writeInt16LE(offset === 0 ? amplitude : Math.round(magnitude * wave), 44 + 2 * index);
+            }
+        }
+        await writeFile(input.filePath, pcm);
+        let decodeCount = 0;
+
+        class OfflineStream {
+            samples = new Float32Array(0);
+            acceptWaveform({ samples }: { samples: Float32Array }) {
+                this.samples = new Float32Array(samples);
+            }
+        }
+        vi.doMock('sherpa-onnx-node', () => ({
+            OfflineTts: class MockOfflineTts {},
+            OfflineRecognizer: class MockOfflineRecognizer {
+                createStream() {
+                    return new OfflineStream();
+                }
+
+                async decodeAsync({ samples }: OfflineStream) {
+                    decodeCount += 1;
+                    if (samples.length === (pcm.length - 44) / 2) {
+                        return { text: whole, timestamps, tokens: whole.match(/\s*\S+/g) ?? [] };
+                    }
+                    if (samples.includes(8000 / 32768)) return { text: 'Ouvre les paramètres.' };
+                    if (samples.includes(-8000 / 32768)) return { text: whole ? 'Willow.' : 'Du projet.' };
+                    return { text: 'Yeah.' };
+                }
+            },
+        }));
+
+        const { voiceInferenceRuntimeEngine } = await import('./packagedVoiceInferenceRuntime');
+        await expect(voiceInferenceRuntimeEngine.transcribeAudio(input)).resolves.toEqual({ text, language: 'en' });
+        expect(decodeCount).toBe(decodes);
+    });
+
     it('drops an offline Parakeet result when cancellation wins during native decode', async () => {
         const rootDir = await createTempDir();
         const abortController = new AbortController();

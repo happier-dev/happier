@@ -23271,7 +23271,7 @@ const voicePresenceTranslations = { fr: {
         nativeGuidance: { point: "Pointer", viewerFallback: "Le guidage à l’écran est indisponible. Utilise la vue partagée.", localMacOnly: "Le guidage à l’écran nécessite Happier sur le Mac partagé. Utilise la vue partagée." },
         runWatch: { start: "Suivre le Run avec Voice", stop: "Arrêter le suivi du Run", finished: "Le Run est terminé.", failed: "Le Run a échoué.", cancelled: "Le Run a été annulé.", unavailable: "Impossible de suivre ce Run." },
         sessionWatch: { unnamed: "La session", finished: ({ name }) => `${name} : terminé.`, failed: ({ name }) => `${name} : échec.`, cancelled: ({ name }) => `${name} : arrêté.`, unavailable: ({ name }) => `Impossible de suivre : ${name}.` },
-        heldPicture: { screen: "Image de l’écran", marked: "Image avec tes repères", modes: "Pointeur", interact: "Interagir", point: "Pointer", draw: "Dessiner", watchRegion: "Surveiller la zone", watch: "Surveiller", stopWatch: "Arrêter de surveiller la zone", watching: "Surveillance d’une zone", changed: "La zone a changé.", unavailable: "Impossible de surveiller la zone." },
+        heldPicture: { screen: "Image de l’écran", marked: "Image avec tes repères", modes: "Pointeur", interact: "Interagir", point: "Pointer", draw: "Dessiner", screenWatching: "Surveillance de l’écran", screenChanged: "L’écran a changé.", screenUnavailable: "Impossible de surveiller l’écran.", watch: "Surveiller", stopWatch: "Arrêter de surveiller la zone", watching: "Surveillance d’une zone", changed: "La zone a changé.", unavailable: "Impossible de surveiller la zone." },
         showHappier: 'Montrer à Happier',
         viewing: 'Regarde',
         controlling: 'Contrôle',

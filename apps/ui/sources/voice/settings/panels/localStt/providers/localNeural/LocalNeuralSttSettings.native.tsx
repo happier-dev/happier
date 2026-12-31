@@ -46,11 +46,9 @@ export function LocalNeuralSttSettings(props: {
   const usesDaemonExecution = executionPolicy.preferredExecution === 'daemon';
   const packOptions = purpose === 'dictation' ? getSherpaSttPackOptions({ streamingOnly: !usesDaemonExecution })
     : getConversationSttPackOptions(executionPolicy.preferredExecution);
-  const effectivePackId = usesDaemonExecution
-    ? resolveLocalVoiceSttRequestedPackId(props.cfg.localNeural.assetId)
-    : props.cfg.localNeural.assetId ?? packOptions[0]?.id ?? null;
+  const effectivePackId = resolveLocalVoiceSttRequestedPackId(props.cfg.localNeural.assetId);
   const daemonPackId = usesDaemonExecution
-    ? resolveLocalVoiceDaemonSttPackId(effectivePackId, props.recognitionLanguage ?? null)
+    ? resolveLocalVoiceDaemonSttPackId(props.cfg.localNeural.assetId, props.recognitionLanguage ?? null)
     : null;
 
   const setLocalNeural = (patch: Partial<VoiceLocalSttSettings['localNeural']>) => {

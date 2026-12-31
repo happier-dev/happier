@@ -185,7 +185,7 @@ describe('VoiceComposerPlanet', () => {
         expect(onPress).toHaveBeenCalledTimes(1);
     });
 
-    it.each(['release', 'keyboard', 'jitter', 'drag', 'cancel', 'blur', 'background'] as const)('admits a held turn through the real input owner (%s)', async (outcome) => {
+    it.each(['release', 'rearming', 'keyboard', 'jitter', 'drag', 'cancel', 'blur', 'background'] as const)('admits a held turn through the real input owner (%s)', async (outcome) => {
         const initialStorage = storage.getState();
         const previousBinding = voiceSessionBindingStore.getState().getByConversationSessionId('composer-hold-history');
         const entry = BUNDLED_FIRST_PARTY_VOICE_CONVERSATION_RUNTIME_ENTRIES.find(value => value.declaration.id === 'realtime-openai')!;
@@ -262,6 +262,12 @@ describe('VoiceComposerPlanet', () => {
                 control().props.onKeyDown({ key: ' ', repeat: true, preventDefault() {}, stopPropagation() {} });
             });
             expect(browser.micTrack.enabled).toBe(true);
+            if (outcome === 'rearming') {
+                const mark = control();
+                await act(async () => { update(scene({ beginHoldToTalk: undefined })); });
+                expect(browser.micTrack.enabled).toBe(true);
+                expect(control()).toBe(mark);
+            }
             const gesture = tree!.root.findAll((node) => typeof node.type === 'string'
                 && node.props.testID === 'session-composer-voice-gesture')[0]!;
             if (outcome === 'background') await act(async () => {
@@ -288,7 +294,7 @@ describe('VoiceComposerPlanet', () => {
             // The same channel also carries the initial tool/session envelope;
             // assert the held turn's wire contract after that real preparation.
             const sent = browser.peer.channel.sent.slice(firstHeldFrame).map(value => JSON.parse(value) as unknown);
-            expect(sent).toEqual(outcome === 'release' || outcome === 'keyboard' || outcome === 'jitter' ? [
+            expect(sent).toEqual(outcome === 'release' || outcome === 'rearming' || outcome === 'keyboard' || outcome === 'jitter' ? [
                 { type: 'input_audio_buffer.clear' }, { type: 'input_audio_buffer.commit' }, { type: 'response.create' },
             ] : [{ type: 'input_audio_buffer.clear' }, { type: 'input_audio_buffer.clear' }]);
             expect(onPress).not.toHaveBeenCalled();

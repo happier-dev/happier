@@ -55,7 +55,7 @@ export type VoicePresenceTranslation = Readonly<{
     runWatch: Readonly<{ start: string; stop: string; finished: string; failed: string; cancelled: string; unavailable: string }>;
     sessionWatch: Readonly<{ unnamed: string } & Record<'finished' | 'failed' | 'cancelled' | 'unavailable', (params: Readonly<{ name: string }>) => string>>;
     /** The held computer picture's mode capsule (Interact · Point · Draw), Watch region and its result; `watch` is the phone's short word. */
-    heldPicture: Readonly<{ screen: string; marked: string; modes: string; interact: string; point: string; draw: string; watchRegion: string; watch: string; stopWatch: string; watching: string; changed: string; unavailable: string }>;
+    heldPicture: Readonly<{ screen: string; marked: string; modes: string; interact: string; point: string; draw: string; screenWatching: string; screenChanged: string; screenUnavailable: string; watch: string; stopWatch: string; watching: string; changed: string; unavailable: string }>;
     /** The card that shows Voice a tab, a window or a display, and the band that says what it sees now. */
     showHappier: string;
     viewing: string;
@@ -124,7 +124,7 @@ export const voicePresenceTranslationsEnglish = { en: {
         nativeGuidance: { point: 'Point', viewerFallback: 'On-screen guidance is unavailable. Use the shared viewer.', localMacOnly: 'On-screen guidance needs Happier on the shared Mac. Use the shared viewer.' },
         runWatch: { start: 'Watch Run with Voice', stop: 'Stop watching Run', finished: 'The Run finished.', failed: "The Run failed.", cancelled: "The Run was cancelled.", unavailable: 'Could not watch this Run.' },
         sessionWatch: { unnamed: "The Session", finished: ({ name }) => `${name} is done.`, failed: ({ name }) => `${name} failed.`, cancelled: ({ name }) => `${name} was stopped.`, unavailable: ({ name }) => `Could not watch ${name}.` },
-        heldPicture: { screen: "Picture of the screen", marked: "Picture with your marks", modes: "Pointer", interact: "Interact", point: "Point", draw: "Draw", watchRegion: "Watch region", watch: "Watch", stopWatch: "Stop watching region", watching: "Watching a region", changed: "The region changed.", unavailable: "Could not watch this region." },
+        heldPicture: { screen: "Picture of the screen", marked: "Picture with your marks", modes: "Pointer", interact: "Interact", point: "Point", draw: "Draw", screenWatching: "Watching the screen", screenChanged: "The screen changed.", screenUnavailable: "Could not watch the screen.", watch: "Watch", stopWatch: "Stop watching region", watching: "Watching a region", changed: "The region changed.", unavailable: "Could not watch this region." },
         showHappier: 'Show Happier',
         viewing: 'Viewing',
         controlling: 'Controlling',

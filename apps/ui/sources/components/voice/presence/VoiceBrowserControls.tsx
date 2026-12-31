@@ -13,7 +13,7 @@ import { StatusPill } from '@/components/ui/status/StatusPill';
 import { Text } from '@/components/ui/text/Text';
 import { Modal } from '@/modal';
 import { randomUUID } from '@/platform/randomUUID';
-import { formatBrowserDisplayUrl, selectBrowserViewDisplayHost } from '@/sync/domains/browser/shell';
+import { formatBrowserDisplayUrl } from '@/sync/domains/browser/shell';
 import { isRunningComputerRecording } from '@/sync/domains/computer/computerRecording';
 import { useStorage } from '@/sync/domains/state/storage';
 import { useServerScopedMachineLabel } from '@/sync/store/hooks';
@@ -24,7 +24,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { getGlobalVoiceVisualAttemptId, getRegisteredVoiceVisualFeature, subscribeToVoiceSessionSnapshot } from '@/voice/session/voiceSessionStore';
 import { readVoiceVisualPreferences } from '@/voice/visual/readVoiceVisualPreferences';
 import type { VoiceVisualAccess, VoiceVisualComputerBinding, VoiceVisualFeatureRegistration, VoiceVisualSelection } from '@/voice/visual/registerVoiceVisualFeature';
-import { useSharedBrowserView } from '@/voice/visual/sharedBrowserView';
+import { resolveSharedBrowserViewName, useSharedBrowserView } from '@/voice/visual/sharedBrowserView';
 import { resolveVoiceRunWatchMessage } from '@/voice/visual/resolveVoiceRunWatchMessage';
 import { resolveComputerRegionWatchMessage } from '@/voice/visual/resolveComputerRegionWatchMessage';
 import { resolveVoiceBrowserWatchMessage } from '@/voice/visual/resolveVoiceBrowserWatchMessage';
@@ -167,7 +167,8 @@ function SharedComputer({ feature, share, processor, working, onStop }: Readonly
                 ? resolveActionExecutionFailureMessage({ ok: false, errorCode: result.value.code }, t('common.requestFailed'))
                 : result.value.status === 'target_selection_required' ? t('computerUse.request.choose') : null;
     const watchStatus = resolveComputerRegionWatchMessage(region)
-        || (region?.status === 'watching' ? t('voicePresence.heldPicture.watching') : '');
+        || (region?.status === 'watching'
+                ? t(region.area === 'whole_picture' ? 'voicePresence.heldPicture.screenWatching' : 'voicePresence.heldPicture.watching') : '');
     const uses = share.access === 'use';
     const held = uses && actor === 'person';
     // Its last step was its own and it still answers; between turns it only looks.
@@ -196,7 +197,7 @@ function SharedComputer({ feature, share, processor, working, onStop }: Readonly
             {onStop && feature.canStopSharedWork() ? <RoundButton size="small" display="secondary"
                 testID="voice-glance-computer-stop-work" title={t('common.stop')} onPress={onStop} /> : null}
             {region?.status === 'watching' ? <RoundButton size="small" display="secondary" testID="voice-glance-computer-stop-watch"
-                title={t('voicePresence.heldPicture.stopWatch')} onPress={() => feature.stopWatching(share)} /> : null}
+                title={t(region.area === 'whole_picture' ? 'voicePresence.browser.stopWatch' : 'voicePresence.heldPicture.stopWatch')} onPress={() => feature.stopWatching(share)} /> : null}
         </View> : null}
     </View>;
 }
@@ -204,9 +205,7 @@ function SharedComputer({ feature, share, processor, working, onStop }: Readonly
 /** The page the shared tab shows now. Voice's work there has its own card, with Take control in it. */
 function SharedPage({ feature, selection, processor }: Readonly<{ feature: Feature; selection: VoiceVisualSelection; processor: string }>) {
     const view = useSharedBrowserView(selection);
-    const name = view?.title?.trim()
-        || view && formatBrowserDisplayUrl(view.currentUrl, { displayHost: selectBrowserViewDisplayHost(view) })
-        || t('computerUse.presentation.sourceBrowser');
+    const name = resolveSharedBrowserViewName(view);
     return <View style={styles.band}>
         <SharedName name={name} access={selection.access} testID="voice-browser-shared-page" state="sees"
             place={t('computerUse.presentation.sourceBrowser')} destination={selection.imageDestination ?? processor} />

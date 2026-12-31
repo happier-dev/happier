@@ -1797,6 +1797,50 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     }
   });
 
+  it('withdraws Hosted Hold capture when a private field opens', async () => {
+    const { FieldTextInput } = await import('@/components/ui/forms/FieldTextInput');
+    const context = new TestVoiceAudioContext();
+    const browser = installVoiceWebRtcBrowserBoundary({ createAudioContext: () => context as unknown as AudioContext });
+    const capture = vi.spyOn(realtimeMicSession, 'createRealtimeMicSession').mockImplementation(browser.createMicSession);
+    serveHostedVoiceCalls();
+    const voice = voiceSettingsParse(environment.persistedAccountSettings.voiceSettingsV1);
+    await environment.configureVoice({ ...acceptHostedVoiceProcessing(voice), providerId: HAPPIER_HOSTED_VOICE_PROVIDER_ID });
+    const screen = await renderScreen(React.createElement(VoiceSessionRuntime));
+    const lifecycle = getVoiceSessionLifecycleController()!;
+    try {
+      await act(async () => { await lifecycle.toggle(null); });
+      const sessionId = lifecycle.getSnapshot().sessionId!;
+      expect(lifecycle.getSnapshot()).toMatchObject({ status: 'connected' });
+      const hold = lifecycle.beginHoldToTalk(sessionId);
+      if (!hold || !await hold.ready) throw new Error('Expected Hosted Voice to admit Hold');
+      const sentTypes = () => XaiVoiceWebSocket.instances.flatMap(socket => socket.sent.map(frame => JSON.parse(frame).type));
+      const startPrivate = sentTypes().length;
+      const form = await renderScreen(React.createElement(FieldTextInput, {
+        value: '', onChangeText: () => {}, accessibilityLabel: 'Secret', secureTextEntry: true,
+      }));
+      try {
+        expect(browser.micTrack.enabled).toBe(false);
+        await vi.waitFor(() => expect(lifecycle.getSnapshot()).toMatchObject({ micMuted: true }));
+        await vi.waitFor(() => expect(sentTypes().slice(startPrivate)).toContain('input_audio_buffer.clear'));
+        context.emitInput(Float32Array.from({ length: 2_400 }, (_, index) => 0.19 * Math.sin(index / 10)));
+        await hold.release();
+        expect(sentTypes().slice(startPrivate)).not.toContain('input_audio_buffer.append');
+        expect(sentTypes().slice(startPrivate)).not.toContain('input_audio_buffer.commit');
+        expect(sentTypes().slice(startPrivate)).not.toContain('response.create');
+      } finally {
+        await form.unmount();
+      }
+      expect(browser.micTrack.enabled).toBe(false);
+    } finally {
+      await screen.unmount();
+      await lifecycle.dispose();
+      setVoiceSessionLifecycleController(null);
+      capture.mockRestore();
+      browser.restore();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('ends a Hosted call by voice and releases the microphone while the tool result is pending', async () => {
     const browser = installVoiceWebRtcBrowserBoundary({
       createAudioContext: () => new TestVoiceAudioContext() as unknown as AudioContext,

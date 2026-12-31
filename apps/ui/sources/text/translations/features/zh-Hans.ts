@@ -23074,7 +23074,7 @@ const voicePresenceTranslations = { 'zh-Hans': {
         nativeGuidance: { point: "指示", viewerFallback: "屏幕引导不可用。请使用共享查看器。", localMacOnly: "屏幕引导需要在共享屏幕的 Mac 上运行 Happier。请使用共享查看器。" },
         runWatch: { start: "用语音关注运行", stop: "停止关注运行", finished: "运行已结束。", failed: "运行失败了。", cancelled: "运行已取消。", unavailable: "无法关注此运行。" },
         sessionWatch: { unnamed: "会话", finished: ({ name }) => `${name}已完成。`, failed: ({ name }) => `${name}失败了。`, cancelled: ({ name }) => `${name}已停止。`, unavailable: ({ name }) => `无法关注${name}。` },
-        heldPicture: { screen: "屏幕图片", marked: "带有你的标记的图片", modes: "指针", interact: "操作", point: "指向", draw: "绘制", watchRegion: "监视区域", watch: "监视", stopWatch: "停止监视区域", watching: "正在监视一个区域", changed: "区域已变化。", unavailable: "无法监视此区域。" },
+        heldPicture: { screen: "屏幕图片", marked: "带有你的标记的图片", modes: "指针", interact: "操作", point: "指向", draw: "绘制", screenWatching: "正在监视屏幕", screenChanged: "屏幕内容已变化。", screenUnavailable: "无法监视屏幕。", watch: "监视", stopWatch: "停止监视区域", watching: "正在监视一个区域", changed: "区域已变化。", unavailable: "无法监视此区域。" },
         showHappier: '展示给 Happier',
         viewing: '正在查看',
         controlling: '正在操作',

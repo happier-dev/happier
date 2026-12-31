@@ -12,7 +12,7 @@ import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountS
 import { resolveVoiceExecutionMachinePresentationFromState } from '@/voice/credentials/useExecutionMachinePresentation';
 import { t, tLoose } from '@/text';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
-import { parseLocalVoiceSttSettings, parseLocalVoiceTtsSettings, resolveLocalVoiceDaemonSttPackId } from '@/voice/local/localVoiceSettings';
+import { parseLocalVoiceSttSettings, parseLocalVoiceTtsSettings, resolveLocalVoiceDaemonSttPackId, resolveLocalVoiceSttRequestedPackId } from '@/voice/local/localVoiceSettings';
 import { resolveLocalNeuralExecutionPolicy } from '@/voice/runtime/daemonInference/daemonVoiceInferencePolicy';
 import { DaemonVoiceInferenceClient } from '@/voice/runtime/daemonInference/DaemonVoiceInferenceClient';
 import { DAEMON_VOICE_INFERENCE_CLIENT_ERROR_CODES, type DaemonVoiceInferenceClientErrorCode } from '@/voice/runtime/daemonInference/daemonVoiceInferenceErrors';
@@ -244,11 +244,12 @@ export async function invokeVoiceSettingsOperation(operation: VoiceSettingsOpera
         const usesDaemonStt = isRoleModel && role === 'stt_sherpa' && execution === 'daemon';
         const selectedPackId = usesDaemonStt
             ? resolveLocalVoiceDaemonSttPackId(stt.localNeural.assetId, dictation ? voice.dictation.language : stt.localNeural.language)
-            : selected.localNeural.assetId ?? getDefaultModelPackId(role);
+            : role === 'stt_sherpa'
+                ? resolveLocalVoiceSttRequestedPackId(stt.localNeural.assetId)
+                : resolveCanonicalModelPackId(tts.localNeural.assetId ?? getDefaultModelPackId(role));
         if (usesDaemonStt && selectedPackId === null) return unavailable('stt_language_unavailable');
-        const canonicalSelectedPackId = resolveCanonicalModelPackId(selectedPackId);
-        const packId = input?.kind === 'model_pack' ? resolveCanonicalModelPackId(input.packId) : canonicalSelectedPackId;
-        if (isRoleModel && input?.kind === 'model_pack' && packId !== canonicalSelectedPackId) return unavailable('selected_model_pack_changed');
+        const packId = input?.kind === 'model_pack' ? resolveCanonicalModelPackId(input.packId) : selectedPackId;
+        if (isRoleModel && input?.kind === 'model_pack' && packId !== selectedPackId) return unavailable('selected_model_pack_changed');
         if (cancelsModel) {
             if (!cancellation || cancellation.target.execution !== execution
                 || execution === 'daemon' && cancellation.target.machineId !== machineId) return unavailable('model_operation_changed');

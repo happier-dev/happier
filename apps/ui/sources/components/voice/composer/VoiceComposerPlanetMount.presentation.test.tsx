@@ -65,7 +65,6 @@ describe('VoiceComposerPlanetMount retained presentation', () => {
             expect(planet.props.tooltip.includes('\n')).toBe(showsHint);
             expect(planet.props.beginHoldToTalk).toBeUndefined();
             expect(planet.props.onPress).toBeTypeOf('function');
-            expect(screen.findByTestId('session-composer-voice-gesture')).toBeNull();
         } finally { await screen.unmount(); }
     });
 

@@ -23211,7 +23211,7 @@ const voicePresenceTranslations = { ca: {
         nativeGuidance: { point: "Assenyala", viewerFallback: "La guia en pantalla no està disponible. Fes servir el visor compartit.", localMacOnly: "La guia en pantalla necessita Happier al Mac compartit. Fes servir el visor compartit." },
         runWatch: { start: "Segueix l’execució amb Voice", stop: "Deixa de seguir l’execució", finished: "L’execució ha acabat.", failed: "L’execució ha fallat.", cancelled: "L’execució s’ha cancel·lat.", unavailable: "No s’ha pogut seguir l’execució." },
         sessionWatch: { unnamed: "La sessió", finished: ({ name }) => `${name} ha acabat.`, failed: ({ name }) => `${name} no ha pogut acabar.`, cancelled: ({ name }) => `${name} s’ha aturat.`, unavailable: ({ name }) => `No s’ha pogut seguir ${name}.` },
-        heldPicture: { screen: "Imatge de la pantalla", marked: "Imatge amb les teves marques", modes: "Punter", interact: "Interactua", point: "Assenyala", draw: "Dibuixa", watchRegion: "Vigila la zona", watch: "Vigila", stopWatch: "Deixa de vigilar la zona", watching: "Es vigila una zona", changed: "La zona ha canviat.", unavailable: "No s’ha pogut vigilar la zona." },
+        heldPicture: { screen: "Imatge de la pantalla", marked: "Imatge amb les teves marques", modes: "Punter", interact: "Interactua", point: "Assenyala", draw: "Dibuixa", screenWatching: "Es vigila la pantalla", screenChanged: "La pantalla ha canviat.", screenUnavailable: "No s’ha pogut vigilar la pantalla.", watch: "Vigila", stopWatch: "Deixa de vigilar la zona", watching: "Es vigila una zona", changed: "La zona ha canviat.", unavailable: "No s’ha pogut vigilar la zona." },
         showHappier: 'Mostra-ho a Happier',
         viewing: 'Mirant',
         controlling: 'Controlant',

@@ -297,7 +297,8 @@ export function useMachineComputerVoiceShare(input: Readonly<{
                         else fireAndForget(annotate(), { tag: 'computer.voice.annotate', logError: false });
                     }} />
                 {watchingRegion && !heldAnnotation ? <RoundButton size="small" display="secondary" testID="computer-voice-watch-stop"
-                    title={t('voicePresence.heldPicture.stopWatch')} onPress={toggleRegionWatch} /> : null}
+                    title={t(region?.area === 'marked_region' ? 'voicePresence.heldPicture.stopWatch' : 'voicePresence.browser.stopWatch')}
+                    onPress={toggleRegionWatch} /> : null}
                 <RoundButton size="small" display="secondary" testID="computer-voice-stop"
                     title={t('voicePresence.stopSharing')} onPress={stopVoiceSharing} />
             </> : <ShareWithVoice disabled={pending} onShare={share} />}

@@ -1,6 +1,7 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DownloadOptions, DownloadProgressData, DownloadResumable } from 'expo-file-system/legacy';
 import { createMemNativeDownload } from '@/dev/testkit/mocks/modelPackFileSystem';
+import { getDefaultModelPackId, KOKORO_DEFAULT_TTS_PACK_ID } from '@happier-dev/protocol/modelPacks/catalog';
 import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
 
 import { invokeVoiceDeviceModelPackOperation } from './voiceDeviceModelPackOperation.native';
@@ -39,6 +40,7 @@ const { getPreferredLanguage, setPreferredLanguageFromSettings, t } = await impo
 const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
 const { createVoiceSettingsAccountTestHarness } = await import('./panels/voiceSettingsAccountTestHarness');
 const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+const { VOICE_CONVERSATIONS_SETTINGS } = await import('./voiceSettingsDeclarations');
 const { settingsParse } = await import('@/sync/domains/settings/settings');
 const { voiceSettingsParse, readLocalConversationVoiceSettings } = await import('@/sync/domains/settings/voiceSettings');
 const { storage } = await import('@/sync/domains/state/storage');
@@ -170,6 +172,42 @@ describe('native device model operations through the real installer', () => {
         } finally {
             await shelf.unmount();
         }
+    });
+
+    it.each([
+        { assetId: '  ', expectedPackId: getDefaultModelPackId('stt_sherpa') },
+        { assetId: packId, expectedPackId: packId },
+    ])('prepares, updates and removes the recognition pack for "$assetId"', async ({ assetId, expectedPackId }) => {
+        if (!expectedPackId) throw new Error('Expected the streaming recognition pack');
+        const account = await ensureModelAccount();
+        account.replaceVoice(voiceSettingsParse({ providerId: 'local_conversation', providers: {
+            local_conversation: { schemaVersion: 1, config: {
+                stt: { provider: 'local_neural', localNeural: { assetId, execution: 'device' } },
+            } },
+        } }));
+        const recognitionModelUri = `${filesystem.root}/${expectedPackId}/model.onnx`;
+        const kokoroModelUri = `${filesystem.root}/${KOKORO_DEFAULT_TTS_PACK_ID}/model.onnx`;
+        filesystem.files.set(kokoroModelUri, new Uint8Array([9]));
+        vi.stubGlobal('fetch', vi.fn(async (url: string) => url.endsWith('model.onnx')
+            ? new Response(new Uint8Array([1]))
+            : Response.json({ ...manifest, packId: expectedPackId })));
+        const executor = createDefaultActionExecutor();
+        const invoke = (setting: 'sttPrepareModel' | 'sttUpdateModel' | 'sttRemoveModel', explicitPack?: string) =>
+            executor.execute('settings.invoke', {
+                anchor: VOICE_CONVERSATIONS_SETTINGS.settings[setting].anchor,
+                ...(explicitPack ? { input: { kind: 'model_pack', packId: explicitPack } } : {}),
+            }, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+                serverId: account.scope.serverId, expectedAccountId: account.scope.accountId });
+
+        await expect(invoke('sttPrepareModel'))
+            .resolves.toMatchObject({ ok: true, result: { status: 'completed', value: { packId: expectedPackId } } });
+        expect(filesystem.files.get(recognitionModelUri)).toEqual(new Uint8Array([1]));
+        await expect(invoke('sttUpdateModel', expectedPackId))
+            .resolves.toMatchObject({ ok: true, result: { status: 'completed', value: { updateAvailable: false } } });
+        await expect(invoke('sttRemoveModel'))
+            .resolves.toMatchObject({ ok: true, result: { status: 'completed' } });
+        expect(filesystem.files.has(recognitionModelUri)).toBe(false);
+        expect(filesystem.files.get(kokoroModelUri)).toEqual(new Uint8Array([9]));
     });
 
     it('opens the device shelf with the installed row and without reading its manifest', async () => {

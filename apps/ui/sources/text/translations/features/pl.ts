@@ -23226,7 +23226,7 @@ const voicePresenceTranslations = { pl: {
         nativeGuidance: { point: "Wskaż", viewerFallback: "Wskazówki na ekranie są niedostępne. Użyj udostępnionego podglądu.", localMacOnly: "Wskazówki na ekranie wymagają Happier na udostępnionym Macu. Użyj udostępnionego podglądu." },
         runWatch: { start: "Obserwuj uruchomienie z Voice", stop: "Zakończ obserwację", finished: "Uruchomienie zakończyło się.", failed: "Uruchomienie nie powiodło się.", cancelled: "Uruchomienie zostało anulowane.", unavailable: "Nie udało się obserwować tego uruchomienia." },
         sessionWatch: { unnamed: "Sesja", finished: ({ name }) => `${name}: praca zakończona.`, failed: ({ name }) => `${name}: praca nie powiodła się.`, cancelled: ({ name }) => `${name}: praca zatrzymana.`, unavailable: ({ name }) => `Nie udało się obserwować: ${name}.` },
-        heldPicture: { screen: "Obraz z ekranu", marked: "Obraz z twoimi oznaczeniami", modes: "Wskaźnik", interact: "Obsługuj", point: "Wskaż", draw: "Rysuj", watchRegion: "Obserwuj obszar", watch: "Obserwuj", stopWatch: "Przestań obserwować obszar", watching: "Obserwuje obszar", changed: "Obszar się zmienił.", unavailable: "Nie można obserwować obszaru." },
+        heldPicture: { screen: "Obraz z ekranu", marked: "Obraz z twoimi oznaczeniami", modes: "Wskaźnik", interact: "Obsługuj", point: "Wskaż", draw: "Rysuj", screenWatching: "Obserwuje ekran", screenChanged: "Ekran się zmienił.", screenUnavailable: "Nie można obserwować ekranu.", watch: "Obserwuj", stopWatch: "Przestań obserwować obszar", watching: "Obserwuje obszar", changed: "Obszar się zmienił.", unavailable: "Nie można obserwować obszaru." },
         showHappier: 'Pokaż Happier',
         viewing: 'Ogląda',
         controlling: 'Steruje',

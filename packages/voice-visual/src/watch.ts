@@ -3,6 +3,7 @@ import type {
     VoiceVisualBrowserCondition as BrowserConditionResult,
     VoiceVisualComputerBinding,
     VoiceVisualComputerFrameSubscription,
+    VoiceVisualComputerWatchSource,
     VoiceVisualRunWatchResult,
     VoiceVisualSelection,
     VoiceVisualWatchKind as WatchKind,
@@ -24,8 +25,8 @@ function markBounds(mark: ImageMarksDocumentV1['marks'][number]): readonly Reado
     }
 }
 
-/** The area a person marked on the held picture, in its image pixels: the crop, else the marks' bounds, else the whole picture. */
-export function readHeldRegion(document: ImageMarksDocumentV1): Region {
+/** The crop or bounds of the person's marks in held image pixels, when they marked an area. */
+export function readHeldRegion(document: ImageMarksDocumentV1): Region | null {
     const { width, height } = document.image;
     const clamp = (rect: ImageRectV1): Region => {
         const x0 = Math.max(0, Math.floor(rect.x));
@@ -36,7 +37,7 @@ export function readHeldRegion(document: ImageMarksDocumentV1): Region {
     };
     if (document.crop) return clamp(document.crop);
     const points = document.marks.flatMap(markBounds);
-    if (!points.length) return { x: 0, y: 0, width, height };
+    if (!points.length) return null;
     const xs = points.map(point => point.x);
     const ys = points.map(point => point.y);
     const x = Math.min(...xs);
@@ -68,12 +69,14 @@ export function createComputerRegionWatchSource(
     binding: VoiceVisualComputerBinding,
     subscribeFrames: VoiceVisualComputerFrameSubscription,
     continueOnChange = false,
-): WatchSource<'region'> | null {
+): VoiceVisualComputerWatchSource | null {
     if (binding.signal.aborted) return null;
     const marked = binding.marks.read();
-    const held = marked && { image: marked.picture.image, region: readHeldRegion(marked.person) };
+    const region = marked && readHeldRegion(marked.person);
+    const held = marked && region ? { image: marked.picture.image, region } : null;
     return {
         kind: 'region',
+        area: held ? 'marked_region' : 'whole_picture',
         signal: binding.signal,
         continueOnChange,
         subscribe(receive, operation) {
