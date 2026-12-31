@@ -70,7 +70,7 @@ const BUILTIN_LABEL_KEYS = {
   'What it bought': 'usage.board.work.boughtTitle',
   'Cost per PR': 'usage.board.work.prLabel',
   'Cost facts': 'usage.widgets.usage_cost_facts',
-  'Cost basis': 'usage.board.page.basisTitle',
+  'Cost by basis': 'usage.board.page.basisTitle',
   'Project ledger': 'usage.widgets.usage_project_ledger',
   'Agent → project → outcome': 'usage.board.work.flowTitle',
   'Personal records': 'usage.board.charts.inputPersonalRecords',

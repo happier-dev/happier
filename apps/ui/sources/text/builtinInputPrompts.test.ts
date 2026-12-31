@@ -87,6 +87,13 @@ describe('host input declarations read in the viewer’s language', () => {
     const fields = localizeBuiltinInputHints(descriptor.inputs!).fields;
     expect(fields.find(field => field.path === 'colourBy')?.options).toContainEqual({ value: 'accent', label: 'Acento' });
   });
+  it('names the Cost basis chart style apart from the cost filter of the same card', () => {
+    const descriptor = readBuiltinWidgetDescriptorV1({ kind: 'builtin', id: 'usage_cost_facts' })!;
+    const fields = localizeBuiltinInputHints(descriptor.inputs!).fields;
+    expect(fields.find(field => field.path === 'costBasis')?.title).toBe(t('usage.costMode'));
+    expect(fields.find(field => field.path === 'style')?.options)
+      .toContainEqual({ value: 'basis', label: t('usage.board.page.basisTitle') });
+  });
   it('localizes the current Usage inputs’ titles, choices and placeholders (F4 D-11)', () => {
     const fields = localizeBuiltinInputHints({
       fields: [...USAGE_QUERY_INPUT_FIELDS],
