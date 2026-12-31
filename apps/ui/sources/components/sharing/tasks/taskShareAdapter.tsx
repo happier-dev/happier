@@ -5,9 +5,11 @@ import * as React from 'react';
 import { useUnistyles } from 'react-native-unistyles';
 import type { InternalTaskReadOutput, TaskRecipientReadinessV1 } from '@happier-dev/protocol/actions/internalTaskActions';
 import { HappierMetadata, type HappierMetadataEntry } from '@happier-dev/plugin-ui/presentation';
+import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import type { SelectionListOption } from '@/components/ui/selectionList';
+import { Typography } from '@/constants/Typography';
 import { getTranslationValue, t } from '@/text';
 import {
   describeMonthlySpendingLimit,
@@ -116,6 +118,13 @@ function DisclosureIcon(
   );
 }
 
+/** Notes and a report as the person who gets them reads them, in the size and ink of the row's other words. */
+function DisclosureText(props: Readonly<{ markdown: string }>): React.ReactElement {
+  const { theme } = useUnistyles();
+  return <MarkdownView markdown={props.markdown} profile="document"
+    textStyle={{ ...Typography.variant('meta'), color: theme.colors.text.secondary }} />;
+}
+
 function DisclosureFacts(props: Readonly<{ entries: readonly HappierMetadataEntry[]; testID: string }>): React.ReactElement {
   const { theme } = useUnistyles();
   return <HappierMetadata presentation="columns" theme={usePluginUiTheme(theme)} entries={props.entries} testID={props.testID} />;
@@ -212,6 +221,13 @@ function disclosureOptions(
   });
   const text = (id: string, label: string, value: string | undefined, icon: DisclosureIconName) =>
     value ? row(id, label, value, icon) : null;
+  const written = (id: string, label: string, markdown: string | undefined, icon: DisclosureIconName): SelectionListOption | null =>
+    markdown?.trim() ? {
+      ...row(id, label, undefined, icon),
+      expandedContentVisibility: 'always',
+      expandedContentInset: 'text',
+      expandedContent: () => <DisclosureText markdown={markdown} />,
+    } : null;
   const { editTitle } = input;
   const rows = {
     title: {
@@ -222,9 +238,10 @@ function disclosureOptions(
         rightAccessory: () => <DisclosureIcon name="pencil-simple" />,
       } : {}),
     },
-    notes: text('notes', t('shareSheet.tasks.disclosure.notes'), task.notes, 'note'),
-    about: text('issue', t('plugins.triage.sessionLinks.kind.issue'), task.about && formatReference(task.about), 'link'),
-    report: text('report', t('shareSheet.tasks.disclosure.report'), task.report, 'file'),
+    notes: written('notes', t('shareSheet.tasks.disclosure.notes'), task.notes, 'note'),
+    about: text('issue', t(task.about?.kindId === 'pull-request'
+      ? 'plugins.triage.sessionLinks.kind.pullRequest' : 'plugins.triage.sessionLinks.kind.issue'), task.about && formatReference(task.about), 'link'),
+    report: written('report', t('shareSheet.tasks.disclosure.report'), task.report, 'file'),
     results: (task.results ?? []).map(({ artifactId, bodyVersion }, index) => row(
       `result:${artifactId}:${bodyVersion}`,
       t('shareSheet.tasks.disclosure.result', { number: index + 1, version: bodyVersion }),

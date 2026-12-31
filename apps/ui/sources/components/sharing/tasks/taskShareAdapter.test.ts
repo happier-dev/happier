@@ -60,9 +60,9 @@ describe('createTaskShareAdapter', () => {
     const rows = Object.fromEntries(
       section.options.map((option) => [option.label, option.subtitle]),
     );
-    expect(rows[t('shareSheet.tasks.disclosure.notes')]).toBe(
-      'Repro on Safari only.\nSee the trace.',
-    );
+    // Notes are drawn as they read, not as raw marks in the row's own line.
+    const notes = section.options.find(option => option.id === 'disclosure:notes')?.expandedContent;
+    expect(typeof notes === 'function' && notes()).toMatchObject({ props: { markdown: 'Repro on Safari only.\nSee the trace.' } });
     expect(rows[t('shareSheet.tasks.disclosure.links')]).toBe(
       'PR #42\nhttps://github.com/acme/app/pull/42\nhttps://docs.acme.dev/auth',
     );
@@ -113,12 +113,16 @@ describe('createTaskShareAdapter', () => {
     if (section?.kind !== 'static') throw new Error('Expected the task preview');
     expect(section.options).toEqual(expect.arrayContaining([
       expect.objectContaining({ id: 'disclosure:task-title', label: 'Fix authentication' }),
-      expect.objectContaining({ id: 'disclosure:issue', subtitle: 'GitHub · #42' }),
-      expect.objectContaining({ id: 'disclosure:report', subtitle: 'Validated the sign-in flow' }),
+      expect.objectContaining({ id: 'disclosure:issue', label: t('plugins.triage.sessionLinks.kind.issue'), subtitle: 'GitHub · #42' }),
+      expect.objectContaining({ id: 'disclosure:report', expandedContentVisibility: 'always' }),
       expect.objectContaining({ id: 'disclosure:result:artifact-7:3', label: t('shareSheet.tasks.disclosure.result', { number: 1, version: 3 }),
         subtitle: t('shareSheet.tasks.disclosure.resultAccess') }),
     ]));
     expect(section.options.every(option => option.onSelect === undefined)).toBe(true);
+    const pull = createTaskShareAdapter({ ...base, disclosure: { ...disclosure, about: { ...disclosure.about!, kindId: 'pull-request' } } })
+      .sections?.({ idPrefix: '', editable: true, onExpand: () => {} }).leading?.[0];
+    expect(pull?.kind === 'static' && pull.options.find(option => option.id === 'disclosure:issue')?.label)
+      .toBe(t('plugins.triage.sessionLinks.kind.pullRequest'));
   });
 
   it('names every other set field on one row and opens them there, people by name', () => {
@@ -156,7 +160,7 @@ describe('createTaskShareAdapter', () => {
       'fix/dispatch', 'https://example.test/pull/42', `Ben asked ${t('message.forgeEvidence.author.person')} to take it`, '16 thousand tokens',
     ]) expect(values).toContain(value);
     expect(values).not.toContain('account-');
-    expect(read(false).find(option => option.id === 'disclosure:notes')).toMatchObject({ subtitle: notes, subtitleLines: 0 });
+    expect(read(false).find(option => option.id === 'disclosure:notes')).toMatchObject({ expandedContentVisibility: 'always', expandedContent: expect.any(Function) });
     const closed = read(false).find(option => option.id === 'disclosure:facts');
     expect(closed).toMatchObject({ subtitle: facts.map(({ label }) => label).join(', '), disclosure: true });
     expect(closed?.expandedContentVisibility).toBeUndefined();

@@ -23,7 +23,8 @@ import { recordItemShare } from '@/sync/ops/teams/shareRecordTransport';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { Modal } from '@/modal';
 import { t } from '@/text';
-import { presentSharePrincipal } from '../sharePrincipalPresentation';
+import { formatAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
+import { presentSharePrincipal, sharePrincipalKey } from '../sharePrincipalPresentation';
 import { useShareViewerProfile } from '../useShareViewerProfile';
 import type {
   ShareGrantRowModel,
@@ -89,6 +90,8 @@ export function useTaskShareController(
   actions: ShareSheetActions<TaskShareLevel>;
   disclosure: TaskShareSnapshot | null;
   editTitle?: () => void;
+  /** The viewer's own name, which the people directory leaves out. */
+  viewerName?: ReadonlyMap<string, string>;
   encrypted: boolean;
   readiness: ReadonlyMap<string, TaskShareRecipientState>;
   sendKeys?: () => void;
@@ -100,6 +103,10 @@ export function useTaskShareController(
 }> {
   const { taskId, ownerAccountId, scope, onAccessChanged } = input;
   const viewerProfile = useShareViewerProfile(scope);
+  const viewerName = React.useMemo(() => {
+    const name = viewerProfile ? formatAccountDisplayName(viewerProfile) : null;
+    return name === null ? undefined : new Map([[sharePrincipalKey({ kind: 'account', accountId: scope.accountId }), name]]);
+  }, [scope.accountId, viewerProfile]);
   const encryptionMode = useAccountEncryptionMode();
   const identity = `${scope.serverId}:${scope.accountId}:${ownerAccountId}:${taskId}`;
   const [execute] = React.useState(() => createFrontDoorActionExecute());
@@ -280,20 +287,28 @@ export function useTaskShareController(
           applyTaskRead(await readTask());
           throw new Error('uncertain');
         }
-        throw new Error(failureCode(result, parsed?.success ? parsed.data : null));
+        const code = failureCode(result, parsed?.success ? parsed.data : null);
+        if (code === 'task_not_found') {
+          // The Home gives this one answer for "gone" and "you may no longer edit it"; the read tells which.
+          const next = await readTask();
+          void load();
+          throw new Error('todo' in next ? 'task_access_forbidden' : code);
+        }
+        throw new Error(code);
       },
       describeFailure: (error) => {
         switch (error instanceof Error ? error.message : undefined) {
           case 'title_required': return t('shareSheet.tasks.editTitle.required');
           case 'task_access_forbidden':
           case 'task_access_revoked': return t('errors.permissionDenied');
+          case 'task_not_found': return t('shareSheet.tasks.errors.notFound');
           case 'task_version_conflict': return t('shareSheet.tasks.editTitle.conflict');
           case 'uncertain': return t('sessionBoard.mutation.outcomeUnknown');
           default: return t('shareSheet.tasks.editTitle.failed');
         }
       },
     });
-  }, [actionScope, address, applyTaskRead, applyTaskReceipt, context, execute, identity, readTask, task]);
+  }, [actionScope, address, applyTaskRead, applyTaskReceipt, context, execute, identity, load, readTask, task]);
 
   const mutate = React.useCallback(
     async (mutation: Mutation) => {
@@ -546,6 +561,7 @@ export function useTaskShareController(
     actions,
     disclosure: task,
     ...(canEditTitle ? { editTitle } : {}),
+    ...(viewerName ? { viewerName } : {}),
     encrypted: isOwner ? encryptionMode === 'e2ee' : false,
     readiness,
     ...(editable && encryptionMode === 'e2ee' && grants.length > 0

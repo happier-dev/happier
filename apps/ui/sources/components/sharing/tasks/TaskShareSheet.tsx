@@ -35,8 +35,9 @@ function ScopedTaskShareSheet(
     onAccessChanged: props.onAccessChanged,
   });
   const facts = useTaskShareFactsDisclosure();
+  // The directory names other people; the viewer is already named in this sheet's own rows.
   const { names } = useSharePrincipalNames(
-    controller.disclosure ? readTaskShareNamedPeople(controller.disclosure) : null, props.scope.serverId);
+    controller.disclosure ? readTaskShareNamedPeople(controller.disclosure) : null, props.scope.serverId, controller.viewerName);
   const adapter = createTaskShareAdapter({
     disclosure: controller.disclosure,
     editTitle: controller.editTitle,

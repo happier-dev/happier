@@ -352,6 +352,44 @@ describe('internal Task Action captured Account authority', () => {
         } finally { await hook.unmount(); }
     });
 
+    it.each(['lowered', 'removed'] as const)('says why a title is refused once somebody else has %s the right, and follows it', async change => {
+        const url = 'https://task-share-title-refused.test';
+        const serverId = await homes.addHome({ name: 'Task title', serverUrl: url, accountId: 'owner', currentAccount: true });
+        await restoreHome(serverId, url);
+        const { Modal } = await import('@/modal');
+        const { useTaskShareController } = await import('@/components/sharing/tasks/useTaskShareController');
+        const address = { taskId: 'shared', ownerAccountId: 'other' };
+        const path = '/v1/tasks/other/shared';
+        const gone = { status: 404, body: { error: 'task_not_found' } };
+        const task = TaskResourceV1Schema.parse({
+            ...address, access: 'edit', encryptionMode: 'plain', encryptedDataKey: null, version: 3,
+            content: { t: 'plain', v: { id: 'shared', title: 'Longer sticks', done: false, createdAt: 1, updatedAt: 1 } },
+        });
+        let access: 'edit' | 'view' | null = 'edit';
+        homes.answer(serverId, 'POST /v1/kv/bulk', { body: { values: [] } });
+        homes.answer(serverId, 'GET /v1/tasks', { select: () => ({ body: { tasks: access === null ? [] : [{ ...task, access }] } }) });
+        homes.answer(serverId, `GET ${path}`, { select: () => access === null ? gone : { body: { ...task, access } } });
+        homes.answer(serverId, `GET ${path}/grants`, { select: () => access === null ? gone : { body: { ...address, access, grants: [] } } });
+        homes.answer(serverId, `PUT ${path}`, { select: () => gone });
+        const hook = await renderHook(() => useTaskShareController({ ...address, scope: { serverId, accountId: 'owner' } }));
+        try {
+            await vi.waitFor(() => expect(hook.getCurrent().editTitle).toBeTypeOf('function'));
+            await act(async () => { hook.getCurrent().editTitle?.(); });
+            const options = vi.mocked(Modal.prompt).mock.lastCall?.[2];
+            const save = options?.beforeConfirm;
+            if (!save) throw new Error('Expected the title prompt');
+            access = change === 'lowered' ? 'view' : null;
+            await act(async () => {
+                await save('Tom tries it').then(
+                    () => { throw new Error('Expected a refused save'); },
+                    error => expect(options.describeFailure?.(error))
+                        .toBe(change === 'lowered' ? t('errors.permissionDenied') : t('shareSheet.tasks.errors.notFound')),
+                );
+            });
+            await vi.waitFor(() => expect(hook.getCurrent().editTitle).toBeUndefined());
+        } finally { await hook.unmount(); }
+    });
+
     it.each(['change', 'reopen'] as const)('leaves a failed first inventory unavailable until a %s', async retry => {
         const work = await openDiscussionTaskInventory();
         work.fail(true);
