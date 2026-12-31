@@ -15,6 +15,7 @@
   "plugins.social.compose.handoffRefusedImage": "Image {position} from Design could not be attached: {reason} Send it again from Design.",
   "plugins.social.replies.inboxFailed": "Replies could not be loaded",
   "plugins.social.publish.unconfirmed": "The network did not confirm the post. Check the profile before trying again.",
+  "plugins.social.publish.changedMeanwhile": "This post was changed in the meantime, so nothing was sent just now. Look at it, then press {action} again.",
   "plugins.social.cancel.cleanup": "Post cancelled. The schedule could not be disabled in Automations.",
   "plugins.social.cancel.cleanupApproval": "Post cancelled, it won’t go out. Switching off its empty schedule waits for your approval.",
   "plugins.social.settings.readFailed": "Some Social details could not be loaded",

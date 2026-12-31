@@ -15,6 +15,7 @@
   "plugins.social.compose.handoffRefusedImage": "Não foi possível anexar a imagem {position} do Design: {reason} Envie-a novamente pelo Design.",
   "plugins.social.replies.inboxFailed": "Não foi possível carregar as respostas",
   "plugins.social.publish.unconfirmed": "A rede não confirmou a publicação. Verifique o perfil antes de tentar novamente.",
+  "plugins.social.publish.changedMeanwhile": "Esta publicação foi alterada nesse meio-tempo, por isso nada foi enviado desta vez. Confira e pressione “{action}” novamente.",
   "plugins.social.cancel.cleanup": "Publicação cancelada. Não foi possível desativar o agendamento em Automações.",
   "plugins.social.cancel.cleanupApproval": "Publicação cancelada, não será enviada. Desativar o agendamento vazio aguarda sua aprovação.",
   "plugins.social.settings.readFailed": "Não foi possível carregar alguns detalhes do Social",

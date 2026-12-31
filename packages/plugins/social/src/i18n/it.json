@@ -15,6 +15,7 @@
   "plugins.social.compose.handoffRefusedImage": "Impossibile allegare l’immagine {position} da Design: {reason} Inviala di nuovo da Design.",
   "plugins.social.replies.inboxFailed": "Impossibile caricare le risposte",
   "plugins.social.publish.unconfirmed": "La rete non ha confermato il post. Controlla il profilo prima di riprovare.",
+  "plugins.social.publish.changedMeanwhile": "Questo post è stato modificato nel frattempo, quindi questa volta non è stato inviato nulla. Guardalo, poi premi di nuovo «{action}».",
   "plugins.social.cancel.cleanup": "Post annullato. Non è stato possibile disattivare la pianificazione in Automazioni.",
   "plugins.social.cancel.cleanupApproval": "Post annullato, non verrà pubblicato. La disattivazione della sua pianificazione vuota attende la tua approvazione.",
   "plugins.social.settings.readFailed": "Impossibile caricare alcuni dettagli di Social",

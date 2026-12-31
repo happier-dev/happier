@@ -15,6 +15,7 @@
   "plugins.social.compose.handoffRefusedImage": "No s’ha pogut adjuntar la imatge {position} de Design: {reason} Torna-la a enviar des de Design.",
   "plugins.social.replies.inboxFailed": "No s’han pogut carregar les respostes",
   "plugins.social.publish.unconfirmed": "La xarxa no ha confirmat la publicació. Comprova el perfil abans de tornar-ho a provar.",
+  "plugins.social.publish.changedMeanwhile": "Aquesta publicació ha canviat mentrestant, així que aquesta vegada no s’ha enviat res. Revisa-la i torna a prémer «{action}».",
   "plugins.social.cancel.cleanup": "Publicació cancel·lada. No s’ha pogut desactivar la programació a Automatitzacions.",
   "plugins.social.cancel.cleanupApproval": "Publicació cancel·lada, no sortirà. Desactivar-ne la programació buida espera la teva aprovació.",
   "plugins.social.settings.readFailed": "No s’han pogut carregar alguns detalls de Social",

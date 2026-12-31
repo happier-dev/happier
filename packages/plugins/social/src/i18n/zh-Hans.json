@@ -15,6 +15,7 @@
   "plugins.social.compose.handoffRefusedImage": "来自 Design 的第 {position} 张图片无法附加：{reason} 请从 Design 重新发送。",
   "plugins.social.replies.inboxFailed": "无法加载回复",
   "plugins.social.publish.unconfirmed": "平台未确认该帖子。请先检查个人主页，再重试。",
+  "plugins.social.publish.changedMeanwhile": "该帖子在此期间已被修改，因此这次没有发送任何内容。请查看后再次点按“{action}”。",
   "plugins.social.cancel.cleanup": "帖子已取消。无法在自动化中停用该定时任务。",
   "plugins.social.cancel.cleanupApproval": "帖子已取消，不会发布。停用空的定时任务正等待你批准。",
   "plugins.social.settings.readFailed": "无法加载部分 Social 详情",

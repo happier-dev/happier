@@ -15,6 +15,7 @@
   "plugins.social.compose.handoffRefusedImage": "L’image {position} de Design n’a pas pu être jointe : {reason} Renvoie-la depuis Design.",
   "plugins.social.replies.inboxFailed": "Impossible de charger les réponses",
   "plugins.social.publish.unconfirmed": "Le réseau n’a pas confirmé la publication. Vérifie le profil avant de réessayer.",
+  "plugins.social.publish.changedMeanwhile": "Cette publication a été modifiée entre-temps, donc rien n’a été envoyé cette fois. Regarde-la, puis appuie à nouveau sur « {action} ».",
   "plugins.social.cancel.cleanup": "Publication annulée. La planification n’a pas pu être désactivée dans Automatisations.",
   "plugins.social.cancel.cleanupApproval": "Publication annulée, elle ne partira pas. La désactivation de sa planification vide attend votre approbation.",
   "plugins.social.settings.readFailed": "Certains détails de Social n’ont pas pu être chargés",

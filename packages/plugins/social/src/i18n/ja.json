@@ -15,6 +15,7 @@
   "plugins.social.compose.handoffRefusedImage": "デザインの画像 {position} を添付できませんでした：{reason} デザインからもう一度送信してください。",
   "plugins.social.replies.inboxFailed": "返信を読み込めませんでした",
   "plugins.social.publish.unconfirmed": "ネットワークから投稿の確認が取れませんでした。再試行する前にプロフィールを確認してください。",
+  "plugins.social.publish.changedMeanwhile": "この投稿はその間に変更されたため、今回は何も送信されていません。内容を確認してから、もう一度「{action}」を押してください。",
   "plugins.social.cancel.cleanup": "投稿をキャンセルしました。オートメーションのスケジュールを無効にできませんでした。",
   "plugins.social.cancel.cleanupApproval": "投稿をキャンセルしました。公開されません。空になったスケジュールの停止は承認待ちです。",
   "plugins.social.settings.readFailed": "ソーシャルの一部の詳細を読み込めませんでした",

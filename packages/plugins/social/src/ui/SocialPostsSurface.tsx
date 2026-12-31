@@ -346,6 +346,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
     }
   };
 
+  const [postingRest, setPostingRest] = useState(false);
   const publishParts = async (post: SocialQueuedPost, start: number) => {
     const row = rowsById.get(post.id);
     if (!row) return;
@@ -360,6 +361,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
       await openDetailAgent(`Review and publish the saved post with post-publish, passing scheduledPostId and startIndex ${start}.`, post);
       return;
     }
+    setPostingRest(start > 0);
     const result = await publish.execute({
       ...scheduledRowOperand(row), parts, scheduledPostId: row.id, ...(start ? { startIndex: start } : {}),
       ...(row.contentHash === undefined ? {} : { contentHash: row.contentHash }),
@@ -608,7 +610,13 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
         ? <ErrorState layout="line" title={t('plugins.social.settings.readFailed', 'Some Social details could not be loaded')} onRetry={reloadSites} /> : null}
       {detailLaunchFailure && <Action.Failure execution={detailLaunchFailure} />}
       {!isPluginActionConfirmationDeclined(update.execution) && <Action.Failure execution={update.execution} />}
-      {[publish.execution, cancel.execution, reconcile.execution, evergreen.execution, autoPlug.execution].map((execution, index) => <Action.Failure key={index} execution={execution} />)}
+      {publish.execution.status === 'error' && publish.execution.code === 'scheduled_parts_mismatch'
+        ? <Stack style={NOTICE_INSET}><Text tone="warning" value={t('plugins.social.publish.changedMeanwhile',
+          'This post was changed in the meantime, so nothing was sent just now. Look at it, then press {action} again.', {
+            action: postingRest ? t('plugins.social.action.postRest', 'Post the rest') : t('plugins.social.action.postNow', 'Post now'),
+          })} /></Stack>
+        : <Action.Failure execution={publish.execution} />}
+      {[cancel.execution, reconcile.execution, evergreen.execution, autoPlug.execution].map((execution, index) => <Action.Failure key={index} execution={execution} />)}
       {resolvedHandoff?.refused.map(({ position, reason }) => {
         const refusal = projectPluginActionRejectionV1(reason, t);
         return <Text key={`handoff:${position}`} tone="warning" testID={`social.compose.handoffRefused.${position}`}

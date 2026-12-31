@@ -15,6 +15,7 @@
   "plugins.social.compose.handoffRefusedImage": "Nie udało się dołączyć obrazu {position} z Design: {reason} Wyślij go ponownie z Design.",
   "plugins.social.replies.inboxFailed": "Nie udało się wczytać odpowiedzi",
   "plugins.social.publish.unconfirmed": "Sieć nie potwierdziła opublikowania posta. Sprawdź profil, zanim spróbujesz ponownie.",
+  "plugins.social.publish.changedMeanwhile": "Ten post został w międzyczasie zmieniony, więc tym razem nic nie wysłano. Obejrzyj go, a potem ponownie naciśnij „{action}”.",
   "plugins.social.cancel.cleanup": "Post anulowany. Nie udało się wyłączyć harmonogramu w Automatyzacjach.",
   "plugins.social.cancel.cleanupApproval": "Post anulowany, nie zostanie wysłany. Wyłączenie pustego harmonogramu czeka na Twoje zatwierdzenie.",
   "plugins.social.settings.readFailed": "Nie udało się wczytać niektórych danych Social",

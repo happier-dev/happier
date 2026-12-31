@@ -15,6 +15,7 @@
   "plugins.social.compose.handoffRefusedImage": "無法附加來自 Design 的第 {position} 張圖片：{reason} 請從 Design 重新傳送。",
   "plugins.social.replies.inboxFailed": "無法載入回覆",
   "plugins.social.publish.unconfirmed": "網路平台未確認這則貼文。請先檢查個人檔案，再重試。",
+  "plugins.social.publish.changedMeanwhile": "這則貼文在此期間已被修改，因此這次沒有送出任何內容。請查看後再次點按「{action}」。",
   "plugins.social.cancel.cleanup": "貼文已取消。無法在自動化中停用排程。",
   "plugins.social.cancel.cleanupApproval": "貼文已取消，不會發佈。停用空的排程正等待你核准。",
   "plugins.social.settings.readFailed": "無法載入部分 Social 詳細資料",

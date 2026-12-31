@@ -2761,6 +2761,44 @@ describe('Growth → Social → New post', () => {
     })]);
   });
 
+  it.each([
+    ['Post now', SOCIAL_ACTIONS.publish, 'nothing was sent just now'],
+    ['Post the rest', SOCIAL_ACTIONS.publish, 'nothing was sent just now'],
+    ['Mark as failed', SOCIAL_ACTIONS.scheduledReconcile, null],
+  ] as const)('explains %s refused because the post was changed meanwhile, and shows the changed words', async (button, refusedId, sentence) => {
+    const { default: surface } = await import('./SocialPostsSurface.js');
+    const queued = queuedFrom(lumenProject)().items[0]!;
+    const sent = { id: 'sent', url: 'https://example.test/sent' };
+    const outcome = button === 'Post now' ? null : button === 'Post the rest'
+      ? { status: 'partial', posts: [sent], failedIndex: 1, cause: { code: 'rate_limited' } }
+      : { status: 'outcome_unknown', code: 'publish_in_progress' };
+    let words = 'Words before';
+    const page = await mountNative(surface, {
+      executeAction: ({ action }) => {
+        const id = typeof action === 'string' ? action : action.localId;
+        if (id === 'connectedServices.accounts.list') return { accounts: [{
+          account: { ref: accountFor('x'), displayName: 'x', status: 'connected' },
+        }] };
+        if (id === refusedId) {
+          words = 'Words changed elsewhere';
+          throw new PluginError({ code: 'scheduled_parts_mismatch' });
+        }
+        return id === SOCIAL_ACTIONS.scheduledList
+          ? { items: [{ ...queued, parts: [{ text: words }, { text: 'Second part' }], outcome }], nextCursor: null } : null;
+      },
+    });
+    await page.press(await buttonNamed(page, 'Words before'));
+    if (button === 'Mark as failed') await page.press(await buttonNamed(page, 'Record outcome'));
+    await page.press(await buttonNamed(page, button));
+    await vi.waitFor(() => expect(document.body.textContent).toContain('Words changed elsewhere'));
+    if (sentence) {
+      expect(document.body.textContent).toContain(sentence);
+      expect(document.body.textContent).toContain(`press ${button} again`);
+    } else {
+      expect(document.body.textContent).not.toContain('changed in the meantime');
+    }
+  });
+
   it('names the two queued accounts that will move when their shared scheduled time changes', async () => {
     const { default: surface } = await import('./SocialPostsSurface.js');
     const initial = queuedFrom(lumenProject)().items[0]!;
