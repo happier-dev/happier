@@ -137,6 +137,7 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
   initializeFailure?: Readonly<{ code: number; message: string }>;
   loginStartFailure?: Readonly<{ code: number; message: string }>;
   threadStartFailure?: Readonly<{ code: number; message: string }>;
+  threadOpenFailure?: (params: Readonly<Record<string, unknown>>) => Readonly<{ code: number; message: string }> | undefined;
   threadInjectFailure?: Readonly<{ code: number; message: string }>;
   threadStartModel?: string;
   threadForkedFromId?: string;
@@ -411,6 +412,9 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
       } else if (message.method === 'skills/extraRoots/set') {
         if (options.rejectExtraRootsSet) error = { code: -32601, message: 'Method not found' };
         else extraRoots = Array.isArray(params.extraRoots) ? params.extraRoots.filter((root): root is string => typeof root === 'string') : [];
+      }
+      if (message.method === 'thread/start' || message.method === 'thread/resume' || message.method === 'thread/fork') {
+        error = options.threadOpenFailure?.(params) ?? error;
       }
       if (message.method === 'thread/resume') await options.beforeThreadResumeResponse?.({ socket, params });
       if (message.method === 'turn/start') await options.beforeTurnStartResponse?.();

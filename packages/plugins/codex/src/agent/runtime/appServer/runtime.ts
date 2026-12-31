@@ -108,6 +108,7 @@ import { readCodexMcpServerKeysFromConfigToml } from '../../mcp/configServers.js
 import { assignInjectedServerKeys, buildCodexAppServerConfigOverrides, buildCodexNativeHelperConfig, buildCodexPromptProfileConfig, buildCodexUserMcpServerDisableConfig, resolveCodexHostFunctionNamespace, listCodexAppServerMcpServerNames } from './config/overrides.js';
 import { mustProveCodexToolRestriction } from './client/toolRestriction.js';
 import type { CodexCodeModePreference } from './config/overrides.js';
+import { requestWithPermissionFallback } from './threadOpen.js';
 import { isFirstPartyHappierMcpBridgeServerName, resolveCodexMcpWireServerName } from '../../mcp/serverKeys.js';
 import { parseCodexCliStableVersion } from '../../cli/detect.js';
 import {
@@ -122,7 +123,6 @@ import {
   resolveCodexAppServerApprovalReviewer,
   shouldRetryWithoutCodexAppServerPermissionProfile,
   type CodexAppServerPermissionSupport,
-  type CodexAppServerPermissionTarget,
 } from './permissionProfile.js';
 import {
   buildCodexAppServerTurnInput,
@@ -3079,12 +3079,10 @@ export function createCodexAppServerRuntime(
       // proxy retains its own MCP configuration.
       const bindsOverridesPerThread = params.toolRestriction?.unlistedTools !== 'deny'
         && params.appServerTransport !== 'daemonProxy';
-      clientThreadConfig = params.appServerTransport === 'daemonProxy'
-        ? buildCodexNativeHelperConfig({ workspaceWrites: currentWorkspaceWrites })
-        : {
-          ...(bindsOverridesPerThread ? { ...buildCodexUserMcpServerDisableConfig(processEnv), ...processConfig } : {}),
-          ...mcpConfig,
-        };
+      clientThreadConfig = params.appServerTransport === 'daemonProxy' ? {} : {
+        ...(bindsOverridesPerThread ? { ...buildCodexUserMcpServerDisableConfig(processEnv), ...processConfig } : {}),
+        ...mcpConfig,
+      };
       clientPromise = params.host.createClient({
         cwd: params.directory,
         processEnv,
@@ -3287,8 +3285,14 @@ export function createCodexAppServerRuntime(
     const effectiveReasoningEffort = providerDisablesReasoning ? 'none' : currentReasoningEffort;
     const reasoningConfig = buildThreadConfigOverrideParams(effectiveReasoningEffort).config ?? {};
     const providerConfig = buildCodexNativeUpstreamConfig(params.initialProviderBinding ?? null);
+    // Keep helper controls on thread opens so an old parser can refuse just
+    // this request while process-level tool restrictions stay in place.
+    const nativeHelperConfig = buildCodexNativeHelperConfig({
+      ...params.toolRestriction, workspaceWrites: currentWorkspaceWrites,
+    });
     const threadConfig = {
       ...clientThreadConfig,
+      ...nativeHelperConfig,
       ...reasoningConfig,
       ...providerConfig,
       ...buildCodexPromptProfileConfig(params.promptProfile),
@@ -3324,10 +3328,9 @@ export function createCodexAppServerRuntime(
         ? { developerInstructions }
         : {}),
     };
-    const requestWithPermissionFallback = async (
+    const requestThreadOpen = async (
       method: 'thread/start' | 'thread/resume' | 'thread/fork',
       requestParams: Record<string, unknown>,
-      target: CodexAppServerPermissionTarget,
       requestOptions?: CodexAppServerRequestOptions,
     ): Promise<unknown> => {
       const requestThread = async (effectiveParams: Record<string, unknown>) => {
@@ -3343,29 +3346,23 @@ export function createCodexAppServerRuntime(
         });
         const startedAt = Date.now();
         try {
-          return await appServerClient.request(method, effectiveParams, requestOptions);
+          const result = await appServerClient.request(method, effectiveParams, requestOptions);
+          if (Object.prototype.hasOwnProperty.call(effectiveParams, 'permissions')) permissionSupport = 'supported';
+          return result;
         } finally {
           params.host.logger.debug('Codex startup phase', { phase: method, elapsedMs: Date.now() - startedAt });
         }
       };
-      try {
-        const result = await requestThread(requestParams);
-        if (Object.prototype.hasOwnProperty.call(requestParams, 'permissions')) {
-          permissionSupport = 'supported';
-        }
-        return result;
-      } catch (error) {
-        if (!policy || !shouldRetryWithoutCodexAppServerPermissionProfile(error, requestParams)) {
-          throw error;
-        }
-        permissionSupport = 'legacy';
-        const retryParams = { ...requestParams };
-        delete retryParams.permissions;
-        return await requestThread({
-          ...retryParams,
-          ...buildCodexAppServerLegacyPermissionParams({ policy, target }),
-        });
-      }
+      return await requestWithPermissionFallback(method, requestParams, requestThread, {
+        nativeVersion: appServerClient.launchFeatures?.nativeVersion,
+        resumesDaemonThread: params.appServerTransport === 'daemonProxy',
+        ...(policy ? { withoutPermissionProfile: effectiveParams => {
+          permissionSupport = 'legacy';
+          const retryParams = { ...effectiveParams };
+          delete retryParams.permissions;
+          return { ...retryParams, ...buildCodexAppServerLegacyPermissionParams({ policy, target: 'thread' }) };
+        } } : {}),
+      });
     };
     const readResumedThreadMetadata = async (
       nextThreadId: string,
@@ -3401,13 +3398,13 @@ export function createCodexAppServerRuntime(
       const recoveryReadRequestOptions = options?.importHistory === true
         ? undefined
         : { timeoutMs: readCodexAppServerResumeRecoveryTimeoutMs(readRuntimeProcessEnv()) };
-      const requestOpen = (method: 'thread/resume' | 'thread/fork') => requestWithPermissionFallback(method, {
+      const requestOpen = (method: 'thread/resume' | 'thread/fork') => requestThreadOpen(method, {
         threadId: nextThreadId,
         cwd: params.directory,
         ...commonFields,
         persistExtendedHistory: true,
         excludeTurns: options?.importHistory !== true,
-      }, 'thread', resumeRequestOptions);
+      }, resumeRequestOptions);
       const requestResume = async () => await requestOpen('thread/resume').catch(async (error: unknown) => {
         if (!isCodexThreadBoundToAnotherModelSource(error, Boolean(params.initialProviderBinding))) throw error;
         // Only a fork takes another source. It holds the whole conversation, so the Session goes on in it.
@@ -3465,7 +3462,7 @@ export function createCodexAppServerRuntime(
     const opensEphemeralThread = !requestedThreadId && params.backgroundTask === true;
     const response = requestedThreadId
       ? await resumeThread(requestedThreadId)
-      : await requestWithPermissionFallback('thread/start', {
+      : await requestThreadOpen('thread/start', {
         cwd: params.directory,
         ...commonFields,
         experimentalRawEvents: true,
@@ -3477,7 +3474,7 @@ export function createCodexAppServerRuntime(
           tools: hostFunctionTools,
         }] : hostFunctionTools } : {}),
         persistExtendedHistory: true,
-        }, 'thread').catch((error: unknown) => {
+        }).catch((error: unknown) => {
           if (!isCodexAppServerApplicationRejectionForMethod(error, 'thread/start')) throw error;
           const failure = createCodexAppServerTurnFailure({
             value: error,

@@ -28,19 +28,22 @@ describe('Codex tool restriction launch boundaries', () => {
       .rejects.toMatchObject({ code: 'agent_startup_transport_failed', retryable: false });
   });
 
-  it('refuses a proxy whose already-running server cannot receive the confinement overrides', async () => {
+  it.each([
+    [null, "This conversation runs in Codex's own background server, where Happier can't limit what Codex uses. Start a new Session instead."],
+    ['plan', "This conversation runs in Codex's own background server, where Happier can't limit the agents Codex starts. To use Plan, start a new Session in Plan. To continue here, choose Default."],
+  ] as const)('shows the recovery for a refused linked Session in mode %s', async (mode, message) => {
     // The refusal must precede any process/host service access.
     const unavailableContext = {} as AgentSessionRuntimeContext;
     await expect(openCodexNativeAppServerConversation({
       kind: 'resume', sessionId: 'restricted', cwd: '/workspace', providerSessionId: 'thread-1',
-      configuration,
+      configuration: { ...configuration, mode: { ...configuration.mode, value: mode } },
       runtimeDescriptorV1: {
         v: 1, agentId: 'codex', agent: {
           backendMode: 'appServer', providerSessionId: 'thread-1', appServerTransport: 'daemonProxy',
         },
       },
     }, unavailableContext)).rejects.toMatchObject({ code: 'codex_tool_restriction_unsupported_transport',
-      diagnostic: { code: 'codex_tool_restriction_unsupported_transport', severity: 'error' } });
+      diagnostic: { code: 'codex_tool_restriction_unsupported_transport', severity: 'error', message } });
   });
 
   it('refuses Restricted Cloud resume before accessing the vendor CLI or credentials', async () => {

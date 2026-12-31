@@ -64,7 +64,7 @@ export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<voi
   fixtureOptions?: Pick<NonNullable<Parameters<typeof withCodexNativeAttachFixture>[1]>,
     'nativeVersion' | 'configRequirements' | 'nativeProcessResult' | 'threadStartFailure' | 'observer'
     | 'threadStartModel' | 'threadResumeModel' | 'configuredModel' | 'collaborationModeListResponse' | 'collaborationModeListFailure'
-    | 'reportResumedCollaborationMode'>
+    | 'reportResumedCollaborationMode' | 'threadOpenFailure'>
     & Readonly<{ personalMcp?: boolean; sessionBridge?: boolean }>) => {
   let native: { socket: WebSocket; threadId: string; turnId: string } | null = null;
   let readThreadConfig: () => Record<string, unknown> | undefined = () => undefined;

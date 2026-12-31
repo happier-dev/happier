@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { parse as parseToml } from 'smol-toml';
 import { listHappierToolAutoApprovedNamesV1 } from '@happier-dev/protocol/tools/happierToolAutoApprovalV1';
 
-import { buildCodexAppServerConfigOverrides, buildCodexShellSessionConfig, buildCodexUserMcpServerDisableConfig, buildCodexUserMcpServerDisableOverrides } from './overrides';
+import { buildCodexAppServerConfigOverrides, buildCodexNativeHelperConfig, buildCodexShellSessionConfig, buildCodexUserMcpServerDisableConfig, buildCodexUserMcpServerDisableOverrides } from './overrides';
 
 function listOverrides(...args: Parameters<typeof buildCodexAppServerConfigOverrides>): readonly string[] {
     const { processOverrides, mcpOverrides } = buildCodexAppServerConfigOverrides(...args);
@@ -73,13 +73,12 @@ describe("the Session's name in the Agent's shell", () => {
 
 describe('buildCodexAppServerConfigOverrides', () => {
     it('disables native helper tools when the host forbids workspace writes', () => {
-        expect(buildCodexAppServerConfigOverrides({}, { workspaceWrites: 'deny' }).processConfig).toMatchObject({
+        expect(buildCodexNativeHelperConfig({ workspaceWrites: 'deny' })).toEqual({
             'features.multi_agent': false,
             'features.multi_agent_v2.enabled': true,
             'features.multi_agent_v2.disable_native_tools': true,
         });
-        expect(buildCodexAppServerConfigOverrides({}, { workspaceWrites: 'allow' }).processConfig)
-            .not.toHaveProperty(['features.multi_agent']);
+        expect(buildCodexNativeHelperConfig({ workspaceWrites: 'allow' })).toEqual({});
     });
 
     it('uses the shared auto-approval catalog for the Code Mode bridge tools', () => {
@@ -171,14 +170,12 @@ describe('buildCodexAppServerConfigOverrides', () => {
             allowedTools: ['mcp__wilson-intake__*'],
         });
 
+        expect(overrides.some(override => override.startsWith('features.multi_agent'))).toBe(false);
         expect(overrides).toEqual(expect.arrayContaining([
             'features.shell_tool=false',
             'features.view_image=false',
             'features.image_generation=false',
             'features.apps=false',
-            'features.multi_agent=false',
-            'features.multi_agent_v2.enabled=true',
-            'features.multi_agent_v2.disable_native_tools=true',
             'features.code_mode.enabled=false',
             'features.code_mode.excluded_tool_namespaces=["functions"]',
             'features.code_mode.direct_only_tool_namespaces=["happier_host"]',

@@ -80,7 +80,8 @@ import {
 } from './sharedServer.js';
 import { buildCodexExecutionRunBaseEnv } from '../../executionRuns/environment.js';
 import { readAgentStartupFailureDetails, readSessionStartupFailurePreview, sanitizeSessionRuntimeIssueV1 } from '@happier-dev/plugin-sdk/sessions';
-import { buildCodexAppServerConfigOverrides } from './config/overrides.js';
+import { buildCodexAppServerConfigOverrides, buildCodexNativeHelperConfig } from './config/overrides.js';
+import { CODEX_LEGACY_HELPER_CONFINEMENT_REMEDY, isCodexNativeHelperConfigRefusal } from './threadOpen.js';
 import type { CodexCodeModePreference } from './config/overrides.js';
 import { CODEX_CODE_MODE_SETTING_KEY } from '../../../agentSettings/definition.js';
 import { readCodexReasoningSummaries } from '../../../agentSettings/reasoningSummaries.js';
@@ -358,17 +359,25 @@ function readBoundedRuntimeAuthDiagnosticDetails(
   return { runtimeAuthClassification: toJsonValue(classification) };
 }
 
-function createSanitizedNativeStartupError(error: unknown, phase: 'client_start' | 'thread_open'): Error {
+function createSanitizedNativeStartupError(
+  error: unknown,
+  phase: 'client_start' | 'thread_open',
+  openingPlan = false,
+): Error {
   const startupCause = readCodexAppServerPrimaryFailure(error);
   const failure = createCodexAppServerTurnFailure({ value: startupCause, phase });
   const toolRestrictionCode = readCodexAppServerToolRestrictionFailureCode(failure);
   if (toolRestrictionCode) {
     // These are closed eligibility reasons authored by this adapter. Do not
     // carry native messages, config, process output or arbitrary error details.
+    const legacyHelperConfigRefused = startupCause instanceof Error && isCodexNativeHelperConfigRefusal(startupCause.cause);
+    const backgroundServerRemedy = openingPlan
+      ? "This conversation runs in Codex's own background server, where Happier can't limit the agents Codex starts. To use Plan, start a new Session in Plan. To continue here, choose Default."
+      : "This conversation runs in Codex's own background server, where Happier can't limit what Codex uses. Start a new Session instead.";
     const message = toolRestrictionCode === 'codex_tool_restriction_unsupported_runtime'
-      ? CODEX_TOOL_RESTRICTION_RUNTIME_REMEDY
+      ? (legacyHelperConfigRefused ? CODEX_LEGACY_HELPER_CONFINEMENT_REMEDY : CODEX_TOOL_RESTRICTION_RUNTIME_REMEDY)
       : toolRestrictionCode === 'codex_tool_restriction_unsupported_transport'
-      ? 'This Codex transport cannot enforce the requested native tool policy. Open a new Session.'
+      ? backgroundServerRemedy
       : 'Codex cannot enforce the requested native tool policy for this configuration.';
     const sanitized = new PluginError({ code: toolRestrictionCode, message: `${toolRestrictionCode}: ${message}`,
       details: { v: 1, agentId: 'codex', source: readCodexAppServerRuntimeIssueSource(failure),
@@ -412,8 +421,8 @@ function createSanitizedNativeStartupError(error: unknown, phase: 'client_start'
 }
 
 function logCodexNativeStartupFailure(error: unknown, logger: LoggerService,
-  stage: 'configuration' | 'skills' | 'native_session' | 'client_start'): Error {
-  const sanitized = createSanitizedNativeStartupError(error, stage === 'native_session' ? 'thread_open' : 'client_start');
+  stage: 'configuration' | 'skills' | 'native_session' | 'client_start', openingPlan = false): Error {
+  const sanitized = createSanitizedNativeStartupError(error, stage === 'native_session' ? 'thread_open' : 'client_start', openingPlan);
   const causeCode = (sanitized as Error & { code?: string }).code;
   const fields = { stage, ...buildCodexAppServerSafeErrorIdentity(error),
     ...(causeCode ? { causeCode } : {}),
@@ -1023,6 +1032,7 @@ export async function openCodexNativeAppServerConversation(
     : ('sessionId' in request ? { scope: 'session' as const, request, context } : null);
   if (!admission) throw new Error('Codex conversation request must match the admitted host scope');
   const session = admission.scope === 'session' ? admission : null;
+  const openingPlan = request.configuration?.mode.value === 'plan';
   const runtimeDescriptor = readCanonicalCodexAgentRuntimeDescriptorV1(session?.request.runtimeDescriptorV1);
   const appServerTransport = session?.request.kind === 'resume'
     && runtimeDescriptor?.backendMode === 'appServer'
@@ -1030,7 +1040,11 @@ export async function openCodexNativeAppServerConversation(
     && runtimeDescriptor.appServerTransport === 'daemonProxy'
     ? 'daemonProxy' as const : null;
   if (appServerTransport === 'daemonProxy' && request.configuration?.unlistedTools === 'deny') {
-    throw createSanitizedNativeStartupError(new PluginError({ code: 'codex_tool_restriction_unsupported_transport' }), 'client_start');
+    throw createSanitizedNativeStartupError(
+      new PluginError({ code: 'codex_tool_restriction_unsupported_transport' }),
+      'client_start',
+      openingPlan,
+    );
   }
   const configOverrides = readCodexAppServerCliConfigOverrides(session?.request.nativeArgs ?? []);
   if (configOverrides.length > 0) {
@@ -1140,11 +1154,12 @@ export async function openCodexNativeAppServerConversation(
             message: 'Update Codex to fork from a historical turn. This requires App Server 0.143.0 or newer.' });
         }
       }
+      const nativeHelperConfig = buildCodexNativeHelperConfig(request.configuration);
       const forkPolicy = await resolveCodexAppServerApprovalReviewer(permissionPolicy, forkClient);
       const forked = await forkCodexNativeAppServerConversation({
         client: forkClient,
         approvalsReviewer: forkPolicy?.approvalsReviewer,
-        config: mcpConfig,
+        config: { ...mcpConfig, ...nativeHelperConfig },
         parentCodexSessionId: forkSource,
         ...(lastTurnId ? { lastTurnId } : {}),
         signal: context.signal,
@@ -1251,7 +1266,7 @@ export async function openCodexNativeAppServerConversation(
       await runtime.prepareProviderCliAttach();
     }
   } catch (error) {
-    const sanitized = logCodexNativeStartupFailure(error, context.services.logger, startupStage);
+    const sanitized = logCodexNativeStartupFailure(error, context.services.logger, startupStage, openingPlan);
     // Ends the shared app-server and the private one alike.
     await runtime.dispose().catch(() => undefined);
     throw sanitized;

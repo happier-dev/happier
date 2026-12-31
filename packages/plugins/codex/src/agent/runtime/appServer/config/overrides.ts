@@ -15,13 +15,16 @@ export type CodexAppServerMcpServerConfig = AgentSessionMcpLaunchConfig;
 
 type CodexToolRestrictionConfiguration = Pick<AgentSessionConfigurationSnapshot, 'allowedTools' | 'unlistedTools' | 'workspaceWrites'>;
 
+export const CODEX_MULTI_AGENT_V2_ENABLED = 'features.multi_agent_v2.enabled';
+export const CODEX_MULTI_AGENT_V2_NATIVE_TOOLS_DISABLED = 'features.multi_agent_v2.disable_native_tools';
+
 export function buildCodexNativeHelperConfig(configuration?: CodexToolRestrictionConfiguration): Record<string, JsonValue> {
     if (configuration?.unlistedTools !== 'deny' && configuration?.workspaceWrites !== 'deny') return {};
     // Native helpers can bypass Happier approval. V3 uses the same native-tool gate as V2.
     return {
         'features.multi_agent': false,
-        'features.multi_agent_v2.enabled': true,
-        'features.multi_agent_v2.disable_native_tools': true,
+        [CODEX_MULTI_AGENT_V2_ENABLED]: true,
+        [CODEX_MULTI_AGENT_V2_NATIVE_TOOLS_DISABLED]: true,
     };
 }
 
@@ -80,13 +83,6 @@ function buildCodexUnlistedToolConfigRecord(configuration?: CodexToolRestriction
         sandbox_mode: policy.sandbox,
         web_search: configuration.allowedTools?.some((tool) => tool.toLowerCase() === 'websearch') ? 'cached' : 'disabled',
     };
-}
-
-export function buildCodexUnlistedToolConfigOverrides(configuration?: CodexToolRestrictionConfiguration): string[] {
-    return serializeTomlConfigEntries({
-        ...buildCodexUnlistedToolConfigRecord(configuration),
-        ...buildCodexNativeHelperConfig(configuration),
-    });
 }
 
 const MAX_CODEX_HAPPIER_MCP_TOOL_CALL_TIMEOUT_MS = 2_147_000_000;
@@ -221,7 +217,6 @@ export function buildCodexAppServerConfigOverrides(
     );
     const processConfig: Record<string, JsonValue> = {
         ...buildCodexUnlistedToolConfigRecord(options),
-        ...buildCodexNativeHelperConfig(options),
         ...buildCodexShellSessionConfig(options.processEnv ?? {}),
         ...buildCodexReasoningSummaryConfig(options.codexReasoningSummaries),
     };
