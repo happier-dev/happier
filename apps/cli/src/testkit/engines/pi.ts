@@ -1,5 +1,6 @@
 import { appendFile, mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { createPiAgentRuntime } from '../../../../../packages/plugins/pi/src/agent/runtime/engine';
 import { hostBoundaries } from '../../../../../packages/plugins/pi/src/agent/runtime/nativeProcess.test-support';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
@@ -13,6 +14,7 @@ import type { SimulatedEngine, SimulatedVendor, VendorPrompt, VendorUse } from '
 
 type PiVendor = SimulatedVendor & {
   extensionUiResponses: readonly JsonValue[];
+  modelToolLists: readonly (readonly string[])[];
   /** The turn ends with the model provider's error, as Pi passes it on. */
   failTurn(errorMessage: string): Promise<void>;
   emitStdout(line: string): void;
@@ -35,6 +37,8 @@ export const withPiEngine = (
   run: (engine: SimulatedEngine & { vendor: PiVendor }) => Promise<void>,
   rawStdout = false,
   startup?: Readonly<{ records: readonly JsonValue[]; emitted(): void }>,
+  observeNativeTools = false,
+  nativeCommand?: Readonly<{ name: string; version: string; runsStartHook: boolean }>,
 ) => withTempDir('happier-engine-pi-', async cwd => {
   const prompts: VendorPrompt[] = [];
   const steers: string[] = [];
@@ -46,6 +50,13 @@ export const withPiEngine = (
   let answer = '';
   const replies: { text: string; use: VendorUse }[] = [];
   const recordedSessions = new Set<string>();
+  const savedToolLists = new Map<string, {
+    active: string[];
+    delta: { type: 'message'; message: {
+      role: 'system'; toolsAdded: { name: string }[]; toolsRemoved: { name: string }[];
+    } } | undefined;
+  }>();
+  const modelToolLists: string[][] = [];
   let liveSessionId = '';
   let stops = 0;
   let running = 0;
@@ -97,6 +108,27 @@ export const withPiEngine = (
     const readOnlyWorkspace = config?.nativeTools?.join(',') === 'read,grep,find,ls';
     const resumed = args.includes('--session') ? args[args.indexOf('--session') + 1]! : null;
     const sessionId = resumed ?? `pi-native-${++conversations}`;
+    const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>();
+    let activeTools = savedToolLists.get(sessionId)?.active ?? ['read', 'bash', 'edit', 'write'];
+    const extensionContext = {
+      getSystemPrompt: () => '',
+      sessionManager: { getLeafEntry: () => savedToolLists.get(sessionId)?.delta },
+    };
+    if (observeNativeTools && config) {
+      const path = args.find(arg => arg.endsWith('happier-pi-tools-bridge.mjs'))!;
+      const extension = await import(pathToFileURL(path).href);
+      extension.default({
+        registerFlag() {}, registerCommand() {}, registerTool() {},
+        getFlag: () => args[toolsConfigIndex + 1],
+        getActiveTools: () => activeTools,
+        setActiveTools(names: string[]) { activeTools = names; },
+        getSettings: () => ({}),
+        getAllTools: () => ['read', 'bash', 'edit', 'write', 'grep', 'find', 'ls']
+          .map(name => ({ name, sourceInfo: { source: 'builtin' } })),
+        on(name: string, handler: (event: unknown, ctx: unknown) => unknown) { handlers.set(name, handler); },
+      });
+      await handlers.get('session_start')?.({}, extensionContext);
+    }
     let model = CATALOG[0]!;
     let effort = 'medium';
     let catalogSent = !args.some(arg => arg.endsWith('model-discovery.mjs'))
@@ -116,7 +148,8 @@ export const withPiEngine = (
         catalogSent = true;
         return reply({ sessionId, isStreaming: live === native, isCompacting: false, messageCount: resumed ? 2 : 0, model, thinkingLevel: effort });
       }
-      if (command.type === 'get_commands') return reply({ commands: [] });
+      if (command.type === 'get_commands') return reply({ commands: nativeCommand
+        ? [{ name: nativeCommand.name, source: 'extension' }] : [] });
       if (command.type === 'set_model') { model = { provider: command.provider!, id: command.modelId! }; return reply(); }
       if (command.type === 'set_thinking_level') { effort = command.level!; return reply(); }
       if (command.type === 'prompt' && command.streamingBehavior === 'steer') {
@@ -130,6 +163,21 @@ export const withPiEngine = (
         return native.emit({ type: 'response', id: command.id!, command: command.type, success: false, error });
       }
       if (command.type === 'prompt') {
+        if (observeNativeTools) {
+          const invokesNativeCommand = nativeCommand && command.message?.split(' ')[0] === `/${nativeCommand.name}`;
+          if (!invokesNativeCommand || nativeCommand.runsStartHook) {
+            await handlers.get('before_agent_start')?.({ systemPrompt: '' }, extensionContext);
+          }
+          const recorded = savedToolLists.get(sessionId);
+          const toolsAdded = activeTools.filter(name => !recorded?.active.includes(name)).map(name => ({ name }));
+          const toolsRemoved = recorded?.active.filter(name => !activeTools.includes(name)).map(name => ({ name })) ?? [];
+          savedToolLists.set(sessionId, {
+            active: [...activeTools],
+            delta: toolsAdded.length || toolsRemoved.length
+              ? { type: 'message', message: { role: 'system', toolsAdded, toolsRemoved } } : recorded?.delta,
+          });
+          modelToolLists.push([...activeTools]);
+        }
         const prompt = { text: command.message!, model: `${model.provider}/${model.id}`, effort, conversation: sessionId, resumed, readOnlyWorkspace };
         if (answerLost) { answerLost = false; prompts.push(prompt); native.finish(exited({ kind: 'signal', signal: 'SIGKILL' })); return; }
         live = native;
@@ -190,6 +238,12 @@ export const withPiEngine = (
   };
   const unreadEvents = createUnreadEventReport('Pi');
   const { services } = hostBoundaries().context;
+  const exec = nativeCommand ? {
+    ...services.exec,
+    async run(...args: Parameters<typeof services.exec.run>) {
+      return { ...(await services.exec.run(...args)), stdout: new TextEncoder().encode(nativeCommand.version) };
+    },
+  } : services.exec;
   const logger: typeof services.logger = {
     ...services.logger,
     debug(message, fields) {
@@ -197,9 +251,9 @@ export const withPiEngine = (
     },
   };
   await run({ agentId: 'pi', cwd, runtime: await createPiAgentRuntime({ plugin: { id: 'happier.agent.pi', version: '0.0.0' },
-    agent: { id: 'pi' }, signal: new AbortController().signal }), services: { ...services, logger, exec: { ...services.exec, clients: { ...services.exec.clients, spawn: spawn as never } } },
+    agent: { id: 'pi' }, signal: new AbortController().signal }), services: { ...services, logger, exec: { ...exec, clients: { ...exec.clients, spawn: spawn as never } } },
     model: 'anthropic/claude-opus-5-5', effort: 'high', effortOption: 'reasoning_effort', vendor: {
-      prompts, steers, extensionUiResponses, get stops() { return stops; }, get running() { return running; },
+      prompts, steers, extensionUiResponses, modelToolLists, get stops() { return stops; }, get running() { return running; },
       say,
       emitStdout(line) {
         const emit = readLive().emitStdout;

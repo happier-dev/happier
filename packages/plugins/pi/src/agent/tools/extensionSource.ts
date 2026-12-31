@@ -1,3 +1,4 @@
+import { buildPiToolsForPermissionMode } from '../runtime/rpc/permissions.js';
 import { buildPiMcpExtensionSource } from './mcpExtensionSource.js';
 import { buildPiNativeTurnForkCommandSource, PI_TURN_CHECKPOINT_RECORD_TYPE } from '../runtime/rpc/turnFork.js';
 import { buildPiNativeTurnRollbackCommandSource } from '../runtime/rpc/turnRollback.js';
@@ -25,6 +26,7 @@ function writeRuntimeRecord(record) {
 }
 
 const CONFIG_FLAG = ${JSON.stringify(PI_HAPPIER_TOOLS_CONFIG_FLAG)};
+const READ_ONLY_TOOLS = ${JSON.stringify(buildPiToolsForPermissionMode('read-only'))};
 const MCP_APPROVAL_CALL_PREFIX = ${JSON.stringify(PI_MCP_APPROVAL_CALL_PREFIX)};
 const MCP_DELIVERY_RECORD_TYPE = ${JSON.stringify(PI_MCP_DELIVERY_RECORD_TYPE)};
 const MCP_CAPABILITY_NOTICE_RECORD_TYPE = ${JSON.stringify(PI_MCP_CAPABILITY_NOTICE_RECORD_TYPE)};
@@ -267,6 +269,55 @@ ${buildPiMcpExtensionSource()}
 ${buildPiNativeTurnForkCommandSource()}
 ${buildPiNativeTurnRollbackCommandSource()}
 
+function piDefaultTools(pi) {
+  // Pi's default loadout when the transcript has no prior native selection.
+  const defaults = ["read", "bash", "edit", "write"];
+  const settings = pi.getSettings?.()?.defaultTools;
+  if (settings === undefined) return defaults;
+  const entries = Array.isArray(settings) ? settings.filter(name => typeof name === "string") : [];
+  const plain = entries.filter(name => !name.startsWith("+") && !name.startsWith("-"));
+  const names = new Set(plain.length || !entries.length ? plain : defaults);
+  for (const entry of entries) {
+    if (entry.startsWith("+") && entry.length > 1) names.add(entry.slice(1));
+    if (entry.startsWith("-")) names.delete(entry.slice(1));
+  }
+  return [...names];
+}
+
+function restoreNativeTools(pi, ctx, previousSelection) {
+  const builtins = new Set(pi.getAllTools?.().filter(tool => tool.sourceInfo?.source === "builtin")
+    .map(tool => tool.name));
+  const active = pi.getActiveTools?.() ?? [];
+  const isRestrictedLoadout = names => {
+    const native = names.filter(name => builtins.has(name));
+    return native.length === READ_ONLY_TOOLS.length && READ_ONLY_TOOLS.every(name => native.includes(name));
+  };
+  if (!isRestrictedLoadout(active)) return false;
+
+  // Keep extension tools that registered after the earlier selection.
+  const restore = selection => {
+    pi.setActiveTools([...new Set([...selection, ...active.filter(name => !builtins.has(name))])]);
+    return true;
+  };
+  if (previousSelection) return restore(previousSelection);
+
+  const defaults = piDefaultTools(pi);
+  if (isRestrictedLoadout(defaults)) return false;
+
+  // Pi's existing transcript does not identify who changed the selection. Only
+  // reverse a persisted change to our exact restricted built-in loadout.
+  const manager = ctx?.sessionManager;
+  for (let entry = manager?.getLeafEntry?.(); entry; entry = entry.parentId ? manager.getEntry(entry.parentId) : undefined) {
+    if (entry.type !== "message" || entry.message.role !== "system") continue;
+    const added = new Set(entry.message.toolsAdded?.map(tool => tool.name));
+    const removed = entry.message.toolsRemoved?.map(tool => tool.name) ?? [];
+    if (!READ_ONLY_TOOLS.some(name => added.has(name)) && !removed.some(name => builtins.has(name))) continue;
+    if (READ_ONLY_TOOLS.every(name => added.has(name)) && removed.length === 0) return restore(defaults);
+    return restore([...active.filter(name => !added.has(name)), ...removed]);
+  }
+  return false;
+}
+
 export default function happierPiToolsExtension(pi) {
   pi.registerFlag(CONFIG_FLAG, { description: "Happier session tool configuration", type: "string" });
   let registered = false;
@@ -281,9 +332,11 @@ export default function happierPiToolsExtension(pi) {
     registerNativeTurnRollback(pi, pi.getFlag(CONFIG_FLAG));
     const names = [];
     const mcpToolAliases = {};
+    let nativeTools = config.nativeTools ?? null;
+    let selectionBeforeRestriction;
     const activateTools = () => {
-      const base = Array.isArray(config.nativeTools)
-        ? [...config.nativeTools, ...config.tools.map((tool) => tool.name)] : pi.getActiveTools();
+      const base = nativeTools !== null
+        ? [...nativeTools, ...config.tools.map((tool) => tool.name)] : pi.getActiveTools();
       pi.setActiveTools([...new Set([...base, ...names])]);
     };
     // Explicit CLI extensions load before discovered user extensions. Observe submission
@@ -322,11 +375,19 @@ export default function happierPiToolsExtension(pi) {
       for (const record of records.reverse()) writeRuntimeRecord(record);
     });
     pi.on("before_agent_start", (event, ctx) => {
-      const restricted = Array.isArray(config.nativeTools);
+      const wasRestricted = nativeTools !== null;
+      if (config.perTurnNativeTools) {
+        const input = readConfig(pi);
+        nativeTools = input?.nativeTools === null ? null : input?.nativeTools ?? READ_ONLY_TOOLS;
+      }
+      const restricted = nativeTools !== null;
+      if (!wasRestricted && restricted) selectionBeforeRestriction = pi.getActiveTools();
       if (restricted) activateTools();
+      const toolsChanged = restricted || (wasRestricted && restoreNativeTools(pi, ctx, selectionBeforeRestriction));
+      if (!restricted) selectionBeforeRestriction = undefined;
       const addition = String(config.systemPrompt || "").trim();
-      if (!addition && !restricted) return undefined;
-      const base = restricted ? ctx.getSystemPrompt()
+      if (!addition && !toolsChanged) return undefined;
+      const base = toolsChanged ? ctx.getSystemPrompt()
         : typeof event?.systemPrompt === "string" ? event.systemPrompt.trim() : "";
       if (!addition) return { systemPrompt: base };
       return { systemPrompt: base ? base + "\\n\\n" + addition : addition };
@@ -372,7 +433,8 @@ export default function happierPiToolsExtension(pi) {
         },
       });
     }
-    if (Array.isArray(config.nativeTools)) activateTools();
+    if (nativeTools !== null) activateTools();
+    else restoreNativeTools(pi, ctx);
     mcpServers = createMcpServers(pi, config, (registeredNames, aliases) => {
       Object.assign(mcpToolAliases, aliases);
       names.push(...registeredNames);

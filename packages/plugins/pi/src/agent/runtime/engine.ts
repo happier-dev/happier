@@ -136,6 +136,7 @@ async function openPiConversation(
       const config = resolution ? await lifecycle.waitFor(resolution, 'Happier tools bridge resolution') : undefined;
       preparedTools = await lifecycle.waitFor(preparePiHappierToolsExtension({
         permissionMode,
+        perTurnNativeTools: !session,
         ...(config ? { config } : { directory: request.cwd }),
         ...(nativeTurnFork ? { nativeTurnFork } : {}),
         mcpServersStrictMode: request.mcpServersStrictMode,

@@ -10,6 +10,13 @@ export function supportsPiAgentSettled(version: string): boolean {
     || (parsed.minor === 80 && (parsed.patch > 4 || (parsed.patch === 4 && parsed.prerelease === null))));
 }
 
+export function supportsPiExtensionCommandStartHook(version: string): boolean {
+  const parsed = parsePiVersionOutput(version);
+  // Pi 1.2.0 added before_agent_start for turns started by extensions.
+  return parsed !== null && (parsed.major > 1 || (parsed.major === 1 && (parsed.minor > 2
+    || (parsed.minor === 2 && (parsed.patch > 0 || parsed.prerelease === null)))));
+}
+
 export function readPiAgentEndStopReason(record: Readonly<Record<string, unknown>>): unknown {
   if (record.type !== 'agent_end' || !Array.isArray(record.messages)) return undefined;
   const lastMessage: unknown = record.messages.at(-1);

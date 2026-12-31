@@ -55,9 +55,8 @@ export function resolvePiEffectiveLaunchPermissionPolicy(
     : 'read-only-tools';
 }
 
-// Restricted Pi permissions are launch-time-only via the tools allowlist.
-// There is no mid-session ask/respond flow, so unrecognized modes must resolve
-// read-only instead of inheriting Pi's unrestricted native tool catalog.
+// The tools allowlist enforces restricted Pi permissions. There is no native
+// ask/respond flow, so unrecognized modes resolve to the read-only loadout.
 export function resolvePiToolsForPermissionMode(permissionMode?: PiPermissionMode): PiPermissionModeResolutionV1 {
   const resolvedIntent = normalizePermissionMode(permissionMode);
   if (resolvedIntent) {
