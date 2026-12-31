@@ -1,6 +1,6 @@
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol';
 import { SESSION_SUBAGENTS_GET_ACTION_ID, SESSION_SUBAGENTS_LIST_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
-import { SESSION_MESSAGES_PAGE_SIZE, type SessionMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
+import { SESSION_MESSAGES_PAGE_SIZE, type SessionMessagePageRowV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { resolveAgentActivityEntryAgentHandle } from '@happier-dev/protocol/sessions/work/agentActivity/agentActivityEntryId';
 import { readSessionAgentActivityHeadlineFromMetadata } from '@happier-dev/protocol/sessions/work/agentActivity/agentActivityHeadlineV1';
 import { resolveSessionMessageRouteId, type Message } from '@happier-dev/session-core/messages';
@@ -21,7 +21,7 @@ function refusal(code: string) {
     return { ok: false as const, errorCode: code, error: code };
 }
 
-function openMessages(rows: readonly SessionMessageV1[], transport: SessionTransport) {
+function openMessages(rows: readonly SessionMessagePageRowV1[], transport: SessionTransport) {
     return normalizeRawMessages([...rows].sort((a, b) => a.seq - b.seq).map(row => ({
         ...row,
         raw: openSessionMessageContent(transport.mode === 'plain'

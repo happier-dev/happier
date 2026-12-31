@@ -1020,6 +1020,7 @@ describe('a guest Workflow step on a restricted computer', () => {
     ['plain', 'refused before acceptance'], ['e2ee', 'refused before acceptance'],
     ['plain', 'renewed sign-in'], ['e2ee', 'renewed sign-in'],
     ['plain', 'reply before report'], ['e2ee', 'reply before report'],
+    ['plain', 'unreadable input receipt'],
   ] as const)('follows single-account %s resets using the held Session start (%s)', async (mode, phase) => {
     const homeDir = await mkdtemp(join(tmpdir(), 'workflow-signed-daemon-'));
     vi.stubEnv('HAPPIER_HOME_DIR', homeDir);
@@ -1661,6 +1662,30 @@ describe('a guest Workflow step on a restricted computer', () => {
           subscribedForReport.promise.then(() => 'waiting for report'),
           runningWorkflow.then(result => result.state),
         ])).toBe('waiting for report');
+      }
+      if (phase === 'unreadable input receipt') {
+        // A newer Home can name a restriction this version does not know.
+        const get = axios.get.bind(axios);
+        let answered = false;
+        const newerHome = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+          const response = await get(url, config);
+          if (!url.includes(`/sessions/${sessionId}/messages`)) return response;
+          answered = true;
+          return { ...response, data: { ...response.data, messages: response.data.messages.map((message: object) => ({
+            ...message, inputAdmissionReceipt: { v: 99 },
+          })) } };
+        });
+        try {
+          const wait = await beginWait(originalId, issue);
+          if (wait.resetsAtMs === null) throw new Error('Expected the account limit reset time');
+          await wakeAfter(wait.resetsAtMs);
+        } finally {
+          newerHome.mockRestore();
+        }
+        expect(answered).toBe(true);
+        expect(resetOutcomes).not.toContainEqual(expect.objectContaining({ status: 'continuation_enqueued' }));
+        expect(machineEnqueues.map(({ request }) => request.localId)).toEqual([originalId]);
+        return;
       }
       const nativeRunner = usesNativeReader ? openNativeRunner() : undefined;
       const firstId = nativeRunner ? await (async () => {

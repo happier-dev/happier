@@ -1,4 +1,4 @@
-import type { SessionMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
+import type { SessionMessagePageRowV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 
 import { configuration } from '@/configuration';
 import { fetchEncryptedTranscriptMessagesPage, resolveTranscriptFetchTimeoutMs } from '@/session/replay/fetchEncryptedTranscriptMessages';
@@ -22,7 +22,7 @@ export type FetchEncryptedTranscriptRangeResult =
   | Readonly<{ ok: true; rows: TranscriptRow[] }>
   | Readonly<{ ok: false; errorCode: 'window_too_large'; maxMessages: number; requestedMessages: number }>;
 
-function toTranscriptRows(rows: readonly SessionMessageV1[]): TranscriptRow[] {
+function toTranscriptRows(rows: readonly SessionMessagePageRowV1[]): TranscriptRow[] {
   return rows.map(row => ({
     id: row.id,
     localId: row.localId ?? null,

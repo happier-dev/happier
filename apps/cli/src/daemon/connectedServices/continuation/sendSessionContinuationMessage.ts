@@ -287,7 +287,8 @@ async function sendRestrictedQuotaContinuation(
       const seq = turn?.transcriptAnchors?.startUserMessageSeq ?? turn?.transcriptAnchors?.userMessageSeqs?.[0];
       if (!turn || seq === undefined) throw new Error('continued_turn_input_unavailable');
       const page = await fetchEncryptedTranscriptMessagesPage({ ...reads, scope: 'all', afterSeq: seq - 1, limit: 1 });
-      const original = page.messages.find(row => row.seq === seq);
+      // A page row may carry a receipt this version cannot read. Its restrictions are unknown, so nothing goes on.
+      const original = SessionMessageV1Schema.safeParse(page.messages.find(row => row.seq === seq)).data;
       if (original?.messageRole !== 'user' || !original.localId || original.inputAdmissionReceipt?.sentByEmbedVisitor) {
         throw new Error('continued_turn_input_unavailable');
       }
