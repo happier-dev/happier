@@ -277,8 +277,7 @@ describe('submitSessionDraft', () => {
             expect(homes.requestsFor('/v2/account/settings')).toHaveLength(settingsReadsBeforeSend);
             const pendingInput = pending.enqueued.get(localId);
             expect(pendingInput).toMatchObject({ content: { t: 'plain', v: { content: { text } } } });
-            expect(pendingInput?.content.t === 'plain' ? pendingInput.content.v.meta?.workStartPreferencesV1 : undefined)
-                .toEqual(preferences);
+            expect(pendingInput).toHaveProperty('content.v.meta.workStartPreferencesV1', preferences);
         }
         if (workChoices === 'available') {
             retainAccountSettingsRawSnapshot(accountScope, 2, {});

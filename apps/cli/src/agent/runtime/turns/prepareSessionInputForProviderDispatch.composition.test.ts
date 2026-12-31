@@ -15,7 +15,7 @@ describe('host dispatch composition evidence', () => {
     const text = 'Plan the next release and delegate the checks.';
     const sessionSystemPrompt = buildAppendSystemPromptBaseV1({ settings, sessionMetadata: metadata });
     const prepared = await prepareSessionInputForProviderDispatch({
-      prompt: { text, workStartPreferencesV1: { v: 1, bigWork: 'show_plan_first' } },
+      prompt: { text, localId: null, workStartPreferencesV1: { v: 1, bigWork: 'show_plan_first' } },
       transformedUserText: text, providerNativeCommand: false, signal: new AbortController().signal,
       localId: null, services: { sessionSystemPrompt },
     });

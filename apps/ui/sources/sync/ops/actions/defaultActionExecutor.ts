@@ -9001,7 +9001,7 @@ export function createDefaultActionExecutor(opts?: DefaultActionExecutorOptions)
     if (setupFailure) return setupFailure;
     const authorInput = actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 ? opts?.sessionMessageAuthoringInput : undefined;
     const prepareAuthoredInput = (settings?: ActionAdmissionSettings['settings'],
-      admission?: Parameters<NonNullable<DefaultActionExecutorOptions['sessionMessageAuthoringInput']>>[1]) => {
+      admission?: Parameters<NonNullable<NonNullable<DefaultActionExecutorOptions>['sessionMessageAuthoringInput']>>[1]) => {
       if (!authorInput) return { ok: true as const, input };
       const value = authorInput(settings, admission);
       if (!confirmInFlow || opts?.sessionMessageComposerSubmission?.homePictureSubmission) return { ok: true as const, input: value };
