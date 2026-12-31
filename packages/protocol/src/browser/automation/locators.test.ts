@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
-import { BROWSER_LOCATOR_READERS_RUNTIME, parseLocator, readBrowserElementName, readBrowserElementRole, resolveBrowserLocatorElements, type ParsedLocator } from './locators.js';
+import { BROWSER_ELEMENT_POSITION_RUNTIME, BROWSER_ELEMENT_REFERENCE_RUNTIME, BROWSER_LOCATOR_READERS_RUNTIME, parseLocator, readBrowserElementName, readBrowserElementRole, resolveBrowserLocatorElements, safeBrowserElementReference, type ParsedLocator } from './locators.js';
 
 describe('browser locator grammar', () => {
   it('parses semantic locators and preserves CSS fallbacks', () => {
@@ -63,6 +63,95 @@ describe('browser locator resolution', () => {
       expect(read(field('DIV', { isContentEditable: true }, 'Message'))).toBe('Message');
       expect(read(field('DIV', { isContentEditable: false }))).toBe('typed text');
     }
+  });
+
+  it('collectBrowserElementReferences avoids per-element document.querySelectorAll scans when a selector is already resolved while preserving read-only fallback', () => {
+    type FakeEl = {
+      nodeType: number;
+      tagName: string;
+      id: string;
+      textContent: string | null;
+      children: FakeEl[];
+      childNodes: FakeEl[];
+      parentElement: FakeEl | null;
+      previousElementSibling: FakeEl | null;
+      nextElementSibling: FakeEl | null;
+      ownerDocument: { getElementById(id: string): FakeEl | null; querySelectorAll(sel: string): FakeEl[] };
+      getAttribute(name: string): string | null;
+      matches(selector: string): boolean;
+      querySelector(selector: string): FakeEl | null;
+    };
+    let queryAllCalls = 0;
+    const all: FakeEl[] = [];
+    const doc = {
+      getElementById(id: string) { return all.find(n => n.id === id) ?? null; },
+      querySelectorAll(sel: string) {
+        queryAllCalls += 1;
+        if (sel === '*') return all;
+        if (sel.startsWith('#')) {
+          const id = sel.slice(1);
+          return all.filter(n => n.id === id);
+        }
+        return [];
+      },
+    };
+    const makeEl = (tag: string, parent: FakeEl | null, opts: { id?: string; text?: string; testId?: string } = {}): FakeEl => {
+      const siblings = parent ? parent.children : [];
+      const prev = siblings[siblings.length - 1] ?? null;
+      const el: FakeEl = {
+        nodeType: 1,
+        tagName: tag.toUpperCase(),
+        id: opts.id ?? '',
+        textContent: opts.text ?? '',
+        children: [],
+        childNodes: [],
+        parentElement: parent,
+        previousElementSibling: prev,
+        nextElementSibling: null,
+        ownerDocument: doc,
+        getAttribute(name: string) {
+          if (name === 'data-testid') return opts.testId ?? null;
+          return null;
+        },
+        matches(selector: string) {
+          return selector.split(',').some(part => part.trim().toLowerCase() === tag.toLowerCase());
+        },
+        querySelector() { return null; },
+      };
+      if (prev) prev.nextElementSibling = el;
+      if (parent) { parent.children.push(el); parent.childNodes.push(el); }
+      all.push(el);
+      return el;
+    };
+    const html = makeEl('html', null);
+    const body = makeEl('body', html);
+    const main = makeEl('main', body);
+    const section = makeEl('section', main);
+    const form = makeEl('form', section);
+    for (let i = 0; i < 20; i += 1) {
+      makeEl('button', form, { id: `btn-${i}`, text: `Action ${i}` });
+    }
+    // Duplicate id negative control: must not claim '#dup', falls back to unique semantic role selector.
+    makeEl('button', form, { id: 'dup', text: 'First duplicate' });
+    makeEl('button', form, { id: 'dup', text: 'Second duplicate' });
+    const run = Function('document', 'window', `
+      ${BROWSER_ELEMENT_POSITION_RUNTIME}
+      ${BROWSER_ELEMENT_REFERENCE_RUNTIME}
+      return collectBrowserElementReferences();
+    `) as (d: typeof doc, w: { CSS: { escape: (s: string) => string }; getComputedStyle: () => { visibility: string } }) => Array<{
+      selector?: string; position?: string; anchorValue?: string; name?: string; context?: string; role?: string;
+    }>;
+
+    const refs = run(doc, { CSS: { escape: (s) => s }, getComputedStyle: () => ({ visibility: 'visible' }) });
+    expect(refs).toHaveLength(22);
+    expect(refs[0]?.selector).toBe('#btn-0');
+    expect(refs[0]?.position).toBe('html:nth-of-type(1) > body:nth-of-type(1) > main:nth-of-type(1) > section:nth-of-type(1) > form:nth-of-type(1) > button:nth-of-type(1)');
+    expect(refs[20]?.selector).toBe('role=button[name="First duplicate"][context=""]');
+    expect(refs[21]?.selector).toBe('role=button[name="Second duplicate"][context=""]');
+    // Redaction fallback still emits a valid tag+index-only read-only position when selector is rejected.
+    expect(safeBrowserElementReference(refs[0]!, () => false)).toBe(`read-only=${refs[0]!.position}`);
+    // Only the initial document.querySelectorAll('*') scan should run — zero per-element uniqueness scans.
+    expect(queryAllCalls).toBe(1);
   });
 
   it('compiles strict non-DOM structural callers and retains real DOM element subtypes', async () => {

@@ -448,26 +448,28 @@ export const BROWSER_ELEMENT_REFERENCE_RUNTIME = `
         return matches.length === 1 && matches[0] === el;
       } catch { return false; }
     };
-    const stableAnchor = el => {
+    const stableAnchor = (el, anchorIndex) => {
       if (!window.CSS?.escape) return null;
       if (el.id) {
         const selector = '#' + window.CSS.escape(el.id);
-        if (uniquelyNames(el, selector)) return { selector, value: el.id };
+        const unique = anchorIndex ? anchorIndex.idOwner.get(el.id) === el : uniquelyNames(el, selector);
+        if (unique) return { selector, value: el.id };
       }
       const tid = el.getAttribute?.('data-testid');
       if (tid) {
         const selector = '[data-testid="' + window.CSS.escape(tid) + '"]';
-        if (uniquelyNames(el, selector)) return { selector, value: tid };
+        const unique = anchorIndex ? anchorIndex.testIdOwner.get(tid) === el : uniquelyNames(el, selector);
+        if (unique) return { selector, value: tid };
       }
       return null;
     };
-    const stableScopeIdentity = (el, scopeSelector) => {
+    const stableScopeIdentity = (el, scopeSelector, anchorIndex) => {
       const path = [];
       for (let child = el; child.parentElement; child = child.parentElement) {
         const scope = child.parentElement;
         path.unshift(child.tagName.toLowerCase());
         if (!scope.matches(scopeSelector)) continue;
-        const anchor = stableAnchor(scope);
+        const anchor = stableAnchor(scope, anchorIndex);
         if (anchor) {
           const selector = anchor.selector + ' > ' + path.join(' > ');
           if (uniquelyNames(el, selector)) return { selector, value: anchor.value };
@@ -481,6 +483,7 @@ export const BROWSER_ELEMENT_REFERENCE_RUNTIME = `
       const readContext = newContextReader();
       const out = [];
       const byIdentity = new Map();
+      const anchorIndex = arguments.length < 2 ? { idOwner: new Map(), testIdOwner: new Map() } : undefined;
       const scopeSelector = 'tr,[role="row"],li,article,[role="listitem"],[role="article"],section,fieldset,[role="region"],[role="group"]';
       const projectedSelector = 'a,button,input,select,textarea,[role],h1,h2,h3,[aria-label]';
       const interactiveRole = /^(?:button|checkbox|combobox|link|listbox|menuitem|menuitemcheckbox|menuitemradio|option|radio|scrollbar|searchbox|slider|spinbutton|summary|switch|tab|textbox|treeitem)$/u;
@@ -493,6 +496,11 @@ export const BROWSER_ELEMENT_REFERENCE_RUNTIME = `
       }
       const projected = new Map(out.map(entry => [entry.el, entry]));
       for (const el of nodes) {
+        if (anchorIndex) {
+          if (el.id) anchorIndex.idOwner.set(el.id, anchorIndex.idOwner.has(el.id) ? null : el);
+          const tid = el.getAttribute?.('data-testid');
+          if (tid) anchorIndex.testIdOwner.set(tid, anchorIndex.testIdOwner.has(tid) ? null : el);
+        }
         const entry = projected.get(el);
         const role = entry?.role ?? readRole(el);
         if (!roles.has(role)) continue;
@@ -540,13 +548,13 @@ export const BROWSER_ELEMENT_REFERENCE_RUNTIME = `
         const { el, role, name, repeated } = entry;
         const context = distinguished.get(entry);
         // A unique anchor can name a row's position. Prefer its distinguishing label for generated references.
-        const own = context || entry.placeOnly ? null : stableAnchor(el);
+        const own = context || entry.placeOnly ? null : stableAnchor(el, anchorIndex);
         const semantic = !own && el.matches(projectedSelector) && /^[a-z][\\w-]*$/u.test(role) && ((repeated === false && !entry.inRow) || context)
           ? 'role=' + role + '[name=' + JSON.stringify(name) + '][context=' + JSON.stringify(context || '') + ']'
           : '';
-        const anchor = own || (!semantic && !context && !entry.placeOnly && interactiveRole.test(role) ? stableScopeIdentity(el, scopeSelector) : null);
+        const anchor = own || (!semantic && !context && !entry.placeOnly && interactiveRole.test(role) ? stableScopeIdentity(el, scopeSelector, anchorIndex) : null);
         const selector = semantic || anchor?.selector;
-        const position = selectorPathFor(el, { uniquelyNames });
+        const position = selector ? selectorPathFor(el) : selectorPathFor(el, { uniquelyNames });
         return { el, role, name, context, selector, position, anchorValue: anchor?.value, repeated };
       });
     }
