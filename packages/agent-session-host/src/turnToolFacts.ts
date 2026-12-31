@@ -1,3 +1,4 @@
+import { maybeParseJson } from '@happier-dev/protocol/activity/parseJson';
 import { extractShellCommand } from '@happier-dev/protocol/activity/shellCommand';
 import type { AutomationSessionLifecyclePrAction } from '@happier-dev/protocol/automations/automationSessionLifecycle';
 
@@ -314,6 +315,7 @@ type TestRunnerEvidence = Readonly<{
 
 type TestRunCallEvidence = Readonly<{
     command: string;
+    workingDirectory: string | null;
     runners: readonly TestRunnerEvidence[];
     ownsOutput: boolean;
     order?: 'conditional' | 'sequential';
@@ -337,9 +339,19 @@ const runnerSummary = new RegExp(String.raw`^[ \t]*(?:${[
     String.raw`(?<goPackage>ok[ \t]+\S+[ \t]+\d+(?:\.\d+)?s)`,
 ].join('|')})(?=[ \t=]*(?:\r?$|"))`, 'gm');
 
+function readTestWorkingDirectory(input: unknown): string | null {
+    if (typeof input !== 'object' || input === null) return null;
+    if ('cwd' in input && typeof input.cwd === 'string' && input.cwd !== '') return input.cwd;
+    if ('workdir' in input && typeof input.workdir === 'string' && input.workdir !== '') return input.workdir;
+    const toolCall = 'toolCall' in input ? input.toolCall : undefined;
+    return typeof toolCall === 'object' && toolCall !== null && 'rawInput' in toolCall
+        ? readTestWorkingDirectory(toolCall.rawInput) : null;
+}
+
 export function readTestRunCallEvidence(input: unknown): TestRunCallEvidence | null {
     const command = extractShellCommand(input);
     if (!command) return null;
+    const workingDirectory = readTestWorkingDirectory(maybeParseJson(input));
     const parts = readShellCommandParts(command);
     const firstWithSuccess = firstCommandWithOwnSuccess(parts);
     const directoryChanges: [string, string | undefined][] = [];
@@ -350,7 +362,7 @@ export function readTestRunCallEvidence(input: unknown): TestRunCallEvidence | n
         // Go's verbose flag changes the output, while keeping the same set of tests.
         const invocation = source.replace(/^(go\s+test)\s+-v(?=\s|$)/, '$1');
         return {
-            invocationKey: `${JSON.stringify(directoryChanges)}\u0000${invocation}`,
+            invocationKey: `${JSON.stringify([workingDirectory, directoryChanges])}\u0000${invocation}`,
             status: index < firstWithSuccess ? 'unrelated' : index === parts.length - 1 ? 'runner' : 'success-only',
             reporter: readTestReporter(runner),
         };
@@ -373,7 +385,7 @@ export function readTestRunCallEvidence(input: unknown): TestRunCallEvidence | n
             ? words[0] === 'cd' && followedBy === '&&'
             : candidates[index] !== undefined && (followedBy === undefined || /^[;\n]+$/.test(followedBy)))
             ? 'sequential' : undefined;
-    return { command, runners: candidates.filter(candidate => candidate !== undefined), ownsOutput, order };
+    return { command, workingDirectory, runners: candidates.filter(candidate => candidate !== undefined), ownsOutput, order };
 }
 
 function readTestReporter(runner: string): TestRunnerEvidence['reporter'] {
@@ -432,7 +444,7 @@ export function resolveTestRunCallResults(
     isError: boolean,
     isRetry: (invocationKey: string) => boolean,
 ): readonly TestRunOutcome[] {
-    const { command, runners, ownsOutput, order } = evidence;
+    const { command, workingDirectory, runners, ownsOutput, order } = evidence;
     const exitCode = readToolExitCode(output);
     const failed = isError || (exitCode !== undefined && exitCode !== 0);
     // Not every Agent reports how a command ended.
@@ -446,7 +458,7 @@ export function resolveTestRunCallResults(
     }
 
     // Reuse the opaque invocation key for a failure that can only be repaired by proving the whole command passed.
-    const joinedKey = `${JSON.stringify(command)}\u0000`;
+    const joinedKey = `${JSON.stringify([workingDirectory, command])}\u0000`;
     if (order === 'conditional' && passed) {
         return [...runners.map(({ invocationKey }) => ({ invocationKey, failed: false })), { invocationKey: joinedKey, failed: false }];
     }

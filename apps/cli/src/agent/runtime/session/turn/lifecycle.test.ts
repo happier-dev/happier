@@ -9,6 +9,7 @@ import { SessionTurnMutationV1Schema, type SessionTurnMutationV1 } from '@happie
 import { createAgentSessionTurnInvariant } from '@happier-dev/agent-session-host/agentSessionTurnInvariant';
 import { createRuntimeTranscriptProjector } from '../transcripts/projectRuntimeTranscriptEvent';
 import { createSessionTurnLifecycle } from './lifecycle';
+import { projectCodexAppServerToolEventsFromNotification } from '../../../../../../../packages/plugins/codex/src/agent/runtime/appServer/projection/toolEvents';
 import { createRuntimeFailureTranscriptProjector } from '../transcripts/runtimeFailureTranscript';
 import { projectRuntimeIssueForServer } from '@/api/session/client/transport/mutations/projectRuntimeIssueForServer';
 import {
@@ -673,6 +674,44 @@ describe('createSessionTurnLifecycle', () => {
             { v: 1, all: [{ field: '/testsFailed', op: 'eq', value: true }] },
             mutation.automationLifecycleFacts,
         )).map(mutation => mutation.turnId)).toEqual(expected);
+    });
+
+    it.each(['/folder-a', '/folder-b'])('matches a Tests fail trigger after a Codex retry in %s', async (retryDirectory) => {
+        const sessionId = 'tests-session';
+        const turnId = 'test-turn';
+        const mutations: SessionTurnMutationV1[] = [];
+        const lifecycle = createSessionTurnLifecycle({
+            session: { sessionId, enqueueSessionTurnMutation: mutation => { mutations.push(mutation); } },
+        });
+        let at = 0;
+        const observe = (event: Record<string, unknown>) => lifecycle.observeRuntimeEvent(
+            canonicalRuntimeEvent({ sessionId, turnId, emittedAtMs: ++at, ...event }));
+        observe({ kind: 'turn-start' });
+        for (const [id, cwd, exitCode, aggregatedOutput] of [
+            ['first', '/folder-a', 1, 'Tests  1 failed (1)'],
+            ['retry', retryDirectory, 0, 'Tests  1 passed (1)'],
+        ] as const) {
+            for (const event of projectCodexAppServerToolEventsFromNotification({
+                method: 'item/completed',
+                notificationParams: { item: { id, type: 'commandExecution', command: 'vitest run example.test.ts', cwd, exitCode, aggregatedOutput } },
+            })) {
+                if (event.type === 'tool-call') {
+                    observe({ kind: event.type, toolCallId: event.callId, toolName: event.name, input: event.input });
+                } else if (event.type === 'tool-result') {
+                    observe({ kind: event.type, toolCallId: event.callId, output: event.output, isError: event.isError });
+                }
+            }
+        }
+        observe({ kind: 'turn-complete' });
+        await lifecycle.drainAcceptedLifecycle();
+        lifecycle.dispose();
+
+        const terminal = mutations.find(mutation => mutation.action === 'complete');
+        expect(terminal).toBeDefined();
+        expect(matchesAutomationSessionLifecycleFilter(
+            { v: 1, all: [{ field: '/testsFailed', op: 'eq', value: true }] },
+            terminal?.automationLifecycleFacts,
+        )).toBe(retryDirectory !== '/folder-a');
     });
 
     it.each([
