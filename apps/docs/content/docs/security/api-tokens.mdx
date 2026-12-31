@@ -372,7 +372,16 @@ approval prompt unless you change that Action's **External API & SDK** setting
 to **Ask first** or **Off**. **Ask first** here doesn't
 apply to an Action you picked for a limited token. The **Trusted plugins** setting also starts
 **Allowed** for Actions available on that surface. Review these defaults before
-handing a token to automation. They never override an Action's required
+handing a token to automation.
+
+On an encrypted Account, your Home can't read these settings. Changes it makes
+itself, such as your notification preferences or cancelling a Workflow Run, run even
+if you chose **Ask first** or **Off** here. Your own Machines read your choice and
+follow it. To keep a token from making such a change, give it **Limited** access
+without that Action. If you pick the Action and set it to **Ask first** on the token,
+your Home refuses the change with `approval_required`.
+
+These defaults never override an Action's required
 authority, runtime availability, or placement, and host-internal Actions are
 not exposed at all.
 
