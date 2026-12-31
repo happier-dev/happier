@@ -57,10 +57,13 @@ export async function makeSessionStepTask({ scope, sessionId, step, execute, ope
                 run: () => {
                     if (!isCurrent() || undoStarted) return;
                     undoStarted = true;
-                    void execute(INTERNAL_TASK_DELETE_ACTION_ID_V1, { scope, taskId }).then(value => {
+                    void execute(INTERNAL_TASK_DELETE_ACTION_ID_V1, { scope, taskId, expectedVersion: result.todo.version }).then(value => {
                         const deletion = InternalTaskDeleteOutputSchema.parse(value);
-                        if (deletion.status !== 'deleted') reportFailure('reason' in deletion ? { errorCode: deletion.reason } : deletion,
-                            t('taskFromStep.undoUnsure'), t('common.requestFailed'), deletion.status === 'uncertain');
+                        if (deletion.status === 'deleted') return;
+                        const message = deletion.status === 'refused' && deletion.reason === 'task_graph_changed'
+                            ? t('plugins.triage.tasks.write.graphChanged') : t('common.requestFailed');
+                        reportFailure('reason' in deletion ? { errorCode: deletion.reason } : deletion,
+                            t('taskFromStep.undoUnsure'), message, deletion.status === 'uncertain');
                     }).catch(error => reportFailure(error, t('taskFromStep.undoUnsure')));
                 },
             } } : {}),

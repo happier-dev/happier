@@ -10,6 +10,7 @@ import { buildTriageEntryPageV1, INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1
 
 import { buildPluginAppPageRoutePath } from '@/components/plugins/pages/pluginAppPageRoutePath';
 import { readPresentationNotice, retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
+import { t } from '@/text';
 import { makeSessionStepTask } from './makeSessionStepTask';
 
 const scope = { serverId: 'home', accountId: 'person' };
@@ -184,4 +185,19 @@ it('opens a Task somebody has worked with and offers no Undo for it', async () =
     expect(readPresentationNotice()).toMatchObject({ severity: 'info', action: expect.anything() });
     expect(readPresentationNotice()?.undo).toBeUndefined();
     expect(home.todos()).toEqual([expect.objectContaining({ id: made!.id, notes: 'What the person wrote' })]);
+});
+
+it('keeps a changed Task and its Session link when Undo uses the original notice', async () => {
+    const home = taskHome();
+    await makeSessionStepTask({ scope, sessionId, step, open: vi.fn(), isCurrent: home.isCurrent, execute: home.execute });
+    const undo = readPresentationNotice()?.undo;
+    expect(undo).toBeDefined();
+    const [made] = home.todos();
+    home.edit(made!.id, { notes: 'Keep my later edit' });
+    undo?.run();
+    await vi.waitFor(() => expect(readPresentationNotice()).toMatchObject({
+        severity: 'error', code: 'task_graph_changed', message: t('plugins.triage.tasks.write.graphChanged'),
+    }));
+    expect(home.todos()).toEqual([{ ...made, notes: 'Keep my later edit' }]);
+    expect(home.deletes).toEqual([]);
 });

@@ -115,7 +115,7 @@ export const InternalTaskGraphPreviewV1Schema = asProtocolZod(InternalTaskGraphP
 export type InternalTaskGraphPreviewV1 = z.infer<typeof InternalTaskGraphPreviewV1Schema>;
 
 export const InternalTaskDeleteInputSchema = lazyZodSchema(() => z.strictObject({
-  scope: z.optional(InternalTaskScopeSchema), ...taskAddress, expected: z.optional(InternalTaskGraphPreviewV1Schema),
+  scope: z.optional(InternalTaskScopeSchema), ...taskAddress, expectedVersion, expected: z.optional(InternalTaskGraphPreviewV1Schema),
 }));
 export const InternalTaskReadInputSchema = lazyZodSchema(() => z.strictObject({
   ...taskAddress, preview: z.optional(taskGraphPreviewInput), sharePreview: z.optional(z.literal(true)),

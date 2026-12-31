@@ -723,7 +723,10 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
       const { owned, other, unavailable, inventory } = graphSnapshot(await resources.list());
       const current = owned.get(taskId);
       if (!current) return { status: 'refused', reason: unavailable.some(row => row.ownerAccountId === ownerAccountId && row.taskId === taskId)
-        ? 'task_content_unavailable' : remove.expected === undefined ? 'task_not_found' : 'task_graph_changed' };
+        ? 'task_content_unavailable' : remove.expected === undefined && remove.expectedVersion === undefined ? 'task_not_found' : 'task_graph_changed' };
+      if (remove.expectedVersion !== undefined && remove.expectedVersion !== current.resource.version) {
+        return { status: 'refused', reason: 'task_graph_changed' };
+      }
       const { preview, changes, hasWaiters } = await planTodoRemovalV1(ownerAccountId, inventory, {
         todo: current.todo, version: current.resource.version,
       }, unavailable, other);
