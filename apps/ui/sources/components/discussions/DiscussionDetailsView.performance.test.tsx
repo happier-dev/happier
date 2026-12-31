@@ -1666,6 +1666,47 @@ it('resolves no pattern speakers for the retained messages outside the viewport 
     }
 });
 
+it('names every kind of message in Save as pattern on its first line', async () => {
+    const { t } = await import('@/text');
+    const { serverId, fixture, newMessage, repository } = await prepareLongDiscussion();
+    const entry = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('counted', 'person-1') };
+    const agent = { v: 1 as const, kind: 'agent' as const, sessionId: 'counting-session' };
+    const text = (value: string) => ({ t: 'text' as const, text: value });
+    const returned = (words: string) => ({ producerV1: agent,
+        content: { t: 'plain' as const, v: { v: 1 as const, parts: [{ t: 'triage_entry' as const, entry }, text('Count the orders'), text(`\n\n${words}`)] } } });
+    const before = 'Old passage';
+    const kinds = [
+        // A Task's result, by the headline its card leads with.
+        { row: returned('The delivery price is the reason. Orders over 10 kg fell by 31%.\n\nSee the table.'), line: 'The delivery price is the reason.' },
+        { row: returned('- Leeds\n- York'), line: 'Leeds York' },
+        // A posted version without words.
+        { row: { content: { t: 'plain' as const, v: { v: 1 as const, parts: [buildReturnedTaskEditionPart('762847e4-14cb-45c2-9e3a-06db902a417a', 'Sales report')] } } }, line: 'Sales report' },
+        { row: { content: { t: 'plain' as const, v: { v: 1 as const, parts: [text('## Prices\n\nWe raised **delivery** in March.')] } } },
+            line: 'Prices We raised delivery in March.' },
+        { row: { content: { t: 'plain' as const, v: { kind: 'doc_edit_proposal' as const, proposal: {
+            target: { ref: { kind: 'doc' as const, artifactId: 'doc', serverId }, revision: { headerVersion: 1, bodyVersion: 1 },
+                range: { start: 0, end: before.length }, quote: before },
+            baseRevision: { headerVersion: 1, bodyVersion: 1 }, before, after: 'New passage', reason: 'Clearer' } } } },
+            line: `${t('artifacts.browser.proposal.title')} · Clearer` },
+    ];
+    fixture.messages.splice(1, fixture.messages.length - 1, ...kinds.map(({ row }, index) => ({ ...newMessage(index + 2), mentionedAccountIds: [], ...row })));
+    const screen = await renderScreen(<AppPaneProvider><DiscussionDetailsView
+        target={{ kind: 'discussion', address: { serverId }, discussionId: 'committed-thread' }} active /></AppPaneProvider>);
+    try {
+        await vi.waitFor(() => expect(repository.getSnapshot().threads['committed-thread']?.messages).toHaveLength(kinds.length + 1));
+        const menu = screen.find(node => node.props.triggerTestID === 'session-discussion-actions-menu' && Array.isArray(node.props.actions));
+        vi.stubGlobal('window', new EventTarget());
+        await act(async () => menu.props.actions.find((action: { id: string }) => action.id === 'save-as-pattern').onSelect());
+        const { DiscussionPatternCapturePanel } = await import('./DiscussionPatternCapturePanel');
+        // The page hands the sheet its lines; the sheet draws them as they are.
+        const { messages } = screen.find(node => node.type === DiscussionPatternCapturePanel).props as React.ComponentProps<typeof DiscussionPatternCapturePanel>;
+        const lines = messages?.slice(1).map(message => message.text);
+        expect(lines).toEqual(kinds.map(({ line }) => line));
+    } finally {
+        await screen.unmount();
+    }
+});
+
 it('offers no Run again or Another round once the Discussion is archived, keeping Save as pattern', async () => {
     const { serverId, fixture, newMessage, repository, setArchived } = await prepareLongDiscussion();
     const root = fixture.messages[0]!;

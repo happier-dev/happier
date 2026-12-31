@@ -100,7 +100,7 @@ import { useClosedReviewArtifactId } from './useClosedReviewArtifactId';
 import { useDiscussionSettings } from './useDiscussionSettings';
 import { buildDiscussionCheckInMenuAction } from './discussionCheckInMenu';
 import { describeStoppedMember, describeWaitingDefault, discussionDefaultResponderChoices, discussionRecipientKey, useDiscussionRecipientSelection, type DiscussionAnswerChoice } from './useDiscussionRecipientSelection';
-import { DiscussionPatternCapturePanel, type DiscussionPatternCaptureMessage } from './DiscussionPatternCapturePanel';
+import { DiscussionPatternCapturePanel, readPatternCaptureMessageText, type DiscussionPatternCaptureMessage } from './DiscussionPatternCapturePanel';
 import type { DiscussionParticipantRefV1 } from '@happier-dev/protocol/discussions/references';
 import { resolveAccountActorAvatar } from '@/sync/domains/account/accountActorPresentation';
 import { readComposerSessionSuggestionDisplay } from '@/sync/domains/input/suggestionSession';
@@ -1390,14 +1390,15 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     const patternCaptureOpen = patternCapture.state.status !== 'closed';
     // Save as pattern chooses from the same committed messages, named as the thread names their speaker.
     const patternCaptureMessages = React.useMemo<readonly DiscussionPatternCaptureMessage[] | null>(() => patternCaptureOpen ? orderedSelectableMessages
-        .map(({ message, text }) => {
+        .map(({ message }) => {
             const author = resolveDiscussionMessageSpeakerLabel(message, {
                 account: resolveAccountLabel,
                 session: resolveSessionLabel,
                 agent: resolveSessionAgentLabel,
                 workflowRun: () => null,
             }, viewer);
-            return { id: message.id, author, text };
+            return { id: message.id, author,
+                text: readPatternCaptureMessageText(message, { account: resolveAccountLabel, session: resolveSessionLabel }) };
         }) : null, [patternCaptureOpen, orderedSelectableMessages, resolveAccountLabel, resolveSessionAgentLabel, resolveSessionLabel, viewer]);
     const lifecycle = React.useCallback(async (kind: 'rename' | 'archive' | 'restore') => {
         if (!discussion) return; setLifecycleFailure(null);

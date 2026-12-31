@@ -1,6 +1,8 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import type { DiscussionOpenedMessageV1 } from '@happier-dev/protocol/discussions/actions';
+import { readDiscussionReturnedTask, readDiscussionReturnedTaskWords } from '@happier-dev/protocol/discussions/content';
 import type {
   WorkflowDefinitionCaptureRequestV1,
   WorkflowDefinitionCaptureResultV1,
@@ -47,6 +49,8 @@ import { t } from '@/text';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 
 import { DiscussionSheetHeader } from './DiscussionInviteSheet';
+import { splitTaskResultLead } from './DiscussionTaskResult';
+import { readDiscussionMessagePreview } from './discussionTimelineProjection';
 import type { useDiscussionWorkflowCapture } from './useDiscussionWorkflowCapture';
 
 /** A committed message the person can build a pattern from, as the thread shows it. */
@@ -55,6 +59,19 @@ export type DiscussionPatternCaptureMessage = Readonly<{
   author: string;
   text: string;
 }>;
+
+/** A message as one line, as the Discussion's row reads it; a Task's result by the headline its card leads with. */
+export function readPatternCaptureMessageText(
+  message: Pick<DiscussionOpenedMessageV1, 'content' | 'producerV1'>,
+  labels: Parameters<typeof readDiscussionMessagePreview>[1],
+): string {
+  const { content } = message;
+  const words = content && 'parts' in content && readDiscussionReturnedTask(message)
+    ? readDiscussionReturnedTaskWords(content) : null;
+  const lead = words && splitTaskResultLead(words.parts.map((part) => part.t === 'text' ? part.text : '').join('')).lead;
+  return readDiscussionMessagePreview(words && lead ? { ...words, parts: [{ t: 'text', text: lead }] } : words ?? content, labels)
+    ?? t('session.collaboration.discussion.contentUnavailable');
+}
 
 type Capture = ReturnType<typeof useDiscussionWorkflowCapture>;
 type DiscussionDraft = WorkflowDefinitionCaptureResultV1;
