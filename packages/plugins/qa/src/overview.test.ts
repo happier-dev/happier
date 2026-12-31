@@ -379,7 +379,7 @@ describe.each(['saved', 'repository'] as const)('%s Needs you history', source =
 });
 
 describe('QA overview', () => {
-    it('recovers a repository failure on reopen when terminal custody settled behind the retained head', async () => {
+    it('says the same after a refresh as after a reopen when a Run settles behind the newest one', async () => {
         const head = run('newer-skip', 'succeeded', 1);
         const pending = { ...run('older-failure', 'failed', 30), workflowCustodyState: 'pending' as const };
         const verdicts = {
@@ -392,8 +392,14 @@ describe('QA overview', () => {
 
         const settled = { ...pending, workflowCustodyState: 'settled' as const };
         const after = fromHistory('repository', { payment: [head, settled] }, verdicts, false, 'never-run');
-        expect(needsYou(await historyReader(after).read(undefined, previous))).toEqual([]);
-        expect(needsYou(await historyReader(after).read())).toEqual([{ tests: ['payment'], runs: ['older-failure'] }]);
+        const failure = [{ tests: ['payment'], runs: ['older-failure'] }];
+        const refreshed = await historyReader(after).read(undefined, previous);
+        expect(needsYou(refreshed)).toEqual(failure);
+        expect(needsYou(await historyReader(after).read())).toEqual(failure);
+        // Nothing new: the next refresh reuses what it knows.
+        const unchanged = historyReader(after);
+        expect(needsYou(await unchanged.read(undefined, refreshed))).toEqual(failure);
+        expect(unchanged.opened()).toEqual([]);
     });
 
     it('keeps the existing repository verdict when an older Home refuses history, and marks it incomplete', async () => {

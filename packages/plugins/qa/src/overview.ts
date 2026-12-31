@@ -20,6 +20,8 @@ type HistoryRead = Readonly<{
     catalog: string;
     headRunId: string;
     goingRunIds: ReadonlySet<string>;
+    /** The settled Runs this history was read from. */
+    settledRunIds: ReadonlySet<string>;
     seen: ReadonlyMap<string, QaVerdict | null>;
     unresolvedSuiteTests: ReadonlyMap<string, readonly string[]>;
     settledCards: ReadonlyMap<string, AddressedSummary>;
@@ -218,6 +220,7 @@ async function readVerdicts(input: Readonly<{
         ? input.previous.history : undefined;
     const missingFromPrefix = new Set(reusable?.goingRunIds);
     for (const runId of goingRunIds) missingFromPrefix.delete(runId);
+    const settledRunIds = new Set<string>();
     const seen = new Map<string, QaVerdict | null>();
     const unresolvedSuiteTests = new Map<string, readonly string[]>();
     const cardResults = new Map<string, AddressedSummary>();
@@ -262,10 +265,13 @@ async function readVerdicts(input: Readonly<{
         const previousHead = previousHeadId === undefined ? -1 : listed.findIndex(run => run.runId === previousHeadId);
         const newerRuns = previousHead < 0 ? listed : listed.slice(0, previousHead);
         for (const { runId } of newerRuns) missingFromPrefix.delete(runId);
-        const suffix = previousHead >= 0 && missingFromPrefix.size === 0 ? reusable : undefined;
+        // Home lists a repository Run once its hand-over has settled, so one can appear behind the previous head.
+        const suffix = previousHead >= 0 && missingFromPrefix.size === 0
+            && listed.slice(previousHead).every(run => reusable?.settledRunIds.has(run.runId)) ? reusable : undefined;
         if (previousHead >= 0 && !suffix) reusable = undefined;
         const runs = suffix ? newerRuns : listed;
         for (const { runId } of runs) goingRunIds.delete(runId);
+        for (const { runId } of listed) settledRunIds.add(runId);
         const { read, error } = await readResults(hostApi, [
             ...(first ? cards.flatMap(({ runId }) => cardResults.has(runId) ? [] : [runId]) : []),
             ...runs.flatMap(({ runId }) => cardResults.has(runId) ? [] : [runId]),
@@ -279,6 +285,7 @@ async function readVerdicts(input: Readonly<{
             record(key, verdict, isRed(verdict.outcome) && !verdict.hasUnlistedRedTests ? verdict.redTests : [], seen);
         });
         if (suffix) {
+            for (const runId of suffix.settledRunIds) settledRunIds.add(runId);
             // Previous member passes were already accounted for when that suite
             // was visited. Only the new prefix can clear its remaining failures.
             const prefix = new Map(seen);
@@ -295,7 +302,7 @@ async function readVerdicts(input: Readonly<{
         const byKey = new Map<string, QaVerdict>();
         for (const [key, verdict] of seen) if (verdict) byKey.set(key, verdict);
         const history = complete && retain && headRunId !== undefined ? {
-            catalog, headRunId, goingRunIds, seen, unresolvedSuiteTests,
+            catalog, headRunId, goingRunIds, settledRunIds, seen, unresolvedSuiteTests,
             settledCards: new Map(cards.flatMap(({ runId, settled }) => {
                 const result = cardResults.get(runId);
                 return settled && result ? [[runId, result] as const] : [];
