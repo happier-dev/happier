@@ -389,10 +389,10 @@ export type SessionTranscriptsActionResultById = {
                 usageLimitWaitV1?: undefined | {
                     status: 'armed' | 'checking' | 'paused' | 'waiting';
                     resetAtMs: null | number;
+                    attemptCount: number;
                     issueFingerprint: string;
                     armedAtMs: number;
                     nextCheckAtMs: null | number;
-                    attemptCount: number;
                     runtimeAuthRecoveryAttemptId?: string | undefined;
                 };
             };
