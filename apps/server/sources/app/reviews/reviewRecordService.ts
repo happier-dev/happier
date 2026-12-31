@@ -1,6 +1,8 @@
-import type { ReviewMetadataWriteV1, ReviewRoundStartMetadataV1, ReviewRoundBindingV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+import type { ReviewCreateMetadataV1, ReviewMetadataWriteV1, ReviewRoundStartMetadataV1, ReviewRoundBindingV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { afterTx, type Tx } from '@/storage/inTx';
 import { db } from '@/storage/db';
+import { getActivePrismaRuntime } from '@/storage/prisma';
+import { readTaskResourceInTx } from '@/app/todos/taskResourceService';
 import { admitReviewRequestedReviewersInTx, parseStoredReviewReviewerPrincipal, reviewRequestedReviewerAdmissionOrder } from './reviewReviewerAdmission';
 import { buildSessionAccessWhere } from '@/app/session/access/sessionAccessWhere';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
@@ -102,9 +104,16 @@ async function endReplacedReviewRoundRuns(reviewId: string, currentRoundOrdinal:
 /** The existing Artifact mutation calls this once inside its content/publication transaction.
  * Later rounds advance lifecycle state and the covered Session position while retaining the Review's original source identity.
  */
-export async function writeReviewRoundState(tx: Tx, input: Readonly<{ isCreate?: true; reviewId: string; metadata: ReviewMetadataWriteV1;
+export async function writeReviewRoundState(tx: Tx, input: Readonly<{ isCreate?: true; reviewId: string; metadata: ReviewMetadataWriteV1 | ReviewCreateMetadataV1;
     actorAccountId: string; authentication?: SessionAccessAuthentication; requiredReviewerAccountIds?: ReadonlySet<string> }>): Promise<boolean> {
     const { reviewId, metadata } = input;
+    const owningTask = 'owningTask' in metadata ? metadata.owningTask : undefined;
+    if (owningTask) {
+        if (!input.isCreate) notAdmitted();
+        const task = await readTaskResourceInTx(tx, { ...owningTask, actorAccountId: input.actorAccountId,
+            authentication: input.authentication });
+        if (!task.ok || task.value.access === 'view') notAdmitted();
+    }
     const current = input.isCreate ? null : await tx.reviewMetadata.findUnique({
         where: { artifactId: reviewId },
         select: { currentRoundOrdinal: true, state: true, startedAt: true, finishedAt: true },
@@ -134,7 +143,8 @@ export async function writeReviewRoundState(tx: Tx, input: Readonly<{ isCreate?:
                 authentication: input.authentication }),
             ...(workflowRun ? { workflowRuns: { create: workflowRun } } : {}) };
         if (current) {
-            await tx.reviewMetadata.update({ where: { artifactId: reviewId }, data });
+            await tx.reviewMetadata.update({ where: { artifactId: reviewId },
+                data: { ...data, handoverRecipientAccountId: null, handover: getActivePrismaRuntime().DbNull } });
             // Re-admit the requested roster, preserving required/optional flags and policy requirements.
             // Eligibility stays frozen within each round, not across rounds.
             const requests = await tx.reviewRequestedReviewer.findMany({
@@ -150,7 +160,7 @@ export async function writeReviewRoundState(tx: Tx, input: Readonly<{ isCreate?:
         } else {
             await tx.reviewMetadata.create({ data: { artifactId: reviewId, projectSourceId: metadata.projectSourceId,
                 workflowId: metadata.workflowId, originRunId: metadata.originRunId,
-                subjectKind: metadata.subjectKind, sourceKind: metadata.sourceKind, ...data } });
+                subjectKind: metadata.subjectKind, sourceKind: metadata.sourceKind, ...(owningTask ? { owningTask } : {}), ...data } });
             if (input.requiredReviewerAccountIds?.size) {
                 await admitReviewRequestedReviewersInTx(tx, { reviewId, roundOrdinal: metadata.currentRoundOrdinal,
                     reviewers: Array.from(input.requiredReviewerAccountIds, accountId => ({

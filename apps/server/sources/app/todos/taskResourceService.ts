@@ -325,6 +325,10 @@ async function mutateLockedTaskResourceInTx(
         const askedAccountId = ask.kind === 'taken' || ask.kind === 'not_now' ? input.actorAccountId : ask.accountId;
         const openNoticeId = derivePrivateArtifactSourceIdV1(JSON.stringify(['task-ask', context.row.id, askedAccountId]), null);
         const noticeKind = deriveArtifactStoredKindV1({ kind: ACCOUNT_NOTICE_ARTIFACT_KIND_V1 });
+        if (ask.kind === 'asked' && ask.replacesAccountId && ask.replacesAccountId !== askedAccountId) {
+            const replacedNoticeId = derivePrivateArtifactSourceIdV1(JSON.stringify(['task-ask', context.row.id, ask.replacesAccountId]), null);
+            await retireAccountNoticeInTx(tx, ask.replacesAccountId, replacedNoticeId, noticeKind);
+        }
         await retireAccountNoticeInTx(tx, askedAccountId, openNoticeId, noticeKind);
         if (ask.kind !== 'taken_back' && recipient?.ok) {
             const profile = input.actorAccountId === input.ownerAccountId ? context.row.account

@@ -269,6 +269,44 @@ describe("plugin Account data erasure", () => {
         ]);
     });
 
+    it('clears Review handover recipient and sealed note when either Account is erased', async () => {
+        const ownerId = 'review-handover-owner';
+        const recipientId = 'review-handover-recipient';
+        const taskOwnerId = 'review-handover-task-owner';
+        await createPlainAccount(taskOwnerId);
+        await createPlainAccount(ownerId);
+        await createPlainAccount(recipientId);
+        const reviewId = crypto.randomUUID();
+        await db.artifact.create({ data: {
+            id: reviewId, accountId: ownerId, kind: 'review.v1', header: Buffer.from('{}'), body: Buffer.from('{}'),
+            dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
+            reviewMetadata: { create: {
+                subjectKind: 'repository', sourceKind: 'direct', state: 'running', currentRoundOrdinal: 1,
+                startedAt: new Date(), handoverRecipientAccountId: recipientId,
+                handover: { roundOrdinal: 1, giverAccountId: ownerId, note: { t: 'plain', v: { message: 'keep private' } } },
+                owningTask: { ownerAccountId: taskOwnerId, taskId: 'task-1' },
+            } },
+        } });
+
+        await expect(deleteAccountForErasure({ accountId: recipientId })).resolves.toMatchObject({ status: 'deleted' });
+        await expect(db.reviewMetadata.findUnique({ where: { artifactId: reviewId }, select: {
+            handoverRecipientAccountId: true, handover: true, owningTask: true,
+        } })).resolves.toEqual({ handoverRecipientAccountId: null, handover: null,
+            owningTask: { ownerAccountId: taskOwnerId, taskId: 'task-1' } });
+
+        await expect(deleteAccountForErasure({ accountId: taskOwnerId })).resolves.toMatchObject({ status: 'deleted' });
+        await expect(db.reviewMetadata.findUnique({ where: { artifactId: reviewId }, select: { owningTask: true } }))
+            .resolves.toEqual({ owningTask: null });
+
+        await db.reviewMetadata.update({ where: { artifactId: reviewId }, data: {
+            handoverRecipientAccountId: ownerId,
+            handover: { roundOrdinal: 1, giverAccountId: ownerId, note: { t: 'plain', v: { message: 'erase owner' } } },
+            owningTask: { ownerAccountId: ownerId, taskId: 'task-2' },
+        } });
+        await expect(deleteAccountForErasure({ accountId: ownerId })).resolves.toMatchObject({ status: 'deleted' });
+        await expect(db.reviewMetadata.findUnique({ where: { artifactId: reviewId } })).resolves.toBeNull();
+    });
+
     it("preserves Team billing work when erasure removes its sole owner", async () => {
         const accountId = "sole-team-billing-owner";
         const survivingOwnerId = "remaining-team-billing-owner";

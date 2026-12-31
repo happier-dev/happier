@@ -3,7 +3,7 @@ import { DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protoco
 import type { ApprovalProfileRulesChangeV1 } from '@happier-dev/protocol/artifacts/artifactMutationHttpV1';
 import { withdrawBoundApiTokenGrantsInTx, type ProfileRulesUpdate } from '@/app/auth/apiTokenProfileBindings';
 import { removeHostedDataViewsForArtifactInTx } from '@/app/dataViews/hostedDataViewRemovalService';
-import { REVIEW_ARTIFACT_KIND_V1, type ReviewMetadataWriteV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+import { REVIEW_ARTIFACT_KIND_V1, type ReviewCreateMetadataV1, type ReviewMetadataWriteV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { InvalidReviewRoundStateError, linkReviewWorkflowRunInTx, writeReviewRoundState } from '@/app/reviews/reviewRecordService';
 import { WorkflowRunAccessError } from '@/app/workflows/workflowRunAccess';
 import { logUnexpectedRequestError } from '@/app/api/utils/logUnexpectedRequestError';
@@ -317,6 +317,7 @@ export async function readArtifactAccountEncryptionMigrationRowsInTx(
             reviewComments: { select: { id: true } },
             reviewVerdicts: { orderBy: [{ roundOrdinal: 'asc' }, { accountId: 'asc' }],
                 select: { reviewId: true, roundOrdinal: true, accountId: true, revision: true, content: true } },
+            reviewMetadata: { select: { handoverRecipientAccountId: true, handover: true } },
             blobs: { select: { id: true, storageKey: true, encryptionMode: true, storedSizeBytes: true } },
             pluginUiArtifact: {
                 select: {
@@ -1071,7 +1072,7 @@ export async function createArtifact(params: {
     idScope?: ArtifactIdScopeV1;
     mutationGuard?: ArtifactMutationTransactionGuard;
     kind?: string;
-    reviewMetadata?: ReviewMetadataWriteV1;
+    reviewMetadata?: ReviewCreateMetadataV1;
     header: Uint8Array;
     body: Uint8Array;
     dataEncryptionKey: Uint8Array;
@@ -1174,7 +1175,7 @@ type CreateArtifactTxParams = {
     /** The Home Workflow report owner checks Session access only when creating a returned result. */
     authorizeWorkflowReportPublicationInTx?: (tx: Tx) => Promise<boolean>;
     kind?: string;
-    reviewMetadata?: ReviewMetadataWriteV1;
+    reviewMetadata?: ReviewCreateMetadataV1;
     header: Uint8Array;
     body: Uint8Array;
     dataEncryptionKey: Uint8Array;

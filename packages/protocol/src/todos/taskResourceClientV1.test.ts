@@ -22,6 +22,7 @@ import { listOwedResourceRecipientsV1 } from '../teams/resourceRecipientKeyPrepa
 import { ResourceAccessGrantRowV1Schema } from '../teams/resourceGrantAccessV1.js';
 import { admitItemRecipientsV1, emptyItemSharesV1, setItemShareAudiencesV1, type ItemShareAudienceV1 } from '../teams/itemShareRecordV1.js';
 import { TODO_LABEL_CATALOG_KEY_V1 } from './todoLabelColoursV1.js';
+import { projectTaskResourceAskEventV1 } from './taskResourceClientV1.js';
 
 const homeId = 'srv_task-resource';
 async function recipient(accountId: string) {
@@ -160,6 +161,17 @@ async function exerciseStoredTaskEdits(
 }
 
 describe('resource-aware task operations', () => {
+  it('names the superseded recipient only when the moved Ask carries a Review', () => {
+    expect(projectTaskResourceAskEventV1(
+      { to: 'old-recipient', by: 'owner', at: 1 },
+      { to: 'new-recipient', by: 'owner', at: 2 },
+    )).toEqual({ kind: 'asked', accountId: 'new-recipient' });
+    expect(projectTaskResourceAskEventV1(
+      { to: 'old-recipient', by: 'owner', at: 1 },
+      { to: 'new-recipient', by: 'owner', at: 2,
+        reviewHandover: { reviewId: 'review-1', roundOrdinal: 1 } },
+    )).toEqual({ kind: 'asked', accountId: 'new-recipient', replacesAccountId: 'old-recipient' });
+  });
   it.each(['plain', 'e2ee'] as const)('preserves stored fields and redacts inherited pauses when deleting a %s phase', async mode => {
     const ownerAccountId = 'owner';
     const [owner, peer] = await Promise.all([recipient(ownerAccountId), recipient('peer')]);

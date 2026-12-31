@@ -9,6 +9,7 @@ type Facts = Readonly<{
   needsYou: boolean;
   requestedVerdict: boolean;
   pendingDecisions: boolean;
+  continuationRequested?: boolean;
 }>;
 
 // Host Actions are the transport boundary; the real source projects the Review owner's facts.
@@ -110,6 +111,12 @@ describe('Review observation', () => {
       level: 'required',
       reasonLabel: 'Needs your decision',
     });
+  });
+
+  it('keeps a Review somebody gave the reader open in the Inbox', async () => {
+    const given = await readOneReviewAttentionV1('review-a', context({ needsYou: true, requestedVerdict: false, pendingDecisions: false, continuationRequested: true }));
+    expect(given).toMatchObject({ resolved: false, noticeActivity: { verdictOwed: false } });
+    expect(given?.noticeActivity).not.toHaveProperty('result');
   });
 
   it('keeps a settled Review quiet', async () => {

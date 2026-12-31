@@ -1,5 +1,6 @@
 import { z } from '../zodRuntimePolicy.js';
 import { ReviewArtifactBodyV1Schema, ReviewArtifactHeaderV1Schema, ReviewMetadataV1Schema } from './reviewArtifactV1.js';
+import { ReviewHandoverFactV1Schema } from './reviewHumanV1.js';
 import { ReviewFindingSeverityCountsSchema } from './reviewFindingClassification.js';
 import { ReviewListFilterV1Schema } from './reviewListFilterV1.js';
 import { ResourceSpaceMembershipV1Schema } from '../collections/spaces/resourceSpaceMembershipV1.js';
@@ -154,6 +155,7 @@ export const ReviewListHttpBodyV1Schema = z.strictObject({
 
 export const ReviewListItemV1Schema = z.strictObject({
   ...ReviewMetadataV1Schema.shape,
+  handover: z.optional(ReviewHandoverFactV1Schema),
   reviewId: id,
   createdAt: timestamp,
   updatedAt: timestamp,

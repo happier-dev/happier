@@ -52,6 +52,7 @@ const taskResourceWriteFields = { expectedVersion: TaskResourceVersionV1Schema, 
 export const TaskResourceAskEventV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.enum(['asked', 'taken', 'not_now', 'taken_back']),
   accountId: TaskResourceAddressV1Schema.shape.ownerAccountId,
+  replacesAccountId: z.optional(TaskResourceAddressV1Schema.shape.ownerAccountId),
 }));
 export type TaskResourceAskEventV1 = z.infer<typeof TaskResourceAskEventV1Schema>;
 export const TaskResourceMutateRequestV1Schema = lazyZodSchema(() => z.strictObject({

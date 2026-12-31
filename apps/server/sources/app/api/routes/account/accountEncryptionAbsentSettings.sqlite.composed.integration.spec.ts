@@ -16,9 +16,11 @@ import { buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_ST
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
+import { acquireAccountSessionOwnerMetadataFencesInTx } from '@/app/encryption/accountSessionOwnerMetadataFence';
+import type { DriverStatementObserver } from '@/storage/prismaDriverAdapters';
 import { openArtifactSealedHeaderV1 } from '@happier-dev/protocol/artifacts/artifactSealedForV1';
 import { enableSchemaValidation } from '@/app/api/utils/enableSchemaValidation';
-import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
 import { createAccountSignInInTx } from '@/app/auth/accountSignIns';
 import { publishAccountSignInNotice } from '@/app/auth/publishAccountSignInNotice';
 import { deriveAccountEncryptionMigrationKeyFingerprints } from '@/app/encryption/accountEncryptionTransition';
@@ -63,6 +65,9 @@ import type { ServerFetch } from '../../../../../../ui/sources/sync/http/client'
 import { settingsParse } from '../../../../../../ui/sources/sync/domains/settings/settings';
 import { DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1,
     MACHINE_PLAIN_DATA_KEY_MARKER, decodeBase64, encodeBase64 } from '@happier-dev/protocol';
+import { openReviewHandoverNoteContentV1 } from '@happier-dev/protocol/reviews/reviewHumanV1';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { registerReviewHandoverRoutes } from '@/app/reviews/reviewHandoverRoutes';
 import { createHostedDeploymentStoredContentInTx } from '@/app/deployments/deploymentStoredContent';
 
 const storageDirectives = { machines: { action: 'assert_empty' as const }, todos: { action: 'assert_empty' as const },
@@ -70,9 +75,11 @@ const storageDirectives = { machines: { action: 'assert_empty' as const }, todos
     reviewComments: { action: 'assert_empty' as const }, sessionOrganization: { action: 'assert_empty' as const }, pets: { action: 'assert_empty' as const } };
 
 describe('UI to v7 Server conversion preserves absent Settings', () => {
-    let harness: LightSqliteHarness;
+    let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
+    let observePostgres: DriverStatementObserver | undefined;
     beforeAll(async () => {
-        harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-absent-settings-', initEncrypt: true, initFiles: true });
+        harness = await createDatabaseIntegrationHarness({ tempDirPrefix: 'happier-absent-settings-', initEncrypt: true, initFiles: true,
+            onPostgresStatement: statement => observePostgres?.(statement) });
         harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: '1',
             HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_SETTINGS_AT_REST: 'none', HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL: 'http://clickhouse.test:8123' });
     });
@@ -373,6 +380,123 @@ describe('UI to v7 Server conversion preserves absent Settings', () => {
             expect(await db.taskKeyEnvelope.count({ where: { taskId: task.id } })).toBe(0);
             expect(await db.discussionGrant.count({ where: { discussionId } })).toBe(0);
             expect(await db.discussionKeyEnvelope.count({ where: { discussionId } })).toBe(0);
+        } finally { await app.close(); }
+    });
+
+    async function seedPlainReview(accountId: string, reviewId: string) {
+        await db.artifact.create({ data: { id: reviewId, accountId, kind: 'v1:other:review.v1',
+            header: Buffer.from(encodePlainArtifactStoredContent({ kind: 'review.v1' }), 'base64'),
+            body: Buffer.from(encodePlainArtifactStoredContent({ body: '' }), 'base64'),
+            dataEncryptionKey: Buffer.from(ARTIFACT_PLAIN_DATA_KEY_MARKER, 'base64'),
+            reviewMetadata: { create: { subjectKind: 'comparison', sourceKind: 'direct', state: 'running',
+                currentRoundOrdinal: 1, startedAt: new Date(1) } } } });
+    }
+
+    it.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres' || !process.env.HAPPIER_DB_CONTRACT_CONTAINER_ID)(
+        'rejects a plain Review handover note when encryption switches before admission', async () => {
+            const { account, app } = await fixture('plain', null);
+            const releaseModeSwitch = Promise.withResolvers<void>();
+            try {
+                registerReviewHandoverRoutes(app as unknown as AccountApi);
+                const reviewId = crypto.randomUUID();
+                await seedPlainReview(account.id, reviewId);
+                const note = { reviewId, roundOrdinal: 1, fromAccountId: account.id, toAccountId: account.id, message: 'Continue the review' };
+                const modeSwitchWritten = Promise.withResolvers<void>();
+                // Hold the real Account fence at the commit boundary. The composed switch test
+                // above the storage boundary separately verifies conversion of the Review graph.
+                const modeSwitch = inTx(async tx => {
+                    await acquireAccountSessionOwnerMetadataFencesInTx(tx, [account.id], 'exclusive');
+                    await tx.account.update({ where: { id: account.id }, data: { encryptionMode: 'e2ee' } });
+                    modeSwitchWritten.resolve();
+                    await releaseModeSwitch.promise;
+                });
+                try {
+                    const written = await Promise.race([modeSwitchWritten.promise.then(() => true), modeSwitch.then(() => false)]);
+                    expect(written).toBe(true);
+                    const giveWaiting = Promise.withResolvers<void>();
+                    observePostgres = ({ query, params }) => {
+                        if (query.startsWith('SELECT "id" FROM "Account"') && query.includes(' FOR ') && params[0] === account.id) {
+                            giveWaiting.resolve();
+                        }
+                    };
+                    const give = app.inject({ method: 'POST', url: `/v1/reviews/${reviewId}/handover`,
+                        payload: { recipientAccountId: account.id, note: { t: 'plain', v: note } } });
+                    const waiting = await Promise.race([giveWaiting.promise.then(() => true), give.then(() => false)]);
+                    releaseModeSwitch.resolve();
+                    await modeSwitch;
+                    const response = await give;
+                    expect(waiting).toBe(true);
+                    expect(response.statusCode, response.body).toBe(400);
+                    expect(response.json()).toEqual({ error: 'review_handover_content_mode_mismatch' });
+                    expect(await db.reviewMetadata.findUniqueOrThrow({ where: { artifactId: reviewId },
+                        select: { handoverRecipientAccountId: true, handover: true } })).toEqual({ handoverRecipientAccountId: null, handover: null });
+                } finally {
+                    releaseModeSwitch.resolve();
+                    observePostgres = undefined;
+                    await modeSwitch;
+                }
+            } finally { await app.close(); }
+        });
+
+    it('switches encryption modes in both directions with a stored Review handover note', async () => {
+        const { account, app, build, send, transition, credentials, encryption } = await fixture('plain', null);
+        const api = app as unknown as AccountApi;
+        registerAccountEncryptionRoutes(api);
+        registerReviewHandoverRoutes(api);
+        artifactsRoutes(api);
+        const reviewId = crypto.randomUUID();
+        const note = { reviewId, roundOrdinal: 1, fromAccountId: account.id, toAccountId: account.id, message: 'Continue the review' };
+        const scope = { scope: { accountId: account.id, serverId: 'fixture-home' }, isCurrent: () => true };
+        const inventory = async () => {
+            const response = await app.inject({ method: 'GET', url: '/v1/account/encryption/artifacts' });
+            expect(response.statusCode, response.body).toBe(200);
+            return ArtifactAccountEncryptionMigrationInventoryV1Schema.parse(response.json());
+        };
+        try {
+            await seedPlainReview(account.id, reviewId);
+            const given = await app.inject({ method: 'POST', url: `/v1/reviews/${reviewId}/handover`,
+                payload: { recipientAccountId: account.id, note: { t: 'plain', v: note } } });
+            expect(given.statusCode, given.body).toBe(200);
+
+            for (const fromMode of ['plain', 'e2ee'] as const) {
+                const toMode = fromMode === 'plain' ? 'e2ee' : 'plain';
+                const source = await inventory();
+                expect(source.encryptionMode).toBe(fromMode);
+                expect(source.items).toHaveLength(1);
+                const directives = await buildAccountEncryptionMigrationStorageDirectives({
+                    ...await transition(), fromMode, toMode,
+                    sourceEncryption: fromMode === 'e2ee' ? encryption : null,
+                    targetEncryption: toMode === 'e2ee' ? encryption : null,
+                    scope, artifacts: source.items, machines: [], todos: [], sessions: [], reviewCommentsInventory: { v: 1, items: [] },
+                    sessionOrganizationInventory: { version: 0, folders: [], tags: [], labels: [] },
+                    sessionSourceCredentials: fromMode === 'e2ee' ? credentials : { token: credentials.token },
+                    sessionTargetCredentials: toMode === 'e2ee' ? credentials : null,
+                    readArtifactRecipients: async artifactId => {
+                        const response = await app.inject({ method: 'GET', url: `/v1/artifacts/${artifactId}/access/recipients` });
+                        expect(response.statusCode, response.body).toBe(200);
+                        return ArtifactAccessRecipientCensusResponseV1Schema.parse(response.json());
+                    },
+                });
+                const converted = await send(await build(null, directives));
+                expect(converted.statusCode, converted.body).toBe(200);
+                const target = await inventory();
+                expect(target.encryptionMode).toBe(toMode);
+                const [review] = target.items;
+                expect(review?.id).toBe(reviewId);
+                const stored = review?.reviewGraph?.handovers?.[0]?.content;
+                if (!stored) throw new Error('Review handover missing from converted inventory');
+                if (toMode === 'plain') {
+                    expect(stored).toEqual({ t: 'plain', v: note });
+                } else {
+                    expect(stored.t).toBe('encrypted');
+                    const key = await encryption.decryptEncryptionKey(review.dataEncryptionKey,
+                        { ...scope.scope, dataKeyPurpose: review.dataKeyPurpose ?? 'artifact', workClass: 'interactive' });
+                    if (!key) throw new Error('Expected the Review key to open');
+                    const artifactEncryption = new ArtifactEncryption(key);
+                    expect(await openReviewHandoverNoteContentV1({ content: stored, expected: note,
+                        open: async content => content.t === 'encrypted' ? artifactEncryption.decryptHeaderRaw(content.c) : null })).toEqual(note);
+                }
+            }
         } finally { await app.close(); }
     });
 

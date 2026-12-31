@@ -15,12 +15,14 @@ import { artifactAccessSqlPredicate, artifactTeamOwnerMembershipSqlPredicate, re
 import { artifactOrdinarySqlPredicate } from '@/app/artifacts/artifactClassification';
 import { ReviewCommentOperationError } from './comments/errors';
 import { FIRST_REVIEW_WORKFLOW_RUN, type ReviewAccessCapability, type ReviewDetailAdmission } from './reviewAccess';
-import { openRequestedReviewIdsSql, readAdmittedReviewNeedsYouInTx, readAdmittedReviewRoundVetoesInTx } from './reviewHumanService';
+import { openRequestedReviewIdsSql, openReviewContinuationSql, readAdmittedReviewNeedsYouInTx, readAdmittedReviewRoundVetoesInTx } from './reviewHumanService';
 import { REVIEW_TRIAGE_NEEDS_DECISION_STATUSES_V1, REVIEW_COMMENT_TERMINAL_DECISION_STATES_V1 } from '@happier-dev/protocol/reviews/reviewTriageStatus';
 import { ReviewFindingSeveritySchema, type ReviewFindingSeverity } from '@happier-dev/protocol/reviews/reviewFindingClassification';
 import { reviewRoundEvidenceKeyV1, type ReviewRoundEvidenceAddressV1, type ReviewListRequestV1, type ReviewListResponseV1, type ReviewHistoryRequestV1,
     type ReviewHistoryResponseV1, type ReviewWorkflowHistoryRequestV1, type ReviewWorkflowHistoryResponseV1,
     type ReviewSeenBeforeRequestV1, type ReviewSeenBeforeResponseV1, type ReviewListItemV1 } from '@happier-dev/protocol/reviews/reviewListV1';
+import { projectReviewHandoverFactV1 } from '@happier-dev/protocol/reviews/reviewHumanV1';
+import { TaskResourceAddressV1Schema } from '@happier-dev/protocol/todos/taskResourceV1';
 
 type CountRow = { reviewId: string; findingSeverity: string | null; total: number | bigint; needsDecision: number | bigint };
 const VALID_FINDING_SEVERITIES: ReadonlySet<string> = new Set(ReviewFindingSeveritySchema.options);
@@ -70,6 +72,10 @@ type ReviewCandidateRow = {
     finishedAt: Date | string | number | bigint | null;
     sourceSessionId: string | null;
     sourceSessionSeq: number | bigint | null;
+    openContinuationAccountId: string | null;
+    handoverRecipientAccountId: string | null;
+    handover: unknown;
+    owningTask: unknown;
 };
 
 type ReviewReader = Readonly<{ actorAccountId: string; authentication?: SessionAccessAuthentication }>;
@@ -171,7 +177,8 @@ async function readReviewCandidatesInTx(tx: Tx, input: ReviewListRequestV1 & { a
     }
     const owned = sql`${accountId} = ${actorAccountId}`;
     const open = scope === undefined ? undefined : sql`${artifactId} IN (${openRequestedReviewIdsSql(actorAccountId)})`;
-    const ownedAttention = scope === 'needsYou' ? sql`(${open} OR ${finding})` : undefined;
+    const continuation = openReviewContinuationSql(actorAccountId);
+    const ownedAttention = scope === 'needsYou' ? sql`(${open} OR ${finding} OR ${continuation})` : undefined;
     const sharedAttention = scope === 'needsYou' ? (() => {
         // Any live Edit/Admin grant can contribute, independently of the selected Team bucket.
         // Admission below still qualifies Team credentials and decides the row's actual attention;
@@ -180,7 +187,7 @@ async function readReviewCandidatesInTx(tx: Tx, input: ReviewListRequestV1 & { a
             resourceIdColumn: 'artifactId', minimumAccess: 'edit' });
         const folderEdit = artifactFolderAccessSqlPredicate(actorAccountId, undefined, 'edit');
         const accountOwnerInTeamScope = team === null ? prismaRuntime.empty : sql`${owned} OR`;
-        return sql`(${open} OR ((${accountOwnerInTeamScope} ${artifactTeamOwnerMembershipSqlPredicate(actorAccountId, true)} OR ${artifactId} IN (${editable}) OR ${folderEdit}) AND ${finding}))`;
+        return sql`(${open} OR ${continuation} OR ((${accountOwnerInTeamScope} ${artifactTeamOwnerMembershipSqlPredicate(actorAccountId, true)} OR ${artifactId} IN (${editable}) OR ${folderEdit}) AND ${finding}))`;
     })() : undefined;
     const myWork = scope === 'myWork' ? open : undefined;
     const take = limit + 1;
@@ -197,7 +204,10 @@ async function readReviewCandidatesInTx(tx: Tx, input: ReviewListRequestV1 & { a
                 ${col('m', 'subjectKind')} AS ${name('subjectKind')}, ${col('m', 'sourceKind')} AS ${name('sourceKind')},
                 ${col('m', 'state')} AS ${name('state')}, ${col('m', 'currentRoundOrdinal')} AS ${name('currentRoundOrdinal')},
                 ${col('m', 'startedAt')} AS ${name('startedAt')}, ${col('m', 'finishedAt')} AS ${name('finishedAt')},
-                ${col('m', 'sourceSessionId')} AS ${name('sourceSessionId')}, ${col('m', 'sourceSessionSeq')} AS ${name('sourceSessionSeq')}
+                ${col('m', 'sourceSessionId')} AS ${name('sourceSessionId')}, ${col('m', 'sourceSessionSeq')} AS ${name('sourceSessionSeq')},
+                ${col('m', 'handoverRecipientAccountId')} AS ${name('handoverRecipientAccountId')}, ${col('m', 'handover')} AS ${name('handover')},
+                ${col('m', 'owningTask')} AS ${name('owningTask')},
+                CASE WHEN ${continuation} THEN ${col('m', 'handoverRecipientAccountId')} END AS ${name('openContinuationAccountId')}
             FROM ${artifact} a JOIN ${name('ReviewMetadata')} m ON ${col('m', 'artifactId')} = ${artifactId}
             WHERE ${runtime.join([...common, ...where], ' AND ')}
             ORDER BY ${updatedAt} DESC, ${artifactId} DESC LIMIT ${take}`;
@@ -270,6 +280,10 @@ export async function listReviewsInTx(tx: Tx, input: ReviewListRequestV1 & Revie
         finishedAt: row.finishedAt,
         sourceSessionId: row.sourceSessionId,
         sourceSessionSeq: row.sourceSessionSeq === null ? null : Number(row.sourceSessionSeq),
+        openContinuationAccountId: row.openContinuationAccountId,
+        handoverRecipientAccountId: row.handoverRecipientAccountId,
+        handover: row.handover,
+        owningTask: row.owningTask,
     }));
     const page = rows.slice(0, parsed.limit);
     if (page.length === 0) return { items: [], cursor: null };
@@ -304,18 +318,23 @@ export async function listReviewsInTx(tx: Tx, input: ReviewListRequestV1 & Revie
             return access ? [{ ...access, reviewId: row.reviewId }] : [];
         }),
         facts: new Map(page.map(row => [row.reviewId, { currentRoundOrdinal: row.currentRoundOrdinal,
-            pendingDecisionCount: byId.get(row.reviewId)?.needsDecision ?? 0 }])),
+            pendingDecisionCount: byId.get(row.reviewId)?.needsDecision ?? 0,
+            continuationRequested: row.openContinuationAccountId !== null }])),
     });
     const last = page.at(-1);
     const items: ReviewListResponseV1['items'] = page.flatMap(row => {
         const rowNeedsYou = needsYou.get(row.reviewId);
+        const handoverFact = projectReviewHandoverFactV1({ handoverRecipientAccountId: row.handoverRecipientAccountId,
+            handover: row.handover, readerAccountId: actorAccountId });
         if (!rowNeedsYou || (parsed.scope === 'needsYou' && !rowNeedsYou.needsYou)) return [];
         const currentRoundWorkflowRunId = laterRoundWorkflowRuns.get(row.reviewId);
+        const owningTask = TaskResourceAddressV1Schema.safeParse(row.owningTask);
         return [{
             projectSourceId: row.projectSourceId,
             workflowId: row.workflowId,
             workflowRunId: firstWorkflowRuns.get(row.reviewId) ?? null,
             ...(currentRoundWorkflowRunId === undefined ? {} : { currentRoundWorkflowRunId }),
+            ...(owningTask.success ? { owningTask: owningTask.data } : {}),
             sourceSessionId: row.sourceSessionId,
             sourceSessionSeq: row.sourceSessionSeq,
             subjectKind: row.subjectKind as ReviewListItemV1['subjectKind'],
@@ -329,6 +348,7 @@ export async function listReviewsInTx(tx: Tx, input: ReviewListRequestV1 & Revie
             updatedAt: millis(row.updatedAt),
             counts: byId.get(row.reviewId) ?? { total: 0, needsDecision: 0 },
             needsYou: rowNeedsYou,
+            ...(handoverFact === undefined ? {} : { handover: handoverFact }),
         }];
     });
     if (parsed.includeRoundEvidence && items.length) {
@@ -373,12 +393,16 @@ export async function listReviewsInTx(tx: Tx, input: ReviewListRequestV1 & Revie
 }
 
 /** Project detail from this read snapshot's admitted Review and counts. */
-export function projectAdmittedReviewDetail({ reviewId, detail }: ReviewDetailAdmission, counts: ReviewCounts): ReviewListItemV1 {
+export function projectAdmittedReviewDetail({ reviewId, detail }: ReviewDetailAdmission, counts: ReviewCounts, readerAccountId?: string): ReviewListItemV1 {
     const { artifactId: _artifactId, ...metadata } = detail.metadata;
+    const owningTask = TaskResourceAddressV1Schema.safeParse(metadata.owningTask);
+    const handover = projectReviewHandoverFactV1({ handoverRecipientAccountId: metadata.handoverRecipientAccountId,
+        handover: metadata.handover, readerAccountId: readerAccountId ?? '' });
     return {
         projectSourceId: metadata.projectSourceId,
         workflowId: metadata.workflowId,
         workflowRunId: metadata.workflowRuns[0]?.runId ?? null,
+        ...(owningTask.success ? { owningTask: owningTask.data } : {}),
         sourceSessionId: metadata.sourceSessionId,
         sourceSessionSeq: metadata.sourceSessionSeq,
         subjectKind: metadata.subjectKind as ReviewListItemV1['subjectKind'],
@@ -391,6 +415,7 @@ export function projectAdmittedReviewDetail({ reviewId, detail }: ReviewDetailAd
         startedAt: millis(metadata.startedAt),
         finishedAt: metadata.finishedAt === null ? null : millis(metadata.finishedAt),
         counts,
+        ...(handover === undefined ? {} : { handover }),
     };
 }
 

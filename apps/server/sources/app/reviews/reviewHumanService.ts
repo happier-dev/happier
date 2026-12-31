@@ -56,7 +56,7 @@ function groupByReview<T extends { reviewId: string }>(rows: readonly T[]): Read
     return result;
 }
 
-type AdmittedReviewAttentionFact = Readonly<{ currentRoundOrdinal: number; pendingDecisionCount: number }>;
+type AdmittedReviewAttentionFact = Readonly<{ currentRoundOrdinal: number; pendingDecisionCount: number; continuationRequested?: boolean }>;
 type HumanReadInput = Readonly<{
     actorAccountId: string;
     reviews: readonly ReviewAccessCapability[];
@@ -76,6 +76,17 @@ function requestIsOpenSql() {
         JOIN ${name('ReviewVerdict')} v ON v.${review} = r.${review}
            AND v.${round} = r.${round} AND v.${account} = eligible.${account}
         WHERE eligible.${name('requestId')} = r.id
+    )`;
+}
+
+/** Metadata alias m has an open continuation until this recipient answers the current round. */
+export function openReviewContinuationSql(actorAccountId: string) {
+    const { sql, identifier: name } = storageSql();
+    const account = name('accountId');
+    const recipient = name('handoverRecipientAccountId');
+    return sql.sql`m.${recipient} = ${actorAccountId} AND NOT EXISTS (
+        SELECT 1 FROM ${name('ReviewVerdict')} v WHERE v.${name('reviewId')} = m.${name('artifactId')}
+            AND v.${name('roundOrdinal')} = m.${name('currentRoundOrdinal')} AND v.${account} = m.${recipient}
     )`;
 }
 
@@ -168,10 +179,10 @@ async function readHumanRowsInTx(tx: Tx, input: HumanReadInput, round?: Admitted
             : undefined;
         const knownMetadataRows = accesses.flatMap(access => {
             const round = knownRoundOf(access);
-            return round === undefined ? [] : [{ artifactId: access.reviewId, currentRoundOrdinal: round }];
+            return round === undefined ? [] : [{ artifactId: access.reviewId, currentRoundOrdinal: round, handoverRecipientAccountId: access.handoverRecipientAccountId }];
         });
         const fetchedMetadataRows = missingMetadataIds.length > 0
-            ? await tx.reviewMetadata.findMany({ where: { artifactId: { in: missingMetadataIds } }, select: { artifactId: true, currentRoundOrdinal: true } })
+            ? await tx.reviewMetadata.findMany({ where: { artifactId: { in: missingMetadataIds } }, select: { artifactId: true, currentRoundOrdinal: true, handoverRecipientAccountId: true } })
             : [];
         const requestRows = await tx.reviewRequestedReviewer.findMany({
             where: currentRounds === undefined
@@ -200,6 +211,7 @@ async function readHumanRowsInTx(tx: Tx, input: HumanReadInput, round?: Admitted
                 roundOrdinal: metadata.currentRoundOrdinal,
                 historical: round?.historical === true,
                 pendingDecisionCount,
+                continuationRequested: metadata.handoverRecipientAccountId === input.actorAccountId,
                 audience: new Set(audiences.get(access.reviewId) ?? []),
                 requestRows: requestsById.get(access.reviewId) ?? [], verdictRows: verdictsById.get(access.reviewId) ?? [] }));
         }
@@ -208,7 +220,7 @@ async function readHumanRowsInTx(tx: Tx, input: HumanReadInput, round?: Admitted
 }
 
 async function projectHumanRows(tx: Tx, input: Readonly<{
-    actorAccountId: string; access: ReviewAccessCapability; roundOrdinal: number; historical?: boolean; pendingDecisionCount: number;
+    actorAccountId: string; access: ReviewAccessCapability; roundOrdinal: number; historical?: boolean; pendingDecisionCount: number; continuationRequested?: boolean;
     audience: ReadonlySet<string>;
     requestRows: readonly Readonly<{ id: string; roundOrdinal: number; principal: unknown; required: boolean;
         eligibleAccounts: readonly Readonly<{ accountId: string }>[] }>[];
@@ -254,6 +266,8 @@ async function projectHumanRows(tx: Tx, input: Readonly<{
         roundOrdinal: input.roundOrdinal, canRead: true,
         canDecide: !input.historical && hasResourceAccessLevelV1(input.access.level, 'edit'),
         pendingDecisionCount: input.pendingDecisionCount,
+        continuationRequested: input.continuationRequested === true && !input.historical
+            && !verdicts.some(verdict => verdict.accountId === input.actorAccountId && verdict.roundOrdinal === input.roundOrdinal),
         requestState: input.historical ? NO_CURRENT_REQUEST : requestState });
     return { requests, verdicts, needsYou };
 }
@@ -283,16 +297,26 @@ export async function readAdmittedReviewNeedsYouInTx(tx: Tx, input: HumanReadInp
     for (const accesses of portableQueryChunks({ values: input.reviews, bindingsPerValue: 1 })) {
         const metadataRows = input.facts === undefined
             ? await tx.reviewMetadata.findMany({ where: { artifactId: { in: accesses.map(access => access.reviewId) } },
-                select: { artifactId: true, currentRoundOrdinal: true } })
-            : accesses.map(access => ({ artifactId: access.reviewId, currentRoundOrdinal: input.facts!.get(access.reviewId)!.currentRoundOrdinal }));
+                select: { artifactId: true, currentRoundOrdinal: true, handoverRecipientAccountId: true } })
+            : accesses.map(access => ({ artifactId: access.reviewId, currentRoundOrdinal: input.facts!.get(access.reviewId)!.currentRoundOrdinal,
+                handoverRecipientAccountId: null as string | null }));
+        const handedOverIds = metadataRows.filter(row => row.handoverRecipientAccountId === input.actorAccountId).map(row => row.artifactId);
+        const { sql, identifier: name } = storageSql();
+        const openContinuations = handedOverIds.length ? new Set((await tx.$queryRaw<{ artifactId: string }[]>(sql.sql`
+            SELECT m.${name('artifactId')} FROM ${name('ReviewMetadata')} m
+            WHERE m.${name('artifactId')} IN (${sql.join(handedOverIds)}) AND ${openReviewContinuationSql(input.actorAccountId)}
+        `)).map(row => row.artifactId)) : undefined;
         const metadataById = new Map(metadataRows.map(row => [row.artifactId, row]));
         for (const access of accesses) {
             const metadata = metadataById.get(access.reviewId);
             if (!metadata) throw Object.assign(new Error('review_not_found'), { code: 'review_not_found' });
             const pendingDecisionCount = input.facts?.get(access.reviewId)?.pendingDecisionCount ?? counts?.get(access.reviewId)?.needsDecision ?? 0;
+            const continuationRequested = input.facts?.get(access.reviewId)?.continuationRequested === true
+                || openContinuations?.has(access.reviewId) === true;
             const known = input.currentRequests?.get(access.reviewId);
             result.set(access.reviewId, projectReviewNeedsYouV1({ reviewId: access.reviewId,
                 roundOrdinal: metadata.currentRoundOrdinal, canRead: true, canDecide: hasResourceAccessLevelV1(access.level, 'edit'), pendingDecisionCount,
+                continuationRequested,
                 requestState: known === undefined ? requestStates.get(access.reviewId) ?? NO_CURRENT_REQUEST
                     : { eligible: true, open: known, requiredOpen: false },
             }));
@@ -366,6 +390,7 @@ export async function setAdmittedReviewersInTx(tx: Tx, input: Readonly<{
         access: input.access,
         roundOrdinal: current.currentRoundOrdinal,
         pendingDecisionCount: counts.get(input.access.reviewId)?.needsDecision ?? 0,
+        continuationRequested: input.access.handoverRecipientAccountId === input.actorAccountId,
         audience: new Set(audience),
         requestRows: nextRequestRows,
         verdictRows,

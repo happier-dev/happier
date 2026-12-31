@@ -1,5 +1,5 @@
 import type { ApprovalProfileRulesChangeV1 } from '@happier-dev/protocol/artifacts/artifactMutationHttpV1';
-import type { ReviewMetadataWriteV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+import type { ReviewCreateMetadataV1, ReviewMetadataWriteV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { ReviewWorkflowLinkArtifactMutationV1Schema } from '@happier-dev/protocol/artifacts/artifactMutationHttpV1';
 import { createHash } from 'node:crypto';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
@@ -24,7 +24,7 @@ import type { ArtifactKindWriteBatchInputV1, ArtifactKindWriteBatchResponseV1 } 
 import type { ApprovalTranscriptVisualPublicationV1 } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
 
 export type ArtifactHttpMutationResult = Awaited<ReturnType<typeof createArtifactHttpMutation | typeof updateArtifactHttpMutation>>;
-export type ArtifactCreateHttpInput = Readonly<{ id: string; owner?: ArtifactOwnerV1; recipientKeyEnvelopes?: readonly ArtifactRecipientKeyEnvelopeInputV1[]; idScope?: ArtifactIdScopeV1; kind?: string; reviewMetadata?: ReviewMetadataWriteV1; header: string; body: string; dataEncryptionKey: string; provenance?: string | null; provenanceDataEncryptionKey?: string | null; expectedOwnerContentPublicKeyFingerprint?: string; blob?: ArtifactBlobWriteInput; memoryDecisionSource?: CoordinationMessageRefV1 } & Partial<ApprovalArtifactQueryHintsV1>>;
+export type ArtifactCreateHttpInput = Readonly<{ id: string; owner?: ArtifactOwnerV1; recipientKeyEnvelopes?: readonly ArtifactRecipientKeyEnvelopeInputV1[]; idScope?: ArtifactIdScopeV1; kind?: string; reviewMetadata?: ReviewCreateMetadataV1; header: string; body: string; dataEncryptionKey: string; provenance?: string | null; provenanceDataEncryptionKey?: string | null; expectedOwnerContentPublicKeyFingerprint?: string; blob?: ArtifactBlobWriteInput; memoryDecisionSource?: CoordinationMessageRefV1 } & Partial<ApprovalArtifactQueryHintsV1>>;
 export type ArtifactUpdateHttpInput = Readonly<{ updateOperationId?: string; transcriptVisualPublication?: ApprovalTranscriptVisualPublicationV1; kind?: string; reviewMetadata?: ReviewMetadataWriteV1; header?: string; expectedHeaderVersion?: number; body?: string; expectedBodyVersion?: number; expectedMetadataRevision?: import('@happier-dev/protocol/artifacts/artifactRevisionV1').ArtifactRevisionV1; provenance?: string | null; provenanceDataEncryptionKey?: string | null; expectedOwnerContentPublicKeyFingerprint?: string; blob?: ArtifactBlobWriteInput | null; memoryDecisionSource?: CoordinationMessageRefV1 } & Partial<ApprovalArtifactQueryHintsV1>>;
 
 export function readArtifactPrivateStorageHttpRefusal(error: unknown) {

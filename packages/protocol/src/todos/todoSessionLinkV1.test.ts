@@ -181,6 +181,16 @@ describe('stored Todo session linking', () => {
       ok: true, todo: { ask: { to: 'sam', by: 'nora', at: 4, accessBefore: 'view' } } });
   });
 
+  it('retains a Review handover reference in the existing Task Ask', () => {
+    const saved = TodoItemV1StoredSchema.parse({
+      id: 'task', title: 'Review task', done: false, createdAt: 1, updatedAt: 1,
+      ask: { to: 'recipient', by: 'owner', at: 2,
+        reviewHandover: { reviewId: 'review-1', roundOrdinal: 3, noteId: 'note-1' } },
+    });
+    expect(saved.ask).toEqual({ to: 'recipient', by: 'owner', at: 2,
+      reviewHandover: { reviewId: 'review-1', roundOrdinal: 3, noteId: 'note-1' } });
+  });
+
   it('hands over a running Task without changing Responsible until the recipient takes it', () => {
     const running = createTodoItemV1({ id: 'task', title: 'Task', owner: 'nora', state: 'started' }, 1);
     const opened = changeTodoAskV1(running, { ask: 'sam' }, 'nora', 2);

@@ -79,7 +79,7 @@ export async function readAdmittedReviewGetInTx(tx: Tx, input: Readonly<{
             currentRoundOrdinal,
             pendingDecisionCount: countsById.get(access.reviewId)?.needsDecision ?? 0,
         } });
-    const review = projectAdmittedReviewDetail(access, countsById.get(access.reviewId) ?? { total: 0, needsDecision: 0 });
+    const review = projectAdmittedReviewDetail(access, countsById.get(access.reviewId) ?? { total: 0, needsDecision: 0 }, input.actorAccountId);
     const findings = input.includeFindings ? await readAdmittedReviewFindingsInTx(tx, access) : undefined;
     const detail = { review, human, ...(findings === undefined ? {} : { reviewFindings: findings }) };
     if (deferContentBody) {

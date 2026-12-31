@@ -25,6 +25,7 @@ import { ExternalActionTargetV1Schema } from '../actions/externalActionTargetV1.
 import { ScmComparisonCaptureInputSchema } from '../scm/diffSummary.js';
 import { ReviewEngineIdSchema, type ReviewEngineId } from './reviewKindsV1.js';
 import type { ReviewRoundBindingV1 } from './reviewRoundAddressV1.js';
+import { TaskResourceAddressV1Schema } from '../todos/taskResourceAddressV1.js';
 import { normalizeReviewTryItStepAddressV1, projectReviewTryItExpectationsV1, retriedReviewTryItExpectationsV1,
   type ReviewTryItReportV1, type ReviewTryItRetryV1 } from './reviewTryItV1.js';
 export { ReviewRoundBindingV1Schema } from './reviewRoundAddressV1.js';
@@ -63,6 +64,8 @@ export const ReviewMetadataV1Schema = z.strictObject({
    * message seq at round start, so later turns are not covered by this round. */
   sourceSessionId: z.optional(z.nullable(z.string())),
   sourceSessionSeq: z.optional(z.nullable(z.number().check(z.int(), z.minimum(0)))),
+  /** Address only. Opening a missing Task never gates the Review read. */
+  owningTask: z.optional(z.nullable(TaskResourceAddressV1Schema)),
 });
 export type ReviewMetadataV1 = z.infer<typeof ReviewMetadataV1Schema>;
 
@@ -83,6 +86,7 @@ export const ReviewRoundSettlementMetadataV1Schema = z.strictObject({
   state: z.enum(['completed', 'partial', 'failed', 'cancelled']), finishedAt: z.number(),
 });
 const { workflowRunId: _workflowRunId, sourceSessionId: _sourceSessionId, sourceSessionSeq: _sourceSessionSeq,
+  owningTask: _owningTask,
   ...reviewRoundStartIdentityShape } = ReviewMetadataV1Schema.shape;
 /** The writer names the run and source Session; only the server reads the Session's position. */
 const reviewRoundStartShape = { ...reviewRoundStartIdentityShape,
@@ -90,11 +94,19 @@ const reviewRoundStartShape = { ...reviewRoundStartIdentityShape,
   composedWorkflowRunId: z.optional(z.string().check(z.minLength(1))),
   sourceSessionId: z.optional(z.string().check(z.minLength(1))),
   originRunId: z.optional(z.string().check(z.trim(), z.minLength(1))) };
+const reviewRoundRunningShape = { ...reviewRoundStartShape, state: z.literal('running'), finishedAt: z.null() };
+const reviewRoundCompletedShape = { ...reviewRoundStartShape, state: z.literal('completed'), finishedAt: z.number() };
 export const ReviewRoundStartMetadataV1Schema = z.union([
-  z.strictObject({ ...reviewRoundStartShape, state: z.literal('running'), finishedAt: z.null() }),
-  z.strictObject({ ...reviewRoundStartShape, state: z.literal('completed'), finishedAt: z.number() }),
+  z.strictObject(reviewRoundRunningShape),
+  z.strictObject(reviewRoundCompletedShape),
 ]);
 export type ReviewRoundStartMetadataV1 = z.infer<typeof ReviewRoundStartMetadataV1Schema>;
+/** A Task address is admitted on creation and retained across subsequent rounds. */
+export const ReviewCreateMetadataV1Schema = z.union([
+  z.strictObject({ ...reviewRoundRunningShape, owningTask: z.optional(TaskResourceAddressV1Schema) }),
+  z.strictObject({ ...reviewRoundCompletedShape, owningTask: z.optional(TaskResourceAddressV1Schema) }),
+]);
+export type ReviewCreateMetadataV1 = z.infer<typeof ReviewCreateMetadataV1Schema>;
 /** Explicit non-content mutation projection; settlement cannot overwrite source identity. */
 export const ReviewMetadataWriteV1Schema = z.union([ReviewRoundStartMetadataV1Schema, ReviewRoundSettlementMetadataV1Schema]);
 export type ReviewMetadataWriteV1 = z.infer<typeof ReviewMetadataWriteV1Schema>;

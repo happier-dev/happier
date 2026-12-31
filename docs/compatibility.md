@@ -1,5 +1,11 @@
 # Compatibility and version skew
 
+## Review handover readers (unreleased 0.3)
+
+Update Home and the App together before giving a Review or giving a Task that carries a Review.
+Older strict readers reject Review list and detail handover fields and the Review reference inside Task Ask content.
+Only a Task Give that carries a Review sends the replaced Account id, in the Task mutation; an older Home refuses it. Task Inbox notices retain their existing shape.
+
 ## Crew starts with a missing folder (unreleased 0.3)
 
 Crew Session and Subagent start refusals reuse `invalid_parameters` with

@@ -4689,6 +4689,11 @@ model ReviewMetadata {
     sourceSessionSeq Int?
     /// Run whose comparison the person opened to start this Review; set only at creation.
     originRunId String?
+    /// Optional person handover state for the current Review round. Review content remains in the protected artifact body.
+    handoverRecipientAccountId String?
+    handover Json?
+    /// Task address locator used to route handover actions. This grants no Task access.
+    owningTask Json?
 
     @@index([projectSourceId, state, artifactId])
     @@index([workflowId, startedAt, artifactId])
@@ -4697,6 +4702,7 @@ model ReviewMetadata {
     @@index([workflowRunId])
     @@index([sourceSessionId, state, startedAt, artifactId])
     @@index([originRunId])
+    @@index([handoverRecipientAccountId])
 }
 
 /// A server-readable reverse link for an admitted Workflow Run on a Review round.

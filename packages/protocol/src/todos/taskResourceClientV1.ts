@@ -102,7 +102,11 @@ function isUnknownRoute(status: number, body: unknown, method: string, path: str
 export function projectTaskResourceAskEventV1(previous: TodoItemV1['ask'], next: TodoItemV1['ask']): TaskResourceAskEventV1 | undefined {
   if (!next) return previous && !previous.answer ? { kind: 'taken_back', accountId: previous.to } : undefined;
   if (!previous || next.to !== previous.to || next.by !== previous.by || next.at !== previous.at) {
-    return next.answer ? undefined : { kind: 'asked', accountId: next.to };
+    return next.answer ? undefined : { kind: 'asked', accountId: next.to,
+      // Only a Give that carries a Review names whom it replaces; the ordinary Give keeps its request.
+      ...(previous && !previous.answer && previous.to !== next.to && (previous.reviewHandover || next.reviewHandover)
+        ? { replacesAccountId: previous.to } : {}),
+    };
   }
   if (!previous.answer && next.answer) return { kind: next.answer, accountId: next.by };
   return undefined;

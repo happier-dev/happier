@@ -40,6 +40,7 @@ import { pendingAccountErasureKeys, pendingAdminErasurePrefix, pendingSelfErasur
 import { enqueueEndingTeamBillingInTx } from '@/app/billing/teamBillingCancellation';
 import { deleteErasedAccountMachinesInTx, deleteErasedAccountRows, type StoppedErasure } from '@/app/account/erasure/deleteErasedAccountRows';
 import { eraseRetainedAccountContentInTx } from '@/app/account/erasure/eraseRetainedAccountContent';
+import { eraseReviewHandoversForAccountInTx } from '@/app/reviews/reviewHandoverErasure';
 import { withdrawErasedAccountAccessInTx } from '@/app/account/erasure/withdrawErasedAccountAccess';
 import { eraseSessionRetentionNoticeInTx } from '@/app/retention/sessionRetentionNoticeDelivery';
 import { anonymizeAccountDailyCostsInTx } from '@/app/economics/operatorCosts';
@@ -1504,6 +1505,7 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
                 WHERE ${identifier("contentWriterAccountId")} = ${deletedAccountId}`);
             await eraseRetainedBuildAudienceInTx(publicationTx, { kind: 'account', accountId: deletedAccountId });
             await deleteErasedAccountRunsInTx(publicationTx, deletedAccountId);
+            await eraseReviewHandoversForAccountInTx(publicationTx, deletedAccountId);
             const teamIds = (await publicationTx.teamMembership.findMany({ where: { accountId: deletedAccountId }, select: { teamId: true } }))
                 .map(({ teamId }) => teamId);
             await publicationTx.artifactRevisionAcceptance.updateMany({

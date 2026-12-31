@@ -36,6 +36,13 @@ export const ArtifactReviewGraphAccountEncryptionMigrationV1Schema = lazyZodSche
     ...z.omit(ReviewVerdictContentV1Schema, { body: true }).shape,
     content: z.nullable(StoredJsonContentEnvelopeSchema),
   })),
+  handovers: z.optional(z.array(z.strictObject({
+    reviewId: z.string().check(z.minLength(1)),
+    roundOrdinal: z.number().check(z.int(), z.minimum(1)),
+    fromAccountId: z.string().check(z.minLength(1)),
+    toAccountId: z.string().check(z.minLength(1)),
+    content: StoredJsonContentEnvelopeSchema,
+  }))),
 }));
 export type ArtifactReviewGraphAccountEncryptionMigrationV1 = z.infer<typeof ArtifactReviewGraphAccountEncryptionMigrationV1Schema>;
 export const ArtifactReviewGraphAccountEncryptionMigrationReplacementV1Schema = z.strictObject({

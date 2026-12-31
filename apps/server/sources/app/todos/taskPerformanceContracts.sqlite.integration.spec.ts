@@ -144,12 +144,32 @@ describe('Task server performance cost contracts (R2-BE-1, R2-BE-2, R2-BE-3)', (
             expect((await edit(recipient, 7, { kind: 'not_now', accountId: owner.id })).json()).toMatchObject({ version: 8 });
             expect(await notices(person.id)).toHaveLength(0);
             expect(await notices(owner.id)).toHaveLength(2);
-            expect((await edit(actor, 8, asked)).json()).toMatchObject({ version: 9 });
+            expect(await action(owner.id, 'tasks.internal.edit', { expectedVersion: 8, ask: { ask: person.id } }))
+                .toMatchObject({ status: 'applied', todo: { version: 9, ask: { to: person.id } } });
             expect((await grant('view')).statusCode).toBe(200);
             expect((await edit(recipient, 9, { kind: 'taken', accountId: owner.id })).statusCode).toBe(404);
             expect(await notices(person.id)).toHaveLength(1);
-            expect((await edit(actor, 9, { kind: 'taken_back', accountId: person.id })).json()).toMatchObject({ version: 10 });
+            const moved = await action(owner.id, 'tasks.internal.edit', { expectedVersion: 9,
+                ask: { ask: editor.id, reviewHandover: { reviewId: randomUUID(), roundOrdinal: 1 } } });
+            expect(moved).toMatchObject({ status: 'applied', todo: { version: 10, ask: { to: editor.id } } });
             expect(await notices(person.id)).toHaveLength(0);
+            const [editorNotice] = await notices(editor.id);
+            expect(editorNotice).toBeDefined();
+            const movedNotice = await app.inject({ method: 'GET', url: `/v1/artifacts/${editorNotice!.id}`,
+                headers: { 'x-test-user-id': editor.id } });
+            expect(movedNotice.statusCode, movedNotice.body).toBe(200);
+            const movedHeader = decodePlainArtifactStoredContent(movedNotice.json().header);
+            expect(movedHeader).toMatchObject({ source: { topic: 'task_ask', event: 'asked', actorAccountId: owner.id } });
+            expect(movedHeader).not.toHaveProperty('source.replacesAccountId');
+            expect((await edit(actor, 10, { kind: 'taken_back', accountId: editor.id })).json()).toMatchObject({ version: 11 });
+            expect(await notices(editor.id)).toHaveLength(0);
+            // The ordinary Give moves without a Review and names nobody it replaces.
+            expect((await grant('edit')).statusCode).toBe(200);
+            expect(await action(owner.id, 'tasks.internal.edit', { expectedVersion: 11, ask: { ask: editor.id } }))
+                .toMatchObject({ status: 'applied', todo: { version: 12 } });
+            expect(await action(owner.id, 'tasks.internal.edit', { expectedVersion: 12, ask: { ask: person.id } }))
+                .toMatchObject({ status: 'applied', todo: { version: 13, ask: { to: person.id } } });
+            expect(await notices(person.id)).toHaveLength(1);
             expect(await notices(owner.id)).toHaveLength(2);
         });
     });

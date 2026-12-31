@@ -14,6 +14,7 @@ import { DiscussionAddressV1Schema } from '../discussions/references.js';
 import { WorkSpendingLimitV1Schema } from '../usage/workSpendingLimitV1.js';
 import { digestTodoWorkerSessionIdV1 } from './todoWorkerSessionDigestV1.js';
 import { SessionAcceptanceActorV1ProtocolSchema, WorkflowRunAcceptanceActorV1ProtocolSchema, type NonPersonAcceptanceActorV1 } from './acceptanceActorV1.js';
+import { ReviewHandoverTaskReferenceV1Schema, type ReviewHandoverTaskReferenceV1 } from '../reviews/reviewHumanV1.js';
 
 export * from './todoLabelColoursV1.js';
 export { digestTodoWorkerSessionIdV1 };
@@ -27,7 +28,8 @@ export type TodoStateV1 = z.infer<typeof TodoStateV1Schema>;
 const taskIdentity = defineProtocolString({ minLength: 1 });
 const askAccount = z.string().check(z.minLength(1));
 export const TodoAskChangeV1Schema = lazyZodSchema(() => z.union([
-  z.strictObject({ ask: askAccount, accessBefore: z.optional(z.enum(['none', 'view'])) }), z.enum(['take', 'not_now', 'take_back']),
+  z.strictObject({ ask: askAccount, accessBefore: z.optional(z.enum(['none', 'view'])),
+    reviewHandover: z.optional(ReviewHandoverTaskReferenceV1Schema) }), z.enum(['take', 'not_now', 'take_back']),
 ]));
 export type TodoAskChangeV1 = z.infer<typeof TodoAskChangeV1Schema>;
 export const TodoClaimAttemptBindingV1ProtocolSchema = defineProtocolObject({
@@ -187,7 +189,8 @@ const taskFields = {
 const TodoItemBodyV1Schema = lazyZodSchema(() => z.strictObject({
   ask: z.optional(z.strictObject({ to: askAccount, by: askAccount, at: z.number(),
     accessBefore: z.optional(z.enum(['none', 'view'])),
-    answer: z.optional(z.enum(['taken', 'not_now'])), answeredAt: z.optional(z.number()) })),
+    answer: z.optional(z.enum(['taken', 'not_now'])), answeredAt: z.optional(z.number()),
+    reviewHandover: z.optional(ReviewHandoverTaskReferenceV1Schema) })),
   id: z.string().check(z.minLength(1)), title: z.string(), done: z.boolean(), createdAt: z.number(), updatedAt: z.number(),
   completedAt: z.optional(z.number()), completedBy: z.optional(asProtocolZod(taskCompletionActor)),
   linkedSessions: z.optional(z.record(z.string(), linkedSession)),
@@ -728,7 +731,7 @@ function responsibleFromInput(assignee: TodoItemPatchV1['assignee'], owner: Todo
 export function changeTodoAskV1(todo: TodoItemV1, change: TodoAskChangeV1, accountId: string, now: number):
   { ok: true; todo: TodoItemV1 } | { ok: false; reason: 'task_ask_not_open' | 'task_ask_not_recipient' | 'task_ask_not_asker' } {
   if (typeof change === 'object') {
-    return { ok: true, todo: openTodoAsk(todo, change.ask, accountId, now, change.accessBefore) };
+    return { ok: true, todo: openTodoAsk(todo, change.ask, accountId, now, change.accessBefore, change.reviewHandover) };
   }
   const ask = todo.ask;
   if (!ask || (ask.answer !== undefined && !(change === 'take_back' && ask.answer === 'not_now'))) return { ok: false, reason: 'task_ask_not_open' };
@@ -752,8 +755,10 @@ export function changeTodoAskV1(todo: TodoItemV1, change: TodoAskChangeV1, accou
 
 /** Asking the same person again keeps what they could open before the first question. */
 function openTodoAsk(todo: TodoItemV1, to: string, by: string, at: number,
-  accessBefore = todo.ask?.by === by && todo.ask.to === to ? todo.ask.accessBefore : undefined): TodoItemV1 {
-  return { ...todo, ask: { to, by, at, ...(accessBefore === undefined ? {} : { accessBefore }) }, updatedAt: at };
+  accessBefore = todo.ask?.by === by && todo.ask.to === to ? todo.ask.accessBefore : undefined,
+  reviewHandover?: ReviewHandoverTaskReferenceV1): TodoItemV1 {
+  return { ...todo, ask: { to, by, at, ...(accessBefore === undefined ? {} : { accessBefore }),
+    ...(reviewHandover === undefined ? {} : { reviewHandover }) }, updatedAt: at };
 }
 
 function updateAskForResponsibleChange(todo: TodoItemV1, previousOwner: string | undefined, accountId: string | undefined, now: number) {

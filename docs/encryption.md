@@ -1810,6 +1810,10 @@ Undoing a computer replacement requires the retired computer's stored content to
 Account's current encryption mode. If an intervening conversion left the retired record in
 its old mode, the server keeps it retired and the person connects the computer again.
 
+## Review handover metadata
+
+A Review handover keeps its recipient Account id, giver Account id, round ordinal, and optional owning Task address in the server-readable Review metadata row. Home may read and project those routing facts for an admitted Review even when the owning Account uses E2EE. The handover note is bound to the Review, round, giver and recipient, then sealed with the Review's own content key. During an Account encryption-mode transition, the existing Review conversion carries the sealed note in both directions. Home returns the sealed note only to the admitted recipient, whose App opens it. Other admitted readers may see that the Review was handed over and its routing facts, but never the note.
+
 ## Implementation references
 - Client crypto: `apps/cli/src/api/encryption.ts`
 - Session message format: `apps/cli/src/api/types.ts`
