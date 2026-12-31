@@ -1625,11 +1625,9 @@ export function useSessionListReachabilityRenderablesForItems(
 const emptySessionListRowRenderablesByKey =
   new Map<string, SessionListRenderableSession>() as ReadonlyMap<string, SessionListRenderableSession>;
 
-export function useSessionListRowRenderablesForItems(
+function useSessionListRowItemsSubscriptionSetup(
   items: ReadonlyArray<SessionListIndexItem> | null | undefined,
-  /** A list surface's data demand: while off, the rows keep the renderables they last showed. */
-  gate: ActiveSignal = ALWAYS_ACTIVE,
-): ReadonlyMap<string, SessionListRenderableSession> {
+) {
   const profileGeneration = useServerProfilesGeneration();
   const resolveScopeId = React.useMemo(() => captureServerProfileScopeResolver(), [profileGeneration]);
   const previousItemKeys = React.useRef<SessionListReachabilityItemKey[]>(emptyArray as SessionListReachabilityItemKey[]);
@@ -1690,6 +1688,34 @@ export function useSessionListRowRenderablesForItems(
     const leaveHeldReviews = actionOperationStore.subscribe(listener);
     return () => { leaveRows(); leaveHeldReviews(); };
   }, [subscriptionPaths]);
+
+  return { resolveScopeId, itemKeys, projectors, store, subscribeRows };
+}
+
+function projectSessionListRowItemFromState(
+  state: StorageState,
+  itemKey: SessionListReachabilityItemKey,
+  projector: ReturnType<typeof createSessionListRowRenderableProjector>,
+  resolveScopeId: ReturnType<typeof captureServerProfileScopeResolver>,
+): SessionListRenderableSession | null {
+  const row = readSessionListRowForServerId(
+    state.sessionListRowsByServerId,
+    itemKey.serverId,
+    itemKey.sessionId,
+    resolveScopeId,
+  );
+  return projectSessionArchiveRow(
+    projectSessionOpenApprovalRow(projector(row), readSessionOpenApproval(state, itemKey, resolveScopeId)),
+    readSessionArchivePending(state, { serverId: itemKey.serverId, sessionId: itemKey.sessionId }, resolveScopeId),
+  );
+}
+
+export function useSessionListRowRenderablesForItems(
+  items: ReadonlyArray<SessionListIndexItem> | null | undefined,
+  /** A list surface's data demand: while off, the rows keep the renderables they last showed. */
+  gate: ActiveSignal = ALWAYS_ACTIVE,
+): ReadonlyMap<string, SessionListRenderableSession> {
+  const { resolveScopeId, itemKeys, projectors, store, subscribeRows } = useSessionListRowItemsSubscriptionSetup(items);
   const previousMap = React.useRef(emptySessionListRowRenderablesByKey);
   const select = React.useMemo(() => {
     let previousRows: StorageState['sessionListRowsByServerId'] | undefined;
@@ -1714,15 +1740,7 @@ export function useSessionListRowRenderablesForItems(
       previousOpenApprovals = openApprovals;
       const next = new Map<string, SessionListRenderableSession>();
       for (const itemKey of itemKeys) {
-        const row = readSessionListRowForServerId(
-          state.sessionListRowsByServerId,
-          itemKey.serverId,
-          itemKey.sessionId,
-          resolveScopeId,
-        );
-        const projected = projectSessionArchiveRow(projectSessionOpenApprovalRow(projectors.get(itemKey.key)!(row),
-          readSessionOpenApproval(state, itemKey, resolveScopeId)),
-          readSessionArchivePending(state, { serverId: itemKey.serverId, sessionId: itemKey.sessionId }, resolveScopeId));
+        const projected = projectSessionListRowItemFromState(state, itemKey, projectors.get(itemKey.key)!, resolveScopeId);
         if (!projected) continue;
         next.set(itemKey.key, projected);
       }
@@ -1734,6 +1752,150 @@ export function useSessionListRowRenderablesForItems(
     };
   }, [itemKeys, projectors, resolveScopeId]);
   return useActiveGatedExternalStore(gate, subscribeRows, () => select(store.getState()));
+}
+
+/**
+ * Delta-driven row projection for list-level derived facts (such as older-row screening).
+ * Consumes the store's canonical `sessionListRenderableDelta` so a heartbeat on an active
+ * session evaluates O(1) changed rows and preserves the snapshot reference when no fact changes.
+ */
+export function useSessionListRowProjectionForItems<TRowFact, TSnapshot>(
+  items: ReadonlyArray<SessionListIndexItem> | null | undefined,
+  options: Readonly<{
+    emptySnapshot: TSnapshot;
+    evaluateRow: (row: SessionListRenderableSession | null, nowMs: number) => TRowFact;
+    areRowFactsEqual: (previous: TRowFact, next: TRowFact) => boolean;
+    shouldReevaluateRow?: (fact: TRowFact, nowMs: number) => boolean;
+    shouldReevaluateSnapshot?: (snapshot: TSnapshot, nowMs: number) => boolean;
+    buildSnapshot: (
+      items: ReadonlyArray<SessionListIndexItem>,
+      factsByKey: ReadonlyMap<string, TRowFact>,
+      nowMs: number,
+    ) => TSnapshot;
+  }>,
+  gate: ActiveSignal = ALWAYS_ACTIVE,
+): Readonly<{
+  snapshot: TSnapshot;
+  readCurrentRow: (scopeKey: string) => SessionListRenderableSession | null;
+}> {
+  const { resolveScopeId, itemKeys, projectors, store, subscribeRows } = useSessionListRowItemsSubscriptionSetup(items);
+  const { emptySnapshot, evaluateRow, areRowFactsEqual, shouldReevaluateRow, shouldReevaluateSnapshot, buildSnapshot } = options;
+  const itemKeyByKey = React.useMemo(() => {
+    const map = new Map<string, SessionListReachabilityItemKey>();
+    for (const entry of itemKeys) map.set(entry.key, entry);
+    return map;
+  }, [itemKeys]);
+  const itemKeysBySessionId = React.useMemo(() => {
+    const map = new Map<string, SessionListReachabilityItemKey[]>();
+    for (const entry of itemKeys) {
+      let list = map.get(entry.sessionId);
+      if (!list) {
+        list = [];
+        map.set(entry.sessionId, list);
+      }
+      list.push(entry);
+    }
+    return map;
+  }, [itemKeys]);
+  const select = React.useMemo(() => {
+    let previousRows: StorageState['sessionListRowsByServerId'] | undefined;
+    let previousArchiveOperations: StorageState['sessionArchiveOperations'] | undefined;
+    let previousOpenApprovals: readonly SessionOpenApproval[] | undefined;
+    let previousRevision: number | null = null;
+    let previousSnapshot: TSnapshot | undefined;
+    const projectedRowByKey = new Map<string, SessionListRenderableSession | null>();
+    const factByKey = new Map<string, TRowFact>();
+
+    const updateEntry = (state: StorageState, itemKey: SessionListReachabilityItemKey, nowMs: number): boolean => {
+      const nextRow = projectSessionListRowItemFromState(state, itemKey, projectors.get(itemKey.key)!, resolveScopeId);
+      const hasPrev = factByKey.has(itemKey.key);
+      const prevRow = projectedRowByKey.get(itemKey.key);
+      const prevFact = factByKey.get(itemKey.key);
+      if (hasPrev && prevRow === nextRow && !(shouldReevaluateRow && shouldReevaluateRow(prevFact as TRowFact, nowMs))) {
+        return false;
+      }
+      projectedRowByKey.set(itemKey.key, nextRow);
+      const nextFact = evaluateRow(nextRow, nowMs);
+      factByKey.set(itemKey.key, nextFact);
+      return !hasPrev || !areRowFactsEqual(prevFact as TRowFact, nextFact);
+    };
+
+    return (state: StorageState): TSnapshot => {
+      if (!items || itemKeys.length === 0) {
+        previousRows = state.sessionListRowsByServerId;
+        previousArchiveOperations = state.sessionArchiveOperations;
+        previousOpenApprovals = readSessionOpenApprovals(state);
+        previousRevision = state.sessionListRenderableDelta?.revision ?? null;
+        previousSnapshot = emptySnapshot;
+        return emptySnapshot;
+      }
+      const openApprovals = readSessionOpenApprovals(state);
+      const nowMs = Date.now();
+      const snapshotNeedsRefresh = previousSnapshot === undefined
+        || (shouldReevaluateSnapshot ? shouldReevaluateSnapshot(previousSnapshot, nowMs) : false);
+      if (!snapshotNeedsRefresh
+        && previousSnapshot !== undefined
+        && previousRows === state.sessionListRowsByServerId
+        && previousArchiveOperations === state.sessionArchiveOperations
+        && previousOpenApprovals === openApprovals) {
+        return previousSnapshot;
+      }
+      const delta = state.sessionListRenderableDelta;
+      const revision = delta?.revision ?? null;
+      const canUseDelta = !snapshotNeedsRefresh
+        && previousRows !== undefined
+        && delta != null
+        && previousRevision !== null
+        && revision === previousRevision + 1
+        && !delta.rebuiltSessionListIndex
+        && previousArchiveOperations === state.sessionArchiveOperations
+        && previousOpenApprovals === openApprovals;
+
+      let anyFactChanged = false;
+      if (canUseDelta) {
+        const seenKeys = new Set<string>();
+        const visitIds = (ids: readonly string[]) => {
+          for (const sessionId of ids) {
+            const entries = itemKeysBySessionId.get(sessionId);
+            if (!entries) continue;
+            for (const entry of entries) {
+              if (seenKeys.has(entry.key)) continue;
+              seenKeys.add(entry.key);
+              if (updateEntry(state, entry, nowMs)) anyFactChanged = true;
+            }
+          }
+        };
+        visitIds(delta.changedSessionIds);
+        visitIds(delta.removedSessionIds);
+      } else {
+        for (const entry of itemKeys) {
+          if (updateEntry(state, entry, nowMs)) anyFactChanged = true;
+        }
+      }
+
+      previousRows = state.sessionListRowsByServerId;
+      previousArchiveOperations = state.sessionArchiveOperations;
+      previousOpenApprovals = openApprovals;
+      previousRevision = revision;
+
+      if (!anyFactChanged && !snapshotNeedsRefresh && previousSnapshot !== undefined) {
+        return previousSnapshot;
+      }
+      previousSnapshot = buildSnapshot(items, factByKey, nowMs);
+      return previousSnapshot;
+    };
+  }, [items, itemKeys, itemKeysBySessionId, projectors, resolveScopeId, emptySnapshot, evaluateRow, areRowFactsEqual, shouldReevaluateRow, shouldReevaluateSnapshot, buildSnapshot]);
+
+  const snapshot = useActiveGatedExternalStore(gate, subscribeRows, () => select(store.getState()));
+  const readCurrentRow = React.useCallback((scopeKey: string): SessionListRenderableSession | null => {
+    const itemKey = itemKeyByKey.get(scopeKey);
+    if (!itemKey) return null;
+    const projector = projectors.get(itemKey.key);
+    if (!projector) return null;
+    return projectSessionListRowItemFromState(store.getState(), itemKey, projector, resolveScopeId);
+  }, [itemKeyByKey, projectors, resolveScopeId, store]);
+
+  return { snapshot, readCurrentRow };
 }
 
 const EMPTY_SESSION_LIST_INDEX_BY_SERVER_ID: Readonly<Record<string, ReadonlyArray<SessionListIndexItem> | null | undefined>> = {};

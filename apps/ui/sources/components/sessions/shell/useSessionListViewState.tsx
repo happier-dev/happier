@@ -39,8 +39,10 @@ import {
     EMPTY_OLDER_SESSION_INTRINSIC_SCREENING,
     OLDER_SESSION_AGE_MS,
     resolveWorkflowRunParentSessionId,
+    type OlderSessionIntrinsicFact,
+    type OlderSessionIntrinsicScreening,
 } from '@/sync/domains/session/listing/nestSessionListReports';
-import { useWorkspaceRefs, useAccountInventoryDemand, useSetting, useSettingMutable, useProfile, useLocalSetting, useSessionListRowRenderablesForItems, useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
+import { useWorkspaceRefs, useAccountInventoryDemand, useSetting, useSettingMutable, useProfile, useLocalSetting, useSessionListRowRenderablesForItems, useSessionListRowProjectionForItems, useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
 import { formatWorkflowRunDisplayName, resolveWorkflowRunDisplayName } from '@/components/workflows/presentation/workflowRunDisplayName';
 import { readExactWorkflowRun, workflowRunStoreKey } from '@/sync/store/domains/workflowRuns';
 import { getStorage } from '@/sync/domains/state/storageStore';
@@ -601,6 +603,68 @@ function selectSessionListRouteIdentity(pathname: string | null): string | null 
     }
     return '';
 }
+
+const EXCLUDED_OLDER_SESSION_FACT: OlderSessionIntrinsicFact = Object.freeze({ kind: 'excluded' });
+
+function evaluateOlderSessionRowIntrinsicFact(
+    row: SessionListRenderableSession | null,
+    nowMs: number,
+): OlderSessionIntrinsicFact {
+    if (!row || row.active === true || row.managedSessions?.total) return EXCLUDED_OLDER_SESSION_FACT;
+    const settledAt = readSessionTurnCompletedAt(row);
+    if (settledAt === null || !Number.isFinite(settledAt)) return EXCLUDED_OLDER_SESSION_FACT;
+    if (settledAt + OLDER_SESSION_AGE_MS > nowMs) return { kind: 'too_recent', settledAt };
+    const status = readSessionWorkStatusFacts(row, nowMs);
+    if (status.awareness.operational.reasons.includes('working')
+        || status.awareness.operational.reasons.includes('background_activity')
+        || status.attentionType != null) {
+        return EXCLUDED_OLDER_SESSION_FACT;
+    }
+    return { kind: 'eligible', settledAt };
+}
+
+function areOlderSessionIntrinsicFactsEqual(
+    previous: OlderSessionIntrinsicFact,
+    next: OlderSessionIntrinsicFact,
+): boolean {
+    if (previous.kind !== next.kind) return false;
+    return previous.kind === 'excluded' || previous.settledAt === (next as Exclude<OlderSessionIntrinsicFact, { kind: 'excluded' }>).settledAt;
+}
+
+function shouldReevaluateOlderSessionRowFact(fact: OlderSessionIntrinsicFact, nowMs: number): boolean {
+    return fact.kind === 'too_recent' && fact.settledAt + OLDER_SESSION_AGE_MS <= nowMs;
+}
+
+function shouldReevaluateOlderSessionScreeningSnapshot(
+    snapshot: OlderSessionIntrinsicScreening,
+    nowMs: number,
+): boolean {
+    return nowMs >= snapshot.earliestFutureEligibilityMs;
+}
+
+function buildOlderSessionIntrinsicScreeningFromFacts(
+    items: ReadonlyArray<SessionListIndexItem>,
+    factsByKey: ReadonlyMap<string, OlderSessionIntrinsicFact>,
+    nowMs: number,
+): OlderSessionIntrinsicScreening {
+    return buildOlderSessionIntrinsicScreening({
+        items,
+        nowMs,
+        readIntrinsicFacts: (item) => {
+            if (item.groupKind === 'attention') return EXCLUDED_OLDER_SESSION_FACT;
+            return factsByKey.get(resolveSessionListRowStoreScopeKey(item)) ?? EXCLUDED_OLDER_SESSION_FACT;
+        },
+    });
+}
+
+const OLDER_SESSION_INTRINSIC_PROJECTION_OPTIONS = Object.freeze({
+    emptySnapshot: EMPTY_OLDER_SESSION_INTRINSIC_SCREENING,
+    evaluateRow: evaluateOlderSessionRowIntrinsicFact,
+    areRowFactsEqual: areOlderSessionIntrinsicFactsEqual,
+    shouldReevaluateRow: shouldReevaluateOlderSessionRowFact,
+    shouldReevaluateSnapshot: shouldReevaluateOlderSessionScreeningSnapshot,
+    buildSnapshot: buildOlderSessionIntrinsicScreeningFromFacts,
+});
 
 export function useSessionListViewStateFromPaneState(
     storageKind: SessionListStorageFilter,
@@ -1536,32 +1600,13 @@ export function useSessionListViewStateFromPaneState(
     const presentedSelection = useSessionListPresentedSelection(selectedSession, renderedListItems, renderModels.selectionScopeListItems);
     const olderRowCandidates = options.projectOlderRows === true && surfaceOwnership.dataActive && searchQuery.trim() === ''
         ? renderedListItems : null;
-    const olderRowRenderables = useSessionListRowRenderablesForItems(olderRowCandidates);
-    // Screen intrinsic older-row eligibility once per list/row-renderable change,
-    // independent of selectedSessionId and sessionMruOrder, so switching sessions
-    // never re-evaluates readSessionWorkStatusFacts across every listed session.
-    const olderRowIntrinsicScreening = React.useMemo(() => {
-        if (!olderRowCandidates) return EMPTY_OLDER_SESSION_INTRINSIC_SCREENING;
-        return buildOlderSessionIntrinsicScreening({
-            items: olderRowCandidates,
-            nowMs: Date.now(),
-            readIntrinsicFacts: (item, nowMs) => {
-                if (item.groupKind === 'attention') return { kind: 'excluded' };
-                const row = olderRowRenderables.get(resolveSessionListRowStoreScopeKey(item));
-                if (!row || row.active === true || row.managedSessions?.total) return { kind: 'excluded' };
-                const settledAt = readSessionTurnCompletedAt(row);
-                if (settledAt === null || !Number.isFinite(settledAt)) return { kind: 'excluded' };
-                if (settledAt + OLDER_SESSION_AGE_MS > nowMs) return { kind: 'too_recent', settledAt };
-                const status = readSessionWorkStatusFacts(row, nowMs);
-                if (status.awareness.operational.reasons.includes('working')
-                    || status.awareness.operational.reasons.includes('background_activity')
-                    || status.attentionType != null) {
-                    return { kind: 'excluded' };
-                }
-                return { kind: 'eligible', settledAt };
-            },
-        });
-    }, [olderRowCandidates, olderRowRenderables]);
+    // Screen intrinsic older-row eligibility incrementally via the store's canonical
+    // sessionListRenderableDelta so heartbeats on active sessions do O(1) work and
+    // never re-render the list root when no row's older-eligibility fact changes.
+    const {
+        snapshot: olderRowIntrinsicScreening,
+        readCurrentRow: readOlderRowRenderable,
+    } = useSessionListRowProjectionForItems(olderRowCandidates, OLDER_SESSION_INTRINSIC_PROJECTION_OPTIONS);
     const olderRowsInput = React.useMemo(() => {
         if (!olderRowCandidates) return null;
         const nowMs = Date.now();
@@ -1592,7 +1637,7 @@ export function useSessionListViewStateFromPaneState(
                 if (selected || item.groupKind === 'attention') {
                     return { settledAt: null, lastFocusedAt: null, active: false, needsYou: item.groupKind === 'attention', selected };
                 }
-                const row = olderRowRenderables.get(resolveSessionListRowStoreScopeKey(item));
+                const row = readOlderRowRenderable(resolveSessionListRowStoreScopeKey(item));
                 if (!row || row.active === true || row.managedSessions?.total) {
                     return { settledAt: null, lastFocusedAt: null, active: row?.active === true, needsYou: false, selected: false };
                 }
@@ -1615,7 +1660,7 @@ export function useSessionListViewStateFromPaneState(
                 };
             },
         };
-    }, [olderRowCandidates, olderRowIntrinsicScreening, olderRowRenderables, presentedSelection,
+    }, [olderRowCandidates, olderRowIntrinsicScreening, readOlderRowRenderable, presentedSelection,
         sessionListSelectionSnapshot.selectedKeys, sessionMruOrder]);
     const olderRows = useSessionListOlderRows(attentionInteraction, olderRowsInput, surfaceOwnership.dataActive);
     const [expandedOlderGroups, setExpandedOlderGroups] = React.useState<ReadonlySet<string>>(() => new Set());
