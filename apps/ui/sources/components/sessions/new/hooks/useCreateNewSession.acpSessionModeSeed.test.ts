@@ -2256,7 +2256,8 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
           expect(taskRows.get('todo.task-1')?.version).toBe(6);
           expect(taskRows.get('todo.task-1')?.value).not.toHaveProperty('attemptBinding');
           expect(admittedMessages).toEqual([]);
-          expect(modalAlertSpy.mock.calls.flat().join(' ')).toContain('session_access_forbidden');
+          expect(modalAlertSpy.mock.calls.flat()).toContain('session.pendingMessages.admissionRejected.steerAccessRequired');
+          expect(modalAlertSpy.mock.calls.flat().join(' ')).not.toContain('session_access_forbidden');
           expect(modalAlertSpy.mock.calls.flat()).toContain('newSession.initialInputRejectedTitle');
           expect(promptStore.getPrompt()).toBe(editedRequest);
           const retainedDraft = readNewSessionDraftFromRepository({ scope, draftId });

@@ -137,6 +137,7 @@ import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerS
 import { useNewSessionEmbeddedHost, useNewSessionHostCreationProfile, useNewSessionHostParams, useNewSessionHostSpawnExecutor } from '@/components/sessions/new/navigation/newSessionHost';
 import { isHostBoundNewSessionMachine } from '@/components/sessions/new/modules/canCreateNewSession';
 import { createNewSessionActionOperationOrigin } from '@/components/sessions/new/navigation/newSessionActionOperationOrigin';
+import { getSessionInputFailureLabelKey } from '@/components/sessions/pending/sessionInputFailureLabel';
 import { createSubmittedDraftLaunchPublication } from '@/components/sessions/new/modules/newSessionLaunchPublication';
 import { resolveNewSessionAfterSend } from '@/components/sessions/new/modules/newSessionAfterSend';
 import { newSessionBackgroundLaunches } from '@/components/sessions/new/modules/newSessionBackgroundLaunches';
@@ -461,6 +462,15 @@ function startFailureTitle(code: string): Readonly<{ title?: string }> {
 function resolvePostCreateFollowUpMessage(error: unknown): string {
     const fallback = t('inbox.actionOperations.followUpNeedsAttention');
     return resolveActionExecutionErrorMessage(error, fallback, { closedCodesOnly: true, outcomeUnknownMessage: fallback });
+}
+
+/** A refusal carries only its code as message: the person reads the code owner's words. */
+function describePostSpawnFollowUpError(error: unknown): string {
+    const label = getSessionInputFailureLabelKey(error);
+    if (label) return t(label);
+    if (!(error instanceof Error)) return t('common.error');
+    return 'errorCode' in error && error.message === error.errorCode
+        ? resolvePostCreateFollowUpMessage(error) : error.message;
 }
 
 function isNewSessionLaunchBackgroundable(
@@ -4506,7 +4516,7 @@ export function useCreateNewSession(params: Readonly<{
                             launchDialogs.alert(
                                 t(firstMessageReturned
                                     ? 'newSession.initialInputRejectedTitle' : 'common.error'),
-                                postSpawnFollowUpError instanceof Error ? postSpawnFollowUpError.message : t('common.error'),
+                                describePostSpawnFollowUpError(postSpawnFollowUpError),
                             );
                         }
                     }
