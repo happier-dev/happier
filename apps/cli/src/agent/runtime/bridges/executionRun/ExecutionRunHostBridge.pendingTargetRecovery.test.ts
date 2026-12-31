@@ -810,12 +810,17 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
               expect(manager.getPublic(starter.runId)?.inputTurns?.current?.state).toBe('active');
             }, { timeout: 8000 });
             expect(starter.native.opens.at(-1)).toMatchObject({ kind: 'resume' });
+            const stopAsPerson = () => {
+              const admittedRun = manager.get(starter.runId);
+              if (!admittedRun) throw new Error('Expected the reopened Run before stopping it');
+              return manager.stop(starter.runId, admittedRun, { stoppedByPerson: true });
+            };
             if (end === 'from Stop with Home silent') {
               const pendingCount = Promise.withResolvers<Awaited<ReturnType<typeof session.client.listExecutionRunPendingDeliveryStatuses>>>();
               // The Home call started by Stop has no answer until after Stop returns.
               const count = vi.spyOn(session.client, 'listExecutionRunPendingDeliveryStatuses').mockImplementationOnce(() => pendingCount.promise);
               const stopped = vi.fn();
-              const stopping = manager.stop(starter.runId, manager.get(starter.runId), { stoppedByPerson: true }).then(stopped);
+              const stopping = stopAsPerson().then(stopped);
               try {
                 await vi.waitFor(() => expect(stopped).toHaveBeenCalledWith({ ok: true }));
                 expect(count).toHaveBeenCalledWith(starter.runId);
@@ -836,7 +841,7 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
                   expect.objectContaining({ startedWorkReturnAdmitted: true, deliveryStatus: { status: 'queued' } }),
                 ]));
               }, { timeout: 8000 });
-              expect(await manager.stop(starter.runId, manager.get(starter.runId), { stoppedByPerson: true })).toMatchObject({ ok: true });
+              expect(await stopAsPerson()).toMatchObject({ ok: true });
               await vi.waitFor(() => {
                 expect(starter.native.inputs).toHaveLength(2);
                 expect(manager.getPublic(starter.runId)?.status).toBe('cancelled');
@@ -849,7 +854,7 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
                 expect.objectContaining({ localId: messages[1], deliveryState: null }),
               ]));
               if (end === 'from Stop') {
-                expect(await manager.stop(starter.runId, manager.get(starter.runId), { stoppedByPerson: true })).toMatchObject({ ok: true });
+                expect(await stopAsPerson()).toMatchObject({ ok: true });
               } else if (end === 'from cancel turn') {
                 const { occurrenceId, current } = manager.getPublic(starter.runId)!.inputTurns!;
                 expect(await manager.cancelCurrentTurn(starter.runId, {

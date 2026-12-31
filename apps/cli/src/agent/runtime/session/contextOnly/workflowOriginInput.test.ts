@@ -261,6 +261,7 @@ describe('origin workflow current-state pull', () => {
             loseFirstAck = false;
             throw new Error('lost acknowledgement');
           }
+          if (typeof operation.revision !== 'number') throw new Error('Expected a numeric delivery acknowledgement revision');
           acknowledgedRevision = operation.revision;
           return {};
         }

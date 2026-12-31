@@ -328,7 +328,7 @@ describe('execution-run RPC Action settings provider', () => {
     { label: 'the guest', run: { admittedAccountId: 'guest', personStarterAccountId: 'guest',
       requesterWorkAttributionV1: { accountId: 'guest', serverId: 'home', machineId: 'machine', installationId: 'installation' } },
       attachedCallerRunId: 'calling-run', expected: true },
-  ] as const)('admits a guest helper only for a Run started by $label', async ({ run, attachedCallerRunId, expected, ...row }) => {
+  ] as const)('admits a guest helper only for a Run started by $label', async ({ run, attachedCallerRunId, expected, requester }) => {
     const helper = { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' } as const;
     const start = vi.fn<ExecutionRunHostBridgeContract['start']>(async () => ({
       runId: 'helper-run', callId: 'helper-call', sidechainId: 'helper-sidechain', status: 'running', startedAtMs: 1,
@@ -352,8 +352,8 @@ describe('execution-run RPC Action settings provider', () => {
         ...(attachedCallerRunId ? { attachedCallerRunId } : {}) },
       admittedRestrictedSessionRunStart: { accountId: 'guest', sessionId: 'sess_1',
         targetKey: buildBackendTargetKeyV2(helper), agentStartAdmission: { workDepth: 1 } },
-      ...('requester' in row ? { actionRequestAttributionV1: { requestRef: 'turn-2',
-        requester: { serverId: 'home', accountId: row.requester }, persona: { serverId: 'home', sessionId: 'sess_1' }, origin: null } } : {}),
+      ...(requester !== undefined ? { actionRequestAttributionV1: { requestRef: 'turn-2',
+        requester: { serverId: 'home', accountId: requester }, persona: { serverId: 'home', sessionId: 'sess_1' }, origin: null } } : {}),
     });
     if (expected) {
       expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { runId: 'helper-run' } });

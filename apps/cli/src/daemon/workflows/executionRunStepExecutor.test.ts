@@ -2329,7 +2329,7 @@ describe('workflow detached Execution Run step executor', () => {
     const transport = createWorkflowRunMachineTransport({
       runId: 'workflow-1', credentials, requesterWorkAttributionV1: { serverId, accountId: requesterAccountId, machineId, installationId },
       machineAdmission: { actorAccountId: requesterAccountId, custodianAccountId: ownMachine ? requesterAccountId : 'custodian',
-        machineId, installationId, role: ownMachine ? null : 'use', encryptionMode },
+        machineId, installationId, role: ownMachine ? 'manage' : 'use', encryptionMode },
       boundary: { serverId, serverHttpBaseUrl, getObservedServerIdentityId: () => serverId, happyHomeDir: tmpdir() },
       isCurrent: async () => true,
       transport: { machineId, invoke: async () => { throw new Error('Requester bootstrap uses the admitted Home'); } },
