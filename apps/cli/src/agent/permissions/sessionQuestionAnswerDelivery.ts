@@ -12,7 +12,7 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { deliverSessionMessageReply } from '@/session/services/sessionMessageReply';
 import { asHostProtocolZod } from '@/plugins/runtime/protocolComposableZodAdapter';
 import type { AgentStateRequestStore } from './agentStateRequestStore';
-import { isAgentStructuredQuestionRequest } from './requestKind';
+import { isAgentStructuredQuestionRequest, isExecutionRunWaitQuestion } from './requestKind';
 import { ActionRequestAttributionV1Schema } from '@happier-dev/protocol/actions/actionRequestAttributionSchemaV1';
 import type { ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 
@@ -65,6 +65,18 @@ export function registerSessionQuestionAnswerDelivery(input: Pick<Parameters<typ
         });
         return result.ok && !('suppressed' in result && result.suppressed === true);
     };
+    const routeQuestion = (requestId: string, row: Readonly<{ turnId?: unknown; createdAt?: unknown }>, byOccurrence: boolean) => {
+        const run = readRunScopedExecutionPermissionRequestIdentity(requestId);
+        return {
+            recipient: run ? { kind: 'execution_run' as const, runId: run.runId } : undefined,
+            questionOccurrenceKey: byOccurrence ? pendingRequestOccurrenceKey({
+                ...(run ? { runId: run.runId } : { sessionId: input.sessionId }),
+                requestId,
+                turnId: typeof row.turnId === 'string' ? row.turnId : undefined,
+                requestCreatedAt: typeof row.createdAt === 'number' ? row.createdAt : undefined,
+            }) : undefined,
+        };
+    };
     return input.store.registerResponseTargetHandler('session_question_answer', async dispatch => {
         const target = QuestionResponseTarget.safeParse(dispatch.responseTarget);
         if (!target.success || target.data.sessionId !== input.sessionId) return false;
@@ -84,20 +96,13 @@ export function registerSessionQuestionAnswerDelivery(input: Pick<Parameters<typ
             ? SessionMessageProvenanceV2Schema.safeParse(row.answeredByWorkflow) : undefined;
         if (!question.success || !answers.success || (answerDetails && !answerDetails.success) || (actor && !actor.success)) return false;
         const displayText = readableQuestionAnswer(row.arguments, answers.data, answerDetails?.data);
-        const run = readRunScopedExecutionPermissionRequestIdentity(dispatch.requestId);
-        const reportsOccurrence = run ? null : WorkerDirectionOccurrenceV1Schema.safeParse({
+        const route = routeQuestion(dispatch.requestId, row, row.questionReplyByOccurrence === true);
+        const reportsOccurrence = route.recipient ? null : WorkerDirectionOccurrenceV1Schema.safeParse({
             kind: 'question_answer', requestId: dispatch.requestId, turnId: row.turnId, createdAt: row.createdAt,
         });
-        const occurrenceKey = row.questionReplyByOccurrence === true ? pendingRequestOccurrenceKey({
-            ...(run ? { runId: run.runId } : { sessionId: input.sessionId }),
-            requestId: dispatch.requestId,
-            turnId: typeof row.turnId === 'string' ? row.turnId : undefined,
-            requestCreatedAt: typeof row.createdAt === 'number' ? row.createdAt : undefined,
-        }) : undefined;
         return deliver(target.data, {
             requestLocalId: dispatch.requestId, mode: question.data.mode, outcome: 'answer',
-            questionOccurrenceKey: occurrenceKey,
-            ...(run ? { recipient: { kind: 'execution_run', runId: run.runId } } : {}),
+            ...route,
             message: JSON.stringify({ requestId: dispatch.requestId, question: row.arguments,
                 context: question.data, answers: answers.data,
                 ...(reportsOccurrence?.success ? { reportsOccurrence: reportsOccurrence.data } : {}),
@@ -113,13 +118,14 @@ export function registerSessionQuestionAnswerDelivery(input: Pick<Parameters<typ
             } : {}),
         });
     }, {
+        application: 'beforeCompletion',
+        appliesTo: isExecutionRunWaitQuestion,
         onQuestionDeferred: async ({ requestId, responseTarget, request }) => {
             const target = QuestionResponseTarget.safeParse(responseTarget);
             if (!target.success || target.data.sessionId !== input.sessionId || !request.questionV1) return false;
             return deliver(target.data, {
                 requestLocalId: requestId, requestKind: 'question_deferred',
-                questionOccurrenceKey: pendingRequestOccurrenceKey({ sessionId: input.sessionId, requestId,
-                    turnId: request.turnId, requestCreatedAt: request.createdAt }),
+                ...routeQuestion(requestId, request, true),
                 mode: request.questionV1.mode, outcome: 'pass', displayText: '',
                 message: JSON.stringify({ requestId, turnId: request.turnId, requestCreatedAt: request.createdAt,
                     disposition: 'later', instruction: 'Keep this question open for the person, do not ask it again, and continue any independent work.' }),

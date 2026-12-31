@@ -82,6 +82,59 @@ function createRuntime(params: Partial<ExecutionRunHostRuntime>): ExecutionRunHo
 }
 
 describe('executeBoundedBackendRun', () => {
+    it.each(['question', 'usage limit'] as const)('keeps waiting after the %s settles first', async first => {
+      const completedTurn = Promise.withResolvers<void>();
+      let changed = Promise.withResolvers<void>();
+      let questionOpen = true;
+      const runId = 'both-waits';
+      const ctrl = createController(createRuntime({
+        readPendingPermissionRequests: () => questionOpen ? [{ requestId: 'question', holdsBoundedRun: true }] : [],
+        waitForTurnCompletion: () => completedTurn.promise,
+      }), 'runtime');
+      ctrl.recoveryWait = { turnId: 'turn', display: { status: 'waiting', reason: 'usage_limit',
+        resetAtMs: null, nextCheckAtMs: null } };
+      const terminal = Promise.withResolvers<Parameters<FinishExecutionRun>[1]>();
+      const parked = Promise.withResolvers<void>();
+      const parkedAgain = Promise.withResolvers<void>();
+      let watching = parked;
+      const run = executeBoundedBackendRun({
+        runId, callId: 'call', sidechainId: 'side', startedAtMs: 1, controllers: new Map([[runId, ctrl]]),
+        params: { sessionId: 'session', intent: 'delegate', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+          instructions: 'Inspect the workspace.', permissionMode: 'default', retentionPolicy: 'ephemeral',
+          runClass: 'bounded', ioMode: 'request_response' },
+        parentProvider: 'codex', sendAcp: async () => {}, getNowMs: Date.now, boundedTimeoutMs: null,
+        waitForStateChange() {
+          watching.resolve();
+          return changed.promise;
+        },
+        finishRun: async (_runId, end) => { terminal.resolve(end); },
+      });
+      const publishChange = () => {
+        changed.resolve();
+        changed = Promise.withResolvers<void>();
+      };
+      const settle = (which: typeof first) => {
+        if (which === 'question') questionOpen = false;
+        else delete ctrl.recoveryWait;
+        publishChange();
+      };
+      ctrl.buffer = JSON.stringify({ summary: 'Result from the completed turn.', deliverables: [] });
+      completedTurn.resolve();
+      try {
+        expect(await Promise.race([parked.promise.then(() => 'waiting'), terminal.promise])).toBe('waiting');
+        watching = parkedAgain;
+        settle(first);
+        expect(await Promise.race([parkedAgain.promise.then(() => 'waiting'), terminal.promise])).toBe('waiting');
+        settle(first === 'question' ? 'usage limit' : 'question');
+        await expect(terminal.promise).resolves.toMatchObject({ status: 'succeeded', summary: 'Result from the completed turn.' });
+      } finally {
+        questionOpen = false;
+        delete ctrl.recoveryWait;
+        publishChange();
+        await run;
+      }
+    });
+
     it.each(['invalid result', 'invalid result of a message', 'person stops', 'Agent cancels after tool refusal'] as const)('settles the attached Delegate after %s', async ending => {
       const boundary = createNativeSessionBoundary(undefined, undefined, 'providerCancelled');
       const state: ExecutionRunState = {

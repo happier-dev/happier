@@ -248,7 +248,7 @@ import type { AgentStateResponseTargetDispatch, ExecutionRunRequestTurn } from '
 import { readExecutionRunParentSessionPermissionResponseTarget } from '@/agent/executionRuns/policy/executionRunPermissionInteractionPolicy';
 import { buildRunScopedExecutionPermissionRequestId, isOccurrenceApproval } from '@/agent/executionRuns/policy/runScopedExecutionPermissionHandler';
 import { readRunScopedExecutionPermissionRequestIdentity } from '@happier-dev/protocol/execution/runs/runPrimitives';
-import { isAgentStructuredQuestionRequest } from '@/agent/permissions/requestKind';
+import { isAgentStructuredQuestionRequest, isExecutionRunWaitQuestion } from '@/agent/permissions/requestKind';
 import { normalizeStructuredQuestionPermissionAnswers, readStructuredQuestionPermissionQuestions, type LiveQuestionAnswer } from '@/agent/permissions/structuredQuestionAnswers';
 import { emitBridgeLifecycleHookEventBestEffort } from '@/agent/runtime/bridges/_shared/emitBridgeLifecycleHookEventBestEffort';
 import { createExecutionRunCodedError, createExecutionRunDiagnosticError, EXECUTION_RUN_ACCOUNTS_CHANGED, projectExecutionRunError, markExecutionRunStartPreparationFailure } from './errors';
@@ -3024,6 +3024,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           return target !== null && target.runId === opts.runId && target.controllerOccurrenceId === controller.controllerOccurrenceId;
         }).map(request => ({ requestId: request.requestId, createdAt: request.createdAt,
           ...(isAgentStructuredQuestionRequest(request) ? { question: true as const } : {}),
+          ...(isExecutionRunWaitQuestion(request.requestId, request) ? { holdsBoundedRun: true as const } : {}),
           ...(request.nativeChoices === undefined ? {} : { nativeChoices: request.nativeChoices }) }));
       } },
     }) as ExecutionRunHostRuntime;
@@ -5380,6 +5381,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       parentProvider: this.parentProvider,
       getNowMs: this.getNowMs,
       boundedTimeoutMs: this.resolveBoundedTimeoutMs(args.params),
+      waitForStateChange: signal => this.waitForRunStateChange(runId, signal),
       finishRun: this.finishRun.bind(this),
       onPublicStateUpdated: this.emitPublicStateUpdated.bind(this),
     }).catch((error: unknown) => {

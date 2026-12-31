@@ -31,7 +31,7 @@ import { applyAcpSessionModeIntentSessionMetadata } from '@happier-dev/agents/se
 import { REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
-import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { accountSettingsParse, SessionMetadataTuplePatchV1Schema, type ActionExecutorDeps } from '@happier-dev/protocol';
 import { applySessionCrewRowEditV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
@@ -41,8 +41,10 @@ import { createCliAgentStartContext } from '@/session/actions/cliActionDeps/agen
 import { resolveCliActionCallerSession } from '@/session/actions/resolveCliActionCallerSession';
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import { ExecutionRunStartResponseSchema } from '@happier-dev/protocol';
+import { readRunScopedExecutionPermissionRequestIdentity } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { withSessionInputRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { buildSessionUserActionDispositionRpcParamsV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import { createExecutionRunRpcActionDeps } from '@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
 import { runScmExecutable } from '@/testkit/scm/scmBackendContractFixtures';
 import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executionRunPolicy';
@@ -774,6 +776,210 @@ it('pauses the attached Run’s quiet reports while its Happier question is open
     }
   } });
 }, 30_000);
+
+it.each(['yielded', 'open', 'follow-up', 'queued-follow-up', 'dismiss', 'stop', 'refused', 'later'] as const)(
+  'settles a Happier wait question in the asking helper (%s)',
+  async scenario => {
+    const enqueued: { runId: string; localId: string }[] = [];
+    const transcript: unknown[] = [];
+    const queuedBeforeYield = scenario === 'queued-follow-up';
+    const followsUp = scenario === 'follow-up' || queuedBeforeYield;
+    const putAway = scenario === 'later';
+    let decideDelivery: ((accepted: boolean) => void) | undefined;
+    const beforeDelivery = scenario === 'refused' ? new Promise<boolean>(resolve => { decideDelivery = resolve; }) : undefined;
+    await withAdmittedSessionRun({ parentRuntime: true, nativeParentTurn: true, resume: true, tools: accountTools,
+      parentPermissionMode: 'yolo', parentActive: true,
+      observeTranscriptObservation: row => transcript.push(row),
+      ...(putAway ? { parentMetadata: { bot: { kind: 'bot' } } } : {}),
+      admitRunInput(runId, localId) {
+        if (!localId.startsWith('question-reply-v1:')) return true;
+        enqueued.push({ runId, localId });
+        return enqueued.length === 1 ? beforeDelivery ?? true : true;
+      },
+      async run(fixture) {
+        const { session, rpc } = fixture;
+        const features = vi.spyOn(session, 'getServerFeaturesSnapshot').mockReturnValue({ status: 'ready',
+          features: FeaturesResponseSchema.parse({ features: {}, capabilities: {
+            serverIdentity: { serverIdentityId: 'srv_admitted_home' },
+            accountStoredContentCompatibility: { v: 1, minimumProtocolVersion: 2, currentProtocolVersion: 4,
+              declarationTransport: 'http-header-and-socket-auth-v1' },
+          } }),
+        });
+        const asker = createNativeSessionBoundary();
+        const sibling = createNativeSessionBoundary();
+        fixture.nativeOpen.mockImplementationOnce(asker.open).mockImplementationOnce(sibling.open);
+        const control = { verifiedPeerAuthority: 'present_user' } as const;
+        try {
+          await fixture.submitLeadPrompt('Start two helpers.');
+          const { runId, sidechainId } = await fixture.startAttachedFromLead(
+            'default', queuedBeforeYield ? 'streaming' : 'request_response',
+          );
+          await vi.waitFor(() => expect(asker.inputs).toHaveLength(1));
+          await fixture.startAttachedFromLead();
+          await vi.waitFor(() => expect(sibling.inputs).toHaveLength(1));
+          const mcp = asker.opens[0]?.mcpServers?.happier;
+          if (!mcp || !('command' in mcp)) throw new Error('Expected the MCP bridge given to the Run');
+          const tools = await connectSessionMcpClient({ ...await readSessionMcpContextFromEnvironment(mcp.env ?? {}),
+            bearerToken: mcp.env?.[SESSION_MCP_BEARER_ENV] });
+          try {
+            const raised = await call(tools.client, 'session.needs_you.raise', {
+              mode: 'wait', type: 'decision', questions: [{ id: 'format', prompt: 'Which format?', type: 'singleChoice', choices: [{ id: 'scenic', label: 'Scenic' }] }],
+            });
+            expect(raised, raised.text).toMatchObject({ isError: false });
+            const { requestId } = JSON.parse(raised.text);
+            expect(readRunScopedExecutionPermissionRequestIdentity(requestId)?.runId).toBe(runId);
+            const request = session.getAgentStateSnapshot()?.requests?.[requestId];
+            if (!request) throw new Error('Missing published question');
+            expect(request).toMatchObject({ kind: 'user_action' });
+            const readRun = () => rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId }, control);
+            const { readPendingExecutionRunWorkerUpdates } = await import('@/daemon/executionRunRegistry');
+            const readReports = async () => (await readPendingExecutionRunWorkerUpdates())
+              .map(report => report.update).filter(report => report.workerId === runId);
+            const waitForPerson = () => vi.waitFor(async () => {
+              expect(await readRun()).toMatchObject({
+                run: { status: 'running', turnInFlight: false, attention: { kind: 'user_action_required', requestIds: [requestId] } },
+              });
+              expect(await readReports()).toEqual([]);
+            }, { timeout: 5000 });
+            const initialSummary = 'The first turn inspected the source.';
+            const finalSummary = 'The final turn inspected the scenic result.';
+            const complete = (summary: string) => asker.complete(JSON.stringify({ summary, deliverables: [] }));
+            const answer = (approved: boolean) => rpc.invokeLocal(RPC_METHODS.SESSION_USER_ACTION_ANSWER, {
+              id: requestId, turnId: request.turnId, requestCreatedAt: request.createdAt, approved,
+              ...(approved ? { answers: { format: ['scenic'] } } : {}),
+            }, control);
+            if (scenario !== 'open' && !queuedBeforeYield) {
+              complete(initialSummary);
+              await waitForPerson();
+            }
+            if (scenario === 'stop') {
+              await rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_STOP, { runId }, control);
+              await vi.waitFor(async () => {
+                expect(await readRun()).toMatchObject({ run: { status: 'cancelled' } });
+                expect(session.getAgentStateSnapshot()?.completedRequests?.[requestId]).toMatchObject({ status: 'canceled' });
+              });
+              expect(asker.inputs).toHaveLength(1);
+              expect(enqueued).toHaveLength(0);
+              return;
+            }
+            if (followsUp) {
+              const pendingUrl = `${fixture.serverHttpBaseUrl}/v2/sessions/${session.sessionId}/execution-runs/${runId}/pending`;
+              const headers = { authorization: `Bearer ${fixture.credentials.token}`, 'content-type': 'application/json' };
+              const response = await fetch(pendingUrl, {
+                method: 'POST', headers,
+                body: JSON.stringify({ v: 1, localId: 'while-question-waits', targetMachineId: fixture.requesterWorkAttributionV1.machineId,
+                  requestedAction: { v: 1, kind: 'enqueue' }, content: { t: 'plain', v: { role: 'user',
+                    content: { type: 'text', text: 'Inspect the existing index first.' },
+                    meta: withSessionInputRequestV1({}, { v: 1, producer: 'happierApp', caller: { kind: 'host' }, permission: {} }) } } }),
+              });
+              expect(response.status).toBe(200);
+              expect(await response.json()).toMatchObject({ didWrite: true });
+              if (queuedBeforeYield) {
+                expect(await (await fetch(pendingUrl, { headers })).json()).toMatchObject({
+                  pending: [expect.objectContaining({ localId: 'while-question-waits', deliveryStatus: { status: 'queued' } })],
+                });
+                expect(await readRun()).toMatchObject({ run: { turnInFlight: true } });
+                expect(asker.inputs).toHaveLength(1);
+                const visibleAnswer = 'The source files are mapped.';
+                asker.emit({ kind: 'message-delta', text: `${visibleAnswer}\n` });
+                complete(initialSummary);
+                await vi.waitFor(() => {
+                  expect(session.getAgentStateSnapshot()?.requests?.[requestId]).toEqual(request);
+                  expect(transcript).toContainEqual(expect.objectContaining({
+                    content: expect.objectContaining({ t: 'plain', v: expect.objectContaining({
+                      content: expect.objectContaining({ data: expect.objectContaining({
+                        type: 'message', sidechainId, message: expect.stringContaining(visibleAnswer),
+                      }) }),
+                      meta: expect.objectContaining({
+                        happierStreamSegmentV1: expect.objectContaining({ segmentState: 'complete' }),
+                      }),
+                    }) }),
+                  }));
+                }, { timeout: 5000 });
+              }
+              await vi.waitFor(() => expect(asker.inputs).toHaveLength(2), { timeout: 5000 });
+              expect(asker.inputs[1].input.text).toContain('Inspect the existing index first.');
+              expect(session.getAgentStateSnapshot()?.requests?.[requestId]).toEqual(request);
+              complete('The follow-up turn inspected the index.');
+              await waitForPerson();
+            }
+            if (putAway) {
+              const later = buildSessionUserActionDispositionRpcParamsV1({
+                id: requestId, turnId: request.turnId, requestCreatedAt: request.createdAt ?? undefined, disposition: 'later',
+              });
+              const defer = () => rpc.handleRequest({
+                method: `${session.sessionId}:${RPC_METHODS.SESSION_USER_ACTION_ANSWER}`,
+                params: later, callerAuthority: 'present_user',
+                authorization: { kind: 'session.permission.respond', sessionId: session.sessionId,
+                  actor: { kind: 'accountUser', accountId: 'alice', relationship: 'owner' } },
+              }, undefined, 'authenticated_home_socket');
+              const deferred = await defer();
+              expect(deferred).toBeUndefined();
+              expect(session.getAgentStateSnapshot()?.requests?.[requestId]).toEqual({ ...request, deferred: true });
+              expect(session.getAgentStateSnapshot()?.completedRequests?.[requestId]).toBeUndefined();
+              expect(enqueued.map(entry => entry.runId)).toEqual([runId]);
+              expect(await defer()).toBeUndefined();
+              await vi.waitFor(() => expect(asker.inputs).toHaveLength(2), { timeout: 5000 });
+              expect(asker.inputs[1].input.text).toContain('"disposition":"later"');
+              expect(sibling.inputs).toHaveLength(1);
+              expect(fixture.readLeadInputs()).toHaveLength(1);
+              complete('The helper set the question aside.');
+              await waitForPerson();
+              expect(session.getAgentStateSnapshot()?.requests?.[requestId]).toEqual({ ...request, deferred: true });
+            }
+            if (scenario === 'dismiss') {
+              expect(await answer(false)).toBeUndefined();
+            } else {
+              if (scenario === 'refused') {
+                const pending = answer(true);
+                await vi.waitFor(() => expect(enqueued).toHaveLength(1));
+                await waitForPerson();
+                decideDelivery!(false);
+                expect(await pending).toMatchObject({ ok: false, errorCode: 'permission_request_not_found', requestId });
+                expect(session.getAgentStateSnapshot()?.requests?.[requestId]).toEqual(request);
+                expect(session.getAgentStateSnapshot()?.completedRequests?.[requestId]).toBeUndefined();
+                expect(asker.inputs).toHaveLength(1);
+                await waitForPerson();
+              }
+              // Inbox and transcript both call this Session RPC with the question occurrence.
+              expect(await answer(true)).toBeUndefined();
+              if (scenario === 'open') {
+                expect(asker.inputs).toHaveLength(1);
+                complete(initialSummary);
+              }
+              const nextInputCount = followsUp || putAway ? 3 : 2;
+              await vi.waitFor(() => expect(asker.inputs).toHaveLength(nextInputCount), { timeout: 5000 });
+              expect(asker.inputs.at(-1)?.input.text.toLowerCase()).toContain('scenic');
+              expect(await readReports()).toEqual([]);
+              complete(finalSummary);
+            }
+            const answered = scenario !== 'dismiss';
+            await vi.waitFor(async () => {
+              expect(await readRun()).toMatchObject({ run: { status: 'succeeded' } });
+              expect(await readReports()).toEqual([expect.objectContaining({ workerId: runId, wake: 'finished' })]);
+            }, { timeout: 5000 });
+            expect(asker.inputs).toHaveLength(followsUp || putAway ? 3 : answered ? 2 : 1);
+            expect(sibling.inputs).toHaveLength(1);
+            expect(fixture.readLeadInputs()).toHaveLength(1);
+            fixture.completeLeadTurn();
+            await vi.waitFor(async () => {
+              expect(fixture.readLeadInputs()).toHaveLength(2);
+              expect(await readReports()).toEqual([]);
+            }, { timeout: 10_000 });
+            expect(JSON.stringify(fixture.readLeadInputs()[1])).toContain(answered ? finalSummary : initialSummary);
+            expect(enqueued.map(entry => entry.runId)).toEqual(scenario === 'refused' || putAway ? [runId, runId] : answered ? [runId] : []);
+            if (scenario === 'refused') expect(enqueued[1].localId).toBe(enqueued[0].localId);
+            if (putAway) expect(enqueued[1].localId).not.toBe(enqueued[0].localId);
+          } finally {
+            decideDelivery?.(false);
+            await tools.close();
+          }
+        } finally {
+          features.mockRestore();
+        }
+      },
+    });
+  }, 60_000);
 
 it('a Run that goes on asks before a command, as its first turn did, and never may more than who goes on with it', async () => {
   await withAdmittedSessionRun({ resume: true, tools: accountTools, parentPermissionMode: 'yolo', parentMetadata: { machineId: 'admitted-machine' },

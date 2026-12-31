@@ -163,6 +163,7 @@ type AdmittedSessionRunOptions = Readonly<{
   machineRunAgentIsolation?: (requester: AdmittedSessionRunFixture['requesterWorkAttributionV1']) =>
     import('@/daemon/agentIsolation/agentIsolationLaunchPolicy').HostAgentIsolationLaunchContext;
   acceptsHomeRequest?: (request: import('fastify').FastifyRequest) => boolean;
+  admitRunInput?: (runId: string, localId: string) => boolean | Promise<boolean>;
   registerHomeRoutes?: (home: FastifyInstance, owner: Readonly<{ token: string }>) => void;
   /** Account settings returned by the real Home settings boundary. */
   accountSettings?: Readonly<Record<string, unknown>>;
@@ -284,7 +285,7 @@ export type AdmittedSessionRunFixture = Readonly<{
   submitLeadPrompt(text: string): Promise<void>;
   completeLeadTurn(): void;
   readLeadInputs(): ReturnType<Awaited<ReturnType<typeof import('@/agent/runtime/session/loop/runHostSessionRuntime.mcpRequester.composed.testkit').startMcpRequesterParent>>['readProviderInputs']>;
-  startAttachedFromLead(): Promise<ReturnType<typeof ExecutionRunStartResponseSchema.parse>>;
+  startAttachedFromLead(permissionMode?: 'read_only' | 'default', ioMode?: 'request_response' | 'streaming'): Promise<ReturnType<typeof ExecutionRunStartResponseSchema.parse>>;
   start(input?: Partial<ExecutionRunManagerStartParams>): Promise<ReturnType<typeof ExecutionRunStartResponseSchema.parse>>;
 }>;
 
@@ -1310,6 +1311,9 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
     // A Run's own first message goes through this computer's daemon, which hands it to the same Home queue.
     machineAdmissionTransport: async request => {
       if (request.v !== 2) return { status: 'rejected', code: 'session_input_target_unavailable' };
+      if (options?.admitRunInput && !await options.admitRunInput(request.recipient.runId, request.localId)) {
+        return { status: 'rejected', code: 'session_input_target_unavailable' };
+      }
       const startedWork = request.startedWorkReturn;
       const receipt = SessionInputAdmissionReceiptV1Schema.parse({
         v: 1, issuer: 'authenticatedMachine',
@@ -1597,7 +1601,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
                 witness: witness?.agentStartCaller })).toBe(accountId);
           }, { timeout: 15_000 });
         },
-        async startAttachedFromLead() {
+        async startAttachedFromLead(permissionMode = 'read_only', ioMode = 'request_response') {
           phase = 'lead_tool_start';
           const previousOpens = nativeOpen.mock.calls.length + nativeConversationOpen.mock.calls.length;
           const { EXECUTION_RUN_START_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
@@ -1606,8 +1610,8 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
             args: { actionId: EXECUTION_RUN_START_ACTION_ID_V1, input: {
               sessionId: session.sessionId, intent: 'delegate', backendTarget: { kind: 'builtInAgent', agentId: backendId },
               childSelection: 'agentDefault',
-              instructions: 'Inspect.', permissionMode: 'read_only',
-              retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+              instructions: 'Inspect.', permissionMode,
+              retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode,
             } },
           });
           if (!result || typeof result !== 'object' || !('ok' in result) || result.ok !== true) {

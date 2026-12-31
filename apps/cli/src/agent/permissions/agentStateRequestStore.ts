@@ -180,14 +180,15 @@ type AgentStateQuestionDeferralHandler = (dispatch: Readonly<{
 }>) => Promise<boolean>;
 export type AgentStateResponseTargetRegistration = Readonly<{
     application?: 'beforeCompletion';
+    appliesTo?: (requestId: string, request: AgentStateRequestEntry) => boolean;
     onQuestionDeferred?: AgentStateQuestionDeferralHandler;
 }>;
 
 /** Session-owned delivery registrations shared by permission store views. */
 export class AgentStateResponseTargetDispatcher {
-    private readonly handlers = new Map<string, Readonly<{
+    private readonly handlers = new Map<string, AgentStateResponseTargetRegistration & Readonly<{
         handler: AgentStateResponseTargetHandler;
-    }> & AgentStateResponseTargetRegistration>();
+    }>>();
 
     register(kind: string, handler: AgentStateResponseTargetHandler,
         options?: AgentStateResponseTargetRegistration): AgentStateRequestStoreUnsubscribe {
@@ -203,9 +204,10 @@ export class AgentStateResponseTargetDispatcher {
         };
     }
 
-    readBeforeCompletionHandler(kind: string): AgentStateResponseTargetHandler | null {
+    readBeforeCompletionHandler(kind: string, requestId: string, request: AgentStateRequestEntry): AgentStateResponseTargetHandler | null {
         const registration = this.handlers.get(kind);
-        return registration?.application === 'beforeCompletion' ? registration.handler : null;
+        return registration?.application === 'beforeCompletion' && (registration.appliesTo?.(requestId, request) ?? true)
+            ? registration.handler : null;
     }
 
     readQuestionDeferralHandler(kind: string): AgentStateQuestionDeferralHandler | undefined {
@@ -1535,8 +1537,10 @@ export class AgentStateRequestStore {
         const toStoredCompletedEntry = bindToTranscriptSecretScope(prepareStoredCompletedEntry);
         if (!params.applicationAcknowledged && !params.directResponse) {
             const state = this.target.readState();
-            const responseTarget = readResponseTarget(state?.requests?.[params.requestId]?.responseTarget);
-            const apply = responseTarget && this.responseTargetDispatcher.readBeforeCompletionHandler(responseTarget.kind);
+            const request = state?.requests?.[params.requestId];
+            const responseTarget = readResponseTarget(request?.responseTarget);
+            const apply = request && responseTarget
+                && this.responseTargetDispatcher.readBeforeCompletionHandler(responseTarget.kind, params.requestId, request);
             if (state && apply) {
                 const acknowledged = { ...params,
                     extraCompletedFields: { ...params.extraCompletedFields, responseTarget: undefined } };
