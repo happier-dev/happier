@@ -12229,6 +12229,10 @@ acquisition and release; the Action does not acquire a second resource or roll
 one back on a failed preference write. Viewer expiry still releases demand whose
 old Account can no longer send its detach request.
 
+Automatic restoration can reopen transcript observation before passive status
+demand joins. When it joins the existing observer, the observation reconciler
+reads current status for that link even if the source has made no new changes.
+
 The daemon owns the viewer lease TTL. The UI renews halfway through the remaining
 `expiresAtMs` lifetime and retries a failed renewal halfway through that remaining
 lifetime, stopping at expiry. It adds no requested TTL, fixed renewal lead or
