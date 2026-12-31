@@ -392,6 +392,10 @@ const FEATURE_PROTOCOL_PROTOCOL_IMPORT_ALLOWLIST = new Set([
     'HAPPIER_CLOUD_TERMS_VERSION',
     'HostedDataViewDeliveryBindingV1ProtocolSchema',
     'HostedDataViewPublishInputV1ProtocolSchema',
+    'TRIAGE_DEFAULT_FIX_ACTION_ID_V1',
+    'TRIAGE_SESSION_HANDOFF_ACTION_REF_V1',
+    'WorkflowMetricPeriodV1ProtocolSchema',
+    'WorkflowReadingBindingV1',
 ]);
 const FEATURE_PROTOCOL_CONTRIBUTIONS_IMPORT_ALLOWLIST = new Set(
     Object.entries(FEATURE_PROTOCOL_PROTOCOL_AUTHORING_IMPORT_AUDIENCE)
