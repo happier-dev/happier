@@ -4397,6 +4397,7 @@ export const pt: TranslationStructure = {
         blockedReviewMoved: 'A pull request tem novos commits. Revise o commit atual antes de publicar este veredito.',
         blockedReviewHeadUnknown: 'Para publicar, é preciso esperar até que o commit da revisão possa ser verificado.',
         blockedReviewRoundUnavailable: 'Esta rodada de revisão ainda não está pronta para publicação.',
+        blockedReviewReplaced: 'A pull request agora tem outra revisão. Abra essa para publicar.',
         blockedSelectionUnavailable: 'Um achado marcado não pode mais ser publicado. Verifique os achados novamente.',
         blockedNothingToPublish: 'Escolha um tipo de revisão ou marque um achado para publicar.',
         blockedNoFindingChecked: 'Marque pelo menos um achado para publicar.',

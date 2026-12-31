@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { useListMultiSelectionController } from '@happier-dev/plugin-ui/components';
+import { useListMultiSelectionController, type ListMultiSelectionStore } from '@happier-dev/plugin-ui/components';
 
 import { buildReviewFindingsFixInstructionsV1, renderReviewFindingsForVerifyV1 } from '@happier-dev/protocol/reviews/reviewFindingsApplyInputV1';
 import type { ReviewFinding } from '@happier-dev/protocol/reviews/ReviewFinding';
@@ -33,6 +33,8 @@ import { formatReviewFindingLocation } from '@/components/sessions/reviews/findi
 import { showReviewNewRoundDialog } from '@/components/reviews/detail/ReviewNewRoundDialog';
 import { presentReviewImplementationDestination } from '@/components/reviews/detail/ReviewImplementationOptions';
 import { ReviewSubmitPanel } from '@/components/reviews/detail/ReviewSubmitPanel';
+import { ReviewRequestChangesForm } from '@/components/reviews/detail/ReviewRequestChangesPanel';
+import type { TaskDiscussionCorrection } from '@/components/discussions/useTaskDiscussionCorrection';
 import { ReviewSummary } from '@/components/reviews/summary/ReviewSummary';
 import { ExecutionRunResultLayout } from '@/components/sessions/runs/ExecutionRunResultLayout';
 import {
@@ -442,6 +444,29 @@ function GiveSpecimen(props: Pick<CustomModalInjectedProps, 'setChrome' | 'onClo
     onPick={setPicked} onMessage={setMessage} onSomebodyElse={() => undefined} onGive={props.onClose} setChrome={props.setChrome} onClose={props.onClose} />;
 }
 
+const REQUEST_READERS = { status: 'ready', receipt: 'specimen', cannotOpen: [], roster: { discussionId: null }, preview: { reviewedAudience: 'specimen', homeReadable: true,
+  hasUnnamedReaders: false, includesFutureTeamMembers: false, namedReaders: [{ accountId: 'nora', name: 'Nora Lind' }, { accountId: 'sam', name: 'Sam Reyes' }] },
+} as unknown as NonNullable<TaskDiscussionCorrection['audience']>;
+
+/** Request changes on the Review of a Task: `request`, and how it goes on once Send was pressed or the Task can't be read. */
+function RequestChangesScene({ scene, selection, onClose }: Readonly<{ scene: string; selection: ListMultiSelectionStore; onClose: () => void }>) {
+  const [text, setText] = React.useState(scene === 'request' ? '' : 'Please repair these two before it goes out.');
+  const { selectedKeys } = React.useSyncExternalStore(selection.subscribe, selection.getSnapshot);
+  const chosen = FIXTURES.filter(fixture => selectedKeys.has(fixture.finding.id)).map(fixture => fixture.finding);
+  const failure = scene === 'request-refused' ? 'discussion_task_share_required' : scene === 'request-unconfirmed' ? 'outcome_unknown' : null;
+  const readErrorCode = scene === 'request-offline' ? 'server_unreachable' : scene === 'request-locked' ? 'discussion_publication_read_only'
+    : scene === 'request-other-task' ? 'task_subject_not_found' : undefined;
+  const pending = scene === 'request-sending' || scene === 'request-unconfirmed' || scene === 'request-reopened';
+  return <ReviewRequestChangesForm viewerAccountId="you" chosen={chosen} onClose={onClose} onCopy={() => undefined} onOpenPullRequest={readErrorCode ? undefined : () => undefined}
+    correction={{ text, setText, canPost: !readErrorCode && scene !== 'request-nobody', readErrorCode, isSending: scene === 'request-sending', hasPendingDelivery: pending,
+      responsible: readErrorCode || scene === 'request-nobody' ? null : { accountId: 'nora', name: 'Nora Lind' }, audience: readErrorCode ? null : REQUEST_READERS,
+      sender: scene === 'request-offline' || scene === 'request-other-task' ? null : { accountId: 'sam', name: 'Sam Reyes' }, pullRequestUrl: null,
+      failure: failure ? { kind: 'failed', errorCode: failure } : null,
+      pendingText: scene === 'request-reopened' ? `${text}\n\n- ${FIXTURES[0]!.finding.title}: ${FIXTURES[0]!.finding.summary}`
+        : pending ? [text, chosen.map(finding => `- ${finding.title}: ${finding.summary}`).join('\n')].filter(Boolean).join('\n\n') : null,
+      send: retryNothing, retry: retryNothing }} />;
+}
+
 export function ReviewDetailSpecimen(
   props: Readonly<{ scene: string | null }>,
 ) {
@@ -465,7 +490,7 @@ export function ReviewDetailSpecimen(
       FIXTURES.map((fixture) => [fixture.finding.id, head ? head === 'head-decided' ? fixture.finding.severity === 'blocker' ? 'accept' : 'reject' : 'undecided' : fixture.decision]),
     ),
   );
-  const [submitOpen, setSubmitOpen] = React.useState(scene === 'submit');
+  const [submitOpen, setSubmitOpen] = React.useState(scene === 'submit' || scene.startsWith('request'));
   const selectionStore = useListMultiSelectionController({ scopeKey: `review-specimen:${scene}`, rows: 'collection' });
   const rounds = React.useMemo(
     () =>
@@ -689,7 +714,8 @@ export function ReviewDetailSpecimen(
       selectedRound={selectedRound}
       onSelectRound={setSelectedRound}
       submit={
-        submitOpen ? (
+        submitOpen && scene.startsWith('request') ? <RequestChangesScene scene={scene} selection={selectionStore} onClose={() => setSubmitOpen(false)} />
+        : submitOpen ? (
           <ReviewSubmitPanel
             roundOrdinal={selectedRound}
             caption="Your 2 decisions and 1 comment go with it"

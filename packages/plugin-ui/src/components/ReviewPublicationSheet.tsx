@@ -80,6 +80,7 @@ export type ReviewPublicationBlockedCause =
   | 'reviewMoved'
   | 'reviewHeadUnknown'
   | 'reviewRoundUnavailable'
+  | 'reviewReplaced'
   | 'selectionUnavailable'
   | 'nothingToPublish'
   | 'noFindingChecked'
@@ -114,6 +115,7 @@ export function reviewPublicationBlockedReason(text: PluginTranslate, cause: Rev
     case 'reviewMoved': return text('happier.plugin-ui.reviewPublication.blocked.reviewMoved', 'The pull request has new commits. Review the current commit before publishing this verdict.');
     case 'reviewHeadUnknown': return text('happier.plugin-ui.reviewPublication.blocked.reviewHeadUnknown', 'Publishing waits until the review’s commit can be verified.');
     case 'reviewRoundUnavailable': return text('happier.plugin-ui.reviewPublication.blocked.reviewRoundUnavailable', 'This review round is not ready to publish.');
+    case 'reviewReplaced': return text('happier.plugin-ui.reviewPublication.blocked.reviewReplaced', 'The pull request has another Review now. Open that one to publish.');
     case 'selectionUnavailable': return text('happier.plugin-ui.reviewPublication.blocked.selectionUnavailable', 'A checked finding is no longer open for publishing. Check the findings again.');
     case 'nothingToPublish': return text('happier.plugin-ui.reviewPublication.blocked.nothingToPublish', 'Choose a review type or check a finding to publish.');
     case 'noFindingChecked': return text('happier.plugin-ui.reviewPublication.blocked.noFindingChecked', 'Check at least one finding to publish.');

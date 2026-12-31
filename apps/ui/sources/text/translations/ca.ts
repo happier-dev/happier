@@ -4189,6 +4189,7 @@ export const ca: TranslationStructure = {
                 blockedReviewMoved: 'La pull request té commits nous. Revisa el commit actual abans de publicar aquest veredicte.',
                 blockedReviewHeadUnknown: 'Per publicar cal esperar que es pugui verificar el commit de la revisió.',
                 blockedReviewRoundUnavailable: 'Aquesta ronda de revisió encara no es pot publicar.',
+                blockedReviewReplaced: 'La pull request ara té una altra revisió. Obre aquella per publicar.',
                 blockedSelectionUnavailable: 'Una troballa marcada ja no es pot publicar. Torna a comprovar les troballes.',
                 blockedNothingToPublish: 'Tria un tipus de revisió o marca una troballa per publicar.',
                 blockedNoFindingChecked: 'Marca almenys una troballa per publicar.',

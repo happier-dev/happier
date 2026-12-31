@@ -4364,6 +4364,7 @@ export const es: TranslationStructure = {
         blockedReviewMoved: 'La pull request tiene commits nuevos. Revisa el commit actual antes de publicar este veredicto.',
         blockedReviewHeadUnknown: 'Para publicar hay que esperar a que se pueda verificar el commit de la revisión.',
         blockedReviewRoundUnavailable: 'Esta ronda de revisión aún no se puede publicar.',
+        blockedReviewReplaced: 'La pull request ahora tiene otra revisión. Abre esa para publicar.',
         blockedSelectionUnavailable: 'Un hallazgo marcado ya no se puede publicar. Comprueba los hallazgos de nuevo.',
         blockedNothingToPublish: 'Elige un tipo de revisión o marca un hallazgo para publicar.',
         blockedNoFindingChecked: 'Marca al menos un hallazgo para publicar.',

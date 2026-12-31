@@ -4014,6 +4014,7 @@ export const de: TranslationStructure = {
               blockedReviewMoved: 'Der Pull Request hat neue Commits. Prüfe den aktuellen Commit, bevor du diese Entscheidung veröffentlichst.',
               blockedReviewHeadUnknown: 'Zum Veröffentlichen muss der Commit des Reviews erst bestätigt sein.',
               blockedReviewRoundUnavailable: 'Diese Review-Runde kann noch nicht veröffentlicht werden.',
+              blockedReviewReplaced: 'Der Pull Request hat jetzt ein anderes Review. Öffne dieses, um zu veröffentlichen.',
               blockedSelectionUnavailable: 'Ein ausgewählter Befund kann nicht mehr veröffentlicht werden. Sieh dir die Befunde noch einmal an.',
               blockedNothingToPublish: 'Wähle eine Review-Art oder einen Befund zum Veröffentlichen.',
               blockedNoFindingChecked: 'Wähle mindestens einen Befund zum Veröffentlichen.',

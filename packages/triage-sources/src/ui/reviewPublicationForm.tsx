@@ -196,7 +196,7 @@ export function useTriageReviewPublicationFormV1({
     [findings, review, selected],
   );
   const body = summary.trim();
-  const reviewBlocked = reviewMismatch ? 'reviewRoundUnavailable' as const
+  const reviewBlocked = reviewMismatch ? 'reviewReplaced' as const
     : verdict === 'none' ? undefined : evidence.blockedReason;
   // The posted review already lists its findings and an approval says itself; anything else needs words.
   const summaryMissing = body === '' && selected.length === 0 && (verdict === 'comment' || verdict === 'requestChanges');

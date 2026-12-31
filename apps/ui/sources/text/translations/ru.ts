@@ -4205,6 +4205,7 @@ export const ru: TranslationStructure = {
         blockedReviewMoved: 'В pull request появились новые коммиты. Проверьте текущий коммит, прежде чем публиковать этот вердикт.',
         blockedReviewHeadUnknown: 'Публикация ждёт подтверждения коммита этого ревью.',
         blockedReviewRoundUnavailable: 'Этот раунд проверки пока нельзя опубликовать.',
+        blockedReviewReplaced: 'У pull request теперь другой обзор. Откройте его, чтобы опубликовать.',
         blockedSelectionUnavailable: 'Отмеченное замечание больше нельзя опубликовать. Проверьте замечания ещё раз.',
         blockedNothingToPublish: 'Выберите тип ревью или отметьте замечание для публикации.',
         blockedNoFindingChecked: 'Отметьте хотя бы одно замечание для публикации.',

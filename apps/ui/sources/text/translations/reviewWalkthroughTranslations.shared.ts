@@ -414,6 +414,13 @@ export type ReviewWalkthroughTranslations = {
         summaryPlaceholder: string;
         newRound: string;
         copyFixPrompt: string;
+        /** Where the words go: the responsible person, in the Task's discussion. */
+        requestChangesTo: (params: Readonly<{ name: string }>) => string;
+        requestChangesNobody: string;
+        requestChangesAsk: (params: Readonly<{ name: string }>) => string;
+        requestChangesShareFirst: (params: Readonly<{ name: string }>) => string;
+        requestChangesOtherTask: string;
+        requestChangesTaskUnread: string;
         newRoundDescription: string;
         newRoundPullRequestDescription: string;
         newRoundNote: (params: Readonly<{ round: number }>) => string;
@@ -988,6 +995,12 @@ export const en: ReviewWalkthroughTranslations = {
         summaryPlaceholder: 'Add a summary (optional)',
         newRound: 'New round',
         copyFixPrompt: 'Copy fix prompt',
+        requestChangesTo: ({ name }) => `To ${name}, in the Task’s discussion`,
+        requestChangesNobody: 'Nobody is responsible for this Task yet.',
+        requestChangesAsk: ({ name }) => `The Task belongs to ${name}. You can copy this and ask them.`,
+        requestChangesShareFirst: ({ name }) => `${name} can’t open this Task yet. Share it with them, then send again.`,
+        requestChangesOtherTask: 'This Review doesn’t belong to the Task any more.',
+        requestChangesTaskUnread: 'Couldn’t open the Task.',
         newRoundDescription: 'The reviewers read the updated code in this review.',
         newRoundPullRequestDescription: 'The reviewers read what is pushed to the pull request.',
         newRoundNote: ({ round }) => `Round ${round} verdicts stay visible, marked round ${round}, and no longer count. Findings are matched against round ${round}: new, still there or not found. You decide what is fixed.`,

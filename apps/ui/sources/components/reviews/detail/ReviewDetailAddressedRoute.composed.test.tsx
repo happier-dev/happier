@@ -1935,7 +1935,7 @@ it('carries exactly the chosen pull-request findings into the existing publicati
             await formScreen.update(showForm(id, findings[0]!.id));
             expect(formScreen.findByType(ReviewPublicationSheet).props.selectedIds).toEqual([findings[1]!.id]);
             await formScreen.update(showForm('newer-review'));
-            expect(formScreen.findByType(ReviewPublicationSheet).props.blocked).toBe('reviewRoundUnavailable');
+            expect(formScreen.findByType(ReviewPublicationSheet).props.blocked).toBe('reviewReplaced');
             expect(formScreen.findByType(ReviewPublicationSheet).props.selectedIds).toEqual([]);
         } finally {
             await formScreen.unmount();

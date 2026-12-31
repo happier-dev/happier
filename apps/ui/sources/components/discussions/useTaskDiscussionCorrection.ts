@@ -32,12 +32,13 @@ export type TaskDiscussionCorrection = Readonly<{
     pullRequestUrl: string | null;
     failure: DiscussionClientFailure | null;
     errorCode?: string;
+    /** Why the Task or its readers couldn't be read. `retry` reads them again. */
+    readErrorCode?: string;
     isSending: boolean;
     hasPendingDelivery: boolean;
     pendingText: string | null;
     send(text: string): Promise<void>;
     retry(): Promise<void>;
-    retryRead(): void;
 }>;
 
 export function useTaskDiscussionCorrection({ lifetime, task, onPosted, reviewId }: Readonly<{
@@ -112,6 +113,8 @@ export function useTaskDiscussionCorrection({ lifetime, task, onPosted, reviewId
         attempt, content: draft.submitted.content,
     } : null;
     const pendingWords = pending && 'parts' in pending.content ? pending.content.parts.at(-1) : undefined;
+    const readErrorCode = opened?.subject === subject && opened.errorCode !== undefined ? opened.errorCode
+        : review.status === 'unavailable' ? review.errorCode ?? 'discussions_unavailable' : undefined;
     const canPost = review.status === 'ready' && responsibleAccountId !== undefined;
 
     async function deliver(text?: string): Promise<void> {
@@ -191,16 +194,12 @@ export function useTaskDiscussionCorrection({ lifetime, task, onPosted, reviewId
         sender: openedTask?.sender ?? null,
         pullRequestUrl: openedTask?.pullRequestUrl ?? null,
         failure,
-        errorCode: failure?.errorCode ?? (review.status === 'unavailable' ? review.errorCode : undefined)
-            ?? (opened?.subject === subject ? opened.errorCode : undefined),
+        errorCode: failure?.errorCode ?? readErrorCode,
+        readErrorCode,
         isSending,
         hasPendingDelivery: pending !== null,
         pendingText: pendingWords?.t === 'text' ? pendingWords.text : null,
         send: deliver,
-        retryRead: () => {
-            setOpened(null);
-            setReadRetry(value => value + 1);
-        },
         retry: async () => {
             if (pending) await deliver();
             else if (openedTask === undefined) {
