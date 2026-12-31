@@ -5957,6 +5957,18 @@ it.each([['free', 'unstarted'], ['finished', 'completed']] as const)(
     } finally { await graph.kit.dispose(); }
 });
 
+it('draws a Task’s notes and links with the page, so nothing under them moves later', async () => {
+    const graph = await graphFixture();
+    try {
+        const { parentId: _parent, ...task } = graph.readStored('old');
+        graph.rows.get('todo.old')!.value = { ...task, notes: 'Call the printer.', links: [{ url: 'https://example.test/paper', title: 'Paper prices' }] };
+        const page = await openGraphPage(graph, 'old');
+        await expect(page.findByRole('button', { name: 'Add a blocker' })).resolves.toBeDefined();
+        expect(document.querySelector('[data-testid="triage-task-links"]')?.textContent).toContain('Paper prices');
+        expect(document.body.textContent).toContain('Call the printer.');
+    } finally { await graph.kit.dispose(); }
+});
+
 it('takes what is missing to a new session when a run brought the finished result back', async () => {
     const graph = await graphFixture();
     const openNewSession = vi.fn(async (_input: PluginNewSessionOpenInputV1) => ({ status: 'opened' as const, requestId: 'open-again' }));

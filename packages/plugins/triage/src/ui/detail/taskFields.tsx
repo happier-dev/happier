@@ -1076,6 +1076,9 @@ export type TriageTaskRelationInJobV1 = Readonly<{ emptyLabel: string; addLabel:
   near: readonly string[];
   /** What it can never wait for: itself, what waits for it, and what it is a part of. */
   never: ReadonlySet<string>;
+  /** The picker's heading, and what writes a new Task beside this one that it then waits for. */
+  heading: string;
+  create?: React.ComponentProps<typeof RelationList>['add'] extends infer Add ? Add extends Readonly<{ create?: infer Create }> ? Create : never : never;
 }>;
 
 /** One of a task's relations as a chapter of the detail's story: its list, and the source's fact about it. */
@@ -1605,7 +1608,7 @@ export function TriageEditTaskScope(props: Readonly<{
         testID={TRIAGE_TASK_BLOCKERS_TEST_ID_V1}
         {...(editable.includes('blockedBy') && inJob?.begun !== true ? { add: { label: inJob?.addLabel ?? text('plugins.triage.tasks.relations.addBlocker', 'Add a blocker'),
           ...(inJob === undefined ? { choices: blockers.choices }
-            : { choices: blockers.choicesInJob(new Set(inJob.near), inJob.never), first: inJob.near }), loading: props.relationRowsLoading === true || taskInventory?.pending === true,
+            : { choices: blockers.choicesInJob(new Set(inJob.near), inJob.never), first: inJob.near, heading: inJob.heading, ...(inJob.create === undefined ? {} : { create: inJob.create }) }), loading: props.relationRowsLoading === true || taskInventory?.pending === true,
           ...(blockers.addAction === undefined ? { onAdd: blockers.add } : { action: blockers.addAction }) } } : {})} />
         {blockers.failed ? relationReadFailure() : null}
         {noticeAtBlockers ? notice : null}</Stack>,

@@ -38,6 +38,8 @@ export type TriageJobEditing = Readonly<{
   accept: Readonly<{ press: (task: TriageJobTask) => void; busy: boolean; notice: React.ReactNode }>;
   /** Makes a Task or phase wait for another one, or no longer. */
   connect: (task: TriageJobTask, blocker: TriageJobTask, wait: boolean) => void;
+  /** Writes a new Task beside the open one, before or after it, in one press. */
+  addBeside: (task: TriageJobTask, into: TriageJobTask, title: string, place: 'before' | 'after') => void;
   /** The name field of something new is open, in place of the rows that add. */
   adding: boolean;
   /** A row's own name field, in the row's place. */
@@ -86,20 +88,21 @@ export function useTriageJobEditing(edits: Edits, words: TriageJobWords, job: Tr
     }, error => setFailure(triageTaskWriteInvocationFailureV1(error))).finally(() => setBusy(false));
   };
   /** One press on a row: the card says what it did, or what did not happen and why. */
-  const press = <Result,>(write: () => Promise<Result>, unchanged: string, done?: (result: Result) => TriageJobNotice | null) => {
-    if (waiting.current) { setNotice({ title: unchanged, stopped: CHANGED }); return; }
+  const press = <Result,>(write: () => Promise<Result>, unchanged: string | (() => string), done?: (result: Result) => TriageJobNotice | null) => {
+    const said = () => typeof unchanged === 'string' ? unchanged : unchanged();
+    if (waiting.current) { setNotice({ title: said(), stopped: CHANGED }); return; }
     const change = beginWrite(); setAccepting(false);
     const stop = async (stopped: Stopped) => {
       const context = { sourceName: 'Happier', operation: 'edit' } as const;
       const uncertain = stopped.kind === 'uncertain'
         ? taskWriteMessage(text, { ...stopped, message: undefined }, context) : undefined;
       if (changes.current !== change) {
-        const message = uncertain ?? [unchanged, await taskWriteNoticeMessage(host, text, stopped, context)].join('\n');
+        const message = uncertain ?? [said(), await taskWriteNoticeMessage(host, text, stopped, context)].join('\n');
         await host.notify(message).catch(() => {});
         return;
       }
       setNotice(uncertain !== undefined ? { persistent: true, title: uncertain }
-        : { title: unchanged, stopped,
+        : { title: said(), stopped,
           ...(stopped.kind === 'failed' ? { press: { kind: 'again', run: () => press(write, unchanged, done) } } : {}) });
     };
     void send(write).then(result => {
@@ -166,6 +169,13 @@ export function useTriageJobEditing(edits: Edits, words: TriageJobWords, job: Tr
     }); },
     connect: (task, blocker, wait) => press(() => edits.connect(task, blocker, wait),
       text('plugins.triage.tasks.job.nothingChanged', 'Nothing changed for “{name}”', { name: task.title })),
+    addBeside: (task, into, title, place) => {
+      const nothing = text('plugins.triage.tasks.job.nothingChanged', 'Nothing changed for “{name}”', { name: task.title });
+      if (place === 'after') { press(() => edits.addAfter(task, into, title), nothing); return; }
+      const need = edits.addNeed(task, into, title);
+      press<unknown>(need.write, () => need.made()
+        ? text('plugins.triage.tasks.job.addedNotLinked', '“{title}” was added, but “{name}” doesn’t wait for it yet', { title, name: task.title }) : nothing);
+    },
     remove,
     settleDeletion,
     prepareOwnAccept,

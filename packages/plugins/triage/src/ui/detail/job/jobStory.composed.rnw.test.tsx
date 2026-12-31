@@ -4,7 +4,8 @@ import { act } from 'react';
 import { expect, it, vi } from 'vitest';
 import type { PluginUiActionExecutionOptions, PluginUiActionInputFor, PluginUiActionReference, PluginUiActionResultFor, PluginUiHeldAction } from '@happier-dev/plugin-sdk/ui';
 import { PluginError, PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE } from '@happier-dev/plugin-sdk/errors';
-import { Button, defineUiSurface, Text, usePluginTranslation } from '@happier-dev/plugin-ui';
+import { Button, defineUiSurface, RelationList, Text, usePluginTranslation } from '@happier-dev/plugin-ui';
+import type { TriageTaskRelationInJobV1 } from '../taskFields.js';
 import type { PluginUiDataClient } from '@happier-dev/plugin-ui/data';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
@@ -153,7 +154,8 @@ async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner
     return <TriageJobNoticeSeat foot={null}><TaskPageYes job={job} prepare={prepareOwnAccept} onApplied={onApplied} /><Text testID="job-path" value={job.path.map(({ title }) => title).join(' / ')} /><TaskStoryPage narrow={narrow} entryRef={entryRef} sourceInstanceId={sourceInstanceId} jobRead={job} onJobMenu={onJobMenu} settleJobDeletion={settleDeletion} prepareOwnAccept={prepareOwnAccept}
       task={{ lead: null, controls: null, form: null,
         edit: open.access === 'view' ? null : { label: 'Edit notes', disabled: false, open() {} },
-        relations: { blockedBy: { title: 'Blocked by', empty: (relations?.blockedBy ?? []).length === 0, list: () => <Text value="Task blockers" /> }, subTasks: (relations?.children?.entries.length ?? 0) === 0 ? null
+        relations: { blockedBy: { title: 'Blocked by', empty: (relations?.blockedBy ?? []).length === 0, list: (_placement: unknown, needs?: TriageTaskRelationInJobV1) => <><Text value="Task blockers" />{needs?.create === undefined ? null
+          : <RelationList accessibilityLabel="Needs" entries={[]} add={{ label: needs.addLabel, choices: [], create: needs.create, onAdd() {} }} />}</> }, subTasks: (relations?.children?.entries.length ?? 0) === 0 ? null
           : { title: 'Sub-tasks', list: () => <Text value="Task relations" /> } } }}
       notes={<Text value="Source notes" />} renderAgentStep={() => null} onApplied={onApplied} /></TriageJobNoticeSeat>;
   });
@@ -615,6 +617,40 @@ it('makes another Task wait for the open one from its own page', async () => {
     expect(ui.edits).toEqual([expect.objectContaining({ entryRef: internalTaskRef(later.id, 'owner', 'owner'),
       fields: { blockedBy: [internalTaskRef(review.id, 'owner', 'owner')] } })]);
     expect(section('triage-task-story:then').textContent).toContain(later.title);
+  } finally { await ui.dispose(); }
+});
+
+async function writeInPicker(button: string, words: string) {
+  await pressLabel(button);
+  const field = document.querySelector<HTMLInputElement>('input[placeholder="Find a Task, or write a new one"]')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, words);
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  const row = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(node => node.textContent === `New Task “${words}”`)!;
+  await act(async () => { row.click(); });
+}
+
+it('writes a new Task that comes after the open one, in one press', async () => {
+  const ui = await openStory(review, [job, build, review]);
+  try {
+    await writeInPicker('Add what comes after', 'Tell the shop');
+    expect(ui.creates).toEqual([{ fields: { title: 'Tell the shop', parentId: internalTaskRef(build.id, 'owner', 'owner'),
+      blockedBy: [internalTaskRef(review.id, 'owner', 'owner')] } }]);
+  } finally { await ui.dispose(); }
+});
+
+it('writes a new Task the open one waits for, and links it again without writing it twice', async () => {
+  const open = task('open', 'Print it', { parentId: build.id });
+  const ui = await openStory(open, [job, build, review, open]);
+  try {
+    ui.refuseEdits('task_version_conflict');
+    await writeInPicker('Add what it needs', 'Order the paper');
+    expect(ui.creates).toEqual([{ fields: { title: 'Order the paper', parentId: internalTaskRef(build.id, 'owner', 'owner') } }]);
+    expect(ui.edits).toEqual([expect.objectContaining({ entryRef: internalTaskRef(open.id, 'owner', 'owner'),
+      fields: { blockedBy: [internalTaskRef('created', 'owner', 'owner')] } })]);
+    await vi.waitFor(async () => { await act(async () => {}); expect(document.body.textContent).toContain('“Order the paper” was added, but “Print it” doesn’t wait for it yet'); });
+    expect(ui.creates).toHaveLength(1);
   } finally { await ui.dispose(); }
 });
 

@@ -1,11 +1,11 @@
 import * as React from 'react';
 import type { RenderContext, RenderSurface } from '@happier-dev/plugin-sdk/ui';
 import type { PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
-import { TriageDetailSurfaceInputV1Schema } from '@happier-dev/triage-protocol/v1';
+import { TriageDetailSurfaceInputV1Schema, type TriageDetailSurfaceInputV1 } from '@happier-dev/triage-protocol/v1';
 import { defineUiSurface, ErrorState, Markdown, Stack, Status, Text, usePluginHostApi, usePluginTranslation, useSurfaceContext } from '@happier-dev/plugin-ui';
 import { sameTriageSourceIdentity } from '../corpus/identity/components.js';
 import { INTERNAL_TASK_SOURCE_V1, isInternalTaskReferenceV1, internalTaskOwnerAccountIdV1 } from './identity.js';
-import { readInternalTaskDetailDataV1 } from './detailData.js';
+import { readInternalTaskDetailDataV1, withInternalTaskDiscussionQuoteAuthors, withInternalTaskQuotesAtTop } from './detailData.js';
 import { presentInternalTaskReadFailure } from './readFailure.js';
 import { presentTriageMountedUiActionFailure } from '../ui/mountedActions.js';
 import { TriageDiscussionQuote } from '../ui/detail/discussionQuotes.js';
@@ -14,8 +14,11 @@ import { InternalTaskLinks } from './taskLinks.js';
 
 type Task = Extract<PluginActionResultById['tasks.internal.list'], { status: 'ok' }>['todos'][number];
 
-/** Source-native body; the aggregate owns its frame, task edits and linked work. */
-export function InternalTaskDetail(context: RenderContext): React.ReactElement {
+/**
+ * A Happier Task's notes and links. The Task's own page draws this itself, with what its read already holds: mounted as a
+ * surface of its own it arrived after the page and pushed everything under it down, an open picker included.
+ */
+export function InternalTaskDetail(context: Pick<RenderContext, 'launchInput' | 'signal'>): React.ReactElement {
   const host = usePluginHostApi();
   const text = usePluginTranslation();
   const input = React.useMemo(() => {
@@ -104,6 +107,19 @@ function InternalTaskNotes({ notes, discussionQuoteAuthors }: Readonly<{
     {body.quotes.map((quote, index) => <TriageDiscussionQuote key={index} author={quote.author} authorAccountId={accounts.get(quote.author)} words={quote.text} />)}
     {body.notes.trim() ? <Markdown value={body.notes} /> : null}
   </Stack>;
+}
+
+/** The same on the Task's page, which says whether the words it was made from already stand at the top. */
+export function InternalTaskPageDetail({ input, quotesAtTop, quoteAuthors }: Readonly<{
+  input: TriageDetailSurfaceInputV1;
+  quotesAtTop: boolean;
+  quoteAuthors: Parameters<typeof withInternalTaskDiscussionQuoteAuthors>[1];
+}>): React.ReactElement {
+  const launchInput = React.useMemo(() => quotesAtTop ? withInternalTaskQuotesAtTop(input)
+    : withInternalTaskDiscussionQuoteAuthors(input, quoteAuthors), [input, quotesAtTop, quoteAuthors]);
+  const [left] = React.useState(() => new AbortController());
+  React.useEffect(() => () => left.abort(), [left]);
+  return <InternalTaskDetail launchInput={launchInput} signal={left.signal} />;
 }
 
 export const renderSurface: RenderSurface = defineUiSurface(InternalTaskDetail);

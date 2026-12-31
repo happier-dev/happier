@@ -175,6 +175,12 @@ function JobStory(props: StoryProps & Readonly<{
   const phase = piece === undefined ? undefined : shown.phases.find(candidate => candidate.key === piece.phaseKey);
   const phaseTally = phase === undefined ? null : triageJobPhaseTally(phase.pieces);
   const inOrder = path.length > 0 && order !== null;
+  const home = openedPiece === undefined ? undefined : whole.phases.find(candidate => candidate.key === openedPiece.phaseKey)?.task ?? whole.root;
+  const writeNew = (place: 'before' | 'after') => !props.canEdit || order === null || home === undefined || home.access === 'view' ? {} : { create: {
+    placeholder: text('plugins.triage.tasks.job.findOrWrite', 'Find a Task, or write a new one'),
+    label: (title: string) => text('plugins.triage.tasks.job.newNamed', 'New Task “{title}”', { title }),
+    onCreate: (title: string) => editing.addBeside(order.here, home, title, place),
+  } };
   // Only a phase whose other Tasks are all done was finished before this one was opened again.
   const phaseOpenAgain = phase == null || phase.task === null || !shown.complete || phaseTally === null || phaseTally.total < 2 || phaseTally.total - phaseTally.done !== 1 ? null
     : text('plugins.triage.tasks.reopen.phase', '{phase} is open again too.', { phase: phase.task.title });
@@ -204,18 +210,20 @@ function JobStory(props: StoryProps & Readonly<{
     subTasksView: model === null || narrow ? null : <TriageJobViewSwitch words={words} view={view} onViewChange={setView} />,
     order: !inOrder ? null : {
       needs: { whoHas, emptyLabel: text('plugins.triage.tasks.job.needsNothing', 'Nothing. It can start on its own.'),
-        addLabel: text('plugins.triage.tasks.job.addNeed', 'Add what it needs'), begun: order.begun, near: order.needable, never: order.neverNeeded },
+        addLabel: text('plugins.triage.tasks.job.addNeed', 'Add what it needs'), begun: order.begun, near: order.needable, never: order.neverNeeded,
+        heading: text('plugins.triage.tasks.job.needs', 'Needs'), ...writeNew('before') },
       then: (
         <Stack gap="none">
           {order.followers.length > 0 ? null : <Text tone="secondary" value={text('plugins.triage.tasks.job.thenNothing', 'Nothing waits for it.')} />}
           <RelationList accessibilityLabel={text('plugins.triage.tasks.job.then', 'Then can start')} testID={TRIAGE_JOB_THEN_TEST_ID_V1}
             entries={(allFollowers || order.followers.length <= FOLLOWERS_SHOWN + 1 ? order.followers : order.followers.slice(0, FOLLOWERS_SHOWN))
               .map(({ task, status }) => ({ id: task.key, title: task.title, status, who: whoHas(task.key), onOpen: () => open(task) }))}
-            {...(!props.canEdit || order.addable.length === 0 ? {} : { add: {
+            {...(!props.canEdit || (order.addable.length === 0 && home === undefined) ? {} : { add: {
               label: text('plugins.triage.tasks.job.addNext', 'Add what comes after'),
               choices: order.addable.map(({ task, status, place }) => ({ id: task.key, label: task.title, taskStatus: status,
                 ...(place === undefined ? {} : { meta: place }) })),
               first: order.addableNear,
+              heading: text('plugins.triage.tasks.job.then', 'Then can start'), ...writeNew('after'),
               onAdd: (key: string) => {
                 const next = order.addable.find(({ task }) => task.key === key)?.task;
                 if (next !== undefined) editing.connect(next, order.here, true);

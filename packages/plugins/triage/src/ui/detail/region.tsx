@@ -55,7 +55,8 @@ import type {
   TriageSourceFailureV1,
 } from '@happier-dev/triage-protocol/v1';
 import { isInternalTaskReferenceV1, isTriageSourceConnectedAccountInstanceV1 } from '@happier-dev/triage-protocol/v1';
-import { readInternalTaskDetailDataV1, withInternalTaskDiscussionQuoteAuthors, withInternalTaskQuotesAtTop } from '../../internalTasks/detailData.js';
+import { readInternalTaskDetailDataV1 } from '../../internalTasks/detailData.js';
+import { InternalTaskPageDetail } from '../../internalTasks/detail.js';
 import { readTriageTaskClaimReleaseV1 } from '../../internalTasks/claimRelease.js';
 import { INTERNAL_TASK_STATES_V1 } from '../../internalTasks/source.js';
 import { projectTriageEntrySessionLinkDisplay } from '../../sessions/entrySessionLinks.js';
@@ -2231,11 +2232,10 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
         {wrapWholeSurface(
         <TriagePostMutationCompletionProvider onComplete={completePostMutation}>
           <TriageEvidenceDisclosureProvider disclosure={evidenceDisclosure}>
-            <TargetedSurface
+            {isInternalTaskReferenceV1(row.entryRef) ? <InternalTaskPageDetail key={deriveTriageDetailMountInstanceKey(row.entryRef, detail.input.instance.instance.sourceInstanceId)}
+              input={detail.input} quotesAtTop={top.kind === 'quotes'} quoteAuthors={task.linkedDiscussion?.read?.quoteAuthorAccounts} /> : <TargetedSurface
               surface={lookup.surface}
-              input={!isInternalTaskReferenceV1(row.entryRef) ? detail.input
-                : top.kind === 'quotes' ? withInternalTaskQuotesAtTop(detail.input)
-                  : withInternalTaskDiscussionQuoteAuthors(detail.input, task.linkedDiscussion?.read?.quoteAuthorAccounts)}
+              input={detail.input}
               // A task's source detail is its Notes chapter: one reading line while it loads (delta check 38).
               {...(isTask ? { size: 'line' as const } : {})}
             // Remounts on entry and on connection, and on nothing else: a refresh
@@ -2259,7 +2259,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
                 description="Happier couldn't open the source's own view of this entry. The summary above is what this list already knows about it."
                 />
               )}
-            />
+            />}
           </TriageEvidenceDisclosureProvider>
         </TriagePostMutationCompletionProvider>
         )}

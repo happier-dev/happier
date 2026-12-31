@@ -78,6 +78,10 @@ export type RelationListProps = Readonly<{
      * finds every choice, these first, and the picker never lists more than a handful at once.
      */
     first?: readonly string[];
+    /** The picker's own heading on a phone, where it isn't the control's words ("Needs"). */
+    heading?: string;
+    /** What is typed can become something new: the picker's last row, and what a press on it does. */
+    create?: Readonly<{ placeholder: string; label(typed: string): string; onCreate(typed: string): unknown }>;
   }> & (Readonly<{ action: PluginUiActionBinding<string>; onAdd?: never }>
     | Readonly<{ action?: never; onAdd(id: string): unknown }>);
   /** Holds the add and remove controls while a write is in flight. */
@@ -85,6 +89,7 @@ export type RelationListProps = Readonly<{
   testID?: string;
 }>;
 
+const ADD_NEW_ID = 'happier.relation-list.new';
 const NEAREST_CHOICES_SHOWN = 7;
 function nearestChoices(all: readonly PropertyChoice[], first: readonly string[], typed: string): readonly PropertyChoice[] {
   const byId = new Map(all.map(choice => [choice.id, choice]));
@@ -113,6 +118,8 @@ export function RelationList(props: RelationListProps): ReactElement {
   const first = add?.first;
   // Only a picker with nearest choices narrows its own rows: the menu searches every other one itself.
   const typed = first === undefined ? '' : query.trim();
+  const create = add?.create;
+  const written = create === undefined ? '' : query.trim();
   const held = props.disabled === true;
   const arriving = add?.loading === true;
   const loadingLabel = translate('happier.plugin-ui.propertyList.loading', 'Loading\u2026');
@@ -135,7 +142,7 @@ export function RelationList(props: RelationListProps): ReactElement {
       <Menu
         open={adding}
         onOpenChange={(open) => { setQuery(''); setAdding(open); }}
-        disabled={settledEmpty}
+        disabled={settledEmpty && create === undefined}
 
         trigger={add.label}
         triggerContent={props.title === undefined ? (
@@ -152,13 +159,14 @@ export function RelationList(props: RelationListProps): ReactElement {
           </Row>
         )}
         triggerAccessibilityLabel={add.label}
-        sheet={{ title: add.label }}
+        sheet={{ title: add.heading ?? add.label }}
         // The options become menu rows only while the picker is open.
-        items={addItems}
+        items={written === '' || create === undefined || held ? addItems : [...addItems, { id: ADD_NEW_ID, label: create.label(written), icon: 'add' }]}
         // The same picker as the Parent and Blocked by values: find an entry by its title or designation.
-        search={{ value: query, onValueChange: setQuery, ...(first === undefined ? {} : { filter: false as const }) }}
+        search={{ value: query, onValueChange: setQuery, ...(create === undefined ? {} : { placeholder: create.placeholder }), ...(first === undefined ? {} : { filter: false as const }) }}
         onSelect={(id) => {
           if (id === ADD_STATUS_ID || held) return;
+          if (id === ADD_NEW_ID) { void create?.onCreate(written); return; }
           void add.onAdd?.(id);
         }}
         {...(props.testID === undefined
