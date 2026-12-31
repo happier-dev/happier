@@ -1415,6 +1415,9 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
     });
 
     it('names the unreachable Machine when an Account-mounted page calls its own daemon Action while no Machine projects it', async () => {
+        const { isPluginActionHandlerInvocationNotStartedAdvisory } = await import('@happier-dev/plugin-sdk/actions');
+        const { createCanonicalPluginReactNativeHostApiAdapter } = await import('../reactNative/hostApi');
+        const { createPluginSurfaceContextFixture } = await import('@/dev/testkit/fixtures/pluginSurfaceContextFixture');
         const { scope } = CURRENT_ACCOUNT_LIFETIME;
         replacePluginAccountAvailabilityProjection({ scope, snapshot: {
             availabilityCursor: 1, materializations: [], snapshots: [], intentReads: [],
@@ -1422,17 +1425,29 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         onTestFinished(clearPluginAccountAvailabilityProjection);
         const custody = await readPluginAccountAvailability(scope).ensureCurrentAccountExecution(FACTS.pluginId);
         if (custody.kind !== 'available') throw new Error(`Browser Account fixture unavailable: ${custody.code}`);
+        const execute = vi.fn<NonNullable<BoundPluginSurfaceBinding['executeContributedAction']>>();
         const controller = createBoundPluginSurfaceController({ facts: { ...FACTS, occurrenceId: custody.custodyId,
             accountExecutionOrigin: { ...scope, custodyId: custody.custodyId, sourceCustody: custody.sourceCustody },
             machineId: null, executionOrigin: null, daemonInteractionEnabled: false, machineDisplayName: 'Studio Mac',
+            homeMachineOutage: { kind: 'offline', sentence: 'Studio Mac is offline.' },
             resolveContributedAction: () => null,
-        } });
-        try {
-            const invocation = request('executeAction', { action: 'refresh-index', input: {} });
-            await expect(settlePluginSurfaceHostApiRequest(invocation, () => controller.hostApi.handleRequest(invocation)))
-                .resolves.toMatchObject({ kind: 'error', payload: { code: 'unavailable', diagnostics: ['plugin_surface_action_projection_unavailable'],
-                    message: t('settingsPlugins.surfaces.machineCapabilityUnavailable', { machine: 'Studio Mac' }) } });
-        } finally { controller.dispose(); }
+        }, binding: { executeContributedAction: execute } });
+        onTestFinished(controller.dispose);
+        const carrier = createCanonicalPluginReactNativeHostApiAdapter({
+            surface: createPluginSurfaceContextFixture({
+                mount: { kind: 'destination', destination: { pluginId: FACTS.pluginId, localId: FACTS.contributionId }, container: 'appPage' },
+            }),
+            requestSurface: controller.surfaceContext,
+            handleRequest: controller.hostApi.handleRequest,
+            installedMethods: controller.installedMethods,
+            isCurrent: controller.isCurrent,
+        });
+        onTestFinished(carrier.dispose);
+        const error: unknown = await carrier.api.executeAction('refresh-index', {}).catch(error => error);
+        expect(error).toMatchObject({ code: 'unavailable', message: 'Studio Mac is offline.',
+            data: { diagnostics: [{ code: 'plugin_surface_action_projection_unavailable', severity: 'error' }] } });
+        expect(execute).not.toHaveBeenCalled();
+        expect(isPluginActionHandlerInvocationNotStartedAdvisory(error)).toBe(true);
     });
 
     it('lends the Machine sentence it gave a refusal to the enclosing widget frame, and withdraws it when the mount ends', async () => {
@@ -1821,7 +1836,7 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
             else expect(await hook.rerender(false)).toBe(controller);
             await expect(read).resolves.toEqual(settlement === 'retired'
                 ? { code: 'stale_surface', diagnostics: ['plugin_surface_retired'] }
-                : { code: 'unavailable', diagnostics: ['plugin_surface_action_projection_unavailable'] });
+                : { code: 'unavailable', diagnostics: ['plugin_surface_action_projection_unavailable'], actionHandlerInvocation: 'notStarted' });
             controller.hostApi.notifyConnectionSettled?.();
             controller.hostApi.notifyConnectionSettled?.();
             expect(executeContributedAction).not.toHaveBeenCalled();
@@ -1848,6 +1863,7 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
             await expect(read).resolves.toEqual({
                 code: 'unavailable',
                 diagnostics: ['plugin_surface_action_projection_unavailable'],
+                actionHandlerInvocation: 'notStarted',
             });
             controller.hostApi.notifyConnectionSettled?.();
             expect(executeContributedAction).not.toHaveBeenCalled();
@@ -1890,7 +1906,7 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
                 surface: controller.surfaceContext, method: 'admitAction', payload: { action: 'refresh-index', input: {} } });
             if (change === 'replacement') occurrenceId = 'daemon-action-occurrence-b';
             await expect(admission).resolves.toEqual(change === 'equal' ? { admitted: true }
-                : { code: 'stale_surface', diagnostics: ['plugin_ui_generation_retired'] });
+                : { code: 'stale_surface', diagnostics: ['plugin_ui_generation_retired'], actionHandlerInvocation: 'notStarted' });
         } finally { controller.dispose(); }
     });
 
@@ -1936,6 +1952,7 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         }))).resolves.toEqual({
             code: 'unavailable',
             diagnostics: ['plugin_surface_action_projection_unavailable'],
+            actionHandlerInvocation: 'notStarted',
         });
         expect(executeContributedAction).not.toHaveBeenCalled();
     });
@@ -2264,7 +2281,7 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         await hook.rerender({ enabled: true, available: false });
         expect(hook.getCurrent()).toBe(first);
         expect(await first.hostApi.handleRequest(request('executeAction', { action: 'refresh-index', input: {} })))
-            .toEqual({ code: 'unavailable', diagnostics: ['plugin_surface_action_projection_unavailable'] });
+            .toEqual({ code: 'unavailable', diagnostics: ['plugin_surface_action_projection_unavailable'], actionHandlerInvocation: 'notStarted' });
         expect(execute).not.toHaveBeenCalled();
     });
 
@@ -3871,6 +3888,7 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         }))).resolves.toEqual({
             code: 'unavailable',
             diagnostics: ['plugin_surface_contributed_action_unavailable', 'plugin_surface_contributed_action_unavailable:interaction_disabled'],
+            actionHandlerInvocation: 'notStarted',
             message: t('settingsPlugins.surfaces.machineCapabilityUnavailable', { machine: t('machine.thisMachineInSentence') }),
         });
         expect(executeContributedAction).not.toHaveBeenCalled();

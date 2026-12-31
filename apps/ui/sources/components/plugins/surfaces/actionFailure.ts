@@ -73,6 +73,11 @@ export function createPluginSurfaceActionFailure(code: string, reason: string, a
     };
 }
 
+/** A refusal settled before the Action hand-over can safely report that no handler started. */
+export function createPluginSurfaceActionPreInvocationFailure(code: string, reason: string, author?: FailureMetadata): Failure {
+    return createPluginSurfaceActionFailure(code, reason, { ...author, actionHandlerInvocation: 'notStarted' });
+}
+
 /** The host's response and a nested author call retain the same producer diagnostics. */
 export function createPluginSurfaceActionFailurePayload(outcome: Failure,
     options?: Readonly<{ connectionPendingEligible?: boolean }>): PluginUiJsonValueV1 {
@@ -187,7 +192,7 @@ export type ContributedActionUnavailableReason =
 
 export function contributedActionUnavailableFailure(reason: ContributedActionUnavailableReason): Failure {
     const code = PLUGIN_SURFACE_CONTRIBUTED_ACTION_UNAVAILABLE_CODE;
-    return createPluginSurfaceActionFailure('unavailable', code, { diagnostics: [code, `${code}:${reason}`] });
+    return createPluginSurfaceActionPreInvocationFailure('unavailable', code, { diagnostics: [code, `${code}:${reason}`] });
 }
 
 export function clientActionFailure(code: string, author?: FailureMetadata): Failure {

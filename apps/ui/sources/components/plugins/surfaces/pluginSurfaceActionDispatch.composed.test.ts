@@ -11417,6 +11417,8 @@ describe('plugin-surface action branch selection', () => {
             confirm();
             expect(await pending).toMatchObject({ ok: false, code: 'timeout', reason: 'plugin_ui_action_outcome_unknown' });
             expect(authorErrors).toEqual([expect.objectContaining({ code: 'plugin_action_outcome_unknown' })]);
+            const { isPluginActionHandlerInvocationNotStartedAdvisory } = await import('@happier-dev/plugin-sdk/actions');
+            expect(isPluginActionHandlerInvocationNotStartedAdvisory(authorErrors[0])).toBe(false);
             expect(requests).toEqual([expect.objectContaining({ executionSurface: 'agent', presentUserIntent: 'confirmed', invocation: expect.objectContaining({ kind: 'clientPluginAction' }) })]);
             expect(DaemonPluginStructuredMessageActionExecuteRequestSchema.safeParse(requests[0]).success).toBe(true);
         } finally { nestedActionConfirmation.onShow = null; await activation.composition.unload(); }
@@ -13823,6 +13825,7 @@ describe('plugin-surface action branch selection', () => {
             })).resolves.toEqual({
                 ok: false,
                 code: 'unsupported_method',
+                actionHandlerInvocation: 'notStarted',
                 reason: 'plugin_surface_targeted_selection_relay_unsupported',
             });
 
@@ -14086,6 +14089,7 @@ describe('plugin-surface action branch selection', () => {
         })).resolves.toEqual({
             ok: false,
             code: 'invalid_payload',
+            actionHandlerInvocation: 'notStarted',
             reason: 'plugin_surface_action_reference_invalid',
         });
 
@@ -14223,6 +14227,7 @@ describe('plugin-surface action branch selection', () => {
         })).resolves.toEqual({
             ok: false,
             code: 'invalid_payload',
+            actionHandlerInvocation: 'notStarted',
             reason: 'plugin_surface_action_reference_invalid',
         });
 
@@ -14457,6 +14462,7 @@ describe('plugin-surface action branch selection', () => {
         })).resolves.toEqual({
             ok: false,
             code: 'invalid_payload',
+            actionHandlerInvocation: 'notStarted',
             reason: 'plugin_surface_action_reference_invalid',
         });
         expect(contributed).not.toHaveBeenCalled();
@@ -14470,6 +14476,7 @@ describe('plugin-surface action branch selection', () => {
         })).resolves.toEqual({
             ok: false,
             code: 'unavailable',
+            actionHandlerInvocation: 'notStarted',
             reason: 'plugin_surface_contributed_action_unavailable',
             diagnostics: ['plugin_surface_contributed_action_unavailable', 'plugin_surface_contributed_action_unavailable:binding_missing'],
         });
@@ -14492,6 +14499,7 @@ describe('plugin-surface action branch selection', () => {
         })).resolves.toEqual({
             ok: false,
             code: 'unavailable',
+            actionHandlerInvocation: 'notStarted',
             reason: 'plugin_ui_invocation_aborted',
         });
         expect(contributed).not.toHaveBeenCalled();
@@ -14512,6 +14520,7 @@ describe('plugin-surface action branch selection', () => {
         })).resolves.toEqual({
             ok: false,
             code: 'stale_surface',
+            actionHandlerInvocation: 'notStarted',
             reason: 'plugin_ui_generation_retired',
         });
         expect(contributed).not.toHaveBeenCalled();
@@ -15821,6 +15830,7 @@ describe('present-user confirmation for daemon-target Actions', () => {
         })).resolves.toEqual({
             ok: false,
             code: 'denied',
+            actionHandlerInvocation: 'notStarted',
             reason: 'plugin_action_current_intent_rejected',
             requestId: 'request-cancelled',
             effectAttempted: false,
@@ -16028,7 +16038,11 @@ describe('mounted executeAction handler', () => {
         // own Machine still receives the carrier; another one has no channel for it.
         for (const [machineId, outcome] of [
             ['machine-1', { applied: true }],
-            ['machine-2', { code: 'unsupported_method', diagnostics: ['plugin_surface_targeted_selection_relay_unsupported'] }],
+            ['machine-2', {
+                code: 'unsupported_method',
+                actionHandlerInvocation: 'notStarted',
+                diagnostics: ['plugin_surface_targeted_selection_relay_unsupported'],
+            }],
         ] as const) {
             await expect(createApi({
                 execute: vi.fn(async () => ({ ok: false as const, errorCode: 'unexpected', error: 'unexpected' })),

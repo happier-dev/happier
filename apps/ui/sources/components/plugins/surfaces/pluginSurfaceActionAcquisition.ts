@@ -15,7 +15,7 @@ import { mergeInstalledPluginUiProjections } from '@/sync/domains/plugins/ui/pro
 import { readEnvironmentTelemetryActionCarrier } from '@/sync/ops/machinePluginActionRequest';
 import { isMachineAvailabilityProjectionFailure } from '@/sync/ops/machineContributionRegistryProjection';
 import type { DispatchPluginSurfaceActionInput, PluginSurfaceContributedActionBinding } from './pluginSurfaceActionDispatch';
-import { createPluginSurfaceActionFailure as failure } from './actionFailure';
+import { createPluginSurfaceActionPreInvocationFailure as preInvocationFailure } from './actionFailure';
 
 export function isPresentedPluginSurfaceActionControl(input: DispatchPluginSurfaceActionInput): boolean {
     const context = input.hostAction?.context;
@@ -126,7 +126,7 @@ export async function acquirePluginSurfaceContributedAction(input: DispatchPlugi
                     && candidate.localId === identity.localId ? action : input.resolveContributedAction?.(candidate) ?? null,
             };
             const acquiredAction = resolveProjectedContributedAction(acquired, identity);
-            if (!acquiredAction) return failure('unavailable', 'plugin_surface_action_projection_unavailable', { retryable: false });
+            if (!acquiredAction) return preInvocationFailure('unavailable', 'plugin_surface_action_projection_unavailable', { retryable: false });
             if (input.settleAcquiredAccountClientAction && acquiredAction.execution.target === 'client') {
                 await input.settleAcquiredAccountClientAction(acquiredAction);
             }
@@ -154,13 +154,13 @@ async function acquireProjectedMachineAction(input: DispatchPluginSurfaceActionI
     const loaded = await loadDaemonMergedProjectionCacheEntry({ machineId: machine.machineId, serverId: machine.serverId,
         accountLifetime, signal: input.signal,
         sections: [daemonProjectionPluginSectionId('actionsById', identity.pluginId)], reuseFreshReady: true });
-    const unavailable = () => failure('unavailable', 'plugin_surface_action_projection_unavailable', { retryable: false });
+    const unavailable = () => preInvocationFailure('unavailable', 'plugin_surface_action_projection_unavailable', { retryable: false });
     if (loaded?.kind === 'error' && loaded.reason === 'access-denied') {
         const database = acquireUnpinnedEnvironmentCarrierAction(input, identity, machine, 'database');
         if (database) return database;
     }
     // Machine admission's availability fact is the typed cause; it passes through.
-    if (loaded?.kind === 'error' && isMachineAvailabilityProjectionFailure(loaded.reason)) return failure('unavailable', loaded.reason);
+    if (loaded?.kind === 'error' && isMachineAvailabilityProjectionFailure(loaded.reason)) return preInvocationFailure('unavailable', loaded.reason);
     if (loaded?.kind === 'unsupported' || (loaded?.kind === 'error' && loaded.retryAtMs === null)) return unavailable();
     if (loaded?.kind !== 'ready') return null;
     if (!loaded.inputs.pluginUiProjection) return unavailable();

@@ -183,6 +183,7 @@ import { executeWithHostedTermsConsent } from './pluginSurfaceHostedTerms';
 import {
     contributedActionUnavailableFailure,
     createPluginSurfaceActionFailure as failure,
+    createPluginSurfaceActionPreInvocationFailure as preInvocationFailure,
     createPluginSurfaceActionFailureError as pluginActionDispatchFailureError,
     createPluginSurfaceActionFailurePayload,
     actionDeclinedFailure,
@@ -603,6 +604,7 @@ function staleDaemonProjectionFailure(
     scope: MachineContributionRegistryProjectionScope,
     revision: number,
     accountLifetime?: ServerAccountScopeLifetime | null,
+    preInvocation = false,
 ): PluginSurfaceActionDispatchFailure | null {
     if (code !== 'plugin_generation_stale'
         && code !== 'plugin_occurrence_stale'
@@ -613,9 +615,8 @@ function staleDaemonProjectionFailure(
         && getMachineContributionRegistryProjectionRevision(scope) === revision) {
         publishMachineContributionRegistryProjectionInvalidation(scope, 'authority');
     }
-    return failure('stale_surface', code, {
-        message: resolveReasonCopy({ kind: 'pluginRuntime', reasonCode: code }).body,
-    });
+    const author = { message: resolveReasonCopy({ kind: 'pluginRuntime', reasonCode: code }).body };
+    return preInvocation ? preInvocationFailure('stale_surface', code, author) : failure('stale_surface', code, author);
 }
 
 function readString(value: unknown): string | null {
@@ -673,9 +674,9 @@ function resolveMountedPluginActionCaller(
 function preflightFailure(
     input: DispatchPluginSurfaceActionInput,
 ): PluginSurfaceActionDispatchOutcome | null {
-    if (input.signal?.aborted) return failure('unavailable', 'plugin_ui_invocation_aborted');
+    if (input.signal?.aborted) return preInvocationFailure('unavailable', 'plugin_ui_invocation_aborted');
     if (input.isCurrent && !input.isCurrent()) {
-        return failure('stale_surface', 'plugin_ui_generation_retired');
+        return preInvocationFailure('stale_surface', 'plugin_ui_generation_retired');
     }
     return null;
 }
@@ -1267,7 +1268,7 @@ function isContributedActionEnabled(
 
 /** Names the Action, so the person's notice can lead to exactly that Action's setting. */
 function contributedActionTurnedOffFailure(identity: PluginContributionIdentityV1) {
-    return failure('denied', 'plugin_action_disabled', { details: { reason: 'plugin_action_disabled', actionId: formatQualifiedPluginActionId(identity) } });
+    return preInvocationFailure('denied', 'plugin_action_disabled', { details: { reason: 'plugin_action_disabled', actionId: formatQualifiedPluginActionId(identity) } });
 }
 
 function isDirectActiveMountedUi(
@@ -1488,7 +1489,7 @@ async function settleDaemonActionPresentUserIntent(
             if (acquired && 'ok' in acquired) return acquired;
             const selectedAction = acquired && resolveProjectedContributedAction(acquired, identity);
             if (selectedAction?.execution.target !== 'daemon') {
-                return failure('unavailable', 'plugin_surface_action_projection_unavailable');
+                return preInvocationFailure('unavailable', 'plugin_surface_action_projection_unavailable');
             }
             projectedAction = selectedAction;
         }
@@ -1500,9 +1501,9 @@ async function settleDaemonActionPresentUserIntent(
             qualifiedActionId: buildQualifiedPluginContributionKey(identity),
             ...(input.signal ? { signal: input.signal } : {}),
         });
-        if (!schemas.supported) return failure('unavailable', 'plugin_surface_action_schemas_unavailable');
-        if (!schemas.result.ok) return staleDaemonProjectionFailure(schemas.result.code, projectionScope, projectionRevision, binding.accountLifetime)
-            ?? failure('unavailable', 'plugin_surface_action_schemas_unavailable');
+        if (!schemas.supported) return preInvocationFailure('unavailable', 'plugin_surface_action_schemas_unavailable');
+        if (!schemas.result.ok) return staleDaemonProjectionFailure(schemas.result.code, projectionScope, projectionRevision, binding.accountLifetime, true)
+            ?? preInvocationFailure('unavailable', 'plugin_surface_action_schemas_unavailable');
         const invocation = createPluginActionInvocation({
             pluginId: identity.pluginId, localId: identity.localId,
             declaration: projectedAction,
@@ -1562,7 +1563,7 @@ async function settleDaemonActionPresentUserIntent(
             : { ok: true };
     }
     if (input.hostAction?.context?.interactivePresentation === 'unavailable') {
-        return failure('unavailable', 'action_interactive_review_required');
+        return preInvocationFailure('unavailable', 'action_interactive_review_required');
     }
     const fingerprint = fingerprintPluginAccountActionConfirmation({ input: approvedInvocation, pluginId: identity.pluginId });
     let intent: PluginActionCurrentIntentResult;
@@ -1587,22 +1588,22 @@ async function settleDaemonActionPresentUserIntent(
             failureCause: projectActionFailureCauseV1(error, 'action.current_intent'),
         });
     }
-    if (input.signal?.aborted) return failure('unavailable', 'plugin_ui_invocation_aborted');
+    if (input.signal?.aborted) return preInvocationFailure('unavailable', 'plugin_ui_invocation_aborted');
     if (input.isCurrent && !input.isCurrent()) {
-        return failure('stale_surface', 'plugin_ui_generation_retired');
+        return preInvocationFailure('stale_surface', 'plugin_ui_generation_retired');
     }
     if (intent.status === 'approved') {
         return intent.fingerprint === fingerprint
             && fingerprintPluginAccountActionConfirmation({ input: approvedInvocation, pluginId: identity.pluginId }) === fingerprint
             ? confirmInvocation(fingerprint)
-            : failure('unavailable', 'plugin_action_current_intent_mismatch', {
+            : preInvocationFailure('unavailable', 'plugin_action_current_intent_mismatch', {
                 details: { currentIntentMismatch: { field: 'fingerprint_source' } },
             });
     }
     if (intent.status === 'deferred') {
-        return failure('unavailable', 'plugin_action_current_intent_unavailable');
+        return preInvocationFailure('unavailable', 'plugin_action_current_intent_unavailable');
     }
-    return failure(
+    return preInvocationFailure(
         intent.code === PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE
             ? 'denied'
             : intent.code === 'plugin_action_generation_retired' ? 'stale_surface' : 'unavailable',
@@ -1655,7 +1656,7 @@ async function prepareClientContributedAction(
     }
     const invocationSurface = input.invocationSurface ?? 'ui';
     const originSurface = readActionOriginSurface(input);
-    if (!originSurface) return failure('unavailable', 'plugin_action_origin_unavailable');
+    if (!originSurface) return preInvocationFailure('unavailable', 'plugin_action_origin_unavailable');
     // Caller-supplied input (UI, Voice) is validated against the Action's
     // declared input schema, carried by Account custody or read from its Machine. The
     // plugin is trusted code: its result is not re-validated here.
@@ -1687,7 +1688,7 @@ async function prepareClientContributedAction(
         });
         if (!schemas.supported || !schemas.result.ok) {
             return (schemas.supported && !schemas.result.ok
-                ? staleDaemonProjectionFailure(schemas.result.code, projectionScope, projectionRevision, initial.registration.accountLifetime)
+                ? staleDaemonProjectionFailure(schemas.result.code, projectionScope, projectionRevision, initial.registration.accountLifetime, true)
                 : null) ?? clientActionFailure('plugin_surface_client_action_unavailable');
         }
         inputSchema = schemas.result.inputSchema;
@@ -3226,7 +3227,7 @@ async function executeContributedAction(
     accountSuccessor?: PluginUiActionProjection,
 ): Promise<PluginSurfaceActionDispatchOutcome> {
     const identity = resolveContributedActionIdentity(input);
-    if (!identity) return failure('invalid_payload', 'plugin_surface_action_reference_invalid');
+    if (!identity) return preInvocationFailure('invalid_payload', 'plugin_surface_action_reference_invalid');
     if (input.onHeld && (identity.pluginId !== TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1
         || identity.localId !== TRIAGE_TASKS_DELETE_ACTION_LOCAL_ID_V1 || !input.actionRequestId
         || !input.mountedDepartureSignal || input.mountedDepartureSignal.aborted
@@ -3234,7 +3235,7 @@ async function executeContributedAction(
         || input.targetedOperation || input.actionFile
         || input.hostAction?.context?.approvedActionReplay || input.hostAction?.context?.externalActionTarget
         || !isOwnActivePage(input, identity, input.hostAction?.context))) {
-        return failure('unavailable', 'plugin_surface_held_action_unavailable');
+        return preInvocationFailure('unavailable', 'plugin_surface_held_action_unavailable');
     }
     const foreignPage = readString(input.callerContributionLocalId)
         ? readForeignPluginPage(input.callerPageOrigin, input.actionAccountLifetime?.scope) : undefined;
@@ -3255,7 +3256,7 @@ async function executeContributedAction(
     }
     if (input.resourceCaller && (input.callerBinding || input.invocation || input.callerContributionLocalId
         || input.callerPluginId !== input.resourceCaller.pluginId || !input.requiredReadOnly)) {
-        return failure('invalid_payload', 'plugin_action_resource_caller_invalid');
+        return preInvocationFailure('invalid_payload', 'plugin_action_resource_caller_invalid');
     }
     const hasMountedContribution = Boolean(readString(input.callerContributionLocalId));
     const caller = hasMountedContribution
@@ -3263,10 +3264,10 @@ async function executeContributedAction(
         : null;
     if (hasMountedContribution && !caller) {
         input.onPreInvocationUnavailable?.();
-        return failure('unavailable', 'plugin_mounted_caller_unavailable');
+        return preInvocationFailure('unavailable', 'plugin_mounted_caller_unavailable');
     }
     if (caller && input.invocation) {
-        return failure('invalid_payload', 'plugin_surface_action_invocation_ambiguous');
+        return preInvocationFailure('invalid_payload', 'plugin_surface_action_invocation_ambiguous');
     }
 
     const lifetime = input.actionAccountLifetime ?? input.contributedAction?.accountLifetime;
@@ -3279,7 +3280,7 @@ async function executeContributedAction(
     const memberRead = memberCarrier?.kind === 'environmentMemberRead';
     if (memberRead) {
         if (!lifetime || !areServerProfileIdentifiersEquivalent(memberCarrier.serverId, lifetime.scope.serverId)) {
-            return failure('unavailable', 'plugin_surface_action_projection_unavailable');
+            return preInvocationFailure('unavailable', 'plugin_surface_action_projection_unavailable');
         }
         const binding = { machineId: memberCarrier.machineId, serverId: lifetime.scope.serverId, accountLifetime: lifetime };
         const acquired = await acquirePluginSurfaceMachineAction({ ...input, contributedAction: binding,
@@ -3287,7 +3288,7 @@ async function executeContributedAction(
         const stopped = preflightFailure(input);
         if (stopped) return stopped;
         if (acquired && 'ok' in acquired) return acquired;
-        if (!acquired) return failure('unavailable', 'plugin_surface_action_projection_unavailable');
+        if (!acquired) return preInvocationFailure('unavailable', 'plugin_surface_action_projection_unavailable');
         // Home admits reads on the Environment's addressed Collector. The mount's
         // Machine availability describes a different binding, which may be absent.
         input = { ...acquired, isContributedActionAvailable: undefined };
@@ -3367,7 +3368,7 @@ async function executeContributedAction(
         && !input.resourceCaller && !input.requiredReadOnly && !input.readObservation && !input.actionFile) {
         const selected = settleSelectedTargetedOperation(input, identity, caller);
         if (!selected.ok) return selected;
-        if (selected.relay) return failure('unsupported_method', 'plugin_surface_targeted_selection_relay_unsupported');
+        if (selected.relay) return preInvocationFailure('unsupported_method', 'plugin_surface_targeted_selection_relay_unsupported');
         const lifetime = input.actionAccountLifetime ?? input.contributedAction?.accountLifetime;
         const context = mountedHostActionContext(input, caller,
             input.invocation?.kind === 'clientPluginAction' ? input.invocation.clientActionBinding : null,
@@ -3435,14 +3436,14 @@ async function executeContributedAction(
         // Exact mounts keep their captured declaration. An Account startup
         // join leaves the caller unpinned through executable activation.
         if (!accountExecution && projectedAction && !resolvePluginUiExecutionDeclaration(declaredAction, { current: projectedAction })) {
-            return failure('stale_surface', 'plugin_ui_generation_retired');
+            return preInvocationFailure('stale_surface', 'plugin_ui_generation_retired');
         }
     }
     if (accountExecution && input.readPluginUiProjection) {
         input = { ...input, pluginUiProjection: input.readPluginUiProjection() };
     }
     if (input.onHeld && projectedAction?.execution.target !== 'account') {
-        return failure('unavailable', 'plugin_surface_held_action_unavailable');
+        return preInvocationFailure('unavailable', 'plugin_surface_held_action_unavailable');
     }
     if (!projectedAction) {
         if (declaredAction?.execution.target === 'client' && input.expectedContributorOccurrenceId !== undefined
@@ -3450,33 +3451,33 @@ async function executeContributedAction(
             return clientActionFailure('plugin_action_generation_retired', { actionHandlerInvocation: 'notStarted' });
         }
         input.onPreInvocationUnavailable?.();
-        return failure('unavailable', 'plugin_surface_action_projection_unavailable');
+        return preInvocationFailure('unavailable', 'plugin_surface_action_projection_unavailable');
     }
     if (input.requiredDangerLevel === 'safe' && projectedAction.dangerLevel !== 'safe') {
         return failure('denied', 'plugin_action_read_requires_safe', { actionHandlerInvocation: 'notStarted' });
     }
     if (projectedAction.execution.target === 'client' && input.hostAction?.context?.interactivePresentation === 'unavailable') {
-        return failure('unavailable', 'action_interactive_review_required');
+        return preInvocationFailure('unavailable', 'action_interactive_review_required');
     }
     if ((input.requiredReadOnly || input.readObservation) && projectedAction.execution.target === 'client') {
-        return failure('denied', 'plugin_action_read_only_required');
+        return preInvocationFailure('denied', 'plugin_action_read_only_required');
     }
     if (input.resourceCaller && projectedAction.execution.target === 'daemon') {
-        return failure('unavailable', 'plugin_action_resource_placement_unavailable');
+        return preInvocationFailure('unavailable', 'plugin_action_resource_placement_unavailable');
     }
     if (!isContributedActionEnabled(identity, input.invocationSurface ?? 'ui', input.hostAction?.context)) {
         return contributedActionTurnedOffFailure(identity);
     }
     if (input.admissionOnly) {
         if (!projectedAction.surfaces.includes(input.invocationSurface ?? 'ui')) {
-            return failure('denied', 'plugin_action_surface_unavailable');
+            return preInvocationFailure('denied', 'plugin_action_surface_unavailable');
         }
         const admitted = await settleDaemonActionPresentUserIntent(input, identity, projectedAction, input.input);
         if (!admitted.ok) return admitted;
         const stopped = preflightFailure(input);
         if (stopped) return stopped;
         if (!resolvePluginUiExecutionDeclaration(projectedAction, { current: resolveProjectedContributedAction(input, identity) })) {
-            return failure('stale_surface', 'plugin_ui_generation_retired');
+            return preInvocationFailure('stale_surface', 'plugin_ui_generation_retired');
         }
         return { ok: true, result: { admitted: true } };
     }
@@ -3542,11 +3543,11 @@ async function executeContributedAction(
                 && !resolveClientContributedActionSelection(input, identity, projectedAction))
             && !await resolvesAccountActionLocally({ accountScope: accountOrigin, action: identity,
                 execution: projectedAction.execution, input: settlement.input, context: input.hostAction?.context ?? {} }))) {
-        if (input.onHeld) return failure('unavailable', 'plugin_surface_held_action_unavailable');
+        if (input.onHeld) return preInvocationFailure('unavailable', 'plugin_surface_held_action_unavailable');
         if (input.resourceCaller?.sessionId && isActionSessionReadSetV1(projectedAction.sessionTarget)) {
-            return failure('unavailable', 'plugin_action_resource_placement_unavailable');
+            return preInvocationFailure('unavailable', 'plugin_action_resource_placement_unavailable');
         }
-        if (settlement.relay) return failure('unsupported_method', 'plugin_surface_targeted_selection_relay_unsupported');
+        if (settlement.relay) return preInvocationFailure('unsupported_method', 'plugin_surface_targeted_selection_relay_unsupported');
         const lifetime = input.actionAccountLifetime ?? input.contributedAction?.accountLifetime;
         const serverId = lifetime?.scope.serverId ?? input.hostAction?.context?.serverId ?? readPluginUiContributionOrigin(projectedAction)?.serverId;
         const accountId = lifetime?.scope.accountId ?? input.hostAction?.context?.expectedAccountId;
@@ -3625,9 +3626,9 @@ async function executeContributedAction(
                     expectedOccurrenceId: projectedAction.occurrenceId, qualifiedActionId: buildQualifiedPluginContributionKey(identity),
                     ...(input.signal ? { signal: input.signal } : {}) });
                 if (!schemas.supported || !schemas.result.ok) return schemas.supported && !schemas.result.ok
-                    ? staleDaemonProjectionFailure(schemas.result.code, projectionScope, projectionRevision, binding.accountLifetime)
-                        ?? clientActionFailure('plugin_surface_action_schemas_unavailable')
-                    : clientActionFailure('plugin_surface_action_schemas_unavailable');
+                    ? staleDaemonProjectionFailure(schemas.result.code, projectionScope, projectionRevision, binding.accountLifetime, true)
+                        ?? clientActionFailure('plugin_surface_action_schemas_unavailable', { actionHandlerInvocation: 'notStarted' })
+                    : clientActionFailure('plugin_surface_action_schemas_unavailable', { actionHandlerInvocation: 'notStarted' });
                 const invocation = createPluginActionInvocation({ pluginId: identity.pluginId, localId: identity.localId,
                     declaration: projectedAction, inputSchema: schemas.result.inputSchema, occurrenceSignal: input.signal ?? new AbortController().signal,
                     isCurrent: () => input.isCurrent?.() !== false });
@@ -3651,7 +3652,7 @@ async function executeContributedAction(
                     // The relay carrier is a daemon-request field. A client placement
                     // has no channel for it, so the combination is refused at this one
                     // owner instead of executing with the selection silently dropped.
-                    return failure('unsupported_method', 'plugin_surface_targeted_selection_relay_unsupported');
+                    return preInvocationFailure('unsupported_method', 'plugin_surface_targeted_selection_relay_unsupported');
                 }
                 return executeClientContributedAction(input, identity, projectedAction, clientPreparation!, localAccountPlacement);
             }
@@ -3666,12 +3667,12 @@ async function executeContributedAction(
                 return contributedActionUnavailableFailure('binding_missing');
             }
             if (!memberRead && caller?.materialization && caller.materialization.machineId !== binding.machineId) {
-                return failure('unavailable', 'plugin_mounted_caller_unavailable');
+                return preInvocationFailure('unavailable', 'plugin_mounted_caller_unavailable');
             }
 
             if (input.admittedDaemonChild) {
                 const { source, execute } = input.admittedDaemonChild;
-                if (!execute || (source === 'selectedPreparation' && !settlement.direct)) return clientActionFailure('admission_unavailable');
+                if (!execute || (source === 'selectedPreparation' && !settlement.direct)) return clientActionFailure('admission_unavailable', { actionHandlerInvocation: 'notStarted' });
                 // The exact occurrence belongs to the Machine that published the mounted command.
                 // An explicitly selected endpoint must use that binding through the original Session.
                 if (source === 'pinnedCommand' && selectedTarget?.kind === 'machine' && selectedTarget.machineId !== binding.machineId) {
@@ -3691,7 +3692,7 @@ async function executeContributedAction(
             if (!presentUserIntent.ok) return presentUserIntent;
             if (input.hostAction?.context?.verifyMachineAdmissionCurrent
                 && !await input.hostAction.context.verifyMachineAdmissionCurrent()) {
-                return clientActionFailure('plugin_action_generation_retired');
+                return clientActionFailure('plugin_action_generation_retired', { actionHandlerInvocation: 'notStarted' });
             }
             const currentFailure = preflightFailure(input);
             if (currentFailure) return currentFailure;
@@ -3699,10 +3700,10 @@ async function executeContributedAction(
                 return contributedActionUnavailableFailure('interaction_disabled');
             }
             if (binding.accountLifetime !== undefined && binding.accountLifetime?.isCurrent() !== true) {
-                return failure('stale_surface', 'plugin_ui_generation_retired');
+                return preInvocationFailure('stale_surface', 'plugin_ui_generation_retired');
             }
             const originSurface = readActionOriginSurface(input);
-            if (!originSurface) return failure('unavailable', 'plugin_action_origin_unavailable');
+            if (!originSurface) return preInvocationFailure('unavailable', 'plugin_action_origin_unavailable');
             const execute = binding.execute ?? machinePluginStructuredMessageActionExecute;
             input.onInvocationAdmitted?.();
             // Every invocation retains the host's request identity for diagnostics and
@@ -3711,7 +3712,7 @@ async function executeContributedAction(
             const admittedRequestId = input.actionRequestId;
             if (input.actionFile && (!admittedOperation || input.invocation?.kind !== 'clientPluginAction'
                 || !isSameActionFileSource(input.actionFile, normalizedInput))) {
-                return failure('unavailable', 'filesystem_transfer_custody_required');
+                return preInvocationFailure('unavailable', 'filesystem_transfer_custody_required');
             }
             if (admittedOperation && admittedRequestId) {
                 input.onDaemonActionOperationAdmitted?.(admittedOperation, admittedRequestId);
@@ -4235,14 +4236,14 @@ export function createPluginSurfaceActionHostApi(input: Readonly<{
             if (!daemon || options.machineAvailability !== 'current') await hostApi.waitForConnectionSettlement?.({ code: 'unavailable',
                 diagnostics: [daemon ? 'plugin_surface_contributed_action_unavailable' : 'plugin_surface_client_action_unavailable'] }, request,
                 { signal: options.signal, expectedContributedAction: options.expectedAction });
-            if (options.signal?.aborted) return failure('unavailable', 'plugin_ui_invocation_aborted');
-            if (!hostAdmissionCurrent || input.isCurrent?.() === false) return failure('stale_surface', 'plugin_ui_generation_retired');
+            if (options.signal?.aborted) return preInvocationFailure('unavailable', 'plugin_ui_invocation_aborted');
+            if (!hostAdmissionCurrent || input.isCurrent?.() === false) return preInvocationFailure('stale_surface', 'plugin_ui_generation_retired');
             refreshMachineBindings();
             const currentTarget = machineBindings.executionTarget;
             if (daemon && requestedTarget && (!currentTarget || requestedTarget.machineId !== currentTarget.machineId
                 || (requestedTarget.serverId !== null && (currentTarget.serverId === null
                     || !areServerProfileIdentifiersEquivalent(requestedTarget.serverId, currentTarget.serverId))))) {
-                return failure('stale_surface', 'plugin_ui_generation_retired');
+                return preInvocationFailure('stale_surface', 'plugin_ui_generation_retired');
             }
             // A selected Machine which finished admission with a genuine
             // outage is not an absent selection. Preserve its canonical

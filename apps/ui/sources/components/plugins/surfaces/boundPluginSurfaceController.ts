@@ -2044,6 +2044,7 @@ export function createBoundPluginSurfaceController(input: Readonly<{
                 ...(failure.layer === undefined ? {} : { layer: failure.layer }),
                 ...(failure.phase === undefined ? {} : { phase: failure.phase }),
                 ...(failure.retryable === undefined ? {} : { retryable: failure.retryable }),
+                ...(error.actionHandlerInvocation === undefined ? {} : { actionHandlerInvocation: error.actionHandlerInvocation }),
                 ...(sentence ? { message: sentence } : {}) };
             if (settledMachineRefusal && request.method === 'executeAction'
                 && (error.code === 'unavailable' || isPluginSurfaceCodeUnreachable(error.code))) {
