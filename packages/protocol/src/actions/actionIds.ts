@@ -719,6 +719,10 @@ export function isWorkflowRunContentReadActionIdV1(actionId: string): boolean {
 export function isWorkflowRunSummaryActionIdV1(actionId: string): actionId is typeof WORKFLOW_RUN_SUMMARY_ACTION_ID_V1 {
   return actionId === WORKFLOW_RUN_SUMMARY_ACTION_ID_V1;
 }
+
+export function isWorkflowRunReadingActionIdV1(actionId: string): boolean {
+  return actionId === WORKFLOW_RUN_LIST_ACTION_ID_V1 || isWorkflowRunSummaryActionIdV1(actionId);
+}
 export const WorkflowActionIdV1Schema = lazyZodSchema(() => z.enum(WORKFLOW_ACTION_IDS_V1));
 
 /**

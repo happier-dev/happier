@@ -373,10 +373,23 @@ describe('createCliInboxReadAction inbox.get read cost', () => {
       code: 'forbidden' },
     { caller: 'a Session-bound Account Automation', context: () => ({ ...decisionWorkflowContext(), defaultSessionId: 'project-a-lead' }),
       code: 'forbidden' },
-    { caller: 'an ad hoc Workflow', context: () => ({ ...decisionWorkflowContext(), ...buildWorkflowActionContext({
-      runId: automationRunId, authorization: workflowAuthorization, visibleTeamId: null,
-    }) }), code: 'forbidden' },
-  ])('refuses $caller before reading the requested Sessions', async ({ context, code }) => {
+    { caller: 'a person-started Team Workflow', context: () => ({
+      ...buildWorkflowActionContext({
+        runId: automationRunId, authorization: workflowAuthorization, visibleTeamId: 'team-1',
+        origin: { kind: 'direct', actionPolicy: { surface: 'ui', authority: 'present_user' },
+          authenticatedStarterV1: { requestRef: 'team-run-press', requester: { serverId: 'home', accountId: 'owner' } } },
+      }),
+      defaultSessionId: null, serverId: 'home', runtimeAccountId: 'owner',
+    }), code: 'forbidden', refuseHelpers: true },
+    { caller: 'an Agent-started Workflow the owner approved', context: () => ({
+      ...buildWorkflowActionContext({
+        runId: automationRunId, authorization: workflowAuthorization, visibleTeamId: null,
+        origin: { kind: 'direct', actionPolicy: { surface: 'agent', authority: 'account_automation' },
+          startApprovedBy: { accountId: 'owner' } },
+      }),
+      defaultSessionId: null, serverId: 'home', runtimeAccountId: 'owner',
+    }), code: 'forbidden', refuseHelpers: true },
+  ])('refuses $caller before reading the requested Sessions', async ({ context, code, refuseHelpers }) => {
     const credentials = { token: 'requester-token', encryption: null };
     const executor = createActionExecutor({
       ...createUnavailableActionTransportDeps(),
@@ -385,7 +398,12 @@ describe('createCliInboxReadAction inbox.get read cost', () => {
       clientActionExecute: async () => { throw new Error('Inbox must work without the App'); },
     });
     const input = { projection: 'decisions', sources: ['project-a-lead', 'project-b-bot'] };
-    await expect(executor.execute('inbox.get', input, context())).resolves.toMatchObject({ ok: false, errorCode: code });
+    const caller = context();
+    await expect(executor.execute('inbox.get', input, caller)).resolves.toMatchObject({ ok: false, errorCode: code });
+    if (refuseHelpers) {
+      await expect(executor.execute('session.list', { underSessionId: 'project-a-lead', view: 'awareness' }, caller))
+        .resolves.toMatchObject({ ok: false, errorCode: 'unsupported_action' });
+    }
     expect(mockPost).not.toHaveBeenCalled();
     expect(currentnessHome).not.toHaveBeenCalled();
   });

@@ -187,7 +187,7 @@ export function createWorkflowApprovedOperationReader(params: Readonly<{
           // execution fields into `definition`, so compare the authored source.
           if (savedTrigger && !sameStrictJsonValue(operation.steps, projectWorkflowTriggerConsentSteps({
             definition: accepted.authoredDefinition, children: accepted.frozenChildren, materializedLeaves: accepted.materializedLeaves,
-            deployment: operation.steps.some(step => step.binding?.kind === 'deployment_sha'),
+            deployment: operation.steps.some(step => step.binding?.kind === 'deployment_sha'), inputs: accepted.inputs,
             ...(accepted.source.kind === 'automation' && accepted.source.definitionId !== undefined
               ? { workflowRef: accepted.source.definitionId } : {}),
           }))) return null;

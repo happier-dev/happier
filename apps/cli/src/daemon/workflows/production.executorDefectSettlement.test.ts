@@ -24,6 +24,7 @@ import { executeClaimedRun, type ClaimableRunPayload } from '@/daemon/automation
 import type { WorkflowActionExecutor } from './coordinator';
 import type { EnrolledRunAdmission } from './heldWorkflowAction';
 import { createProductionWorkflowRunCoordinator } from './production';
+import { buildWorkflowActionContext } from './workflowActionContext';
 import { createWorkflowRunStorageTestkit } from './workflowRunStorage.testkit';
 
 const accountId = 'account-fin-defect';
@@ -269,6 +270,40 @@ describe('Workflow code/finish production execution and deterministic executor d
     await expect(coordinate({ runId, attempt: 0, expectedRevision: 0, acceptedEnvelope,
       accountCurrentness: encryption.witness })).resolves.toMatchObject({ state: 'failed', reason: 'credential_scope_denied' });
     expect(storage.run()).toMatchObject({ state: 'failed', workflowCustodyState: 'settled' });
+  });
+
+  it('reads helpers under each selected lead for an originless scheduled Run', async () => {
+    const sessionList = vi.fn<NonNullable<Parameters<typeof createActionExecutor>[0]['sessionList']>>(async () => ({
+      view: 'awareness', projectionVersion: 1, sessions: [], nextCursor: null,
+      hasNext: false, attentionNextCursor: null, attentionHasNext: false,
+    }));
+    const executor = createActionExecutor({ sessionList });
+    const automationCause = AutomationRunCauseSchema.parse({
+      kind: 'trigger', triggerId: 'schedule', triggerRevision: 1, triggerKind: 'schedule',
+      occurrenceKey: 'A'.repeat(43), occurredAt: 400, evidence: { scheduledFor: 400 },
+    });
+    const context = buildWorkflowActionContext({
+      runId: 'daily-brief', automationId: 'morning', automationCause, visibleTeamId: null,
+      authorization: { principal: { kind: 'host' } },
+    });
+    expect(context.sessionListAccess).toBeUndefined();
+    for (const underSessionId of ['project-one-lead', 'project-two-lead']) {
+      const result = await executor.execute('session.list', { underSessionId, view: 'awareness' }, context);
+      expect(result.ok, JSON.stringify({ result, reads: sessionList.mock.calls.length })).toBe(true);
+    }
+    await expect(executor.execute('session.list', { view: 'awareness' }, context))
+      .resolves.toMatchObject({ ok: false, errorCode: 'unsupported_action' });
+    await expect(executor.execute('session.list', { underSessionId: 'other-lead', view: 'awareness' },
+      { ...context, defaultSessionId: 'scheduling-session' }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'unsupported_action' });
+    const teamContext = buildWorkflowActionContext({
+      runId: 'team-brief', automationId: 'morning', automationCause, visibleTeamId: 'team',
+      authorization: { principal: { kind: 'host' } },
+    });
+    await expect(executor.execute('session.list', { underSessionId: 'other-lead', view: 'awareness' }, teamContext))
+      .resolves.toMatchObject({ ok: false, errorCode: 'unsupported_action' });
+    expect(sessionList.mock.calls.map(([request]) => request.query?.underSessionId))
+      .toEqual(['project-one-lead', 'project-two-lead']);
   });
 
   it('refuses an unsigned Code step Session list on a Full computer carrying a guest Run', async () => {

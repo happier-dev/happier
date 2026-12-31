@@ -1389,19 +1389,22 @@ describe('WorkflowEditorHostScreen saved-entry intents', () => {
     });
     it('inserts an example into the current draft as one undoable change without saving or running', async () => {
         const { WorkflowEditorBody } = await import('./WorkflowEditorBody');
+        const { WORKFLOW_STARTER_EXAMPLES_V1 } = await import('@happier-dev/protocol/workflows/builtins/examples');
+        const example = WORKFLOW_STARTER_EXAMPLES_V1.find((entry) => entry.key === 'morning-digest')!;
+        const firstBlockId = example.definition.blocks[0].id;
         const screen = await renderScreen(<WorkflowEditorHostScreen source={{ kind: 'new' }} />, { wrapper: EditorPaneWrapper });
         await screen.pressByTestIdAsync('workflow-editor-add-root-examples');
         await reportCollectionLayout(screen, 'workflow-examples:cards');
         await screen.pressByTestIdAsync('workflow-examples:morning-digest:use');
         expect(screen.findByTestId('workflow-editor-name')?.props.value).toBe('workflows.examples.morningDigest.title');
         expect(screen.findByType(WorkflowEditorBody).props.draftStore.get().blocks).toEqual(expect.arrayContaining([
-            expect.objectContaining({ id: 'digest' }),
+            expect.objectContaining({ id: firstBlockId }),
         ]));
         // On a phone, Undo stands in the shell's bottom bar, which this harness doesn't draw.
         await act(async () => { screen.findByType(WorkflowEditorBody).props.history.undo(); });
         expect(screen.findByTestId('workflow-editor-name')?.props.value).toBe('');
         expect(screen.findByType(WorkflowEditorBody).props.draftStore.get().blocks).not.toEqual(expect.arrayContaining([
-            expect.objectContaining({ id: 'digest' }),
+            expect.objectContaining({ id: firstBlockId }),
         ]));
         expectNoWorkflowWrites();
     });

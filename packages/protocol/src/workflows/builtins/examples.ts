@@ -20,6 +20,7 @@ import { createBackupVerifyWorkflowV1, createDailyHealthDigestWorkflowV1, create
 import { PROJECT_READINESS_HEALTH_CHECKS_OBSERVED_REASON_V1 } from '../../projects/readinessV1.js';
 import { createPullRequestReviewWorkflowV1, REVIEW_PULL_REQUEST_WORKFLOW_V1 } from './pullRequestReview.js';
 import { REPOSITORY_REVIEW_WORKFLOW_V1 } from './repositoryReview.js';
+import { morningDigest } from './morningDigest.js';
 import { FIX_AN_INCIDENT_EXAMPLE_V1, LABELLED_TASK_EVENT_SEED_V1, WORK_A_LABELLED_QUEUE_EXAMPLE_V1, WORK_THROUGH_A_JOB_EXAMPLE_V1 } from './taskWorkExamples.js';
 
 export const ASSIGNMENT_FIX_STARTER_KEY_V1 = 'fix-assigned-issue';
@@ -144,16 +145,6 @@ const repairUntilItPasses: WorkflowDefinitionV1 = {
     { kind: 'wait', id: 'review-last-fix', name: 'Review the last fix', document: { text: 'Review the last repair and check before continuing.', references: [], attachments: [] } },
   ],
   finalOutput: result('repairs', ['last', 'check']),
-};
-
-const morningDigest: WorkflowDefinitionV1 = {
-  version: 1, defaults: {}, inputs: [],
-  blocks: [
-    agent('digest', 'Prepare the morning digest', 'scout', "Summarize yesterday's commits, open pull requests and failing checks in this project; lead with what needs me. Use the read-only Happier Actions for project and SCM data: discover them with action_spec_search, inspect their inputs with action_spec_get, then call action_execute. Keep verified project facts when another source is unavailable, and identify what could not be read. Do not request shell access or run git/gh commands.", [], true),
-    { kind: 'action', id: 'notify', name: 'Tell me about it', actionId: 'notifications.notify_me',
-      input: { title: literal('Morning digest'), message: result('digest') } },
-  ],
-  finalOutput: result('digest'),
 };
 
 // The person binds the destination when saving the repository trigger. Only the

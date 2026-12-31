@@ -58,7 +58,7 @@ import { AgentSessionProviderResumeV1Schema } from '../runtime/agentSessionV1.js
 import { readCapabilitySelectionCarrierV1 } from '../reach/sessionCapabilitySelectionV1.js';
 import { findInvalidWorkflowResultFieldName } from './workflowResultFieldsV1.js';
 import { SessionSpawnEnvironmentVariablesV2Schema, SessionSpawnNewSelectionV2BaseSchema, type SessionSpawnNewSelectionV2 } from '../sessions/creation/sessionSpawnNewSelectionV2.js';
-import { isWorkflowRunSummaryActionIdV1 } from '../actions/actionIds.js';
+import { isWorkflowRunReadingActionIdV1 } from '../actions/actionIds.js';
 import { WorkflowLeafExecutionTargetV1Schema, type WorkflowLeafExecutionTargetV1 } from './workflowExecutionTargetV1.js';
 export { WorkflowLeafExecutionTargetV1Schema, type WorkflowLeafExecutionTargetV1 } from './workflowExecutionTargetV1.js';
 import { WorkflowSkippedReasonV1Schema } from './workflowSkippedReasonV1.js';
@@ -583,7 +583,7 @@ export const WorkflowActionLeafV1Schema = lazyZodSchema(() => z.strictObject({
   ...canonicalFailureFields(),
   retry: z.optional(WorkflowRetryV1Schema),
   actionId: z.string().check(z.minLength(1), z.refine((id) => !id.startsWith('workflow.run.')
-    || isWorkflowRunSummaryActionIdV1(id), 'Workflow composition uses a Workflow leaf')),
+    || isWorkflowRunReadingActionIdV1(id), 'Workflow composition uses a Workflow leaf')),
   input: z._default(z.record(z.string().check(z.minLength(1)), WorkflowActionFieldBindingV1Schema), {}),
   report: z.optional(WorkflowReadingReportDeclarationV1Schema),
   canvasDiscussionPublication: z.optional(z.strictObject({

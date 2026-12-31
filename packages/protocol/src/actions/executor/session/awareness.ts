@@ -83,7 +83,7 @@ export async function dispatchSessionAwareness(inv: Pick<CoreInvocation, 'action
             }
           }
           const forAnotherPerson = isUnapprovedWorkForAnotherPersonV1(ctx);
-          const callerSubtree = forAnotherPerson || (!usesRequesterSessionCorpus(ctx) && (ctx.sessionListAccess === 'led_subtree'
+          const callerSubtree = forAnotherPerson || (!usesRequesterSessionCorpus(ctx, requestedRoot) && (ctx.sessionListAccess === 'led_subtree'
             || (isAgentCaller(ctx) && ctx.sessionListAccess !== 'current_session')));
           const root = requestedRoot ?? (callerSubtree ? ctx.defaultSessionId?.trim() : undefined);
           if (forAnotherPerson && !root) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:session.list' };

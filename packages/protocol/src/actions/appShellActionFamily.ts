@@ -25,7 +25,7 @@ import { AccountNoticeDismissActionInputV1Schema, AccountNoticeDismissActionResu
   AccountNoticeReminderSetInputV1Schema, AccountNoticeReminderSetResultV1Schema } from '../activity/accountNoticeDismissalV1.js';
 import { WorkSuggestionNoticeFactsV1Schema } from '../activity/usageNoticeArtifactV1.js';
 import { AttentionRemindAtV1Schema } from '../activity/attentionReminderV1.js';
-import { isOriginlessAccountAutomationWorkflowInvocationV1 } from './invocationAuthority.js';
+import { isOriginlessPrivateAccountWorkflowInvocationV1 } from './invocationAuthority.js';
 import { AutomationV3RunListResponseSchema } from '../automations/automationApiV3.js';
 import { SIDE_CHAT_ACTION_IDS } from './sideChatActionIds.js';
 import {
@@ -46,7 +46,7 @@ export function readNoticeInboxAccountIdV1(context: ActionExecutorContext, inten
   if (binding && (!('authentication' in binding) || binding.accountId !== accountId
     || binding.custodianAccountId !== accountId)) return null;
   if (intent === 'decisions') {
-    return context.runtimeAccountId === accountId && isOriginlessAccountAutomationWorkflowInvocationV1(context)
+    return context.runtimeAccountId === accountId && isOriginlessPrivateAccountWorkflowInvocationV1(context)
       ? accountId : null;
   }
   // Trusted plugins may read exact private evidence in their host-admitted
@@ -462,7 +462,7 @@ function createAppShellActionSpecs() {
     id: 'inbox.get', approval: {result: 'required'}, title: 'Read Inbox',
     executionPlacements: ['client', 'account'],
     executionPlacementForInput: input => InboxDecisionsInputV1Schema.safeParse(input).success ? 'account' : 'client',
-    description: 'Read the canonical Inbox for the invoking Home and own Account. Without a mounted app, the default snapshot reads owned notices and reports unavailable sources as partial. Set projection to automation_attention to page through Automation occurrences needing attention, even without a mounted Inbox or a linked Workflow Run. Set projection to decisions with the exact Sessions and Bots to read their open and settled decisions. Never opens Inbox.',
+    description: 'Read the canonical Inbox for the invoking Home and own Account. Without a mounted app, the default snapshot reads owned notices and reports unavailable sources as partial. Set projection to automation_attention to page through Automation occurrences needing attention, even without a mounted Inbox or a linked Workflow Run. Set projection to decisions to read open and settled decisions for the step’s exact Sessions, including Bots’ Sessions. Home checks access to each for this Account. Never opens Inbox.',
     safety: 'safe', sideEffectClass: 'read', requiredAuthority: 'account_automation', executionPlacement: 'client',
     placements: [], bindings: { mcpToolName: 'inbox_get', voiceClientToolName: 'inbox_get' },
     prompting: { voiceHotPath: true },
