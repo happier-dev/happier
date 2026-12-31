@@ -240,7 +240,7 @@ export function parseWorkflowActionInput<T>(schema: Readonly<{ parse: (input: un
 
 type DefinitionActions = Readonly<{
   list: (input: ReturnType<typeof WorkflowActionInputSchemasV1['workflow.definition.list']['parse']>, signal?: AbortSignal) => Promise<WorkflowActionResult>;
-  get: (input: ReturnType<typeof WorkflowDefinitionGetRequestV1Schema.parse> & Readonly<{ signal?: AbortSignal }>, options?: Readonly<{ includeDestinations?: boolean }>) => Promise<WorkflowActionResult>;
+  get: (input: ReturnType<typeof WorkflowDefinitionGetRequestV1Schema.parse> & Readonly<{ signal?: AbortSignal }>, options?: Readonly<{ includeDestinations?: boolean; displayTeamSaver?: true }>) => Promise<WorkflowActionResult>;
   create: (input: ReturnType<typeof WorkflowActionInputSchemasV1['workflow.definition.create']['parse']>, context?: WorkflowIngressContextV1,
     caller?: WorkflowActionExecuteArgs['context']) => Promise<WorkflowActionResult>;
   update: (input: ReturnType<typeof WorkflowDefinitionUpdateRequestV1Schema.parse>, context?: WorkflowIngressContextV1,
