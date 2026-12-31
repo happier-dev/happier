@@ -22,6 +22,7 @@ import { configuration } from '@/configuration';
 import { withCliApiToken } from '@/auth/cliApiToken';
 import { createRequesterSessionCredentialCustody, readRequesterSessionCredentialsForChild } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import { admitSessionSpawnNewActionInputV2, isSessionSpawnNewHomeActionInputV2, SessionSpawnNewActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { projectSessionSpawnNewActionResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { projectExternalActionHttpError } from '@happier-dev/protocol/actions/externalActionApi';
 import { projectExternalActionRequesterHttpAuthorization } from './externalActionExecutionAuthorization';
@@ -1161,9 +1162,9 @@ describe('managed continuation through the ordinary public Action transport', ()
             admissionFacts = request.envelope.sessionSpawnAdmission;
             return { status: 200, data: prepareExternalActionResponseV2({ binding, request: request.envelope,
                 material, randomBytes: length => new Uint8Array(length).fill(4), executedMachineId: 'guest',
-                execution: { ok: true, result: { type: 'success', disposition: 'created', sessionId: 'real-session',
+                execution: { ok: true, result: projectSessionSpawnNewActionResultV1({ type: 'success', disposition: 'created', sessionId: 'real-session',
                     executionTarget: canonicalInput.executionTarget, organizationPlacement: { folderId: null, tagIds: [] },
-                    initialInput: { status: 'accepted', localId: 'first-message' } } } }).response };
+                    initialInput: { status: 'accepted', localId: 'first-message' } }) } }).response };
         });
         await expect(dispatchManagedSessionStart({ input, continuation, authorization: root,
             serverHttpBaseUrl: 'https://home.example', installationId: 'installation', privateKey: keyPair.secretKey,
@@ -1180,9 +1181,10 @@ describe('managed continuation through the ordinary public Action transport', ()
             const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
             expect(request.envelope.v).toBe(1);
             return { status: 200, data: { v: 1, actionId: 'session.spawn_new', requestId: request.envelope.requestId,
-                execution: { ok: true, result: { type: 'success', disposition: 'created', sessionId: 'plain-session',
-                    executionTarget: input.executionTarget, organizationPlacement: { folderId: null, tagIds: [] },
-                    initialInput: { status: 'accepted', localId: 'first-message' } } } } };
+                execution: { ok: true, result: projectSessionSpawnNewActionResultV1({ type: 'success', disposition: 'created', sessionId: 'plain-session',
+                    executionTarget: { ...input.executionTarget, serverId: root.binding.serverIdentityId },
+                    organizationPlacement: { folderId: null, tagIds: [] },
+                    initialInput: { status: 'accepted', localId: 'first-message' } }) } } };
         });
         const args = { input, continuation, authorization: root, serverHttpBaseUrl: 'https://home.example',
             installationId: 'installation', privateKey: keyPair.secretKey };
