@@ -170,10 +170,10 @@ const staleAllowed = [
   'git show HEAD:apps/cli/source.ts > "$TMPDIR/stale-source"',
   'git show HEAD:apps/cli/source.ts > .project/tmp/STALE-WRITE-HOOK-1111/source.ts',
   'git show HEAD:apps/cli/source.ts | tee /tmp/stale-source',
-  'git checkout-index --prefix=/tmp/isolated-tree/ -a',
-  'git archive HEAD | tar -x -C /tmp/isolated-tree',
+  'git checkout-index --prefix=/tmp/isolated-tree/ apps/cli/source.ts',
+  'git archive HEAD apps/cli/source.ts | tar -x -C /tmp/isolated-tree',
   'git archive HEAD > /tmp/source.tar',
-  'git worktree add /tmp/isolated-tree HEAD; cd /tmp/isolated-tree && git show HEAD:source.ts > source.ts',
+  'cd /tmp/isolated-tree && git show HEAD:source.ts > source.ts',
   'cd /tmp/isolated-tree && git checkout-index -a',
   'git -C /tmp/isolated-tree checkout-index -a',
   'git -C /tmp/isolated-tree show HEAD:source.ts > /tmp/source.ts',
@@ -194,10 +194,45 @@ for (const ingress of ['claude', 'codex']) {
         });
         assert.ifError(result.error);
         assert.equal(result.status, blocked ? 2 : 0, `stale case ${index}`);
-        if (blocked) assert.match(`${result.stdout}\n${result.stderr}`, /OS-temp copy|git worktree add/);
+        if (blocked) assert.match(`${result.stdout}\n${result.stderr}`, /hstack-exec --base=<commit>/);
       }
     });
   }
+}
+
+const copyDenied = [
+  'git archive HEAD | tar -x -C /tmp/isolated-tree',
+  'T=$(mktemp -d /tmp/check.XXXXXX); ( git archive "$B" | tar -x -C "$T" ); git -C "$T" apply x.patch',
+  'git archive --format=tar HEAD > /tmp/source.tar && tar xf /tmp/source.tar -C /tmp/isolated-tree',
+  'git checkout-index --prefix=/tmp/isolated-tree/ -a',
+  'GIT_INDEX_FILE=/tmp/index git checkout-index -fa --prefix /tmp/isolated-tree/',
+  'git worktree add --detach ../review HEAD',
+  'git clone . /tmp/isolated-tree',
+  'cd apps && git clone --shared file://$PWD/../.git /tmp/isolated-tree'.replace('$PWD/..', fileURLToPath(new URL('../..', import.meta.url)).replace(/\/$/, '')),
+];
+const copyAllowed = [
+  'git archive HEAD apps/cli packages/protocol | tar -x -C /tmp/some-files',
+  'git archive HEAD:apps/cli | tar -x -C /tmp/some-files',
+  'git archive HEAD > /tmp/source.tar',
+  'cd /tmp/other-repository && git archive HEAD | tar -x -C /tmp/isolated-tree',
+  'git checkout-index --prefix=/tmp/isolated-tree/ apps/cli/source.ts',
+  'git worktree list',
+  'git -C /tmp/other-repository worktree add /tmp/isolated-tree HEAD',
+  'git clone https://example.com/a/b.git /tmp/other',
+  'GIT_INDEX_FILE=/tmp/index git read-tree HEAD; GIT_INDEX_FILE=/tmp/index git apply --cached x.patch',
+  "cat > /tmp/brief.md <<'EOF'\nNever run git archive HEAD | tar -x, git worktree add or git clone .\nEOF",
+];
+for (const ingress of ['claude', 'codex']) {
+  test(`${ingress}: refuses whole copies of this repository and names the way without one`, () => {
+    for (const [status, commands] of [[2, copyDenied], [0, copyAllowed]]) for (const command of commands) {
+      const result = spawnSync(ingress === 'claude' ? 'bash' : process.execPath, [ingress === 'claude' ? claude : codex], {
+        input: JSON.stringify({ tool_name: 'Bash', tool_input: { command } }), encoding: 'utf8',
+        cwd: fileURLToPath(new URL('../../', import.meta.url)), env: { ...process.env, ALLOW_DESTRUCTIVE_GIT: '', TMPDIR: '/tmp' },
+      });
+      assert.equal(result.status, status, command);
+      if (status) assert.match(result.stderr, /a whole copy of this repository[^]*hstack-exec --base=<commit> --patch=<file>/, command);
+    }
+  });
 }
 
 for (const [ingress, hook] of [
