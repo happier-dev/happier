@@ -191,7 +191,7 @@ export default {
       lede: 'Show a session to a client or an outside reviewer with a read-only link that expires. They read along, even without signing in, and can’t touch a thing.',
       html: `${aquarium.html}${facts([
         ['How long, how often', 'Choose 7 days, 30 days, or never, and 10, 50, or unlimited opens. Regenerate or delete the link at any time, and it is over for everyone.'],
-        ['They agree first', 'With consent on, viewers see who shared it and choose Accept and view. Their IP and user agent are recorded for 90 days; with consent off, nothing is logged.'],
+        ['They agree first', 'With consent on, viewers see who shared it and choose Accept and view. Their IP address and browser are then recorded for 90 days. With consent off, Happier notes only when the link was opened, and by which account if they are signed in.'],
         ['Looking is all it does', 'Public links are read-only. Viewers can’t approve anything and never borrow your credentials. Embedded visuals load without reaching the network.'],
         ['Team policy holds', 'Your Team’s external-sharing rule gates creating or widening links.'],
       ])}`,
