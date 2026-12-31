@@ -19,6 +19,12 @@ import { readSessionOwnerMetadataViewFromOpenedContent } from '@/session/transpo
 import { refreshWorkflowPoolSignIns } from '../connectedServices/sessionGrants/lendConnectedAccounts';
 import { WorkflowSessionCompositionError } from './workflowConversation';
 
+/** Whose Run these credentials carry. On a Restricted computer the sign-in itself belongs to the computer's owner. */
+export function readWorkflowRunRequesterAccountId(credentials: Pick<StoredCredentials, 'token' | 'heldWorkflowRun' | 'pressedWorkflowRun'>): string | null {
+  return credentials.pressedWorkflowRun?.requesterAccountId ?? credentials.heldWorkflowRun?.requesterAccountId
+    ?? readAccountIdFromToken(credentials.token);
+}
+
 /** Opens the start values a held Workflow brought for the exact installation that runs its step. */
 export async function readHeldWorkflowStartEnvironments(input: Readonly<{
   sealedContent: string;
@@ -160,10 +166,10 @@ export async function readHeldWorkflowStepSession(input: Readonly<{
   /** A step observing its input can use the stopped record if it started this Session. */
   stoppedStepCreationKey?: string;
 }>): Promise<HeldWorkflowStepSession | null> {
-  const { credentials: { heldWorkflowRun, token }, sessionId, creationKey, stoppedStepCreationKey } = input;
+  const { credentials: { heldWorkflowRun }, sessionId, creationKey, stoppedStepCreationKey } = input;
   if (!heldWorkflowRun) return null;
   if (creationKey !== undefined && !isHeldWorkflowStepSession(heldWorkflowRun, sessionId, creationKey)) return null;
-  const accountId = heldWorkflowRun.requesterAccountId ?? readAccountIdFromToken(token);
+  const accountId = readWorkflowRunRequesterAccountId(input.credentials);
   const marker = (await listSessionMarkers()).find(({ happySessionId, scopedSessionRequester }) => happySessionId === sessionId
     && scopedSessionRequester !== undefined && scopedSessionRequester.attribution.accountId === accountId);
   if (!marker) {

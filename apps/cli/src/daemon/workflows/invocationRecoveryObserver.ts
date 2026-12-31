@@ -24,7 +24,6 @@ import { SESSION_AGENT_TRANSITION_ACTION_OUTPUT_SCHEMAS } from '@happier-dev/pro
 import { SESSION_CONTINUATION_INSPECT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/sessionAgentTransitionActionIdsV1';
 import type { WorkflowAccountRunActionDeps, WorkflowProgressEnvelopeV1, WorkflowMaterializedLeafV1, WorkflowRunSummaryV1 } from '@happier-dev/protocol';
 import { ActionIdSchema, isIntentRunStartActionIdV1, REVIEW_SETTLE_ROUND_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionErrorClassV1';
 import { ActionOperationCompletionOutputV1Schema, prepareActionCompletionV1, resumeActionCompletionV1, readActionCompletionRunObservationV1, isActionCompletionRunObservationPendingV1 } from '@happier-dev/protocol/actions/actionCompletion';
 import { ProjectCommandActionOutputV1Schema } from '@happier-dev/protocol/actions/actionCompletion';
@@ -48,7 +47,7 @@ import { stopDaemonSession } from '@/daemon/controlClient';
 import { isTerminalHostPhysicallyRetiredStopResult } from '@/daemon/sessions/stopSessionContract';
 import type { ResolvedSessionTransportTarget } from '@/session/services/resolveSessionTransportContext';
 import { callExactMachineRpc } from '@/session/transport/rpc/machineRpc';
-import { deriveHeldWorkflowStepSessionId, isHeldWorkflowStepSession } from './heldWorkflowStepSession';
+import { deriveHeldWorkflowStepSessionId, isHeldWorkflowStepSession, readWorkflowRunRequesterAccountId } from './heldWorkflowStepSession';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { lookupSessionsByTags } from '@/session/transport/http/sessionsHttp';
 import { findKeptScopedWorkflowStepSession } from '@/daemon/sessionRegistry';
@@ -416,7 +415,7 @@ export async function observeWorkflowInvocationRecoveryEvidence(params: Readonly
         const startupMachineId = startupIdentity?.machineId ?? params.progress.workspace?.descriptor?.machineId ?? params.machineId;
         if (isStartup && (startupIdentity?.recorded && execution.actionRequestId !== startupIdentity.creationKey
           || awaitedOperations.some(target => target.machineId !== startupMachineId))) return unavailable;
-        const accountId = isStartup ? readAccountIdFromToken(params.credentials.token) ?? undefined : undefined;
+        const accountId = isStartup ? readWorkflowRunRequesterAccountId(params.credentials) ?? undefined : undefined;
         const raws = await Promise.all(awaitedOperations.map(target => params.getOperation!(target))).catch(error => {
           if (!isStartup || awaitedOperations.length !== 1) throw error;
           params.signal?.throwIfAborted();
@@ -614,7 +613,7 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
   const now = params.now ?? Date.now;
   const observeSession = params.observeSession ?? observeWorkflowSessionInputResult;
   const cancelSession = params.cancelSession ?? cancelSessionInput;
-  const accountId = readAccountIdFromToken(params.credentials.token) ?? undefined;
+  const accountId = readWorkflowRunRequesterAccountId(params.credentials) ?? undefined;
   return async function observe(input: Readonly<{
     progress: import('@happier-dev/protocol').WorkflowProgressEnvelopeV1;
     run?: Readonly<{ id: string; state?: WorkflowRunSummaryV1['state'] }>;
