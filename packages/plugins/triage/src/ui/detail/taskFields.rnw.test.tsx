@@ -2412,6 +2412,44 @@ it.each([{ name: 'job', size: 140 }, { name: 'phase', size: 48 }])(
   },
 );
 
+it.each([{ state: 'unstarted' as const }, { state: 'ready_for_review' as const }, { state: 'completed' as const }])(
+  'offers what a $state Task of a job may still need, its own phase first', async ({ state }) => {
+    const scope = { serverId: 'fixture-home', accountId: 'reader' };
+    const ref = (id: string) => internalTaskRef(id, scope.accountId, scope.accountId);
+    const todo = (id: string, title: string, parentId?: string, more: object = {}) => ({ id, title, done: false, state: 'unstarted' as const,
+      createdAt: 1, updatedAt: 2, ...(parentId === undefined ? {} : { parentId }), ...more });
+    const held = { blockedBy: [ref('logo')] };
+    const { fixture, saved } = await mountEditor({ internal: true, jobStory: true, viewerAccountId: scope.accountId, entryRef: ref('flyers'), version: 1,
+      fields: ['blockedBy'], values: { ...held, parent: ref('print') }, readRelations: async () => ({
+        status: 'ok', scope, undoneOrder: [], completedOrder: [], todos: [
+          todo('shop', 'New shop', undefined, { group: true }), todo('print', 'Printing', 'shop', { group: true }), todo('words', 'Writing', 'shop', { group: true }),
+          todo('flyers', 'Print the flyers', 'print', { state, done: state === 'completed', ...held }), todo('logo', 'Check the logo', 'print'),
+          todo('paper', 'Order the paper', 'print'), todo('ink', 'Buy the ink', 'print', { state: 'completed', done: true }),
+          todo('post', 'Post the flyers', 'print', { blockedBy: [ref('flyers')] }), todo('banner', 'Write the banner words', 'words'),
+          todo('spring', 'Spring sale', undefined, { group: true }), ...Array.from({ length: 9 }, (_, i) => todo(`old-${i}`, 'Write the banner words', 'spring')),
+        ] }) });
+    const remove = () => fixture.queryByRole('button', { name: 'Remove, Check the logo' });
+    if (state !== 'unstarted') {
+      expect(await fixture.queryByRole('button', { name: 'Add what it needs' })).toBeUndefined();
+      expect(await remove()).toBeUndefined();
+      return;
+    }
+    expect(await remove()).toBeDefined();
+    await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Add what it needs' })); });
+    const rows = () => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+    // Only its own phase; neither what waits for it, nor what it needs already, nor what is done.
+    expect(rows().map(row => row.textContent)).toEqual(['Order the paper']);
+    const field = document.querySelector<HTMLInputElement>('[data-testid="triage-task-blockers.add.search"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, 'banner');
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(rows()).toHaveLength(7);
+    expect(new Set(rows().map(row => row.textContent))).toEqual(new Set(['Write the banner wordsWriting', 'Write the banner wordsSpring sale']));
+    await act(async () => { rows().find(row => row.textContent?.endsWith('Writing'))!.click(); });
+    expect(saved.at(-1)?.fields).toEqual({ blockedBy: [ref('logo'), ref('banner')] });
+  });
+
 // Delta check 35: when a task detail is ready before the list window finishes loading other tasks,
 // pressing "Add a blocker" immediately opens with Loading… and fills in place once rows arrive.
 it('opens Add a blocker with Loading… while the relation window is still loading, then fills in place', async () => {

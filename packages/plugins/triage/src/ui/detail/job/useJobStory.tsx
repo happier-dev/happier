@@ -193,7 +193,7 @@ function JobStory(props: StoryProps & Readonly<{
     subTasksView: model === null || narrow ? null : <TriageJobViewSwitch words={words} view={view} onViewChange={setView} />,
     order: !inOrder ? null : {
       needs: { whoHas, emptyLabel: text('plugins.triage.tasks.job.needsNothing', 'Nothing. It can start on its own.'),
-        addLabel: text('plugins.triage.tasks.job.addNeed', 'Add what it needs') },
+        addLabel: text('plugins.triage.tasks.job.addNeed', 'Add what it needs'), begun: order.begun, near: order.needable, never: order.neverNeeded },
       then: (
         <Stack gap="none">
           {order.followers.length > 0 ? null : <Text tone="secondary" value={text('plugins.triage.tasks.job.thenNothing', 'Nothing waits for it.')} />}
@@ -202,9 +202,11 @@ function JobStory(props: StoryProps & Readonly<{
               .map(({ task, status }) => ({ id: task.key, title: task.title, status, who: whoHas(task.key), onOpen: () => open(task) }))}
             {...(!props.canEdit || order.addable.length === 0 ? {} : { add: {
               label: text('plugins.triage.tasks.job.addNext', 'Add what comes after'),
-              choices: order.addable.map(task => ({ id: task.key, label: task.title })),
+              choices: order.addable.map(({ task, status, place }) => ({ id: task.key, label: task.title, taskStatus: status,
+                ...(place === undefined ? {} : { meta: place }) })),
+              first: order.addableNear,
               onAdd: (key: string) => {
-                const next = order.addable.find(task => task.key === key);
+                const next = order.addable.find(({ task }) => task.key === key)?.task;
                 if (next !== undefined) editing.connect(next, order.here, true);
               },
             } })} />
@@ -217,7 +219,7 @@ function JobStory(props: StoryProps & Readonly<{
   })}{props.canEdit ? editing.window : null}</>;
 }
 
-/** One Task or phase of a job: what comes after it, and what still could without closing a circle. */
+/** One Task or phase of a job: what comes after it, what still could, and what it could need, without closing a circle. */
 function orderAround(job: TriageJobModel, key: string) {
   const nodes = new Map<string, Readonly<{ task: TriageJobTask; status: TaskStatusCategory; before: readonly string[]; after: readonly string[]; phaseKey?: string; begun: boolean }>>();
   for (const { task, before, after, pieces } of job.phases) {
@@ -238,12 +240,29 @@ function orderAround(job: TriageJobModel, key: string) {
     taken.add(next);
     pending.push(...nodes.get(next)?.after ?? []);
   }
+  const sameKind = (node: { phaseKey?: string }) => (node.phaseKey === undefined) === (at.phaseKey === undefined);
   const addable = [...nodes].flatMap(([candidate, node]) =>
-    taken.has(candidate) || node.begun || (node.phaseKey === undefined) !== (at.phaseKey === undefined) || node.task.access === 'view' ? [] : [node]);
+    taken.has(candidate) || node.begun || !sameKind(node) || node.task.access === 'view' ? [] : [node]);
+  const near = addable.filter(node => node.phaseKey === at.phaseKey);
+  const neverNeeded = new Set([key, job.root.key]);
+  const waiting = [...at.before];
+  while (waiting.length > 0) {
+    const next = waiting.pop()!;
+    if (neverNeeded.has(next)) continue;
+    neverNeeded.add(next);
+    waiting.push(...nodes.get(next)?.before ?? []);
+  }
+  for (const [candidate, node] of nodes) if (!sameKind(node)) neverNeeded.add(candidate);
   return {
     here: at.task,
     followers: at.before.flatMap(next => nodes.get(next) ?? []),
-    // The ones of its own phase first.
-    addable: [...addable.filter(node => node.phaseKey === at.phaseKey), ...addable.filter(node => node.phaseKey !== at.phaseKey)].map(node => node.task),
+    // The ones of its own phase first; any other says its phase.
+    addable: [...near, ...addable.filter(node => node.phaseKey !== at.phaseKey)].map(({ task, status, phaseKey }) => ({
+      task, status, place: phaseKey === at.phaseKey || phaseKey === undefined ? undefined : nodes.get(phaseKey)?.task.title })),
+    addableNear: near.map(node => node.task.key),
+    begun: at.begun,
+    needable: [...nodes].flatMap(([candidate, node]) => neverNeeded.has(candidate) || at.after.includes(candidate) || node.phaseKey !== at.phaseKey
+      || node.status === 'completed' || node.status === 'canceled' ? [] : [candidate]),
+    neverNeeded,
   };
 }

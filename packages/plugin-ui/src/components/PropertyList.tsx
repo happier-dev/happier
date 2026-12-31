@@ -15,6 +15,7 @@ import { Row, Stack } from './Layout.js';
 import { Menu, Popover, type MenuItem, type MenuSubmenu } from './Overlay.js';
 import { useHappierUiLocalization } from '../environment/context.js';
 import { usePluginTheme, usePluginTranslation } from './PluginUiProvider.js';
+import type { TaskStatusCategory } from './TaskStatusGlyph.js';
 import { Text } from './Text.js';
 import { Badge } from './Foundation.js';
 import { Icon, type IconName } from './Icon.js';
@@ -36,6 +37,8 @@ export type PropertyChoice = Readonly<{
   personAccountId?: string;
   /** A short quiet fact at the row's end (a designation such as "#877"). */
   meta?: string;
+  /** This choice is a task: its status's own glyph before the label. */
+  taskStatus?: TaskStatusCategory;
 }>;
 
 /**
@@ -70,6 +73,7 @@ export function propertyChoiceMenuItem(choice: PropertyChoice): PropertyChoice {
     ...(choice.person === undefined ? {} : { person: choice.person }),
     ...(choice.personAccountId === undefined ? {} : { personAccountId: choice.personAccountId }),
     ...(choice.meta === undefined ? {} : { meta: choice.meta }),
+    ...(choice.taskStatus === undefined ? {} : { taskStatus: choice.taskStatus }),
   };
 }
 

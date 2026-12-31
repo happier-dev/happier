@@ -30,7 +30,7 @@ import type { TriageJobRead } from './job/useTriageJob.js';
 import { useAskForChange, type TriageAskForChangeV1 } from './taskAskChange.js';
 import { TriageDiscussionQuotesCard } from './discussionQuotes.js';
 import { readDiscussionTaskBody } from './formatDiscussionTaskBody.js';
-import { TriageTaskCompletion, TriageTaskReturned } from './taskReturned.js';
+import { TriageReturnedReport, TriageTaskCompletion, TriageTaskReturned } from './taskReturned.js';
 import type { TaskStep } from './taskSteps.js';
 import { TaskSteps } from './taskStepsView.js';
 import type {
@@ -310,7 +310,8 @@ function TaskEarlierResult(props: Readonly<{
       title={text('plugins.triage.tasks.earlier.title', 'Earlier result')}
       {...(branch === undefined ? {} : { trailing: <Text variant="micro" tone="secondary" value={branch} numberOfLines={1} /> })}>
       <Stack gap="small">
-        <Text variant="reading" value={report?.trim() || text('plugins.triage.tasks.handover.returned', 'A result, without a report.')} />
+        {report?.trim() ? <TriageReturnedReport report={report.trim()} />
+          : <Text variant="reading" value={text('plugins.triage.tasks.handover.returned', 'A result, without a report.')} />}
         <Row gap="small" align="center" wrap>
           {pullRequestUrl === undefined ? null : <Button size="small" variant="secondary"
             title={text('plugins.triage.tasks.earlier.pullRequest', 'Open pull request')} onPress={() => { void host.openExternalLink(pullRequestUrl); }} />}

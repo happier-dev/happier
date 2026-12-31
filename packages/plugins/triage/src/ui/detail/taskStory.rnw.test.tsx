@@ -299,6 +299,21 @@ it('sends nothing about a result that came while the person wrote, until they se
   expect(sent).toEqual(['Say the date as well.']);
 });
 
+/** Stands in for the App's Markdown, which draws the words without their marks. */
+function MarkdownHost({ children }: React.PropsWithChildren) {
+  const host = useOptionalPluginUiPresentationHost()!;
+  return <PluginUiPresentationHostProviderInternal host={{ ...host, renderMarkdown: ({ value }) => <Text value={value.replaceAll('**', '')} /> }}>
+    {children}</PluginUiPresentationHostProviderInternal>;
+}
+
+it('draws an earlier result as the card drew it', async () => {
+  await mountNode(<MarkdownHost><TaskPage task={placement(true)} entryRef={HAPPIER_TASK} notes={null} renderAgentStep={() => null}
+    review={{ state: 'in_progress', earlierResult: { by: { sessionId: 'lead' }, version: 3, report: '**Summary:** both emails are written.' } }} /></MarkdownHost>, 'earlier-result');
+  const earlier = document.querySelector('[data-testid="triage-task-story:earlier"]')!;
+  expect(earlier.textContent).toContain('Summary: both emails are written.');
+  expect(earlier.textContent).not.toContain('**');
+});
+
 it('says who accepted it and links the changes in that sentence', async () => {
   const review = { state: 'completed', acceptance: { returnVersion: 3, by: { kind: 'person' as const, accountId: 'me' } },
     earlierResult: { by: { sessionId: 'lead' }, version: 3, pullRequestUrl: 'https://example.test/pull/61' } };

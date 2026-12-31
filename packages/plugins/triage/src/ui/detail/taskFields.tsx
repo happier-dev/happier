@@ -1069,7 +1069,14 @@ const TASK_WRITTEN_FIELDS = [...TASK_TEXT_FIELDS, ...TASK_TEST_FIELDS] as const;
 type TaskWrittenField = (typeof TASK_WRITTEN_FIELDS)[number];
 
 /** How a job says a relation of one of its Tasks: its own words, and who has each related Task. */
-export type TriageTaskRelationInJobV1 = Readonly<{ emptyLabel: string; addLabel: string; whoHas: (entryKey: string) => React.ReactNode }>;
+export type TriageTaskRelationInJobV1 = Readonly<{ emptyLabel: string; addLabel: string; whoHas: (entryKey: string) => React.ReactNode;
+  /** Work on it has begun: what it waits for no longer changes. */
+  begun: boolean;
+  /** The Tasks beside it that it may wait for, in the job's order. */
+  near: readonly string[];
+  /** What it can never wait for: itself, what waits for it, and what it is a part of. */
+  never: ReadonlySet<string>;
+}>;
 
 /** One of a task's relations as a chapter of the detail's story: its list, and the source's fact about it. */
 export type TriageTaskRelationChapterV1 = Readonly<{
@@ -1592,11 +1599,13 @@ export function TriageEditTaskScope(props: Readonly<{
         {inJob === undefined || blockedBy.length > 0 ? null : <Text tone="secondary" value={inJob.emptyLabel} />}
         <RelationList {...(placement === 'section' ? { title: triageTaskFieldTitleV1(text, 'blockedBy') } : {})}
         accessibilityLabel={triageTaskFieldTitleV1(text, 'blockedBy')}
-        entries={inJob === undefined ? blockers.entries : blockers.entries.map(entry => ({ ...entry, who: inJob.whoHas(entry.id) }))}
+        entries={inJob === undefined ? blockers.entries : blockers.entries.map(({ onRemove, removeAction, ...entry }) => ({ ...entry,
+          ...(inJob.begun ? {} : removeAction === undefined ? { onRemove } : { removeAction }), who: inJob.whoHas(entry.id) }))}
         {...(placement === 'section' && blockedBy.length === 0 ? { emptyLabel: text('plugins.triage.tasks.relations.none', 'None yet') } : {})} disabled={disabled}
         testID={TRIAGE_TASK_BLOCKERS_TEST_ID_V1}
-        {...(editable.includes('blockedBy') ? { add: { label: inJob?.addLabel ?? text('plugins.triage.tasks.relations.addBlocker', 'Add a blocker'),
-          choices: blockers.choices, loading: props.relationRowsLoading === true || taskInventory?.pending === true,
+        {...(editable.includes('blockedBy') && inJob?.begun !== true ? { add: { label: inJob?.addLabel ?? text('plugins.triage.tasks.relations.addBlocker', 'Add a blocker'),
+          ...(inJob === undefined ? { choices: blockers.choices }
+            : { choices: blockers.choicesInJob(new Set(inJob.near), inJob.never), first: inJob.near }), loading: props.relationRowsLoading === true || taskInventory?.pending === true,
           ...(blockers.addAction === undefined ? { onAdd: blockers.add } : { action: blockers.addAction }) } } : {})} />
         {blockers.failed ? relationReadFailure() : null}
         {noticeAtBlockers ? notice : null}</Stack>,

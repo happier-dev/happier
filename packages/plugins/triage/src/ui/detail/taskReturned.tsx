@@ -33,6 +33,18 @@ function LinkWords(props: Pick<React.ComponentProps<typeof HappierText>, 'childr
   return <HappierText variant="meta" emphasis="semiBold" {...props} />;
 }
 
+/** What an agent wrote about its work, wherever a result is shown. */
+export function TriageReturnedReport({ report }: Readonly<{ report: string }>): React.ReactElement {
+  const text = usePluginTranslation();
+  return (
+    <ContentPreview lines={REPORT_LINES}
+      showMoreLabel={text('happier.plugin-ui.returnedAnswer.showMore', 'Show more')}
+      showLessLabel={text('happier.plugin-ui.returnedAnswer.showLess', 'Show less')}>
+      <Markdown value={report} />
+    </ContentPreview>
+  );
+}
+
 /** Work that came back, as one grey card (lab 13-8): the Task's own page and the page of its phase draw it the same way. */
 export function TriageReturnedCard(props: Readonly<{
   /** The Task's name, where the card doesn't stand on the Task's own page. */
@@ -149,13 +161,7 @@ export function TriageTaskReturned(props: Readonly<{
   const earlierResult = props.review?.earlierResult;
   const acceptance = props.review?.acceptance;
   const report = earlierResult?.report?.trim();
-  const words = !report ? null : (
-    <ContentPreview lines={REPORT_LINES}
-      showMoreLabel={text('happier.plugin-ui.returnedAnswer.showMore', 'Show more')}
-      showLessLabel={text('happier.plugin-ui.returnedAnswer.showLess', 'Show less')}>
-      <Markdown value={report} />
-    </ContentPreview>
-  );
+  const words = !report ? null : <TriageReturnedReport report={report} />;
   const answered = runLink !== undefined ? <WorkerUpdateCard run={runLink} />
     : own !== undefined ? words ?? <Text variant="reading" value={text('plugins.triage.tasks.handover.returned', 'A result, without a report.')} />
       : words === null ? null : <Card padding="medium">{words}</Card>;

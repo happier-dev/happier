@@ -104,6 +104,8 @@ export type TriageTaskRelationCandidateV1 = Readonly<{
   title: string;
   designation?: string;
   status: TaskStatusCategory | null;
+  /** The Task or phase this one is a part of. */
+  parentKey?: string;
   /** The provider's last change, used only to offer recent entries first. */
   updatedAtMs?: number;
 }>;
@@ -158,7 +160,8 @@ export function projectTriageTaskInventoryRelationsV1(inventory: TaskList) {
     const ref = internalTaskRef(task.id, task.ownerAccountId ?? viewer, viewer);
     const key = triageEntryRowKey(ref);
     candidates.set(key, { key, ref, title: projectTriageDisplayTextV1(task.title).value || task.id,
-      status: triageTaskStatusCategoryV1(internalTaskStateV1(task.state)), updatedAtMs: task.updatedAt });
+      status: triageTaskStatusCategoryV1(internalTaskStateV1(task.state)), updatedAtMs: task.updatedAt,
+      ...(task.parentId === undefined ? {} : { parentKey: triageEntryRowKey(internalTaskRef(task.parentId, task.ownerAccountId ?? viewer, viewer)) }) });
   }
   const invalid = new Set(inventory.unavailableTasks?.filter(task => task.reason === 'task_content_invalid')
     .map(task => triageEntryRowKey(internalTaskRef(task.taskId, task.ownerAccountId, viewer))));
@@ -567,6 +570,8 @@ export function projectTriageTaskBlockersV1(
    * lists them once, when the picker opens. A chapter without Add never lists them (round-5 re-hunt P2 #1).
    */
   choices: TriageTaskRelationChoicesV1;
+  /** What a Task of a job may wait for: no finished Task and none of `never`; one that isn't `near` says where it belongs. */
+  choicesInJob(near: ReadonlySet<string>, never: ReadonlySet<string>): TriageTaskRelationChoicesV1;
   add(id: string): unknown;
   addAction?: PluginUiActionBinding<string>;
   /** The same blockers as one property, where they are a value rather than a chapter (a draft before it exists). */
@@ -622,6 +627,11 @@ export function projectTriageTaskBlockersV1(
     loading: reads.some(read => read?.kind === 'loading'),
     failed: reads.some(taskRelationReadFailed),
     choices: { count: input.candidates.size - unoffered, read: () => listedChoices ??= readOffered().map(choice) },
+    choicesInJob: (near, never) => ({ count: input.candidates.size - unoffered, read: () => readOffered().flatMap(candidate => {
+      if (closedRelation(candidate) || never.has(candidate.key)) return [];
+      const place = near.has(candidate.key) || candidate.parentKey === undefined ? undefined : input.candidates.get(candidate.parentKey)?.title;
+      return [{ ...choice(candidate), ...(candidate.status === null ? {} : { taskStatus: candidate.status }), ...(place === undefined ? {} : { meta: place }) }];
+    }) }),
     add: id => add.onCommit?.(id),
     ...(add.action === undefined ? {} : { addAction: add.action }),
     property: () => ({

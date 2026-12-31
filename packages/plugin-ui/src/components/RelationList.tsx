@@ -5,6 +5,7 @@ import { View } from 'react-native';
 import { HAPPIER_COLLECTION_LIST_METRICS } from '../presentation/collection/CollectionList.js';
 import { HAPPIER_COLLECTION_ROW_METRICS } from '../presentation/collection/CollectionRowContent.js';
 import { HappierPressable } from '../presentation/interaction/Pressable.js';
+import { matchesHappierMenuQuery } from '../presentation/interaction/Menu.js';
 import { useHappierPrecisePointer } from '../presentation/interaction/precisePointer.js';
 import { IconButton } from './Button.js';
 import { mapActionBindingValue } from './actionBindingValue.js';
@@ -13,7 +14,7 @@ import { Row, Stack } from './Layout.js';
 import { Item, ItemGroup } from './List.js';
 import { Menu, type MenuItem } from './Overlay.js';
 import { usePluginTheme, usePluginTranslation } from './PluginUiProvider.js';
-import { propertyChoiceMenuItem, type PropertyChoiceList } from './PropertyList.js';
+import { propertyChoiceMenuItem, type PropertyChoice, type PropertyChoiceList } from './PropertyList.js';
 import { TaskStatusGlyph, type TaskStatusCategory } from './TaskStatusGlyph.js';
 import { Text } from './Text.js';
 
@@ -72,12 +73,29 @@ export type RelationListProps = Readonly<{
      * has nothing to offer, and fills in place as they arrive.
      */
     loading?: boolean;
+    /**
+     * The choices nearest to this thing, in order: what the picker offers until something is typed. A search then
+     * finds every choice, these first, and the picker never lists more than a handful at once.
+     */
+    first?: readonly string[];
   }> & (Readonly<{ action: PluginUiActionBinding<string>; onAdd?: never }>
     | Readonly<{ action?: never; onAdd(id: string): unknown }>);
   /** Holds the add and remove controls while a write is in flight. */
   disabled?: boolean;
   testID?: string;
 }>;
+
+const NEAREST_CHOICES_SHOWN = 7;
+function nearestChoices(all: readonly PropertyChoice[], first: readonly string[], typed: string): readonly PropertyChoice[] {
+  const byId = new Map(all.map(choice => [choice.id, choice]));
+  const near = first.flatMap(id => byId.get(id) ?? []);
+  // With nothing near, the rest is offered at once: an empty list would say that there is nothing.
+  if (typed === '' && near.length > 0) return near.slice(0, NEAREST_CHOICES_SHOWN);
+  const nearIds = new Set(near.map(choice => choice.id));
+  return [...near, ...all.filter(choice => !nearIds.has(choice.id))]
+    .filter(choice => matchesHappierMenuQuery({ label: choice.label, ...(choice.subtitle === undefined ? {} : { description: choice.subtitle }), query: typed }))
+    .slice(0, NEAREST_CHOICES_SHOWN);
+}
 
 /**
  * A relation of one thing to others (its parent, what blocks it, its sub-tasks) as one titled section: each row is
@@ -92,6 +110,9 @@ export function RelationList(props: RelationListProps): ReactElement {
   const add = props.add;
   const choices = add?.choices;
   const addBinding = add?.action;
+  const first = add?.first;
+  // Only a picker with nearest choices narrows its own rows: the menu searches every other one itself.
+  const typed = first === undefined ? '' : query.trim();
   const held = props.disabled === true;
   const arriving = add?.loading === true;
   const loadingLabel = translate('happier.plugin-ui.propertyList.loading', 'Loading\u2026');
@@ -103,9 +124,10 @@ export function RelationList(props: RelationListProps): ReactElement {
     if (!adding || choices === undefined) return NO_ADD_ITEMS;
     const count = 'read' in choices ? choices.count : choices.length;
     if (held || (arriving && count === 0)) return [{ id: ADD_STATUS_ID, label: loadingLabel, disabled: true }];
-    return ('read' in choices ? choices.read() : choices)
+    const all = 'read' in choices ? choices.read() : choices;
+    return (first === undefined ? all : nearestChoices(all, first, typed))
       .map(choice => ({ ...propertyChoiceMenuItem(choice), ...(addBinding ? { action: addBinding } : {}) }));
-  }, [adding, choices, addBinding, held, arriving, loadingLabel]);
+  }, [adding, choices, addBinding, first, typed, held, arriving, loadingLabel]);
   // Only a settled list with nothing left to add holds the control itself: nothing is arriving and nothing holds it.
   const settledEmpty = !held && !arriving && (choices === undefined || ('read' in choices ? choices.count : choices.length) === 0);
   const action =
@@ -134,7 +156,7 @@ export function RelationList(props: RelationListProps): ReactElement {
         // The options become menu rows only while the picker is open.
         items={addItems}
         // The same picker as the Parent and Blocked by values: find an entry by its title or designation.
-        search={{ value: query, onValueChange: setQuery }}
+        search={{ value: query, onValueChange: setQuery, ...(first === undefined ? {} : { filter: false as const }) }}
         onSelect={(id) => {
           if (id === ADD_STATUS_ID || held) return;
           void add.onAdd?.(id);
