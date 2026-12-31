@@ -3163,6 +3163,34 @@ describe('admitted requester Action projection', () => {
     expect(await runner.waitForTerminal(scope, 'private-operation')).toMatchObject({ state: 'succeeded', result: { requesterCurrent: true } });
     expect(await admitted.authorization.requesterAccountProjection.isCurrent()).toBe(false);
   });
+
+  it('does not report a custody refusal after an admitted send retires orderly', async () => {
+    const phaseLog = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
+    vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
+      if (url.endsWith('/v1/account/profile')) return { status: 200, data: { id: 'bob' } };
+      if (url.endsWith('/v2/account/settings')) return { status: 200, data: { content: { t: 'plain', v: {} }, version: 1 } };
+      if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: { mode: 'plain', version: 1,
+        signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+      throw new Error(`Unexpected orderly-retirement read: ${url}`);
+    });
+    const root = ExternalActionExecutionAuthorizationV1Schema.parse({ ...authorization, binding: {
+      ...authorization.binding, custodianAccountId: 'bob', accountEncryptionMode: 'plain', actionId: 'session.message.send',
+    } });
+    let current = true;
+    const admitted = await requesterAccountOwner.admitRequesterAccountActionContext({ authorization: root,
+      credentials: { token: 'bob-ordinary', encryption: null }, serverId: 'home-profile', serverIdentityId: 'stable-home',
+      serverHttpBaseUrl: 'https://requester-home.test', isCurrent: async () => current });
+    expect(admitted).not.toBeNull();
+    current = false;
+    expect(await admitted?.authorization.requesterAccountProjection?.isCurrent()).toBe(false);
+    expect(phaseLog.mock.calls.some(([, value]) => value && typeof value === 'object' && 'phase' in value
+      && value.phase === 'requester_projection_custody')).toBe(true);
+    phaseLog.mockClear();
+    await admitted?.dispose();
+    expect(phaseLog.mock.calls.some(([, value]) => value && typeof value === 'object' && 'phase' in value
+      && value.phase === 'requester_projection_custody')).toBe(false);
+  });
+
   it('admits an arbitrary-Machine Account invocation without creating a Session or changing daemon settings', async () => {
     const admit = Reflect.get(requesterAccountOwner, 'admitRequesterAccountActionContext');
     expect(typeof admit).toBe('function');

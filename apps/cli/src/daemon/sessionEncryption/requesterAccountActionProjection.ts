@@ -915,7 +915,9 @@ async function projectAdmittedAccountCustody(
         | 'requester_projection_observation' | 'requester_projection_encryption_currentness') => {
         recordRequesterCurrentnessRefusal(phase === 'requester_projection_cancelled' ? 'local_abort_signal'
           : phase === 'requester_projection_custody' ? 'installation_custody' : 'observed_account_encryption_currentness');
-        if (parsed.data.binding.actionId === 'session.message.send') refused(phase);
+        // Orderly retirement checks the saved-secret context after the action has
+        // released custody. Preserve diagnostics for a live loss, not cleanup.
+        if (parsed.data.binding.actionId === 'session.message.send' && isCustodyLive()) refused(phase);
       };
       try {
         if (input.signal?.aborted) { diagnose('requester_projection_cancelled'); return false; }
