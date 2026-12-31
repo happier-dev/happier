@@ -1,10 +1,33 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { act, renderScreen, standardCleanup } from '@/dev/testkit';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
+vi.mock('expo-image', () => ({ Image: 'Image' }));
+
 const { Avatar } = await import('./Avatar');
+const { StoreListingByline } = await import('@/components/store/community/StoreListingByline');
+
+it('restores the generated Store byline mark when the current photo fails', async () => {
+    const first = 'https://example.test/first.png';
+    const replacement = 'https://example.test/replacement.png';
+    const byline = (avatarUrl?: string) => <StoreListingByline summary={{ publisher: { name: 'Ana' } }}
+        follow={null} showLikes={false} creatorProfile={{ profileUrl: 'https://example.test/ana', ...(avatarUrl ? { avatarUrl } : {}) }} />;
+    const screen = await renderScreen(byline(first));
+    const image = (uri: string) => screen.findAll(node => node.props.source?.uri === uri && typeof node.type === 'string').at(-1);
+    const firstError = image(first)?.props.onError;
+    expect(firstError).toBeTypeOf('function');
+    await screen.update(byline(replacement));
+    await act(async () => firstError?.({ error: 'retired' }));
+    expect(image(replacement)).toBeDefined();
+    expect(screen.findByTestId('avatar-monogram')).toBeNull();
+
+    await act(async () => image(replacement)?.props.onError?.({ error: 'unavailable' }));
+    expect(screen.findByTestId('avatar-monogram')?.props.children).toBe('A');
+    await screen.update(byline());
+    expect(screen.findByTestId('avatar-monogram')?.props.children).toBe('A');
+});
 
 describe('Avatar monogram presentation', () => {
     it.each([undefined, 'https://example.test/logo.png'])('keeps an unnamed avatar decorative (%s)', async imageUrl => {
