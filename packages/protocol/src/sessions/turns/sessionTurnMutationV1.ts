@@ -14,15 +14,13 @@ import { AgentIdV1Schema } from '../../agents/agentIdV1.js';
 import { ExecutionRunIdSchema } from '../idsV1.js';
 import { SessionWorkDepthV1Schema } from '../creation/sessionCreateOriginV1.js';
 import { SessionUserActionRequiredRequestKindV1Schema } from '../userActionRequiredOccurrenceV1.js';
-import { SessionTurnLifecycleStatusV1Schema } from './sessionTurnLifecycleStatusV1.js';
+import { SessionTurnHelpersOutV1Schema, SessionTurnLifecycleStatusV1Schema } from './sessionTurnLifecycleStatusV1.js';
 import { AutomationSessionLifecycleFactsSchema } from '../../automations/automationSessionLifecycle.js';
 export { WorkflowTurnPurposeV1Schema } from '../../workflows/workflowTurnPurposeV1.js';
-export { SessionTurnLifecycleStatusV1Schema } from './sessionTurnLifecycleStatusV1.js';
-export type { SessionTurnLifecycleStatusV1 } from './sessionTurnLifecycleStatusV1.js';
+export { SessionTurnHelpersOutV1Schema, SessionTurnLifecycleStatusV1Schema } from './sessionTurnLifecycleStatusV1.js';
+export type { SessionTurnHelpersOutV1, SessionTurnLifecycleStatusV1 } from './sessionTurnLifecycleStatusV1.js';
 
 export const SessionTurnInitiatorV1Schema = lazyZodSchema(() => z.enum(['user', 'agent_session', 'host', 'workflow']));
-export const SessionTurnHelpersOutV1Schema = lazyZodSchema(() => z.enum(['this_request', 'other_requests']));
-export type SessionTurnHelpersOutV1 = z.infer<typeof SessionTurnHelpersOutV1Schema>;
 export const SessionTurnWorkflowInvocationV1Schema = lazyZodSchema(() => z.strictObject({
   runId: ExecutionRunIdSchema,
   invocationRecordId: z.string().check(z.minLength(1), z.maxLength(SessionIndexedIdentifierMaxLengthV1)),

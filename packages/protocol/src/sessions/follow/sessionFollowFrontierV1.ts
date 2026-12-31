@@ -4,7 +4,7 @@ import { createStoredReadSchema, defineStoredReadProjection } from '../../json/s
 
 import { SessionIdSchema, TurnIdSchema } from '../idsV1.js';
 import { isProjectedSessionStalledV1 } from '../awareness/runtime.js';
-import { SessionTurnHelpersOutV1Schema } from '../turns/sessionTurnMutationV1.js';
+import { SessionTurnHelpersOutV1Schema } from '../turns/sessionTurnLifecycleStatusV1.js';
 
 /**
  * Canonical Session Follow frontier.

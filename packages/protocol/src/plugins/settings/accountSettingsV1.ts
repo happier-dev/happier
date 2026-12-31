@@ -1,6 +1,6 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
-import { createStoredReadSchema } from '../../json/storedReadSchema.js';
+import { createAnswerReadSchema, createStoredReadSchema } from '../../json/storedReadSchema.js';
 
 import {
   isAccountScopedBlobCiphertextForKind,
@@ -222,7 +222,7 @@ export function assertPluginAccountSettingsContentForModeV1(
 
 const PluginAccountSettingsRevisionV1Schema = lazyZodSchema(() => z.number().check(z.int(), z.minimum(0), z.maximum(Number.MAX_SAFE_INTEGER)));
 
-export const PluginAccountSettingsReadResponseV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
+export const PluginAccountSettingsReadResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.discriminatedUnion('status', [
   z.strictObject({
     status: z.literal('present'),
     revision: PluginAccountSettingsRevisionV1Schema,
@@ -233,7 +233,7 @@ export const PluginAccountSettingsReadResponseV1Schema = lazyZodSchema(() => z.d
     status: z.literal('deleted'),
     revision: PluginAccountSettingsRevisionV1Schema,
   }),
-]));
+])));
 export type PluginAccountSettingsReadResponseV1 = z.infer<typeof PluginAccountSettingsReadResponseV1Schema>;
 
 export const PluginAccountSettingsMutationRequestV1Schema = lazyZodSchema(() => z.strictObject({
@@ -245,7 +245,7 @@ export const PluginAccountSettingsMutationRequestV1Schema = lazyZodSchema(() => 
 }));
 export type PluginAccountSettingsMutationRequestV1 = z.infer<typeof PluginAccountSettingsMutationRequestV1Schema>;
 
-export const PluginAccountSettingsMutationResponseV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
+export const PluginAccountSettingsMutationResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.discriminatedUnion('status', [
   z.strictObject({
     status: z.literal('updated'),
     revision: PluginAccountSettingsRevisionV1Schema,
@@ -257,9 +257,9 @@ export const PluginAccountSettingsMutationResponseV1Schema = lazyZodSchema(() =>
       z.literal('absent'),
     ]),
   }),
-]));
+])));
 export type PluginAccountSettingsMutationResponseV1 = z.infer<typeof PluginAccountSettingsMutationResponseV1Schema>;
 
-export const PluginAccountSettingsStorageUnavailableV1Schema = lazyZodSchema(() => z.strictObject({
+export const PluginAccountSettingsStorageUnavailableV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   error: z.literal('plugin_account_settings_storage_unavailable'),
-}));
+})));
