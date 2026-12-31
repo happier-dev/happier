@@ -132,10 +132,8 @@ export async function createRuntimeInstallLifecycleContext(params: Readonly<{
         vendorScratchDir,
         onProgress,
         appendCommandLog,
-        appendLogLine: (path, line) => {
-            appendLogLine(path, line);
-            params.onProgress?.({ t: 'log', line });
-        },
+        // Diagnostic writes are private; only explicit progress events reach job observers.
+        appendLogLine,
     };
 }
 

@@ -247,11 +247,11 @@ describe.skipIf(process.platform === 'win32')('withAgentCliUpdates (K6)', () => 
       deps(),
     );
 
-    await expect(cap.invoke!({ method: 'install', params: { intent: 'update' } }))
+    await expect(cap.update({}))
       .resolves.toMatchObject({ ok: false, error: { code: 'install-confirmation-required' } });
     expect(readFileSync(versionFile, 'utf8')).toBe('2.1.0');
 
-    await expect(cap.invoke!({ method: 'install', params: { intent: 'update', allowVendorRecipeExecution: true } })).resolves.toMatchObject({
+    await expect(cap.update({ allowVendorRecipeExecution: true })).resolves.toMatchObject({
       ok: true,
       result: { previousVersion: '2.1.0', version: '2.2.0', installSource: 'native' },
     });
@@ -265,7 +265,7 @@ describe.skipIf(process.platform === 'win32')('withAgentCliUpdates (K6)', () => 
       deps(),
     );
 
-    await expect(cap.invoke!({ method: 'install', params: { intent: 'update', allowVendorRecipeExecution: true } }))
+    await expect(cap.update({ allowVendorRecipeExecution: true }))
       .resolves.toMatchObject({ ok: false, error: { code: 'update-not-verified' } });
   });
 
@@ -287,7 +287,7 @@ describe.skipIf(process.platform === 'win32')('withAgentCliUpdates (K6)', () => 
       updateSupported: false,
       updateCommand: 'npm install -g @anthropic-ai/claude-code@latest',
     });
-    const refused = await cap.invoke!({ method: 'install', params: { intent: 'update', allowVendorRecipeExecution: true } });
+    const refused = await cap.update({ allowVendorRecipeExecution: true });
     expect(refused).toMatchObject({ ok: false, error: { code: 'update-not-available' } });
     if (!refused.ok) expect(refused.error.message).toContain('npm install -g @anthropic-ai/claude-code@latest');
   });
@@ -305,7 +305,7 @@ describe.skipIf(process.platform === 'win32')('withAgentCliUpdates (K6)', () => 
       deps(),
     );
 
-    const updating = cap.invoke!({ method: 'install', params: { intent: 'update', allowVendorRecipeExecution: true } });
+    const updating = cap.update({ allowVendorRecipeExecution: true });
     const startedAt = Date.now();
     while (!existsSync(startedMarker) && Date.now() - startedAt < 10_000) {
       await new Promise((resolve) => setTimeout(resolve, 20));
@@ -325,7 +325,7 @@ describe.skipIf(process.platform === 'win32')('withAgentCliUpdates (K6)', () => 
       deps({ fetchLatestVersion: async () => ({ latestVersion: '2.1.0' }) }),
     );
 
-    await expect(cap.invoke!({ method: 'install', params: { intent: 'update', allowVendorRecipeExecution: true } }))
+    await expect(cap.update({ allowVendorRecipeExecution: true }))
       .resolves.toMatchObject({
         ok: true,
         result: { previousVersion: '2.1.0', version: '2.1.0', latestVersion: '2.1.0', alreadyCurrent: true },
@@ -347,7 +347,7 @@ describe.skipIf(process.platform === 'win32')('withAgentCliUpdates (K6)', () => 
       deps({ resolveRuntimeSpec: () => spec, fetchLatestVersion: undefined }),
     );
 
-    await expect(cap.invoke!({ method: 'install', params: { intent: 'update', allowVendorRecipeExecution: true } }))
+    await expect(cap.update({ allowVendorRecipeExecution: true }))
       .resolves.toMatchObject({ ok: true, result: { version: '2.1.0', latestVersion: '2.1.0', alreadyCurrent: true } });
     expect(fetchImpl).toHaveBeenCalledWith(endpoint, expect.anything());
   });

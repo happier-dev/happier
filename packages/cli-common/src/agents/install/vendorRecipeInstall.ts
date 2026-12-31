@@ -136,7 +136,7 @@ export async function runLoggedAgentCommand(params: Readonly<{
   let signal: NodeJS.Signals | null = null;
   let stdout = '';
   let stderr = '';
-  params.onProgress?.({ t: 'log', line: `Running ${c.cmd}` });
+  params.onProgress?.({ t: 'log', line: 'Running the vendor installer.' });
   try {
     const result = await params.runCommand(invocation.command, invocation.args, {
       encoding: 'utf8',

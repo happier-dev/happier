@@ -20,7 +20,7 @@ import { terminateProcessTree } from '@/processes/terminate/terminateProcessTree
 import type { ResolvedInstallableContribution } from '@/plugins/projection/registry/types';
 import { createAgentInstallJobOwner as createProductionAgentInstallJobOwner, type AgentInstallJobOwner } from './agentInstallJobOwner';
 import { createDaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
-import { fetchGitHubLatestRelease } from '@happier-dev/release-runtime/github';
+import { fetchGitHubLatestRelease, GitHubReleaseRateLimitError } from '@happier-dev/release-runtime/github';
 import { DaemonAgentInstallReadRequestSchema, DaemonAgentInstallReadResponseSchema, DaemonAgentInstallStartRequestSchema } from '@happier-dev/protocol/daemon/agent-install-jobs';
 
 const fixtureWaitTimeout = cliTestConfig.test?.testTimeout;
@@ -169,7 +169,11 @@ test('admits the documented lowercase Oh My Pi name using its canonical runtime 
   } finally { await owner.shutdown(); }
 });
 
-test('an exhausted GitHub REST install retains a typed rate-limit outcome and reset time', async () => {
+const resetHeader = '1792364400';
+const resetIso = '2026-10-18T23:00:00.000Z';
+const wrongResetIso = '2026-10-19T23:00:00.000Z';
+
+async function expectGitHubRateLimitOutcome(intent: 'install' | 'update', header: string, privateDiagnostic?: string) {
   const root = await mkdtemp(join(tmpdir(), 'agent-job-ratelimit-'));
   const spec: AgentCliRuntimeDescriptor = {
     id: 'fixture-limit', title: 'Fixture limit', binaryName: 'fixture-limit',
@@ -177,25 +181,56 @@ test('an exhausted GitHub REST install retains a typed rate-limit outcome and re
     manualInstallKind: 'none', manualInstallRecipes: null,
     managedInstall: { kind: 'github_release_binary', githubRepo: 'fixture/limit', binaryName: 'fixture-limit' },
   };
+  const env = { HOME: root, HAPPIER_HOME_DIR: root, PATH: '' };
   const owner = createAgentInstallJobOwner({
-    env: { HOME: root, HAPPIER_HOME_DIR: root, PATH: '' }, readRegistry: () => registryWith(spec),
-    installerDeps: { fetchGitHubLatestRelease: (params) => fetchGitHubLatestRelease({ ...params,
-      fetchImpl: async () => new Response('', { status: 403, headers: {
-        'x-ratelimit-remaining': '0', 'x-ratelimit-reset': '1792364400',
-      } }),
-    }) },
+    env, readRegistry: () => registryWith(spec),
+    installerDeps: { fetchGitHubLatestRelease: async (params) => {
+      try {
+        return await fetchGitHubLatestRelease({ ...params,
+          fetchImpl: async () => new Response('', { status: 403, headers: {
+            'x-ratelimit-remaining': '0', 'x-ratelimit-reset': header,
+          } }),
+        });
+      } catch (error) {
+        // Make the transport diagnostic disagree with its typed header result.
+        if (privateDiagnostic && error instanceof GitHubReleaseRateLimitError) error.message = privateDiagnostic;
+        throw error;
+      }
+    } },
   });
   try {
-    const started = owner.start({ agentId: spec.id, intent: 'install', consent: { vendorRecipe: false } });
+    if (intent === 'update') {
+      const installedPath = resolveAgentCliManagedCommandPathForRuntime(spec, { processEnv: env });
+      await mkdir(dirname(installedPath), { recursive: true });
+      await writeFile(installedPath, '#!/bin/sh\nprintf "fixture-limit 1.0.0\\n"\n', { mode: 0o755 });
+    }
+    const started = owner.start({ agentId: spec.id, intent, consent: { vendorRecipe: false } });
     if (!started.ok) throw new Error('Expected install admission');
-    expect(await outcome(owner, started.jobId)).toMatchObject({ kind: 'failed', code: 'rate_limited',
-      message: expect.stringContaining('2026-10-18T23:00:00.000Z'),
-    });
-    expect(DaemonAgentInstallReadResponseSchema.safeParse(owner.read({ jobId: started.jobId, cursor: 0 })).success).toBe(true);
+    const settled = await outcome(owner, started.jobId);
+    expect(settled).toMatchObject({ kind: 'failed', code: 'rate_limited' });
+    if (settled.kind !== 'failed') throw new Error('Expected rate limit failure');
+    const read = owner.read({ jobId: started.jobId, cursor: 0 });
+    expect(DaemonAgentInstallReadResponseSchema.safeParse(read).success).toBe(true);
+    expect(JSON.stringify(read)).not.toContain(wrongResetIso);
+    expect(JSON.stringify(read)).not.toContain('private-rate-limit-clue');
+    if (header === resetHeader) expect(settled.message).toContain(resetIso);
+    else expect(settled.message).not.toContain(resetIso);
   } finally {
     await stopFixture(owner);
     await rm(root, { recursive: true, force: true });
   }
+}
+
+test('an exhausted GitHub REST install retains a typed rate-limit outcome and reset time', async () => {
+  await expectGitHubRateLimitOutcome('install', resetHeader);
+});
+
+test('an invalid GitHub rate-limit reset header cannot be replaced by diagnostic text', async () => {
+  await expectGitHubRateLimitOutcome('install', 'invalid', `GitHub's API rate limit has been reached. Try again after ${wrongResetIso}.`);
+});
+
+test.skipIf(process.platform === 'win32')('a GitHub rate-limited update uses the typed reset instead of private diagnostic text', async () => {
+  await expectGitHubRateLimitOutcome('update', resetHeader, 'private-rate-limit-clue');
 });
 
 test.skipIf(process.platform === 'win32')('archive total limit survives the update job boundary and preserves the previous runtime', async () => {
@@ -266,8 +301,10 @@ test.skipIf(process.platform === 'win32')('archive total limit survives the upda
     });
     expect(DaemonAgentInstallReadResponseSchema.parse(owner.read({ jobId: started.jobId, cursor: 0 }))).toMatchObject({
       ok: true, done: true, outcome: { kind: 'failed', code: 'archive_expanded_byte_limit' },
-      events: expect.arrayContaining([{ t: 'log', line: '[release-runtime] archive exceeds expanded-byte limit' }]),
     });
+    const logDir = join(root, 'logs', 'agent-installs');
+    const [logFile] = await readdir(logDir);
+    expect(await readFile(join(logDir, logFile), 'utf8')).toContain('[release-runtime] archive exceeds expanded-byte limit');
     expect(await readFile(installedPath, 'utf8')).toBe(previousBinary);
   } finally {
     await stopFixture(owner);
@@ -472,6 +509,7 @@ test.skipIf(process.platform === 'win32').each([
   const root = await mkdtemp(join(tmpdir(), 'agent-job-download-'));
   let owner: AgentInstallJobOwner | undefined;
   try {
+    const privateDiagnostic = `Fixture release transport unavailable: ${join(root, 'private-connect-fixture')}`;
     const spec: AgentCliRuntimeDescriptor = {
       id: 'fixture-download', title: 'Fixture Download', binaryName: 'fixture-download',
       sourcePreferenceDefault: 'system-first', manualInstallKind: 'none', manualInstallRecipes: null,
@@ -485,16 +523,22 @@ test.skipIf(process.platform === 'win32').each([
       await writeFile(command, '#!/bin/sh\nprintf "fixture-download 1.0.0\\n"\n', { mode: 0o755 });
     }
     owner = createAgentInstallJobOwner({ readRegistry: () => registryWith(spec), env, installerDeps: {
-      fetchGitHubLatestRelease: async () => { throw Object.assign(new Error('Fixture release transport unavailable'), { code: networkCode }); },
+      fetchGitHubLatestRelease: async () => { throw Object.assign(new Error(privateDiagnostic), { code: networkCode }); },
     } });
     const start = owner.start({ agentId: spec.id, intent, consent: { vendorRecipe: false } });
     expect(start.ok).toBe(true);
     if (!start.ok) return;
     expect(await outcome(owner, start.jobId)).toMatchObject({ kind: 'failed', code: 'download_failed', stepId: `cli.${spec.id}`,
       failureCause: { phase: 'agent.install.download', errorCode: networkCode } });
-    expect(owner.read({ jobId: start.jobId, cursor: 0 })).toMatchObject({ events: expect.arrayContaining([
+    const terminal = DaemonAgentInstallReadResponseSchema.parse(owner.read({ jobId: start.jobId, cursor: 0 }));
+    expect(terminal).toMatchObject({ events: expect.arrayContaining([
       { t: 'step', stepId: `cli.${spec.id}`, label: spec.title, state: 'failed' },
     ]) });
+    const logDir = join(root, 'logs', 'agent-installs');
+    const [logFile] = await readdir(logDir);
+    expect(await readFile(join(logDir, logFile), 'utf8')).toContain(privateDiagnostic);
+    if (!terminal.ok) throw new Error('Expected retained install job');
+    expect(JSON.stringify(terminal.events)).not.toContain(privateDiagnostic);
   } finally {
     await stopFixture(owner);
     await rm(root, { recursive: true, force: true });
@@ -646,6 +690,9 @@ test.skipIf(process.platform === 'win32')('update runs and verifies the existing
     if (!start.ok) return;
     expect(await outcome(owner, start.jobId)).toEqual({ kind: 'succeeded', version: '2.0.0' });
     expect(await readFile(versionFile, 'utf8')).toBe('2.0.0');
+    const terminal = DaemonAgentInstallReadResponseSchema.parse(owner.read({ jobId: start.jobId, cursor: 0 }));
+    expect(terminal).toMatchObject({ ok: true, events: expect.arrayContaining([expect.objectContaining({ t: 'log' })]) });
+    expect(JSON.stringify(terminal)).not.toContain(bin);
   } finally {
     await stopFixture(owner);
     await rm(root, { recursive: true, force: true });

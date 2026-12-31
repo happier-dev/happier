@@ -34,6 +34,7 @@ export function buildRuntimeInstallFailureResult(params: Readonly<{
 }>): InstallAgentCliResult {
     const errorMessage = resolveRuntimeInstallFailureMessage(params.error);
     const errorCode = classifyRuntimeInstallFailureErrorCode(params.error, errorMessage);
+    const cause = params.error instanceof AgentCliDownloadError ? params.error.cause ?? params.error : params.error;
     params.lifecycleContext.appendLogLine(params.lifecycleContext.logPath, errorMessage);
     return {
         ok: false,
@@ -42,9 +43,10 @@ export function buildRuntimeInstallFailureResult(params: Readonly<{
         // The download wrapper owns the broad outcome; its cause owns the
         // transport diagnosis (DNS, timeout, HTTP), rather than "download-failed".
         ...(errorCode === 'download-failed' ? { failureCause: projectActionFailureCauseV1(
-            params.error instanceof AgentCliDownloadError ? params.error.cause ?? params.error : params.error,
-            'agent.install.download', { allowUnknownErrorCode: false },
+            cause, 'agent.install.download', { allowUnknownErrorCode: false },
         ) } : {}),
+        ...(errorCode === 'rate-limited' && cause instanceof GitHubReleaseRateLimitError
+            ? { rateLimitResetAtMs: cause.resetAtMs } : {}),
         plan: params.plan,
         logPath: params.lifecycleContext.logPath,
     };

@@ -46,6 +46,7 @@ export type AgentCliInstallInvocationResult =
         | 'install-failed';
       errorMessage: string;
       failureCause?: Extract<InstallAgentCliResult, { ok: false }>['failureCause'];
+      rateLimitResetAtMs?: Extract<InstallAgentCliResult, { ok: false }>['rateLimitResetAtMs'];
       logPath: string | null;
     }>;
 
@@ -132,6 +133,7 @@ export async function invokeAgentCliInstall(params: Readonly<{
             : 'install-failed',
       errorMessage: result.errorMessage,
       ...(result.failureCause ? { failureCause: result.failureCause } : {}),
+      ...(result.rateLimitResetAtMs !== undefined ? { rateLimitResetAtMs: result.rateLimitResetAtMs } : {}),
       logPath: result.logPath ?? null,
     };
   }

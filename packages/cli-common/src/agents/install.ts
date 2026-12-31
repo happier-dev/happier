@@ -135,6 +135,8 @@ export type InstallAgentCliResult =
         | 'update-not-available';
       errorMessage: string;
       failureCause?: ActionFailureCauseV1;
+      /** Validated GitHub release reset, or null when GitHub did not supply one. */
+      rateLimitResetAtMs?: number | null;
       plan: AgentCliInstallPlan | null;
       logPath: string | null;
     }>;

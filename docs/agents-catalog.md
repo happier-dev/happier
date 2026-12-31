@@ -2560,7 +2560,8 @@ Machine RPC continuation. Opening a presenter or recovering its connection
 reads the cursor once, then the daemon sends each changed step, progress
 sample or log line. Closing the last presenter releases that observation while
 the daemon continues the install. The finite status Action still reads the
-same journal.
+same journal. Jobs expose explicit progress and safe failure details, not the raw
+output and diagnostics written to the installer's private Machine log.
 Member executable discovery runs as the same native user with the canonical
 `sourcePolicy: 'member'`, retaining explicitly shared managed tools as a read-only
 fallback. Its own vendor or managed installation takes priority. Retained launch

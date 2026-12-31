@@ -50,6 +50,35 @@ function failureCode(code: string): AgentInstallJobFailureCode {
   }
 }
 
+const publicFailureMessages = {
+  in_use: 'Stop the sessions using this Agent before changing its managed installation.',
+  not_managed: 'The Agent is not installed through Happier.',
+  consent_required: 'Approve the installer before running the vendor recipe.',
+  unsupported_platform: 'The Agent or its required dependency does not support this host platform.',
+  install_not_available: 'No managed installation is available for this Agent on this host.',
+  archive_expanded_byte_limit: 'The archive exceeds the expanded size limit.',
+  download_failed: 'The Agent download failed.',
+  rate_limited: 'The GitHub API rate limit has been reached. Try again when it resets.',
+  verification_failed: 'Happier could not verify the installed Agent.',
+  timeout: 'The Agent installer timed out.',
+  cancelled: 'Agent installation was cancelled.',
+  install_failed: 'Agent installation failed.',
+  update_not_available: 'No managed update is available for this Agent.',
+} as const satisfies Record<AgentInstallJobFailureCode, string>;
+
+type InstallFailureDetails = Readonly<{ rateLimitResetAtMs?: number | null; failureCause?: ActionFailureCauseV1 }>;
+
+/** Local installer diagnostics are private. Only the canonical GitHub reset instant affects public copy. */
+function buildPublicInstallFailure(code: AgentInstallJobFailureCode, stepId: string,
+  { rateLimitResetAtMs, failureCause }: InstallFailureDetails = {}, guideUrl?: string | null): AgentInstallJobOutcome {
+  const message = code === 'rate_limited' && rateLimitResetAtMs != null
+    ? `The GitHub API rate limit has been reached. Try again after ${new Date(rateLimitResetAtMs).toISOString()}.`
+    : publicFailureMessages[code];
+  return { kind: 'failed', code, stepId, message,
+    ...(failureCause ? { failureCause } : {}),
+    ...(code === 'install_not_available' && guideUrl ? { guideUrl } : {}) };
+}
+
 /** Finite installer effects; admission, job identity and retained state belong to the host. */
 export async function executeAgentInstall(input: DaemonAgentInstallStartRequest, signal: AbortSignal,
   options: AgentInstallExecutionOptions): Promise<Readonly<{ outcome: AgentInstallJobOutcome; cleanupError: ExecFileTerminationError | null }>> {
@@ -65,20 +94,18 @@ export async function executeAgentInstall(input: DaemonAgentInstallStartRequest,
     const stepId = buildAgentInstallJobCliStepId(input);
     const label = definition?.title ?? 'Remove managed Agent';
     emit({ t: 'step', stepId, label, state: 'running' });
-    const fail = (code: AgentInstallJobFailureCode, message: string, failureCause?: ActionFailureCauseV1): AgentInstallJobOutcome => ({ kind: 'failed', code, stepId, message,
-      ...(failureCause ? { failureCause } : {}) });
+    const fail = (code: AgentInstallJobFailureCode, details?: InstallFailureDetails) => buildPublicInstallFailure(code, stepId, details);
     let result: AgentInstallJobOutcome;
     try {
       signal.throwIfAborted();
       if ((input.intent === 'uninstall' || input.force) && isTargetInUse()) {
-        result = fail('in_use', 'Stop the sessions using this Agent before changing its managed installation.');
+        result = fail('in_use');
       } else if (input.intent === 'uninstall') {
         const removed = await removeManagedAcpInstall({ accountId: options.accountId, definitionId: input.definitionId!, env, signal,
           isDefinitionInUse: () => isTargetInUse() });
-        result = removed.ok ? { kind: 'succeeded', version: null }
-          : fail(removed.code, removed.code === 'in_use' ? 'The Agent is in use.' : 'The Agent is not installed through Happier.');
+        result = removed.ok ? { kind: 'succeeded', version: null } : fail(removed.code);
       } else if (!definition || definition.launch.kind === 'command') {
-        result = fail('install_not_available', 'This definition has no managed installation.');
+        result = fail('install_not_available');
       } else {
         const params = { accountId: options.accountId, definition, env, platform: host.platform, arch: host.architecture, signal,
           onProgress: progressFor(stepId), intent: input.intent, force: input.force };
@@ -92,7 +119,7 @@ export async function executeAgentInstall(input: DaemonAgentInstallStartRequest,
         // A pin change acquires a different root. A replacement needs the existing live-use guard.
         const replaceExistingCurrent = retained && (input.force || resolutionBeforeInstall.kind !== 'ready');
         if (replaceExistingCurrent && isTargetInUse()) {
-          result = fail('in_use', 'Stop the sessions using this Agent before replacing its managed installation.');
+          result = fail('in_use');
         } else {
           const removed = uv && replaceExistingCurrent ? await removeManagedUvInstallForRepair({ runtimeSpec: uv,
             env, signal, isTargetInUse }) : { ok: true as const };
@@ -103,14 +130,16 @@ export async function executeAgentInstall(input: DaemonAgentInstallStartRequest,
             : { ok: false, errorCode: removed.code, errorMessage: 'The retained version cannot be removed for repair.', logPath: null };
           if (!installed.ok) {
             if (installed.errorCode === 'termination-failed') cleanupError = new ExecFileTerminationError(new Error(installed.errorMessage));
-            result = fail(failureCode(installed.errorCode ?? 'install-failed'), installed.errorMessage, installed.failureCause);
+            result = fail(failureCode(installed.errorCode ?? 'install-failed'), {
+              rateLimitResetAtMs: installed.rateLimitResetAtMs, failureCause: installed.failureCause,
+            });
           } else {
             signal.throwIfAborted();
             const resolution = await resolveAcpLaunch(params);
             signal.throwIfAborted();
             result = resolution.kind === 'ready' ? { kind: 'succeeded', version: definition.launch.version,
               ...(installed.checksum ? { checksum: installed.checksum } : {}) }
-              : fail('verification_failed', 'The installed definition does not resolve to a ready launch.');
+              : fail('verification_failed');
           }
         }
       }
@@ -118,7 +147,7 @@ export async function executeAgentInstall(input: DaemonAgentInstallStartRequest,
       const terminationFailed = error instanceof ExecFileTerminationError;
       if (terminationFailed) cleanupError = error;
       const cancelled = signal.aborted && (error === signal.reason || error instanceof Error && error.name === 'AbortError');
-      result = fail(cancelled && !terminationFailed ? 'cancelled' : 'install_failed', error instanceof Error ? error.message : 'Agent installation failed.');
+      result = fail(cancelled && !terminationFailed ? 'cancelled' : 'install_failed');
     }
     emit({ t: 'step', stepId, label, state: result.kind === 'succeeded' ? 'done' : 'failed' });
     return result;
@@ -136,30 +165,26 @@ export async function executeAgentInstall(input: DaemonAgentInstallStartRequest,
       emit({ t: 'step', stepId, label, state: 'running' });
     };
     const done = () => emit({ t: 'step', stepId, label, state: 'done' });
-    const fail = (code: AgentInstallJobFailureCode, message: string, failureCause?: ActionFailureCauseV1): AgentInstallJobOutcome => ({
-      kind: 'failed', code, stepId, message,
-      ...(failureCause ? { failureCause } : {}),
-      ...(code === 'install_not_available' && (spec.installGuideUrl ?? spec.docsUrl)
-        ? { guideUrl: spec.installGuideUrl ?? spec.docsUrl ?? undefined } : {}),
-    });
+    const fail = (code: AgentInstallJobFailureCode, details?: InstallFailureDetails) =>
+      buildPublicInstallFailure(code, stepId, details, spec.installGuideUrl ?? spec.docsUrl);
     let result: AgentInstallJobOutcome;
     try {
       begin(stepId, label);
       if ((input.intent === 'update' || input.intent === 'uninstall' || input.force) && isTargetInUse()) {
-        result = fail('in_use', 'Stop the sessions using this Agent before changing its managed installation.');
+        result = fail('in_use');
         emit({ t: 'step', stepId, label, state: 'failed' });
         return result;
       }
       if (input.intent === 'uninstall') {
         const removed = spec.managedInstall ? await removeAgentCliManagedInstallForRuntime({ runtimeSpec: spec, env, signal })
           : { ok: false as const, code: 'not_managed' as const };
-        result = removed.ok ? { kind: 'succeeded', version: null } : fail(removed.code, 'The Agent is not installed through Happier.');
+        result = removed.ok ? { kind: 'succeeded', version: null } : fail(removed.code);
         if (removed.ok) done();
         return result;
       }
       const platform = resolvePlatformFromNodePlatform(host.platform);
       if (!platform) {
-        result = fail('unsupported_platform', `Agent installation is not supported on ${host.platform}.`);
+        result = fail('unsupported_platform');
       } else {
         // Resolve all declared dependencies before any acquisition starts. A
         // request-only or unsupported declaration cannot silently disappear.
@@ -176,9 +201,9 @@ export async function executeAgentInstall(input: DaemonAgentInstallStartRequest,
         const dependencies = options.admittedOperation ? installable : installable.filter((candidate) => isManagedDependencyDeclaration(candidate, dependencyId));
         const unresolved = dependencyId && dependencies.length === 0 ? dependencyId : null;
         if (!support.supported) {
-          result = fail('unsupported_platform', 'The agent or its required dependency does not support this host platform.');
+          result = fail('unsupported_platform');
         } else if (unresolved) {
-          result = fail('install_not_available', `Required dependency ${unresolved} is not installable on this host.`);
+          result = fail('install_not_available');
         } else if (input.intent === 'install' && isTargetInUse()
           && (await Promise.all([
             spec.managedInstall
@@ -195,7 +220,7 @@ export async function executeAgentInstall(input: DaemonAgentInstallStartRequest,
               return Boolean(command?.ok && command.source === 'managed');
             }),
           ])).some(Boolean)) {
-          result = fail('in_use', 'Stop the sessions using this Agent before replacing its managed installation.');
+          result = fail('in_use');
         } else {
           let cliFailure: AgentInstallJobOutcome | null = null;
           if (input.intent === 'update') {
@@ -210,11 +235,13 @@ export async function executeAgentInstall(input: DaemonAgentInstallStartRequest,
               resolveRuntimeSpec: () => spec,
               buildContext: async () => ({ cliSnapshot: null }),
             });
-            const updated = await capability.invoke?.({ method: 'install', params: { intent: 'update', allowVendorRecipeExecution: input.consent.vendorRecipe }, signal });
-            if (!updated?.ok) {
-              const code = updated?.error.code ?? 'install-failed';
-              if (code === 'termination-failed') cleanupError = new ExecFileTerminationError(new Error(updated?.error.message));
-              cliFailure = fail(failureCode(code), updated?.error.message ?? 'Agent update failed.', updated && !updated.ok ? updated.error.failureCause?.actionCause : undefined);
+            const updated = await capability.update({ allowVendorRecipeExecution: input.consent.vendorRecipe }, signal);
+            if (!updated.ok) {
+              const code = updated.error.code ?? 'install-failed';
+              if (code === 'termination-failed') cleanupError = new ExecFileTerminationError(new Error(updated.error.message));
+              cliFailure = fail(failureCode(code), {
+                rateLimitResetAtMs: updated.rateLimitResetAtMs, failureCause: updated.error.failureCause?.actionCause,
+              });
             }
           } else {
             const installed = await installAgentCliForRuntime({
@@ -225,7 +252,9 @@ export async function executeAgentInstall(input: DaemonAgentInstallStartRequest,
             });
             if (!installed.ok) {
               if (installed.errorCode === 'termination-failed') cleanupError = new ExecFileTerminationError(new Error(installed.errorMessage));
-              cliFailure = fail(failureCode(installed.errorCode), installed.errorMessage, installed.failureCause);
+              cliFailure = fail(failureCode(installed.errorCode), {
+                rateLimitResetAtMs: installed.rateLimitResetAtMs, failureCause: installed.failureCause,
+              });
             }
           }
           if (cliFailure) {
@@ -241,14 +270,14 @@ export async function executeAgentInstall(input: DaemonAgentInstallStartRequest,
               const installed = await adapter.installOrUpgrade({ signal, onProgress: progressFor(stepId), env });
               if (!installed.ok) {
                 if (installed.errorCode === 'termination-failed') cleanupError = new ExecFileTerminationError(new Error(installed.errorMessage));
-                cliFailure = fail(failureCode(installed.errorCode ?? 'install-failed'), installed.errorMessage);
+                cliFailure = fail(failureCode(installed.errorCode ?? 'install-failed'), { rateLimitResetAtMs: installed.rateLimitResetAtMs });
                 break;
               }
               signal.throwIfAborted();
               const detected = await adapter.detectLaunchResolution({ env });
               signal.throwIfAborted();
               if (!detected.availability.ok) {
-                cliFailure = fail('verification_failed', detected.availability.errorMessage);
+                cliFailure = fail('verification_failed');
                 break;
               }
               done();
@@ -263,7 +292,7 @@ export async function executeAgentInstall(input: DaemonAgentInstallStartRequest,
                 sourcePolicy: options.admittedOperation ? 'member' : undefined });
               signal.throwIfAborted();
               if (!verified.available || !verified.version) {
-                result = fail('verification_failed', 'The installed agent did not report a version.');
+                result = fail('verification_failed');
               } else {
                 done();
                 result = { kind: 'succeeded', version: verified.version };
@@ -276,7 +305,7 @@ export async function executeAgentInstall(input: DaemonAgentInstallStartRequest,
       const terminationFailed = error instanceof ExecFileTerminationError;
       if (terminationFailed) cleanupError = error;
       const cancelled = signal.aborted && (error === signal.reason || (error instanceof Error && error.name === 'AbortError'));
-      result = fail(cancelled && !terminationFailed ? 'cancelled' : 'install_failed', error instanceof Error ? error.message : 'Agent installation failed.');
+      result = fail(cancelled && !terminationFailed ? 'cancelled' : 'install_failed');
     }
     if (result.kind === 'failed') emit({ t: 'step', stepId, label, state: 'failed' });
     return result;

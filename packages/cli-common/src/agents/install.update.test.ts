@@ -77,7 +77,6 @@ describe('installAgentCliForRuntime intent update (K6)', () => {
     if (result.ok) {
       const log = await readFile(result.logPath!, 'utf8');
       expect(log).toContain(`## ${command} update`);
-      expect(log).toContain(`Running ${command}`);
     }
   });
 

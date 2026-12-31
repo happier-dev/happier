@@ -289,7 +289,8 @@ export function createPinnedArchiveRuntimeInstallableAdapter(params: Readonly<{
         const errorCode = error instanceof AgentCliDownloadError ? error.errorCode
           : error instanceof GitHubReleaseRateLimitError ? 'rate-limited' : 'download-failed';
         return Object.freeze({ ok: false as const, errorCode, logPath: null,
-          errorMessage: error instanceof Error ? error.message : 'Stable release lookup failed' });
+          errorMessage: error instanceof Error ? error.message : 'Stable release lookup failed',
+          ...(error instanceof GitHubReleaseRateLimitError ? { rateLimitResetAtMs: error.resetAtMs } : {}) });
       }
       const result = await installPinnedArchive({ ...params, ...options, ...target, installId: managedInstallId });
       return result.ok

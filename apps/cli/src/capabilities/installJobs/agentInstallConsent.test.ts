@@ -1,4 +1,4 @@
-import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
@@ -6,7 +6,7 @@ import { getAgentCliRuntimeSpec } from '@happier-dev/agents';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
-import { DaemonAgentInstallStartRequestSchema } from '@happier-dev/protocol/daemon/agent-install-jobs';
+import { DaemonAgentInstallReadResponseSchema, DaemonAgentInstallStartRequestSchema } from '@happier-dev/protocol/daemon/agent-install-jobs';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createAgentInstallJobOwner } from './agentInstallJobOwner';
 
@@ -18,6 +18,8 @@ it.skipIf(process.platform === 'win32').each(['muse', 'droid', 'fx'] as const)('
   await chmod(join(bin, 'bash'), 0o755);
   const spec = getAgentCliRuntimeSpec(agentId);
   if (!spec) throw new Error(`Missing ${agentId} runtime spec`);
+  const privatePath = join(home, 'private-install-fixture');
+  const vendorDiagnostic = `vendor process fixture refused: ${privatePath}`;
   let stored: ApprovalRequestV2 | null = null;
   let jobId: string | undefined;
   const owner = createAgentInstallJobOwner({
@@ -25,7 +27,7 @@ it.skipIf(process.platform === 'win32').each(['muse', 'droid', 'fx'] as const)('
     readTrackedSessions: () => [], readRegistry: () => ({ agents: [{ id: spec.id, runtimeSpec: spec, pluginId: `happier.agent.${agentId}` }] }),
     // The vendor process is the system boundary. Never execute an actual installer.
     installerDeps: { execFileWithDeadline: async () => {
-      throw Object.assign(new Error('vendor process fixture refused'), { code: 1, stdout: '', stderr: 'vendor process fixture refused' });
+      throw Object.assign(new Error('vendor process fixture spawn error'), { code: 1, stdout: '', stderr: vendorDiagnostic });
     } },
   });
   const executor = createActionExecutor({
@@ -56,11 +58,18 @@ it.skipIf(process.platform === 'win32').each(['muse', 'droid', 'fx'] as const)('
     expect(await executor.execute('approval.request.decide', { artifactId: 'install-approval', decision: 'approve' },
       { ...context, surface: 'ui', authority: 'present_user' })).toMatchObject({ ok: true, result: { status: 'executed' } });
     if (!jobId) throw new Error('Approval did not admit the install job');
-    const terminal = await owner.read({ jobId, cursor: 0, waitForTerminal: true });
+    const terminal = DaemonAgentInstallReadResponseSchema.parse(await owner.read({ jobId, cursor: 0, waitForTerminal: true }));
     // The deliberate process refusal must survive; consent_required means approval was lost.
-    expect(terminal).toMatchObject({ ok: true, done: true, outcome: {
-      kind: 'failed', code: 'install_failed', message: expect.stringContaining('vendor process fixture refused'),
-    } });
+    expect(terminal).toMatchObject({ ok: true, done: true,
+      events: expect.arrayContaining([expect.objectContaining({ t: 'log' })]),
+      outcome: { kind: 'failed', code: 'install_failed', stepId: `cli.${agentId}` },
+    });
+    const logDir = join(home, 'logs', 'agent-installs');
+    const [logFile] = await readdir(logDir);
+    expect(await readFile(join(logDir, logFile), 'utf8')).toContain(vendorDiagnostic);
+    const publicJson = JSON.stringify(terminal);
+    expect(publicJson).not.toContain('vendor process fixture');
+    expect(publicJson).not.toContain(privatePath);
     expect(ApprovalRequestV2Schema.parse(stored).actionArgs).toMatchObject({ consent: { vendorRecipe: true } });
   } finally {
     await owner.shutdown();

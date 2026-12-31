@@ -221,7 +221,7 @@ async function installGitHubReleaseBinary(
       logPath,
       ...(error instanceof ArchiveExtractionTimeoutError
         ? { errorCode: 'command-timed-out' as const }
-        : error instanceof GitHubReleaseRateLimitError ? { errorCode: 'rate-limited' as const }
+        : error instanceof GitHubReleaseRateLimitError ? { errorCode: 'rate-limited' as const, rateLimitResetAtMs: error.resetAtMs }
         : error instanceof AgentCliDownloadError ? { errorCode: error.errorCode } : errorCode ? { errorCode } : {}),
     };
   }
