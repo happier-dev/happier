@@ -659,9 +659,13 @@ drafts directly. A saved Ask also applies to preparation.
 Where applying a Review would ask first, that selection is read before the
 question. Nobody is asked when no finding is accepted or undecided. Undecided
 findings keep the question, and approving applies what is accepted at that
-moment; it never accepts a finding itself. A Run the person started needs no
-other yes to fix accepted findings; it asks only while none is accepted and some
-are undecided, unless their settings never ask for this Action.
+moment, and the approval itself never accepts a finding. The generated Fix step
+sets `skipIfNoAcceptedFindings: true` and finishes quietly when the Review has
+only undecided or rejected findings. It uses ordinary Action approval for
+accepted findings. Explicit Apply in a Run the person started can still ask
+about undecided findings according to the existing Action settings. The added
+input is optional on the closed destination-Session form in unreleased 0.3.
+Run generated definitions that use it on a matching daemon.
 Clients copy the returned prompt through their existing clipboard owner or open
 an editable draft with `session.authoring.open({ seed: { prompt } })` and the
 ordinary authoring placement fields. Neither consumer formats findings again.

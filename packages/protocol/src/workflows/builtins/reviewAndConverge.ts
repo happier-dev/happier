@@ -283,6 +283,7 @@ Pass checkerShare: ${JSON.stringify(share)} on every reviews.comments.list reque
     input: {
       reviewId: result('prepare', ['reviewRound', 'reviewId']),
       sessionId: reviewInput.sessionId ? literal(reviewInput.sessionId) : { kind: 'origin_session_id' },
+      skipIfNoAcceptedFindings: literal(true),
     } });
   return { definition: { version: 1, defaults: {}, inputs: declarations, blocks, finalOutput: result(reviewInput.then === 'fix' ? 'review-result' : 'settle') }, inputs };
 }

@@ -5292,8 +5292,10 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       anchor: { kind: 'file', filePath: 'a.ts' }, snapshot: { kind: 'none', capturedAt: 1 },
       author: { kind: 'workflow', runId: 'builtin-run' }, state: 'open', reviewTriageStatus: 'accept',
       serverRevision: 3, createdAt: 1, updatedAt: 1 });
+    const undecided = ReviewCommentV1Schema.parse({ ...comment, id: 'undecided', threadId: 'undecided',
+      findingIdentity: 'b'.repeat(64), body: 'Undecided finding', reviewTriageStatus: undefined });
     const h = harness({ requireReviewWorkflowReadProof: true, ...(reviewerRefused ? { reviewerProvisioningRefusal: 'first' } : {}),
-      reviewCounts: { total: 1, needsDecision: 0 }, comments: () => [comment],
+      reviewCounts: { total: 2, needsDecision: 1 }, comments: () => [comment, undecided],
       actionsSettings: ActionsSettingsV1Schema.parse({ v: 1,
         approvalWaivedSurfaces: { 'review.apply': ['agent'], 'session.message.send': ['agent'] } }) });
     const reviewInput = ReviewStartInputSchema.parse({ reviewers: [{ kind: 'engine', engineId: engine },
@@ -5303,12 +5305,13 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     const composed = reviewComposition.buildReviewStepsWorkflowV1(reviewInput, binding);
     const run = await h.run(composed.definition, composed.inputs);
     expect(run, JSON.stringify(h.store.list())).toMatchObject({ state: 'succeeded',
-      finalOutput: { review: { state: reviewerRefused ? 'partial' : 'completed', counts: { total: 1, needsDecision: 0 } } } });
+      finalOutput: { review: { state: reviewerRefused ? 'partial' : 'completed', counts: { total: 2, needsDecision: 1 } } } });
     if (reviewerRefused) expect((await h.readReview(binding.reviewId))?.rounds[0]?.reviewerOutcomes).toMatchObject([
       { reviewerId: 'step-1-reviewer-1', outcome: 'failed', reason: { run: 'launch_failed', errorCode: 'connected_service_run_materialization_blocked' } },
       { reviewerId: 'step-1-reviewer-2', outcome: 'completed' },
     ]);
     expect(h.sentMessages).toEqual([{ sessionId: 'origin', message: expect.stringContaining('Accepted defect') }]);
+    expect(h.sentMessages[0]?.message).not.toContain('Undecided finding');
     // The Session that fixes may edit; a Session its person keeps read-only refuses the message instead.
     expect(h.sentPermissions).toEqual(['default']);
     const settleFix = (currentSessionPermissionCeiling: string) => settleSessionInputRequestV2({ currentSessionPermissionCeiling,
@@ -5345,7 +5348,11 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     expect(h.store.list().find(row => row.blockId === 'fix')).toMatchObject({ lifecycle: 'failed',
       reason: messageRefusal });
   });
-  it.each(['undecided', 'ignored'] as const)('asks before Fix only while a finding is left to fix (%s)', async (decision) => {
+  it.each([
+    { decision: 'undecided', requireApproval: false },
+    { decision: 'undecided', requireApproval: true },
+    { decision: 'ignored', requireApproval: false },
+  ])('finishes Fix without asking or sending with only a $decision finding (Ask: $requireApproval)', async ({ decision, requireApproval }) => {
     const comment = ReviewCommentV1Schema.parse({ v: 1, id: 'nit', accountId: 'account', reviewId: 'review',
       findingIdentity: 'a'.repeat(64),
       workspace: { machineId: 'machine', path: '/repo' }, body: 'Rename the helper', bodyVersion: 1,
@@ -5354,14 +5361,15 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       author: { kind: 'workflow', runId: 'builtin-run' }, state: 'open',
       ...(decision === 'ignored' ? { reviewTriageStatus: 'reject' } : {}),
       serverRevision: 3, createdAt: 1, updatedAt: 1 });
-    const h = harness({ reviewCounts: { total: 1, needsDecision: decision === 'undecided' ? 1 : 0 }, comments: () => [comment] });
+    const h = harness({ reviewCounts: { total: 1, needsDecision: decision === 'undecided' ? 1 : 0 }, comments: () => [comment],
+      ...(requireApproval ? { actionsSettings: ActionsSettingsV1Schema.parse({ v: 1,
+        actions: { 'review.apply': { approvalRequiredSurfaces: ['agent'] } } }) } : {}) });
     const reviewInput = ReviewStartInputSchema.parse({ reviewers: [{ kind: 'engine', engineId: engine }],
       sessionId: 'origin', instructions: 'Review once', then: 'fix' });
     const composed = reviewComposition.buildReviewStepsWorkflowV1(reviewInput, await h.admitReview(reviewInput));
-    // This harness has nobody to ask, so a Fix that asks fails at its question.
-    const run = h.run(composed.definition, composed.inputs);
-    if (decision === 'ignored') await expect(run).resolves.toMatchObject({ state: 'succeeded' });
-    else await expect(run).rejects.toThrow('"blockId":"fix","reason":"approvals_not_supported"');
+    await expect(h.run(composed.definition, composed.inputs)).resolves.toMatchObject({
+      state: 'succeeded', finalOutput: { review: { counts: { total: 1, needsDecision: decision === 'undecided' ? 1 : 0 } } },
+    });
     expect(h.sentMessages).toEqual([]);
   });
   it.each([

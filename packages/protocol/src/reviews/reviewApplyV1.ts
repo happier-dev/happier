@@ -52,6 +52,8 @@ export const ReviewFindingsApplyInputV1Schema = lazyZodSchema(() => z.union([z.s
   sessionId: SessionTargetV1Schema,
   reviewId: z.string().check(z.minLength(1)),
   commentIds: z.optional(SelectedReviewCommentIdsV1Schema),
+  /** Finish an automatic Fix without asking when nothing is accepted. */
+  skipIfNoAcceptedFindings: z.optional(z.literal(true)),
 }), z.strictObject({
   sessionId: SessionTargetV1Schema,
   reviewId: z.string().check(z.minLength(1)),

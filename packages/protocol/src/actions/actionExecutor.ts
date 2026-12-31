@@ -6212,17 +6212,20 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     // Nothing left to fix, nothing to ask about: the prompt form reads the same selection and sends nothing. Findings
     // nobody has decided keep the question, so a person can still accept them; its replay reads what is accepted then.
     // An unreadable Review keeps the ordinary question, whose replay reports the reason.
-    // Starting a Run answers whether to fix, not which findings are right: with none accepted, its default question returns.
-    const unansweredByStart = actionId === 'review.apply' && !approvalRouting.required && ctx.actionCaller?.kind === 'workflowRun'
+    // A generated Fix has no work until a finding is accepted. An explicit Apply can still ask about undecided findings.
+    const skipIfNoAcceptedFindings = actionId === 'review.apply' && readRecord(parsed.data).skipIfNoAcceptedFindings === true;
+    const unansweredByStart = actionId === 'review.apply' && !skipIfNoAcceptedFindings
+      && !approvalRouting.required && ctx.actionCaller?.kind === 'workflowRun'
       ? resolveBaseApprovalRouting({ ...ctx, actionCaller: { ...ctx.actionCaller, stepSavedByOwner: undefined,
         authenticatedStarterPolicySurface: undefined } }) : approvalRouting;
     if (actionId === 'review.apply' && unansweredByStart.required
       && options?.approvalReplay !== true && !ctx.approvedActionReplay && !hasOwn(readRecord(parsed.data), 'text')) {
-      const { sessionId: _sessionId, ...apply } = readRecord(parsed.data);
+      const { sessionId: _sessionId, skipIfNoAcceptedFindings: _skipIfNoAcceptedFindings, ...apply } = readRecord(parsed.data);
       if (typeof apply.reviewId === 'string') {
         const input = { ...apply, destination: 'prompt' };
         const prepared = await dispatchReviewDispatch1({ actionId, deps, ctx, parsed: { ...parsed, data: input }, data: input, executeHostChild,
-          workflowSessionScope: workflowSessionScope ?? null, beforeApplyQuestion: true }).catch(() => undefined);
+          workflowSessionScope: workflowSessionScope ?? null,
+          beforeApplyQuestion: skipIfNoAcceptedFindings ? undefined : true }).catch(() => undefined);
         ctx.signal?.throwIfAborted();
         if (prepared?.ok && readRecord(prepared.result).status === 'unchanged') return prepared;
         if (prepared === null) approvalRouting = unansweredByStart;
