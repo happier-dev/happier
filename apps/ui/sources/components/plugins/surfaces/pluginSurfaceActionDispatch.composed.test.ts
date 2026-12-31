@@ -18881,6 +18881,53 @@ describe('an Action that the pressed plugin Action starts', () => {
     });
 });
 
+it.each([{ pressed: true }, { pressed: false }])('records only a person’s mounted Task press (pressed: $pressed)', async ({ pressed }) => {
+    const { createTodoItemV1 } = await import('@happier-dev/protocol/todos/todoSessionLinkV1');
+    const { executeInternalTaskAction } = await import('@happier-dev/protocol/todos/todoActionOperationsV1');
+    const home = rpcHomes.get('server-client-action')!;
+    const accountLifetime = clientAccountLifetime(home.id, home.accountId);
+    const scope = accountLifetime.scope;
+    const taskId = 'mounted-completion';
+    const key = `todo.${taskId}`;
+    const rows = new Map<string, { value: unknown; version: number }>([
+        [key, { value: createTodoItemV1({ id: taskId, title: 'Review the report' }, 1), version: 1 }],
+    ]);
+    const executor = createActionExecutor(createActionExecutorBoundaryFixture({
+        internalTaskAction: args => executeInternalTaskAction({ ...args, scope, requireCurrent() {}, createId: () => 'unused', port: {
+            read: async id => rows.get(id) ?? { value: null, version: 0 },
+            list: async prefix => [...rows].filter(([id]) => id.startsWith(prefix)).map(([key, row]) => ({ key, ...row })),
+            mutate: async mutations => {
+                const results = mutations.map(({ key, value, version }) => {
+                    rows.set(key, { value, version: version + 1 });
+                    return { key, version: version + 1 };
+                });
+                return { success: true, results };
+            },
+        } }),
+    }));
+    const run = createClientActionActivation({ accountPlacement: true, invokingUi: true, accountLifetime,
+        surfaces: ['ui', 'plugin'], accountHandler: async (_input, context) =>
+            context.services.actions.execute('tasks.internal.transition', { taskId, state: 'completed' }) });
+    await run.composition.reconcile([run.activation]);
+    try {
+        expect(await dispatchPluginSurfaceAction({
+            action: { pluginId: run.action.pluginId, localId: run.action.id }, input: {}, clientAction: {},
+            // The executable fixture validates the manifest at registration, where its titles are narrowed.
+            pluginUiProjection: run.projection as unknown as PluginUiProjectionModel, actionAccountLifetime: accountLifetime, invocationSurface: 'ui',
+            ...(pressed ? { activeMountedUi: true as const, callerPageOrigin: { kind: 'account' as const },
+                callerPluginId: CALLER_PLUGIN_ID, callerContributionLocalId: 'inspector-app', callerBinding: mountedCallerBinding() } : {}),
+            resolveContributedAction: resolveExactClientAction(run.action),
+            hostAction: { execute: executor.execute, context: { serverId: scope.serverId, runtimeAccountId: scope.accountId,
+                surface: 'ui', authority: pressed ? 'present_user' : 'account_automation' } },
+            requestCurrentIntent: async request => ({ status: 'approved', fingerprint: request.fingerprint }),
+        })).toMatchObject({ ok: true, result: { status: 'applied' } });
+        const completed = rows.get(key)?.value;
+        expect(completed).toMatchObject({ state: 'completed', completedAt: expect.any(Number) });
+        if (pressed) expect(completed).toHaveProperty('completedBy', { kind: 'person', accountId: scope.accountId });
+        else expect(completed).not.toHaveProperty('completedBy');
+    } finally { await run.composition.unload(); }
+});
+
 describe('a Workflow that a plugin Action starts from the App', () => {
     it.each([
         { from: 'the plugin page', startedBy: 'user' },

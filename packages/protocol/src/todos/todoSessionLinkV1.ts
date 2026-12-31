@@ -70,8 +70,11 @@ const taskPullRequest = defineProtocolObject({ url: taskIdentity, headSha: taskC
 const taskVersion: ProtocolComposableSchema<number> = projectZodProtocolSchema(TaskResourceVersionV1Schema);
 const taskResults = defineProtocolArray(WorkerKeptArtifactAddressV1ProtocolSchema);
 const deploymentOutcome = defineProtocolUnion([defineProtocolLiteral('clean'), defineProtocolLiteral('regression')]);
+const taskPersonActor = defineProtocolObject({ kind: defineProtocolLiteral('person'), accountId: taskIdentity }, { policy: 'closed' });
+const taskCompletionActor = defineProtocolUnion([taskPersonActor, SessionAcceptanceActorV1ProtocolSchema]);
+export type TodoCompletionActorV1 = ReturnType<typeof taskCompletionActor.parse>;
 export const TodoAcceptanceActorV1ProtocolSchema = defineProtocolUnion([
-  defineProtocolObject({ kind: defineProtocolLiteral('person'), accountId: taskIdentity }, { policy: 'closed' }),
+  taskPersonActor,
   SessionAcceptanceActorV1ProtocolSchema,
   WorkflowRunAcceptanceActorV1ProtocolSchema,
 ]);
@@ -182,7 +185,8 @@ const TodoItemBodyV1Schema = lazyZodSchema(() => z.strictObject({
   ask: z.optional(z.strictObject({ to: askAccount, by: askAccount, at: z.number(),
     answer: z.optional(z.enum(['taken', 'not_now'])), answeredAt: z.optional(z.number()) })),
   id: z.string().check(z.minLength(1)), title: z.string(), done: z.boolean(), createdAt: z.number(), updatedAt: z.number(),
-  completedAt: z.optional(z.number()), linkedSessions: z.optional(z.record(z.string(), linkedSession)),
+  completedAt: z.optional(z.number()), completedBy: z.optional(asProtocolZod(taskCompletionActor)),
+  linkedSessions: z.optional(z.record(z.string(), linkedSession)),
   attemptBinding: z.optional(todoClaimAttempt), claimedAt: z.optional(z.number()),
   // Outgoing workers still count toward Usage after the active claim or last return is replaced.
   formerWorkers: z.optional(z.array(z.string().check(z.minLength(1)))),
@@ -548,7 +552,8 @@ function clearTodoWorkerAssignee(todo: TodoItemV1, attempt: TodoClaimAttemptBind
 /** Take and release keep the last published result. A new result replaces it whole, so two attempts' facts never mix. */
 export function transitionTodoClaimV1(todo: TodoItemV1, state: TodoStateV1,
   claim: Extract<TodoClaimMutationV1, { kind: 'take' | 'release' | 'result' }>,
-  claimant: TodoClaimAttemptBindingV1 | undefined, readiness: TodoReadinessV1 | undefined, now: number, serverId: string):
+  claimant: TodoClaimAttemptBindingV1 | undefined, readiness: TodoReadinessV1 | undefined, now: number, serverId: string,
+  completedBy?: TodoCompletionActorV1):
   { ok: true; todo: TodoItemV1 } | { ok: false; reason: 'invalid_input' | 'task_claim_lost' | 'task_not_ready' | Extract<TodoReadinessV1, { ready: false }>['reason'] } {
   if (claim.kind === 'take') {
     if (state !== 'started') return { ok: false, reason: 'invalid_input' };
@@ -587,7 +592,7 @@ export function transitionTodoClaimV1(todo: TodoItemV1, state: TodoStateV1,
   }
   const beforeTake = claim.kind === 'release' ? claim.beforeTake : undefined;
   if (claim.kind === 'release' && beforeTake && !claim.attemptBinding) return { ok: false, reason: 'invalid_input' };
-  const updated = transitionTodoItemV1(todo, beforeTake?.state ?? state, now);
+  const updated = transitionTodoItemV1(todo, beforeTake?.state ?? state, now, completedBy);
   delete updated.attemptBinding;
   delete updated.claimedAt;
   delete updated.takeReceipt;
@@ -730,13 +735,13 @@ function updateAskForResponsibleChange(todo: TodoItemV1, previousOwner: string |
   return todo;
 }
 
-export function createTodoItemV1(input: TodoCreateInputV1, now: number): TodoItemV1 {
+export function createTodoItemV1(input: TodoCreateInputV1, now: number, completedBy?: TodoCompletionActorV1): TodoItemV1 {
   const { assignee, owner: inputOwner, howTested, ...fields } = TodoCreateInputV1Schema.parse(input);
   const owner = responsibleFromInput(assignee, inputOwner) ?? undefined;
   const test = howTested?.trim();
   return transitionTodoItemV1({ ...fields, ...(owner === undefined ? {} : { owner }),
     ...(test ? { howTested: test } : {}), state: 'unstarted', done: false,
-    createdAt: now, updatedAt: now, linkedSessions: {} }, fields.state ?? 'unstarted', now);
+    createdAt: now, updatedAt: now, linkedSessions: {} }, fields.state ?? 'unstarted', now, completedBy);
 }
 export function updateTodoItemV1(todo: TodoItemV1, patch: TodoItemPatchV1, now: number, accountId?: string): TodoItemV1 {
   const updated = { ...normalizeTodoResponsiblePerson(TodoItemV1StoredSchema.parse(todo)), updatedAt: now };
@@ -758,7 +763,7 @@ export function updateTodoItemV1(todo: TodoItemV1, patch: TodoItemPatchV1, now: 
   }
   return TodoItemV1Schema.parse(updateAskForResponsibleChange(updated, readTodoResponsibleAccountIdV1(todo), accountId, now));
 }
-export function transitionTodoItemV1(todo: TodoItemV1, state: TodoStateV1, now: number): TodoItemV1 {
+export function transitionTodoItemV1(todo: TodoItemV1, state: TodoStateV1, now: number, completedBy?: TodoCompletionActorV1): TodoItemV1 {
   const updated = { ...normalizeTodoResponsiblePerson(TodoItemV1StoredSchema.parse(todo)), state: TodoStateV1Schema.parse(state), updatedAt: now };
   delete updated.workSaveEndedAttempt;
   updated.done = state === 'completed' || state === 'canceled';
@@ -771,6 +776,11 @@ export function transitionTodoItemV1(todo: TodoItemV1, state: TodoStateV1, now: 
   }
   if (updated.done) updated.completedAt = todo.done ? (todo.completedAt ?? now) : now;
   else delete updated.completedAt;
+  const completionActor = state !== 'completed' ? undefined
+    : resolveTodoStateV1(todo) !== 'completed' ? completedBy
+    : todo.completedAt === undefined ? undefined : todo.completedBy;
+  if (completionActor === undefined) delete updated.completedBy;
+  else updated.completedBy = completionActor;
   return TodoItemV1Schema.parse(updated);
 }
 export const TodoSessionLinkInputV1Schema = lazyZodSchema(() => z.strictObject({

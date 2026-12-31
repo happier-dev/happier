@@ -1,7 +1,7 @@
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import type { ScmPullRequestSummary } from '../scm/pullRequests.js';
 import { transitionTodoItemV1, resolveTodoStateV1, projectTodoLastReturnV1, readAcceptableTodoReturnV1, type TodoClaimAttemptBindingV1,
-  type TodoAcceptanceActorV1, type TodoClaimMutationV1, type TodoItemV1, type TodoStateV1 } from './todoSessionLinkV1.js';
+  type TodoAcceptanceActorV1, type TodoCompletionActorV1, type TodoClaimMutationV1, type TodoItemV1, type TodoStateV1 } from './todoSessionLinkV1.js';
 
 export type TodoLinkedEvidenceReaderV1 = Readonly<{
   readPullRequest(input: Readonly<{ sessionId: string; prRef: { url: string }; returnedHeadSha?: string }>): Promise<
@@ -139,7 +139,7 @@ export function matchesTodoLinkedFactReplayV1(todo: TodoItemV1, claim: LinkedMut
 
 export async function settleTodoLinkedWorkV1(input: Readonly<{
   todo: TodoItemV1; claim: LinkedMutation; expectedVersion: number; serverId: string;
-  acceptedBy: TodoAcceptanceActorV1; state?: TodoStateV1; now: number; evidence?: TodoLinkedEvidenceReaderV1;
+  acceptedBy: TodoAcceptanceActorV1; completedBy?: TodoCompletionActorV1; state?: TodoStateV1; now: number; evidence?: TodoLinkedEvidenceReaderV1;
 }>) {
   const { todo, claim, expectedVersion, serverId, acceptedBy, state, evidence, now } = input;
   const handoff = todo.handoff;
@@ -154,7 +154,7 @@ export async function settleTodoLinkedWorkV1(input: Readonly<{
     }] };
     const next = resolveAcceptedState(acceptedTodo, state);
     if (accepted && state !== 'completed' && next === current) return { ok: false as const, reason: 'task_handoff_mismatch' };
-    return { ok: true as const, todo: transitionTodoItemV1(acceptedTodo, next, now) };
+    return { ok: true as const, todo: transitionTodoItemV1(acceptedTodo, next, now, input.completedBy) };
   }
   if (!handoff || !isCurrentHandoff(todo, expectedVersion)
     || (current !== 'ready_for_review' && !(claim.kind === 'deployment' && current === 'completed' && handoff.mergeCommitSha))

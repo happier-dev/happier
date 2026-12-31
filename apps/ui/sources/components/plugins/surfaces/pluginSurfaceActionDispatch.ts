@@ -30,6 +30,7 @@ import { arePluginMachineExecutionOriginsEqual, getPluginMachineExecutionOriginR
 import { projectActionFailureCauseV1, withActionAutomationNoticesV1, type ActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorContext, ActionExecutorDeps, ActionPrepareResult } from '@happier-dev/protocol/actions/executor/types';
 import { createPluginActionCallerContext, PLUGIN_ACTION_CALLER_AUTHORITY } from './pluginActionCallerContext';
+import { INTERNAL_TASK_TRANSITION_ACTION_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
 import { createActionAutomationInvocationV1, readActionAutomationExecutionMachineV1 } from '@happier-dev/protocol/actions/executor/actionSettlement';
 import { projectPluginActionApprovalScopeV1 } from '@happier-dev/protocol/plugins/actions/approvalScope';
 import { createHostReviewedChildPortV1, invokeHostReviewedChildV1, isHostAdmittedReviewedChildPolicyV1, readHostAdmittedReviewedParentV1, readHostReviewedChildOperationV1 } from '@happier-dev/protocol/actions/actionExecutor';
@@ -3105,8 +3106,9 @@ export function isOwnAccountWork(action: DispatchPluginSurfaceActionInput['actio
 function mountedHostActionContext(input: DispatchPluginSurfaceActionInput, caller: MountedPluginActionCaller | null,
     clientCaller: Extract<NonNullable<DispatchPluginSurfaceActionInput['invocation']>, { kind: 'clientPluginAction' }>['clientActionBinding'] | null,
     actionId: ActionId, originSurface?: ReturnType<typeof readActionOriginSurface>,
-    /** A person's press began this call. A Workflow Start says so, as the CLI's does, and so does an Account Action that the computer runs for the page. */
-    personBegan = input[startedByPersonPress] === true && actionId === WORKFLOW_RUN_START_ACTION_ID_V1): ActionExecutorContext {
+    /** The mounted press is the provenance for a Workflow start or a Task transition. */
+    personBegan = input[startedByPersonPress] === true
+        && (actionId === WORKFLOW_RUN_START_ACTION_ID_V1 || actionId === INTERNAL_TASK_TRANSITION_ACTION_ID_V1)): ActionExecutorContext {
     const declarationBinding = caller?.mountedBinding ?? clientCaller;
     const sourceCustody = input.callerSourceCustody ?? declarationBinding?.sourceCustody;
     const { sessionListAccess, resourceActionInvocation: _resourceActionInvocation,

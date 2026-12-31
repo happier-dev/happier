@@ -10074,7 +10074,16 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           const sessionId = caller?.kind === 'session' ? caller.sessionId
             : caller?.kind === 'workflowRun' && actionId !== INTERNAL_TASK_EDIT_ACTION_ID_V1 ? (origin ? origin.sessionId : ctx.defaultSessionId) : undefined;
           const runId = caller?.kind === 'workflowRun' ? caller.runId : (origin ? origin.runId : ctx.runtimeRunId);
-          const acceptanceAuthor = readNonPersonAcceptanceActorV1(caller);
+          // Use the initiating caller, including a mounted App press, without borrowing an approver's identity.
+          const directActor = !caller || caller.kind === 'host' ? deriveActionActorV1(origin ? {
+            surface: origin.surface, authority: origin.authority, actionCaller: caller, runtimeAccountId: origin.accountId,
+          } : { ...ctx, presentUserApproval: undefined, presentUserConfirmation: undefined }, actionId) : undefined;
+          const personPressed = caller?.kind === 'plugin' && caller.startedBy === 'user' && !ctx.foreignPage;
+          const requester = runId !== undefined ? undefined
+            : personPressed ? (origin ? origin.accountId : ctx.runtimeAccountId)
+              : directActor?.actorKind === 'person' ? directActor.accountId : undefined;
+          const acceptanceAuthor = readNonPersonAcceptanceActorV1(caller)
+            ?? (requester === undefined ? undefined : { kind: 'person' as const, accountId: requester });
           const { internalTaskAction } = deps;
           const result = await executeItemShareActionV1({ actionId, input: admittedInput,
             openRecord: itemKind => openItemShareRecord(actionId, itemKind, ctx),

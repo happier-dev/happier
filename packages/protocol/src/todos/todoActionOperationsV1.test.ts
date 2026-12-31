@@ -1,3 +1,4 @@
+import { ActionsSettingsV1Schema } from '../actions/actionSettings.js';
 import { createActionExecutor, type ActionExecutorDeps } from '../actions/actionExecutor.js';
 import { describe, expect, it, vi } from 'vitest';
 import type { ActionId } from '../actions/actionIds.js';
@@ -22,6 +23,97 @@ import { collectWorkflowLeavesV1 } from '../workflows/workflowDestinationsV1.js'
 import { renderWorkflowActionTextV1 } from '../workflows/workflowActionTextV1.js';
 
 describe('Internal Task Action revisions', () => {
+  it.each([
+    { title: 'App press', context: { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } },
+      actor: { kind: 'person', accountId: 'owner' } },
+    { title: 'Triage press', context: { surface: 'plugin', actionCaller: {
+      kind: 'plugin', pluginId: 'triage', startedBy: 'user',
+    } }, actor: { kind: 'person', accountId: 'owner' } },
+    { title: 'background plugin', context: { surface: 'plugin', actionCaller: { kind: 'plugin', pluginId: 'triage' } } },
+    { title: 'Session', context: { surface: 'agent', actionCaller: { kind: 'session', sessionId: 'finisher' } },
+      actor: { kind: 'session', sessionId: 'finisher' } },
+    { title: 'Automation', context: { surface: 'ui', authority: 'account_automation', actionCaller: { kind: 'host' } } },
+    { title: 'Workflow', context: { surface: 'agent', actionCaller: { kind: 'workflowRun', runId: 'workflow',
+      authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } } } },
+    { title: 'Run', context: { surface: 'agent', actionCaller: { kind: 'session', sessionId: 'carrier' }, runtimeRunId: 'detached' } },
+    { title: 'unknown caller', context: { surface: 'mcp' } },
+  ] satisfies Array<{ title: string; context: ActionExecutorContext; actor?: object }>)(
+    'records only the known completion actor for $title and keeps the first completion', async ({ context, actor }) => {
+      const { port, rows } = planGraphFixture();
+      const scope = { serverId: 'home', accountId: 'owner' };
+      const stored = createTodoItemV1({ id: 'task', title: 'Original' }, 1);
+      const sibling = { future: { label: 'Keep this' } };
+      rows.set('todo.task', { key: 'todo.task', version: 1, value: { ...stored, ...sibling } });
+      rows.set('todo.group', { key: 'todo.group', version: 1,
+        value: createTodoItemV1({ id: 'group', title: 'Group', group: true }, 1) });
+      const executor = createActionExecutor({
+        internalTaskAction: async args => executeInternalTaskAction({ ...args, scope, port, requireCurrent() {}, createId: () => 'unused' }),
+      } as ActionExecutorDeps);
+      const person = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, runtimeAccountId: 'owner' } as const;
+      const transition = (state: string, origin: ActionExecutorContext) =>
+        executor.execute('tasks.internal.transition', { taskId: 'task', state }, origin);
+      const result = await transition('completed', { ...context, runtimeAccountId: 'owner' });
+      expect(result).toMatchObject({ ok: true, result: { status: 'applied', todo: { state: 'completed', completedAt: expect.any(Number) } } });
+      const first = (await port.read('todo.task')).value;
+      if (actor === undefined) expect(first).not.toHaveProperty('completedBy');
+      else expect(first).toHaveProperty('completedBy', actor);
+      const clock = vi.spyOn(Date, 'now').mockReturnValue((first as { completedAt: number }).completedAt + 1);
+      const repeated = await transition('completed', person).finally(() => clock.mockRestore());
+      expect(repeated).toMatchObject({ ok: true, result: { status: 'applied', todo: { state: 'completed' } } });
+      expect((await port.read('todo.task')).value).toHaveProperty('completedAt', (first as { completedAt: number }).completedAt);
+      if (actor === undefined) expect((await port.read('todo.task')).value).not.toHaveProperty('completedBy');
+      else {
+        for (const fields of [{ title: 'Renamed' }, { parentId: 'group' }, { labels: ['reviewed'] }]) {
+          expect(await executor.execute('tasks.internal.edit', { taskId: 'task', fields }, person))
+            .toMatchObject({ ok: true, result: { status: 'applied', todo: { ...fields, completedBy: actor } } });
+          expect((await port.read('todo.task')).value).toMatchObject({ ...sibling, completedBy: actor });
+        }
+      }
+      expect(await transition('unstarted', person)).toMatchObject({ ok: true, result: { status: 'applied', todo: { state: 'unstarted' } } });
+      const reopened = (await port.read('todo.task')).value;
+      expect(reopened).not.toHaveProperty('completedAt');
+      expect(reopened).not.toHaveProperty('completedBy');
+    });
+
+  it.each([
+    { actor: { kind: 'session', sessionId: 'private-finisher' } },
+    { actor: { kind: 'person', accountId: 'unlisted-person' } },
+    { actor: { kind: 'person', accountId: 'owner' }, ownerDisplayName: 'Pat', visible: true },
+    { actor: { kind: 'person', accountId: 'owner' }, ownerDisplayName: null },
+    { actor: { kind: 'session', sessionId: 'stale-finisher' }, noDate: true },
+  ])('projects the admitted completion actor for a shared Task ($actor, $ownerDisplayName)', async ({ actor, ownerDisplayName, visible, noDate }) => {
+    const { port } = planGraphFixture();
+    const stored = { ...createTodoItemV1({ id: 'task', title: 'Shared', state: 'completed' }, 1), completedBy: actor };
+    if (noDate) delete stored.completedAt;
+    const executor = createActionExecutor({
+      internalTaskAction: async args => {
+        const accountId = args.context.runtimeAccountId!;
+        const row = { ownerAccountId: 'owner', taskId: 'task', version: 1, access: accountId === 'owner' ? 'owner' : 'view',
+          encryptionMode: 'plain', content: { t: 'plain', v: stored }, encryptedDataKey: null, ownerDisplayName };
+        return executeInternalTaskAction({ ...args, scope: { serverId: 'home', accountId }, port, requireCurrent() {}, createId: () => 'unused',
+          resources: { accountId, requireCurrent() {},
+            request: async ({ path }) => ({ status: 200, body: path === '/v1/tasks' ? { tasks: [row] } : row }),
+            crypto: { randomBytes: length => new Uint8Array(length), open: async () => null, seal: async () => '',
+              openKey: async () => null, openAccount: async () => ({ value: null }), sealAccount: async () => '' } },
+        });
+      },
+    } as ActionExecutorDeps);
+    const read = (runtimeAccountId: string) => executor.execute('tasks.internal.read', { taskId: 'task', ownerAccountId: 'owner' },
+      { surface: 'ui', runtimeAccountId });
+    const owner = await read('owner');
+    const exact = await read('viewer');
+    const list = await executor.execute('tasks.internal.list', {}, { surface: 'ui', runtimeAccountId: 'viewer' });
+    expect(exact).toMatchObject({ ok: true, result: { todo: { id: 'task' } } });
+    expect(list).toMatchObject({ ok: true, result: { todos: [{ id: 'task' }] } });
+    for (const [result, path] of [[exact, 'result.todo.completedBy'], [list, 'result.todos.0.completedBy']] as const) {
+      if (visible) expect(result).toHaveProperty(path, actor);
+      else expect(result).not.toHaveProperty(path);
+    }
+    expect(owner).toMatchObject({ ok: true, result: { todo: { id: 'task' } } });
+    if (noDate) expect(owner).not.toHaveProperty('result.todo.completedBy');
+    else expect(owner).toHaveProperty('result.todo.completedBy', actor);
+  });
+
   it('accepts the other selected returns when the Home refuses the shared read for one unreadable Task', async () => {
     const attempt = { sessionId: 'worker', runId: 'run' };
     const returned = (taskId: string, access: 'edit' | 'view') => ({ ownerAccountId: 'colleague', taskId, access, version: 1,
@@ -1614,7 +1706,12 @@ describe('Internal Task Action revisions', () => {
     });
   });
 
-  it('accepts a return added when saving a Task at edition zero and leaves replay unchanged', async () => {
+  it.each([
+    { title: 'person', actor: { kind: 'person', accountId: 'lead' } as const,
+      context: { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const },
+    { title: 'Session', actor: { kind: 'session', sessionId: 'reviewer' } as const,
+      context: { surface: 'agent', actionCaller: { kind: 'session', sessionId: 'reviewer' } } as const },
+  ])('accepts a return saved at edition zero for a $title and keeps the attribution on replay', async ({ context, actor }) => {
     const { port, rows } = planGraphFixture();
     const taskId = 'returned-on-save';
     const attempt = { sessionId: 'helper', runId: 'finished-run' };
@@ -1624,21 +1721,21 @@ describe('Internal Task Action revisions', () => {
     } });
     const base = { port, scope: { serverId: 'home', accountId: 'lead' }, requireCurrent() {}, createId: () => 'unused' };
     const executor = createActionExecutor({
-      internalTaskAction: async ({ actionId, input, acceptanceAuthor }) => executeInternalTaskAction({
-        ...base, actionId, input, acceptanceAuthor,
-      }),
+      internalTaskAction: async args => executeInternalTaskAction({ ...base, ...args }),
     } as ActionExecutorDeps);
-    const context = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
-    const read = () => executor.execute('tasks.internal.read', { taskId }, context);
+    const runtime = { ...context, runtimeAccountId: 'lead',
+      actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'tasks.internal.transition': ['agent'] } }),
+    };
+    const read = () => executor.execute('tasks.internal.read', { taskId }, runtime);
     const accept = () => executor.execute('tasks.internal.transition', {
       taskId, expectedVersion: 0, claim: { kind: 'accept', returnVersion: 0 },
-    }, context);
+    }, runtime);
     const lastReturned = { by: attempt, version: 0, addedAtSave: true };
     expect(await read()).toMatchObject({ ok: true, result: { status: 'applied', todo: { version: 0, lastReturned } } });
     const accepted = await accept();
     expect(accepted).toMatchObject({ ok: true, result: { status: 'applied', todo: {
-      version: 1, lastReturned, state: 'completed', returnAcceptances: [
-        { returnVersion: 0, attempt, acceptedBy: { kind: 'person', accountId: 'lead' } },
+      version: 1, lastReturned, state: 'completed', completedBy: actor, returnAcceptances: [
+        { returnVersion: 0, attempt, acceptedBy: actor },
       ],
     } } });
     const settledRow = await port.read(`todo.${taskId}`);
@@ -1788,8 +1885,8 @@ describe('Internal Task Action revisions', () => {
     const firstResults = [{ artifactId: 'original', bodyVersion: 3 }];
     let prReads = 0;
     const executor = createActionExecutor({
-      internalTaskAction: async ({ actionId, input, claimant, linkedEvidence }) => executeInternalTaskAction({
-        actionId, input, claimant, linkedEvidence, scope: task.scope, port: task.port, requireCurrent() {}, createId: () => 'task',
+      internalTaskAction: async ({ actionId, input, claimant, acceptanceAuthor, linkedEvidence }) => executeInternalTaskAction({
+        actionId, input, claimant, acceptanceAuthor, linkedEvidence, scope: task.scope, port: task.port, requireCurrent() {}, createId: () => 'task',
       }),
       scmActionExecute: async () => {
         prReads++;
@@ -1814,14 +1911,19 @@ describe('Internal Task Action revisions', () => {
       version: 2, state: 'ready_for_review', results: firstResults, handoff: { prRef: { headSha: secondHead } },
     } } });
     task.pr = { ...task.pr, state: 'merged', mergeCommitSha: task.sha };
-    expect(await task.transition(2, 'completed', { kind: 'merge' })).toMatchObject({ todo: { state: 'completed', version: 3 } });
+    const merge = await executor.execute('tasks.internal.transition', { taskId: 'task', expectedVersion: 2,
+      state: 'completed', claim: { kind: 'merge' } },
+    { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, runtimeAccountId: task.scope.accountId });
+    expect(merge).toMatchObject({ ok: true, result: { status: 'applied', todo: { state: 'completed', version: 3 } } });
+    expect(merge).not.toHaveProperty('result.todo.completedBy');
+    expect(task.current().todo).not.toHaveProperty('completedBy');
     await task.edit(3, 'Edited title');
     task.pr.headSha = firstHead;
     expect(await report(secondHead, [{ artifactId: 'another', bodyVersion: 7 }])).toMatchObject({ ok: true, result: { status: 'applied', todo: {
       title: 'Fix the regression', version: 2, state: 'ready_for_review', results: firstResults,
       handoff: { prRef: { headSha: secondHead } },
     } } });
-    expect(prReads).toBe(2);
+    expect(prReads).toBe(3);
     expect(task.current()).toMatchObject({ version: 4, todo: { title: 'Edited title', state: 'completed', results: firstResults } });
   });
 

@@ -44,18 +44,24 @@ function readOwnedTodoSavedLeadSessionId(todo: TodoItemV1, requesterAccountId: s
   const sessionId = SessionIdSchema.safeParse(readTodoLeadSessionIdV1(todo));
   return sessionId.success ? sessionId.data : undefined;
 }
-const project = (item: TodoItemV1, version: number, requesterAccountId: string, ownerAccountId = requesterAccountId) => {
+const project = (item: TodoItemV1, version: number, requesterAccountId: string, ownerAccountId = requesterAccountId,
+  ownerDisplayName?: string | null) => {
   const savedLeadSessionId = readOwnedTodoSavedLeadSessionId(item, requesterAccountId, ownerAccountId);
   const { settledClaim, takeReceipt: _takeReceipt, planOrigin: _planOrigin, formerWorkers, workSpendingAllowedAmount: _allowedAmount,
     workSaveEndedAttempt: _workSaveEndedAttempt,
-    runLink, owner, assignee, ...todo } = item;
+    runLink, owner, assignee, completedBy, ...todo } = item;
+  const state = resolveTodoStateV1(item);
+  const canSeeCompletedBy = completedBy !== undefined && state === 'completed' && todo.completedAt !== undefined
+    && (ownerAccountId === requesterAccountId || (completedBy.kind === 'person'
+      && (completedBy.accountId === requesterAccountId || (completedBy.accountId === ownerAccountId && Boolean(ownerDisplayName)))));
   const lastReturned = projectTodoLastReturnV1(settledClaim);
   const returnedBy = lastReturned?.by;
   // Older Takes wrote the new worker's Run here even when the report came from the prior worker.
   const returnedRun = returnedBy === undefined ? runLink : returnedBy.runId === undefined
     ? undefined : { sessionId: returnedBy.sessionId, runId: returnedBy.runId };
   const responsible = readTodoResponsibleAccountIdV1({ owner, assignee });
-  return { ...todo, state: resolveTodoStateV1(item), version,
+  return { ...todo, state, version,
+    ...(canSeeCompletedBy ? { completedBy } : {}),
     ...(responsible === undefined ? {} : { owner: responsible }),
     ...(assignee === undefined || assignee.kind === 'person' ? {} : { assignee }),
     ...(savedLeadSessionId === undefined ? {} : { savedLeadSessionId }),
@@ -277,7 +283,7 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
     const resources = args.resources ? createTaskResourceClientV1(args.resources) : null;
     const projectOwned = (todo: TodoItemV1, version: number) => project(todo, version, args.scope.accountId);
     const projectResource = ({ todo, resource }: OpenedTaskResourceV1) => ({
-      ...project(todo, resource.version, args.scope.accountId, resource.ownerAccountId),
+      ...project(todo, resource.version, args.scope.accountId, resource.ownerAccountId, resource.ownerDisplayName),
       ownerAccountId: resource.ownerAccountId,
       access: resource.access,
       ...(resource.ownerDisplayName === undefined ? {} : { ownerDisplayName: resource.ownerDisplayName }),
@@ -553,6 +559,8 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
         rows: todos.map(({ todo }) => ({ ownerAccountId: args.scope.accountId, todo })), unavailable,
       }, false, false), ...(descendantsOf === undefined && unavailable.length ? { unavailableTasks: unavailable.map(address => ({ ...address, error: 'task_content_unavailable' as const, reason: 'task_content_invalid' as const })) } : {}) };
     }
+    const completedBy = args.claimant?.runId === undefined && args.acceptanceAuthor?.kind !== 'workflowRun'
+      ? args.acceptanceAuthor : undefined;
     const acceptedBy: TodoAcceptanceActorV1 = args.acceptanceAuthor ?? (args.claimant
       ? { kind: 'session', sessionId: args.claimant.sessionId } : { kind: 'person', accountId: args.scope.accountId });
     const executePlan = (plan: Parameters<typeof executeTodoPlanSaveV1>[0]['plan'], lookUpOnly: boolean) => executeTodoPlanSaveV1({
@@ -850,11 +858,11 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
         parentVisible = graph.canReadParent(row);
       }
       const result = claim && isTodoLinkedMutationV1(claim)
-        ? await settleTodoLinkedWorkV1({ todo: existing, expectedVersion: version, claim, state, acceptedBy,
+        ? await settleTodoLinkedWorkV1({ todo: existing, expectedVersion: version, claim, state, acceptedBy, completedBy,
           serverId: args.scope.serverId, now, evidence: args.linkedEvidence })
         : !state ? { ok: false as const, reason: 'invalid_input' as const }
-          : claim ? transitionTodoClaimV1(existing, state, claim, args.claimant, readiness, now, args.scope.serverId)
-            : { ok: true as const, todo: transitionTodoItemV1(existing, state, now) };
+          : claim ? transitionTodoClaimV1(existing, state, claim, args.claimant, readiness, now, args.scope.serverId, completedBy)
+            : { ok: true as const, todo: transitionTodoItemV1(existing, state, now, completedBy) };
       if (!result.ok) return result;
       const { todo } = result;
       const nextState = resolveTodoStateV1(todo);
@@ -992,7 +1000,7 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
         ...(preview === undefined ? {} : { preview }) };
     }
     // Only an exact committed replay is acknowledged after a CAS conflict.
-    const created = createFields ? createTodoItemV1({ ...createFields, id: taskId }, Date.now()) : null;
+    const created = createFields ? createTodoItemV1({ ...createFields, id: taskId }, Date.now(), completedBy) : null;
     args.requireCurrent();
     // A new identifier uses the same absent-row CAS as plan adoption.
     // Create only reads its own fresh row to confirm a write without a receipt.
