@@ -14,17 +14,8 @@ import { connectedServicesModuleState, installConnectedServicesCommonModuleMocks
 
 installConnectedServicesCommonModuleMocks();
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
-const sockets: Socket[] = [];
-vi.mock('socket.io-client', async (importOriginal) => {
-    const { createSocketIoClientBoundary } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
-    const boundary = await createSocketIoClientBoundary(importOriginal);
-    const io = Object.assign((...args: Parameters<typeof boundary.io>) => {
-        const socket = boundary.io(...args);
-        sockets.push(socket);
-        return socket;
-    }, boundary.io);
-    return { ...boundary, io, connect: io, default: io };
-});
+vi.mock('socket.io-client', async (importOriginal) =>
+    (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 vi.mock('@legendapp/list/react-native', async () => (await import('@/dev/testkit/mocks/legendList')).createLegendListModuleMock({ renderItems: true }));
 const account = createProviderSettingsAccountHarness();
 await loadSyncSingletonForTests();
@@ -83,9 +74,13 @@ async function mountPool(fixtureId: string, route: 'saved' | 'new' | 'pools' = '
     let reads = 0;
     let allowNewReads = !delaySettings;
     let http: ReturnType<typeof createAccountSettingsHttpBoundary> | undefined;
+    let settingsSocket: Socket | undefined;
     connectedServicesModuleState.searchParams = route === 'saved' ? { poolId: pool.id } : route === 'new' ? { add: '1' } : {};
     const { accountId, serverId } = await account.restore({
         accountId: fixtureId,
+        captureSocket: (socket) => {
+            if (typeof socket.auth === 'object' && socket.auth.clientPurpose === 'sync') settingsSocket = socket;
+        },
         httpAnswers: {
             '/v2/account/settings': { select: async (_input, request) => {
                 if ((request.init?.method ?? 'GET') === 'GET') {
@@ -129,8 +124,8 @@ async function mountPool(fixtureId: string, route: 'saved' | 'new' | 'pools' = '
             const snapshot = { version: version + 1, content: { t: 'plain' as const,
                 v: { ...initialSettings, multiProviderPoolsV1: pools, showLineNumbers } } };
             http!.replaceAccountSettings(accountId, snapshot);
-            const socket = sockets.find(socket => socket.connected && typeof socket.auth === 'object' && socket.auth.clientPurpose === 'sync');
-            if (!socket) throw new Error('The Account has no connected Settings socket');
+            const socket = settingsSocket;
+            if (!socket?.connected) throw new Error('The Account has no connected Settings socket');
             await act(async () => {
                 deliverServerSocketUpdate(socket, { id: `remote-settings-${fixtureId}`, seq: 2, createdAt: 2,
                     body: { t: 'update-account', id: accountId, settingsV2: snapshot } });
@@ -143,7 +138,6 @@ async function mountPool(fixtureId: string, route: 'saved' | 'new' | 'pools' = '
 describe('saving a multi-provider pool', () => {
     afterEach(async () => {
         connectedServicesModuleState.searchParams = {};
-        sockets.length = 0;
         await account.reset();
     });
 
