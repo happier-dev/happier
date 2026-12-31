@@ -75,6 +75,42 @@ describe('durable runtime-auth wait presentation', () => {
     }
   });
 
+  it('releases the Home quota hold when the pool moved and the foreground terminal needs manual resume', async () => {
+    const scheduler = new RuntimeAuthRecoveryScheduler({
+      nowMs: () => 1_000,
+      recover: async () => ({ status: 'not_classified' }),
+    });
+    try {
+      const serviceId = readBuiltInLegacyConnectedAccountServiceKeyIngress('anthropic')!;
+      const classification = {
+        kind: 'usage_limit' as const, serviceId, groupId: 'pool', profileId: 'first',
+        resetsAtMs: null, planType: null, rateLimits: null, source: 'structured_provider_error' as const,
+      };
+      const intake = await scheduler.beginClassifiedFailure({
+        sessionId: 'session', reportId: 'runtime-auth-report:foreground', classification,
+      });
+      if (intake.status !== 'scheduled') throw new Error('Expected admitted recovery');
+      await scheduler.settleResultByKey({
+        sessionId: 'session', ...classification, classificationFailureKind: classification.kind,
+        expectedAttemptId: intake.attemptId, classificationResetsAtMs: null,
+        result: { status: 'switch_attempted', result: {
+          status: 'generation_apply_failed', errorCode: 'restart_disallowed_by_execution_policy',
+          fromProfileId: 'first', activeProfileId: 'other', generation: 2,
+        } },
+      });
+      const projected: Array<SessionUsageLimitRecoveryV1 | null> = [];
+      await scheduler.drainPendingVisibleEvents(async ({ recoveryIntent }) => {
+        projected.push(buildRuntimeAuthUsageLimitRecoveryProjection(recoveryIntent));
+      });
+      expect(projected).toEqual([expect.objectContaining({
+        status: 'waiting', nextCheckAtMs: null, lastProbeError: 'restart_disallowed_by_execution_policy',
+      })]);
+      expect(projectUsageLimitWait(projected[0])).toEqual({ status: 'cleared', dueAtMs: null });
+    } finally {
+      scheduler.dispose();
+    }
+  });
+
   it('publishes the new pool refusal while keeping the retry window of the interrupted turn', async () => {
     let nowMs = 1_000;
     const scheduler = new RuntimeAuthRecoveryScheduler({

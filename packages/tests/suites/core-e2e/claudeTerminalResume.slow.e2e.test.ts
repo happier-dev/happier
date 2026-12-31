@@ -1,5 +1,5 @@
 
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
@@ -39,12 +39,13 @@ import { sendUserMessage } from '../../src/testkit/sessionUserMessage';
 import { waitFor } from '../../src/testkit/timing';
 
 const serviceId = 'anthropic' as const;
+const backupApiKey = 'test-backup-credential';
 async function startClaudeTerminal(testName: string, groupId?: string) {
   const testDir = createRunDirs({ runLabel: 'claude-terminal-resume' }).testDir(testName);
   const agent = await createIsolatedFakeClaudeControlShim({
     testDir: join(testDir, 'agent'),
     logFullStdin: false,
-    captureEnvironmentKeys: [],
+    captureEnvironmentKeys: ['ANTHROPIC_API_KEY'],
     scenario: 'terminal-resume',
     keepLaunchConfigDir: true,
   });
@@ -69,7 +70,7 @@ async function startClaudeTerminal(testName: string, groupId?: string) {
   });
   if (groupId) {
     await createConnectedServiceProfile({
-      fixture, serviceId, profileId: 'backup', apiKey: 'test-backup-credential', providerEmail: 'backup@example.test',
+      fixture, serviceId, profileId: 'backup', apiKey: backupApiKey, providerEmail: 'backup@example.test',
     });
     await createQualifiedConnectedAccountGroup({
       ...pool, activeConnectedAccountId: profileId, memberConnectedAccountIds: [profileId, 'backup'], preTurnProbeMode: 'never',
@@ -95,7 +96,7 @@ async function startClaudeTerminal(testName: string, groupId?: string) {
   onTestFinished(() => cli.cleanup?.());
   const { spawn } = await import('@homebridge/node-pty-prebuilt-multiarch');
 
-  const startTerminal = async (label: string, args: string[]) => {
+  const startTerminal = async (label: string, args: string[], homeAnswerReceived?: () => Promise<boolean>) => {
     const terminal = spawn(cli.command, [...cli.args, ...args], {
       cwd: fixture.workspaceDir, name: 'xterm-256color', cols: 110, rows: 35,
       env: Object.fromEntries(Object.entries({ ...env, ...cli.env }).filter((entry): entry is [string, string] => entry[1] !== undefined)),
@@ -108,11 +109,12 @@ async function startClaudeTerminal(testName: string, groupId?: string) {
       if (exitCode === undefined) terminal.kill();
       await writeFile(join(testDir, label + '.log'), screen);
     });
-    await waitFor(() => exitCode !== undefined
+    await waitFor(async () => exitCode !== undefined
       || screen.includes('Connect this computer')
-      || screen.includes('Try "refactor <filepath>"')
-      || screen.includes('Write to Claude in the Happier app or on the web.'), {
-      timeoutMs: 120_000, context: label + ' terminal input is ready',
+      || (homeAnswerReceived ? await homeAnswerReceived()
+        : screen.includes('Try "refactor <filepath>"')
+          || screen.includes('Write to Claude in the Happier app or on the web.')), {
+      timeoutMs: 120_000, context: label + (homeAnswerReceived ? ' answers the held Home input' : ' terminal input is ready'),
     });
     if (exitCode !== undefined) throw new Error(label + ' terminal exited with ' + exitCode + ': ' + screen);
     if (screen.includes('Connect this computer')) throw new Error(label + ' terminal asked to sign in again');
@@ -319,6 +321,8 @@ it.each([
   await waitFor(async () => (await readSession()).latestTurnStatus === 'completed', {
     timeoutMs: 20_000, context: 'Home receives the completed native warmup turn',
   });
+  const originalPool = await readPool();
+  expect(originalPool.activeConnectedAccountId).toBe('terminal-test');
 
   initial.terminal.write(prompt + '\r');
   await waitFor(async () => !!(await readSession()).lastRuntimeIssue, { timeoutMs: 30_000, context: 'the native failure reaches Home' });
@@ -353,11 +357,16 @@ it.each([
 
   if (!dated && !newTerminalTurn) {
     expect(await readPending()).toHaveLength(1);
-    await startTerminal('resumed-after-pool-move', ['resume', sessionId]);
-    await waitFor(async () => (await readTranscript()).some(row => row.includes(fakeClaudeEchoResponseText(queuedPrompt))), {
-      timeoutMs: 30_000, context: 'Claude answers the held Home prompt after resuming with the new account',
-    });
+    // A held Home prompt may start the resumed SDK turn before an interactive vendor prompt appears.
+    await startTerminal('resumed-after-pool-move', ['resume', sessionId], async () =>
+      (await readTranscript()).some(row => row.includes(fakeClaudeEchoResponseText(queuedPrompt))));
     expect(await readPending()).toEqual([]);
+    const events = await readFakeClaudeLogEvents(fakeClaudeLogPath);
+    const inputs = events.filter(event => event.type === 'sdk_stdin' && event.hasUserText === true);
+    expect(inputs).toEqual([expect.objectContaining({ invocationId: expect.any(String) })]);
+    const answeringInvocation = events.find(event => event.type === 'invocation' && event.invocationId === inputs[0]?.invocationId);
+    expect(answeringInvocation?.environmentAttestation?.ANTHROPIC_API_KEY?.sha256)
+      .toBe(createHash('sha256').update(backupApiKey).digest('hex'));
   }
 
   if (newTerminalTurn) {
@@ -389,4 +398,9 @@ it.each([
     expect((await readSession()).latestTurnStatus).toBe('completed');
     expect((await readTranscript()).some(row => row.includes('Continue where you left off'))).toBe(false);
   }
+  expect(await readPool()).toMatchObject({
+    activeConnectedAccountId: 'backup',
+    generation: originalPool.generation + 1,
+  });
+  expect(await readResumeNotices()).toHaveLength(1);
 });

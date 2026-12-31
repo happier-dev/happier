@@ -11,6 +11,7 @@ import {
   type SessionUsageLimitWaitStateV1,
 } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 
+import { isRuntimeAuthRecoveryDeferredRestartReason } from '@/daemon/connectedServices/runtimeAuth/resolveRuntimeAuthRecoveryResultDisposition';
 import { resolveBackendTargetFromSessionMetadata } from '@/session/backendTargets/resolveBackendTargetFromSessionMetadata';
 
 import { hasSameUsageLimitRecoveryIdentity, keepsQueueAfterCancellation } from './mergeUsageLimitRecoveryIntent';
@@ -35,6 +36,12 @@ export function projectUsageLimitWait(value: unknown): SessionUsageLimitWaitStat
   if (value == null) return { status: 'cleared', dueAtMs: null };
   const recovery = recoverySchema.safeParse(value);
   if (!recovery.success) return undefined;
+  // The committed pool move leaves the incumbent's local input hold in charge until it exits.
+  // The next terminal can claim Pending with the new account while recovery awaits provider proof.
+  if (recovery.data.status === 'waiting' && recovery.data.runtimeAuthRecoveryAttemptId
+      && isRuntimeAuthRecoveryDeferredRestartReason(recovery.data.lastProbeError)) {
+    return { status: 'cleared', dueAtMs: null };
+  }
   if (keepsQueueAfterCancellation(recovery.data)) return { status: 'armed', dueAtMs: null };
   return isPendingUsageLimitRecoveryStatus(recovery.data.status)
     ? { status: 'armed', dueAtMs: recovery.data.nextCheckAtMs } : { status: 'cleared', dueAtMs: null };

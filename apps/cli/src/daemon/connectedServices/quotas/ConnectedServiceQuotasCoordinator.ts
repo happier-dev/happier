@@ -3721,8 +3721,9 @@ export class ConnectedServiceQuotasCoordinator {
       return Boolean(retry?.nextAllowedAt != null && this.now() < retry.nextAllowedAt
         && (!input.afterConfirmedReset || retry.providerDirected));
     };
-    // Avoid source/runtime work when already deferred; provider admission happens at its leaf.
-    if (isDeferredByBackoff() && input.refreshRequestedAt === undefined) return null;
+    // A refusal proof can establish an absent reader or unusable sign-in during backoff.
+    // The provider callback still observes backoff at its existing admission point.
+    if (!input.verifyCredential && input.refreshRequestedAt === undefined && isDeferredByBackoff()) return null;
     const previous = input.previousSnapshot === undefined
       ? (await this.readQualifiedAccountQuota(input.profile, usageIdentity, input.storage, input.signal)).snapshot
       : null;
@@ -3795,7 +3796,8 @@ export class ConnectedServiceQuotasCoordinator {
       });
       if (input.trace && invocation.result) input.trace.providerOutcome = 'ok';
       if (invocation.basis.isCurrent()) {
-        this.failureStateByBindingKey.delete(key);
+        // Finding no reader during a refusal proof does not settle a deferred provider call.
+        if (!input.verifyCredential || invocation.result !== null) this.failureStateByBindingKey.delete(key);
         if (invocation.result?.recoveryCredits) this.settleRecoveryCreditsFromFreshQuota(completedRecoveryCreditAttempts, invocation.result.recoveryCredits);
       }
       return { ...invocation, profile, usageIdentity };

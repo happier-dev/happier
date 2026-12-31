@@ -1992,7 +1992,7 @@ it.each(['absolute', 'percentage-only', 'credit-percentage'] as const)('refreshe
   await expect(readFile(fixture.marker, 'utf8')).resolves.toBe('parked-member\nparked-member\n');
 });
 
-it('moves a pool on after a used-up limit when its service has no usage reader', async () => {
+it.each([true, false])('checks a dated usage refusal during quota backoff (no reader: %s)', async withoutQuotaReader => {
   const now = 1_000_000;
   const service = { pluginId: 'example.no-usage-reader', localId: 'account' };
   const profiles = ['spent', 'spare'].map((accountId): QualifiedConnectedAccountProfileV4 => ({
@@ -2000,7 +2000,7 @@ it('moves a pool on after a used-up limit when its service has no usage reader',
     credentialRevision: 'csr_abcdefghijklmnopqrstuv', configurationRevision: null, configurationReady: true,
     providerIdentity: { accountId: `provider-${accountId}` }, scopes: [],
   }));
-  const fixture = await createQualifiedQuotaRuntimeFixture(profiles[0]!, now, { profiles, withoutQuotaReader: true });
+  const fixture = await createQualifiedQuotaRuntimeFixture(profiles[0]!, now, { profiles, ...(withoutQuotaReader ? { withoutQuotaReader: true } : {}) });
   const quotas = createQuotaCoordinatorFixture({
     api: { getAccountEncryptionMode: async () => 'plain', getConnectedServiceQuotaSnapshotSealed: async () => null,
       getConnectedServiceCredentialSealed: async () => null } satisfies QuotaApi,
@@ -2020,14 +2020,26 @@ it('moves a pool on after a used-up limit when its service has no usage reader',
     members: ['spent', 'spare'].map((profileId, priority) => ({ profileId, priority, createdAtMs: priority, enabled: true })),
     memberStatesByProfileId: new Map(['spent', 'spare'].map(id => [id, { credentialHealthStatus: 'connected' as const }])),
   };
+  const { nextAllowedAtMs } = quotas.recordQualifiedRequestAuthProviderBackoff({
+    account: profiles[0]!.ref, groupId: 'team', groupGeneration: 1,
+    limitCategory: 'rate_limit', quotaScope: 'account', retryAfterMs: null, resetAtMs: null, providerCode: null,
+  });
   const switcher = new ConnectedServiceAuthGroupSwitchCoordinator({
     leases: new InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry(), nowMs: () => now, loadState: async () => current,
     probeQuotaSnapshotsForGroup: input => quotas.probeGroupQuotaSnapshots(input),
     commitSwitch: async ({ toProfileId }) => (current = { ...current, activeProfileId: toProfileId, generation: 2 }),
     applyGeneration: async () => ({ ok: true as const }),
   });
-  await expect(switcher.switchAfterClassifiedFailure({ serviceId, groupId: 'team', reason: 'usage_limit', observedProfileId: 'spent' }))
-    .resolves.toMatchObject({ status: 'switched', activeProfileId: 'spare', generation: 2 });
+  const result = await switcher.switchAfterClassifiedFailure({
+    serviceId, groupId: 'team', reason: 'usage_limit', observedProfileId: 'spent',
+    quotaScope: 'account', refusalObservedAtMs: now - 1,
+  });
+  await expect(readFile(fixture.marker, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+  if (!withoutQuotaReader) {
+    expect(result).toMatchObject({ status: 'quota_proof_unavailable', activeProfileId: 'spent', generation: 1, retryAtMs: nextAllowedAtMs });
+    return;
+  }
+  expect(result).toMatchObject({ status: 'switched', activeProfileId: 'spare', generation: 2 });
   // A fresh coordinator reads the committed pool and the original refusal.
   const recovery = new ConnectedServiceAuthGroupSwitchCoordinator({
     leases: new InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry(), nowMs: () => now, loadState: async () => current,
