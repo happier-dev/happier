@@ -1056,6 +1056,7 @@ async function mountShell(
         launchInput?: JsonValue;
         deliveredLaunch?: { current: JsonValue | undefined };
         explicitOpen?: boolean | (() => boolean);
+        peopleDirectory?: PluginUiPresentationHost['usePeopleDirectory'];
         deferSourceDescriptor?: boolean;
         absentEntryIds?: readonly string[];
         /** The host's private-work door, as the app binds it. */
@@ -1245,6 +1246,7 @@ async function mountShell(
                 ephemeralSharedScope: options.graphPageScope ?? harness.ephemeralSharedScope,
                 sessions: true,
                 overlays: true,
+                ...(options.peopleDirectory === undefined ? {} : { peopleDirectory: options.peopleDirectory }),
                 ...(options.hostedDetail ? { detailsPane: { available: true } } : {}),
                 targetedSurfaces: {
                     readCurrentMounts: () => [ADMITTED_MOUNT, OTHER_ADMITTED_MOUNT],
@@ -4454,6 +4456,43 @@ describe('opening a row into the source detail', () => {
             await publishTask({ ...claimed, title: 'Fix the duplicated normalizer', updatedAt: 3 });
         }
         expect(detailReads()).toBe(openingReads + 1);
+    });
+
+    it('shows whose running Task stands on the issue, opens it, and still offers my own start', async () => {
+        const scope = { serverId: 'task-home', accountId: 'task-viewer' };
+        const taskId = 'a53badec-991d-4c1a-8747-078c17d09b5f';
+        const about = { source: SOURCE, kindId: 'pull-request', collisionScope: 'example/repository', entryId: '17' };
+        const row = { key: `todo.${taskId}`, version: 1, value: bindTodoClaimV1(
+            { ...createTodoItemV1({ id: taskId, title: 'Untangle the normalizer', about }, 1), owner: 'bob' }, { sessionId: 'bobs' }, 2) };
+        const port: AccountJsonKvCollectionPort = {
+            async read(key) { return key === row.key ? structuredClone(row) : { value: null, version: -1 }; },
+            async list() { return [structuredClone(row)]; },
+            async mutate() { throw new Error('The open issue only reads the Task'); },
+        };
+        const opens: PluginUiTestkitOpenSurfaceInput[] = [];
+        const shell = await mountShell({
+            fixPullRequestState: 'unprojected', accountData: true, responsible: true,
+            peopleDirectory: ({ enabled }) => ({ status: enabled ? 'ready' : 'idle', retry() {},
+                people: enabled ? [{ accountId: 'bob', name: 'Bob Stone' }] : [] }),
+            detailHost: {
+                openSurface: request => { opens.push(request); },
+                async executeAction({ action, input }) {
+                    if (action !== 'tasks.internal.list') return;
+                    return executeInternalTaskAction({ actionId: action, input, port, scope, requireCurrent() {},
+                        createId() { throw new Error('The open issue does not create a Task'); } });
+                },
+            },
+        });
+        await openTheRow(shell);
+        const tasks = () => document.querySelector('[data-testid="triage-story-linked-tasks"]');
+        await vi.waitFor(() => expect(tasks()?.textContent ?? '').toContain('Bob Stone · In progress'));
+        expect(tasks()?.querySelector('[aria-label="Bob Stone"], [data-testid*="avatar"]')).not.toBeNull();
+        await expect(shell.getByRole('button', { name: 'Start a Session' })).resolves.toBeDefined();
+        await expect(shell.queryByRole('button', { name: 'Open Session' })).resolves.toBeUndefined();
+        await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Untangle the normalizer' })); });
+        await vi.waitFor(() => expect(opens).toHaveLength(1));
+        expect(parseTriageRouteSubPathV1(opens[0].subPath).selection)
+            .toEqual({ source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(taskId) });
     });
 
     it.each([

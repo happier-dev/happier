@@ -83,8 +83,10 @@ function taskRef(id: string, ownerAccountId: string, viewerAccountId: string): T
   return { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(id, ownerAccountId === viewerAccountId ? undefined : ownerAccountId) };
 }
 export type TaskLinkEntry = Pick<TriageDetailSurfaceInputV1['observation'], 'entryRef' | 'locator'>;
-/** A Task taken from the issue has no link on it that could be removed. */
-export type IssueLinkedTask = Readonly<{ address: TriageEntryRefV1; title: string; state: Task['state']; taken?: true }>;
+/** A Task taken from the issue has no link on it that could be removed. Another person's names who it is with. */
+export type IssueLinkedTask = Readonly<{
+  address: TriageEntryRefV1; title: string; state: Task['state']; taken?: true; responsibleAccountId?: string;
+}>;
 
 export type IssueTaskChoice = IssueLinkedTask & Readonly<{ linked: boolean }>;
 
@@ -189,7 +191,11 @@ export function projectDetailTaskLinks(pass: TaskList | null, webUrl: string | u
         ...(task.attemptBinding === undefined ? {} : { claim: { attemptBinding: task.attemptBinding, claimedAt: task.claimedAt } }),
       };
       ownTasks.set(task, ownTask);
-      if (lastReturned !== undefined) tasks.push({ ...projected, taken: true });
+      // Mine leads the page through Fix. Another person's, saved here, only stands beside it.
+      const theirs = owner === pass.scope.accountId && task.owner !== undefined && task.owner !== owner;
+      if (theirs || lastReturned !== undefined) {
+        tasks.push({ ...projected, taken: true, ...(theirs ? { responsibleAccountId: task.owner } : {}) });
+      }
       continue;
     }
     if (webUrl === undefined) continue;

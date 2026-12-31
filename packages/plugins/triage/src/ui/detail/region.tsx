@@ -1561,7 +1561,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   const [choosingTaskKey, setChoosingTaskKey] = React.useState<string | null>(null);
   const canLinkTask = workflowSubject === 'issue' && observation?.locator.webUrl !== undefined && !isInternalTaskReferenceV1(row.entryRef);
   const linkedTasksStep = !canLinkTask ? null : (
-    <TriageLinkedTasks key={linkSubjectKey} links={taskLinks} choosing={choosingTaskKey === linkSubjectKey}
+    <TriageLinkedTasks key={linkSubjectKey} links={taskLinks} accountScope={context.accountScope} choosing={choosingTaskKey === linkSubjectKey}
       onChoosingChange={(choosing) => setChoosingTaskKey(choosing ? linkSubjectKey : null)} />
   );
   const fixDisplay = React.useMemo(() => (

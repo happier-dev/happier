@@ -59,6 +59,16 @@ it('carries shared ownership and responsibility and blocks Fix only for eligible
   });
 });
 
+it('shows a running Task saved here for a colleague and leaves my Fix free', () => {
+  const colleague = listed(bindTodoClaimV1(item('colleague', { owner: 'bob' }), attemptBinding, 2));
+  const theirs = { address: internalTaskRef('colleague', 'viewer', 'viewer'), state: 'started', taken: true, responsibleAccountId: 'bob' };
+  expect(project(colleague)).toMatchObject({ tasks: [theirs], choices: [],
+    ownTasks: [{ address: theirs.address, responsibleAccountId: 'bob' }], fixBlock: null });
+  expect(project(colleague, listed(bindTodoClaimV1(item('mine'), attemptBinding, 2)))).toMatchObject({ tasks: [theirs],
+    fixBlock: { reason: 'task_claimed', task: { address: internalTaskRef('mine', 'viewer', 'viewer') } },
+  });
+});
+
 it('allows a new Fix after a release or give-back and keeps a returned Task ready for review', () => {
   const taken = bindTodoClaimV1(item('mine'), attemptBinding, 2);
   const released = transitionTodoClaimV1(taken, 'unstarted', { kind: 'release' }, attemptBinding, undefined, 3);

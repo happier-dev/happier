@@ -14,9 +14,9 @@ const incidentIssueRef = (entryId: string) => ({
 
 describe('taking an outside issue', () => {
   const about = incidentIssueRef('outside-1');
-  const start = (port: AccountJsonKvCollectionPort, sessionId: string, takeKey = sessionId) => executeInternalTaskAction({
+  const start = (port: AccountJsonKvCollectionPort, sessionId: string, takeKey = sessionId, taskId = sessionId) => executeInternalTaskAction({
     actionId: 'tasks.internal.create', scope: { serverId: 'home', accountId: 'account' },
-    port, requireCurrent() {}, createId: () => sessionId,
+    port, requireCurrent() {}, createId: () => taskId,
     input: { fields: { title: 'Fix the issue', about }, claim: { kind: 'take', attemptBinding: { sessionId }, takeKey } },
   });
 
@@ -204,6 +204,47 @@ describe('taking an outside issue', () => {
       mutate: async () => ({ success: false, errors: [{ key: 'todo.index', version: 1, value: null }] }),
     }, 'worker')).toEqual({ status: 'refused', reason: 'task_conflict' });
     expect(facts).toEqual(['todo.index', 'todo.', 'todo.index', 'todo.']);
+  });
+
+  it.each([
+    { saved: 'as Responsible', responsible: { owner: 'bob' } },
+    { saved: 'as the person assigned, in the older form', responsible: { assignee: { kind: 'person', accountId: 'bob' } } },
+  ] as const)('takes my own new Task and leaves the one saved here with Bob $saved', async ({ responsible }) => {
+    const { port, rows } = planGraphFixture();
+    const bobs = { key: 'todo.bobs', version: 4,
+      value: { ...createTodoItemV1({ id: 'bobs', title: 'Fix it later', about }, 1), ...responsible, attemptBinding: { sessionId: 'bobs-worker' }, claimedAt: 1, state: 'started' as const } };
+    rows.set(bobs.key, structuredClone(bobs));
+    let loseReply = true;
+    const losing = { ...port, mutate: async (input: Parameters<typeof port.mutate>[0]) => {
+      const written = await port.mutate(input);
+      if (!loseReply) return written;
+      loseReply = false;
+      throw new Error('reply lost');
+    } } satisfies AccountJsonKvCollectionPort;
+
+    const mine = { status: 'applied', claimOwnedByCall: true, todo: { id: 'mine', attemptBinding: { sessionId: 'worker' } } };
+    await expect(start(losing, 'worker', 'press', 'mine')).resolves.toMatchObject(mine);
+    await expect(start(port, 'worker', 'press', 'third')).resolves.toMatchObject(mine);
+    await expect(start(port, 'pressed-again')).resolves.toMatchObject({ status: 'task_claimed', task: { taskId: 'mine' } });
+
+    expect([...rows.keys()].sort()).toEqual(['todo.bobs', 'todo.index', 'todo.mine']);
+    expect(rows.get(bobs.key)).toEqual(bobs);
+  });
+
+  it('takes my Task without a question when one saved here is Bob\'s', async () => {
+    const { port, rows } = planGraphFixture();
+    rows.set('todo.bobs', { key: 'todo.bobs', version: 4, value: { ...createTodoItemV1({ id: 'bobs', title: 'Fix it later', about }, 1), owner: 'bob' } });
+    rows.set('todo.mine', { key: 'todo.mine', version: 2, value: { ...createTodoItemV1({ id: 'mine', title: 'Fix it now', about }, 1), owner: 'account' } });
+    await expect(start(port, 'worker')).resolves.toMatchObject({ status: 'applied', todo: { id: 'mine', attemptBinding: { sessionId: 'worker' } } });
+    expect(rows.get('todo.bobs')).toMatchObject({ version: 4 });
+  });
+
+  it('never takes my job whose only pieces are Bob\'s', async () => {
+    const { port, rows } = planGraphFixture();
+    rows.set('todo.job', { key: 'todo.job', version: 2, value: createTodoItemV1({ id: 'job', title: 'Release', about }, 1) });
+    rows.set('todo.piece', { key: 'todo.piece', version: 3, value: { ...createTodoItemV1({ id: 'piece', title: 'Check it' }, 1), parentId: 'job', owner: 'bob' } });
+    await expect(start(port, 'mine')).resolves.toMatchObject({ status: 'applied', todo: { id: 'mine' } });
+    expect(rows.get('todo.job')).toMatchObject({ version: 2 });
   });
 
   it('creates a personal Task when the only match is a colleague’s view-only Task', async () => {

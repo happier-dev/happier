@@ -409,9 +409,10 @@ export function resolveTodoReadinessV1(todo: Pick<TodoItemV1, 'done' | 'state' |
 /**
  * Select loose work from the requester's already-open inventory. Parent IDs
  * are relative to the owning Account, and children need not match About.
+ * Work saved here for another Responsible person is theirs, not the requester's.
  */
 export function selectTodoOutsideTakeV1<T extends Readonly<{
-  todo: Pick<TodoItemV1, 'id' | 'done' | 'parentId' | 'group' | 'about'>;
+  todo: Pick<TodoItemV1, 'id' | 'done' | 'parentId' | 'group' | 'about' | 'assignee' | 'owner'>;
   ownerAccountId: string;
 }>>(inventory: readonly T[], requesterAccountId: string, about: TriageEntryRefV1): Readonly<{ kind: 'choices'; candidates: readonly T[] }>
   | Readonly<{ kind: 'selected'; candidate: T }>
@@ -420,6 +421,7 @@ export function selectTodoOutsideTakeV1<T extends Readonly<{
   const parents = new Set(owned.map(({ todo }) => todo.parentId));
   const candidates = owned.filter(({ todo }) => !todo.done && todo.parentId === undefined
     && todo.group !== true && !parents.has(todo.id) && todo.about !== undefined
+    && (readTodoResponsibleAccountIdV1(todo) ?? requesterAccountId) === requesterAccountId
     && sameTriageEntryReference(todo.about, about));
   if (candidates.length > 1) return { kind: 'choices', candidates };
   const candidate = candidates[0];
