@@ -1413,6 +1413,56 @@ describe('createVoiceInferenceWorkerLifecycle', () => {
     expect(releasedPackIds).toEqual([manifest.packId]);
   });
 
+  it('lets one caller cancel a shared speech warm without cancelling its peer', async () => {
+    const homeDir = await createHomeDir();
+    const { createVoiceInferenceWorkerLifecycle } = await importLifecycleModuleForHome(homeDir);
+    const { manifest } = createZipformerCatalogManifest();
+    const packDir = join(resolveVoiceInferencePaths().packsRootDir, manifest.packId);
+    await mkdir(packDir, { recursive: true });
+    await writeFile(join(packDir, 'pack.json'), JSON.stringify(manifest), 'utf8');
+
+    const nativeWarmStarted = deferred<AbortSignal | null | undefined>();
+    const finishNativeWarm = deferred<void>();
+    const warmModel = vi.fn(async ({ signal }: { signal?: AbortSignal | null }) => {
+      nativeWarmStarted.resolve(signal);
+      await finishNativeWarm.promise;
+    });
+    const releaseModel = vi.fn(async () => {});
+    const lifecycle = createVoiceInferenceWorkerLifecycle({
+      perModelConcurrency: 2,
+      runtimeLoader: async () => ({
+        warmModel,
+        releaseModel,
+        synthesizeTts: async () => { throw new Error('not exercised'); },
+        transcribeAudio: async () => { throw new Error('not exercised'); },
+      }),
+    });
+
+    const firstLifetime = new AbortController();
+    const first = lifecycle.warmModelPack(manifest.packId, firstLifetime.signal);
+    const peer = lifecycle.warmModelPack(manifest.packId);
+    void first.catch(() => undefined);
+    void peer.catch(() => undefined);
+    try {
+      const nativeSignal = await nativeWarmStarted.promise;
+      firstLifetime.abort();
+      expect(nativeSignal?.aborted).toBe(false);
+      await expect(first).rejects.toMatchObject({ code: 'cancelled' });
+
+      finishNativeWarm.resolve();
+      await expect(peer).resolves.toBeUndefined();
+      expect(warmModel).toHaveBeenCalledTimes(1);
+      expect(releaseModel).not.toHaveBeenCalled();
+      await expect(lifecycle.getModelsStatus([manifest.packId])).resolves.toEqual([
+        expect.objectContaining({ packId: manifest.packId, runtimeState: 'ready' }),
+      ]);
+    } finally {
+      finishNativeWarm.resolve();
+      await Promise.allSettled([first, peer]);
+      await lifecycle.stop();
+    }
+  });
+
   it('releases a warmed runtime when priming is cancelled before publication', async () => {
     const homeDir = await createHomeDir();
     const { createVoiceInferenceWorkerLifecycle } = await importLifecycleModuleForHome(homeDir);
@@ -1943,6 +1993,67 @@ describe('createVoiceInferenceWorkerLifecycle', () => {
       await warming.catch(() => undefined);
       await stopPromise?.catch(() => undefined);
       await lifecycle.stop().catch(() => undefined);
+    }
+  });
+
+  it('waits for native warm rollback on every stop and refuses a later warm', async () => {
+    const homeDir = await createHomeDir();
+    const { createVoiceInferenceWorkerLifecycle } = await importLifecycleModuleForHome(homeDir);
+    const { manifest } = createZipformerCatalogManifest();
+    const packDir = join(resolveVoiceInferencePaths().packsRootDir, manifest.packId);
+    await mkdir(packDir, { recursive: true });
+    await writeFile(join(packDir, 'pack.json'), JSON.stringify(manifest), 'utf8');
+
+    const nativeWarmStarted = deferred<void>();
+    const finishNativeWarm = deferred<void>();
+    const nativeReleaseStarted = deferred<void>();
+    const finishNativeRelease = deferred<void>();
+    const warmModel = vi.fn(async () => {
+      nativeWarmStarted.resolve();
+      // The native recogniser can return success after cancellation.
+      await finishNativeWarm.promise;
+    });
+    const releaseModel = vi.fn(async () => {
+      nativeReleaseStarted.resolve();
+      await finishNativeRelease.promise;
+    });
+    const lifecycle = createVoiceInferenceWorkerLifecycle({
+      runtimeLoader: async () => ({
+        warmModel,
+        releaseModel,
+        synthesizeTts: async () => { throw new Error('not exercised'); },
+        transcribeAudio: async () => { throw new Error('not exercised'); },
+      }),
+    });
+
+    const warming = lifecycle.warmModelPack(manifest.packId);
+    void warming.catch(() => undefined);
+    const completedStops: string[] = [];
+    let firstStop: Promise<void> | undefined;
+    let secondStop: Promise<void> | undefined;
+    try {
+      await nativeWarmStarted.promise;
+      firstStop = lifecycle.stop().then(() => { completedStops.push('first'); });
+      finishNativeWarm.resolve();
+      await nativeReleaseStarted.promise;
+      secondStop = lifecycle.stop().then(() => { completedStops.push('second'); });
+      await Promise.resolve();
+      expect(completedStops).toEqual([]);
+
+      finishNativeRelease.resolve();
+      await Promise.all([firstStop, secondStop]);
+      await expect(warming).rejects.toMatchObject({ code: 'cancelled' });
+      await expect(lifecycle.getModelsStatus([manifest.packId])).resolves.toEqual([
+        expect.objectContaining({ packId: manifest.packId, runtimeState: 'cold' }),
+      ]);
+      await expect(lifecycle.warmModelPack(manifest.packId)).rejects.toMatchObject({ code: 'cancelled' });
+      expect(warmModel).toHaveBeenCalledTimes(1);
+      expect(releaseModel).toHaveBeenCalledTimes(1);
+    } finally {
+      finishNativeWarm.resolve();
+      finishNativeRelease.resolve();
+      await Promise.allSettled([warming, firstStop, secondStop]);
+      await lifecycle.stop();
     }
   });
 
