@@ -1,4 +1,4 @@
-import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
+import { AsyncTtlCache } from '@happier-dev/protocol/common/asyncTtlCache';
 import type { ManagedConnectionSupervisor } from '@happier-dev/connection-supervisor';
 import { retryHomeOperation } from '@/api/client/retryHomeOperation';
 import { runSupervisedRequest } from '@/api/connection/requestSupervision/runSupervisedRequest';
@@ -363,7 +363,14 @@ const REQUEST_ORIGIN = {
   callSite: 'session/transport/http/sessionsHttp.ts#getSessionByIdResponse',
 } satisfies RequestOriginDeclaration;
 
-const sessionByIdInFlightRequests = new Map<string, Promise<SessionByIdHttpResponse>>();
+// Share only outstanding requests, never a completed Session snapshot.
+const sessionByIdInFlightRequests = new AsyncTtlCache<never>({ successTtlMs: 0, errorTtlMs: 0 });
+
+function sessionLookupCancelled(): Error {
+  const error = new Error('Session lookup was cancelled');
+  error.name = 'AbortError';
+  return error;
+}
 
 function buildSessionByIdInFlightKey(params: Readonly<{
   serverUrl: string;
@@ -410,9 +417,7 @@ async function getSessionByIdResponse(params: Readonly<{
     ? null
     : Math.floor(params.deadlineAtMs - Date.now());
   if (params.signal?.aborted || (deadlineRemainingMs !== null && deadlineRemainingMs <= 0)) {
-    const error = new Error('Session lookup was cancelled');
-    error.name = 'AbortError';
-    throw error;
+    throw sessionLookupCancelled();
   }
   if (resolvedAuthorizationHeaders || deadlineRemainingMs !== null) {
     return await axios.get(sessionDetailUrl, {
@@ -437,10 +442,7 @@ async function getSessionByIdResponse(params: Readonly<{
     requestPurpose: resolveSessionSnapshotRequestPurpose(resolveSessionSnapshotRequestCoalescingReason(params.reason)),
     timeoutMs,
   });
-  const existing = sessionByIdInFlightRequests.get(key);
-  if (existing) return await raceWithAbort(existing, params.signal);
-
-  const promise = axios.get(sessionDetailUrl, {
+  return await sessionByIdInFlightRequests.runDedupe<SessionByIdHttpResponse>(key, ({ signal }) => axios.get(sessionDetailUrl, {
     headers: {
       ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
       Authorization: `Bearer ${params.token}`,
@@ -448,15 +450,13 @@ async function getSessionByIdResponse(params: Readonly<{
       'X-Happier-Request-Purpose': requestPurpose,
       ...requestOriginHeaders({ ...REQUEST_ORIGIN, purpose: requestPurpose }),
     },
+    signal,
     timeout: timeoutMs,
     validateStatus: () => true,
-  }).finally(() => {
-    if (sessionByIdInFlightRequests.get(key) === promise) {
-      sessionByIdInFlightRequests.delete(key);
-    }
+  }), { signal: params.signal }).catch((error: unknown) => {
+    if (params.signal?.aborted && error === params.signal.reason) throw sessionLookupCancelled();
+    throw error;
   });
-  sessionByIdInFlightRequests.set(key, promise);
-  return await raceWithAbort(promise, params.signal);
 }
 
 type SessionByIdRequest = Readonly<{
