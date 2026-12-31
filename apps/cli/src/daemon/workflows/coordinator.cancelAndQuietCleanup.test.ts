@@ -106,7 +106,7 @@ describe('Workflow Cancel & Quiet finish(no_work) Cleanup and Settlement (D-R1, 
       authorization,
     });
 
-    expect(outcome).toEqual({ state: 'cancelled', reason: 'user_cancelled' });
+    expect(outcome).toEqual({ state: 'cancelled', reason: 'user_cancelled', terminalCancellation: 'child_cancelled' });
     expect(executed).toEqual(['work', 'group-cleanup', 'run-cleanup']);
     expect(store.list().find((row) => row.blockId === 'group')?.lifecycle).toBe('cancelled');
     expect(store.list().some((row) => row.blockId === 'run-failure')).toBe(false);
@@ -228,7 +228,7 @@ describe('Workflow Cancel & Quiet finish(no_work) Cleanup and Settlement (D-R1, 
       hasApprovedOperation: true,
     });
 
-    expect(outcome).toEqual({ state: 'cancelled', reason: 'user_cancelled' });
+    expect(outcome).toEqual({ state: 'cancelled', reason: 'user_cancelled', terminalCancellation: 'child_cancelled' });
     expect(listEffects).toBe(2);
     const ordinary = store.list().find((row) => row.blockId === 'list-before-cancel');
     expect(ordinary?.lifecycle).toBe('completed');
@@ -450,7 +450,7 @@ describe('Workflow Cancel & Quiet finish(no_work) Cleanup and Settlement (D-R1, 
       authorization,
     });
 
-    expect(outcome).toEqual({ state: 'cancelled', reason: 'user_cancelled' });
+    expect(outcome).toEqual({ state: 'cancelled', reason: 'user_cancelled', terminalCancellation: 'child_cancelled' });
     expect(executed).toEqual(['first', 'run-cleanup']);
   });
 
@@ -480,7 +480,7 @@ describe('Workflow Cancel & Quiet finish(no_work) Cleanup and Settlement (D-R1, 
       inputs: {},
       executionTarget,
       authorization,
-    })).resolves.toEqual({ state: body, reason: code });
+    })).resolves.toEqual({ state: body, reason: code, ...(body === 'cancelled' ? { terminalCancellation: 'child_cancelled' } : {}) });
     expect(store.list().find(row => row.blockId === 'cleanup')?.lifecycle).toBe('completed');
     expect(store.list().find(row => row.blockId === 'quiet-handler')?.lifecycle).toBe('completed');
   });

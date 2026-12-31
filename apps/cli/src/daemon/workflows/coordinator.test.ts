@@ -2712,7 +2712,7 @@ describe('workflow coordinator', () => {
 
     await expect(coordinator.run({
       runId: 'run-cancelled-usage', definition: definition([step('work')]), inputs: {}, executionTarget, authorization,
-    })).resolves.toEqual({ state: 'cancelled', reason: 'provider_cancelled' });
+    })).resolves.toEqual({ state: 'cancelled', reason: 'provider_cancelled', terminalCancellation: 'child_cancelled' });
 
     expect(store.read(workflowInvocationKey({
       runId: 'run-cancelled-usage', blockId: 'work', scope: [], attempt: 0,
