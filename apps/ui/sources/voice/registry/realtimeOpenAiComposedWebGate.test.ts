@@ -3637,10 +3637,74 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       expect(pictures()).toHaveLength(6);
       expect(captureNotes().at(-1)).toBe(capturePrefix + firstCapture);
       await endReply('held-reply');
+
+      const missingPicture = (event: ReturnType<typeof sent>[number]) => event.item?.role === 'system'
+        && event.item.content.some((part: { text?: string }) => /shared picture.*unavailable/i.test(part.text ?? ''));
+      const replyControls = (from: number) => sent().slice(from).flatMap(event =>
+        missingPicture(event) ? ['missing picture'] : event.type === 'response.create' ? [event.type] : []);
+
       expect(moveArrow(780)).toEqual({ status: 'replaced' });
-      feature.stopSharing(feature.readVoiceVisualSelection(getVoiceSessionAttemptId())!);
-      await say('after-stop', 'Verschiebe den Pfeil noch einmal.');
+      installImageAnnotationCanvasBoundary({ width: 120, height: 80, pixels: new Uint8ClampedArray(120 * 80 * 4), decodeFailed: true });
+      const beforeCaptureFailure = sent().length;
+      await say('failed-capture', 'What is beside my arrow?');
       expect(pictures()).toHaveLength(6);
+      expect.soft(replyControls(beforeCaptureFailure)).toEqual(['missing picture', 'response.create']);
+      await endReply('failed-capture-reply');
+      installImageAnnotationCanvasBoundary();
+
+      const socket = XaiVoiceWebSocket.instances.at(-1)!;
+      const forward = socket.emit.bind(socket);
+      let rejectAdmission: ((eventId: string) => void) | undefined;
+      const bridge = vi.spyOn(socket, 'emit').mockImplementation((type, payload) => {
+        const data = (payload as { data?: string } | undefined)?.data;
+        const event = data ? JSON.parse(data) : null;
+        if (type === 'message' && event?.type === 'conversation.item.created' && rejectAdmission) {
+          rejectAdmission(event.client_event_id);
+          return;
+        }
+        forward(type, payload);
+      });
+      const refusePicture = (eventId: string) => emit({
+        type: 'error', error: { code: 'voice_image_turn_started', event_id: eventId },
+      });
+      try {
+        rejectAdmission = refusePicture;
+        const beforeRefusal = sent().length;
+        await say('refused-picture', 'What is beside my arrow?');
+        expect(pictures()).toHaveLength(7);
+        expect.soft(replyControls(beforeRefusal)).toEqual(['missing picture', 'response.create']);
+        await endReply('refused-picture-reply');
+
+        rejectAdmission = undefined;
+        const beforeRetry = sent().length;
+        await say('look-again', 'Please look at my arrow again.');
+        expect(pictures()).toHaveLength(8);
+        expect(replyControls(beforeRetry)).toEqual(['response.create']);
+        await endReply('look-again-reply');
+
+        const beforePlain = sent().length;
+        await say('plain', 'How many seconds are in an hour?');
+        expect(pictures()).toHaveLength(8);
+        expect(replyControls(beforePlain)).toEqual(['response.create']);
+        await endReply('plain-reply');
+
+        expect(moveArrow(790)).toEqual({ status: 'replaced' });
+        const admission = createDeferred<string>();
+        rejectAdmission = admission.resolve;
+        const beforeStop = sent().length;
+        const speaking = say('stopped-sharing', 'Verschiebe den Pfeil noch einmal.');
+        const eventId = await admission.promise;
+        expect(replyControls(beforeStop)).toEqual([]);
+        feature.stopSharing(feature.readVoiceVisualSelection(getVoiceSessionAttemptId())!);
+        refusePicture(eventId);
+        await speaking;
+        expect(pictures()).toHaveLength(9);
+        expect.soft(replyControls(beforeStop)).toEqual(['response.create']);
+        await endReply('stopped-sharing-reply');
+      } finally {
+        bridge.mockRestore();
+      }
+
     } finally {
       stopAnnotation?.();
       stopControl?.();

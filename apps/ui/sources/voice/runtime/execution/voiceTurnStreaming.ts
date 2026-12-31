@@ -27,6 +27,7 @@ import { readLocalConversationSettingsFromAccountSettings } from '@/voice/local/
 import { readVoicePrivacySettings } from '@/sync/domains/settings/readVoicePrivacySettings';
 import { getGlobalVoiceVisualAttemptId, getRegisteredVoiceVisualFeature } from '@/voice/session/voiceSessionStore';
 import { createVoiceTextTurnRejectedBeforeEffectError } from '@/voice/session/types';
+import { SHARED_PICTURE_UNAVAILABLE_GUIDANCE } from '@/voice/visual/sharedPictureUnavailable';
 import { readRefusedVoiceRunEnd } from './voiceRunStopReconciliation';
 
 export function createVoiceTurnStreaming(args: Readonly<{
@@ -91,7 +92,7 @@ export function createVoiceTurnStreaming(args: Readonly<{
         const preparePayloadText = async (handle: VoiceAgentHandle, pictureUnavailable: boolean): Promise<string> => {
             const buildPayloadText = (pendingContext: readonly string[]) => buildVoiceAgentTurnPayload({
                 sessionId, voiceAgentId: handle.voiceAgentId, userText, pendingContext: pictureUnavailable
-                    ? [...pendingContext, 'The shared picture for this turn is unavailable. Say that you could not see it. Do not describe it from earlier pictures.']
+                    ? [...pendingContext, SHARED_PICTURE_UNAVAILABLE_GUIDANCE]
                     : pendingContext,
             }).payloadText;
             if (preparedPendingContext !== null) return buildPayloadText(preparedPendingContext);

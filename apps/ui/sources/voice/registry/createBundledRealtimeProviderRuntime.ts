@@ -48,6 +48,7 @@ import { isPermissionDeniedMicrophoneError } from '@/utils/platform/microphonePe
 import { randomUUID } from '@/platform/randomUUID';
 import type { VoiceVisualFeatureRegistration } from '@/voice/visual/registerVoiceVisualFeature';
 import { admitRealtimeVisualTurn, finishVoiceVisualTurn } from '@/voice/visual/voiceVisualTurn';
+import { SHARED_PICTURE_UNAVAILABLE_GUIDANCE } from '@/voice/visual/sharedPictureUnavailable';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { t } from '@/text';
 import type { SpokenActionTurnOrigin } from '@/voice/tools/executeSpokenAction';
@@ -1922,13 +1923,21 @@ export function createBundledRealtimeProviderRuntime(
       const cancelled = () => turn.signal.aborted || visualConnection !== binding || connection.state() !== 'open';
       if (cancelled()) return true;
       if (!observation) return false;
-      const code = observation.status === 'refused' ? observation.code
-        : observation.result.source.signal.aborted || observation.result.source.isCurrent?.() === false ? 'observation_unavailable' : null;
-      if (code) {
-        if (code !== 'tool_cancelled') noteOnLiveCall(code);
-        return false;
+      const reportUnavailable = async (code: string): Promise<boolean> => {
+        noteOnLiveCall(code);
+        // Add context to the original question before its ordinary reply is requested.
+        for (const event of config.encodeContextUpdate(SHARED_PICTURE_UNAVAILABLE_GUIDANCE)) {
+          if (cancelled()) return true;
+          await connection.sendControl(event);
+        }
+        return cancelled();
+      };
+      if (observation.status === 'refused') {
+        return observation.code === 'tool_cancelled' ? false : await reportUnavailable(observation.code);
       }
-      if (observation.status !== 'sent') return false;
+      const { source } = observation.result;
+      if (source.signal.aborted) return false;
+      if (source.isCurrent?.() === false) return await reportUnavailable('observation_unavailable');
 
       // The provider's multimodal encoder places user input first, before any response controls.
       const pictureGuidance = observation.result.images
@@ -1942,11 +1951,10 @@ export function createBundledRealtimeProviderRuntime(
         if (cancelled()) return true;
         const refusal = readRejectedImageInput(error);
         if (!refusal) throw error;
-        noteOnLiveCall(refusal);
-        return false;
+        return source.signal.aborted ? false : await reportUnavailable(refusal);
       }
       if (cancelled()) return true;
-      observation.result.source.didSendImage?.();
+      source.didSendImage?.();
       // Only a reply that is really asked for may take its place before the person's next words.
       runtime!.noteResponseRequested();
       for (const event of response) {

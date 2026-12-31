@@ -1357,7 +1357,7 @@ describe('Voice streaming through retained initialization, execution transport a
     });
 
     it('sends distinct pictures for identical speech and tells the model when the shared picture could not be read', async () => {
-        const { daemon, share, markHeldPicture, ask, failNextPictureRead, close } = await createSharedPictureFixture('supported');
+        const { daemon, share, markHeldPicture, ask, failNextPictureRead, stopSharing, close } = await createSharedPictureFixture('supported');
         const words = 'What does this say?';
         try {
             await share();
@@ -1375,7 +1375,15 @@ describe('Voice streaming through retained initialization, execution transport a
             expect(failedRequest).toContain(words);
             expect(failedRequest).not.toContain('data:image/');
             expect(failedRequest).toMatch(/shared picture.*unavailable/i);
-            expect(daemon.transcript.map(turn => turn.user.text)).toEqual([words, words, words]);
+
+            await stopSharing();
+            const plain = 'How many seconds are in an hour?';
+            await ask(plain);
+            expect(daemon.bodies).toHaveLength(4);
+            const plainRequest = JSON.stringify(daemon.bodies[3]?.input.at(-1));
+            expect(plainRequest).toContain(plain);
+            expect(plainRequest).not.toMatch(/data:image\/|shared picture.*unavailable/i);
+            expect(daemon.transcript.map(turn => turn.user.text)).toEqual([words, words, words, plain]);
         } finally {
             await close();
         }
