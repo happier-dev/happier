@@ -52,9 +52,15 @@ describe("one Project's baseline (Space icons read it without building the whole
     const unique = ref('c', 1, { projectKey: 'third', rootPath: '/work/website' });
     const displays = buildProjectGroupDisplayIndex([first, second, unique]);
     expect([...displays.values()].map(display => display.title)).toEqual([
-      'happier-dev · /work/happier-dev',
-      'happier-dev · /sandbox/happier-dev',
+      'happier-dev · work',
+      'happier-dev · sandbox',
       'website',
+    ]);
+    // Two folders whose parents share a name are told apart by their whole places.
+    const third = ref('d', 1, { projectKey: 'fourth', rootPath: '/other/work/happier-dev' });
+    expect([...buildProjectGroupDisplayIndex([first, third]).values()].map(display => display.title)).toEqual([
+      'happier-dev · /work/happier-dev',
+      'happier-dev · /other/work/happier-dev',
     ]);
   });
 

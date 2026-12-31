@@ -150,7 +150,7 @@ export function buildProjectGroupDisplayIndex(
                 machineName: baseline?.machineId === undefined ? undefined : machineNames?.[baseline.machineId],
             });
         }
-        const titles = qualifyCollidingProjectTitlesV1(titleInputs);
+        const titles = qualifyCollidingProjectTitlesV1(titleInputs, { compact: true });
         for (const [key, title] of titles) {
             const display = result.get(key)!;
             if (title !== display.title) result.set(key, { ...display, title });
