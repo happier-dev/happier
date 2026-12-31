@@ -217,8 +217,9 @@ export async function updateHomeManagedIdentityProvider(input: Readonly<{
     expectedRevision: number;
     displayName?: string;
     config?: unknown;
+    brokerReplacement?: Readonly<{ credential: OidcBrokerCredentialV1; signal: AbortSignal }>;
 }> & Partial<TeamOperationAuthenticationContext>) {
-    return await inTx(async (tx) => {
+    const result = await inTx(async (tx) => {
         await acquireHomeProviderMutationAdmissionInTx(tx, input, input.config === undefined ? "content" : "exclusive");
         const denied = await authorizeProviderOwnerInTx(tx, input);
         if (denied) return denied;
@@ -232,6 +233,7 @@ export async function updateHomeManagedIdentityProvider(input: Readonly<{
             expectedRevision: input.expectedRevision,
             ...(input.displayName === undefined ? {} : { displayName: input.displayName }),
             ...(input.config === undefined ? {} : { config: input.config }),
+            ...(input.brokerReplacement ? { brokerCredential: input.brokerReplacement.credential } : {}),
         });
         await publishCommittedHomeProviderMutationInTx(tx, owner, input.id, result.status === "applied", {
             actorAccountId: input.actorAccountId,
@@ -239,6 +241,12 @@ export async function updateHomeManagedIdentityProvider(input: Readonly<{
         });
         return result;
     }, { isolationLevel: "Serializable" /* Provider configuration participates in Home-policy and final-login viability admission. */ });
+    if (result.status !== "applied") return result;
+    const { previousBrokerCredential, instance } = result;
+    // The new entry is already current. An unconfirmed withdrawal must be reported with the saved provider.
+    const unconfirmed = input.brokerReplacement && previousBrokerCredential
+        && !await withdrawManagedOidcBrokerCredential(previousBrokerCredential, input.brokerReplacement.signal);
+    return { status: result.status, instance, ...(unconfirmed ? { previousCredentialWithdrawal: "unconfirmed" as const } : {}) };
 }
 
 export async function replaceHomeManagedIdentityProviderSecret(input: Readonly<{

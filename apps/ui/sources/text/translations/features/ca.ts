@@ -11954,6 +11954,7 @@ const githubAccessWords: Pick<Readonly<Record<IdentityAdministrationLanguage, Gi
     } };
 
 const oidcEditorWords: Pick<Readonly<Record<IdentityAdministrationLanguage, OidcEditorWords>>, "ca"> = { ca: {
+        oidcPreviousCredentialWithdrawalUnconfirmed: 'Proveïdor desat. És possible que la credencial anterior encara funcioni. Revoca-la al teu proveïdor d’identitat.',
         clientAuthenticationMethod: 'Autenticació del client', clientSecretPost: 'Cos POST', clientSecretBasic: 'HTTP Basic', storeRefreshToken: 'Desa el testimoni de renovació', buttonColor: 'Color del botó d’accés', iconHint: 'Icona d’accés',
         allowRulesHint: 'Introdueix un valor per línia. Deixa-ho buit per no restringir.', brandingHint: 'Deixa-ho buit per utilitzar l’aparença d’accés predeterminada.', invalidScopes: 'Inclou openid en els àmbits sol·licitats.', refreshFailed: 'No s’ha pogut actualitzar aquesta connexió', refreshFailedHint: 'Els canvis es conserven. Torna-ho a provar per comprovar els canvis al Home.',
         oidcValidationUnavailable: "Aquest proveïdor d’inici de sessió no està disponible per validar-lo.",

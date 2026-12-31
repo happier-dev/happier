@@ -11993,6 +11993,7 @@ const githubAccessWords: Pick<Readonly<Record<IdentityAdministrationLanguage, Gi
     } };
 
 const oidcEditorWords: Pick<Readonly<Record<IdentityAdministrationLanguage, OidcEditorWords>>, "ru"> = { ru: {
+        oidcPreviousCredentialWithdrawalUnconfirmed: 'Провайдер сохранён. Предыдущие учётные данные всё ещё могут работать. Отзовите их у провайдера удостоверений.',
         clientAuthenticationMethod: 'Аутентификация клиента', clientSecretPost: 'Тело POST', clientSecretBasic: 'HTTP Basic', storeRefreshToken: 'Хранить токен обновления', buttonColor: 'Цвет кнопки входа', iconHint: 'Значок входа',
         allowRulesHint: 'Введите по одному значению в строке. Пустое поле означает отсутствие ограничений.', brandingHint: 'Оставьте пустым для стандартного оформления входа.', invalidScopes: 'Включите openid в запрашиваемые области.', refreshFailed: 'Не удалось обновить это подключение', refreshFailedHint: 'Ваши изменения сохранены. Повторите попытку, чтобы проверить изменения в Home.',
         oidcValidationUnavailable: "Этот провайдер входа недоступен для проверки.",

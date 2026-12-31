@@ -11849,6 +11849,7 @@ const githubAccessWords: Pick<Readonly<Record<IdentityAdministrationLanguage, Gi
     } };
 
 const oidcEditorWords: Pick<Readonly<Record<IdentityAdministrationLanguage, OidcEditorWords>>, "zhHans"> = { zhHans: {
+        oidcPreviousCredentialWithdrawalUnconfirmed: '提供程序已保存。之前的凭据可能仍然有效，请前往身份提供程序撤销该凭据。',
         clientAuthenticationMethod: '客户端身份验证', clientSecretPost: 'POST 正文', clientSecretBasic: 'HTTP Basic', storeRefreshToken: '保存刷新令牌', buttonColor: '登录按钮颜色', iconHint: '登录图标',
         allowRulesHint: '每行输入一个值。留空表示不限制。', brandingHint: '留空以使用默认登录外观。', invalidScopes: '请求的范围必须包含 openid。', refreshFailed: '无法刷新此连接', refreshFailedHint: '你的编辑已保留。重试以检查 Home 上的更改。',
         oidcValidationUnavailable: "此登录提供商目前无法验证。",

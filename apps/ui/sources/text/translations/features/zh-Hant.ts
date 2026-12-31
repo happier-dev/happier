@@ -11870,6 +11870,7 @@ const githubAccessWords: Pick<Readonly<Record<IdentityAdministrationLanguage, Gi
     } };
 
 const oidcEditorWords: Pick<Readonly<Record<IdentityAdministrationLanguage, OidcEditorWords>>, "zhHant"> = { zhHant: {
+        oidcPreviousCredentialWithdrawalUnconfirmed: '已儲存提供者。先前的憑證可能仍然有效，請前往身分識別提供者撤銷該憑證。',
         clientAuthenticationMethod: '用戶端驗證', clientSecretPost: 'POST 本文', clientSecretBasic: 'HTTP Basic', storeRefreshToken: '儲存更新權杖', buttonColor: '登入按鈕顏色', iconHint: '登入圖示',
         allowRulesHint: '每行輸入一個值。留空表示不限制。', brandingHint: '留空以使用預設登入外觀。', invalidScopes: '要求的範圍必須包含 openid。', refreshFailed: '無法更新此連線', refreshFailedHint: '你的編輯已保留。重試以檢查 Home 上的變更。',
         oidcValidationUnavailable: "目前無法驗證此登入提供者。",

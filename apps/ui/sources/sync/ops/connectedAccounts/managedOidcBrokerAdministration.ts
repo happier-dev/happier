@@ -17,7 +17,7 @@ export async function prepareManagedOidcBrokerCredential(input: Readonly<{
     owner: { kind: 'home' } | { kind: 'team'; teamId: string };
     config?: ManagedOidcProviderConfigV1;
     clientSecret: string;
-    previous?: { id: string; credential: OidcBrokerCredentialV1 };
+    previous?: { id: string; credential: OidcBrokerCredentialV1; mode: 'replace' | 'fresh' };
     signal?: AbortSignal;
 }>): Promise<{ id: string; brokerCredential: OidcBrokerCredentialV1 } | null> {
     const { owner, scope, config, previous, signal } = input;
@@ -44,7 +44,9 @@ export async function prepareManagedOidcBrokerCredential(input: Readonly<{
         if (!callbackUrl) return connectedAccountBrokerFailure('invalid_parameters');
 
         const authority = await broker.authority();
-        const replaces = previous ? await readScopedBrokerEntryDigest(broker, owner, previous.credential.entryDigest) : undefined;
+        const replaces = previous?.mode === 'replace'
+            ? await readScopedBrokerEntryDigest(broker, owner, previous.credential.entryDigest)
+            : undefined;
         const { signedEntry, entryDigest } = await enrollScopedBrokerEntry(broker, authority, {
             entry: {
                 owner, ref: { service: { pluginId: OIDC_BROKER_PLUGIN_ID, localId: OIDC_BROKER_SERVICE_ID }, accountId: id },
@@ -54,7 +56,7 @@ export async function prepareManagedOidcBrokerCredential(input: Readonly<{
             },
             secret: { credentialValues: { clientSecret: input.clientSecret }, configurationValues: {} },
         });
-        if (previous) return { id, brokerCredential: previous.credential };
+        if (previous?.mode === 'replace') return { id, brokerCredential: previous.credential };
         const permission = await grantScopedBrokerPermission(broker, authority, signedEntry.entry, entryDigest, [OIDC_BROKER_ACTIONS.signIn]);
         return { id, brokerCredential: { v: 1, homeId, brokerId, owner, entryDigest, permission, callbackUrl, returnUrl } };
     } finally {

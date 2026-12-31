@@ -172,7 +172,16 @@ export const ManagedIdentityProviderUpdateInputV1Schema = lazyZodSchema(() => z.
   expectedRevision: z.number().check(z.int(), z.positive()),
   displayName: z.optional(ProviderDisplayNameSchema),
   config: z.optional(ManagedOidcProviderConfigV1Schema),
-}).check(z.refine((value) => value.displayName !== undefined || value.config !== undefined, 'A provider update must change displayName or config')));
+  brokerCredential: z.optional(OidcBrokerCredentialV1Schema),
+}).check(
+  z.refine(value => value.displayName !== undefined || value.config !== undefined, 'A provider update must change displayName or config'),
+  z.refine(value => value.brokerCredential === undefined || value.config !== undefined, 'A replacement Broker credential requires provider config'),
+));
+
+export const ManagedIdentityProviderUpdateResultV1Schema = lazyZodSchema(() => z.extend(
+  ManagedOidcIdentityProviderV1Schema,
+  { previousCredentialWithdrawal: z.optional(z.literal('unconfirmed')) },
+));
 
 export const ManagedIdentityProviderSecretReplaceReviewInputV1Schema = lazyZodSchema(() => z.strictObject({
   owner: ManagedIdentityProviderOwnerInputV1Schema,
@@ -289,7 +298,7 @@ export const MANAGED_IDENTITY_PROVIDER_ACTION_INPUT_SCHEMAS_V1 = Object.freeze({
 export const MANAGED_IDENTITY_PROVIDER_ACTION_OUTPUT_SCHEMAS_V1 = Object.freeze({
   'identity.providers.list': ManagedIdentityProvidersListResultV1Schema,
   'identity.providers.create': ManagedOidcIdentityProviderV1Schema,
-  'identity.providers.update': ManagedOidcIdentityProviderV1Schema,
+  'identity.providers.update': ManagedIdentityProviderUpdateResultV1Schema,
   'identity.providers.secret.replace': ManagedOidcIdentityProviderV1Schema,
   'identity.providers.validate': ManagedOidcIdentityProviderV1Schema,
   'identity.providers.test.start': ManagedIdentityProviderTestStartResultV1Schema,

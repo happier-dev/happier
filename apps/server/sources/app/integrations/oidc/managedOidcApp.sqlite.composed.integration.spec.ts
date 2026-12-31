@@ -36,7 +36,7 @@ vi.mock('react-native', async original => {
 vi.mock('socket.io-client', async original =>
     (await import('../../../../../ui/sources/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(original));
 
-it('saves a Cloud Team’s private OpenID credential from the App and exchanges codes before and after replacement', async () => {
+it.each(['secret replacement', 'rule changes'] as const)('exchanges a Cloud Team’s App-managed private OpenID credentials through %s', async (scenario) => {
     const homeOrigin = 'https://api.happier.dev';
     const appOrigin = 'https://app.example';
     const brokerOrigin = 'https://private.example';
@@ -99,7 +99,7 @@ it('saves a Cloud Team’s private OpenID credential from the App and exchanges 
         const key = generateKeyPairSync('rsa', { modulusLength: 2048 });
         const jwk = { ...key.publicKey.export({ format: 'jwk' }), kid: 'test-issuer', alg: 'RS256', use: 'sig' };
         const exchanges: string[] = [];
-        const codes = new Map<string, { nonce: string; challenge: string; secret: string; email: string }>();
+        const codes = new Map<string, { nonce: string; challenge: string; secret: string; email: string; groups: string[] }>();
         broker = await createPrivateDeploymentBroker({
             databaseUrl: brokerStorage.url, brokerId: pin.brokerId, proofLifetimeMs: pin.proofLifetimeMs,
             key: { keyId, publicKey, privateKey }, submissionTokens: [{ homeId, token: submitToken }],
@@ -126,7 +126,7 @@ it('saves a Cloud Team’s private OpenID credential from the App and exchanges 
                 const header = Buffer.from(JSON.stringify({ alg: 'RS256', kid: jwk.kid })).toString('base64url');
                 const body = Buffer.from(JSON.stringify({
                     iss: issuer, aud: config.clientId, sub: 'oidc-user', nonce: expected.nonce, exp: now + 60, iat: now,
-                    preferred_username: 'member', email: expected.email, email_verified: true, groups: ['engineering'],
+                    preferred_username: 'member', email: expected.email, email_verified: true, groups: expected.groups,
                 })).toString('base64url');
                 const tokenData = header + '.' + body;
                 const idToken = tokenData + '.' + sign('sha256', Buffer.from(tokenData), key.privateKey).toString('base64url');
@@ -135,6 +135,7 @@ it('saves a Cloud Team’s private OpenID credential from the App and exchanges 
         });
         const privateApp = broker.app;
         let loseWithdrawalReply = false;
+        let refuseOldWithdrawal: (() => Promise<Response>) | undefined;
         let pendingWithdrawal: { entered: () => void; delivery: Promise<void> } | undefined;
         const fetchOutside = globalThis.fetch.bind(globalThis);
         vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
@@ -146,6 +147,9 @@ it('saves a Cloud Team’s private OpenID credential from the App and exchanges 
                 held.entered();
                 await held.delivery;
                 throw new Error('The withdrawal request did not reach the private service');
+            }
+            if (refuseOldWithdrawal && url.pathname === BROKER_WITHDRAW_ENTRY_PATH_V1) {
+                return await refuseOldWithdrawal();
             }
             const answer = await privateApp.inject({ method: 'POST', url: url.pathname,
                 headers: Object.fromEntries(new Headers(init?.headers)), payload: String(init?.body) });
@@ -159,22 +163,24 @@ it('saves a Cloud Team’s private OpenID credential from the App and exchanges 
 
         const messages: string[] = [];
         const enrolledEntries: unknown[] = [];
-        connection = await restoreServerAccountForTest({ serverUrl: homeOrigin, serverIdentityId: homeId,
-            accountId, credentials, configureSocket: configureConnectedServerSocketBoundary, request: async (input, init) => {
-                const url = new URL(String(input));
-                if (!url.pathname.startsWith('/v1/identity/providers/')
-                    && url.pathname !== teamConnectionPath.replace(':teamId', team.id)
-                    && url.pathname !== HOME_BROKER_ENTRIES_PATH_V1 && url.pathname !== HOME_BROKER_PERMISSIONS_PATH_V1) {
-                    return homes.request(input, init);
-                }
-                const payload = init?.body == null ? undefined : String(init.body);
-                if (url.pathname === HOME_BROKER_ENTRIES_PATH_V1 && payload) enrolledEntries.push(JSON.parse(payload));
-                const answer = await home.inject({ method: 'POST', url: url.pathname,
-                    headers: Object.fromEntries(new Headers(init?.headers)), payload });
-                messages.push(JSON.stringify({ payload, output: answer.body }));
-                return new Response(answer.body, { status: answer.statusCode, headers: { 'content-type': 'application/json' } });
-            },
-        });
+        const connect = (accountId: string, credentials: { token: string }) =>
+            restoreServerAccountForTest({ serverUrl: homeOrigin, serverIdentityId: homeId,
+                accountId, credentials, configureSocket: configureConnectedServerSocketBoundary, request: async (input, init) => {
+                    const url = new URL(String(input));
+                    if (!url.pathname.startsWith('/v1/identity/providers/')
+                        && url.pathname !== teamConnectionPath.replace(':teamId', team.id)
+                        && url.pathname !== HOME_BROKER_ENTRIES_PATH_V1 && url.pathname !== HOME_BROKER_PERMISSIONS_PATH_V1) {
+                        return homes.request(input, init);
+                    }
+                    const payload = init?.body == null ? undefined : String(init.body);
+                    if (url.pathname === HOME_BROKER_ENTRIES_PATH_V1 && payload) enrolledEntries.push(JSON.parse(payload));
+                    const answer = await home.inject({ method: 'POST', url: url.pathname,
+                        headers: Object.fromEntries(new Headers(init?.headers)), payload });
+                    messages.push(JSON.stringify({ payload, output: answer.body }));
+                    return new Response(answer.body, { status: answer.statusCode, headers: { 'content-type': 'application/json' } });
+                },
+            });
+        connection = await connect(accountId, credentials);
         const { createManagedIdentityProviderClient } = await import('../../../../../ui/sources/components/settings/home/identity/managedIdentityProviderClient');
         const { createIdentityAdministrationClient } = await import('../../../../../ui/sources/components/settings/teams/identity/identityAdministrationClient');
         const { TEAM_OIDC_CONNECTION_CREATE, teamOidcSetupSubmit } = await import('../../../../../ui/sources/components/settings/teams/identity/teamIdentitySetup');
@@ -224,7 +230,7 @@ it('saves a Cloud Team’s private OpenID credential from the App and exchanges 
             kind: 'signIn.start', owner: { kind: 'team', teamId: other.id }, binding: projectOidcBrokerSignInBinding(config),
         }, BrokerSignInStartedV1Schema, signal);
         expect(crossTeam.status).toBe(403);
-        async function signIn(code: string, password: string, email = 'member@example.test', membership = 'allowed') {
+        async function signIn(code: string, password: string, email = 'member@example.test', membership: 'allowed' | 'denied' = 'allowed', groups = ['engineering']) {
             const flow = await getFlow();
             const started = await flow.start(signal);
             expect(started.status).toBe(201);
@@ -235,7 +241,7 @@ it('saves a Cloud Team’s private OpenID credential from the App and exchanges 
             const state = authorization.searchParams.get('state')!;
             const redirect = authorization.searchParams.get('redirect_uri')!;
             expect(redirect).toBe(brokerCredential.callbackUrl);
-            codes.set(code, { nonce, challenge, secret: password, email });
+            codes.set(code, { nonce, challenge, secret: password, email, groups });
             const callback = await privateApp.inject({
                 method: 'GET', url: new URL(redirect).pathname + '?' + new URLSearchParams({ code, state, iss: issuer }),
             });
@@ -267,6 +273,85 @@ it('saves a Cloud Team’s private OpenID credential from the App and exchanges 
         await expect(db.teamIdentityConnection.findUniqueOrThrow({ where: { id: teamConnection.value.connection.id } })).resolves.toMatchObject({
             revision: teamConnection.value.connection.revision, settings: teamConnection.value.connection.settings,
         });
+
+        if (scenario === 'rule changes') {
+            const member = await db.account.create({ data: { encryptionMode: 'plain' } });
+            await db.teamMembership.create({ data: { teamId: team.id, accountId: member.id, role: 'member' } });
+            const identity = await db.accountIdentity.create({ data: {
+                accountId: member.id, provider: id, providerUserId: 'oidc-user', providerLogin: 'member',
+                profile: { sub: 'oidc-user' },
+            } });
+            const priorFlow = await getFlow();
+            const updatedRules = { ...saved.value.config, allow: { ...signedAllow, groupsAny: ['operations'] } };
+            const updated = await client.execute('identity.providers.update', {
+                owner, id, expectedRevision: saved.value.revision, config: updatedRules, clientSecret: rotated,
+            }, { currentProvider: saved.value });
+            expect(updated.kind, JSON.stringify(updated)).toBe('succeeded');
+            if (updated.kind !== 'succeeded' || !updated.value.brokerCredential) throw new Error('Expected the updated private reference');
+            expect(updated.value).toMatchObject({ id, config: { allow: { groupsAny: ['operations'] } },
+                revision: saved.value.revision + 1, brokerCredential: { owner, returnUrl: brokerCredential.returnUrl } });
+            expect(updated.value.previousCredentialWithdrawal).toBeUndefined();
+            expect(updated.value.brokerCredential.entryDigest).not.toBe(brokerCredential.entryDigest);
+            const fresh = BrokerScopedEntrySubmissionV1Schema.parse(enrolledEntries[1]);
+            expect(fresh.entry).toMatchObject({ owner, ref: { accountId: id }, settings: {
+                signIn: { [OIDC_BROKER_ACTIONS.signIn]: { binding: { allow: updatedRules.allow }, returnUrl: brokerCredential.returnUrl } },
+            } });
+            expect(fresh.entry.replaces).toBeUndefined();
+            expect((await priorFlow.start(signal)).status).toBe(403);
+            await signIn('allowed-under-updated-rules', rotated, 'member@example.test', 'allowed', ['engineering', 'operations']);
+            await signIn('denied-under-updated-rules', rotated, 'member@example.test', 'denied');
+
+            const admin = await db.account.create({ data: { encryptionMode: 'plain' } });
+            await db.teamMembership.create({ data: { teamId: team.id, accountId: admin.id, role: 'admin' } });
+            const adminToken = await createAccountTokenForTests(admin.id, { kind: 'account', authority: 'present_user', signIn: 'new' });
+            await connection.dispose();
+            connection = undefined;
+            await homes.addHome({ name: 'Cloud Home', serverUrl: homeOrigin, serverIdentityId: homeId,
+                accountId: admin.id, credentials: { token: adminToken }, accountEncryptionMode: 'plain' });
+            connection = await connect(admin.id, { token: adminToken });
+            const adminClient = createManagedIdentityProviderClient({ serverId: connection.serverId, accountId: admin.id });
+            const secondPriorFlow = await getFlow();
+            const adminSecret = 'issuer-fixture-second-administrator';
+            const adminRules = { ...updated.value.config, allow: { ...signedAllow, groupsAny: ['security'] } };
+            let providerAtWithdrawal: { revision: number } | null = null;
+            refuseOldWithdrawal = async () => {
+                providerAtWithdrawal = await db.identityProviderInstance.findUnique({ where: { id }, select: { revision: true } });
+                return new Response(null, { status: 503 });
+            };
+            const adminSave = await adminClient.execute('identity.providers.update', {
+                owner, id, expectedRevision: updated.value.revision, config: adminRules, clientSecret: adminSecret,
+            }, { currentProvider: updated.value });
+            expect(adminSave).toMatchObject({ kind: 'succeeded', value: { id, revision: updated.value.revision + 1,
+                config: { allow: { groupsAny: ['security'] } }, previousCredentialWithdrawal: 'unconfirmed',
+                brokerCredential: { owner, returnUrl: brokerCredential.returnUrl },
+            } });
+            if (adminSave.kind !== 'succeeded' || !adminSave.value.brokerCredential) throw new Error('Expected the second administrator’s private reference');
+            expect(adminSave.value.brokerCredential.entryDigest).not.toBe(updated.value.brokerCredential.entryDigest);
+            expect(providerAtWithdrawal).toEqual({ revision: adminSave.value.revision });
+            expect((await secondPriorFlow.start(signal)).status).toBe(201);
+            await signIn('allowed-after-warning', adminSecret, 'member@example.test', 'allowed', ['engineering', 'security']);
+            await signIn('denied-after-warning', adminSecret, 'member@example.test', 'denied', ['engineering', 'operations']);
+
+            const changedIssuer = await adminClient.execute('identity.providers.update', {
+                owner, id, expectedRevision: adminSave.value.revision,
+                config: { ...adminRules, issuer: 'https://other.example/realm' }, clientSecret: adminSecret,
+            }, { currentProvider: adminSave.value });
+            expect(changedIssuer).toMatchObject({ kind: 'failed', failure: { code: 'identity_provider_issuer_immutable' } });
+            await expect(db.accountIdentity.findUniqueOrThrow({ where: { id: identity.id } })).resolves.toMatchObject({
+                id: identity.id, accountId: member.id, provider: id, providerUserId: 'oidc-user', providerLogin: 'member',
+            });
+            await expect(db.identityProviderInstance.findUniqueOrThrow({ where: { id } })).resolves.toMatchObject({
+                encryptedSecrets: null, config: { brokerCredential: adminSave.value.brokerCredential },
+            });
+            await expect(db.teamIdentityConnection.findUniqueOrThrow({ where: { id: teamConnection.value.connection.id } })).resolves.toMatchObject({
+                revision: teamConnection.value.connection.revision, settings: teamConnection.value.connection.settings,
+            });
+            const captured = messages.join('');
+            expect(captured).not.toContain(secret);
+            expect(captured).not.toContain(rotated);
+            expect(captured).not.toContain(adminSecret);
+            return;
+        }
 
         const replacement = await client.execute(MANAGED_IDENTITY_PROVIDER_REPLACE_SECRET_ACTION_ID_V1, {
             id, owner, expectedRevision: saved.value.revision, clientSecret: rotated,

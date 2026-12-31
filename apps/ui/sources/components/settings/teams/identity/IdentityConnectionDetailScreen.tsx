@@ -1,10 +1,13 @@
 import * as React from 'react';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useFocusEffect } from '@/components/appShell/workspace/destinationRoute';
+import { sameOidcBrokerSignInBinding } from '@happier-dev/protocol/identity/oidcBrokerV1';
 import type { ManagedOidcIdentityProviderV1 } from '@happier-dev/protocol/identity/providers';
+import { MANAGED_IDENTITY_PROVIDER_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/identity/providersActionIdsV1';
 import type { IdentityConnectionTestDiagnosticsV1 } from '@happier-dev/protocol/identity/testDiagnostics';
 import type { IdentityConnectionV1, TeamPolicyV1 } from '@happier-dev/protocol/teams';
 
+import type { ManagedIdentityProviderActionOutput } from '@/components/settings/home/identity/managedIdentityProviderClient';
 import { runTeamIdentityProviderTestReturn } from '@/components/settings/home/identity/identityProviderTestReturn';
 import { useManagedIdentityProviderClient, useManagedIdentityProviders } from '@/components/settings/home/identity/useManagedIdentityProviders';
 import { IdentityTestDiagnosticsGroup } from '@/components/settings/identity/IdentityTestDiagnosticsGroup';
@@ -153,6 +156,7 @@ export const IdentityConnectionDetailContent = React.memo(function IdentityConne
     );
     const [pending, setPending] = React.useState<string | null>(null);
     const [actionFailure, setActionFailure] = React.useState<string | null>(null);
+    const [withdrawalWarningProvider, setWithdrawalWarningProvider] = React.useState<string | null>(null);
     const readLifetime = React.useRef<AbortController | null>(null);
     React.useEffect(() => {
         const controller = new AbortController();
@@ -245,8 +249,15 @@ export const IdentityConnectionDetailContent = React.memo(function IdentityConne
             setSettingsConflict(false);
         }
     });
-    const acknowledgeProviderSettings = useEventCallback((saved: ManagedOidcIdentityProviderV1, submitted: OidcConnectionSettingsDraft) => {
+    const acknowledgeProviderSettings = useEventCallback((
+        saved: ManagedIdentityProviderActionOutput<typeof MANAGED_IDENTITY_PROVIDER_UPDATE_ACTION_ID_V1>,
+        submitted: OidcConnectionSettingsDraft,
+    ) => {
         if (!connection || saved.id !== signedProvider?.id) return;
+        if (saved.previousCredentialWithdrawal === 'unconfirmed') {
+            setWithdrawalWarningProvider(saved.id);
+            announceAccessibilityMessage(t('identityAdministration.oidcPreviousCredentialWithdrawalUnconfirmed'));
+        }
         if (oidcSettings === submitted) adoptConnectionSettings(connection, saved);
         else {
             setSettingsOrigin({ resourceId: saved.id, revision: saved.revision });
@@ -461,17 +472,41 @@ export const IdentityConnectionDetailContent = React.memo(function IdentityConne
         try {
             if (signedProvider && settings.kind === 'oidc') {
                 const submittedRules = oidcSettings;
-                const result = await providerClient.execute('identity.providers.update', {
+                const signal = readLifetime.current?.signal;
+                if (!signal || signal.aborted) return;
+                const config = { ...signedProvider.config, allow: oidcAllowFromConnectionSettings(settings) };
+                let clientSecret: string | undefined;
+                if (!sameOidcBrokerSignInBinding(config, signedProvider.config)) {
+                    const entered = await Modal.prompt(
+                        t('identityAdministration.clientSecret'),
+                        [
+                            t('identityAdministration.issuer'), signedProvider.config.issuer,
+                            t('identityAdministration.clientId'), signedProvider.config.clientId,
+                        ].join('\n'),
+                        { inputType: 'secure-text', confirmText: t('common.save') },
+                    );
+                    if (entered === null || signal.aborted) return;
+                    if (!entered) {
+                        reportActionFailure('identity_provider_credential_required');
+                        return;
+                    }
+                    clientSecret = entered;
+                }
+                const result = await providerClient.execute(MANAGED_IDENTITY_PROVIDER_UPDATE_ACTION_ID_V1, {
                     id: signedProvider.id,
                     owner: signedProvider.owner,
                     expectedRevision: settingsOrigin?.resourceId === signedProvider.id
                         ? settingsOrigin.revision : signedProvider.revision,
-                    config: { ...signedProvider.config, allow: oidcAllowFromConnectionSettings(settings) },
+                    config,
+                    ...(clientSecret === undefined ? {} : { clientSecret }),
                 }, {
+                    signal,
+                    currentProvider: signedProvider,
                     onApprovalPending: props.requestApproval,
                     onApprovalSucceeded: (saved) => acknowledgeProviderSettings(saved, submittedRules),
                     onApprovalFailed: reportActionFailure,
                 });
+                if (signal.aborted) return;
                 if (result.kind === 'succeeded') acknowledgeProviderSettings(result.value, submittedRules);
                 if (result.kind === 'failed') {
                     reportActionFailure(result.failure.code);
@@ -848,6 +883,13 @@ export const IdentityConnectionDetailContent = React.memo(function IdentityConne
             <SettingRow setting={TEAM_CONNECTION_SETTINGS.settings.groupsAny} subtitle={t('identityAdministration.allowRulesHint')} accessoryLayout="stacked" showChevron={false} rightElement={<FieldTextInput testID="identity-settings-groups-any" accessibilityLabel={t('identityAdministration.groupsAny')} value={oidcSettings.groupsAny} editable={settingsEditable} multiline onChangeText={(value) => editOidcSettings({ groupsAny: value })} />} />
             <SettingRow setting={TEAM_CONNECTION_SETTINGS.settings.groupsAll} subtitle={t('identityAdministration.allowRulesHint')} accessoryLayout="stacked" showChevron={false} rightElement={<FieldTextInput testID="identity-settings-groups-all" accessibilityLabel={t('identityAdministration.groupsAll')} value={oidcSettings.groupsAll} editable={settingsEditable} multiline onChangeText={(value) => editOidcSettings({ groupsAll: value })} />} />
             {can('teams.identity.connections.settings.update') ? <SettingRow setting={TEAM_CONNECTION_SETTINGS.settings.save} testID="identity-settings-save" loading={pending === 'settings'} disabled={mutationBusy || !settingsEditable || settingsConflict || !settingsDirty || !props.mutationsAvailable} onPress={() => void saveSettings()} showChevron={false} /> : null}
+            {withdrawalWarningProvider === signedProvider?.id ? <SurfaceStateCard
+                testID="identity-provider-withdrawal-warning"
+                kind="warning"
+                size="line"
+                title={t('identityAdministration.oidcPreviousCredentialWithdrawalUnconfirmed')}
+                accessibilitySemantics="alert"
+            /> : null}
         </ItemGroup> : null}
         {connection.settings.kind === 'github_app_identity' ? <ItemGroup title={t('teams.authentication.detail.configuration')}>
             <SettingRow setting={TEAM_CONNECTION_SETTINGS.settings.organization} accessoryLayout="adaptive" showChevron={false} rightElement={<FieldTextInput testID="identity-settings-organization" accessibilityLabel={t('teams.authentication.detail.organization')} value={organizationLogin} editable={settingsEditable} autoCapitalize="none" onChangeText={editOrganizationLogin} />} />

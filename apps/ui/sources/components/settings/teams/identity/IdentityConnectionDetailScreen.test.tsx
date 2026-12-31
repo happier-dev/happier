@@ -2,6 +2,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TeamIdentityConnectionV1 } from '@happier-dev/protocol/teams';
+import { HOME_BROKER_ENTRIES_PATH_V1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { HomeIdentityConnectionV1Schema, HomeIdentityConnectionListResultV1Schema } from '@happier-dev/protocol/home';
 import { TeamIdentityConnectionListResultV1Schema, TeamGroupsPageV1Schema } from '@happier-dev/protocol/teams';
 import { homeDomainActionTransportV1, homeDomainActionOutputSchemaV1, type HomeDomainActionIdV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
@@ -132,7 +133,7 @@ describe('IdentityConnectionDetailScreen test return', () => {
         expect(screen.findByTestId('identity-connection-sign-in')).toBeNull();
     });
 
-    it('shows signed Team rules and keeps both resources unchanged when a rule change requires the secret', async () => {
+    it('keeps edited Team rules on secret prompt cancellation and when the device cannot sign', async () => {
         const owner = { kind: 'team' as const, teamId: 'team-1' };
         const fixture = managedIdentityProviderFixture({ owner });
         if (fixture.kind !== 'oidc') throw new Error('Expected the Team OpenID fixture');
@@ -149,31 +150,50 @@ describe('IdentityConnectionDetailScreen test return', () => {
         const provider = {
             ...fixture, revision: 6, config: { ...fixture.config, allow },
             brokerCredential: {
-                v: 1, homeId: 'home-id', brokerId: 'private-id', owner, entryDigest: digest,
+                v: 1 as const, homeId: 'home-id', brokerId: 'private-id', owner, entryDigest: digest,
                 permission: { permissionId: '2ea589ea-5c45-47c7-ab55-22107e42d441', permissionDigest: digest },
                 callbackUrl: 'https://private.example/v1/broker/oauth/callback',
-                returnUrl: 'https://home.example/oauth/' + fixture.id + '/callback',
+                returnUrl: 'https://identity-home.example/oauth/' + fixture.id + '/callback',
             },
         };
         answer('identity.providers.list', { items: [provider], unreadableCount: 0 });
         const providerUpdate = path('identity.providers.update');
-        harness.answer(serverId, providerUpdate, { status: 409, body: { error: 'identity_provider_credential_required' } });
-        const screen = await renderDetail();
-        await waitForHomeGovernance(() => expect(screen.findByTestId('identity-settings-allowed-domains')?.props.value).toBe('example.test'));
-        expect(screen.findByTestId('identity-settings-allowed-users')?.props.value).toBe('member');
-        expect(screen.findByTestId('identity-settings-groups-any')?.props.value).toBe('platform');
-        expect(screen.findByTestId('identity-settings-groups-all')?.props.value).toBe('employees');
-        await act(async () => screen.changeTextByTestId('identity-settings-allowed-domains', 'other.test'));
-        await screen.pressByTestIdAsync('identity-settings-save');
-        expect(harness.requestsFor(providerUpdate).map(request => request.input)).toEqual([
-            { id: provider.id, owner, expectedRevision: provider.revision, config: { ...provider.config, allow: { ...allow, emailDomains: ['other.test'] } } },
-        ]);
-        expect(harness.requestsFor(updatePath)).toHaveLength(0);
-        await waitForHomeGovernance(() => {
-            expect(screen.findByTestId('identity-connection-failure')).not.toBeNull();
-            expect(screen.getTextContent()).toContain(t('identityAdministration.secretRequired'));
-        });
-        expect(screen.findByTestId('identity-settings-allowed-domains')?.props.value).toBe('other.test');
+        const secret = 'issuer-fixture-reentered-secret';
+        vi.mocked(Modal.prompt).mockReset().mockResolvedValueOnce(null).mockResolvedValueOnce(secret);
+        try {
+            const screen = await renderDetail();
+            await waitForHomeGovernance(() => expect(screen.findByTestId('identity-settings-allowed-domains')?.props.value).toBe('example.test'));
+            expect(screen.findByTestId('identity-settings-allowed-users')?.props.value).toBe('member');
+            expect(screen.findByTestId('identity-settings-groups-any')?.props.value).toBe('platform');
+            expect(screen.findByTestId('identity-settings-groups-all')?.props.value).toBe('employees');
+            await act(async () => screen.changeTextByTestId('identity-settings-allowed-domains', 'other.test'));
+            await screen.pressByTestIdAsync('identity-settings-save');
+            expect(Modal.prompt).toHaveBeenCalledWith(t('identityAdministration.clientSecret'),
+                expect.stringContaining(provider.config.issuer), expect.objectContaining({ inputType: 'secure-text' }));
+            expect(vi.mocked(Modal.prompt).mock.calls[0]?.[1]).toContain(provider.config.clientId);
+            expect(harness.requestsFor(providerUpdate)).toHaveLength(0);
+            expect(harness.requestsFor(HOME_BROKER_ENTRIES_PATH_V1)).toHaveLength(0);
+            expect(screen.findByTestId('identity-settings-allowed-domains')?.props.value).toBe('other.test');
+            expect(screen.findByTestId('identity-settings-save')?.props.disabled).toBe(false);
+
+            await harness.requireUiApproval(serverId, 'identity.providers.update');
+            vi.mocked(Modal.confirm).mockClear();
+            await screen.pressByTestIdAsync('identity-settings-save');
+            await waitForHomeGovernance(() => {
+                expect(screen.findByTestId('identity-connection-failure')).not.toBeNull();
+                expect(screen.getTextContent()).toContain(t('identityAdministration.errorKeysOtherDevice'));
+            });
+            expect(Modal.confirm).toHaveBeenCalledOnce();
+            expect(harness.artifacts(serverId).list()).toHaveLength(0);
+            expect(screen.findByTestId('identity-provider-withdrawal-warning')).toBeNull();
+            expect(screen.findByTestId('identity-settings-allowed-domains')?.props.value).toBe('other.test');
+            expect(screen.findByTestId('identity-settings-save')?.props.disabled).toBe(false);
+            expect(harness.requestsFor(updatePath)).toHaveLength(0);
+            expect(harness.requestsFor(providerUpdate)).toHaveLength(0);
+            expect(harness.requestsFor(HOME_BROKER_ENTRIES_PATH_V1)).toHaveLength(0);
+        } finally {
+            vi.mocked(Modal.prompt).mockReset();
+        }
     });
 
     it('keeps both saved OIDC group lists when editing an allowed user', async () => {

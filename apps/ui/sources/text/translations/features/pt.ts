@@ -11948,6 +11948,7 @@ const githubAccessWords: Pick<Readonly<Record<IdentityAdministrationLanguage, Gi
     } };
 
 const oidcEditorWords: Pick<Readonly<Record<IdentityAdministrationLanguage, OidcEditorWords>>, "pt"> = { pt: {
+        oidcPreviousCredentialWithdrawalUnconfirmed: 'Provedor salvo. A credencial anterior ainda pode funcionar. Revogue-a no seu provedor de identidade.',
         clientAuthenticationMethod: 'Autenticação do cliente', clientSecretPost: 'Corpo POST', clientSecretBasic: 'HTTP Basic', storeRefreshToken: 'Guardar token de renovação', buttonColor: 'Cor do botão de início de sessão', iconHint: 'Ícone de início de sessão',
         allowRulesHint: 'Introduz um valor por linha. Deixa em branco para não restringir.', brandingHint: 'Deixa em branco para usar o aspeto de início de sessão predefinido.', invalidScopes: 'Inclui openid nos âmbitos pedidos.', refreshFailed: 'Não foi possível atualizar esta ligação', refreshFailedHint: 'As tuas alterações foram mantidas. Tenta novamente para verificar alterações no Home.',
         oidcValidationUnavailable: "Este provedor de login não está disponível para validação.",

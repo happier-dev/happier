@@ -1,3 +1,4 @@
+import { sameStrictJsonValue } from '../json/sameStrictJsonValue.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { formatQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -27,4 +28,8 @@ export type OidcBrokerSignInBindingV1 = z.output<typeof OidcBrokerSignInBindingV
 export function projectOidcBrokerSignInBinding(config: OidcBrokerSignInBindingV1): OidcBrokerSignInBindingV1 {
     const { issuer, clientId, clientAuthenticationMethod, scopes, httpTimeoutSeconds, claims, allow, fetchUserInfo } = config;
     return { issuer, clientId, clientAuthenticationMethod, scopes, httpTimeoutSeconds, claims, allow: normalizeOidcAllowRules(allow), fetchUserInfo };
+}
+
+export function sameOidcBrokerSignInBinding(a: OidcBrokerSignInBindingV1, b: OidcBrokerSignInBindingV1): boolean {
+    return sameStrictJsonValue(projectOidcBrokerSignInBinding(a), projectOidcBrokerSignInBinding(b));
 }

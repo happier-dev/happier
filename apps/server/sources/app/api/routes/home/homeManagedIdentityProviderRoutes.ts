@@ -1,4 +1,4 @@
-import { ManagedIdentityProviderCreateInputV1Schema, ManagedIdentityProviderErrorV1Schema, ManagedIdentityProviderLifecycleInputV1Schema, ManagedIdentityProviderRemovePreflightInputV1Schema, ManagedIdentityProviderRemovePreflightResultV1Schema, ManagedIdentityProviderRemoveResultV1Schema, ManagedIdentityProviderSecretReplaceInputV1Schema, ManagedIdentityProviderTestConsumeInputV1Schema, ManagedIdentityProviderTestConsumeResultV1Schema, ManagedIdentityProviderTestStartInputV1Schema, ManagedIdentityProviderTestStartResultV1Schema, ManagedIdentityProvidersListInputV1Schema, ManagedIdentityProvidersListResultV1Schema, ManagedIdentityProviderUpdateInputV1Schema, ManagedIdentityProviderV1Schema, ManagedOidcIdentityProviderV1Schema, type ManagedIdentityProviderErrorCodeV1, type ManagedIdentityProviderTeamConsumerV1, type ManagedIdentityProviderV1 } from '@happier-dev/protocol/identity/providers';
+import { ManagedIdentityProviderCreateInputV1Schema, ManagedIdentityProviderErrorV1Schema, ManagedIdentityProviderLifecycleInputV1Schema, ManagedIdentityProviderRemovePreflightInputV1Schema, ManagedIdentityProviderRemovePreflightResultV1Schema, ManagedIdentityProviderRemoveResultV1Schema, ManagedIdentityProviderSecretReplaceInputV1Schema, ManagedIdentityProviderTestConsumeInputV1Schema, ManagedIdentityProviderTestConsumeResultV1Schema, ManagedIdentityProviderTestStartInputV1Schema, ManagedIdentityProviderTestStartResultV1Schema, ManagedIdentityProvidersListInputV1Schema, ManagedIdentityProvidersListResultV1Schema, ManagedIdentityProviderUpdateInputV1Schema, ManagedIdentityProviderUpdateResultV1Schema, ManagedIdentityProviderV1Schema, ManagedOidcIdentityProviderV1Schema, type ManagedIdentityProviderErrorCodeV1, type ManagedIdentityProviderTeamConsumerV1, type ManagedIdentityProviderV1 } from '@happier-dev/protocol/identity/providers';
 import {
     TeamIdentityErrorV1Schema,
     type TeamIdentityErrorCodeV1,
@@ -317,7 +317,7 @@ export function registerHomeManagedIdentityProviderRoutes(app: Fastify): void {
             attachValidation: true,
             schema: {
                 body: ManagedIdentityProviderUpdateInputV1Schema,
-                response: { 200: ManagedOidcIdentityProviderV1Schema, ...ERROR_RESPONSES },
+                response: { 200: ManagedIdentityProviderUpdateResultV1Schema, ...ERROR_RESPONSES },
             },
             config: RATE_LIMIT,
         },
@@ -330,13 +330,20 @@ export function registerHomeManagedIdentityProviderRoutes(app: Fastify): void {
                 expectedRevision: request.body.expectedRevision,
                 ...(request.body.displayName === undefined ? {} : { displayName: request.body.displayName }),
                 ...(request.body.config === undefined ? {} : { config: request.body.config }),
+                ...(request.body.brokerCredential ? {
+                    brokerReplacement: { credential: request.body.brokerCredential, signal: createRequestAbortSignal(reply) },
+                } : {}),
                 ...readTeamOperationAuthenticationFromRequest(request),
             });
             if (result.status !== "applied") {
                 const error = await mutationError(result);
                 return await reply.code(error.status).send(error.body);
             }
-            return await reply.send(await projectOneOidcProvider(result.instance));
+            const provider = await projectOneOidcProvider(result.instance);
+            return await reply.send({
+                ...provider,
+                ...(result.previousCredentialWithdrawal ? { previousCredentialWithdrawal: result.previousCredentialWithdrawal } : {}),
+            });
         },
     );
 

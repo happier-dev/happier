@@ -187,6 +187,7 @@ export type GitHubAccessWords = Readonly<{
 
 
 export type OidcEditorWords = Readonly<{
+    oidcPreviousCredentialWithdrawalUnconfirmed: string;
     clientAuthenticationMethod: string;
     clientSecretPost: string;
     clientSecretBasic: string;
@@ -419,6 +420,7 @@ export const githubAccessWordsEnglish: Pick<Readonly<Record<IdentityAdministrati
 
 
 export const oidcEditorWordsEnglish: Pick<Readonly<Record<IdentityAdministrationLanguage, OidcEditorWords>>, "en"> = { en: {
+        oidcPreviousCredentialWithdrawalUnconfirmed: 'Provider saved. The previous credential may still work. Revoke it at your identity provider.',
         clientAuthenticationMethod: 'Client authentication', clientSecretPost: 'POST body', clientSecretBasic: 'HTTP Basic', storeRefreshToken: 'Store refresh token', buttonColor: 'Sign-in button color', iconHint: 'Sign-in icon',
         allowRulesHint: 'Enter one value per line. Leave blank for no restriction.', brandingHint: 'Leave blank to use the default sign-in appearance.', invalidScopes: 'Include openid in the requested scopes.', refreshFailed: 'Couldn’t refresh this connection', refreshFailedHint: 'Your edits are kept. Retry to check for changes on the Home.',
         oidcValidationUnavailable: "This sign-in provider is unavailable for validation.",

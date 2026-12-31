@@ -1,6 +1,6 @@
 import { isHappierCloudCredentialDeployment, resolveConfiguredPublicServerUrl } from '@/app/serverUrls/effectiveServerUrls';
 import { sameBrokerOwnerV1 } from '@happier-dev/protocol/broker/brokerEntryV1';
-import { projectOidcBrokerSignInBinding, type OidcBrokerCredentialV1 } from '@happier-dev/protocol/identity/oidcBrokerV1';
+import { sameOidcBrokerSignInBinding, type OidcBrokerCredentialV1 } from '@happier-dev/protocol/identity/oidcBrokerV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/sameStrictJsonValue';
 import { oauthCallbackUrl } from '@/app/oauth/oauthCallbackUrl';
 import { randomUUID } from "node:crypto";
@@ -540,7 +540,8 @@ export async function updateIdentityProviderInstanceInTx(tx: Tx, input: Readonly
     expectedRevision: number;
     displayName?: string;
     config?: unknown;
-}>): Promise<InstanceMutationResult | Readonly<{ status: "credential_required" }>> {
+    brokerCredential?: OidcBrokerCredentialV1;
+}>): Promise<(InstanceMutationResult & Readonly<{ previousBrokerCredential?: OidcBrokerCredentialV1 }>) | Readonly<{ status: "credential_required" }>> {
     const recheckAdmission = await acquireIdentityProviderMutationAdmissionInTx(tx,
         { ...input, intent: input.config === undefined ? "content" : "exclusive" });
     const current = await tx.identityProviderInstance.findUnique({ where: { id: input.id }, select: instanceRuntimeSelect });
@@ -549,17 +550,19 @@ export async function updateIdentityProviderInstanceInTx(tx: Tx, input: Readonly
     if (current.revision !== input.expectedRevision) return { status: "revision_conflict", instance: currentView };
     if (!currentView) return { status: "invalid_document" };
 
+    const previous = currentView.config.kind === "oidc" ? currentView.config.brokerCredential : undefined;
+    const replacement = input.brokerCredential;
     let config: IdentityProviderConfig = currentView.config;
     if (input.config !== undefined) {
         const parsed = parseIdentityProviderConfig(currentView.kind, input.config);
         if (!parsed.ok) return { status: "invalid_document" };
         config = parsed.value;
         if (config.kind === "oidc" && config.brokerCredential) return { status: "invalid_document" };
-        if (currentView.config.kind === "oidc" && config.kind === "oidc" && currentView.config.brokerCredential) {
-            if (!sameStrictJsonValue(projectOidcBrokerSignInBinding(config), projectOidcBrokerSignInBinding(currentView.config))) {
+        if (currentView.config.kind === "oidc" && config.kind === "oidc" && previous && !replacement) {
+            if (!sameOidcBrokerSignInBinding(config, currentView.config)) {
                 return { status: "credential_required" };
             }
-            config = { ...config, brokerCredential: currentView.config.brokerCredential };
+            config = { ...config, brokerCredential: previous };
         }
     }
     if (
@@ -568,6 +571,16 @@ export async function updateIdentityProviderInstanceInTx(tx: Tx, input: Readonly
         && config.issuer !== currentView.config.issuer
         && (current.firstEnabledAt !== null || await tx.accountIdentity.count({ where: { provider: current.id } }) > 0)
     ) return { status: "immutable_issuer" };
+
+    if (replacement) {
+        if (input.config === undefined || config.kind !== "oidc" || !previous
+            || !sameBrokerOwnerV1(replacement.owner, previous.owner)
+            || replacement.homeId !== previous.homeId || replacement.brokerId !== previous.brokerId
+            || replacement.returnUrl !== previous.returnUrl || replacement.entryDigest === previous.entryDigest) {
+            return { status: "invalid_document" };
+        }
+        config = { ...config, brokerCredential: replacement };
+    }
 
     const displayName = input.displayName === undefined ? current.displayName : input.displayName.trim();
     if (!displayName || displayName.length > 256) return { status: "invalid_document" };
@@ -594,7 +607,11 @@ export async function updateIdentityProviderInstanceInTx(tx: Tx, input: Readonly
     }
     return updated.count === 0
         ? { status: "revision_conflict", instance: projected }
-        : projected ? { status: "applied", instance: projected } : { status: "invalid_document" };
+        : projected ? {
+            status: "applied",
+            instance: projected,
+            ...(replacement && previous ? { previousBrokerCredential: previous } : {}),
+        } : { status: "invalid_document" };
 }
 
 export async function replaceIdentityProviderSecretsInTx(tx: Tx, input: Readonly<{

@@ -217,6 +217,41 @@ describe('managed provider failures through the real Action client', () => {
         expect(harness.artifacts(serverId).list()).toHaveLength(0);
     });
 
+    it('keeps Team binding and secret edits for retry if the Home Broker signer is unavailable', async () => {
+        const owner = { kind: 'team', teamId: 'team-1' } as const;
+        const entryDigest = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+        const current = ManagedIdentityProviderV1Schema.parse({
+            ...provider(4),
+            owner,
+            brokerCredential: {
+                v: 1, owner, homeId: 'home-id', brokerId: 'private-id', entryDigest,
+                permission: { permissionId: '2ea589ea-5c45-47c7-ab55-22107e42d441', permissionDigest: entryDigest },
+                returnUrl: 'https://identity-home.example/oauth/provider-1/callback',
+                callbackUrl: 'https://private.example/v1/broker/oauth/callback',
+            },
+        });
+        harness.answer(serverId, updatePath, { status: 409, body: { error: 'identity_provider_credential_required' } });
+        const onSaved = vi.fn(() => ({ kind: 'completed' as const }));
+        const screen = await renderScreen(<ManagedOidcProviderEditorContent
+            scope={{ serverId, accountId: 'account-1' }} owner={owner}
+            provider={current} mutationsAvailable onSaved={onSaved}
+        />);
+        const reentered = 'new-issuer-secret';
+        await act(async () => {
+            screen.changeTextByTestId('identity-provider-client-id', 'changed-client');
+            screen.changeTextByTestId('identity-provider-client-secret', reentered);
+        });
+
+        await screen.pressByTestIdAsync('identity-provider-save');
+
+        expect(screen.getTextContent()).toContain('identityAdministration.errorKeysOtherDevice');
+        expect(harness.requestsFor(updatePath)).toHaveLength(0);
+        expect(harness.requestsFor('/v1/identity/providers/secret/replace')).toHaveLength(0);
+        expect(onSaved).not.toHaveBeenCalled();
+        expect(screen.findByTestId('identity-provider-client-id')?.props.value).toBe('changed-client');
+        expect(screen.findByTestId('identity-provider-client-secret')?.props.value).toBe(reentered);
+    });
+
     it('keeps the fields closed while a secret is being replaced and open again after a failure', async () => {
         const held = createDeferred<void>();
         const secretPath = '/v1/identity/providers/secret/replace';

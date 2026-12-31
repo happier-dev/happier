@@ -11987,6 +11987,7 @@ const githubAccessWords: Pick<Readonly<Record<IdentityAdministrationLanguage, Gi
     } };
 
 const oidcEditorWords: Pick<Readonly<Record<IdentityAdministrationLanguage, OidcEditorWords>>, "fr"> = { fr: {
+        oidcPreviousCredentialWithdrawalUnconfirmed: 'Fournisseur enregistré. L’ancien identifiant secret peut encore fonctionner. Révoque-le auprès de ton fournisseur d’identité.',
         clientAuthenticationMethod: 'Authentification du client', clientSecretPost: 'Corps POST', clientSecretBasic: 'HTTP Basic', storeRefreshToken: 'Conserver le jeton de renouvellement', buttonColor: 'Couleur du bouton de connexion', iconHint: 'Icône de connexion',
         allowRulesHint: 'Saisis une valeur par ligne. Laisse vide pour ne pas restreindre.', brandingHint: 'Laisse vide pour utiliser l’apparence de connexion par défaut.', invalidScopes: 'Inclus openid dans les portées demandées.', refreshFailed: 'Impossible d’actualiser cette connexion', refreshFailedHint: 'Tes modifications sont conservées. Réessaie pour vérifier les changements sur le Home.',
         oidcValidationUnavailable: "Ce fournisseur de connexion ne peut pas être vérifié pour le moment.",
