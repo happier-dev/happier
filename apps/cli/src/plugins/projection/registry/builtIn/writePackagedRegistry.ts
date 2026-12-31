@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { resolveBuiltInContributions } from '../resolveBuiltInContributions';
 import { projectPublishedTargetSchemas } from '@happier-dev/cli-common/plugins/registration';
 import { createResolvedContributionRegistry } from '../createResolvedContributionRegistry';
@@ -35,7 +35,10 @@ export function writePackagedRegistry(
     runtimeRoot: string,
     locators = BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS,
 ): void {
-    const bindings = BUNDLED_FIRST_PARTY_AGENT_REGISTRATION_BINDINGS;
+    // The staged package can hold fewer plugins than this checkout.
+    const pluginIds = new Set(locators.map(({ pluginId }) => pluginId));
+    const bindings = BUNDLED_FIRST_PARTY_AGENT_REGISTRATION_BINDINGS
+        .filter(({ identity }) => pluginIds.has(identity.pluginId));
     // A package with a different publication closure keeps the existing live path.
     if (!hasDefaultBundledPluginPublication(runtimeRoot)) return;
     const inputs = readPackagedRegistryInputs(runtimeRoot, locators, bindings);
@@ -57,6 +60,7 @@ export function writePackagedRegistry(
         offset += length + 1;
         return range;
     });
+    mkdirSync(dirname(path), { recursive: true });
     writeFileSync(join(runtimeRoot, PACKAGED_REGISTRY_FIELDS_PATH), graph.deferred.join('\n'));
     writeFileSync(path, JSON.stringify([inputs, {
         ...packRegistryRows(graph), fieldRanges,

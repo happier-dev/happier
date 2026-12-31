@@ -356,12 +356,13 @@ async function installCanonicalProjectionGenerator(root: string): Promise<string
     const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
     await writeFixtureFile(manifestPath, JSON.stringify({ ...manifest, type: 'module' }));
   }
-  // Only the private input root is supplied here; projection logic stays real. The loader finds a
-  // package's import aliases from its start file, and this one lies outside the repository.
+  // Source projection uses the fixture root. Packaged projection receives its staging root from
+  // the payload builder. The loader uses the CLI config to resolve imports from this fixture.
   vi.stubEnv('TSX_TSCONFIG_PATH', join(sourceRoot, 'apps/cli/tsconfig.runtime.json'));
   await writeFixtureFile(join(root, 'apps/cli/scripts/build-owned/generateBundledPluginEntries.ts'),
     `import { main } from ${JSON.stringify(pathToFileURL(join(sourceRoot, 'apps/cli/scripts/build-owned/generateBundledPluginEntries.ts')).href)};
-await main(['--root', ${JSON.stringify(root)}, ...process.argv.slice(2)]);`);
+const args = process.argv.slice(2);
+await main(args[0] === '--packaged-registry-root' ? args : ['--root', ${JSON.stringify(root)}, ...args]);`);
   return sourceRoot;
 }
 
