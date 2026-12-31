@@ -504,6 +504,11 @@ async function reconcileTeamSubscription(
         const applied = await applyProjection(async (tx, current) =>
             endTeamPlanInTx(tx, teamId, await readTransactionDatabaseTime(tx), endedAt, current));
         if (applied === "subscription_changed") return await reconcileTeamSubscription(teamId, input, listOrders);
+        const pendingConfirmation = await db.teamSeatRequest.findFirst({
+            where: { teamId, status: "pending_confirmation" },
+            orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+        });
+        if (pendingConfirmation) await returnTeamSeatRequestToApproval(pendingConfirmation, "active_team_subscription_required");
         return;
     }
 

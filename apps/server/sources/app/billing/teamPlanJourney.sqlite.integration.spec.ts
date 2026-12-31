@@ -1551,6 +1551,31 @@ describe("A Team's plan from purchase to repurchase (database integration)", () 
         expect(await readSeats(teamId, owner)).toMatchObject(waiting);
     });
 
+    it("returns pending confirmation to the owner after an ended plan lookup retry and duplicate event", async () => {
+        const [owner, joining] = await Promise.all([createAccount(), createAccount()]);
+        const teamId = await createTeam("Ended plan confirmation retry", owner, []);
+        await buy(teamId, owner);
+        const request = await requestSeat(teamId, owner, joining);
+        polar.state.unitChangesDown = true;
+        const refused = await approve(teamId, owner, request);
+        expect(refused.statusCode, refused.body).toBe(502);
+        expect(await db.teamSeatRequest.findUniqueOrThrow({ where: { id: request } }))
+            .toMatchObject({ status: "pending_confirmation" });
+
+        const lapsed = polar.live(teamId);
+        lapsed.status = "canceled";
+        lapsed.endedAt = Date.now() - 1000;
+        polar.state.teamListDown = true;
+        await deliver(teamId, "subscription.revoked", 502);
+        polar.state.teamListDown = false;
+        await deliver(teamId, "subscription.revoked");
+        await deliver(teamId, "subscription.revoked");
+
+        expect(await readSeats(teamId, owner)).toMatchObject({
+            pendingRequests: [{ id: request, accountId: joining, status: "pending_approval" }],
+        });
+    });
+
     it("asks again for a seat that was approved on the Team's previous subscription", async () => {
         const owner = await createAccount({}, "earlier-yes-owner@example.test");
         const first = await createAccount({}, "earlier-yes-first@example.test");

@@ -198,7 +198,8 @@ export function registerHomeBillingRoutes(app: Fastify): void {
                 return await reply.code(503).send({ error: 'home_billing_provider_unavailable' as const });
             }
             const polar = createPolarClient(billingConfig.polar);
-            const reconcile = () => reconcileHomePolarBilling(accountId, { billingConfig, env, polar });
+            const reconcile = (markUnverifiedOnProviderError = false) =>
+                reconcileHomePolarBilling(accountId, { billingConfig, env, polar }, markUnverifiedOnProviderError);
             let subscription: { subscriptionId: string; customerId: string | null };
             let revocationObservedAfterLostReply = false;
             try {
@@ -246,7 +247,7 @@ export function registerHomeBillingRoutes(app: Fastify): void {
                     } },
                 }));
             }
-            const providerRecoveryNeeded = await reconcile();
+            const providerRecoveryNeeded = await reconcile(true);
             return await reply.send({ kind: 'polar' as const, subscriptionId: subscription.subscriptionId, providerRecoveryNeeded, refund });
         }
         return await reply.send(outcome.result);
@@ -313,7 +314,7 @@ export function registerHomeBillingRoutes(app: Fastify): void {
             if (mutation.status !== 'changed' && mutation.status !== 'unchanged') {
                 return await reply.code(409).send({ error: 'home_billing_provider_managed' as const });
             }
-            const providerRecoveryNeeded = await reconcile();
+            const providerRecoveryNeeded = await reconcile(true);
             await inTx((tx) => recordHomeAdministrationEventInTx(tx, {
                 actor: { kind: 'account', accountId: request.userId },
                 target: { kind: 'account', id: accountId },
