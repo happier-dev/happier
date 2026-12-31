@@ -118,9 +118,9 @@ export async function readHostedVersionClosesInTx(tx: Tx,
 }
 
 export function hasHostedVersionComparisonFilter({ goal, furtherGoals, limits }:
-    Pick<VersionComparisonInputV1, 'goal' | 'furtherGoals' | 'limits'>): boolean {
-    return Boolean(goal.step?.propertyFilter) || furtherGoals.some(measure => measure.step?.propertyFilter)
-        || limits.some(({ measure }) => measure.step?.propertyFilter);
+    Partial<Pick<VersionComparisonInputV1, 'goal' | 'furtherGoals' | 'limits'>>): boolean {
+    return Boolean(goal?.step?.propertyFilter || furtherGoals?.some(measure => measure.step?.propertyFilter)
+        || limits?.some(({ measure }) => measure.step?.propertyFilter));
 }
 
 /** Withdraw authored query operands under the same Account fence as the mode change. */
@@ -154,7 +154,7 @@ export async function withdrawAccountFilteredVersionClosesInTx(tx: Tx, accountId
         });
         for (const { id, environmentId, key, countedPlan, steps: storedSteps } of rows) {
             const steps = storedSteps === null ? undefined : DeploymentVersionStoredStepsV1Schema.parse(storedSteps);
-            if (steps && (steps.advance === 'automatic' || steps.guards?.length)) {
+            if (steps && hasHostedVersionComparisonFilter({ limits: steps.guards ?? [] })) {
                 const look = steps.look;
                 const address = look && { environmentId, key, allocationRevision: look.publishedRevision };
                 if (ownedIds.has(environmentId) || steps.requesterAccountId === accountId

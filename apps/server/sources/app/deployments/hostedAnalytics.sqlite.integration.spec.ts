@@ -17,10 +17,10 @@ import {
     HostedAnalyticsExportResultV1Schema, HostedAnalyticsQueryInputV1Schema, HostedAnalyticsQueryResultV1Schema,
 } from '@happier-dev/protocol/deployments/hostedAnalyticsQueryV1';
 import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
-import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { sealSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
+import { openSessionDataKeyBundleV0, sealSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import { buildAccountStoredContentCompatibilitySocketAuthV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION, CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
@@ -446,13 +446,22 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         return db.hostedUsageBucket.findFirst({ where: { ownerKind: 'account', ownerId: f.ownerId, metric: 'analytics_events' } });
     }
 
-    it.each(['restore', 'restore Off', 'uncertain', 'automatic', 'automatic guarded with one failed display', 'gap', 'stale', 'stop', 'turn off', 'delete', 'encrypt', 'guard at final share'] as const)('settles a %s rollout through Home and the SQLite collector', async scenario => {
+    it.each(['restore', 'restore Off', 'uncertain', 'automatic', 'automatic guarded with one failed display', 'gap', 'stale', 'stop', 'turn off', 'delete', 'encrypt', 'guard at final share',
+        'encrypted automatic guard', 'encrypted filtered guard'] as const)('settles a %s rollout through Home and the SQLite collector', async scenario => {
         vi.stubEnv('HAPPIER_FEATURE_AUTOMATIONS__ENABLED', '1');
         vi.stubEnv('HAPPIER_FEATURE_WORKFLOWS__ENABLED', '1');
         const config = JSON.parse(env.HAPPIER_PLANS__CONFIG);
         config.plans[0].limits.hostedAnalyticsEventsPerMonth = 3000;
         vi.stubEnv('HAPPIER_PLANS__CONFIG', JSON.stringify(config));
-        const f = await fixture(scenario !== 'delete');
+        const encryptedAutomatic = scenario === 'encrypted automatic guard';
+        const encryptedFiltered = scenario === 'encrypted filtered guard';
+        const keys = encryptedAutomatic || encryptedFiltered ? tweetnacl.box.keyPair() : null;
+        const encryptedOwner = keys ? await db.account.create({ data: {
+            encryptionMode: 'e2ee', plan: 'pro', ...createSignedAccountContentBinding(keys.publicKey),
+        } }) : null;
+        const f = await fixture(scenario !== 'delete', encryptedOwner?.id);
+        if (encryptedAutomatic) vi.stubEnv('HAPPIER_TELEMETRY_ANALYTICS_NO_ORIGIN_IP_BURST', '300');
+        const captureHeaders: Record<string, string> = encryptedAutomatic ? {} : { origin };
         const other = await db.account.create({ data: { encryptionMode: 'plain', plan: 'pro' } });
         const otherToken = await createAccountTokenForTests(other.id, { kind: 'account', authority: 'present_user' });
         const saver = scenario === 'restore' ? other.id : f.ownerId;
@@ -490,14 +499,14 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         const rollout = (percent: number, versionId = 'new') => ({ id: 'rollout', kind: 'share', off: false, percent, versionId });
         const originalRule = scenario === 'restore Off' ? { ...rollout(30, 'old'), off: true } : rollout(30, 'old');
         const base = `/v1/deployments/environments/${f.environmentId}/versions`;
-        const write = (leaf: string, input: object, bearer = f.token) => app.inject({ method: 'POST', url: `${base}/${leaf}`,
-            headers: { authorization: `Bearer ${bearer}` }, payload: { serverId, environmentId: f.environmentId, key, ...input } });
-        const list = async (includeStepGuards: boolean) => {
+        const write = (leaf: string, input: object, bearer = f.token, flagKey = key) => app.inject({ method: 'POST', url: `${base}/${leaf}`,
+            headers: { authorization: `Bearer ${bearer}` }, payload: { serverId, environmentId: f.environmentId, key: flagKey, ...input } });
+        const list = async (includeStepGuards: boolean, flagKey = key) => {
             const response = await app.inject({ method: 'POST', url: '/v1/deployments/versions/list', headers: { authorization: `Bearer ${f.token}` },
                 payload: { serverId, projectSourceId: f.sourceId, includeSteps: true, ...(includeStepGuards ? { includeStepGuards: true } : {}) } });
             expect(response.statusCode, response.body).toBe(200);
             for (const item of DeploymentVersionListResultV1Schema.parse(response.json()).items) {
-                if (item.mayChange && item.key === key) return item;
+                if (item.mayChange && item.key === flagKey) return item;
             }
             return undefined;
         };
@@ -555,18 +564,24 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                 expect(await db.session.findUnique({ where: { id: born.json().session.id }, select: { accountId: true } }))
                     .toEqual({ accountId: saver });
             }
-            const created = await write('save', { expectedRevision: null, serving: {
+            const initialFlag = { expectedRevision: null, serving: {
                 versions: ['old', 'new'].map(id => ({ id, value: scenario === 'gap' && id === 'new' ? { kind: 'branch', name: id } : { kind: 'text', text: id } })),
                 originalVersionId: 'old', rules: [originalRule], allowedOrigins: [],
-            } });
+            } };
+            const created = await write('save', initialFlag);
             expect(created.statusCode, created.body).toBe(200);
-            const automaticGuarded = scenario === 'automatic guarded with one failed display';
+            const automaticGuarded = scenario === 'automatic guarded with one failed display' || encryptedAutomatic;
             const automatic = scenario === 'automatic' || scenario === 'gap' || automaticGuarded;
-            const percents = scenario === 'guard at final share' ? [10] : [10, 50, 100];
+            const percents = scenario === 'guard at final share' ? [10] : encryptedAutomatic ? [10, 50] : [10, 50, 100];
+            const goalEvent = encryptedAutomatic || encryptedFiltered ? 'order_confirmed' : 'failed';
+            const guard = { permittedWorsening: 0, measure: { id: 'errors',
+                direction: encryptedAutomatic || encryptedFiltered ? 'higher' : 'lower',
+                unit: 'share', kind: 'rate', step: { event: goalEvent }, windowMs: hour } };
+            const filteredGuard = { ...guard, measure: { ...guard.measure,
+                step: { ...guard.measure.step, propertyFilter: { key: 'plan', value: 'private-plan-segment' } } } };
             const plan = { expectedRevision: 1, rules: [rollout(10)], steps: { ruleId: 'rollout', versionId: 'new', percents,
                 ...(automatic ? { advance: 'automatic', dueAtMs: startAt + hour } : {}),
-                ...(!automatic || automaticGuarded ? { guards: [{ permittedWorsening: 0,
-                    measure: { id: 'errors', direction: 'lower', unit: 'share', kind: 'rate', step: { event: 'failed' }, windowMs: hour } }] } : {}),
+                ...(!automatic || automaticGuarded ? { guards: [encryptedFiltered ? filteredGuard : guard] } : {}),
             } };
             const outsider = saver === other.id ? await createAccountTokenForTests((await db.account.create({ data: { encryptionMode: 'plain' } })).id,
                 { kind: 'account', authority: 'present_user' }) : otherToken;
@@ -578,6 +593,14 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                 { serverId, environmentId: f.environmentId, key, ...plan });
             const saved = await app.inject({ method: 'POST', url: action.path, payload: action.body as object,
                 headers: { authorization: `Bearer ${saverToken}` } });
+            if (encryptedFiltered) {
+                expect(saved.statusCode, saved.body).toBe(400);
+                expect(saved.json()).toEqual({ ok: false, error: 'counted_filter_requires_plaintext' });
+                expect(await list(true)).toMatchObject({ revision: 1, serving: { rules: [originalRule] } });
+                expect((await list(true))?.steps).toBeUndefined();
+                expect(await runAt(startAt + hour)).toBeUndefined();
+                return;
+            }
             expect(saved.statusCode, saved.body).toBe(200);
             expect((await list(false))?.steps).toEqual({ ruleId: 'rollout', versionId: 'new', percents,
                 advance: 'manual', activeIndex: 0, restore: { kind: originalRule.off ? 'off' : 'share', versionId: 'old', percent: 30 }, hold: null });
@@ -598,14 +621,29 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                         requestKey: randomUUID(), teardownDeploymentIds: [],
                     }))).toMatchObject({ ok: true });
                 } else {
+                    const filteredKey = 'filtered-checkout';
+                    const seeded = await write('save', initialFlag, f.token, filteredKey);
+                    expect(seeded.statusCode, seeded.body).toBe(200);
+                    const armed = await write('set-audience', { ...plan, steps: { ...plan.steps, guards: [filteredGuard] } }, f.token, filteredKey);
+                    expect(armed.statusCode, armed.body).toBe(200);
+                    expect((await list(true, filteredKey))?.steps).toMatchObject({ guards: [filteredGuard], nextLookAtMs: startAt + hour });
                     const account = await db.account.findUniqueOrThrow({ where: { id: f.ownerId } });
                     const { applyAccountEncryptionTransitionInTx } = await import('../encryption/accountEncryptionTransition');
+                    const { verifyAccountContentKeyBindingForAccountPublicKey } = await import('../encryption/accountContentKeyAdmission');
+                    const { publicKey, contentPublicKey, contentPublicKeySig } = createSignedAccountContentBinding();
+                    const binding = verifyAccountContentKeyBindingForAccountPublicKey({
+                        accountPublicKeyHex: publicKey, contentPublicKey, contentPublicKeySignature: contentPublicKeySig,
+                    });
+                    if (!binding) throw new Error('Expected the new Account content key to verify');
                     expect(await inTx(tx => applyAccountEncryptionTransitionInTx(tx, {
-                        accountId: f.ownerId, expectedVersion: account.seq, toMode: 'e2ee', contentKey: { kind: 'preserve' },
-                        accountPublicKeyHex: Buffer.from(tweetnacl.sign.keyPair().publicKey).toString('hex'),
+                        accountId: f.ownerId, expectedVersion: account.seq, toMode: 'e2ee', accountPublicKeyHex: publicKey,
+                        contentKey: { kind: 'migration_replace', binding },
                     }))).toMatchObject({ mode: 'e2ee' });
-                    expect(await db.deploymentVersion.findFirst({ where: { key, environmentId: f.environmentId }, select: { steps: true } }))
-                        .toEqual({ steps: null });
+                    expect((await list(true, filteredKey))?.steps).toBeUndefined();
+                    expect((await list(true))?.steps?.nextLookAtMs).toBe(startAt + hour);
+                    expect(await runAt(startAt + hour)).toMatchObject({ target: { key } });
+                    expect(await runAt(startAt + hour)).toBeUndefined();
+                    return;
                 }
                 expect(await runAt(startAt + hour)).toBeUndefined();
                 return;
@@ -618,21 +656,22 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
             }
             // Send real display and goal events with the same visitor IDs under their actual flag publication.
             vi.setSystemTime(startAt + 1_000);
-            const events = (version: string, total: number, failed: number) => Array.from({ length: total }, (_, index) => {
-                const visitorId = `${version}-${index}`;
-                const context = { kind: 'flag', key, revision: readRevision, version, visitorId };
+            const events = (version: string, total: number, goals: number, revision: number = readRevision) => Array.from({ length: total }, (_, index) => {
+                const visitorId = `${revision}-${version}-${index}`;
+                const context = { kind: 'flag', key, revision, version, visitorId };
                 return [{ id: `${visitorId}-shown`, name: '$version', actorId: visitorId, versionContext: [{ ...context, outcome: 'shown' }] },
-                    ...(index < failed ? [{ id: `${visitorId}-failed`, name: 'failed', actorId: visitorId, versionContext: [{ ...context, outcome: 'assigned' }] }] : [])];
+                    ...(index < goals ? [{ id: `${visitorId}-goal`, name: goalEvent, actorId: visitorId, versionContext: [{ ...context, outcome: 'assigned' }] }] : [])];
             }).flat();
             const failedDisplay = { id: 'new-undisplayed', name: '$version', actorId: 'new-undisplayed',
                 versionContext: [{ kind: 'flag', key, revision: readRevision, version: 'new',
                     visitorId: 'new-undisplayed', outcome: 'couldnt_show' }] };
-            const batch = automaticGuarded ? [...events('old', 100, 80), ...events('new', 80, 0), failedDisplay]
+            const batch = encryptedAutomatic ? [...events('old', 100, 0), ...events('new', 80, 64)]
+                : automaticGuarded ? [...events('old', 100, 80), ...events('new', 80, 0), failedDisplay]
                 : [...events('old', automatic ? 1 : 1310, automatic ? 0 : 6),
                     ...events('new', automatic ? 1 : scenario === 'uncertain' ? 3 : 14, automatic || scenario === 'uncertain' ? 0 : 5)];
             for (let offset = 0; offset < batch.length; offset += limits.batchEvents) {
                 const events = batch.slice(offset, offset + limits.batchEvents);
-                const received = await ingest(f, { origin }, events);
+                const received = await ingest(f, captureHeaders, events);
                 expect(received.statusCode, received.body).toBe(200);
                 expect(received.json().accepted).toBe(events.length);
             }
@@ -694,9 +733,60 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                 expect(written).toEqual(before);
             } else if (automaticGuarded) {
                 expect(flag?.serving?.rules).toEqual([rollout(50)]);
-                expect(flag?.steps).toMatchObject({ advance: 'automatic', dueAtMs: startAt + 2 * hour, nextLookAtMs: startAt + 2 * hour,
+                expect(flag?.steps).toMatchObject({ advance: 'automatic', nextLookAtMs: startAt + 2 * hour,
                     guards: [{ last: null }], hold: null });
+                expect(flag?.steps?.dueAtMs).toBe(encryptedAutomatic ? undefined : startAt + 2 * hour);
                 expect(written).toEqual([before[0]! + 1, before[1]]);
+                if (encryptedAutomatic) {
+                    if (!keys || !flag) throw new Error('Expected the encrypted owner and advanced flag');
+                    vi.setSystemTime(startAt + hour + 1_000);
+                    const worse = [...events('old', 100, 80, flag.revision), ...events('new', 80, 0, flag.revision)];
+                    for (let offset = 0; offset < worse.length; offset += limits.batchEvents) {
+                        const batch = worse.slice(offset, offset + limits.batchEvents);
+                        const received = await ingest(f, captureHeaders, batch);
+                        expect(received.statusCode, received.body).toBe(200);
+                        expect(received.json().accepted).toBe(batch.length);
+                    }
+                    const restored = await runAt(startAt + 2 * hour);
+                    if (!restored) throw new Error('Expected the guard check after advancing');
+                    const reopened = await list(true);
+                    expect(reopened).toMatchObject({ serving: { rules: [rollout(10)] }, steps: {
+                        hold: 'restored', nextLookAtMs: null, guards: [{ last: {
+                            judgment: 'worse', original: { value: 0.8, people: 100 }, challenger: { value: 0, people: 80 },
+                        } }],
+                    } });
+                    const history = await app.inject({ method: 'POST', url: `${base}/history`,
+                        headers: { authorization: `Bearer ${f.token}` }, payload: { serverId, key, includeStepGuards: true } });
+                    expect(history.statusCode, history.body).toBe(200);
+                    expect(history.json().items[0]).toMatchObject({ stepKind: 'stepGuardRestored', guardReading: {
+                        judgment: 'worse', original: { people: 100 }, challenger: { people: 80 },
+                    } });
+                    const notices = await db.artifact.findMany({
+                        where: { accountId: saver, kind: deriveArtifactStoredKindV1({ kind: ACCOUNT_NOTICE_ARTIFACT_KIND_V1 }) },
+                        select: { id: true },
+                    });
+                    expect(notices).toHaveLength(1);
+                    const notice = await app.inject({ method: 'GET', url: `/v1/artifacts/${notices[0]!.id}`,
+                        headers: { authorization: `Bearer ${f.token}`, ...currentAccountStoredContentCompatibilityHeaders } });
+                    expect(notice.statusCode, notice.body).toBe(200);
+                    const stored = notice.json<{ header: string; dataEncryptionKey: string }>();
+                    const dataKey = openEncryptedDataKeyEnvelopeV1({
+                        envelope: decodeBase64(stored.dataEncryptionKey), recipientSecretKeyOrSeed: keys.secretKey,
+                    });
+                    if (!dataKey) throw new Error('Expected the notice key to open for its recipient');
+                    const header = await openSessionDataKeyBundleV0(decodeBase64(stored.header), dataKey);
+                    expect(header).toMatchObject({ status: 'authenticated', value: {
+                        title: 'A step went back because a number got worse',
+                        source: { kind: 'host', topic: 'deployment_version_result', warning: 'stepGuardRestored' },
+                    } });
+                    const settled = await counts();
+                    expect(settled).toEqual([written[0]! + 1, written[1]! + 1]);
+                    await executeHostedDeploymentVersionClose(restored, { workerId, signal: new AbortController().signal });
+                    expect(await runAt(startAt + 3 * hour)).toBeUndefined();
+                    expect(await list(true)).toEqual(reopened);
+                    expect(await counts()).toEqual(settled);
+                    return;
+                }
             } else if (scenario === 'automatic') {
                 expect(flag?.serving?.rules).toEqual([rollout(50)]);
                 expect(flag?.steps).toMatchObject({ advance: 'automatic', dueAtMs: startAt + 2 * hour });

@@ -1549,8 +1549,8 @@ describe('Deployment wording versions through the Home', () => {
                 const result = await app.inject({ method: 'POST', url: bound.path,
                     headers: { authorization: `Bearer ${bearer}` }, payload: bound.body as object });
                 expect(result.statusCode, result.body).toBe(200);
-                const item = DeploymentVersionListResultV1Schema.parse(result.json()).items.find(item => item.key === flagKey);
-                if (!item?.serving) throw new Error('Expected serving');
+                const item = DeploymentVersionListResultV1Schema.parse(result.json()).items.find(item => item.mayChange && item.key === flagKey);
+                if (!item?.mayChange || !item.serving) throw new Error('Expected serving');
                 return item.serving;
             };
             const answer = async (consent: 'allowed' | 'unknown' | 'refused', visitorId?: string, flagKey = key) => {

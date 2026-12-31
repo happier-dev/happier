@@ -347,6 +347,17 @@ export async function changeDeploymentVersionInTx(tx: Tx, actor: string, authent
     let restoredRuleId: string | undefined;
     let preparedContent: PreparedVersionContent | undefined;
     let publicationAccountIds: readonly string[] | undefined;
+    const refuseHostedFilter = async (comparison: Parameters<typeof hasHostedVersionComparisonFilter>[0]) => {
+        if (!hasHostedVersionComparisonFilter(comparison)) return;
+        const { owner, source } = loaded.admission;
+        const accounts = new Set([actor, ...(owner.kind === 'account' ? [owner.accountId] : [])]);
+        publicationAccountIds = await resolveProjectSourceAudienceInTx(tx, [source]);
+        await acquireAccountChangePublicationLocksInTx(tx, [...publicationAccountIds, ...accounts], { intent: 'content' });
+        const modes = await tx.account.findMany({ where: { id: { in: [...accounts] } }, select: { encryptionMode: true } });
+        if (modes.length !== accounts.size || modes.some(account => account.encryptionMode !== 'plain')) {
+            return { ok: false as const, error: 'counted_filter_requires_plaintext' as const };
+        }
+    };
     if (change.kind === 'save') {
         if (previous?.serving != null && !retained.success) return deploymentFailure('deployment_content_unavailable');
         let pageFiles: Parameters<typeof storeDeploymentPageFiles>[1] | undefined;
@@ -407,15 +418,11 @@ export async function changeDeploymentVersionInTx(tx: Tx, actor: string, authent
     if (steps && serving && change.kind === 'setAudience') {
         const protectedStep = steps.advance === 'automatic' || !!steps.guards?.length;
         if (protectedStep && change.input.steps) {
-            const owner = loaded.admission.owner;
-            const accounts = new Set([actor, ...(owner.kind === 'account' ? [owner.accountId] : [])]);
-            publicationAccountIds = await resolveProjectSourceAudienceInTx(tx, [loaded.admission.source]);
-            await acquireAccountChangePublicationLocksInTx(tx, [...publicationAccountIds, ...accounts], { intent: 'content' });
-            const modes = await tx.account.findMany({ where: { id: { in: [...accounts] } }, select: { encryptionMode: true } });
-            if (modes.length !== accounts.size || modes.some(account => account.encryptionMode !== 'plain')
-                || !loaded.row.telemetryEventsEnabled || loaded.row.telemetryMachineId !== null
+            const filterRefusal = await refuseHostedFilter({ limits: steps.guards ?? [] });
+            if (filterRefusal) return filterRefusal;
+            if (!loaded.row.telemetryEventsEnabled || loaded.row.telemetryMachineId !== null
                 || !await isServerFeatureEnabledForHome('workflows', { tx })
-                || !(await admitHostedAnalyticsActivationInTx(tx, owner, process.env)).ok) {
+                || !(await admitHostedAnalyticsActivationInTx(tx, loaded.admission.owner, process.env)).ok) {
                 return { ...deploymentFailure('deployment_conflict'), errorCode: 'deployment_conflict' as const,
                     details: { reason: DEPLOYMENT_VERSION_STEP_CHECK_UNAVAILABLE_REASON_V1 } };
             }
@@ -461,16 +468,8 @@ export async function changeDeploymentVersionInTx(tx: Tx, actor: string, authent
         if (measures.some(({ measure, id }) => measure.id !== id || measure.unit !== deploymentVersionCountedMeasureUnitV1[measure.kind])) {
             return deploymentFailure('deployment_invalid');
         }
-        if (hasHostedVersionComparisonFilter(requested.comparison)) {
-            const owner = loaded.admission.owner;
-            const accounts = new Set([actor, ...(owner.kind === 'account' ? [owner.accountId] : [])]);
-            publicationAccountIds = await resolveProjectSourceAudienceInTx(tx, [loaded.admission.source]);
-            await acquireAccountChangePublicationLocksInTx(tx, [...publicationAccountIds, ...accounts], { intent: 'content' });
-            const modes = await tx.account.findMany({ where: { id: { in: [...accounts] } }, select: { encryptionMode: true } });
-            if (modes.length !== accounts.size || modes.some(account => account.encryptionMode !== 'plain')) {
-                return { ok: false as const, error: 'counted_filter_requires_plaintext' as const };
-            }
-        }
+        const filterRefusal = await refuseHostedFilter(requested.comparison);
+        if (filterRefusal) return filterRefusal;
         if (!loaded.row.telemetryEventsEnabled || loaded.row.telemetryMachineId !== null) {
             return { ok: false as const, error: 'hosted_analytics_not_configured' as const };
         }
