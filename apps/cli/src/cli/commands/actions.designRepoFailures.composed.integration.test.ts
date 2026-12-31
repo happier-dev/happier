@@ -519,6 +519,17 @@ it('preserves repo failures and admits retained Explore and Keep best through pu
             home: { title: 'Copy Design to Home', surfaces: ['cli'], dangerLevel: 'safe', run: async () => null },
             repo: { title: 'Copy Design to repository', surfaces: ['cli'], dangerLevel: 'safe', run: async () => null },
         } });
+        const callerWork = new AbortController();
+        const callerCredentials = credentials(requesterId);
+        // Keep the requester's operation current while the other Account decides in this process.
+        const callerOperation = createInvocationSavedSecretOperationContextV1({
+            credentials: callerCredentials, serverHttpBaseUrl: origin,
+            snapshot: {
+                source: 'network', settings, settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
+                scopeKey: resolveAccountSettingsScopeKey(callerCredentials),
+            },
+            isCurrent: async () => !callerWork.signal.aborted,
+        });
         const callerRuntime = await createAuthoredAdmittedPluginRuntimeFixture({ plugins: [{ manifest: caller.manifest,
             files: { 'daemon.mjs': `export function activate(api) {
                 api.actions.register('read', (input, context) => context.services.actions.execute({ pluginId: '${DESIGN_PLUGIN_ID}', localId: '${DESIGN_ACTION_IDS.read}' }, input));
@@ -528,11 +539,11 @@ it('preserves repo failures and admits retained Explore and Keep best through pu
             pluginIds: [DESIGN_PLUGIN_ID, callerId],
             resolveCurrentMachineId: () => machineId,
             externalActionHomeBinding: { serverId, serverIdentityId: serverId },
-            scopedActionRuntime: { credentials: credentials(requesterId),
-                actionsSettingsProvider: createActionSettingsProvider({ accountSettings: settings }) },
+            scopedActionRuntime: { credentials: callerCredentials,
+                actionsSettingsProvider: createActionSettingsProvider({ accountSettings: settings }),
+                savedSecretOperationContext: callerOperation },
         } });
         onTestFinished(() => callerRuntime.dispose());
-        const callerWork = new AbortController();
         onTestFinished(() => callerWork.abort());
         const pluginInvoke = (localId: string, input: JsonValue) => executeAppliedDaemonPluginActionWithController({
             actionId: buildQualifiedPluginContributionKey({ pluginId: callerId, localId }), input,
