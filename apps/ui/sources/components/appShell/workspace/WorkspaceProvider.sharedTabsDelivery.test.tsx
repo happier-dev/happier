@@ -323,6 +323,120 @@ describe('workspace navigation delivery of shared tab records', () => {
         expect(latest().state.tabs[first]).toMatchObject({ target: shown, pinned: true, preview: false });
     });
 
+    it.each([
+        { name: 'before the shared record arrives', when: 'before' },
+        { name: 'after the shared record arrives', when: 'after' },
+        { name: 'on a different Session from the shared record', when: 'different' },
+        { name: 'in a second pane', when: 'split' },
+    ] as const)('opens a Session $name', async ({ when }) => {
+        const { useNavigateToSession } = await import('@/hooks/session/useNavigateToSession');
+        const home = homes.homeA;
+        const sessionId = 'shared-session';
+        const otherSessionId = 'different-session';
+        homes.setSessions(home, [homes.session({ id: sessionId }), homes.session({ id: otherSessionId })]);
+        route.pathname = '/settings/appearance';
+        const peer = { id: 'peer-project', pinned: false, target: { kind: 'project', params: { workspaceRefId: 'peer-shop' } } };
+        const saved = { id: 'saved-session-tab', pinned: true,
+            target: { kind: 'session', params: { id: sessionId, serverId: home.id } } };
+        const record: SharedWorkspaceTabs = { v: 1, tabsById: { [saved.id]: saved, [peer.id]: peer },
+            order: [peer.id, saved.id], pairs: [] };
+        const key = 'workspace:tabs:v1';
+        const pending = createDeferred<void>();
+        const writes: SharedWorkspaceTabs[] = [];
+        homes.setResponder(async (input, init) => {
+            const path = new URL(String(input)).pathname;
+            if (path === '/v1/kv' && init?.method === 'POST') {
+                const { mutations } = JSON.parse(String(init.body)) as { mutations: { key: string; value: string }[] };
+                const mutation = mutations.find(item => item.key === key);
+                if (!mutation) return null;
+                const envelope = decodeBase64StoredJsonContentEnvelope(mutation.value);
+                if (envelope?.t !== 'plain') throw new Error('Expected the plain Account envelope');
+                writes.push(envelope.v as SharedWorkspaceTabs);
+                return Response.json({ success: true, results: [{ key, version: 9 + writes.length }] });
+            }
+            if (path !== '/v1/kv/bulk') return null;
+            const { keys } = JSON.parse(String(init?.body)) as { keys: string[] };
+            if (!keys.includes(key)) return null;
+            await pending.promise;
+            return Response.json({ values: [{ key, value: encodeBase64StoredJsonContentEnvelope({ t: 'plain', v: record }), version: 9 }] });
+        });
+        let openSession: ReturnType<typeof useNavigateToSession> | undefined;
+        function SessionListOpen() {
+            openSession = useNavigateToSession();
+            return null;
+        }
+        try {
+            await renderScreen(<InjectedAuthProvider credentials={{ token: home.token }}>
+                <WorkspaceProvider enabled={when === 'split'} phone={when !== 'split'} catalog={catalog}>
+                    <NavigationConsumer />
+                    <TabStatusConsumer />
+                    <SessionListOpen />
+                </WorkspaceProvider>
+            </InjectedAuthProvider>);
+            const navigation = () => published.at(-1)!;
+            const focused = () => navigation().state.groups[navigation().state.focusedGroupId];
+            const active = () => navigation().state.tabs[focused().activeTabId];
+            const open = async (id: string) => {
+                await act(async () => { await openSession!(id, { serverId: home.id }); });
+                await vi.waitFor(() => expect(active().target.params.id).toBe(id));
+                return active();
+            };
+            const arrive = async () => {
+                await act(async () => pending.resolve());
+                await vi.waitFor(() => expect(navigation().state.tabs[peer.id]).toBeDefined());
+                await vi.waitFor(() => expect(tabStatuses.at(-1)).toBe('synced'));
+            };
+            await vi.waitFor(() => expect(navigation()?.active).toBe(true));
+            const sessionTabs = () => Object.values(navigation().state.tabs).filter(tab => tab.target.params.id === sessionId);
+            const href = '/session/' + sessionId + '?serverId=' + encodeURIComponent(home.id);
+            if (when === 'different') {
+                const preview = await open(otherSessionId);
+                await arrive();
+                expect(active()).toBe(preview);
+                expect(preview.preview).toBe(true);
+                expect(sessionTabs().map(tab => tab.id)).toEqual([saved.id]);
+                expect(writes).toEqual([]);
+                return;
+            }
+
+            let shown;
+            if (when === 'before') {
+                shown = await open(sessionId);
+                expect(shown.preview).toBe(true);
+                await arrive();
+            } else {
+                await arrive();
+                shown = await open(sessionId);
+                expect(shown.id).toBe(saved.id);
+            }
+            expect(sessionTabs().map(tab => tab.id)).toEqual([shown.id]);
+            expect(active()).toMatchObject({ id: shown.id, target: shown.target, pinned: true, preview: false });
+            expect(focused().tabIds.filter(id => id === peer.id || id === shown.id)).toEqual([peer.id, shown.id]);
+            expect(writes).toEqual([]);
+
+            if (when === 'before') {
+                await act(async () => { expect(navigation().phone?.openHref(href, 'newTab')).toBe(true); });
+                const deliberate = active();
+                expect(deliberate.preview).toBe(false);
+                expect(sessionTabs().map(tab => tab.id)).toEqual([shown.id, deliberate.id]);
+                await vi.waitFor(() => expect(writes).toHaveLength(1), { timeout: 10_000 });
+                expect(writes[0].order).toEqual([peer.id, saved.id, deliberate.id]);
+                expect(writes[0].tabsById[saved.id]).toEqual(saved);
+            } else if (when === 'split') {
+                await act(async () => {
+                    expect(navigation().openHref(href, { mode: 'splitRight',
+                        availableSizePx: 1200, minimumFirstSizePx: 320, minimumSecondSizePx: 320 })).toBe(true);
+                });
+                await vi.waitFor(() => expect(writes).toHaveLength(1), { timeout: 10_000 });
+                expect(Object.values(navigation().state.groups).map(group => navigation().state.tabs[group.activeTabId].target.params.id))
+                    .toEqual([sessionId, sessionId]);
+                expect(sessionTabs()).toHaveLength(2);
+            }
+        } finally {
+            pending.resolve();
+        }
+    });
+
     it('applies pointer and keyboard file-tab drops to the mounted Workspace strips', async () => {
         const { EntityDragDropLayerProvider } = await import('@/components/ui/treeDragDrop/entityDragDropHooks');
         const { createEntityDragDropRuntime } = await import('@/components/ui/treeDragDrop/entityDragDropRuntime');
@@ -443,7 +557,7 @@ describe('workspace navigation delivery of shared tab records', () => {
         expect(latest().state.tabs.preview.preview).toBe(false);
     });
 
-    it('keeps the cold Session cockpit through delayed Account tab restore at 390 px', async () => {
+    it.each(['a cold address', 'a list open'] as const)('keeps the Session cockpit from %s through delayed Account tab restore at 390 px', async entry => {
         const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
         await prepareSessionDraftPersistenceStorage();
         const { DefaultTheme, ThemeProvider } = await import('expo-router/build/react-navigation/native/index');
@@ -454,14 +568,19 @@ describe('workspace navigation delivery of shared tab records', () => {
         await import('@/components/sessions/shell/SessionView');
         const { SessionCockpitChromeRegistryProvider } = await import('@/components/workspaceCockpit/session/SessionCockpitChromeRegistry');
         const { ComposerKeyboardScaffold } = await import('@/components/sessions/keyboardAvoidance/ComposerKeyboardScaffold');
+        const { SessionAuthoringComposer } = await import('@/components/sessions/authoring/SessionAuthoringComposer');
         const { AppPaneProvider } = await import('../panes/AppPaneProvider');
         const { MainAppTabStateProvider } = await import('@/components/navigation/mobile/chrome/MainAppTabStateProvider');
         const { MobileBottomChromeHost } = await import('@/components/navigation/mobile/chrome/MobileBottomChromeHost');
         const sessionId = 'cold-session';
         const home = homes.homeA;
         const credentials = { token: home.token };
-        route.pathname = '/session/' + sessionId;
-        route.params = { id: sessionId, serverId: home.id };
+        if (entry === 'a cold address') {
+            route.pathname = '/session/' + sessionId;
+            route.params = { id: sessionId, serverId: home.id };
+        } else {
+            route.pathname = '/settings/appearance';
+        }
         homes.setSessions(home, [
             homes.session({ id: sessionId, active: true, activeAt: Date.now() }),
             homes.session({ id: 'other-session' }),
@@ -488,11 +607,18 @@ describe('workspace navigation delivery of shared tab records', () => {
             await pending.promise;
             return Response.json({ values: [{ key: 'workspace:tabs:v1', value: encodeBase64StoredJsonContentEnvelope({ t: 'plain', v: record }), version: 1 }] });
         });
+        const { useNavigateToSession } = await import('@/hooks/session/useNavigateToSession');
+        let openSession: ReturnType<typeof useNavigateToSession> | undefined;
+        function SessionListOpen() {
+            openSession = useNavigateToSession();
+            return null;
+        }
         try {
             const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}>
                 <ThemeProvider value={DefaultTheme}><AppPaneProvider><MainAppTabStateProvider><SessionCockpitChromeRegistryProvider>
                     <WorkspaceProvider enabled={false} phone catalog={catalog}>
                         <NavigationConsumer />
+                        <SessionListOpen />
                         <WorkspaceShell catalog={catalog} />
                         <MobileBottomChromeHost />
                     </WorkspaceProvider>
@@ -502,9 +628,12 @@ describe('workspace navigation delivery of shared tab records', () => {
             });
             const latest = () => published.at(-1)!;
             const active = () => latest().state.groups[latest().state.focusedGroupId].activeTabId;
+            await vi.waitFor(() => expect(latest().active).toBe(true));
+            if (entry === 'a list open') {
+                await act(async () => { await openSession!(sessionId, { serverId: home.id }); });
+            }
+            await vi.waitFor(() => expect(latest().state.tabs[active()].target.params.id).toBe(sessionId));
             const first = active();
-            expect(latest().active).toBe(true);
-            expect(latest().state.tabs[first].target.params.id).toBe(sessionId);
             await act(async () => {
                 invokeTestInstanceHandler(screen.findByTestId('split-canvas-host'), 'onLayout', { nativeEvent: { layout: viewport } });
                 invokeTestInstanceHandler(screen.findByTestId('split-canvas-content-slot-' + latest().state.focusedGroupId), 'onLayout', { nativeEvent: { layout: viewport } });
@@ -517,6 +646,15 @@ describe('workspace navigation delivery of shared tab records', () => {
                 expect(matches).toHaveLength(1);
                 return matches[0];
             });
+            const input = () => drawn().findByType(SessionAuthoringComposer);
+            const draft = 'Keep this draft through tab restore';
+            if (entry === 'a list open') {
+                await act(async () => {
+                    invokeTestInstanceHandler(input(), 'onStateChange', { text: draft, selection: { start: draft.length, end: draft.length } });
+                    invokeTestInstanceHandler(input(), 'onChangeText', draft);
+                });
+                expect(input().props.value).toBe(draft);
+            }
             const firstScene = cockpitHostNodes('session-cockpit-scene:chat');
             expect(firstScene).toHaveLength(1);
             // At rest, the footer sits at the bottom of the viewport minus its
@@ -532,6 +670,7 @@ describe('workspace navigation delivery of shared tab records', () => {
             expect(cockpitHostNodes('session-cockpit-scene:chat')[0]).toBe(firstScene[0]);
             expect(cockpitHostNodes('agent-input-composer')[0]).toBe(firstComposer);
             expect(composerTop()).toBe(firstTop);
+            if (entry === 'a list open') expect(input().props.value).toBe(draft);
             expect(latest().state.groups[latest().state.focusedGroupId].tabIds).toEqual([other.id, first]);
             expect(latest().state.tabs[first].pinned).toBe(true);
             expect(latest().state.tabPairs).toEqual([[other.id, first]]);

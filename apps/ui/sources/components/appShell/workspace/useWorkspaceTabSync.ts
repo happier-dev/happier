@@ -144,9 +144,11 @@ export function useWorkspaceTabSync(input: Readonly<{
                 ?? workspaceDestinationAdmissionIdentity(target, latest.current.catalog),
             findRestoreAlias: record => {
                 const { initialTab, local, catalog } = latest.current;
-                if (!initialTab) return undefined;
                 const state = local.getState();
-                const current = readWorkspaceColdPreview(state, initialTab.target, initialTab.id, catalog, scope);
+                const focused = state.tabs[state.groups[state.focusedGroupId].activeTabId];
+                // An ordinary Session open can mount a preview before the shared slot arrives.
+                const current = focused.preview && focused.target.kind === 'session' ? focused
+                    : initialTab && readWorkspaceColdPreview(state, initialTab.target, initialTab.id, catalog, scope);
                 if (!current || record.tabsById[current.id]) return undefined;
                 const restored = findWorkspaceRestoredTab(current.target,
                     record.order.map(id => record.tabsById[id]), catalog, scope);
