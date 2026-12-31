@@ -482,6 +482,9 @@ export const ReviewStartInputFieldsSchema = lazyZodSchema(() => z.looseObject({
       || value.sourceSession || value.outputs?.includes('walkthrough') || value.narrator || (value.then && value.then !== 'report'))) {
       ctx.addIssue({ code: 'custom', path: ['subject'], message: 'A saved Document edition is reviewed on its own.' });
     }
+    if (value.then === 'improve' && reviewExecutableRosterForStartV1(value).length === 0) {
+      ctx.addIssue({ code: 'custom', path: ['then'], message: 'Improve requires a reviewer that runs automatically.' });
+    }
     if (hasConflictingReviewScope(value)) {
       ctx.addIssue({ code: 'custom', path: ['scope'], message: 'Repository reviews cannot be restricted to selected files, a captured comparison or pull request' });
     }

@@ -58,7 +58,7 @@ import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '../notificationConfigurationAc
 import { validateWorkflowDefinition } from '../../workflows/workflowValidationV1.js';
 import { parseWorkflowDocumentYamlIngressV1 } from '../../workflows/workflowDocumentV1.js';
 import { readActionErrorCodeV1 } from '../actionErrorClassV1.js';
-import { materializeWorkflowAcceptedSnapshotV1 } from '../../workflows/materializeWorkflowAcceptedSnapshotV1.js';
+import { bindWorkflowLeafInputsV1, materializeWorkflowAcceptedSnapshotV1 } from '../../workflows/materializeWorkflowAcceptedSnapshotV1.js';
 import { WorkflowActionInputSchemasV1, WorkflowActionOutputSchemasV1, WorkflowRunGetRequestV1Schema, WorkflowRunGetResultV1Schema, WorkflowRunStartRequestV1Schema, WorkflowRunWaitRequestV1Schema, WorkflowRunListRequestV1Schema, WorkflowRunListResultV1Schema, WorkflowRunSummariesRequestV1Schema, projectWorkflowRunMembershipV1 } from '../../workflows/actionsV1.js';
 import { sealWorkflowRunAcceptedEnvelopesV1, projectWorkflowRunDisplaySummaryV1, sealWorkflowRunDisplaySummaryStoredEnvelopeV1, sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, sealWorkflowFinalResultStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '../../workflows/workflowStoredContentV1.js';
 import { WorkflowRunSummaryV1Schema, WorkflowRunInvocationIndexV1Schema, WorkflowProgressEnvelopeV1Schema, WorkflowInvocationFilmV1Schema, type WorkflowRunInvocationIndexV1 } from '../../workflows/workflowProgressV1.js';
@@ -104,6 +104,8 @@ import { createInMemoryReviewRecordPortV1 } from '../../reviews/reviewArtifactV1
 import type { ReviewRoundBindingV1 } from '../../reviews/reviewArtifactV1.js';
 import type { ScmComparisonCaptureOutput } from '../../scm/diffSummary.js';
 import { readReviewStartActionResultV1 } from '../specs/executionRunCompletion.js';
+import { REVIEW_HUMAN_ACTION_IDS_V1 } from '../actionIdsReviewHumanV1.js';
+import { ReviewHumanActionStateV1Schema, ReviewReviewersSetInputV1Schema } from '../../reviews/reviewHumanV1.js';
 import { EXECUTION_RUN_START_ACTION_ID_V1 } from '../actionIds.js';
 
 import { createActionAutomationPortV1 } from './actionAutomationAdmission.js';
@@ -1850,7 +1852,7 @@ describe('shared Account workflow run owner', () => {
     });
   });
 
-  it.each(['typed', 'typed_wrong_session', 'builtin', 'converge', 'converge_explicit_steps', 'literal', 'builtin_wrong_session', 'root_wrong_session',
+  it.each(['typed', 'typed_wrong_session', 'builtin', 'converge', 'converge_explicit_steps', 'converge_people_only_improve', 'literal', 'builtin_wrong_session', 'root_wrong_session',
     'literal_transcript', 'literal_transcript_source_only', 'literal_transcript_foreign_session', 'literal_transcript_foreign_home',
     'literal_source_without_transcript'] as const)(
     'retains the accepted Review Session scope in its child Workflow: %s', async scenario => {
@@ -1867,6 +1869,7 @@ describe('shared Account workflow run owner', () => {
         } } : {}) };
       const typed = scenario.startsWith('typed');
       const converge = scenario.startsWith('converge');
+      const peopleOnlyImprove = scenario === 'converge_people_only_improve';
       const reviewed = { ...address, sessionId: 'reviewed-source' };
       const steps = [{ kind: 'review' as const, reviewers: [reviewer], instructions: selection.instructions }];
       const builtin = !typed && !scenario.startsWith('literal');
@@ -1919,7 +1922,9 @@ describe('shared Account workflow run owner', () => {
       const rootInput = WorkflowRunStartRequestV1Schema.parse({ runId,
         source: builtin ? { kind: 'catalog', workflow: converge ? 'builtin:review-and-converge' : 'builtin:repository-review' }
           : { kind: 'inline', definition: authored },
-        inputs: converge ? { reviewSession: reviewed, reviewers: [reviewer], focus: selection.instructions,
+        inputs: converge ? { reviewSession: reviewed,
+          reviewers: peopleOnlyImprove ? [{ kind: 'person', principal: { kind: 'account', accountId: 'reviewer' }, required: true }] : [reviewer],
+          focus: selection.instructions, ...(peopleOnlyImprove ? { then: 'improve', automaticFixRounds: 2 } : {}),
           ...(scenario === 'converge_explicit_steps' ? { steps } : {}) }
           : builtin ? { cwd: selection.cwd, reviewers: selection.reviewers, instructions: selection.instructions }
             : typed ? { reviewSession: address } : {},
@@ -1950,7 +1955,7 @@ describe('shared Account workflow run owner', () => {
       };
       const accepted = open(runId, snapshot);
       const explicitSteps = scenario === 'converge_explicit_steps';
-      if (converge) {
+      if (converge && !peopleOnlyImprove) {
         expect(accepted.materializedLeaves.find(leaf => leaf.blockId === (explicitSteps ? 'review-steps' : 'review')))
           .toMatchObject({ sessionAuthorityBindings: expect.arrayContaining([
             { targets: [{ address, machineId: 'machine-a' }] },
@@ -1976,6 +1981,24 @@ describe('shared Account workflow run owner', () => {
       const scopeReads: string[] = [];
       const transcriptReads: string[] = [];
       const executor = createActionExecutor({ resolveAgentStartContext, reviewRecords: () => records,
+        ...(peopleOnlyImprove ? {
+          scmActionExecute: async () => {
+            const source = { kind: 'workingTree', area: 'pending' } as const;
+            const sourceKey = 'c'.repeat(64);
+            return { success: true, comparison: { id: sourceKey, source, repository: { rootPath: '/repo' },
+              endpoints: { before: '1'.repeat(40), after: '2'.repeat(40) }, inventory: { state: 'complete',
+                files: [{ path: 'a.ts', changeKind: 'modified', binary: false, generated: false, lockfile: false,
+                  evidence: { state: 'available', unifiedDiff: '' }, occurrences: [] }], reasons: [] } },
+              metadata: { source, sourceKey } } satisfies ScmComparisonCaptureOutput;
+          },
+          homeDomainAction: async ({ actionId, input }) => {
+            expect(actionId).toBe(REVIEW_HUMAN_ACTION_IDS_V1.setReviewers);
+            const { reviewId, roundOrdinal } = ReviewReviewersSetInputV1Schema.parse(input);
+            return ReviewHumanActionStateV1Schema.parse({ reviewId, roundOrdinal, requests: [], verdicts: [],
+              needsYou: { reviewId, roundOrdinal, reason: 'review_needs_you', needsYou: true, requestedVerdict: true,
+                pendingDecisions: false, canSubmitVerdict: true } });
+          },
+        } satisfies Partial<ActionExecutorDeps> : {}),
         sessionStatusGet: async ({ sessionId }) => ({ session: { id: sessionId, title: 'Reviewer', createdAt: 1, updatedAt: 1,
           active: true, activeAt: 1, encryption: null, path: '/repo', machineId: 'machine-a' } }),
         workflowAction: createWorkflowActionExecutor({ isWorkflowFeatureEnabled: () => true, runs: owner }),
@@ -1990,6 +2013,28 @@ describe('shared Account workflow run owner', () => {
           return { kind: 'unique', address: { ...address, sessionId: sessionId! } };
         },
       });
+      const callerContext: ActionExecutorContext = {
+        surface: 'agent', serverId: 'home', defaultSessionId: 'origin-1', callerPermissionMode: 'yolo',
+        actionRequestId: `${runId}/${invocationId}/0`,
+        actionCaller: { kind: 'workflowRun', runId, authorization: accepted.authorization }, externalActionTarget: machineTarget,
+      };
+      if (peopleOnlyImprove) {
+        const composition = accepted.authoredDefinition.blocks.find(block => block.id === 'review-composition');
+        if (composition?.kind !== 'if') throw new Error('Review composition is missing');
+        const leaf = composition.otherwise?.find(block => block.id === 'review');
+        if (leaf?.kind !== 'action') throw new Error('Review Action is missing');
+        const admittedLeaf = accepted.materializedLeaves.find(candidate => candidate.blockId === leaf.id);
+        if (admittedLeaf?.kind !== 'action' || !admittedLeaf.actionContract) throw new Error('Review Action contract is missing');
+        const [bound] = bindWorkflowLeafInputsV1(accepted.authoredDefinition, leaf,
+          { inputs: accepted.inputs }, 'run', admittedLeaf.actionContract.inputSchema);
+        const result = await executor.execute('review.start', bound, callerContext);
+        expect(result, JSON.stringify({ result, counts: records.readTransportCounts() })).toMatchObject({
+          ok: false, errorCode: 'invalid_parameters', details: { issues: [expect.objectContaining({ path: ['then'] })] },
+        });
+        expect(records.readTransportCounts().creates).toBe(0);
+        expect(snapshots.size).toBe(1);
+        return;
+      }
       const wrongSelection = scenario.endsWith('wrong_session');
       const result = await executor.execute('review.start', wrongSelection ? { ...selection,
         reviewers: [{ ...reviewer, session: { ...address, sessionId: 'unrelated-session' } }] } : {
@@ -1997,9 +2042,7 @@ describe('shared Account workflow run owner', () => {
             reviewers: selection.reviewers, steps, then: 'report' } : selection),
           ...(scenario === 'literal_transcript_foreign_session' ? { sourceSession: { ...sourceSession, sessionId: 'foreign-session' } } : {}),
           ...(scenario === 'literal_transcript_foreign_home' ? { sourceSession: { ...sourceSession, serverId: 'foreign-home' } } : {}) },
-      { surface: 'agent', serverId: 'home', defaultSessionId: 'origin-1', callerPermissionMode: 'yolo',
-        actionRequestId: `${runId}/${invocationId}/0`,
-        actionCaller: { kind: 'workflowRun', runId, authorization: accepted.authorization }, externalActionTarget: machineTarget });
+      callerContext);
       if (scenario === 'literal_transcript_foreign_session' || scenario === 'literal_transcript_foreign_home') {
         expect(result).toMatchObject({ ok: false, errorCode: 'unsupported_action' });
         expect(transcriptReads).toEqual([]);

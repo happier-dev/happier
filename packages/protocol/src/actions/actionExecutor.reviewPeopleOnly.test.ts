@@ -14,6 +14,46 @@ import { PROMPT_DOC_ARTIFACT_KIND_V2 } from '../artifacts/artifactKindV1.js';
 import { ARTIFACT_GET_ACTION_ID_V1 } from '../artifacts/artifactActionIdsV1.js';
 
 describe('person-only Review admission', () => {
+  it('refuses Improve before creating a Review or requesting a person', async () => {
+    const records = createInMemoryReviewRecordPortV1();
+    const principal = { kind: 'account', accountId: 'reviewer' } as const;
+    const source = { kind: 'workingTree', area: 'pending' } as const;
+    const comparisonId = 'c'.repeat(64);
+    const requests: string[] = [];
+    const executor = createActionExecutor({
+      reviewRecords: () => records,
+      sessionStatusGet: async ({ sessionId }) => ({ session: { id: sessionId, createdAt: 1, updatedAt: 1,
+        active: true, activeAt: 1, encryption: null, path: '/repo', machineId: 'machine-a' } }),
+      scmActionExecute: async () => ({
+        success: true, comparison: { id: comparisonId, source, repository: { rootPath: '/repo' },
+          endpoints: { before: '1'.repeat(40), after: '2'.repeat(40) },
+          inventory: { state: 'complete', files: [{ path: 'a.ts', changeKind: 'modified', binary: false, generated: false,
+            lockfile: false, evidence: { state: 'available', unifiedDiff: '' }, occurrences: [] }], reasons: [] } },
+        metadata: { source, sourceKey: comparisonId },
+      }),
+      homeDomainAction: async ({ actionId, input }) => {
+        expect(actionId).toBe(REVIEW_HUMAN_ACTION_IDS_V1.setReviewers);
+        const { reviewId, roundOrdinal } = ReviewReviewersSetInputV1Schema.parse(input);
+        requests.push(reviewId);
+        return ReviewHumanActionStateV1Schema.parse({ reviewId, roundOrdinal, requests: [], verdicts: [],
+          needsYou: { reviewId, roundOrdinal, reason: 'review_needs_you', needsYou: true, requestedVerdict: true,
+            pendingDecisions: false, canSubmitVerdict: true } });
+      },
+    });
+
+    const result = await executor.execute('review.start', {
+      sessionId: 'origin', cwd: '/repo', scope: 'changes', instructions: 'Review the changes.',
+      source, reviewers: [{ kind: 'person', principal, required: true }], then: 'improve',
+    }, { surface: 'ui', externalActionTarget: { kind: 'machine', machineId: 'machine-a',
+      project: { machineId: 'machine-a', directory: '/repo' } } });
+
+    expect(result, JSON.stringify({ result, counts: records.readTransportCounts(), requests })).toMatchObject({
+      ok: false, errorCode: 'invalid_parameters', details: { issues: [expect.objectContaining({ path: ['then'] })] },
+    });
+    expect(records.readTransportCounts().creates).toBe(0);
+    expect(requests).toEqual([]);
+  });
+
   it.each([{ comparison: false, unfinished: false }, { comparison: true, unfinished: false },
     { comparison: false, unfinished: true }])('repeats the same person-only Review without a synthetic Run (comparison: $comparison, unfinished: $unfinished)', async ({ comparison, unfinished }) => {
     const records = createInMemoryReviewRecordPortV1();
@@ -43,6 +83,9 @@ describe('person-only Review admission', () => {
     const spec = getActionSpec('review.new_round');
     expect(spec.executionPlacementForInput?.(input)).toBe('account');
     const before = records.readTransportCounts();
+    expect(await executor.execute('review.new_round', { ...input, then: 'improve' }, { surface: 'ui' }))
+      .toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+    expect(records.readTransportCounts()).toEqual(before);
     const result = await executor.execute('review.new_round', input, { surface: 'ui' });
     expect(records.readTransportCounts()).toEqual({ reads: before.reads + 2,
       creates: before.creates, updates: before.updates + 1 });
