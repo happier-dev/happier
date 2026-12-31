@@ -11,7 +11,6 @@ import type { ProfileEnabledById } from '@/sync/domains/profiles/profileEnableme
 import { getPermissionModeLabel } from '@/sync/domains/permissions/permissionModeOptions';
 import { t } from '@/text';
 
-import { StartAsFacts } from './StartAsDetails';
 import {
   START_AS_ICONS,
   type StartAsFact,
@@ -114,16 +113,8 @@ export function useStartAsPresetSource(
         ...(reason ? { unavailable: { reason } } : {}),
         details: {
           ...(profile.description ? { description: profile.description } : {}),
-          sections: isDefault
-            ? []
-            : [
-                {
-                  id: 'sets',
-                  title: t('newSession.startAs.sets'),
-                  content: <StartAsFacts facts={sets} />,
-                },
-              ],
-          setsFactIds: isDefault ? [] : sets.map((fact) => fact.id),
+          sections: [],
+          ...(isDefault ? {} : { startsWith: sets }),
         },
         // The variables a Preset sets are read on its own page, for Happier's own Presets too.
         ...(onEditPreset && (!profile.isBuiltIn || profile.environmentVariables.length > 0)

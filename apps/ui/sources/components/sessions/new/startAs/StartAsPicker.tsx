@@ -392,7 +392,9 @@ export function StartAsPicker(props: StartAsPickerProps) {
             listAccessibilityLabel={t('newSession.wizardSection.startAs')}
             selectedOptionId={selectedKey}
             pagination={props.pagination}
+            rowRules={false}
             {...(sheet ? {
+              inputPlacement: 'searchField' as const,
               onChangeInputValue: trackSearch,
               bodyFooter: chosenRow && !searching ? <StartAsChosenFacts row={chosenRow} /> : undefined,
             } : { detailPane: START_AS_DETAIL_PANE })}

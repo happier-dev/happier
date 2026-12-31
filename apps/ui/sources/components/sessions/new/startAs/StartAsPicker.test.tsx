@@ -113,8 +113,7 @@ function sectionRowIds(
 // One list of what a new session starts as: Recent first, then each owner's rows, with the chosen row's details.
 describe('StartAsPicker', () => {
   it('says where each value of the chosen Preset comes from, a hand choice included, and leaves other rows as they are', async () => {
-    const setsFact = (value: string) => ({ sections: [{ id: 'sets', title: 'Sets', content: <StartAsFacts facts={[{ id: 'permission', label: 'Permission', value }]} /> }],
-      setsFactIds: ['permission'] });
+    const setsFact = (value: string) => ({ sections: [], startsWith: [{ id: 'permission', label: 'Permission', value }] });
     const review = row('preset', 'review', 'Review', { details: setsFact('Read only') });
     const release = row('preset', 'release', 'Release preset', { details: setsFact('Plan') });
     const screen = await renderScreen(<StartAsPicker {...props({
@@ -142,7 +141,9 @@ describe('StartAsPicker', () => {
     })} />);
     await pressRow(other, 'start-as-row:preset:release:details');
     const otherDetails = other.getTextContent(other.findByTestId('start-as-details:preset:release')!);
-    expect(otherDetails).toContain('Plan');
+    // One you only look at is one list too: its own values, then what the composer adds.
+    expect(otherDetails).toMatch(new RegExp(`${t('newSession.startAs.startsWith')}[\\s\\S]*Plan[\\s\\S]*leeroy-mbp`));
+    expect(otherDetails).not.toContain(t('newSession.startAs.fromComposer'));
     expect(otherDetails).not.toContain('Your choice');
     await other.unmount();
   });
@@ -284,7 +285,7 @@ describe('StartAsPicker', () => {
 
   it('on a phone sheet ends the list with what the chosen row starts with, and who is in a chosen Crew under its row', async () => {
     const crew = { ...releaseCrew, details: { sections: [{ id: 'who', title: 'Who’s in it', content: <StartAsFacts facts={[{ id: 'lead', label: 'Lead', value: 'Orchestrator' }]} /> }] } };
-    const own = { ...work, details: { sections: [], setsFactIds: ['permission'] } };
+    const own = { ...work, details: { sections: [], startsWith: [{ id: 'permission', label: 'Permission', value: 'Plan' }] } };
     const p = props({
       presentation: 'sheet', recent: [], selected: { kind: 'crew', id: 'release' },
       sections: [{ id: 'presets', title: 'Presets', source: { status: 'ready', rows: [own] } },

@@ -128,9 +128,9 @@ export function NewSessionStartAsContent(props: Props) {
   const folderName = useStartFolderName(props.serverId, props.folder ?? null);
   const folder = props.folder === undefined ? null : folderName;
   const composerFacts = React.useMemo((): StartAsFact[] => [
+    ...(props.permissionLabel ? [{ id: 'permission', label: t('newSession.startAs.permission'), value: props.permissionLabel }] : []),
     ...(props.machineName ? [{ id: 'machine', label: t('newSession.startAs.machine'), value: props.machineName }] : []),
     ...(folder ? [{ id: 'folder', label: t('newSession.wizardSection.folder'), ...folder }] : []),
-    ...(props.permissionLabel ? [{ id: 'permission', label: t('newSession.startAs.permission'), value: props.permissionLabel }] : []),
   ], [folder, props.machineName, props.permissionLabel]);
 
   const { readStartSetup, machineName } = props;

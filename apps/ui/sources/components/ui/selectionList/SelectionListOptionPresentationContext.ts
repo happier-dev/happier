@@ -69,5 +69,7 @@ export const SelectionListRosterContext = React.createContext(false);
  * operation after its choices (lab story 11, Add an agent). A menu parts every such section by itself.
  */
 export const SelectionListPartedSectionContext = React.createContext<string | null>(null);
+/** Whether two-line rows are parted by the list's rule (`SelectionListProps.rowRules`); off, they part by space alone. */
+export const SelectionListRowRulesContext = React.createContext(true);
 /** The selected check's slot: its glyph and the gap before it (`SelectionListOptionRow`'s accessory with mark). */
 export const SELECTION_LIST_SELECTED_MARK_GAP_PX = 8;

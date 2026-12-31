@@ -43,7 +43,7 @@ import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMe
 import { activateSelectionListRow } from './SelectionListRowActivation';
 import { SelectionListPageTextEdgeContext } from './SelectionListPageTextEdgeContext';
 import { SelectionListActivationCommandContext } from './SelectionListCommandHost';
-import { SELECTION_LIST_SELECTED_MARK_GAP_PX, SelectionListMenuTitleOneLineContext, SelectionListOptionPresentationContext, SelectionListRosterContext, SelectionListSelectedFillContext, SelectionListSelectedMarkContext } from './SelectionListOptionPresentationContext';
+import { SELECTION_LIST_SELECTED_MARK_GAP_PX, SelectionListMenuTitleOneLineContext, SelectionListOptionPresentationContext, SelectionListRosterContext, SelectionListRowRulesContext, SelectionListSelectedFillContext, SelectionListSelectedMarkContext } from './SelectionListOptionPresentationContext';
 import { SelectionListOptionTabBehaviorContext } from './SelectionListOptionTabBehaviorContext';
 import {
   SELECTION_LIST_CARD_ACCESSORY_BOX_PX,
@@ -643,9 +643,9 @@ export const PlanOptionRow = React.memo(function PlanOptionRow(
     ) : rightAccessory === undefined ? (
       selectedMark
     ) : (
+      // A control of its own (details, a menu) ends every row at one edge, so the chosen row's check stands before it.
       <View style={selectedMarkStyles.accessoryWithMark}>
-        {rightAccessory}
-        {selectedMark}
+        {rowMark === 'check' && rightAccessoryOutsidePressable ? <>{selectedMark}{rightAccessory}</> : <>{rightAccessory}{selectedMark}</>}
       </View>
     );
   const itemRightElement = isCard ? (
@@ -966,7 +966,8 @@ export const PlanOptionRow = React.memo(function PlanOptionRow(
   // A row of a checkbox list is a record, parted by the rule at its text edge, though it sits in a grid cell.
   // A single-column row states its place in its section; the row's anatomy (`Item`) decides whether it draws.
   // A menu's rows part by space alone, its active row the one fill (lab workflow-canvas-v2-1205 canvas-palette).
-  const orderedRow = props.followed === undefined || isCard || (isGridCell && !opensWithBoxColumn) || optionPresentation === 'menu' ? row : (
+  const rowRules = React.useContext(SelectionListRowRulesContext);
+  const orderedRow = props.followed === undefined || !rowRules || isCard || (isGridCell && !opensWithBoxColumn) || optionPresentation === 'menu' ? row : (
     <HappierListRowFollowedContext.Provider value={props.followed}>
       <HappierListRowPrecedesSelectedContext.Provider value={props.nextFocused === true || (selectionTakesFill && props.nextSelected === true)}>
         {row}

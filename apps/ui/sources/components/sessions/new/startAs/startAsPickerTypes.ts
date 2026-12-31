@@ -49,6 +49,8 @@ export type StartAsDetails = Readonly<{
     sections: ReadonlyArray<Readonly<{ id: string; title?: string; content: React.ReactNode }>>;
     /** The facts this row sets itself; the composer's own facts with the same ids are not repeated under it. */
     setsFactIds?: ReadonlyArray<string>;
+    /** A Preset of your own: what it sets leads one list, "It starts with", before the composer's other facts. */
+    startsWith?: ReadonlyArray<StartAsFact>;
 }>;
 
 /**

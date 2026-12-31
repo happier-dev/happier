@@ -389,9 +389,9 @@ export type SelectionListProps = Readonly<{
      * `'field'` keeps it above the rows
      * as a bordered field on the rows' edge, with `inputAside` beside it (an
      * add field and its Invite). No placement creates a second TextInput or a
-     * second query state.
+     * second query state. `'searchField'` stands there too, as a phone sheet's filled search field with its glyph.
      */
-    inputPlacement?: 'top' | 'bottom' | 'field' | 'body';
+    inputPlacement?: 'top' | 'bottom' | 'field' | 'searchField' | 'body';
     /** With `inputPlacement: 'field'`: the one control beside the field, outside its border. */
     inputAside?: React.ReactNode;
     /**
@@ -451,6 +451,8 @@ export type SelectionListProps = Readonly<{
      * command-bar list groups its sections by type and rhythm alone.
      */
     roster?: boolean;
+    /** `false`: rows with two lines part by space alone, without the list's rule between them. */
+    rowRules?: boolean;
     /** The untitled section parted from the choices before it by one hairline: the list's own operation. */
     partedSectionId?: string;
     /**
