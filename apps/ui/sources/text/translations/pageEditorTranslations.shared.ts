@@ -136,6 +136,7 @@ export type PageEditorCopy = Readonly<{
     changedMeanwhile: string;
     refused: string;
     addressUnchecked: string;
+    addressNotPublic: string;
     checkAddress: string;
     unavailable: string;
     chromeTitle: string;
@@ -280,6 +281,7 @@ export function createPageEditorTranslations({ linesOfCodeOne, linesOfCodeMany, 
             quoted: fillTranslation<{ words: string }>(copy.quoted),
             goesToAddress: fillTranslation<{ address: string }>(copy.goesToAddress),
             addressUnchecked: fillTranslation<{ address: string }>(copy.addressUnchecked),
+            addressNotPublic: fillTranslation<{ address: string }>(copy.addressNotPublic),
             counts: fillTranslation<{ name: string }>(copy.counts),
             scriptNumber: fillTranslation<{ number: number }>(copy.scriptNumber),
             working: fillTranslation<{ agent: string }>(copy.working),

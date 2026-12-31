@@ -125,7 +125,7 @@ function Chrome({ active, screen, lifetime, title, compact, address }: Editing &
     const top = alone && above > 0 ? <View style={[styles.edge, { height: above }]} /> : null;
     if (mode === 'look') return request.look ? <>{top}<PageLookBar editor={editor} look={request.look} phone={compact} address={address} onBack={back} /></> : null;
     const publish = () => void openPagePublish({
-        editor, path, site: readSite(request.address), name: title?.trim() || path, flag: false,
+        editor, path, address: request.address, name: title?.trim() || path, flag: false,
         pictures: Promise.all([editor.picture('today'), editor.picture(editor.activeVersionId)]).then(([today, next]) => ({ today, next }), () => ({ today: null, next: null })),
         publish: editor.publish, onOpenApproval: openApproval, onStartTest: setComparison,
         onCheckAddress: () => router.pushRetainingCurrent(deploymentEnvironmentRoute({ serverId, projectSourceId, environmentId, tab: 'domains' })),
@@ -262,7 +262,7 @@ function Panel({ active, screen, lifetime, compact }: Editing) {
     const router = useRouter();
     if (active.mode !== 'count') return <PageEditorPanel screen={screen} phone={compact} serverId={lifetime.scope.serverId} />;
     return (
-        <PageEventPanel key={JSON.stringify(active.request.event)} screen={screen} phone={compact} path={readPath(active.request.address)} site={readSite(active.request.address)} counted={active.counted} event={active.request.event} onFind={active.findPart}
+        <PageEventPanel key={JSON.stringify(active.request.event)} screen={screen} phone={compact} path={readPath(active.request.address)} address={active.request.address} counted={active.counted} event={active.request.event} onFind={active.findPart}
             onCheckAddress={() => router.pushRetainingCurrent(deploymentEnvironmentRoute({ serverId: lifetime.scope.serverId, projectSourceId: active.request.projectSourceId, environmentId: active.request.environmentId, tab: 'domains' }))}
             onCancel={active.close} onPublish={async (name) => { const result = await active.publishEvent(name); if (result.kind === 'ok') active.close(); return result; }} />
     );
@@ -275,10 +275,6 @@ function presentResult(result: PageEditorOperationResult, onOpenApproval: (appro
         const words = presentPageEditorOperationFailure(result);
         if (words) void Modal.alert(t('pageEditor.notDone'), words);
     }
-}
-
-function readSite(address: string): string {
-    try { return new URL(address).host; } catch { return address; }
 }
 
 function readPath(address: string): string {

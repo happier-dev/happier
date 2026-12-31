@@ -134,6 +134,7 @@ export const pageEditor = createPageEditorTranslations({
     changedMeanwhile: "Algú l’ha canviada mentrestant. Torna-la a obrir per veure com és ara.",
     refused: "Aquí no pots publicar.",
     addressUnchecked: "Happier encara no ha comprovat que {address} sigui d’aquest web. Comprova-ho un cop i publica.",
+    addressNotPublic: "{address} no és una adreça que tothom pugui obrir per https. Publica per a una que ho sigui.",
     checkAddress: "Comprova l’adreça",
     unavailable: "No ha funcionat. Els teus canvis són aquí. Torna-ho a provar.",
     chromeTitle: "Aquesta pàgina és oberta al teu Chrome",

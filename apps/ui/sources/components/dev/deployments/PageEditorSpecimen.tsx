@@ -17,7 +17,7 @@ import type { PageEditor, PageEditorAuthor, PageEditorEntry, PageEditorPart, Pag
 import { createPageEditorVersions } from '@/sync/domains/browser/pageEdits/versions';
 import { t } from '@/text';
 
-export const PAGE_EDITOR_STATES = ['empty', 'part', 'part-text', 'changes', 'code', 'code-css', 'working', 'answer', 'needs-code', 'publish-unchecked', 'count-unchecked', 'live', 'chrome', 'strange', 'opening', 'unclear', 'policy', 'scripts', 'styles', 'scripts-styles', 'round', 'round-styles', 'publish', 'publish-flag', 'publish-lost', 'publish-again', 'publish-named', 'count', 'count-new', 'count-tried', 'count-form', 'count-already', 'count-find', 'count-found', 'count-none', 'look', 'look-some'] as const;
+export const PAGE_EDITOR_STATES = ['empty', 'part', 'part-text', 'changes', 'code', 'code-css', 'working', 'answer', 'needs-code', 'publish-unchecked', 'count-unchecked', 'publish-private', 'count-private', 'live', 'chrome', 'strange', 'opening', 'unclear', 'policy', 'scripts', 'styles', 'scripts-styles', 'round', 'round-styles', 'publish', 'publish-flag', 'publish-lost', 'publish-again', 'publish-named', 'count', 'count-new', 'count-tried', 'count-form', 'count-already', 'count-find', 'count-found', 'count-none', 'look', 'look-some'] as const;
 export type PageEditorSpecimenState = (typeof PAGE_EDITOR_STATES)[number];
 
 const PERSON: PageEditorAuthor = { kind: 'person', accountId: 'account-jule' };
@@ -100,7 +100,7 @@ export function PageEditorSpecimen({ state }: Readonly<{ state: PageEditorSpecim
         putAwayTurn: setPutAway, picture: async () => null,
     };
     const screen = usePageEditorScreen(editor, { tab: state === 'changes' ? 'changes' : state.startsWith('code') ? 'code' : 'change', open: state === 'changes' || state.startsWith('code') || state.startsWith('part'), ...(round ? { wish: t('pageEditor.anotherRoundWish') } : {}) });
-    const first: PartName | null = state === 'part' || state === 'count-already' || state === 'answer' ? 'button' : state === 'part-text' ? 'link' : state === 'count-new' || state === 'count-tried' || state === 'count-unchecked' ? 'link' : state === 'count-form' ? 'form' : null;
+    const first: PartName | null = state === 'part' || state === 'count-already' || state === 'answer' ? 'button' : state === 'part-text' ? 'link' : state === 'count-new' || state === 'count-tried' || state === 'count-unchecked' || state === 'count-private' ? 'link' : state === 'count-form' ? 'form' : null;
     React.useEffect(() => { const timer = setTimeout(() => {
         if (looking) source.selectVersion('today');
         if (round) source.selectVersion('b');
@@ -109,8 +109,9 @@ export function PageEditorSpecimen({ state }: Readonly<{ state: PageEditorSpecim
         if (state === 'count-tried') setTries(1);
         if (state.startsWith('publish')) publish();
     }, 300); return () => clearTimeout(timer); }, []);
+    const pageAddress = state === 'publish-private' || state === 'count-private' ? 'http://localhost:3000/shop/teapot' : 'https://littlekiln.example/shop/teapot';
     const unchecked = { kind: 'refused' as const, reason: 'addressNotChecked' as const };
-    const publish = () => void openPagePublish({ editor, pictures: Promise.resolve({ today: drawn('Teapot', '#3a2a1e', 10), next: drawn('A teapot for slow mornings', '#b5462e', 24) }), path: '/shop/teapot', site: 'littlekiln.example', onCheckAddress: () => {}, name: 'Warm teapot', flag: state === 'publish-flag', publish: state === 'publish-unchecked' ? async () => unchecked : editor.publish, onPublished: () => {}, onOpenApproval: () => {}, onStartTest: () => {} });
+    const publish = () => void openPagePublish({ editor, pictures: Promise.resolve({ today: drawn('Teapot', '#3a2a1e', 10), next: drawn('A teapot for slow mornings', '#b5462e', 24) }), path: '/shop/teapot', address: pageAddress, onCheckAddress: () => {}, name: 'Warm teapot', flag: state === 'publish-flag', publish: state === 'publish-unchecked' || state === 'publish-private' ? async () => unchecked : editor.publish, onPublished: () => {}, onOpenApproval: () => {}, onStartTest: () => {} });
     const press = (name: PartName) => { if (counting && selected && parts[name].target === selected.target) { setTries(tries + 1); return; } select(name); screen.showTab('change'); };
     const words = (name: PartName) => { const change = snapshot.previewEntries.find((candidate) => !candidate.hidden && candidate.payload.kind === 'text' && JSON.stringify(candidate.payload.target) === JSON.stringify(PARTS[name].target)); return change?.payload.kind === 'text' ? change.payload.text : parts[name].words ?? ''; };
     const look = (name: PartName) => Object.fromEntries(snapshot.previewEntries.flatMap((candidate) => candidate.payload.kind === 'style' && !candidate.hidden && JSON.stringify(candidate.payload.target) === JSON.stringify(PARTS[name].target)
@@ -124,8 +125,8 @@ export function PageEditorSpecimen({ state }: Readonly<{ state: PageEditorSpecim
     const say = counting ? null : { agentId: 'claude', agentName: 'Claude', files, send: async () => true, stop: () => {}, buildInCode: () => {} };
     const counted = (pressed: PageEditorPart) => pressed.kind === 'button' ? { name: 'basket_added', perWeek: 382 } : null;
     const panel = (
-        counting ? <PageEventPanel screen={screen} path="/shop/teapot" site="littlekiln.example" onCheckAddress={() => {}} phone={phone} counted={counted}
-                {...(state === 'count-find' || state === 'count-found' || state === 'count-none' ? { event: { name: 'When somebody asks about a piece' }, onFind: () => state === 'count-find' ? new Promise<never>(() => {}) : Promise.resolve(state === 'count-found' ? { kind: 'part' as const, listed: 0, seen: false, agent: 'Claude' } : { kind: 'notFound' as const }) } : {})} onCancel={() => select(null)} onPublish={async () => state === 'count-unchecked' ? unchecked : { kind: 'ok' }} />
+        counting ? <PageEventPanel screen={screen} path="/shop/teapot" address={pageAddress} onCheckAddress={() => {}} phone={phone} counted={counted}
+                {...(state === 'count-find' || state === 'count-found' || state === 'count-none' ? { event: { name: 'When somebody asks about a piece' }, onFind: () => state === 'count-find' ? new Promise<never>(() => {}) : Promise.resolve(state === 'count-found' ? { kind: 'part' as const, listed: 0, seen: false, agent: 'Claude' } : { kind: 'notFound' as const }) } : {})} onCancel={() => select(null)} onPublish={async () => state === 'count-unchecked' || state === 'count-private' ? unchecked : { kind: 'ok' }} />
             : <PageEditorPanel screen={screen} phone={phone} serverId="home-little-kiln" />
     );
     const address = <View style={styles.address}><Text variant="body" numberOfLines={1}>littlekiln.example/shop/teapot</Text></View>;

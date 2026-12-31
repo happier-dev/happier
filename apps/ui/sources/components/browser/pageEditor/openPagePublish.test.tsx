@@ -11,12 +11,12 @@ const { openPagePublish } = await import('./openPagePublish');
 
 afterEach(standardCleanup);
 
-async function open(publishState: PageEditorPublishState, answer: PageEditorOperationResult = { kind: 'ok' }, onCheckAddress = () => {}) {
+async function open(publishState: PageEditorPublishState, answer: PageEditorOperationResult = { kind: 'ok' }, onCheckAddress = () => {}, address = 'https://littlekiln.example/shop/teapot') {
     const published: PageEditorPublishInput[] = [];
     const screen = await renderScreen(<modal.module.ModalProvider><></></modal.module.ModalProvider>);
     await act(async () => {
         void openPagePublish({ editor: { where: 'thisPage', whereChoices: [{ where: 'thisPage', visitorsPerWeek: null }], setWhere: () => {}, publishState, draft: { entries: [] }, preview: {}, change: () => {} },
-            pictures: Promise.resolve({ today: null, next: null }), path: '/shop/teapot', site: 'littlekiln.example', onCheckAddress, name: 'Teapot', flag: false,
+            pictures: Promise.resolve({ today: null, next: null }), path: '/shop/teapot', address, onCheckAddress, name: 'Teapot', flag: false,
             publish: async (input) => { published.push(input); return answer; }, onPublished: () => {}, onOpenApproval: () => {}, onStartTest: () => {} });
     });
     return { screen, published };
@@ -51,4 +51,12 @@ it('leaves the sheet for the check when nobody checked the address yet', async (
     await screen.pressByTestIdAsync('page-publish.unchecked.check');
     expect(onCheckAddress).toHaveBeenCalledOnce();
     expect(screen.findByTestId('page-publish.unchecked')).toBeNull();
+});
+
+it('offers no check for an address that only this computer can open', async () => {
+    const { screen } = await open('never', { kind: 'refused', reason: 'addressNotChecked' }, undefined, 'http://localhost:3000/shop/teapot');
+    await screen.pressByTestIdAsync('page-publish.go');
+    expect(screen.findByTestId('page-publish.unchecked')).not.toBeNull();
+    expect(screen.getTextContent()).toContain('http://localhost:3000');
+    expect(screen.findByTestId('page-publish.unchecked.check')).toBeNull();
 });

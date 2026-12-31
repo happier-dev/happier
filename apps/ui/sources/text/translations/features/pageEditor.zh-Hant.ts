@@ -134,6 +134,7 @@ export const pageEditor = createPageEditorTranslations({
     changedMeanwhile: "期間有人改動過。重新打開查看最新內容。",
     refused: "你無權在此發布。",
     addressUnchecked: "Happier 還沒有確認 {address} 屬於這個網站。檢查一次，然後發布。",
+    addressNotPublic: "{address} 不是所有人都能透過 https 開啟的網址。請為所有人都能開啟的網址發布。",
     checkAddress: "檢查網址",
     unavailable: "沒有成功。你的改動還在，請再試一次。",
     chromeTitle: "這個頁面開在你自己的 Chrome 裡",

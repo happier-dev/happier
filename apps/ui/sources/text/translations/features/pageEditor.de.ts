@@ -134,6 +134,7 @@ export const pageEditor = createPageEditorTranslations({
     changedMeanwhile: "Jemand hat es inzwischen geändert. Öffne es neu, um den jetzigen Stand zu sehen.",
     refused: "Du darfst hier nicht veröffentlichen.",
     addressUnchecked: "Happier hat noch nicht geprüft, ob {address} zu dieser Website gehört. Prüfe es einmal, dann kannst du veröffentlichen.",
+    addressNotPublic: "{address} ist keine Adresse, die alle über https öffnen können. Veröffentliche für eine solche Adresse.",
     checkAddress: "Adresse prüfen",
     unavailable: "Das hat nicht geklappt. Deine Änderungen sind noch da. Versuch es noch einmal.",
     chromeTitle: "Diese Seite ist in deinem eigenen Chrome offen",

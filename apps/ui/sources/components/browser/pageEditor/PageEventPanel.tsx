@@ -13,6 +13,7 @@ import { Typography } from '@/constants/Typography';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import type { PageEditorEntry, PageEditorEventRule, PageEditorOperationResult, PageEditorPart, PageEditorPartReference, PageEditorSelection } from '@/sync/domains/browser/pageEdits/types';
 import { alertActionExecutionFailure } from '@/sync/ops/actions/alertActionExecutionFailure';
+import { isLocalishHostname } from '@/sync/domains/server/url/serverUrlClassification';
 import { t } from '@/text';
 import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
@@ -37,11 +38,11 @@ export function eventCodeName(words: string, what: What): string {
 }
 
 /** Points at a part of the live page and says what visitors do there that counts. Nothing on the page changes. */
-export const PageEventPanel = React.memo(function PageEventPanel({ screen, path, site, phone = false, counted, event, onFind = null, onCancel, onCheckAddress, onPublish }: Readonly<{
+export const PageEventPanel = React.memo(function PageEventPanel({ screen, path, address, phone = false, counted, event, onFind = null, onCancel, onCheckAddress, onPublish }: Readonly<{
     screen: PageEditorScreen;
     path: string;
-    /** The page's site as a person reads it, without the path. */
-    site: string;
+    /** The page's whole address: a refusal names its site. */
+    address: string;
     phone?: boolean;
     /** What the pressed part sends already. */
     counted: (part: PageEditorPart) => Readonly<{ name: string; perWeek: number }> | null;
@@ -220,7 +221,7 @@ export const PageEventPanel = React.memo(function PageEventPanel({ screen, path,
             </ScrollView>
             <View style={[styles.foot, phone ? styles.footPhone : null]}>
                 <View style={styles.note}><View style={styles.noteIcon}><Icon name="clock" size={14} color={theme.colors.text.secondary} /></View><Text variant="body" style={[styles.quiet, styles.words]}>{t('pageEditor.eventNote')}</Text></View>
-                {unchecked ? <View style={styles.unchecked}><AddressUnchecked testID="page-event.unchecked" site={site} onCheck={onCheckAddress} /></View> : null}
+                {unchecked ? <View style={styles.unchecked}><AddressUnchecked testID="page-event.unchecked" address={address} onCheck={onCheckAddress} /></View> : null}
                 {refused ? <Text testID="page-event.refused" variant="body" style={styles.refused} accessibilityLiveRegion="polite">{refused}</Text> : null}
                 <View style={styles.actions}>
                     <View style={phone ? styles.half : null}><RoundButton testID="page-event.cancel" size={phone ? 'sheet' : 'normal'} display="ghost" title={t('common.cancel')} disabled={busy} onPress={onCancel} /></View>
@@ -262,9 +263,11 @@ export function isAddressUnchecked(result: PageEditorOperationResult): boolean {
     return result.kind === 'refused' && result.reason === 'addressNotChecked';
 }
 
-/** Nothing goes out to an address nobody checked: says so, and leads to where it is checked. */
-export function AddressUnchecked({ testID, site, onCheck }: Readonly<{ testID: string; site: string; onCheck: () => void }>) {
-    return <NotPublished testID={testID} words={t('pageEditor.addressUnchecked', { address: site })} action={{ testID: `${testID}.check`, title: t('pageEditor.checkAddress'), onPress: onCheck }} />;
+/** Nothing goes out to an address nobody checked: leads to where it is checked, or says what is needed when that check can never pass. */
+export function AddressUnchecked({ testID, address, onCheck }: Readonly<{ testID: string; address: string; onCheck: () => void }>) {
+    const site = new URL(address);
+    if (site.protocol !== 'https:' || isLocalishHostname(site.hostname)) return <NotPublished testID={testID} words={t('pageEditor.addressNotPublic', { address: site.origin })} />;
+    return <NotPublished testID={testID} words={t('pageEditor.addressUnchecked', { address: site.host })} action={{ testID: `${testID}.check`, title: t('pageEditor.checkAddress'), onPress: onCheck }} />;
 }
 
 /** Why it isn't out yet, beside the button that was pressed, with the one step that helps. */

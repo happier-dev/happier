@@ -41,8 +41,8 @@ type Props = Readonly<{
     pictures: Promise<Pictures>;
     /** The page's own path, for "This page". */
     path: string;
-    /** The page's site as a person reads it, without the path. */
-    site: string;
+    /** The page's whole address: a refusal names its site. */
+    address: string;
     name: string;
     /** Opened from New flag: it stands with the feature flags, not in the history of the page. */
     flag: boolean;
@@ -70,7 +70,7 @@ export function openPagePublish(props: Omit<Props, 'onClosed'>): Promise<void> {
     });
 }
 
-function PublishSheet({ editor, pictures, path, site, name: givenName, flag, publish, onPublished, onOpenApproval, onCheckAddress, onStartTest, onClosed, setChrome, onClose }: Props & CustomModalInjectedProps) {
+function PublishSheet({ editor, pictures, path, address, name: givenName, flag, publish, onPublished, onOpenApproval, onCheckAddress, onStartTest, onClosed, setChrome, onClose }: Props & CustomModalInjectedProps) {
     const gutter = useFlowSheetGutterPx();
     const { theme } = useUnistyles();
     const markTheme = usePluginUiTheme(theme);
@@ -115,9 +115,9 @@ function PublishSheet({ editor, pictures, path, site, name: givenName, flag, pub
     const latest = React.useRef(go);
     latest.current = go;
     // Said beside the button that was pressed: the sheet's own end may be out of view.
-    const said = React.useMemo(() => unchecked ? <AddressUnchecked testID="page-publish.unchecked" site={site} onCheck={() => { onClose(); onCheckAddress(); }} />
+    const said = React.useMemo(() => unchecked ? <AddressUnchecked testID="page-publish.unchecked" address={address} onCheck={() => { onClose(); onCheckAddress(); }} />
         : note ? <NotPublished testID="page-publish.note" words={note.text} {...(note.approvalId ? { action: { testID: 'page-publish.approval', title: t('pageEditor.openApproval'), onPress: () => { onClose(); onOpenApproval(note.approvalId!); } } } : {})} />
-        : null, [unchecked, note, site, onClose, onCheckAddress, onOpenApproval]);
+        : null, [unchecked, note, address, onClose, onCheckAddress, onOpenApproval]);
     React.useEffect(() => {
         setChrome?.({ kind: 'card', header: 'question', screenKey: 'publish', title: t('pageEditor.publishTitle'), subtitle: t('pageEditor.publishBody'),
             footer: <ModalCardFooterActions lead={said ?? <Note icon={flag ? 'toggle-right' : 'clock'} text={t(flag ? 'pageEditor.flagNote' : 'pageEditor.historyNote')} />} phoneCancel cancel={{ onPress: onClose, disabled: busy, testID: 'page-publish.cancel' }}>
