@@ -1,3 +1,4 @@
+import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Platform } from 'react-native';
 
@@ -218,6 +219,34 @@ describe('useSessionImagePreview', () => {
         secondRetry.resolve();
         await vi.waitFor(() => expect(fullScreen.getCurrent()).toMatchObject({ status: 'loaded', uri: 'blob:first' }));
         expect(revokeObjectURL.mock.calls).toEqual(outcome === 'succeeds' ? [['blob:second']] : []);
+    });
+
+    it('shows progress for another picture opened at the moment the failed one is read again', async () => {
+        Object.defineProperty(Platform, 'OS', { value: 'web', configurable: true });
+        vi.stubGlobal('URL', { createObjectURL, revokeObjectURL });
+        downloadDaemonSessionFileToDestination.mockResolvedValueOnce(CUT_OFF);
+        const nextPicture = createDeferred<void>();
+        downloadDaemonSessionFileToDestination.mockImplementationOnce(async (params: DownloadMockParams) => {
+            await nextPicture.promise;
+            return await completeDownload(params);
+        });
+        const hook = await renderHook(() => {
+            const [filePath, setFilePath] = React.useState('swiped-from.jpg');
+            const connectedAt = socket.lastConnectedAt;
+            const preview = useSessionImagePreview({ sessionId: 's1', filePath, enabled: true, cacheKey: 'swipe', sizeBytes: 3 });
+            React.useEffect(() => {
+                if (connectedAt === 2) setFilePath('swiped-to.jpg');
+            }, [connectedAt]);
+            return preview;
+        });
+        await vi.waitFor(() => expect(hook.getCurrent().status).toBe('error'));
+
+        socket.lastConnectedAt = 2;
+        await hook.rerender();
+        expect(hook.getCurrent()).toEqual({ status: 'loading', uri: null, error: null });
+
+        nextPicture.resolve();
+        await vi.waitFor(() => expect(hook.getCurrent().status).toBe('loaded'));
     });
 
     it('does not ask again for a picture that turned out to be over the size limit', async () => {

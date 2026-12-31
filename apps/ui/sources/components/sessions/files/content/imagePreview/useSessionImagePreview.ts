@@ -110,7 +110,7 @@ export function useSessionImagePreview(input: Readonly<{
     // The connection the shown failure happened on. Undefined when reading again cannot help.
     const failedOnConnectionRef = React.useRef<number | null | undefined>(undefined);
     const [retryCount, retry] = React.useReducer((count: number) => count + 1, 0);
-    const handledRetryCountRef = React.useRef(retryCount);
+    const lastRunRef = React.useRef({ sessionId, filePath, cacheKey, retryCount });
     const transientCleanupRef = React.useRef<(() => void | Promise<void>) | null>(null);
 
     const clearTransientPreview = React.useCallback(() => {
@@ -120,8 +120,13 @@ export function useSessionImagePreview(input: Readonly<{
     }, []);
 
     React.useEffect(() => {
-        const isRetry = handledRetryCountRef.current !== retryCount;
-        handledRetryCountRef.current = retryCount;
+        const lastRun = lastRunRef.current;
+        lastRunRef.current = { sessionId, filePath, cacheKey, retryCount };
+        // Another picture opened in the same render as the retry starts from its own loading state.
+        const isRetry = lastRun.retryCount !== retryCount
+            && lastRun.sessionId === sessionId
+            && lastRun.filePath === filePath
+            && lastRun.cacheKey === cacheKey;
         failedOnConnectionRef.current = undefined;
 
         if (!enabled || !mime) {
