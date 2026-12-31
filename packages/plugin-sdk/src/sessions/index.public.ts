@@ -9,7 +9,7 @@ export {
     ComputerTargetV1Schema,
 } from './mediaReferences.js';
 export type { SessionImageReadReferenceV1 } from './mediaReferences.js';
-export { PluginSessionInputIdempotencyKeyV1Schema } from './inputHandoff.js';
+export { PluginSessionInputIdempotencyKeyV1Schema, derivePluginSessionInputLocalIdV1 } from './inputHandoff.js';
 
 export type { AgentPermissionIntentV1 } from '../services/sessions.js';
 export { runSessionInputHandoffV1, runSessionInputDestinationV1, sendSessionInputHandoffV1, composeSessionInputHandoffV1, resolveSessionInputHandoffDeliveryV1, resolveSessionInputHandoffSelectionV1,

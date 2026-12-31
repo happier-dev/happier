@@ -56,7 +56,7 @@ import { sameTriageSourceIdentity } from '../../corpus/identity/components.js';
 import { INTERNAL_TASK_SOURCE_V1, isInternalTaskReferenceV1 } from '../../internalTasks/identity.js';
 import {
   createTriageTaskChangeRequestV1, readTriageTaskChangeRequestOfferV1,
-  type TriageTaskChangeRequestControlV1, type TriageTaskChangeRequestEntryV1, type TriageTaskChangeRequestOfferV1,
+  type TriageTaskChangeRequestControlV1, type TriageTaskChangeRequestResultV1, type TriageTaskChangeRequestEntryV1, type TriageTaskChangeRequestOfferV1,
 } from './taskChangeRequest.js';
 import { TRIAGE_TASKS_SET_ORIGIN_ERROR_ACTION_LOCAL_ID_V1 } from '../../actions/taskOriginProtocol.js';
 import type { TaskExecutableParticipant, TriageCreatedTask } from './taskCreatedParticipant.js';
@@ -1806,21 +1806,31 @@ export function TriageEditTaskScope(props: Readonly<{
             }, internalTaskStateV1(input.state), signal => host.executeAction('tasks.internal.transition', input, { signal }))) };
         changeRequestPress.current = press;
       }
-      const result = await press.send(words);
-      // The answer, a newer result and a Task given back are all a new version of it.
-      if (edition.kind === 'finished') void props.onApplied().catch(() => undefined);
-      else if (result.kind !== 'composerOpened') await props.onApplied().catch(() => undefined);
-      if (edition.kind === 'finished') {
-        setReopenRetry(result.kind !== 'refused' || result.retryVersion === undefined ? null
-          : { offer: { ...edition, version: result.retryVersion }, edition: editionKey });
+      const sentEdition = edition;
+      return settle(await press.send(words));
+
+      async function settle(result: TriageTaskChangeRequestResultV1): Promise<TriageTaskChangeRequestResultV1> {
+        // The answer, a newer result and a Task given back are all a new version of it.
+        if (sentEdition.kind === 'finished') void props.onApplied().catch(() => undefined);
+        else if (result.kind !== 'composerOpened') await props.onApplied().catch(() => undefined);
+        if (sentEdition.kind === 'finished') {
+          setReopenRetry(result.kind !== 'refused' || result.retryVersion === undefined ? null
+            : { offer: { ...sentEdition, version: result.retryVersion }, edition: editionKey });
+        }
+        if (result.kind === 'uncertain' && result.confirm !== undefined) {
+          return { ...result, retry: async (words, signal) => {
+            const retried = await result.retry(words, signal);
+            return signal.aborted ? retried : settle(retried);
+          } };
+        }
+        if (result.kind !== 'sent' || result.undo === undefined) return result;
+        const undo = result.undo;
+        return { ...result, undo: async () => {
+          const undone = await undo();
+          if (undone.kind === 'undone') await props.onApplied().catch(() => undefined);
+          return undone;
+        } };
       }
-      if (result.kind !== 'sent' || result.undo === undefined) return result;
-      const undo = result.undo;
-      return { ...result, undo: async () => {
-        const undone = await undo();
-        if (undone.kind === 'undone') await props.onApplied().catch(() => undefined);
-        return undone;
-      } };
     } };
   const changeDraftKey = canAskForChange ? taskChangeDraftKey(context.mount, address.entryRef, address.sourceInstanceId) : undefined;
   if (!storyPlacement) return place({ lead, controls, relations, edit, form, tested, complete, reopen, markDone, askForChange, changeDraftKey, sourceCompletion }, null);

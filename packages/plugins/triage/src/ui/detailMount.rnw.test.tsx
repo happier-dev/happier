@@ -18,6 +18,7 @@ import { PluginActionContributionV2Schema } from '@happier-dev/protocol/plugins/
 import { PluginJsonValueV2Schema } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
 import { bindTodoClaimV1, createTodoItemV1, digestTodoWorkerSessionIdV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
+import { derivePluginSessionInputLocalIdV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { executeInternalTaskAction, type AccountJsonKvCollectionPort } from '@happier-dev/protocol/todos/todoActionOperationsV1';
 import { Button, Text, defineUiSurface, usePluginTranslation } from '@happier-dev/plugin-ui';
 import type { PluginUiDataClient, PluginUiAccountCollectionForDefinition } from '@happier-dev/plugin-ui/data';
@@ -1141,7 +1142,7 @@ async function mountShell(
         accountData?: boolean;
         beforeSourceRosterQuery?: () => Promise<void>;
         watchAccountData?: PluginUiDataClient['watchAccountData'];
-        detailHost?: Pick<PluginUiTestkitHostHandlers, 'openSurface' | 'openNewSession' | 'presentActionFailure' | 'selectActionInput'> & {
+        detailHost?: Pick<PluginUiTestkitHostHandlers, 'openSurface' | 'openNewSession' | 'presentActionFailure' | 'selectActionInput' | 'watchSession'> & {
             executeAction?: (request: PluginUiTestkitExecuteActionInput) => Promise<JsonValue | undefined>;
         };
         pinnedEntryIds?: readonly string[];
@@ -1386,6 +1387,7 @@ async function mountShell(
                     runtime: 'waiting', operational: 'ready',
                     workStatus: { state: 'ready', bucket: 'idle', tone: 'neutral', attentionType: null, word: 'Ready' }, pendingPermissions: [],
                 })),
+                watchSession: options.detailHost?.watchSession,
                 selectActionInput: options.detailHost?.selectActionInput,
                 presentActionFailure: options.detailHost?.presentActionFailure,
                 notify: async (notification) => { options.onNotification?.(notification); },
@@ -6115,6 +6117,7 @@ async function openGraphPage(taskGraph: TaskGraphFixture, id: string, options: {
     selection?: ReturnType<TaskGraphFixture['ref']>;
     readSession?: PluginUiTestkitHostHandlers['readSession'];
     pluginVersion?: string;
+    watchSession?: PluginUiTestkitHostHandlers['watchSession'];
     renderSessionQuestion?: PluginUiPresentationHost['renderSessionQuestion'];
     renderSessionPart?: PluginUiPresentationHost['renderSessionPart'];
     query?: string;
@@ -6167,6 +6170,7 @@ async function openGraphPage(taskGraph: TaskGraphFixture, id: string, options: {
         onNotification: options.onNotification,
         onHarness: options.onHarness,
         detailHost: { executeAction: options.executeAction, presentActionFailure: options.presentActionFailure,
+            watchSession: options.watchSession,
             ...(options.openNewSession === undefined ? {} : { openNewSession: options.openNewSession }),
             selectActionInput: options.selectActionInput,
             ...(options.onOpenTaskGraphDestination === undefined ? {} : {
@@ -6320,14 +6324,14 @@ describe.each(['list', 'address', 'discussion'] as const)('Task Notes resize fro
 const missingWords = 'The date is missing.';
 const missingField = () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="What’s missing?"]');
 
-async function fillWhatIsMissing() {
+async function fillWhatIsMissing(words = missingWords) {
     const field = await vi.waitFor(() => {
         const found = missingField();
         expect(found).not.toBeNull();
         return found!;
     });
     await act(async () => {
-        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, missingWords);
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, words);
         field.dispatchEvent(new Event('input', { bubbles: true }));
     });
 }
@@ -7101,6 +7105,8 @@ async function openFinishedTask(graph: TaskGraphFixture, options: {
     holdOpen?: Promise<void>;
     refuseSend?: boolean;
     beforeStart?: () => Promise<void>;
+    loseSendReply?: boolean;
+    refuseSecondSend?: boolean;
 } = {}) {
     const row = graph.rows.get('todo.old')!;
     const worker = options.worker ?? 'agent';
@@ -7119,22 +7125,43 @@ async function openFinishedTask(graph: TaskGraphFixture, options: {
     const { collections } = createTestkitCorpusCollections();
     const calls: Array<{ action: string; input: unknown }> = [];
     const startInputs: Array<ReturnType<typeof TriageStartEntrySessionInputV1Schema.parse>> = [];
+    const admitted = new Set<string>();
     const context = {
         signal: new AbortController().signal,
         services: {
             storage: { account: { collection: ({ id }: PluginAccountCollectionDefinition) =>
                 id === CORPUS_SESSION_LINKS_COLLECTION_ID ? collections.sessionLinks
                     : id === CORPUS_SOURCE_INSTANCES_COLLECTION_ID ? collections.sourceInstances : collections.userMarks } },
-            actions: { execute: async (id: string, input: unknown) => id === 'tasks.internal.transition'
-                ? graph.invoke(id, input)
-                : (invoker.execute as (id: string, value: unknown) => Promise<unknown>)(id, input) },
+            actions: { execute: async (id: string, input: unknown) => {
+                if (id === 'tasks.internal.transition') return graph.invoke(id, input);
+                const result = await (invoker.execute as (id: string, value: unknown) => Promise<unknown>)(id, input);
+                if (id !== 'session.message.send' || !options.loseSendReply) return result;
+                if (options.refuseSecondSend && startInputs.length === 2) {
+                    return { status: 'rejected', code: 'session_input_muted' };
+                }
+                const localId = sessionInputId(input);
+                const status = admitted.has(localId) ? 'alreadyAccepted' : 'accepted';
+                admitted.add(localId);
+                return { status, localId };
+            } },
         },
     } as unknown as PluginInvocationContext;
     const start = createTriageStartEntrySessionActionHandler();
     const openNewSession = vi.fn<NonNullable<PluginUiTestkitHostHandlers['openNewSession']>>(async () => ({ status: 'opened', requestId: 'open-again' }));
     const changes = watchGraphChanges(graph);
+    const inputResults = vi.fn();
+    let acceptedLocalId: string | undefined;
+    function sessionInputId(input: unknown) {
+        if (input === null || typeof input !== 'object' || !('idempotencyKey' in input)
+            || typeof input.idempotencyKey !== 'string') throw new Error('No original input');
+        return derivePluginSessionInputLocalIdV1({
+            caller: { pluginId: 'happier.triage', contributionLocalId: TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1 },
+            sessionId: 'session', idempotencyKey: input.idempotencyKey,
+        });
+    }
+    const originalInputId = () => sessionInputId(invoker.callsFor('session.message.send')[0]?.input);
     const page = await openGraphPage(graph, 'old', {
-        openNewSession, watchAccountData: changes.watchAccountData,
+        openNewSession, watchAccountData: changes.watchAccountData, watchSession: () => {},
         readSession: ({ sessionId }) => ({
             sessionId, title: 'Session work', agent: sessionId === 'session'
                 ? { agentId: 'pi', displayName: 'Pi' } : { agentId: 'claude', displayName: 'Claude' },
@@ -7148,6 +7175,13 @@ async function openFinishedTask(graph: TaskGraphFixture, options: {
             nextStep: null, technicalDetails: [],
         }),
         executeAction: async ({ action, input }) => {
+            if (action === 'session.input.result.get') {
+                inputResults(input);
+                const localId = originalInputId();
+                expect(input).toEqual({ sessionId: 'session', localId });
+                return { ok: true, sessionId: 'session', localId, result: { kind: 'pending' },
+                    ...(acceptedLocalId !== localId ? {} : { acceptedTurnId: 'accepted-task-turn' }) };
+            }
             if (action === 'discussion.post' || action === 'session.pending.withdraw' || action === 'tasks.internal.transition') {
                 calls.push({ action, input });
                 if (action === 'discussion.post') return { status: 'posted' };
@@ -7162,13 +7196,20 @@ async function openFinishedTask(graph: TaskGraphFixture, options: {
                 calls.push({ action: 'start', input });
                 const parsed = TriageStartEntrySessionInputV1Schema.parse(input);
                 startInputs.push(parsed);
-                return PluginJsonValueV2Schema.parse(await start(parsed, context));
+                const result = await start(parsed, context);
+                if (options.loseSendReply && startInputs.length === 1) throw new PluginError({ code: 'timeout' });
+                return PluginJsonValueV2Schema.parse(result);
             }
             return undefined;
         },
     });
     await pressGraphButton(page, 'Open again');
     return { page, calls, startInputs, openNewSession, changes,
+        inputResults, admitted,
+        async publishInput(accepted = false) {
+            acceptedLocalId = accepted ? originalInputId() : undefined;
+            await act(async () => { page.invalidateSession('session', `sha256:${'b'.repeat(64)}`); });
+        },
         sends: () => invoker.callsFor('session.message.send'),
         posts: () => calls.filter(({ action }) => action === 'discussion.post').map(({ input }) => input),
         transitions: () => calls.filter(({ action }) => action === 'tasks.internal.transition').map(({ input }) => input),
@@ -7186,6 +7227,98 @@ async function finishInAnotherSession(graph: TaskGraphFixture) {
 }
 
 describe('opening a finished Task with instructions', () => {
+    it('keeps the lost-reply notice until the original Session input arrives and posts it once', async () => {
+        const graph = await graphFixture();
+        const notice = 'It isn’t clear whether it arrived.';
+        try {
+            const flow = await openFinishedTask(graph, { loseSendReply: true });
+            await writeWhatIsMissing(flow.page, 'Open it again for Pi');
+            await seesText(notice);
+            await vi.waitFor(() => expect(flow.inputResults).toHaveBeenCalled());
+            const delivery = flow.startInputs[0]?.delivery;
+            if (delivery?.kind !== 'send' || delivery.idempotencyKey === undefined) throw new Error('Expected the original send');
+            const localId = delivery.idempotencyKey;
+            await flow.publishInput();
+            await vi.waitFor(() => expect(flow.inputResults).toHaveBeenCalledTimes(2));
+            expect(document.body.textContent).toContain(notice);
+            expect(missingField()?.value).toBe(missingWords);
+            expect(flow.posts()).toEqual([]);
+            await flow.publishInput(true);
+            await seesText('Open again: ' + missingWords);
+            expect(document.body.textContent).not.toContain(notice);
+            await flow.publishInput(true);
+            expect(flow.sends()).toEqual([expect.objectContaining({ input: expect.objectContaining({ idempotencyKey: localId, message: missingWords }) })]);
+            expect(flow.posts()).toEqual([expect.objectContaining({ localId,
+                content: { v: 1, parts: [{ t: 'text', text: missingWords }], taskChangeRequest: true },
+            })]);
+        } finally { await graph.kit.dispose(); }
+    });
+
+    it.each([false, true])('sends again after a lost reply with edited words: %s', async edited => {
+        const graph = await graphFixture();
+        try {
+            const flow = await openFinishedTask(graph, { loseSendReply: true });
+            await writeWhatIsMissing(flow.page, 'Open it again for Pi');
+            await seesText('It isn’t clear whether it arrived.');
+            await vi.waitFor(() => expect(flow.inputResults).toHaveBeenCalled());
+            const words = edited ? 'Please add the date and time.' : missingWords;
+            if (edited) {
+                expect(missingField()?.disabled).toBe(false);
+                await fillWhatIsMissing(words);
+            }
+            await pressGraphButton(flow.page, 'Send it back');
+            await seesText('Open again: ' + words);
+            expect(missingField()).toBeNull();
+            const [first, second] = flow.startInputs.map(({ delivery }) => delivery?.idempotencyKey);
+            expect(first).toEqual(expect.any(String));
+            expect(second).toEqual(expect.any(String));
+            expect(second === first).toBe(!edited);
+            expect(flow.admitted.size).toBe(edited ? 2 : 1);
+            expect(flow.sends()).toEqual([
+                expect.objectContaining({ input: expect.objectContaining({ idempotencyKey: first, message: missingWords }) }),
+                expect.objectContaining({ input: expect.objectContaining({ idempotencyKey: second, message: words }) }),
+            ]);
+            await flow.publishInput(true);
+            expect(flow.posts()).toEqual([expect.objectContaining({ localId: second,
+                content: { v: 1, parts: [{ t: 'text', text: words }], taskChangeRequest: true },
+            })]);
+        } finally { await graph.kit.dispose(); }
+    });
+
+    it('keeps following the original send when its retry is refused', async () => {
+        const graph = await graphFixture();
+        const notice = 'It isn’t clear whether it arrived.';
+        try {
+            const flow = await openFinishedTask(graph, { loseSendReply: true, refuseSecondSend: true });
+            await writeWhatIsMissing(flow.page, 'Open it again for Pi');
+            await seesText(notice);
+            await vi.waitFor(() => expect(flow.inputResults).toHaveBeenCalled());
+            await pressGraphButton(flow.page, 'Send it back');
+            await seesText('This Session is muted.');
+            expect(graph.readStored('old')).toMatchObject({ state: 'started', attemptBinding: { sessionId: 'session' } });
+            expect(document.body.textContent).toContain(notice);
+            await flow.publishInput(true);
+            await seesText('Open again: ' + missingWords);
+            expect(flow.posts()).toHaveLength(1);
+        } finally { await graph.kit.dispose(); }
+    });
+
+    it('closes the form and stops following a lost reply on Cancel', async () => {
+        const graph = await graphFixture();
+        try {
+            const flow = await openFinishedTask(graph, { loseSendReply: true });
+            await writeWhatIsMissing(flow.page, 'Open it again for Pi');
+            await seesText('It isn’t clear whether it arrived.');
+            await vi.waitFor(() => expect(flow.inputResults).toHaveBeenCalledTimes(1));
+            await pressGraphButton(flow.page, 'Cancel');
+            await vi.waitFor(() => expect(missingField()).toBeNull());
+            await flow.publishInput(true);
+            expect(flow.inputResults).toHaveBeenCalledTimes(1);
+            expect(flow.posts()).toEqual([]);
+            expect(document.body.textContent).not.toContain(missingWords);
+        } finally { await graph.kit.dispose(); }
+    });
+
     it('opens before sending to its assigned Session, and Undo releases it as open', async () => {
         const graph = await graphFixture();
         try {

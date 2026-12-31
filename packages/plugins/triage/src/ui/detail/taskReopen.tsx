@@ -28,7 +28,8 @@ function ReopenForm({ ask, name }: Readonly<{ ask: TriageAskForChangeV1; name: s
       <Stack gap="small">
         <Text variant="label" emphasis="semiBold" value={missing} />
         <Form.TextField presentation="field" multiline minLines={2} autoFocus label={missing}
-          value={ask.words} onChange={ask.setWords} disabled={ask.opening} onEscape={() => { ask.close(); return true; }} />
+          value={ask.words} onChange={ask.setWords} disabled={ask.busy} onEscape={() => { ask.close(); return true; }} />
+        {ask.notice !== null ? <Status tone="warning" label={ask.notice} /> : null}
         {ask.answer === null ? null : ask.answer === 'changed'
           ? <Status tone="warning" label={text('plugins.triage.tasks.returned.changed', 'It changed while you were reading. Look at it again first.')} />
           : <ActionFailureDetails code={ask.answer.reason} message={ask.answer.message} details={ask.failureDetails}
@@ -42,9 +43,9 @@ function ReopenForm({ ask, name }: Readonly<{ ask: TriageAskForChangeV1; name: s
             }),
           }} />}
         <Row gap="small" align="center" justify="flex-end" wrap>
-          <Button variant="plain" title={text('plugins.triage.surface.actions.cancel', 'Cancel')} disabled={ask.opening} onPress={ask.close} />
-          <Button variant="primary" busy={ask.opening} disabled={ask.words.trim() === '' || ask.opening || !ask.canReopen} onPress={() => { void ask.send(); }}
-            title={ask.retryingReopen
+          <Button variant="plain" title={text('plugins.triage.surface.actions.cancel', 'Cancel')} disabled={ask.busy && !ask.waiting} onPress={ask.close} />
+          <Button variant="primary" busy={ask.busy} disabled={ask.words.trim() === '' || ask.busy || !ask.canReopen} onPress={() => { void ask.send(); }}
+            title={ask.waiting ? text('plugins.triage.tasks.returned.sendBack', 'Send it back') : ask.retryingReopen
               ? name === undefined ? text('plugins.triage.tasks.returned.sendBack', 'Send it back')
                 : text('plugins.triage.tasks.returned.sendTo', 'Send it to {agent}', { agent: name })
               : name === undefined ? text('plugins.triage.tasks.reopen.plain', 'Open it again')

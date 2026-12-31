@@ -763,9 +763,16 @@ export async function startTriageEntrySessionInContext(
         releaseTaskClaim: (sessionId, receipt) => releaseInternalTaskForSession(receipt.task ?? input.entryRef, sessionId, receipt, context),
         linkSession: async (link) => {
             if (take !== undefined && 'expectedVersion' in take && sameTriageEntryReference(link.entryRef, input.entryRef)) {
-                const takeKey = input.delivery?.idempotencyKey ?? input.takeKey
+                const deliveryKey = input.delivery?.idempotencyKey;
+                const takeKey = input.takeKey ?? deliveryKey
                     ?? (input.destination.kind === 'existing' ? undefined : input.destination.creationKey);
-                return takeInternalTaskForSession(link.entryRef, link.sessionId, take, takeKey, context);
+                const result = await takeInternalTaskForSession(link.entryRef, link.sessionId, take, takeKey, context);
+                // A refused follow-up can’t undo the Take for an earlier delivery.
+                if (result.status === 'linked' && deliveryKey !== undefined && input.takeKey !== undefined
+                    && result.taskClaim.beforeTake === undefined) {
+                    return { status: result.status, taskClaim: result.taskClaim };
+                }
+                return result;
             }
             const result = await relations.write({ ...link,
                 sourceInstanceId: link.sourceInstanceId ?? (sameTriageEntryReference(link.entryRef, input.entryRef) ? input.sourceInstanceId : undefined),

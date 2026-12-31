@@ -32,6 +32,7 @@ function boundary(result: unknown = { ...delivery, delivery: 'accepted' }, optio
         version: () => ({ methods: ['openNewSession'] }),
         openNewSession,
         selectActionInput: async () => ({ kind: 'cancelled' as const }),
+        watchSession: async () => ({ dispose() {} }),
     };
     return { start, post, withdraw, transition, openNewSession, host };
 }

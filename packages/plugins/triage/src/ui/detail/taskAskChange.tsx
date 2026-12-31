@@ -5,10 +5,18 @@ import { useTriageTaskChangeDraft } from '../taskDraftHandoff.js';
 import { readTriageActionPromptV1 } from '../../sessions/actionResolution.js';
 import { ActionFailureDetails } from '../ActionFailureDetails.js';
 import { TriageReturnedStep } from './returnedStep.js';
-import type { TriageTaskChangeRequestControlV1, TriageTaskChangeRequestResultV1 } from './taskChangeRequest.js';
+import type { TriageTaskChangeRequestControlV1, TriageTaskChangeRequestResultV1, TriageUnconfirmedTaskSendV1 } from './taskChangeRequest.js';
 import type { ReturnedTaskMergeFailure } from './useReturnedTaskMerge.js';
 
 type AskChange = Extract<TriageTaskChangeRequestControlV1, Readonly<{ offered: true }>>;
+type ChangeAnswer = 'changed' | Extract<TriageTaskChangeRequestResultV1, { kind: 'refused' }>;
+type UnconfirmedSend = { words: string; result: TriageUnconfirmedTaskSendV1; watching: boolean };
+type ChangePress = {
+  offer: AskChange;
+  controller: AbortController;
+  sending?: string;
+  pending?: UnconfirmedSend;
+};
 
 /** The returned card as it stood when the person sent. */
 type ReturnedCardShown = Readonly<{ waits: string | undefined; said: string; mergeFailure: ReturnedTaskMergeFailure | null | undefined; result: React.ReactNode }>;
@@ -30,19 +38,31 @@ export function useAskForChange(control: TriageTaskChangeRequestControlV1 | unde
   const setWords = (next: string) => {
     if (about !== null) draft.update({ about, words: next });
   };
-  const [answer, setAnswer] = React.useState<'changed' | Extract<TriageTaskChangeRequestResultV1, { kind: 'refused' }> | null>(null);
+  const [answer, setAnswer] = React.useState<ChangeAnswer | null>(null);
   // The Session takes the Task before it reads the words: what the person answers stays in view until that is settled.
   const [sending, setSending] = React.useState<ReturnedCardShown | null>(null);
-  const [opening, setOpening] = React.useState(false);
-  const openingPress = React.useRef(false);
+  const [busy, setBusy] = React.useState(false);
+  const [waiting, setWaiting] = React.useState(false);
+  const currentPress = React.useRef<ChangePress | null>(null);
+  React.useEffect(() => () => currentPress.current?.controller.abort(), []);
   const [reopened, setReopened] = React.useState<TriageReopenedV1 | null>(null);
   const preparing = React.useRef<AbortController | null>(null);
   const cancelPreparation = () => { preparing.current?.abort(); preparing.current = null; };
   React.useEffect(() => () => { preparing.current?.abort(); }, []);
+  const stop = () => {
+    currentPress.current?.controller.abort();
+    currentPress.current = null;
+    setSending(null);
+    setBusy(false);
+    setWaiting(false);
+  };
   const close = () => {
-    if (openingPress.current) return;
+    const current = currentPress.current;
+    if (current?.sending !== undefined && current.pending === undefined) return;
     cancelPreparation();
-    offer?.discardRetry?.();
+    current?.pending?.result.discard();
+    (current?.offer ?? offer)?.discardRetry?.();
+    stop();
     draft.update(null);
     setAnswer(null);
   };
@@ -67,77 +87,114 @@ export function useAskForChange(control: TriageTaskChangeRequestControlV1 | unde
   };
   const reopening = about?.kind === 'finished';
   // The Task is no longer the one the words were about: they stay, and the next press is about what stands there now.
-  const moved = reopening && !opening && (offer === null ? control?.offered === false && control.moved === true : offer.edition !== about.edition);
+  const moved = reopening && !busy && (offer === null ? control?.offered === false && control.moved === true : offer.edition !== about.edition);
   // Without a version to send on again the refusal is the last thing this press can say.
-  const settled = answer !== null && answer !== 'changed' && answer.opened === true && answer.retryVersion === undefined;
-  const machineId = answer !== null && answer !== 'changed' ? answer.machineId : undefined;
+  const refusal = answer === 'changed' ? null : answer;
+  const settled = refusal?.opened === true && refusal.retryVersion === undefined;
+  const machineId = refusal?.machineId;
   const failureDetails = React.useMemo(() => machineId === undefined ? undefined : { details: { machineId } }, [machineId]);
+
+  function finish(target: AskChange, said: string, result: TriageTaskChangeRequestResultV1) {
+    stop();
+    if (result.kind === 'changed' || result.kind === 'refused') {
+      setAnswer(result.kind === 'refused' ? result : 'changed');
+      return;
+    }
+    target.discardRetry?.();
+    draft.update(null);
+    setAnswer(null);
+    const reopens = target.kind === 'finished';
+    if (result.kind === 'sent' && reopens) setReopened({ words: said, recipient: target.recipient, ...(result.undo === undefined ? {} : { undo: result.undo }) });
+    const left = result.kind === 'uncertain'
+      ? text('plugins.triage.tasks.reopen.unsure', 'It isn’t clear whether it was opened again. Look at its status before you try again.')
+      : result.kind === 'sent' && result.activityFailure !== undefined
+        ? reopens && target.recipient === 'person' ? text('plugins.triage.tasks.reopen.noteMissing', 'It’s open again. Only your words in Activity are missing.')
+          : text('plugins.triage.tasks.returned.noteMissing', 'It was sent. Only the note in Activity is missing.')
+        : null;
+    if (left !== null) void host.notify(left, { severity: 'warning' }).catch(() => undefined);
+  }
+
   return {
     offered: offer?.kind === 'returned', open: about?.kind === 'returned', words,
     setWords: (value: string) => { cancelPreparation(); setWords(value); },
-    answer: moved && !settled ? 'changed' : answer, failureDetails, sending, close, start,
+    answer: (!waiting && moved && !settled) || answer === 'changed' ? 'changed' as const : refusal,
+    notice: waiting ? text('plugins.triage.tasks.returned.unsure', 'It isn’t clear whether it arrived. Look in the session before you send it again.') : null,
+    failureDetails, sending, close, start,
     /** A finished Task is opened again with what is missing. */
     reopen: offer?.kind !== 'finished' ? null : { press: about === null ? start : close },
-    reopening, opening, canReopen: offer?.kind === 'finished', retryingReopen: offer?.discardRetry !== undefined,
+    reopening, busy, waiting, canReopen: waiting || offer?.kind === 'finished', retryingReopen: offer?.discardRetry !== undefined,
     /** What it was opened again with, until its work comes back or it is done again. */
     reopened: offer === null || reviewingSettledWork ? reopened : null,
     /** Undo answers once: afterwards the line stays without it, or goes with the Task that is done again. */
     settleUndo: (undone: boolean) => setReopened(current => undone || current === null ? null : { words: current.words, recipient: current.recipient }),
     async send(shown?: ReturnedCardShown) {
-      if (offer === null || openingPress.current) return;
-      if (reopening && offer.kind !== 'finished') return;
-      // What a finished Task moved to is on screen already, with the name the words go to now.
-      if (reopening) stand();
-      else if (offer.edition !== about?.edition) {
-        stand();
-        setAnswer('changed');
-        return;
-      }
-      setAnswer(null);
-      const reopens = offer.kind === 'finished';
-      if (reopens) openingPress.current = true;
+      const current = currentPress.current;
+      const target = current?.offer ?? offer;
       const said = words.trim();
-      setSending(shown ?? null);
-      setOpening(reopens);
-      const result = await offer.send(said).finally(() => {
-        if (reopens) openingPress.current = false;
-        setSending(null);
-        setOpening(false);
-      });
-      if (result.kind === 'changed' || result.kind === 'refused') {
-        setAnswer(result.kind === 'refused' ? result : 'changed');
-        return;
+      if (target === null || current?.sending !== undefined || said === '') return;
+      if (current === null) {
+        if (reopening && target.kind !== 'finished') return;
+        // A fresh press on a finished Task takes the edition now on screen.
+        if (reopening) stand();
+        else if (target.edition !== about?.edition) {
+          stand();
+          setAnswer('changed');
+          return;
+        }
+        setSending(shown ?? null);
       }
-      close();
-      if (result.kind === 'sent' && reopens) setReopened({ words: said, recipient: offer.recipient, ...(result.undo === undefined ? {} : { undo: result.undo }) });
-      const toPerson = reopens && offer.recipient === 'person';
-      // The Task is with the Session by now and the card has gone, so the App says it.
-      const left = result.kind === 'uncertain'
-        ? reopens && result.opened !== true ? text('plugins.triage.tasks.reopen.unsure', 'It isn’t clear whether it was opened again. Look at its status before you try again.')
-          : text('plugins.triage.tasks.returned.unsure', 'It isn’t clear whether it arrived. Look in the session before you send it again.')
-        : result.kind === 'sent' && result.activityFailure !== undefined
-          ? toPerson ? text('plugins.triage.tasks.reopen.noteMissing', 'It’s open again. Only your words in Activity are missing.')
-            : text('plugins.triage.tasks.returned.noteMissing', 'It was sent. Only the note in Activity is missing.')
-          : null;
-      if (left !== null) await host.notify(left, { severity: 'warning' }).catch(() => undefined);
+      const press = current ?? { offer: target, controller: new AbortController() };
+      currentPress.current = press;
+      const { signal } = press.controller;
+      const previous = press.pending;
+      press.sending = said;
+      setBusy(true);
+      setAnswer(null);
+      try {
+        const result = await (previous === undefined ? target.send(said) : previous.result.retry(said, signal));
+        if (signal.aborted) return;
+        if (result.kind === 'uncertain' && result.confirm !== undefined) {
+          setWaiting(true);
+          if (previous?.words === said && previous.watching) return;
+          const pending = { words: said, result, watching: true };
+          press.pending = pending;
+          void result.confirm(signal).then(confirmed => {
+            pending.watching = false;
+            if (confirmed !== undefined && !signal.aborted && press.pending === pending
+                && (press.sending === undefined || press.sending === said)) finish(target, said, confirmed);
+          });
+          return;
+        }
+        if (previous !== undefined && (result.kind === 'changed' || result.kind === 'refused')) {
+          setAnswer(result.kind === 'refused' ? result : 'changed');
+          return;
+        }
+        finish(target, said, result);
+      } catch (error) {
+        if (!signal.aborted && previous === undefined) stop();
+        throw error;
+      } finally {
+        press.sending = undefined;
+        if (!signal.aborted) setBusy(false);
+      }
     },
   };
 }
 
 /** What should change, written where the result stands (lab 13-8): the words go back to the agent whose work it is. */
 export function TriageAskForChange({ ask, agentName, narrow, onSend }: Readonly<{
-  ask: Pick<TriageAskForChangeV1, 'words' | 'setWords' | 'answer' | 'failureDetails' | 'sending' | 'close'>;
+  ask: Pick<TriageAskForChangeV1, 'words' | 'setWords' | 'answer' | 'notice' | 'failureDetails' | 'busy' | 'waiting' | 'close'>;
   agentName: string | undefined;
   narrow: boolean | undefined;
   onSend: () => void;
 }>): React.ReactElement {
   const text = usePluginTranslation();
   const what = text('plugins.triage.tasks.returned.whatChange', 'What should change?');
-  const sending = ask.sending !== null;
   return (
     <Stack gap="medium">
       <Form.TextField presentation="field" multiline minLines={2} autoFocus label={what} placeholder={what}
-        value={ask.words} onChange={ask.setWords} disabled={sending} onEscape={() => { ask.close(); return true; }} />
+        value={ask.words} onChange={ask.setWords} disabled={ask.busy} onEscape={() => { ask.close(); return true; }} />
+      {ask.notice !== null ? <Status tone="warning" label={ask.notice} /> : null}
       {ask.answer === null ? null : ask.answer === 'changed'
         ? <Status tone="warning" label={text('plugins.triage.tasks.returned.changed', 'It changed while you were reading. Look at it again first.')} />
         : <ActionFailureDetails code={ask.answer.reason} message={ask.answer.message} details={ask.failureDetails}
@@ -147,10 +204,10 @@ export function TriageAskForChange({ ask, agentName, narrow, onSend }: Readonly<
         }} />}
       <Row gap="small" align="center" wrap={narrow !== true}>
         <TriageReturnedStep narrow={narrow}>
-          <Button variant="plain" title={text('plugins.triage.surface.actions.cancel', 'Cancel')} disabled={sending} onPress={ask.close} />
+          <Button variant="plain" title={text('plugins.triage.surface.actions.cancel', 'Cancel')} disabled={ask.busy && !ask.waiting} onPress={ask.close} />
         </TriageReturnedStep>
         <TriageReturnedStep narrow={narrow}>
-          <Button variant="primary" busy={sending} disabled={ask.words.trim() === '' || sending} onPress={onSend}
+          <Button variant="primary" busy={ask.busy} disabled={ask.words.trim() === '' || ask.busy} onPress={onSend}
             title={agentName === undefined ? text('plugins.triage.tasks.returned.sendBack', 'Send it back')
               : text('plugins.triage.tasks.returned.sendTo', 'Send it to {agent}', { agent: agentName })} />
         </TriageReturnedStep>

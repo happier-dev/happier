@@ -110,4 +110,4 @@ export const resolveSessionInputHandoffSelectionV1: (input: Pick<SessionInputHan
     delivery: 'compose' | 'send' | undefined; authoring: boolean;
 }> = /* @__PURE__ */ projectProtocolValue(canonicalResolve);
 
-export { PluginSessionInputIdempotencyKeyV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+export { PluginSessionInputIdempotencyKeyV1Schema, derivePluginSessionInputLocalIdV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
