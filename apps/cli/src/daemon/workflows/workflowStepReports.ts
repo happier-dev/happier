@@ -171,7 +171,7 @@ async function settleReport(report: SessionUpdatePostInputV1,
     publish: (sessionId ? publication.publish : undefined) ?? unavailable('session_required').publish,
     report,
     by: { kind: 'workflow_run', id: runId, ...(sessionId ? { sessionId } : {}) },
-    ...(sessionId ? { forSessionId: origin?.originSessionId } : {}),
+    forSessionId: origin?.originSessionId,
     eventId: JSON.stringify([runId, recordId]),
     publicationSignal: signal,
   });
@@ -203,7 +203,7 @@ export function createWorkflowFinalActionReportSettlement(params: PublicationAcc
     const nested = Object.hasOwn(result, WORKFLOW_FINAL_REPORT_RESULT_V1);
     const report = readVersionedArtifactReportV1(nested ? result[WORKFLOW_FINAL_REPORT_RESULT_V1] : result);
     if (!report) return undefined;
-    const text = await settleReport(report, input, async () => {
+    const text = await settleReport(report, { ...input, origin: params.origin }, async () => {
       const context = params.buildContext(input);
       const attribution = readWorkflowOriginRequester(params.origin);
       const requester = attribution ? attribution.requester?.accountId ?? null : params.origin?.authenticatedStarterV1?.requester.accountId;

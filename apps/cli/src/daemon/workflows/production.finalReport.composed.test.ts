@@ -146,6 +146,7 @@ it.each(['person', 'guest', 'automation manual', 'automation scheduled', 'no pro
     const invalidReport = scenario === 'returned report invalid';
     const continuation = { [WORKFLOW_CONTINUATION_REVISION_RESULT_V1]: '3'.repeat(40), counter: 2, outcomes: ['kept'] };
     const nullRequester = scenario === 'null requester';
+    const reportRequesterSession = scenario === 'nested report restart' ? 'requesting-session' : undefined;
     const existing = nullRequester ? await runWithServerHttpBaseUrl(serverHttpBaseUrl, async () => {
       const store = createAccountArtifactStore({ credentials, getAccountEncryptionMode: async () => 'plain' });
       const { artifactId } = await store.create(createDocument);
@@ -159,6 +160,7 @@ it.each(['person', 'guest', 'automation manual', 'automation scheduled', 'no pro
       : scenario === 'automation manual' ? { kind: 'manual' as const, invokedAt: 1 } : undefined;
     const origin = automationCause ? { kind: 'automation' as const, automationId, cause: automationCause } : { kind: 'direct' as const };
     const acceptedOrigin = { kind: 'direct' as const,
+      ...(reportRequesterSession ? { originSessionId: reportRequesterSession } : {}),
       ...(scheduled ? {} : { authenticatedStarterV1: { requestRef: 'start-report', requester: { accountId, serverId } } }),
       ...(nullRequester ? { actionRequestAttributionV1: {
         requestRef: 'start-report', requester: null, persona: { serverId, sessionId: people.agentSession.sessionId }, origin: null,
@@ -322,7 +324,10 @@ it.each(['person', 'guest', 'automation manual', 'automation scheduled', 'no pro
       requesterWorkAttributionV1: { accountId, serverId, machineId, installationId: 'report-installation' },
       execution: {
         credentials: scenario === 'wrong sign-in' ? people.installed.credentials : credentials,
-        serverId, ...(encrypted ? { serverIdentityId: serverId } : {}), action: { executor, buildContext: async execution => buildWorkflowActionContext(execution),
+        serverId, ...(encrypted ? { serverIdentityId: serverId } : {}), action: { executor, buildContext: async execution => ({
+          ...buildWorkflowActionContext(execution),
+          ...(reportRequesterSession ? { runtimeAccountId: accountId } : {}),
+        }),
           observeRun: async () => { throw new Error('unexpected child Run'); } },
         detachedRun: { actionExecutor: executor, buildActionContext: () => ({ surface: 'cli', authority: 'account_automation' }) },
         machineAdmissionTransport: async () => { throw new Error('unexpected Session start'); },
@@ -431,6 +436,7 @@ it.each(['person', 'guest', 'automation manual', 'automation scheduled', 'no pro
       expect(artifacts.rows.get(artifactId)?.bodyVersion).toBe(3);
       const returned = await readReturned();
       expect(returned).toMatchObject({ by: { kind: 'workflow_run', id: runId }, bodyVersion: 2 });
+      expect(returned?.forSessionId).toBe(reportRequesterSession);
       if (restart) expect(returned).toEqual(firstReturn);
       const unreturnedId = [...artifacts.rows.keys()].find(id => id !== artifactId)!;
       expect(await readReturned(unreturnedId)).toBeFalsy();
