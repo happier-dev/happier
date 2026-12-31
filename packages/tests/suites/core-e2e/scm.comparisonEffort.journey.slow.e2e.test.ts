@@ -58,7 +58,8 @@ it.each(['claude', 'codex'] as const)('generates comparison outputs with explici
         machineId: machine.target.machineId, project: { machineId: machine.target.machineId, directory: workspace } } };
     if (agentId === 'codex') {
       const agentTargetKey = 'agent:happier.agent.codex/codex';
-      for (const [modelId, structuredNarration] of [['gpt-5.4', true], ['unoffered-playback-model', false]] as const) {
+      // Manual narration can read a text response from a selected model without a catalog offer.
+      for (const modelId of ['gpt-5.4', 'unoffered-playback-model']) {
         const saved = await ui.execute('providers.defaults.set', {
           agentTargetKey, selection: { v: 1, updatedAt: Date.now(), ref: { agentTargetKey, providerConnectionId: null, modelId } },
         }, { surface: 'ui', authority: 'present_user', serverId: ui.serverId });
@@ -67,7 +68,7 @@ it.each(['claude', 'codex'] as const)('generates comparison outputs with explici
         expect(listed).toMatchObject({ ok: true });
         if (!listed.ok) throw new Error('Review inventory Action refused');
         expect(ReviewEngineInventorySchema.parse(listed.result).items.find(item => item.value === agentTargetKey))
-          .toMatchObject({ launchModelId: modelId, capabilities: { structuredNarration } });
+          .toMatchObject({ launchModelId: modelId, capabilities: { structuredNarration: true } });
       }
     }
     const started = await ui.execute('scm.diffSummary.generate', { cwd: workspace, source: { kind: 'workingTree' },
