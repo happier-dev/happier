@@ -1980,7 +1980,7 @@ describe('daemon live extension bridge wiring (composed)', () => {
       const execute = createBrowserDaemonRuntimeActionExecutor({ featureGate: gate, bridge: actions! });
       const refusal = {
         errorCode: 'runtime_action_disabled',
-        error: 'runtime_action_disabled:browser:browser_automation_route_unavailable',
+        error: 'Browser control is turned off in Happier.',
       };
       await expect(execute({
         actionId: 'browser.bridge.attachTab', input: { tabId: incoming.id, browserSessionId },
@@ -2076,7 +2076,7 @@ describe('daemon live extension bridge wiring (composed)', () => {
       expect(result).toEqual({
         captured: false,
         errorCode: 'runtime_action_disabled',
-        error: 'runtime_action_disabled:browser:browser_context_route_unavailable',
+        error: 'Sending pages to Happier is turned off.',
       });
       expect(deliveredSessions).toEqual([]);
     } finally {

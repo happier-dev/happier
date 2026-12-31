@@ -449,7 +449,7 @@ async function initPopup() {
                 const outcome = await chrome.runtime.sendMessage({ kind: 'popup_handback', groupKey: n.groupKey });
                 setFeedback(
                   outcome?.ok ? 'Handed back to Happier.'
-                    : (outcome?.errorCode !== 'runtime_action_disabled' && outcome?.error) || 'Could not hand back control.',
+                    : outcome?.error || 'Could not hand back control.',
                   !outcome?.ok,
                 );
                 await refreshStatus();
@@ -546,7 +546,7 @@ async function initPopup() {
         setFeedback('Cancelled.');
       } else {
         setFeedback(
-          (res?.errorCode !== 'runtime_action_disabled' && res?.error) || 'Could not capture active tab.',
+          res?.error || 'Could not capture active tab.',
           true,
           res?.errorCode,
         );

@@ -88,7 +88,7 @@ export function createExtensionBridgeActionHandler(
       return {
         allowed: false,
         code: 'runtime_action_disabled',
-        message: 'runtime_action_disabled:browser:browser_context_route_unavailable',
+        message: 'Sending pages to Happier is turned off.',
       };
     }
     if (!scope?.sessionBrowserPolicy) return { allowed: true };

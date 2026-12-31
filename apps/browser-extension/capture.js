@@ -494,7 +494,7 @@ export function runActiveTabCapture(mode, requestId) {
         const status = document.createElement('span');
         status.setAttribute('role', message.result?.ok === true ? 'status' : 'alert');
         status.textContent = message.result?.ok === true ? 'Sent to Happier.'
-          : (message.result?.errorCode !== 'runtime_action_disabled' && message.result?.error) || 'Could not send to Happier.';
+          : message.result?.error || 'Could not send to Happier.';
         const dismiss = document.createElement('button');
         dismiss.type = 'button';
         dismiss.textContent = 'Dismiss';

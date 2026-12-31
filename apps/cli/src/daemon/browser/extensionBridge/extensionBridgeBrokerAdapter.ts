@@ -142,7 +142,7 @@ export async function admitExtensionAttachment(
     return {
       allowed: false,
       errorCode: 'runtime_action_disabled',
-      error: 'runtime_action_disabled:browser:browser_automation_route_unavailable',
+      error: 'Browser control is turned off in Happier.',
     } as const;
   }
   const policy = await readPolicy() ?? DEFAULT_BROWSER_TARGET_PERMISSION_POLICY_V1.userBrowserExtension;

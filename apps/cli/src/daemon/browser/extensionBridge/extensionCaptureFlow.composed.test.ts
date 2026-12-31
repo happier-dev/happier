@@ -476,7 +476,7 @@ it.each(['before', 'after', 'never'] as const)('u65: shows the failed Send and a
   const failed = Promise.withResolvers<{ ok: boolean; errorCode: string; error: string }>();
   const submit = vi.fn().mockReturnValueOnce(failed.promise)
     .mockResolvedValueOnce({ ok: false, errorCode: 'runtime_action_disabled',
-      error: 'runtime_action_disabled:browser:browser_context_route_unavailable' })
+      error: 'Sending pages to Happier is turned off.' })
     .mockResolvedValueOnce({ ok: true });
   let publishStatus: (message: unknown) => void = () => {};
   vi.stubGlobal('chrome', { runtime: {
@@ -506,7 +506,7 @@ it.each(['before', 'after', 'never'] as const)('u65: shows the failed Send and a
   expect(feedback.hidden).toBe(false);
   expect(submit).toHaveBeenCalledOnce();
   button.click();
-  await vi.waitFor(() => expect(feedback.textContent).toBe('Could not capture active tab.'));
+  await vi.waitFor(() => expect(feedback.textContent).toBe('Sending pages to Happier is turned off.'));
   update(true);
   expect(feedback.hidden).toBe(false);
   button.click();
