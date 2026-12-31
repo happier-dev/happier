@@ -8,8 +8,6 @@ import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/cry
 import type { BrokerPermissionRefV1, BrokerScopedPermissionV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { Pool, type PoolClient } from 'pg';
 
-import { isDeploymentBrokerGrantResourceIdV1, type DeploymentBrokerGrantV1 } from '@happier-dev/protocol/deployments/deploymentBrokerGrantV1';
-
 import { log } from '@/utils/logging/log';
 
 import type { PrivateBrokerCredentialBindingV1, PrivateBrokerCredentialEnvelopeV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
@@ -134,10 +132,6 @@ const credentialFailure = `CASE
     WHEN live.withdrawn THEN 'broker_credential_withdrawn'
     WHEN live.target->>'oauth' = 'replaced' AND live.replaced_by_digest IS NULL THEN 'broker_credential_replaced'
     END AS credential_failure`;
-
-type GrantBinding = Omit<BindingRow, 'target' | 'proof_lifetime_ms'> & {
-    target: { kind: 'deploymentGrant'; grant: DeploymentBrokerGrantV1 };
-};
 
 type CredentialMutation = Extract<PrivateBrokerOperationRequestV1, { operation: 'enroll' | 'rotate' | 'withdraw' }>;
 type StandingMutation = Pick<Extract<PrivateBrokerDataViewRequestV1, { operation: 'dataView.arm' }>,
@@ -269,7 +263,6 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
         close: () => pool.end(),
         async pin(binding: PrivateBrokerCredentialBindingV1, target: BrokerTargetPin, publicKey: string, proofLifetimeMs: number) {
             const { resourceRevision, ...scope } = binding;
-            if (isDeploymentBrokerGrantResourceIdV1(scope.resourceId)) throw new Error('Grant binding requires authenticated enrollment');
             const pinned = await admitBrokerAccount(pool, scope, client =>
                 client.query(`INSERT INTO broker_credential_binding (resource_id, revision, scope, target, signing_public_key, proof_lifetime_ms)
                     VALUES ($1, $2, $3, $4, $5, $6)`, [scope.resourceId, resourceRevision, scope, target, publicKey, proofLifetimeMs]));
@@ -771,7 +764,6 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
             }
         },
         async read(resourceId: string): Promise<BindingRow | undefined> {
-            if (isDeploymentBrokerGrantResourceIdV1(resourceId)) return undefined;
             const { rows } = await pool.query<BindingRow>(`SELECT scope, target, signing_public_key, proof_lifetime_ms
                 FROM broker_credential_binding WHERE resource_id = $1 AND entry_digest IS NULL
                     AND target->>'kind' IS DISTINCT FROM 'permission' AND target->>'kind' IS DISTINCT FROM 'machine-repair'`, [resourceId]);
@@ -804,42 +796,6 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
                 AND revision = $2 AND withdrawn = $3 AND envelope IS NOT DISTINCT FROM $4::jsonb`,
             [request.resourceId, request.resourceRevision, withdrawn, envelope]);
             return committed.rowCount === 1;
-        },
-        async readGrant(resourceId: string): Promise<GrantBinding | undefined> {
-            const { rows } = await pool.query<GrantBinding>(`SELECT scope, target, signing_public_key
-                FROM broker_credential_binding WHERE resource_id = $1 AND target->>'kind' = 'deploymentGrant'`, [resourceId]);
-            return rows[0];
-        },
-        async writeGrant(input: PrivateBrokerCredentialBindingV1, target: GrantBinding['target'], publicKey: string,
-            envelope: PrivateBrokerCredentialEnvelopeV1 | null, enroll: boolean): Promise<boolean> {
-            const { resourceRevision, ...scope } = input;
-            const args = [scope.resourceId, resourceRevision, scope, target, publicKey, envelope, envelope === null];
-            const write = async (database: Pick<Pool, 'query'>) => {
-                const changed = enroll
-                    ? await database.query(`INSERT INTO broker_credential_binding
-                    (resource_id, revision, scope, target, signing_public_key, envelope, withdrawn)
-                    VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (resource_id) DO NOTHING`, args)
-                    : await database.query(`UPDATE broker_credential_binding
-                    SET revision = $2, target = $4, envelope = $6, withdrawn = $7
-                    WHERE resource_id = $1 AND revision = $2::bigint - 1 AND NOT withdrawn
-                        AND scope = $3 AND signing_public_key = $5 AND target->>'kind' = 'deploymentGrant'`, args);
-                if (changed.rowCount === 1) return true;
-                const replay = await database.query(`SELECT 1 FROM broker_credential_binding WHERE resource_id = $1
-                    AND revision = $2 AND scope = $3 AND target = $4 AND signing_public_key = $5
-                    AND envelope IS NOT DISTINCT FROM $6::jsonb AND withdrawn = $7`, args);
-                return replay.rowCount === 1;
-            };
-            return enroll ? (await admitBrokerAccount(pool, scope, write)) === true : await write(pool);
-        },
-        /** Closing only lowers authority: drop the sealed credential at the next revision, or report the already-closed one. */
-        async closeGrant(resourceId: string, scope: GrantBinding['scope']): Promise<number | undefined> {
-            const closed = await pool.query<{ revision: string }>(`UPDATE broker_credential_binding
-                SET revision = revision + 1, envelope = NULL, withdrawn = true
-                WHERE resource_id = $1 AND scope = $2 AND NOT withdrawn AND target->>'kind' = 'deploymentGrant'
-                RETURNING revision`, [resourceId, scope]);
-            const settled = closed.rows[0] ?? (await pool.query<{ revision: string }>(`SELECT revision FROM broker_credential_binding
-                WHERE resource_id = $1 AND scope = $2 AND withdrawn AND target->>'kind' = 'deploymentGrant'`, [resourceId, scope])).rows[0];
-            return settled ? Number(settled.revision) : undefined;
         },
         /** Account erasure drops every sealed credential, pending enrollment and Data View arm this Home placed for the Account. */
         async eraseAccountCredentials(client: PoolClient, homeId: string, accountId: string): Promise<void> {
@@ -939,24 +895,17 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
         async readConsumedEffectCustody(request: Pick<PrivateBrokerCredentialBindingV1, 'resourceId' | 'resourceRevision'> & { operationId: string },
             digest: string) {
             const { rows } = await pool.query<{ result: unknown; withdrawn: boolean;
-                envelope: PrivateBrokerCredentialEnvelopeV1 | null; grant_binding: GrantBinding | null }>(`
+                envelope: PrivateBrokerCredentialEnvelopeV1 | null }>(`
                 SELECT o.result, b.withdrawn,
-                    CASE WHEN NOT b.withdrawn AND b.revision = o.credential_revision THEN b.envelope END AS envelope,
-                    CASE WHEN b.target->>'kind' = 'deploymentGrant' THEN json_build_object(
-                        'scope', b.scope, 'target', b.target, 'signing_public_key', b.signing_public_key
-                    ) END AS grant_binding
+                    CASE WHEN NOT b.withdrawn AND b.revision = o.credential_revision THEN b.envelope END AS envelope
                 FROM broker_operation o JOIN broker_credential_binding b USING (resource_id)
                 WHERE o.operation_id = $1 AND o.resource_id = $2 AND o.credential_revision = $3 AND o.digest = $4`,
             [request.operationId, request.resourceId, request.resourceRevision, digest]);
             return rows[0];
         },
-        async readOutcome(operationId: string, activeGrant?: Pick<PrivateBrokerCredentialBindingV1, 'resourceId' | 'resourceRevision'>) {
+        async readOutcome(operationId: string) {
             const { rows } = await pool.query<{ digest: string; result: unknown; resource_id: string; cloud_start: BrokerCloudStart | null }>(
-                `SELECT o.digest, o.result, o.resource_id, o.cloud_start FROM broker_operation o WHERE o.operation_id = $1
-                    ${activeGrant ? `AND o.resource_id = $2 AND o.credential_revision = $3 AND EXISTS (
-                        SELECT 1 FROM broker_credential_binding b WHERE b.resource_id = o.resource_id
-                            AND b.revision = o.credential_revision AND NOT b.withdrawn
-                    )` : ''}`, [operationId, ...(activeGrant ? [activeGrant.resourceId, activeGrant.resourceRevision] : [])]);
+                'SELECT o.digest, o.result, o.resource_id, o.cloud_start FROM broker_operation o WHERE o.operation_id = $1', [operationId]);
             return rows.at(0);
         },
         async claimAdmittedOperation(operationId: string, digest: string, admission: object) {

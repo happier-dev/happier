@@ -165,16 +165,8 @@ export type DeploymentPlatformLinkCopy = Readonly<{
   variablesNeedRelink: (params: { platform: string }) => string;
   variablesNeedRelinkBody: (params: { platform: string }) => string;
   /** A hosted grant Link's withdrawal from any signed-in device (Permissions → Platform access). */
-  grantWithdraw: string;
-  grantWithdrawBody: (params: { platform: string }) => string;
-  grantWithdrawFailed: string;
   /** The Broker did not acknowledge the close: the grant may still be open. The row's Retry is safe to press. */
-  grantWithdrawUnconfirmed: string;
-  grantWithdrawn: string;
-  grantWithdrawnBody: (params: { platform: string }) => string;
   /** A removal whose Broker grant close the Home could not get acknowledged; the result offers Retry. */
-  grantClosePendingTitle: string;
-  grantClosePendingBody: string;
 }>;
 
 export const deploymentPlatformLinkTranslations = {
@@ -334,13 +326,5 @@ export const deploymentPlatformLinkTranslations = {
     variablesNeedPhoneOrMachineBody: ({ platform }) => `This app can’t send them to ${platform}, but the Happier app on your phone or computer can. If you choose a machine instead, link ${platform} again afterwards; Happier can’t deploy until you do.`,
     variablesNeedRelink: ({ platform }) => `Link ${platform} again to change these variables`,
     variablesNeedRelinkBody: ({ platform }) => `This environment has a machine now, but ${platform} was linked without one. Unlink it, then link it again. Your app keeps running on ${platform}, and linking sends your saved variables.`,
-    grantWithdraw: 'Withdraw access',
-    grantWithdrawBody: ({ platform }) => `Turns off this ${platform} access on every device, including one you lost. Deploys stop until you connect ${platform} again.`,
-    grantWithdrawFailed: 'Couldn’t withdraw access',
-    grantWithdrawUnconfirmed: 'Access may still be on.',
-    grantWithdrawn: 'Access withdrawn',
-    grantWithdrawnBody: ({ platform }) => `Deploys stop until you connect ${platform} again.`,
-    grantClosePendingTitle: 'Platform access isn’t withdrawn yet',
-    grantClosePendingBody: 'The removal finished, but its platform access is still open. Retry to turn it off.',
   },
 } satisfies Pick<Record<SupportedLanguage, DeploymentPlatformLinkCopy>, 'en'>;

@@ -32,16 +32,13 @@ import { decodeCanonicalBase64UrlFixedLength } from '@happier-dev/protocol/machi
 
 import type { HostedBrokerOperatorOptions } from '@/app/plugins/readHostedBrokerContributions';
 import { createHostedDeploymentHttp, prepareHostedDeploymentTargetRead } from '@/app/workers/hostedDeploymentTargetRead';
-import { DEPLOYMENT_BROKER_PRIVATE_ACCOUNT_CLOSE_HTTP_PATH_V1, DeploymentBrokerAccountCloseV1Schema,
-    DeploymentBrokerGrantCloseV1Schema, DeploymentBrokerGrantEffectV1Schema,
-    SignedDeploymentBrokerGrantMutationV1Schema, openDeploymentBrokerGrantCredentialV1 } from '@happier-dev/protocol/deployments/deploymentBrokerGrantV1';
+import { DEPLOYMENT_BROKER_PRIVATE_ACCOUNT_CLOSE_HTTP_PATH_V1, DeploymentBrokerAccountCloseV1Schema } from '@happier-dev/protocol/deployments/deploymentBrokerGrantV1';
 import { createPrivateDeploymentPress } from './privateDeploymentJobs';
 import { BrokerRentalAccountCloseV1Schema } from './privateBrokerRentalWire';
 import { createBrokerRentalAdministration } from './privateBrokerRentalAdministration';
 import { registerBrokerMachineRepair } from './privateBrokerMachineRepair';
 import { registerBrokerRentalClosePreview } from './privateBrokerRentalControl';
 import { createPrivateBrokerRentalPress } from './privateBrokerRentals';
-import { createPrivateDeploymentGrant, digestDeploymentBrokerGrantEffect, projectPrivateVercelGrantEffect } from './privateDeploymentGrant';
 import { closeBrokerAccount } from './privateBrokerAccountStore';
 import { connectPrivateBrokerStore, type BrokerTargetPin } from './privateBrokerStore';
 import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
@@ -175,7 +172,6 @@ export async function createPrivateDeploymentBroker(settings: WorkerBrokerSettin
     });
     app.setErrorHandler((_error, _request, reply) => reply.code(503).send(unavailable()));
     const authenticatedHome = (request: FastifyRequest) => authenticatedHomes.get(request);
-    const grant = createPrivateDeploymentGrant(store, settings);
     registerBrokerRentalClosePreview(app, store, settings.brokerId, authenticatedHome);
     registerPrivateBrokerDataViewRoutes(app, store, { ...settings, authenticatedHome });
     try {
@@ -254,16 +250,6 @@ export async function createPrivateDeploymentBroker(settings: WorkerBrokerSettin
 
     for (const [path, inspection] of [[DEPLOYMENT_BROKER_PRIVATE_INSPECT_HTTP_PATH_V1, true], [DEPLOYMENT_BROKER_PRIVATE_CREDENTIAL_HTTP_PATH_V1, false]] as const) {
         app.post(path, async (request, reply) => {
-            if (!inspection) {
-                const signedGrant = SignedDeploymentBrokerGrantMutationV1Schema.safeParse(request.body);
-                const closeGrant = DeploymentBrokerGrantCloseV1Schema.safeParse(request.body);
-                const grantMutation = signedGrant.success ? signedGrant.data : closeGrant.success ? closeGrant.data : null;
-                if (grantMutation) {
-                    const result = await grant.mutate(grantMutation, authenticatedHome(request)).catch(() => null);
-                    if (!result) return reply.code(503).send(uncertain());
-                    return result.ok ? result : reply.code(result.errorCode === 'broker_signer_unavailable' ? 403 : 409).send(result);
-                }
-            }
             const parsed = SignedPrivateBrokerOperationV1Schema.safeParse(request.body);
             if (!parsed.success) return reply.code(400).send(unavailable());
             const { request: input, signature } = parsed.data;
@@ -305,19 +291,6 @@ export async function createPrivateDeploymentBroker(settings: WorkerBrokerSettin
         });
     }
     app.post(DEPLOYMENT_BROKER_PRIVATE_EFFECT_HTTP_PATH_V1, async (request, reply) => {
-        const grantEffect = DeploymentBrokerGrantEffectV1Schema.safeParse(request.body);
-        if (grantEffect.success) {
-            const controller = new AbortController();
-            const abort = () => controller.abort();
-            reply.raw.once('close', abort);
-            if (reply.raw.destroyed) controller.abort();
-            try {
-                const result = await grant.deploy(grantEffect.data, authenticatedHome(request), controller.signal);
-                return 'errorCode' in result ? reply.code(409).send(result) : result;
-            } finally {
-                reply.raw.off('close', abort);
-            }
-        }
         const parsed = SignedPrivateBrokerEffectV1Schema.safeParse(request.body);
         if (!parsed.success || parsed.data.request.brokerId !== settings.brokerId) {
             return reply.code(400).send(unavailable());
@@ -376,13 +349,11 @@ export async function createPrivateDeploymentBroker(settings: WorkerBrokerSettin
             const parsed = PrivateBrokerObserveRequestV1Schema.safeParse(request.body);
             if (!parsed.success) return reply.code(400).send(unavailable());
             const { effect: input, providerDeploymentId } = parsed.data;
-            const isGrant = 'role' in input;
-            if (input.homeId !== authenticatedHome(request) || (!isGrant && input.brokerId !== settings.brokerId)) {
+            if (input.homeId !== authenticatedHome(request) || input.brokerId !== settings.brokerId) {
                 return reply.code(403).send(unavailable());
             }
             // The original effect digest and authenticated Home address the consumed acknowledgement.
-            const digest = isGrant ? digestDeploymentBrokerGrantEffect(input)
-                : hash(createBrokerEffectSigningInputV1(input)).toString('base64url');
+            const digest = hash(createBrokerEffectSigningInputV1(input)).toString('base64url');
             let retained: Awaited<ReturnType<typeof store.readConsumedEffectCustody>>;
             try {
                 retained = await store.readConsumedEffectCustody(input, digest);
@@ -390,24 +361,15 @@ export async function createPrivateDeploymentBroker(settings: WorkerBrokerSettin
                 return reply.code(503).send(uncertain());
             }
             const acknowledgement = PrivateBrokerEffectResultV1Schema.safeParse(retained?.result);
-            if (!retained || (isGrant && retained.grant_binding?.scope.brokerId !== settings.brokerId)
-                || !acknowledgement.success || acknowledgement.data.environmentId !== input.environmentId
+            if (!retained || !acknowledgement.success || acknowledgement.data.environmentId !== input.environmentId
                 || !isPrivateBrokerEffectPendingV1(acknowledgement.data.result.state)
                 || acknowledgement.data.result.providerDeploymentId !== providerDeploymentId) {
                 return reply.code(403).send(unavailable());
             }
             if (retained.withdrawn) return reply.code(409).send(failure('broker_credential_withdrawn'));
             if (!retained.envelope) return reply.code(409).send(failure('broker_credential_changed'));
-            const binding = retained.grant_binding;
-            const custody = isGrant
-                ? binding && {
-                    effect: projectPrivateVercelGrantEffect(input, binding.target.grant),
-                    credential: await openDeploymentBrokerGrantCredentialV1(settings.key,
-                        { ...binding.scope, resourceRevision: input.resourceRevision }, binding.target.grant,
-                        binding.signing_public_key, retained.envelope),
-                }
-                : { effect: input, credential: await openPrivateBrokerCredentialV1(settings.key, input, retained.envelope) };
-            if (!custody?.credential) return reply.code(409).send(unavailable());
+            const custody = { effect: input, credential: await openPrivateBrokerCredentialV1(settings.key, input, retained.envelope) };
+            if (!custody.credential) return reply.code(409).send(unavailable());
 
             const controller = new AbortController();
             const abort = () => controller.abort();

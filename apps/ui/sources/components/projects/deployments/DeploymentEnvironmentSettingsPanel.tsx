@@ -106,7 +106,7 @@ const NO_MORE_BACKUP_ACTIONS: readonly never[] = Object.freeze([]);
 /** What a manager can change from Settings and Permissions, through the Action owner. */
 export type DeploymentEnvironmentEditing = Readonly<{
   actions: Pick<ReturnType<typeof createDeploymentActions>, 'setController' | 'updateEnvironment'>
-    & Partial<Pick<ReturnType<typeof createDeploymentActions>, 'inspectPlatformTarget' | 'invokePlatformAction' | 'moveToRepository' | 'prepareConfigurationDefaults' | 'preparePreviewWatcher' | 'preparePreviewForkPolicy' | 'setBindings' | 'updateWorkerBuilds' | 'closeBrokerGrants' | 'withdrawBrokerGrant'>>;
+    & Partial<Pick<ReturnType<typeof createDeploymentActions>, 'inspectPlatformTarget' | 'invokePlatformAction' | 'moveToRepository' | 'prepareConfigurationDefaults' | 'preparePreviewWatcher' | 'preparePreviewForkPolicy' | 'setBindings' | 'updateWorkerBuilds'>>;
   serverId: string;
   review: DeploymentReviewHandle;
   /** A settled change moved the Environment's revision: re-read it. */

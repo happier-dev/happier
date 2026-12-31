@@ -1659,14 +1659,6 @@ const deploymentPlatformLinkTranslations = {
     variablesNeedPhoneOrMachineBody: ({ platform }) => `Это приложение не может отправить их в ${platform}, а приложение Happier на телефоне или компьютере может. Если вы выберете машину, затем снова привяжите ${platform}: до этого Happier не сможет развёртывать.`,
     variablesNeedRelink: ({ platform }) => `Снова привяжите ${platform}, чтобы изменить эти переменные`,
     variablesNeedRelinkBody: ({ platform }) => `Теперь у этого окружения есть машина, но ${platform} привязали без неё. Отвяжите платформу и привяжите снова. Приложение продолжит работать в ${platform}, а при привязке отправятся сохранённые переменные.`,
-    grantWithdraw: 'Отозвать доступ',
-    grantWithdrawBody: ({ platform }) => `Отключает этот доступ к ${platform} на всех устройствах, включая потерянное. Развёртывания остановятся, пока вы снова не подключите ${platform}.`,
-    grantWithdrawFailed: 'Не удалось отозвать доступ',
-    grantWithdrawUnconfirmed: 'Доступ может быть всё ещё включён.',
-    grantWithdrawn: 'Доступ отозван',
-    grantWithdrawnBody: ({ platform }) => `Развёртывания остановятся, пока вы снова не подключите ${platform}.`,
-    grantClosePendingTitle: 'Доступ к платформе ещё не отозван',
-    grantClosePendingBody: 'Удаление завершено, но доступ к платформе всё ещё открыт. Повторите попытку, чтобы отключить его.',
   },
 } as const satisfies Pick<Record<deploymentPlatformLinkTranslations__SupportedLanguage, Shared_deploymentPlatformLinkTranslations.DeploymentPlatformLinkCopy>, "ru">;
 

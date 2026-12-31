@@ -79,7 +79,6 @@ import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/doma
 import { preparePrivateBrokerDeploymentEffect, preparePrivateBrokerOperation, type PrivateBrokerOperationIntent, type ReviewedPrivateBrokerSource } from '@/sync/ops/actions/actionAccountAutomationArming';
 import { isPrivateBrokerCredentialResourceId } from '@happier-dev/protocol/deployments/deploymentIdentifiersV1';
 import { privateDeploymentEnrollmentKey, privateDeploymentEnrollments } from './privateDeploymentEnrollment';
-import { isDeploymentBrokerGrantResourceIdV1, type DeploymentBrokerGrantCloseV1 } from '@happier-dev/protocol/deployments/deploymentBrokerGrantV1';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { readInstalledBrokerClient } from '@/sync/runtime/installedBrokerClient';
 import { DEPLOYMENT_BROKER_CREDENTIAL_HTTP_PATH_V1, DeploymentBrokerCredentialResultV1Schema,
@@ -308,42 +307,12 @@ export function resolveKnownDeploymentDataSizeMachineId(
         : undefined;
 }
 
-/** The Home's Broker credential route: signed credential Actions and unsigned grant closes share this one request. */
-function postDeploymentBrokerCredential(scope: ServerAccountScope, body: SignedPrivateBrokerOperationV1 | DeploymentBrokerGrantCloseV1,
+/** The Home's Broker credential route for signed credential Actions. */
+function postDeploymentBrokerCredential(scope: ServerAccountScope, body: SignedPrivateBrokerOperationV1,
     signal?: AbortSignal, requestAuthority?: LazyActionAccountContext) {
     return requestHomeDomain({ scope, ...(requestAuthority ? { requestAuthority } : {}),
         path: DEPLOYMENT_BROKER_CREDENTIAL_HTTP_PATH_V1, method: 'POST', effect: 'write', signal,
         schema: DeploymentBrokerCredentialResultV1Schema, errorSchema: ActionExecuteFailureSchema.shape.errorCode, input: body });
-}
-
-export type DeploymentBrokerGrantClosesOutcome = Readonly<{
-    /** The closes the Home did not get acknowledged; the person retries exactly these. */
-    pending: readonly DeploymentBrokerGrantCloseV1[];
-    /** The first typed refusal among them, for the person's result. */
-    failure: ActionExecuteFailure | null;
-}>;
-
-/**
- * Settle a disposition's admitted Broker grant closes by their reference on the Home credential route. The explicit
- * withdrawal goes through the credential-withdrawal Action instead, which owns present-user approval.
- */
-export async function closeDeploymentBrokerGrants(scope: ServerAccountScope, closes: readonly DeploymentBrokerGrantCloseV1[],
-    signal?: AbortSignal): Promise<DeploymentBrokerGrantClosesOutcome> {
-    // The same captured Account authority the credential Actions borrow, so the Home sees this person.
-    const account = await captureLazyActionAccountContext(scope.serverId, signal);
-    try {
-        if (account.accountId !== scope.accountId) return { pending: closes, failure: {
-            ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' } };
-        const pending: DeploymentBrokerGrantCloseV1[] = [];
-        let refusal: ActionExecuteFailure | null = null;
-        for (const close of closes) {
-            const answer = await postDeploymentBrokerCredential(account.accountLifetime.scope, close, signal, account);
-            if (answer.ok) continue;
-            pending.push(close);
-            refusal ??= homeDomainActionFailureFromDomainFailure(DEPLOYMENT_BROKER_CREDENTIAL_WITHDRAW_ACTION_ID_V1, answer.failure);
-        }
-        return { pending, failure: refusal };
-    } finally { account.dispose(); }
 }
 
 export type DeploymentInventoryArtifactDelivery = (artifacts: readonly ArtifactHttpReadV1[]) => void;
@@ -480,9 +449,7 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
             }
             body = DeploymentCancelTransitionInputV1Schema.parse({ ...receipt, kind: 'cancel', brokerJob: stopJob });
         }
-        const grantDeploy = actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1 && hostedCredential
-            && isDeploymentBrokerGrantResourceIdV1(hostedCredential.resourceId);
-        if (hostedIntent && hostedCredential && !grantDeploy && isPrivateBrokerCredentialResourceId(hostedCredential.resourceId)) {
+        if (hostedIntent && hostedCredential && isPrivateBrokerCredentialResourceId(hostedCredential.resourceId)) {
             const review = 'brokerReview' in hostedIntent ? hostedIntent.brokerReview : undefined;
             if (!review || readInstalledBrokerClient() === null || context.surface !== 'ui' || context.authority !== 'present_user'
                 || context.actionCaller?.kind !== 'host' || account.credentialAuthorityKind !== 'account'
@@ -985,17 +952,6 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
         resolveEnvironmentApprovalScope: createDeploymentApprovalScopeResolverV1(storage, undefined,
             context => account.assertResultCurrent('read', context.signal)),
         deploymentBrokerCredential: async (actionId, input, context) => {
-            if ('grantClose' in input) {
-                // By reference: the Broker matches its stored scope, so any signed-in device of the grant's Account may withdraw.
-                const close = input.grantClose;
-                if (!areServerProfileIdentifiersEquivalent(input.serverId, account.serverId)
-                    || close.homeId !== account.serverIdentityId || close.accountId !== account.accountId) {
-                    return failure('action_account_scope_changed');
-                }
-                const answer = await postDeploymentBrokerCredential(account.accountLifetime.scope, close, context.signal, account);
-                return answer.ok ? { status: 'withdrawn', resourceRevision: answer.value.resourceRevision, localEnrollment: 'unchanged' }
-                    : homeDomainActionFailureFromDomainFailure(actionId, answer.failure);
-            }
             const { brokerCredential } = input;
             const { request } = brokerCredential;
             if (!areServerProfileIdentifiersEquivalent(input.serverId, account.serverId)

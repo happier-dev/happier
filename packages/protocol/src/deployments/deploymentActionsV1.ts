@@ -129,7 +129,6 @@ import { ScmBranchSourceRefSchema } from '../scm/remoteNormalization.js';
 import { ScmCommitOidSchema } from '../scm/commitPublication.js';
 import { PrivateBrokerCredentialBindingV1Schema, PrivateBrokerTargetPinV1Schema } from './deploymentBrokerScopeV1.js';
 import { SignedPrivateBrokerEffectV1Schema } from './deploymentBrokerEffectV1.js';
-import { DeploymentBrokerGrantCloseV1Schema } from './deploymentBrokerGrantV1.js';
 
 export { PrivateBrokerCredentialBindingV1Schema, PrivateBrokerTargetPinV1Schema } from './deploymentBrokerScopeV1.js';
 import { DeploymentBindingSavedSecretRevisionsV1Schema, DeploymentEnvironmentSecretScopeV1Schema } from './deploymentBindingPatchV1.js';
@@ -569,16 +568,12 @@ export const DeploymentDomainListResultV1Schema = lazyZodSchema(() => z.union([
   DeploymentActionFailureV1Schema,
 ]));
 export type DeploymentDomainMutationResultV1 = z.infer<typeof DeploymentDomainMutationResultV1Schema>;
-// Broker grant closes Home could not get acknowledged; the requesting client retries them through the credential route.
-const pendingBrokerGrantCloses = () => ({
-  pendingBrokerGrantCloses: z.optional(z.array(DeploymentBrokerGrantCloseV1Schema).check(z.minLength(1))),
-});
 export const DeploymentTargetUnlinkResultV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ ...result, targetLinkId: DeploymentIdentifierV1Schema,
-    targetLinkRevision: DeploymentRevisionV1Schema, detached: z.boolean(), ...pendingBrokerGrantCloses() }), DeploymentActionFailureV1Schema,
+    targetLinkRevision: DeploymentRevisionV1Schema, detached: z.boolean() }), DeploymentActionFailureV1Schema,
 ]));
 export const DeploymentEnvironmentDeleteResultV1Schema = lazyZodSchema(() => z.union([
-  z.strictObject({ ...result, detached: z.boolean(), ...pendingBrokerGrantCloses() }), DeploymentActionFailureV1Schema,
+  z.strictObject({ ...result, detached: z.boolean() }), DeploymentActionFailureV1Schema,
 ]));
 export type DeploymentTargetUnlinkResultV1 = z.infer<typeof DeploymentTargetUnlinkResultV1Schema>;
 export type DeploymentEnvironmentDeleteResultV1 = z.infer<typeof DeploymentEnvironmentDeleteResultV1Schema>;
@@ -714,17 +709,9 @@ const DeploymentBrokerCredentialActionInputV1Schema = lazyZodSchema(() => z.stri
 export const DeploymentBrokerCredentialSetInputV1Schema = lazyZodSchema(() =>
     DeploymentBrokerCredentialActionInputV1Schema.check(z.refine(({ brokerCredential: { request }, projectSourceId }) =>
         request.projectSourceId === projectSourceId && (request.operation === 'enroll' || request.operation === 'rotate'))));
-/** Withdraws a Broker grant by its reference: any signed-in device of the grant's Account, no local enrollment key. */
-const DeploymentBrokerGrantWithdrawInputV1Schema = lazyZodSchema(() => z.strictObject({
-    serverId: DeploymentIdentifierV1Schema,
-    projectSourceId: DeploymentIdentifierV1Schema,
-    grantClose: DeploymentBrokerGrantCloseV1Schema,
-}).check(z.refine(({ grantClose, projectSourceId }) => grantClose.projectSourceId === projectSourceId)));
-export const DeploymentBrokerCredentialWithdrawInputV1Schema = lazyZodSchema(() => z.union([
+export const DeploymentBrokerCredentialWithdrawInputV1Schema = lazyZodSchema(() =>
     DeploymentBrokerCredentialActionInputV1Schema.check(z.refine(({ brokerCredential: { request }, projectSourceId }) =>
-        request.projectSourceId === projectSourceId && request.operation === 'withdraw')),
-    DeploymentBrokerGrantWithdrawInputV1Schema,
-]));
+        request.projectSourceId === projectSourceId && request.operation === 'withdraw')));
 export const DeploymentBrokerCredentialSetResultV1Schema = lazyZodSchema(() => z.strictObject({
     status: z.literal('enrolled'), resourceRevision: DeploymentRevisionV1Schema,
 }));
@@ -732,8 +719,7 @@ export const DeploymentBrokerCredentialWithdrawResultV1Schema = lazyZodSchema(()
     status: z.literal('withdrawn'), resourceRevision: DeploymentRevisionV1Schema,
     localEnrollment: z.enum(['removed', 'unchanged', 'failed']),
 }));
-export type DeploymentBrokerCredentialActionInputV1 = z.infer<typeof DeploymentBrokerCredentialActionInputV1Schema>
-    | z.infer<typeof DeploymentBrokerGrantWithdrawInputV1Schema>;
+export type DeploymentBrokerCredentialActionInputV1 = z.infer<typeof DeploymentBrokerCredentialActionInputV1Schema>;
 export type DeploymentBrokerCredentialActionResultV1 = z.infer<typeof DeploymentBrokerCredentialSetResultV1Schema>
     | z.infer<typeof DeploymentBrokerCredentialWithdrawResultV1Schema>;
 export type DeploymentBrokerInspectionInputV1 = z.infer<typeof DeploymentBrokerInspectionInputV1Schema>;
@@ -872,7 +858,7 @@ export const DeploymentCancelResultV1Schema = lazyZodSchema(() => z.union([
 ]));
 export const DeploymentTeardownResultV1Schema = lazyZodSchema(() => z.union([
   DeploymentTeardownPreviewV1Schema,
-  z.strictObject({ ...result, nothingDeployed: z.literal(true), environmentRemoved: z.literal(true), ...pendingBrokerGrantCloses() }),
+  z.strictObject({ ...result, nothingDeployed: z.literal(true), environmentRemoved: z.literal(true) }),
   DeploymentReceiptResultV1Schema, DeploymentTargetUnlinkResultV1Schema,
 ]));
 const deploymentEnvironmentReadAddress = {

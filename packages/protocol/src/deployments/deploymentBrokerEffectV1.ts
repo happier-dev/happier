@@ -5,7 +5,6 @@ import { DeploymentTargetRoleResultV1Schema, type DeploymentTargetRoleResultV1 }
 import { ScmCommitOidSchema } from '../scm/commitPublication.js';
 import { ScmBranchSourceRefSchema } from '../scm/remoteNormalization.js';
 import { z } from '../zodRuntimePolicy.js';
-import { DeploymentBrokerGrantEffectV1Schema } from './deploymentBrokerGrantV1.js';
 import { PrivateBrokerCredentialBindingV1Schema, PrivateBrokerTargetPinV1Schema } from './deploymentBrokerScopeV1.js';
 import { DeploymentIdentifierV1Schema, DeploymentRevisionV1Schema, DeploymentTimestampV1Schema } from './deploymentIdentifiersV1.js';
 
@@ -58,7 +57,7 @@ export const PrivateBrokerEffectResultV1Schema = lazyZodSchema(() => z.strictObj
 }));
 
 export const PrivateBrokerObserveRequestV1Schema = lazyZodSchema(() => z.strictObject({
-    effect: z.union([PrivateBrokerEffectRequestV1Schema, DeploymentBrokerGrantEffectV1Schema]),
+    effect: PrivateBrokerEffectRequestV1Schema,
     providerDeploymentId: DeploymentIdentifierV1Schema,
 }));
 

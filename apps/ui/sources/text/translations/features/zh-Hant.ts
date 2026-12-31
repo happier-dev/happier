@@ -1658,14 +1658,6 @@ const deploymentPlatformLinkTranslations = {
     variablesNeedPhoneOrMachineBody: ({ platform }) => `此應用程式無法將變數傳送到 ${platform}，但手機或電腦上的 Happier 應用程式可以。如果改為選擇機器，之後請重新連結 ${platform}；在此之前，Happier 無法部署。`,
     variablesNeedRelink: ({ platform }) => `重新連結 ${platform} 以變更這些變數`,
     variablesNeedRelinkBody: ({ platform }) => `此環境現在有機器，但 ${platform} 是在沒有機器時連結的。請取消連結，然後重新連結。你的應用程式會繼續在 ${platform} 上執行，連結時會傳送已儲存的變數。`,
-    grantWithdraw: '撤銷存取權',
-    grantWithdrawBody: ({ platform }) => `在所有裝置上關閉此 ${platform} 存取權，包括你遺失的裝置。在你重新連接 ${platform} 之前，部署將停止。`,
-    grantWithdrawFailed: '無法撤銷存取權',
-    grantWithdrawUnconfirmed: '存取權可能仍然有效。',
-    grantWithdrawn: '存取權已撤銷',
-    grantWithdrawnBody: ({ platform }) => `在你重新連接 ${platform} 之前，部署將停止。`,
-    grantClosePendingTitle: '平台存取權尚未撤銷',
-    grantClosePendingBody: '移除已完成，但其平台存取權仍然有效。請重試以將其關閉。',
   },
 } as const satisfies Pick<Record<deploymentPlatformLinkTranslations__SupportedLanguage, Shared_deploymentPlatformLinkTranslations.DeploymentPlatformLinkCopy>, "zh-Hant">;
 

@@ -229,7 +229,7 @@ export const ProjectDeploymentsView = React.memo(
       /** The Action owner's callbacks; the dev specimen renders without them. */
       actions?: (Pick<NonNullable<ReturnType<typeof useDeploymentProject>['actions']>,
         'rollback' | 'restore' | 'restart' | 'cancel' | 'deploy' | 'readLogs' | 'prepareCreate' | 'setBindings' | 'deleteEnvironment' | 'unlink' | 'teardown' | 'link' | 'checkPlatformTarget' | 'inspectPlatformTarget' | 'addDomain' | 'removeDomain' | 'verifyDomain' | 'setController' | 'updateEnvironment'> &
-        Partial<Pick<NonNullable<ReturnType<typeof useDeploymentProject>['actions']>, 'promote' | 'createHosted' | 'closeBrokerGrants' | 'invokePlatformAction'>>) | null;
+        Partial<Pick<NonNullable<ReturnType<typeof useDeploymentProject>['actions']>, 'promote' | 'createHosted' | 'invokePlatformAction'>>) | null;
       demand: DeploymentReadDemandV1;
       accountId: string;
       serverId: string;
@@ -498,13 +498,10 @@ const ProjectDeploymentsPage = React.memo(
     const link = props.actions?.link;
     const setBindings = props.actions?.setBindings;
     const updateEnvironment = props.actions?.updateEnvironment;
-    // Grant closes a removal leaves pending are retried from the removal's own result.
-    const closeBrokerGrants = props.actions?.closeBrokerGrants;
     const disposition = React.useMemo(
       () => deleteEnvironment && unlink && teardown && link && setBindings
-        ? { deleteEnvironment, unlink, teardown, link, setBindings, ...(updateEnvironment ? { updateEnvironment } : {}),
-          ...(closeBrokerGrants ? { closeBrokerGrants } : {}) } : null,
-      [closeBrokerGrants, deleteEnvironment, link, setBindings, teardown, unlink, updateEnvironment],
+        ? { deleteEnvironment, unlink, teardown, link, setBindings, ...(updateEnvironment ? { updateEnvironment } : {}) } : null,
+      [deleteEnvironment, link, setBindings, teardown, unlink, updateEnvironment],
     );
     const inspectPlatformTarget = props.actions?.inspectPlatformTarget;
     const checkPlatformTarget = props.actions?.checkPlatformTarget;

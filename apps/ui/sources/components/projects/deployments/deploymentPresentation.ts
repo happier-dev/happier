@@ -1,6 +1,5 @@
 import type { HostedDeploymentReviewV1 } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
 import type { ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
-import { isDeploymentBrokerGrantResourceIdV1 } from '@happier-dev/protocol/deployments/deploymentBrokerGrantV1';
 import { ActionFailureCauseV1Schema, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { DeploymentEnvironmentHeaderV1, DeploymentReceiptHeaderV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { readDeploymentHostedPreviewReadinessV1, readDeploymentManagedPreviewRuntimeV1 } from '@happier-dev/protocol/deployments/deploymentPreviewProvenanceV1';
@@ -689,8 +688,7 @@ export function hostedDeploymentReview(input: Readonly<{
   targetLinkRevision?: number;
 }>): { hostedReview?: HostedDeploymentReviewV1 } {
   const { hostedCredential, claim, source, priorDeployment, target, environmentRevision, targetLinkRevision } = input;
-  if (isDeploymentBrokerGrantResourceIdV1(hostedCredential.resourceId)
-    || !target || !claim || targetLinkRevision === undefined) return {};
+  if (!target || !claim || targetLinkRevision === undefined) return {};
   return { hostedReview: { environmentRevision, targetLinkRevision, claim, priorDeployment,
     target: `${target.pluginId}/${target.targetKind}`, targetLocalId: target.targetId,
     ...(source ? { source: { id: source.id, revision: source.revision,
@@ -705,8 +703,7 @@ export function privateDeploymentReview(scope: Readonly<{ projectSourceId?: stri
   provider?: Partial<Pick<DeploymentTargetLinkProviderContentV1, 'providerIdentity' | 'providerEnvironment' | 'repositoryAccess'>> | null }>,
   operation?: PrivateDeploymentReview) {
   const { resourceId } = scope.hostedCredential;
-  if (!operation || !scope.projectSourceId || !isPrivateBrokerCredentialResourceId(resourceId)
-    || isDeploymentBrokerGrantResourceIdV1(resourceId)) return {};
+  if (!operation || !scope.projectSourceId || !isPrivateBrokerCredentialResourceId(resourceId)) return {};
   const review = PrivateBrokerDeploymentEffectReviewV1Schema.safeParse({
     target: { projectSourceId: scope.projectSourceId, providerAccountId: scope.provider?.providerIdentity?.providerAccountId,
       providerProjectId: scope.provider?.providerIdentity?.providerResourceId, providerEnvironment: scope.provider?.providerEnvironment,

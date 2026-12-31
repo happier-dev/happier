@@ -93,12 +93,11 @@ export function projectHostedDeploymentSourceIntentV1(input: Readonly<{
   preparedBranch?: string;
   branch?: string;
   commitSha?: string;
-  usesLegacyGrant?: boolean;
 }>): z.infer<typeof DeploymentHostedRepositorySourceIntentV1Schema> {
-  const { source, target, preparedBranch, branch, commitSha, usesLegacyGrant } = input;
+  const { source, target, preparedBranch, branch, commitSha } = input;
   return { kind: 'repositoryRef', projectSourceId: source.id, sourceRevision: source.revision,
-    branch: branch ?? (usesLegacyGrant ? preparedBranch
-      : target === 'happier.deploy.cloudflare/cloudflare-workers' && !commitSha ? preparedBranch ?? source.defaultBranch : undefined),
+    branch: branch ?? (target === 'happier.deploy.cloudflare/cloudflare-workers' && !commitSha
+      ? preparedBranch ?? source.defaultBranch : undefined),
     commitSha };
 }
 

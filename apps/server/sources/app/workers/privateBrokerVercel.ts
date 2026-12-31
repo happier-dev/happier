@@ -5,10 +5,6 @@ import { bindPlatformDeploymentReceipt, readPlatformDeploymentEffectFailure, rea
 import { projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { PRIVATE_VERCEL_BROKER_PLUGIN_ID, type PrivateBrokerInspectionRequestV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { PrivateBrokerEffectResultV1Schema, type PrivateBrokerEffectRequestV1 } from '@happier-dev/protocol/deployments/deploymentBrokerEffectV1';
-import {
-    type DeploymentBrokerGrantV1, sameDeploymentBrokerGrantNativeSourceV1,
-} from '@happier-dev/protocol/deployments/deploymentBrokerGrantV1';
-import { sameScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
 import { readPlatformDeploymentTarget, runPlatformTargetRole } from './platformTargetRole';
@@ -49,7 +45,7 @@ function bindBrokerReceipt(input: VercelEffect, inspection = projectPrivateBroke
 
 /** Execute an admitted native effect from broker-owned pins and the installed review. */
 export async function runPrivateBrokerDeploymentEffect(input: VercelEffect, io: PlatformEffectIo,
-    priorProviderDeploymentId?: string, grant?: DeploymentBrokerGrantV1) {
+    priorProviderDeploymentId?: string) {
     const inspection = projectPrivateBrokerVercelInspection(input);
     const common = bindBrokerReceipt(input, inspection);
     try {
@@ -61,11 +57,6 @@ export async function runPrivateBrokerDeploymentEffect(input: VercelEffect, io: 
             if (inspected.kind !== 'ready') return failure('needsGitAccess');
             const { provider } = inspected;
             if (!sameStrictJsonValue(provider.providerEnvironment, input.providerEnvironment)) return failure('deployment_conflict');
-            if (grant && (!sameStrictJsonValue(grant.providerIdentity, provider.providerIdentity)
-                || !sameScmHostingRepositoryIdentity(grant.repository, provider.repositoryAccess?.repository)
-                || !sameDeploymentBrokerGrantNativeSourceV1(grant, {
-                    branch: provider.preparedNative?.gitBranch, gitSource: provider.preparedNative?.gitSource,
-                }))) return failure('deployment_conflict');
             output = await runPlatformTargetRole(key, 'deploy', { ...common, providerIdentity: provider.providerIdentity,
                 repositoryAccess: provider.repositoryAccess, preparedNative: provider.preparedNative,
                 sourceMethod: 'gitIntegration', sourceIntent: {

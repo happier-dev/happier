@@ -79,8 +79,7 @@ async function runClaimedDeployment(job: HostedDeploymentExecution, signal: Abor
     let outcome: Parameters<typeof settleHostedDeploymentInTx>[2];
     let state: Parameters<typeof settleHostedDeploymentInTx>[3];
     const proof = job.receipt.brokerEffect;
-    const grant = job.receipt.brokerGrantEffect;
-    const brokerAuthority = job.receipt.brokerJob ?? proof ?? grant;
+    const brokerAuthority = job.receipt.brokerJob ?? proof;
     if (!brokerAuthority && (readDeploymentCredentialCustody() === 'broker'
         || isPrivateBrokerCredentialResourceId(job.receipt.credential.resourceId))) {
         outcome = { error: 'broker_operation_unavailable' };

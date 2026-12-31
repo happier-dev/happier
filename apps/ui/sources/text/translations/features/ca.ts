@@ -1660,14 +1660,6 @@ const deploymentPlatformLinkTranslations = {
     variablesNeedPhoneOrMachineBody: ({ platform }) => `Aquesta aplicació no les pot enviar a ${platform}, però l’aplicació Happier del telèfon o l’ordinador sí. Si prefereixes triar una màquina, després torna a vincular ${platform}; fins aleshores, Happier no pot desplegar.`,
     variablesNeedRelink: ({ platform }) => `Torna a vincular ${platform} per canviar aquestes variables`,
     variablesNeedRelinkBody: ({ platform }) => `Aquest entorn ja té una màquina, però ${platform} es va vincular sense cap. Desvincula’l i torna’l a vincular. L’aplicació continua funcionant a ${platform}, i en vincular-lo s’envien les variables desades.`,
-    grantWithdraw: 'Retira l’accés',
-    grantWithdrawBody: ({ platform }) => `Desactiva aquest accés a ${platform} a tots els dispositius, inclòs un que hagis perdut. Els desplegaments s’aturen fins que tornis a connectar ${platform}.`,
-    grantWithdrawFailed: 'No s’ha pogut retirar l’accés',
-    grantWithdrawUnconfirmed: 'Pot ser que l’accés encara estigui actiu.',
-    grantWithdrawn: 'Accés retirat',
-    grantWithdrawnBody: ({ platform }) => `Els desplegaments s’aturen fins que tornis a connectar ${platform}.`,
-    grantClosePendingTitle: 'L’accés a la plataforma encara no s’ha retirat',
-    grantClosePendingBody: 'L’eliminació ha acabat, però el seu accés a la plataforma continua obert. Torna-ho a provar per desactivar-lo.',
   },
 } as const satisfies Pick<Record<deploymentPlatformLinkTranslations__SupportedLanguage, Shared_deploymentPlatformLinkTranslations.DeploymentPlatformLinkCopy>, "ca">;
 

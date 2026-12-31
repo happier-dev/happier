@@ -1659,14 +1659,6 @@ const deploymentPlatformLinkTranslations = {
     variablesNeedPhoneOrMachineBody: ({ platform }) => `Este aplicativo não consegue enviá-las para ${platform}, mas o aplicativo Happier no telefone ou computador consegue. Se preferir escolher uma máquina, vincule ${platform} de novo depois; até lá, o Happier não consegue implantar.`,
     variablesNeedRelink: ({ platform }) => `Vincule ${platform} de novo para alterar estas variáveis`,
     variablesNeedRelinkBody: ({ platform }) => `Este ambiente já tem uma máquina, mas ${platform} foi vinculado sem uma. Desvincule e vincule de novo. O seu aplicativo continua rodando em ${platform}, e ao vincular as variáveis salvas são enviadas.`,
-    grantWithdraw: 'Retirar acesso',
-    grantWithdrawBody: ({ platform }) => `Desativa este acesso ao ${platform} em todos os dispositivos, incluindo um que você perdeu. As implantações param até você conectar o ${platform} novamente.`,
-    grantWithdrawFailed: 'Não foi possível retirar o acesso',
-    grantWithdrawUnconfirmed: 'O acesso pode continuar ativo.',
-    grantWithdrawn: 'Acesso retirado',
-    grantWithdrawnBody: ({ platform }) => `As implantações param até você conectar o ${platform} novamente.`,
-    grantClosePendingTitle: 'O acesso à plataforma ainda não foi retirado',
-    grantClosePendingBody: 'A remoção terminou, mas o acesso à plataforma continua aberto. Tente novamente para desativá-lo.',
   },
 } as const satisfies Pick<Record<deploymentPlatformLinkTranslations__SupportedLanguage, Shared_deploymentPlatformLinkTranslations.DeploymentPlatformLinkCopy>, "pt">;
 

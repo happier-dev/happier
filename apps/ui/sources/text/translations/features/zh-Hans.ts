@@ -1637,14 +1637,6 @@ const deploymentPlatformLinkTranslations = {
     variablesNeedPhoneOrMachineBody: ({ platform }) => `此应用无法将变量发送到 ${platform}，但手机或电脑上的 Happier 应用可以。如果改为选择机器，之后请重新链接 ${platform}；在此之前，Happier 无法部署。`,
     variablesNeedRelink: ({ platform }) => `重新链接 ${platform} 以更改这些变量`,
     variablesNeedRelinkBody: ({ platform }) => `此环境现在有机器，但 ${platform} 是在没有机器时链接的。请取消链接，然后重新链接。你的应用会继续在 ${platform} 上运行，链接时会发送已保存的变量。`,
-    grantWithdraw: '撤销访问权限',
-    grantWithdrawBody: ({ platform }) => `在所有设备上关闭此 ${platform} 访问权限，包括你丢失的设备。在你重新连接 ${platform} 之前，部署将停止。`,
-    grantWithdrawFailed: '无法撤销访问权限',
-    grantWithdrawUnconfirmed: '访问权限可能仍然有效。',
-    grantWithdrawn: '访问权限已撤销',
-    grantWithdrawnBody: ({ platform }) => `在你重新连接 ${platform} 之前，部署将停止。`,
-    grantClosePendingTitle: '平台访问权限尚未撤销',
-    grantClosePendingBody: '移除已完成，但其平台访问权限仍然有效。请重试以将其关闭。',
   },
 } as const satisfies Pick<Record<deploymentPlatformLinkTranslations__SupportedLanguage, Shared_deploymentPlatformLinkTranslations.DeploymentPlatformLinkCopy>, "zh-Hans">;
 

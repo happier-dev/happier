@@ -1648,14 +1648,6 @@ const deploymentPlatformLinkTranslations = {
     variablesNeedPhoneOrMachineBody: ({ platform }) => `このアプリからは ${platform} に送信できませんが、スマートフォンやパソコンの Happier アプリなら送信できます。代わりにマシンを選ぶ場合は、その後 ${platform} をもう一度リンクしてください。それまで Happier からデプロイできません。`,
     variablesNeedRelink: ({ platform }) => `これらの変数を変更するには ${platform} をもう一度リンクしてください`,
     variablesNeedRelinkBody: ({ platform }) => `この環境にはマシンがありますが、${platform} はマシンなしでリンクされました。リンクを解除してから、もう一度リンクしてください。アプリは ${platform} で動き続け、リンクすると保存済みの変数が送信されます。`,
-    grantWithdraw: 'アクセスを取り消す',
-    grantWithdrawBody: ({ platform }) => `紛失したデバイスを含むすべてのデバイスで、この${platform}へのアクセスを無効にします。${platform}を再接続するまでデプロイは停止します。`,
-    grantWithdrawFailed: 'アクセスを取り消せませんでした',
-    grantWithdrawUnconfirmed: 'アクセスがまだ有効な可能性があります。',
-    grantWithdrawn: 'アクセスを取り消しました',
-    grantWithdrawnBody: ({ platform }) => `${platform}を再接続するまでデプロイは停止します。`,
-    grantClosePendingTitle: 'プラットフォームへのアクセスはまだ取り消されていません',
-    grantClosePendingBody: '削除は完了しましたが、プラットフォームへのアクセスはまだ有効です。再試行して無効にしてください。',
   },
 } as const satisfies Pick<Record<deploymentPlatformLinkTranslations__SupportedLanguage, Shared_deploymentPlatformLinkTranslations.DeploymentPlatformLinkCopy>, "ja">;
 

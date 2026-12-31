@@ -392,7 +392,6 @@ export function DeploymentDatabasePage(
         { providerRemoval: choice === 'remove' ? 'delete' : 'unlink', removeEnvironment: false }),
       onApproval: props.review.request,
       onRemovalReceipt: props.onOpenReceipt,
-      closeBrokerGrants: disposition.closeBrokerGrants,
       onDone: () => props.onBack(),
     });
   } : null;
