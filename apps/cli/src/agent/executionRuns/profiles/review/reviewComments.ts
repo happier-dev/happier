@@ -29,7 +29,10 @@ import { redactTranscriptSecrets } from '@/api/session/client/transport/transcri
 import { createCliReviewCommentActionExecutorForReview, createCliReviewCommentActionExecutorFromCredentials, resolveCliReviewCommentPrincipalSigningContext, type ReviewCommentActionExecutor, type ReviewCommentCreateBatchItem } from '@/agent/reviews/comments/executor';
 import type { ReviewTryItStepRefV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
 import { createAccountArtifactStore, createAcknowledgedAccountArtifactTransport, createCredentialedAccountArtifactStore, projectRequesterReviewArtifactKey } from '@/api/artifacts/accountArtifactStore';
-import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { captureServerHttpBaseUrl, readInvocationServerProfileId, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { shouldRepeatHomeExchange } from '@/api/client/classifyServerEndpointError';
+import type { ApiSessionClient } from '@/api/session/sessionClient';
+import { logger } from '@/ui/logger';
 import { createAdmittedWorkRequestHeaders, readRequesterAccountActionTransportContext, readRequesterReviewKey } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import type { HeldReviewRunKey } from '@/daemon/sessionEncryption/reviewRunKeyHandover';
 import type { AdmittedRequesterSessionBootstrap } from '@/daemon/sessionEncryption/requesterSessionCredentials';
@@ -45,6 +48,41 @@ import { executeScmActionOperation } from '@/scm/actions/executeScmActionOperati
 import { runWithScmExecutionRunAccountScope } from '@/agent/runtime/bridges/executionRun/profileStart';
 import { ReviewFollowUpIntentInputSchema } from '@/agent/reviews/followUp/reviewFollowUpIntentInput';
 import { readSavedReviewDocument } from './savedReviewDocument';
+
+export type ReviewRoundSettlementDelivery = Readonly<{
+  signal: AbortSignal;
+  repeatUntilHomeAnswers: ApiSessionClient['repeatUntilHomeAnswers'];
+}>;
+
+async function settleReviewRound(
+  runId: string,
+  records: Pick<ReviewRecordPortV1, 'settle'>,
+  settlement: Parameters<ReviewRecordPortV1['settle']>[0],
+  delivery?: ReviewRoundSettlementDelivery,
+): Promise<(() => void) | undefined> {
+  try {
+    await records.settle(settlement);
+    return undefined;
+  } catch (error) {
+    if (!delivery || delivery.signal.aborted || !shouldRepeatHomeExchange(error)) throw error;
+    // Keep only this round's write, its admitted port and Home until the write settles.
+    const readHomeUrl = captureServerHttpBaseUrl();
+    const serverId = readInvocationServerProfileId();
+    return () => {
+      void delivery.repeatUntilHomeAnswers(`review-round-settlement:${runId}`, async signal => {
+        const serverApiUrl = readHomeUrl();
+        await runWithServerHttpBaseUrl(serverId ? { serverId, serverApiUrl } : serverApiUrl,
+          () => records.settle({ ...settlement, signal: signal ?? delivery.signal }));
+      }, { signal: delivery.signal, shouldRetry: shouldRepeatHomeExchange }).catch(error => {
+        if (delivery.signal.aborted) return;
+        const failure = normalizeActionExecutorThrownError(error, 'review.round.settle');
+        logger.warn('[ExecutionRun] The Review record of an ended Run could not be stored', {
+          runId, code: failure.errorCode,
+        });
+      });
+    };
+  }
+}
 
 type CreateBatchResults = Awaited<ReturnType<NonNullable<ReviewCommentActionExecutor['createBatch']>>>;
 
@@ -439,13 +477,16 @@ export function createReviewRunCommentService(deps: Readonly<{
       await reviewRecords.settle({ ...reviewRound, outcome: 'failed', finishedAt: Date.now(), runs: [],
         ...(typeof reviewerId === 'string' ? { reviewerOutcomes: [{ key: reviewerId, outcome: 'launch_failed', ...reason }] } : {}) });
     },
-    async settleRound(run: ExecutionRunState): Promise<void> {
-      if (run.structuredMeta?.kind === 'review_follow_up.v1') return saveFollowUpAnswer(run);
+    async settleRound(run: ExecutionRunState, delivery?: ReviewRoundSettlementDelivery): Promise<(() => void) | undefined> {
+      if (run.structuredMeta?.kind === 'review_follow_up.v1') {
+        await saveFollowUpAnswer(run);
+        return undefined;
+      }
       const input = record(run.intentInput);
-      if (run.intent !== 'review' || input?.reviewRoundSettlement !== 'execution') return;
+      if (run.intent !== 'review' || input?.reviewRoundSettlement !== 'execution') return undefined;
       const { reviewRecords } = readPorts(run);
       const binding = ReviewRoundBindingV1Schema.safeParse(input.reviewRound);
-      if (!binding.success) return;
+      if (!binding.success) return undefined;
       if (!reviewRecords || !deps.scope.workspace) {
         throw Object.assign(new Error('Artifact content is unavailable'), { code: 'artifact_content_unavailable' });
       }
@@ -465,7 +506,7 @@ export function createReviewRunCommentService(deps: Readonly<{
         runs: [{ kind: 'execution', runId: run.runId, machineId: deps.scope.workspace.machineId,
           ...(run.sessionId ? { sessionId: run.sessionId } : {}) }],
       } satisfies Parameters<ReviewRecordPortV1['settle']>[0];
-      await reviewRecords.settle(settlement);
+      return await settleReviewRound(run.runId, reviewRecords, settlement, delivery);
     },
     async materialize(params: Readonly<{
       findings: readonly ReviewFinding[];

@@ -276,7 +276,8 @@ export interface ReviewArtifactTransportV1 {
   create(input: Readonly<{ artifactId: string; header: Readonly<Record<string, unknown>>; body: string; reviewMetadata: ReviewMetadataWriteV1; signal?: AbortSignal }>): Promise<Opened>;
   /** Older Homes reject the metadata-only form before applying an effect. */
   linkWorkflowRun?(input: ReviewWorkflowLinkV1): Promise<ReviewWorkflowLinkResultV1>;
-  update(input: Readonly<{ artifactId: string; expectedRevision: Revision; header: Readonly<Record<string, unknown>>; body: string; reviewMetadata?: ReviewMetadataWriteV1; signal?: AbortSignal }>): Promise<Readonly<{ ok: true; revision: Revision } | { ok: false; errorCode: string }>>;
+  update(input: Readonly<{ artifactId: string; expectedRevision: Revision; header: Readonly<Record<string, unknown>>; body: string; reviewMetadata?: ReviewMetadataWriteV1; signal?: AbortSignal }>): Promise<Readonly<
+    { ok: true; revision: Revision } | { ok: false; errorCode: string; failureCause?: ActionExecuteFailure['failureCause'] }>>;
 }
 export type ReviewRoundStartV1 = Readonly<{ reviewId: string; title: string; subjectKind: ReviewSubjectKindV1;
   requestedBy?: ActionActorV1; subject?: ReviewDocumentSubjectV1;
@@ -422,7 +423,10 @@ export function projectReviewRoundReviewerOutcomeV1(reviewerId: string, round: R
     ...(starts.length ? { startedAt: Math.min(...starts) } : {}),
     ...(finishes.length ? { finishedAt: Math.max(...finishes) } : {}) };
 }
-function refused(code: string): never { throw Object.assign(new Error(code), { code }); }
+function refused(code: string, failureCause?: ActionExecuteFailure['failureCause']): never {
+  if (failureCause) throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code, failureCause });
+  throw Object.assign(new Error(code), { code });
+}
 
 /** Seals one start and one whole-round terminal projection over the existing Artifact CAS.
  * Native/workflow lifecycle owners supply the outcome; the server relation owns current state.
@@ -752,7 +756,7 @@ export function createReviewRecordPortV1(transport: ReviewArtifactTransportV1) {
             }, input.signal);
           }
         }
-        return refused(result.errorCode);
+        return refused(result.errorCode, result.failureCause);
       };
       return input.updateHandle ? settle(input.updateHandle, input.updateHandle.update ?? transport.update, false)
         : withUpdate(input.reviewId, (row, update) => settle(row, update, true), input.signal);

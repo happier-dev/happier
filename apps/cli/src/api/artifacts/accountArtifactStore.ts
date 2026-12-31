@@ -593,8 +593,8 @@ type AccountArtifactUpdateFailure =
   | NonNullable<ReturnType<typeof readWriteFailure>>
   | ArtifactUpdateNotFound
   | Extract<ReturnType<typeof prepareCrewArtifactUpdateV1>, { ok: false }>
-  | Readonly<{ ok: false; errorCode: 'update_failed'; error: 'artifact_update_failed' }>
-  | Readonly<{ ok: false; errorCode: ArtifactStorageFailureCode; error: ArtifactStorageFailureCode }>
+  | Readonly<{ ok: false; errorCode: 'update_failed'; error: 'artifact_update_failed'; failureCause?: ActionFailureCauseV1 }>
+  | Readonly<{ ok: false; errorCode: ArtifactStorageFailureCode; error: ArtifactStorageFailureCode; failureCause: ActionFailureCauseV1 }>
   | Readonly<{ ok: false; errorCode: MemoryDecisionSourceErrorCodeV1; error: MemoryDecisionSourceErrorCodeV1 }>
   | Readonly<{
     ok: false;
@@ -2209,8 +2209,9 @@ export function createAccountArtifactStore(params: Readonly<{
     } catch (error) {
       if (error instanceof HttpStatusError && (readHttpStatus(error) ?? 0) >= 500) {
         const storageError = readArtifactStorageFailureCode('code' in error ? error.code : undefined);
-        if (storageError) return { ok: false, errorCode: storageError, error: storageError } as const;
-        return { ok: false, errorCode: 'update_failed', error: 'artifact_update_failed' } as const;
+        const failureCause = projectActionFailureCauseV1(error, 'artifacts.update');
+        if (storageError) return { ok: false, errorCode: storageError, error: storageError, failureCause } as const;
+        return { ok: false, errorCode: 'update_failed', error: 'artifact_update_failed', failureCause } as const;
       }
       throw error;
     }

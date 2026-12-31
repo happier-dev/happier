@@ -33,7 +33,7 @@ import {
   shouldPublishExecutionRunTranscriptMarker,
 } from './executionRunTranscriptPublisher';
 import { buildExecutionRunConnectedServicesCleanupReceipt } from './connectedServicesCleanupReceipt';
-import type { ReviewRunCommentService } from '@/agent/executionRuns/profiles/review/reviewComments';
+import type { ReviewRoundSettlementDelivery, ReviewRunCommentService } from '@/agent/executionRuns/profiles/review/reviewComments';
 import { materializeReviewFindings, readExecutionRunWorkflowReviewContext, readReviewFindingsMaterializationError } from './materializeReviewFindings';
 import { projectExecutionRunPublicState } from './publicState';
 import { createExecutionRunSidechainStreamText } from './sidechainStreamText';
@@ -119,6 +119,7 @@ export async function finishExecutionRun(args: Readonly<{
   onWorkerUpdateRetained?: (input: RetainedExecutionRunWorkerUpdate) => void | Promise<void>;
   profileCatalog?: ExecutionRunProfileContributionCatalog;
   reviewComments?: ReviewRunCommentService;
+  reviewRoundSettlementDelivery?: ReviewRoundSettlementDelivery;
   reportArtifacts?: ExecutionRunReportArtifacts;
   reportPublicationSignal?: AbortSignal;
 }>): Promise<boolean> {
@@ -248,8 +249,9 @@ export async function finishExecutionRun(args: Readonly<{
     ...(existing.retentionPolicy === 'resumable' ? { resumeHandle } : {}),
   };
 
+  let deliverReviewRound: (() => void) | undefined;
   if (!reusesPublishedResult || updated.status !== 'succeeded' || updated.summary !== existing.summary) {
-    try { await args.reviewComments?.settleRound(updated); }
+    try { deliverReviewRound = await args.reviewComments?.settleRound(updated, args.reviewRoundSettlementDelivery); }
     catch (error) {
       logger.warn('[ExecutionRun] The Review record of an ended Run could not be stored', { runId: updated.runId });
       const issue = readExecutionRunRuntimeIssue(error);
@@ -265,11 +267,11 @@ export async function finishExecutionRun(args: Readonly<{
       }
     }
   }
-  // The round is written, so its Discussion key goes. The next round brings its own.
+  // The Run drops its Discussion key. If Home was away, only the queued round write still holds it.
   if (updated.requesterReviewPorts?.holdsReviewKey) {
     updated = { ...updated, requesterReviewPorts: undefined, installedReviewCustody: 'refused' };
   }
-  // Comment, Review record and transcript writes precede terminal observation.
+  // Available Review writes and the transcript precede terminal observation.
   if (args.runs.get(args.runId)?.promoted === true) updated = { ...updated, promoted: true };
   const shouldPublishTranscriptMarker = profile && shouldPublishExecutionRunTranscriptMarker(profile, {
     sessionId: updated.sessionId, launchOrigin: updated.launch?.launchOrigin,
@@ -357,6 +359,8 @@ export async function finishExecutionRun(args: Readonly<{
     }
   }
   args.runs.set(args.runId, updated);
+  // Queue a delayed Review write behind the answer it describes.
+  deliverReviewRound?.();
   await args.settleRequests?.(updated, currentController);
   args.budgetRegistry?.releaseExecutionRun(args.runId);
 

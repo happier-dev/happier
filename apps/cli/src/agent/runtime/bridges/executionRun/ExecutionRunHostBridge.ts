@@ -4297,6 +4297,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       if (controllerAtSettlement?.cancelled) stopPublication?.();
       if (controllerAtSettlement) controllerAtSettlement.stopReportPublication = stopPublication;
     }
+    const parentSession = this.sessionInteractionHost?.session;
+    const repeatUntilHomeAnswers = parentSession?.repeatUntilHomeAnswers?.bind(parentSession);
     try {
       terminalTransitionClaimed = await finishExecutionRun({
         runId,
@@ -4326,7 +4328,13 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         },
         onWorkerUpdateRetained: input => this.acceptRetainedWorkerUpdate(input),
         profileCatalog: this.readRunProfileCatalog(runId),
-        ...(this.reviewComments ? { reviewComments: this.reviewComments } : {}),
+        ...(this.reviewComments ? {
+          reviewComments: this.reviewComments,
+          ...(repeatUntilHomeAnswers ? { reviewRoundSettlementDelivery: {
+            repeatUntilHomeAnswers,
+            signal: AbortSignal.any([this.reportPublicationShutdown.signal, this.homeRefused.signal]),
+          } } : {}),
+        } : {}),
       });
       // Stop retires the native writer before a provider cancellation event can
       // arrive. Use its existing host terminal fact and exact admitted turn.

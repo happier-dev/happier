@@ -1,3 +1,4 @@
+import { readCarriedActionFailureCause } from '@happier-dev/protocol/actions/executor/normalizeActionExecutorThrownError';
 import { readHttpStatus } from './httpStatusError';
 
 export type ServerEndpointErrorKind =
@@ -185,6 +186,14 @@ export function classifyServerEndpointError(
     current = cause;
   }
   return { kind: 'protocol_error', retryable: false };
+}
+
+/** An admitted Home exchange may repeat after a failed transport or server response. */
+export function shouldRepeatHomeExchange(error: unknown): boolean {
+  const { kind, statusCode } = classifyServerEndpointError(error, { allowMessageHeuristics: false });
+  const status = statusCode ?? readCarriedActionFailureCause(error)?.httpStatus;
+  if (status != null) return status >= 500;
+  return kind === 'network' || kind === 'timeout' || kind === 'dependency_unavailable';
 }
 
 function classifyServerEndpointErrorAtCause(

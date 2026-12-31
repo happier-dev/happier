@@ -124,6 +124,7 @@ import type { ACPMessageData, ACPProvider, SessionEventMessage } from './session
 import { TranscriptRawAgentEventV1Schema } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { SessionConnectedServiceAuthSwitchReceiptSchema } from '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch';
 import { commitConnectedServiceAccountSwitchSessionEvent } from '@/daemon/connectedServices/runtimeAuth/commitConnectedServiceAccountSwitchSessionEvent';
+import { shouldRepeatHomeExchange } from '@/api/client/classifyServerEndpointError';
 import {
     DEFAULT_MANAGED_CONNECTION_POLICY,
     readManagedConnectionFailureError,
@@ -7355,20 +7356,26 @@ export class ApiSessionClient extends EventEmitter {
     }
 
     /** Runs one exchange with the Home in the Session's publication order, again after each lost connection. */
-    async repeatUntilHomeAnswers(id: string, exchange: () => Promise<void>): Promise<void> {
+    async repeatUntilHomeAnswers(id: string, exchange: (signal?: AbortSignal) => Promise<void>,
+        options?: Readonly<{ signal: AbortSignal; shouldRetry: (error: unknown) => boolean }>): Promise<void> {
+        const sessionLifetime = this.terminalPendingSettlementOperationAbortController.signal;
+        const signal = options ? AbortSignal.any([sessionLifetime, options.signal]) : sessionLifetime;
         await this.durableMutationOutbox.enqueueAcceptedPendingSettlement({
             localId: id,
-            signal: this.terminalPendingSettlementOperationAbortController.signal,
+            signal,
             readPrerequisite: () => this.socket.connected ? null : 'connection',
             deliver: async () => {
                 const socket = this.socket;
                 try {
-                    await exchange();
+                    signal.throwIfAborted();
+                    await exchange(signal);
                     return { status: 'finished' };
                 } catch (error) {
-                    const answered = isAxiosError(error) ? (error.response?.status ?? 500) < 500
-                        : socket === this.socket && socket.connected;
-                    if (answered) throw error;
+                    signal.throwIfAborted();
+                    const retry = options ? options.shouldRetry(error)
+                        : isAxiosError(error) ? !error.response || shouldRepeatHomeExchange(error)
+                            : socket !== this.socket || !socket.connected;
+                    if (!retry) throw error;
                     return { status: 'retry', afterMs: DEFAULT_MANAGED_CONNECTION_POLICY.backoffMinMs };
                 }
             },
