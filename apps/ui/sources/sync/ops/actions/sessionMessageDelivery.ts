@@ -437,7 +437,9 @@ export function createSessionMessageDelivery(params: Readonly<{
       const queueApprovalResult = async () => {
         // A cloud computer's own route would have started it for this message; the Home does so instead.
         const queued = await waitAtHome(machine?.managedMachineRef && !pendingWithoutSignIn && target.stopped ? true : undefined);
-        if (!('ok' in queued) || queued.errorCode !== 'session_input_idempotency_conflict' || !localId) return queued;
+        // Only the exact Run's Pending receipt can settle a Run result.
+        if (!('ok' in queued) || queued.errorCode !== 'session_input_idempotency_conflict' || !localId
+          || args.recipient?.kind === 'execution_run') return queued;
         const arrival = await readConflictingSessionMessageArrival({ scope: account.accountLifetime.scope, sessionId, localId,
           message: args.message, isCurrent: account.accountLifetime.isCurrent });
         return arrival === 'arrived' ? { status: 'alreadyAccepted' as const, localId }

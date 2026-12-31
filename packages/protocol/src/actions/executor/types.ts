@@ -2972,6 +2972,7 @@ export type ActionExecutorDeps = Readonly<{
   /** Rejoin a terminal outcome at its original publisher; null uses this host's input transport. */
   approvalRequestOutcomePublication?: (args: Readonly<{
     artifactId: string;
+    recipient?: ParticipantRecipientRoutingIdentityV1;
     request: StoredApprovalRequestV2 | TargetActionApprovalRequestV1 & Readonly<{ executionOriginV1: StoredApprovalRequestV2['executionOriginV1'] }>;
     context: ActionExecutorContext;
   }>) => Promise<ActionExecuteResult | null>;

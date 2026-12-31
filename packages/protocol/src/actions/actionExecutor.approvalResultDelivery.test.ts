@@ -35,6 +35,7 @@ async function askAndDecide(
     deliver: (args: DeliveryArgs) => ReturnType<Delivery>;
     decision?: 'approve' | 'reject' | 'cancel';
     effectFails?: boolean;
+    askingRunId?: string;
     checkFailsWith?: 'refuse' | 'ask';
     checkObservationUnavailable?: boolean;
     checkSettlement?: 'interrupted' | 'cancelled';
@@ -123,6 +124,7 @@ async function askAndDecide(
         serverIdentityId: 'home',
         runtimeAccountId: 'account',
         actionRequestId: 'title-ask',
+        ...(options.askingRunId ? { runtimeRunId: options.askingRunId, runtimeRunOccurrenceId: 'asking-occurrence' } : {}),
         actionRequestAttributionV1: cause,
         defaultSessionId: 'origin-session',
         defaultSessionMachineId: 'machine',
@@ -156,6 +158,8 @@ async function askAndDecide(
         serverIdentityId: 'home',
         runtimeAccountId: 'account',
         defaultSessionId: 'other-focused-session',
+        runtimeRunId: 'deciders-other-run',
+        runtimeRunOccurrenceId: 'deciders-occurrence',
         signal: options.decidingPage?.signal,
       },
     );
@@ -177,6 +181,49 @@ async function askAndDecide(
 }
 
 describe('approval result delivery is a receipt beside the run record', () => {
+  it.each([
+    { askingRunId: undefined, decision: 'approve', effectFails: false, status: 'executed' },
+    { askingRunId: 'first-run', decision: 'approve', effectFails: false, status: 'executed' },
+    { askingRunId: 'second-run', decision: 'reject', effectFails: false, status: 'rejected' },
+    { askingRunId: 'second-run', decision: 'approve', effectFails: true, status: 'failed' },
+  ] as const)('publishes the $status result to its original requester ($askingRunId)', async scenario => {
+    const flow = await askAndDecide({ ...scenario,
+      deliver: async ({ localId }) => ({ status: 'accepted', localId }) });
+    await expect(flow.decide()).resolves.toMatchObject({
+      ok: true, result: { status: scenario.status, delivery: { status: 'accepted' } },
+    });
+    expect(flow.deliveries.map(({ sessionId, recipient, localId, message }) => ({
+      sessionId, recipient, localId, status: JSON.parse(message).status,
+    }))).toEqual([{ sessionId: 'origin-session', localId: 'approval-result:title-proposal',
+      status: scenario.status, recipient: scenario.askingRunId
+        ? { kind: 'execution_run', runId: scenario.askingRunId } : undefined,
+    }]);
+  });
+
+  it('returns a finished Run refusal to the Session once using the same Pending identity', async () => {
+    const flow = await askAndDecide({ askingRunId: 'finished-run', deliver: async ({ localId, recipient }) =>
+      recipient ? { status: 'rejected', code: 'session_input_target_unavailable', effectAttempted: false,
+        failureCause: { phase: 'session.message.pending_delivery', errorClass: 'Error',
+          errorCode: 'execution_run_not_running', httpStatus: null } } : { status: 'accepted', localId },
+    });
+    const result = { ok: true, result: { status: 'executed', delivery: { status: 'accepted', localId: 'approval-result:title-proposal' } } };
+    await expect(flow.decide()).resolves.toMatchObject(result);
+    await expect(flow.decide()).resolves.toMatchObject(result);
+    expect(flow.effects).toEqual(['origin-session']);
+    expect(flow.deliveries.map(({ recipient, localId }) => [recipient?.runId, localId])).toEqual([
+      ['finished-run', 'approval-result:title-proposal'],
+      [undefined, 'approval-result:title-proposal'],
+    ]);
+  });
+
+  it('keeps an uncertain Run delivery on the same route', async () => {
+    const flow = await askAndDecide({ askingRunId: 'original-run', deliver: async ({ localId }) =>
+      ({ status: 'outcomeUnknown', localId, code: 'account_admission_acknowledgement_failed' }),
+    });
+    await expect(flow.decide()).resolves.toMatchObject({ ok: true, result: { delivery: { status: 'outcomeUnknown' } } });
+    expect(flow.deliveries.map(({ recipient }) => recipient?.runId)).toEqual(['original-run']);
+  });
+
   it.each(['started', 'expired'] as const)('continues the admitted Agent acquire to the asking Session when sign-in is %s', async outcome => {
     const seed = await askAndDecide({ deliver: async input => ({ status: 'accepted', localId: input.localId }) });
     await seed.decide();

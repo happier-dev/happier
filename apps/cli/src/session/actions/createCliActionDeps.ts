@@ -2922,12 +2922,14 @@ export function createCliActionDeps(params: CliActionDepsParams,
     sessionContinuationInspect,
     sessionAgentTransition,
     ...messageActionDeps,
-    approvalRequestOutcomePublication: async ({ artifactId, request, context }) => {
+    approvalRequestOutcomePublication: async ({ artifactId, request, context, recipient }) => {
       const origin = request.executionOriginV1;
       if (!params.credentials || origin.caller.kind !== 'session') return null;
       const transport = await resolveTransportForSession(origin.caller.sessionId, context.signal,
         { context, actionId: 'session.message.send' }, { serverId: origin.serverId, sessionId: origin.caller.sessionId });
       if (!transport.ok) return { ok: false, errorCode: transport.code, error: transport.code, effectAttempted: false };
+      // Pending v2 rejoins Run input by recipient and localId.
+      if (recipient?.kind === 'execution_run') return null;
       const { findTranscriptEncryptedMessageByLocalIdV2, isTranscriptSessionUnavailableError } = await import('@/api/session/transcriptMessageLookup');
       const retained = await findTranscriptEncryptedMessageByLocalIdV2({
         token: params.credentials.token, serverUrl: params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(),

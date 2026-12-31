@@ -1486,7 +1486,7 @@ describe('createDefaultActionExecutor approvals', () => {
 
     /** A finished signed request as settlement leaves it: the inputs are cleared, the recorded result stays. */
     async function seedFinishedSessionAsk(input: Readonly<{ artifactId: string; requesterAccountId?: string; managed?: boolean;
-        online?: boolean; withoutSignIn?: boolean; role?: 'use' | 'manage'; delivery?: unknown; undecided?: boolean; stopped?: boolean;
+        online?: boolean; withoutSignIn?: boolean; role?: 'use' | 'manage'; delivery?: unknown; undecided?: boolean; stopped?: boolean; runId?: string;
         appStart?: typeof SESSION_SPAWN_NEW_ACTION_ID_V1 | typeof WORKFLOW_RUN_START_ACTION_ID_V1 }>): Promise<void> {
         const { createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
         const { createPlainSessionWithDisplayRecordFixture } = await import('@/dev/testkit/fixtures/sessionDisplayFixtures');
@@ -1526,7 +1526,8 @@ describe('createDefaultActionExecutor approvals', () => {
             createdBy: { surface: 'agent', sessionId: 's1' }, requestedSurface: 'agent',
             approval: { flow: 'deferred', result: 'optional' },
             executionOriginV1: input.appStart ? { ...signedOrigin, actionId, externalActionExecutionAuthorization: undefined,
-                requesterSessionMachineId: undefined, target: { kind: 'machine', machineId: 'machine-exact' } } : signedOrigin,
+                requesterSessionMachineId: undefined, target: { kind: 'machine', machineId: 'machine-exact' } } : { ...signedOrigin,
+                ...(input.runId ? { runId: input.runId, runOccurrenceId: 'asking-occurrence' } : {}) },
             actionId, actionArgs: input.undecided ? { sessionId: 's1', reason: 'Investigating' } : null,
             summary: input.appStart ? 'Start on this computer' : 'Set status',
             ...(input.appStart ? { preview: { requesterCredentialDisclosure: { disposition: 'ordinary_requester',
@@ -2094,6 +2095,27 @@ describe('createDefaultActionExecutor approvals', () => {
         expect(persistedApproval(artifactId)).toMatchObject({ execution: before.execution, decision: before.decision });
         expect(outgoing).toEqual([]);
         expect(homes.requestsFor('/v1/actions/session.status.set_reason')).toEqual([]);
+    });
+
+    it('keeps a Run result conflict when the same result text is already in the lead transcript', async () => {
+        const artifactId = 'result-for-run';
+        const runId = 'asking-run';
+        const localId = `approval-result:${artifactId}`;
+        await seedFinishedSessionAsk({ artifactId, runId, delivery: unsureDelivery(artifactId) });
+        let attemptedText = '';
+        const runPath = `/v2/sessions/s1/execution-runs/${runId}/pending`;
+        homes.answer(homeId, runPath, { select: input => {
+            attemptedText = (input as { content: { v: { content: { text: string } } } }).content.v.content.text;
+            return { status: 400, body: { error: 'session_input_idempotency_conflict', code: 'session_input_idempotency_conflict' } };
+        } });
+        homes.answer(homeId, `/v2/sessions/s1/messages/by-local-id/${encodeURIComponent(localId)}`, { select: () => ({ body: { message: {
+            id: 'message-1', seq: 1, localId, createdAt: 3, updatedAt: 3,
+            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: attemptedText } } } } } }) });
+        const result = await sendAgain(artifactId);
+        expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: 'executed',
+            delivery: { status: 'rejected', code: 'session_input_idempotency_conflict' } } });
+        expect(homes.requestsFor(runPath)).toHaveLength(1);
+        expect(homes.requestsFor('/v2/sessions/s1/pending')).toHaveLength(0);
     });
 
     it('replays a signed Session client proposal with the approving app authority and no daemon carrier', async () => {

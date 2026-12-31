@@ -40,6 +40,7 @@ import type { PendingDeliveryStatusV1 } from '@happier-dev/protocol/sessions/mes
 import { isPreDispatchInputRejectionCodeV1, SESSION_INPUT_PERMISSION_CEILING_REJECTED_CODE, SessionInputAdmissionRejectionCodeV1Schema, type PreDispatchInputRejectionCodeV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
 import { normalizeParticipantRecipientRoutingIdentityV1, withParticipantRecipientV1 } from '@happier-dev/protocol/messages/structured/participantMessageV1';
 import { ExecutionRunGetResponseSchema, ExecutionRunInputTurnV1Schema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { isApprovalResultLocalIdV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { readExecutionRunInputRefusal, type ExecutionRunInputRefusal } from '@/agent/runtime/bridges/executionRun/resolveExecutionRunLifecycle';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { SessionTurnWorkflowInvocationV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
@@ -2283,6 +2284,31 @@ export async function sendSessionMessage(
     ...(params.recovery || receiverControlled || heldExplicitSend ? { requestedAction: { v: 1, kind: 'enqueue' } as const }
       : params.requestedAction ? { requestedAction: params.requestedAction } : {}),
   });
+  // Run reads share the Session's already-resolved encryption context.
+  const crypto: SessionStoredContentCryptoContext = sessionTarget.mode === 'plain'
+    ? { mode: 'plain', ctx: null }
+    : { mode: 'e2ee', ctx: sessionTarget.ctx };
+
+  const readFinishedRunInputRefusal = async () => {
+    if (!executionRunRecipient || params.startsExecutionRun || params.replyIntent || requestedAction.kind === 'recover_execution_run'
+      || (!params.readExecutionRun && params.resolveAuthorizationHeaders)) return null;
+    const run = await readTargetExecutionRun({ ...params, sessionId, runId: executionRunRecipient.runId, crypto }).catch(() => null);
+    // The Run may have taken this input before it finished.
+    if (!run || readExecutionRunInputTurnOutcome({ run, localId }) !== null) return null;
+    return readExecutionRunInputRefusal(run);
+  };
+
+  // The approval publisher can return a declined result to the Session only while its Pending identity is free.
+  const checkBeforeAdmission = executionRunRecipient && !params.wait && isApprovalResultLocalIdV1(localId);
+  if (checkBeforeAdmission) {
+    const refusal = await readFinishedRunInputRefusal();
+    if (refusal) {
+      const failure = refuseFinishedExecutionRunInput(localId, refusal);
+      const admission = failure.admissionResult;
+      if (admission?.status === 'rejected') return { ...failure, admissionResult: { ...admission, effectAttempted: false } };
+      return failure;
+    }
+  }
   const machineEqualityContext = requiresMachineAdmission && sessionTarget.mode === 'e2ee' ? sessionTarget.ctx : null;
   // Ask for startup separately so an unavailable existing Session keeps its delivery action.
   const queuedMessageStartsSession = messageStartsInactiveSession && !params.recovery
@@ -2959,25 +2985,10 @@ export async function sendSessionMessage(
     }
   }
 
-  // Run reads share the Session's already-resolved encryption context.
-  const crypto: SessionStoredContentCryptoContext = sessionTarget.mode === 'plain'
-    ? { mode: 'plain', ctx: null }
-    : { mode: 'e2ee', ctx: sessionTarget.ctx };
-
-  const readFinishedRunInputRefusal = async () => {
-    if (!executionRunRecipient || params.startsExecutionRun || params.replyIntent || requestedAction.kind === 'recover_execution_run'
-      || (!params.readExecutionRun && params.resolveAuthorizationHeaders)) return null;
-    const run = await readTargetExecutionRun({ ...params, sessionId, runId: executionRunRecipient.runId, crypto }).catch(() => null);
-    // The Run may have taken this input before it finished.
-    if (!run || readExecutionRunInputTurnOutcome({ run, localId }) !== null) return null;
-    const refusal = readExecutionRunInputRefusal(run);
-    return refusal ? refuseFinishedExecutionRunInput(localId, refusal) : null;
-  };
-
   if (!params.wait) {
     // The host of a finished Run returns the message, so a sender who watches for no answer hears it here.
-    const refusal = executionRunRecipient ? await readFinishedRunInputRefusal() : null;
-    if (refusal) return refusal;
+    const refusal = executionRunRecipient && !checkBeforeAdmission ? await readFinishedRunInputRefusal() : null;
+    if (refusal) return refuseFinishedExecutionRunInput(localId, refusal);
     return {
       ok: true,
       sessionId,

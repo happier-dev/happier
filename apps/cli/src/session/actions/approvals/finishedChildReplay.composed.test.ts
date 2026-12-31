@@ -39,8 +39,14 @@ afterEach(() => {
 
 describe('finished child approval through the credentialed CLI replay owner', () => {
   // A later Run occurrence does not withdraw an exact reviewed approval.
-  it.each(['unchanged', 'replaced'] as const)(
-    'executes the approved finished-child effect once when the Run occurrence is %s', async scenario => {
+  it.each([
+    { scenario: 'lead', askingRunId: undefined, loseAcknowledgement: false, finished: false },
+    { scenario: 'unchanged', askingRunId: 'run-child', loseAcknowledgement: false, finished: false },
+    { scenario: 'replaced', askingRunId: 'other-child', loseAcknowledgement: true, finished: false },
+    { scenario: 'ended', askingRunId: 'other-child', loseAcknowledgement: false, finished: true },
+    { scenario: 'ended, receipt lost', askingRunId: 'other-child', loseAcknowledgement: true, finished: true },
+  ] as const)(
+    'executes the effect once and returns the result to the original requester ($scenario)', async ({ scenario, askingRunId, loseAcknowledgement, finished }) => {
       const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_SERVER_URL', 'HAPPIER_WEBAPP_URL', 'HAPPIER_TOKEN',
         'HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE', 'HAPPIER_ACCOUNT_SETTINGS_MODE', 'HAPPIER_ACTIONS_SETTINGS_V1']);
       try {
@@ -51,8 +57,8 @@ describe('finished child approval through the credentialed CLI replay owner', ()
             HAPPIER_ACCOUNT_SETTINGS_MODE: 'auto', HAPPIER_ACTIONS_SETTINGS_V1: undefined });
           reloadConfiguration();
           const serverId = configuration.activeServerId;
-          const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'account', provenance: {
-            v: 1, kind: 'terminal', authority: 'account_automation',
+          const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'account', tokenEpoch: 0, provenance: {
+            v: 1, kind: 'account', authority: 'present_user',
           } })).toString('base64url')}.signature`;
           const credentials = { token, encryption: null, credentialProvenance: 'stored_session' as const };
           // An Agent's comment edit runs without a question (554bededbe5); this person chose to be asked.
@@ -66,7 +72,7 @@ describe('finished child approval through the credentialed CLI replay owner', ()
           const workspace = { machineId: 'machine', path: '/workspace' };
           const origin = await createDeferredOutcomeDeliveryBoundary({ accountId: 'account', serverId,
             serverIdentityId: 'srv_finished_child', machineId: 'machine', sessionId, sessionCrypto: { mode: 'plain', ctx: null },
-            callerAuthority: 'account_automation', readReceiver: () => originExecutor });
+            callerAuthority: 'present_user', readReceiver: () => originExecutor });
           onTestFinished(() => origin.close());
           const originExecutor = createActionExecutor(createCliActionDeps({ credentials, token, sessionId: '', mode: 'plain', ctx: null,
             serverId, serverIdentityId: 'srv_finished_child', serverHttpBaseUrl: endpoint,
@@ -85,7 +91,7 @@ describe('finished child approval through the credentialed CLI replay owner', ()
             expectedBodyVersion: 1, nextBody: 'Approved edit', clientMutationId: 'edit' }, {
             surface: 'agent', authority: 'account_automation', serverId, serverIdentityId: 'srv_finished_child',
             defaultSessionId: sessionId, defaultSessionMachineId: 'machine', runtimeAccountId: 'account',
-            runtimeRunId: 'run-child', runtimeRunOccurrenceId: 'original-occurrence', actionRequestId: 'proposal',
+            ...(askingRunId ? { runtimeRunId: askingRunId, runtimeRunOccurrenceId: 'original-occurrence' } : {}), actionRequestId: 'proposal',
             actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
           })).resolves.toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
           const approval = ApprovalRequestV2Schema.parse(created);
@@ -96,10 +102,10 @@ describe('finished child approval through the credentialed CLI replay owner', ()
             headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
           const session = createSessionRecordFixture({ id: sessionId, active: true, encryptionMode: 'plain', machineId: 'machine',
             metadata: JSON.stringify(await createTestMetadata({ machineId: 'machine', path: '/workspace' })) });
-          const run = ExecutionRunGetResponseSchema.parse({ run: { runId: 'run-child', callId: 'call', sidechainId: 'side',
+          const run = ExecutionRunGetResponseSchema.parse({ run: { runId: askingRunId ?? 'run-child', callId: 'call', sidechainId: 'side',
             intent: 'delegate', backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, permissionMode: 'read_only',
-            retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response', startedAtMs: 1, finishedAtMs: 2,
-            status: 'succeeded', inputTurns: { occurrenceId: scenario === 'replaced' ? 'replacement-occurrence' : 'original-occurrence' } } });
+            retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response', startedAtMs: 1,
+            ...(finished ? { status: 'succeeded', finishedAtMs: 2 } : { status: 'running' }), inputTurns: { occurrenceId: scenario === 'replaced' ? 'replacement-occurrence' : 'original-occurrence' } } });
           rpc.mockImplementation(async (request: { method: string; sessionId: string }) => {
             expect(request.sessionId).toBe(sessionId);
             expect(request.method).toBe(`${sessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_GET}`);
@@ -130,15 +136,31 @@ describe('finished child approval through the credentialed CLI replay owner', ()
             throw new Error(`Unexpected HTTP read: ${path}`);
           });
           let effects = 0;
-          const pendingInputs = new Map<string, ReturnType<typeof UserMessageSchema.parse>>();
+          let runReadsWhenEffectStarted: number | undefined;
+          const pendingInputs = new Map<string, Map<string, ReturnType<typeof UserMessageSchema.parse>>>();
+          const pendingPaths: string[] = [];
+          const pendingBase = `/v2/sessions/${sessionId}`;
+          const leadPendingPath = `${pendingBase}/pending`;
+          const runPendingPath = (runId: string) => `${pendingBase}/execution-runs/${runId}/pending`;
           vi.spyOn(axios, 'post').mockImplementation(async (url, input) => {
             const path = new URL(String(url)).pathname;
-            if (path === `/v2/sessions/${sessionId}/pending`) {
+            if ([leadPendingPath, runPendingPath('run-child'), runPendingPath('other-child')].includes(path)) {
+              pendingPaths.push(path);
+              // Home reserves each local ID for a single destination, including across Run and Session queues.
+              const otherTarget = [...pendingInputs].find(([target, inputs]) => target !== path && inputs.has(input.localId));
+              if (otherTarget) throw Object.assign(new axios.AxiosError('Pending idempotency conflict'), {
+                response: { status: 409, data: { error: 'invalid-params', code: 'session_input_idempotency_conflict' } },
+              });
+              const inputs = pendingInputs.get(path) ?? new Map<string, ReturnType<typeof UserMessageSchema.parse>>();
+              pendingInputs.set(path, inputs);
               const content = SessionMessageContentSchema.parse(input.content);
               if (content.t !== 'plain') throw new Error('Expected plain outcome input');
               const message = UserMessageSchema.parse(content.v);
-              const didWrite = !pendingInputs.has(input.localId);
-              pendingInputs.set(input.localId, message);
+              const didWrite = !inputs.has(input.localId);
+              if (didWrite) {
+                inputs.set(input.localId, message);
+                if (loseAcknowledgement) throw new axios.AxiosError('Acknowledgement lost', 'ECONNRESET');
+              }
               return { status: 200, data: { didWrite, message: { localId: input.localId } } };
             }
             if (path === '/v1/artifacts/approval') {
@@ -154,6 +176,7 @@ describe('finished child approval through the credentialed CLI replay owner', ()
             expect(new URL(String(url)).pathname).toBe('/v1/reviews/comments/comment');
             expect(options?.headers).not.toHaveProperty(REVIEW_COMMENT_PRINCIPAL_HEADER_V1);
             const body = ReviewCommentActionInputSchemasV1['reviews.comments.edit'].parse({ commentId: 'comment', ...input });
+            runReadsWhenEffectStarted = rpc.mock.calls.length;
             comment = ReviewCommentV1Schema.parse({ ...comment, body: body.nextBody, bodyVersion: 2, serverRevision: 2 });
             effects += 1;
             return { status: 200, data: { comment } };
@@ -164,24 +187,33 @@ describe('finished child approval through the credentialed CLI replay owner', ()
             surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
           });
           // The same adapter already works through the public Action normalizer.
-          await expect(executor.execute('execution.run.get', { sessionId, runId: 'run-child' }, { surface: 'cli' }))
+          await expect(executor.execute('execution.run.get', { sessionId, runId: run.run.runId }, { surface: 'cli' }))
             .resolves.toMatchObject({ ok: true, result: run });
           const runReadsBeforeDecision = rpc.mock.calls.length;
           const decision = await decide();
           expect(decision, JSON.stringify(decision)).toMatchObject(
             { ok: true, result: { status: 'executed', execution: { ok: true },
-              delivery: { status: 'accepted', localId: 'approval-result:approval' } } });
+              delivery: { status: loseAcknowledgement ? 'outcomeUnknown' : 'accepted', localId: 'approval-result:approval' } } });
           // The approval owner no longer reads the Run to decide currentness.
-          expect(rpc.mock.calls.length).toBe(runReadsBeforeDecision);
+          expect(runReadsWhenEffectStarted).toBe(runReadsBeforeDecision);
           expect(comment.body).toBe('Approved edit');
           expect(comment.author).toEqual({ kind: 'plugin', pluginId: 'acme.external-review' });
           expect(effects).toBe(1);
-          await decide();
+          const recipientPath = askingRunId && !finished ? runPendingPath(askingRunId) : leadPendingPath;
+          expect([...pendingInputs.keys()]).toEqual([recipientPath]);
+          const repeated = await decide();
+          expect(repeated, JSON.stringify({ repeated, pendingPaths })).toMatchObject({ ok: true, result: { status: 'executed',
+            delivery: { status: loseAcknowledgement ? 'alreadyAccepted' : 'accepted', localId: 'approval-result:approval' } } });
           expect(effects).toBe(1);
-          expect([...pendingInputs.keys()]).toEqual(['approval-result:approval']);
-          expect(pendingInputs.get('approval-result:approval')).toMatchObject({ content: { type: 'text',
+          expect(origin.replayArtifacts).toEqual(loseAcknowledgement
+            ? [{ artifactId: 'approval' }, { artifactId: 'approval' }]
+            : [{ artifactId: 'approval' }]);
+          expect(pendingPaths).toEqual(loseAcknowledgement ? [recipientPath, recipientPath] : [recipientPath]);
+          expect([...pendingInputs.keys()]).toEqual([recipientPath]);
+          const inputs = pendingInputs.get(recipientPath);
+          expect([...inputs!.keys()]).toEqual(['approval-result:approval']);
+          expect(inputs!.get('approval-result:approval')).toMatchObject({ content: { type: 'text',
             text: expect.stringContaining('"artifactId":"approval"') } });
-          expect(origin.replayArtifacts).toEqual([{ artifactId: 'approval' }]);
         });
       } finally {
         env.restore();

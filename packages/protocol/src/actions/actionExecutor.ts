@@ -2201,9 +2201,16 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       return { delivery };
     };
     const localId = `${APPROVAL_RESULT_LOCAL_ID_PREFIX}${artifactId}`;
+    const requireOwnBoundResultKey = request.v === 2 && isRequesterAppSessionAccessV1(request);
+    const binding = origin.externalActionExecutionAuthorization?.binding;
+    const recipient = origin.runId && !requireOwnBoundResultKey
+      && !(binding?.custodianAccountId && binding.accountId !== binding.custodianAccountId)
+      && !isSharedRequesterActionV1({ actionRequestAttributionV1: origin.actionRequestAttributionV1, runtimeAccountId: origin.accountId })
+      ? { kind: 'execution_run' as const, runId: origin.runId }
+      : undefined;
     let publication: unknown;
     try {
-      publication = await deps.approvalRequestOutcomePublication?.({ artifactId, request, context });
+      publication = await deps.approvalRequestOutcomePublication?.({ artifactId, request, context, recipient });
     } catch (error) {
       const failure = normalizeActionExecutorThrownError(error, 'approval.result.delivery');
       // The Home can also refuse an offline computer as a whole call, before it forwards anything.
@@ -2224,11 +2231,12 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     const requestedAction = { v: 1, kind: 'enqueue' } as const;
     const { sessionSendMessage } = deps;
     const sessionId = origin.caller.sessionId;
-    // The result is owed to the asking Session: the deciding person leaving does not stop it.
+    // The result is owed to the requester: the deciding person leaving does not stop it.
+    let destination = recipient;
     const send = (result: Readonly<Record<string, unknown>>, inputId: string) => {
       const message = buildApprovalSessionResultMessage(artifactId, request, result);
       return sessionSendMessage({
-        ...(request.v === 2 && isRequesterAppSessionAccessV1(request) ? { requireOwnBoundResultKey: true } : {}),
+        ...(requireOwnBoundResultKey ? { requireOwnBoundResultKey: true } : {}),
         context: {
           surface: 'mcp', authority: 'account_automation', actionCaller: { kind: 'host' },
           runtimeAccountId: context.runtimeAccountId, serverId: context.serverId,
@@ -2243,27 +2251,34 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         },
         sessionId,
         message,
+        ...(destination ? { recipient: destination } : {}),
         authoredInput: { sessionId, message, localId: inputId,
-          requestedAction, reply: 'none' },
+          ...(destination ? { recipient: destination } : {}), requestedAction, reply: 'none' },
         inputAdmission: buildTrustedHostSessionInputAdmissionV1('mcp', origin.actionRequestAttributionV1),
         // Ordinary host input carries no question/reply correlation or human
         // permission intent. The existing Pending identity joins retries even
-        // after this result has materialized into the parent transcript.
+        // after this result has materialized.
         localId: inputId, requestedAction,
         actionCaller: { kind: 'host' }, callerSurface: 'mcp', reply: 'none',
         serverId: context.serverId ?? origin.serverId,
       });
     };
-    let response: unknown;
-    try {
-      response = await send(readRecord(observed.result), localId);
-    } catch (error) {
-      // A typed refusal stays refused; a lost acknowledgement leaves only the delivery uncertain.
-      return await recordDelivery(projectThrownApprovalResultDeliveryV1(error, localId));
+    const result = readRecord(observed.result);
+    async function sendResult(): Promise<SessionInputAdmissionResultV1> {
+      try {
+        return projectApprovalResultDeliveryV1(await send(result, localId), localId);
+      } catch (error) {
+        return projectThrownApprovalResultDeliveryV1(error, localId);
+      }
     }
-    // Accepted, held on the Machine path, refused with its cause, or unknown:
-    // each is the Session sender's receipt, beside the unchanged run record.
-    const delivery = projectApprovalResultDeliveryV1(response, localId);
+
+    let delivery = await sendResult();
+    // Pending's local ID belongs to one target. A proven pre-admission refusal allows the original Session to take it.
+    if (destination && delivery.status === 'rejected' && delivery.effectAttempted === false
+      && delivery.failureCause?.errorCode === 'execution_run_not_running') {
+      destination = undefined;
+      delivery = await sendResult();
+    }
     const receipt = await recordDelivery(delivery);
     afterDelivery?.(delivery, send);
     return receipt;
