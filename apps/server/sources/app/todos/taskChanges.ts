@@ -1,4 +1,7 @@
 import { buildTaskResourceChangeEntityIdV1 } from '@happier-dev/protocol/actions/internalTaskActions';
+import { resolveDiscussionAudienceInTx } from '@/app/discussions/access';
+import { markDiscussionAudiencesChangedInTx } from '@/app/discussions/changes';
+import { taskDiscussionId } from '@/app/discussions/taskDiscussionIdentity';
 import { deleteTaskDiscussionInTx } from '@/app/discussions/deleteTaskDiscussionInTx';
 import type { Tx } from '@/storage/inTx';
 import { markAccountsChanged } from '@/app/changes/markAccountChanged';
@@ -48,6 +51,14 @@ export async function publishTaskChangedInTx(tx: Tx, resourceId: string, additio
     const row = await tx.userKVStore.findUnique({ where: { id: resourceId }, select: { ...taskAccessFactsSelect(), id: true, key: true } });
     if (!row) return;
     await publishTaskRowChangedInTx(tx, row, additionalAccountIds);
+}
+
+/** Refresh an existing Task Discussion for its current readers after a grant changes. */
+export async function publishTaskDiscussionGrantChangedInTx(tx: Tx, taskRowId: string): Promise<void> {
+    const discussionId = taskDiscussionId(taskRowId);
+    const audience = await resolveDiscussionAudienceInTx(tx, discussionId);
+    if (audience.length === 0) return;
+    await markDiscussionAudiencesChangedInTx(tx, new Map([[discussionId, audience]]), true);
 }
 
 /** Read touched shared Tasks and newly tombstoned Tasks, which can still anchor a private Discussion. */

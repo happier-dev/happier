@@ -25,7 +25,7 @@ import { applyResourceRecipientKeyEnvelopesInTx, mayManageResourceGrants, projec
 import { resolveTaskGrantAdmissionsForRowsInTx, taskCredentialFactsSelect, taskGrantFacts, taskGrantStorageAdapter, taskRowsWhere } from './taskGrantStorageAdapter';
 import { projectTeamGroupNameForRecipient } from '@/app/teams/groups/privateLabels';
 import { lockTaskMutationDetailsInTx, projectTaskContent, resolveTaskContextInTx, type TaskActorInput, type TaskContext, type TaskResult } from './taskResourceService';
-import { publishTaskAudienceChangedInTx, publishTaskChangedInTx } from './taskChanges';
+import { publishTaskAudienceChangedInTx, publishTaskChangedInTx, publishTaskDiscussionGrantChangedInTx } from './taskChanges';
 
 /** Per-resource storage plumbing; recipient readiness and grant authority remain shared owners. */
 export const taskRecipientEnvelopeStorageAdapter: ResourceRecipientEnvelopeStorageAdapter<ResourceRecipientKeyEnvelopeInputV1> = {
@@ -290,6 +290,7 @@ export async function setTaskGrantInTx(tx: Tx, input: TaskActorInput & Readonly<
         await writeGrant();
         await publishTaskChangedInTx(tx, row.id, previousAudience);
     }
+    if (changed) await publishTaskDiscussionGrantChangedInTx(tx, row.id);
     return { ok: true, value: { changed: changed || promotion !== undefined } };
 }
 
@@ -319,6 +320,7 @@ export async function removeTaskGrantInTx(tx: Tx, input: TaskActorInput & Readon
             taskId: input.taskId,
             audience: previousAudience,
         });
+        await publishTaskDiscussionGrantChangedInTx(tx, taskId);
     }
     return { ok: true, value: { changed: removed.count > 0 } };
 }
