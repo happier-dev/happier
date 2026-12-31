@@ -2,7 +2,9 @@ import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { listSelectedProviderCredentialRefsV1, type SelectedProviderConnectionV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
 
 import { LentConnectedAccountsRefusedError, SESSION_RESTART_REFUSAL } from '@/daemon/connectedServices/sessionGrants/lentConnectedAccounts';
-import { readProviderProjectionSnapshot } from '@/providers/settings/read';
+import { projectSelectedProviderSnapshot, readProviderProjectionSnapshot } from '@/providers/settings/read';
+import { resolveAccountSettingsScopeKeyForAccount } from '@/settings/accountSettings/accountSettingsScopeKey';
+import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { openSessionModelTransitionProviderV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { withInstallationXWingIdentity } from '@/daemon/externalActions/openInstalledControllerCodec';
@@ -53,11 +55,37 @@ function assertLentProvider(context: SavedSecretOperationContextV1, tracked: Tra
 /** An Agent about to start on the lent Provider needs its key too, and so does taking over the Session's running model. Without it the person continues the Session, which brings it. */
 export function assertLentProviderKey(context: SavedSecretOperationContextV1, tracked: TrackedSession | null | undefined, connectionId: string | null | undefined): void {
   assertLentProvider(context, tracked, connectionId);
+  if (context.settingsWithheld && connectionId) assertLentKeyHeld(tracked);
+}
+
+function assertLentKeyHeld(tracked: TrackedSession | null | undefined): void {
   const lent = readLentProvider(tracked);
-  if (!lent || !context.settingsWithheld || !connectionId) return;
-  if (!tracked?.lentProvider && listSelectedProviderCredentialRefsV1(lent).length > 0) {
+  if (lent && !tracked?.lentProvider && listSelectedProviderCredentialRefsV1(lent).length > 0) {
     throw new LentConnectedAccountsRefusedError(SESSION_RESTART_REFUSAL.code, SESSION_RESTART_REFUSAL.message);
   }
+}
+
+export type LentProviderAuthorization = Readonly<{
+  accountSettingsSnapshot: ActiveAccountSettingsSnapshot;
+  grantedProviderSecrets: ReadonlyMap<string, string>;
+}>;
+
+/** What a Session or its Run is authorized with when its person's sign-in isn't here, as at the Session's start: one Provider they sent, with its keys. */
+export function projectLentProviderAuthorization(requester: ScopedSessionRequester, tracked: TrackedSession, connectionId: string | null | undefined,
+  brought?: SelectedProviderConnectionV1): LentProviderAuthorization {
+  const provider = brought ?? readLentProvider(tracked);
+  if (!provider || !connectionId || provider.catalog.connections[0]?.id !== connectionId) {
+    throw createProviderErrorV1('provider_switch_unsupported', { connectionId: connectionId ?? undefined });
+  }
+  if (!brought) assertLentKeyHeld(tracked);
+  const { accountId } = requester.attribution;
+  const credentials = provider.credentials ?? [];
+  return {
+    accountSettingsSnapshot: projectSelectedProviderSnapshot(
+      { ...provider, credentials: credentials.map(({ ref }) => ({ ref, value: '' })) },
+      { scopeKey: resolveAccountSettingsScopeKeyForAccount(accountId), ownerAccountId: accountId, withoutAccountSignIn: true }),
+    grantedProviderSecrets: new Map(credentials.map(({ ref, value }) => [ref, value])),
+  };
 }
 
 function readLentProvider(tracked: TrackedSession | null | undefined) {

@@ -40,6 +40,7 @@ import { MANAGED_RUN_FIXTURE_NATIVE_HOME_ENV } from '@/providers/lifecycle/manag
 import { resolveExecutionRunChildSelection } from '@/agent/runtime/bridges/executionRun/runtime/openInputs';
 import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
+import { resolveAccountSettingsScopeKeyForAccount } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { readProcessIdentityByPid } from '@/daemon/processIdentity';
 import * as installationStore from '@/daemon/identity/store';
 import { hashProcessCommand, readSessionMarker, removeSessionMarker, writeSessionMarker } from '@/daemon/sessionRegistry';
@@ -63,6 +64,7 @@ async function createRequesterProviderFixture({
   catalog?: 'manual' | 'probe';
   requesterAccountId?: string;
   requesterInstallationId?: () => Promise<string>;
+  requesterSignInIsHere?: () => boolean;
   initiallyEnableOther?: boolean;
   directory?: string;
   spawnPrerequisiteMarkerPath?: string;
@@ -545,6 +547,71 @@ it.each(['manual', 'probe'] as const)("changes the model of an encrypted guest's
       selection: { agentTargetKey: fixture.fixture.agentTargetKey, providerConnectionId: connectionId, modelId: replacementModelId } }))
       .rejects.toMatchObject({ failureCause: { actionCause: { errorCode: 'lent_accounts_session_restart_required' } } });
     await expect(change('restarted')).rejects.toMatchObject({ code: 'lent_accounts_session_restart_required' });
+  } finally {
+    await transport.cleanup();
+    await fixture.cleanup();
+  }
+});
+
+it("keeps a guest's Session and its Runs on the Provider they sent when their sign-in never came here", { timeout: 60_000 }, async () => {
+  let signInIsHere = true;
+  const { fixture, transport, send, lent } = await createRequesterProviderFixture({
+    requesterEncryption: 'e2ee', requesterSignInIsHere: () => signInIsHere,
+    requesterInstallationId: async () => (await readOrCreateInstallationIdentity()).installationId,
+  });
+  const { tracked, requester } = fixture;
+  const { agentTargetKey, agentId, machineId } = fixture.fixture;
+  if (!requester) throw new TypeError('Expected issued requester');
+  const { attribution } = requester.bootstrap;
+  const { installationId } = await readOrCreateInstallationIdentity();
+  const requestedScope = (accountId: string) => resolveAccountSettingsScopeKeyForAccount(accountId);
+  const authorize = (requestId: string, selected: string = modelId, providerConnectionId = connectionId) =>
+    authorizeCurrentAgentRuntimeDaemonModelTransition({ authority: transport.authority, requestId,
+      selection: { agentTargetKey, providerConnectionId, modelId: selected } });
+  const prepareRun = async (providerConnectionId = connectionId, expectedAccountSettingsScopeKey = requestedScope(attribution.accountId)) => {
+    const acquired = await fixture.dispatch({ kind: 'execution_run.snapshot.acquire_v1', backendTarget: { kind: 'backend', backendId: agentId } });
+    if (!acquired.ok || acquired.result.kind !== 'execution_run.snapshot') throw new Error('Missing the Run snapshot');
+    const { snapshotId } = acquired.result;
+    try {
+      const prepared = await fixture.dispatchRequest({ v: 1,
+        context: { token: 'a'.repeat(43), sessionId: 'parent-session', executionRunSnapshotId: snapshotId }, operation: { kind: 'execution_run.provider.prepare_v1', selection: { agentTargetKey, providerConnectionId, modelId },
+        backendTarget: { kind: 'backend', backendId: agentId }, agentId, runId: fixture.proof.executionRunId, controllerOccurrenceId: fixture.proof.executionRunOccurrenceId, expectedAccountSettingsScopeKey } });
+      if (!prepared.ok) return { refused: prepared.error };
+      if (prepared.result.kind !== 'execution_run.provider.prepared') throw new Error('Unexpected answer');
+      return prepared.result.ok ? { connectionId: prepared.result.providerBinding?.connectionId,
+        key: prepared.result.environmentOverlay.find(entry => entry.name === 'RUN_PROVIDER_TOKEN')?.value }
+        : { refused: prepared.result.providerError };
+    } finally { await fixture.dispatch({ kind: 'execution_run.snapshot.release_v1', snapshotId }); }
+  };
+  try {
+    const provider = lent();
+    // The Session runs on the Provider the guest picked: as after a start, its launch keeps the model and the binding.
+    tracked.lentProvider = provider;
+    await send({ kind: 'plugin_services.prepare_v1', requestId: 'started', invocationId: 'started',
+      providerTransition: { agentTargetKey, providerConnectionId: connectionId, modelId } });
+    const admitted = tracked.spawnOptions?.providerBindingMetadataV1;
+    if (!admitted) throw new TypeError('Expected the running Provider binding');
+    // Restricted access: the Home signed the start, and only the Provider the guest picked came along.
+    tracked.requesterSessionRuntimeContext = undefined;
+    signInIsHere = false;
+    const { credentials: _key, ...withoutKey } = provider;
+    tracked.scopedSessionRequester = { attribution, homeServerIdentityId: 'home', startValues: { provider: withoutKey },
+      start: { v: 1, token: 'signed-start', binding: { actionId: 'session.spawn_new',
+        authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'e2ee', accountId: attribution.accountId,
+        custodianAccountId: 'account', serverIdentityId: 'home', machineId, installationId,
+        requestId: 'start', requestEnvelopeDigest: 'a'.repeat(43), restrictedTarget: true, target: { kind: 'machine', machineId } } } };
+
+    await expect(authorize('running-model')).resolves.toMatchObject({ selection: { providerConnectionId: connectionId, modelId },
+      sessionBindingMetadata: { bindingSecurityFingerprint: admitted.bindingSecurityFingerprint } });
+    await expect(authorize('not-sent', modelId, otherConnectionId)).rejects.toThrow();
+
+    expect(await prepareRun()).toEqual({ connectionId, key: providerKey });
+    await expect(prepareRun(otherConnectionId)).resolves.toMatchObject({ refused: { code: 'provider_switch_unsupported' } });
+    await expect(prepareRun(connectionId, requestedScope('someone-else'))).resolves.toMatchObject({ refused: { code: 'provider_authorization_changed' } });
+
+    // A restart of this daemon keeps the start's record without the key.
+    tracked.lentProvider = undefined;
+    await expect(authorize('after-restart')).rejects.toMatchObject({ failureCause: { actionCause: { errorCode: 'lent_accounts_session_restart_required' } } });
   } finally {
     await transport.cleanup();
     await fixture.cleanup();

@@ -443,7 +443,7 @@ import { isValidConnectedServiceRunMaterializeToken } from '../connectedServices
 import { ConnectedAccountOwnMachineRequiredError } from '../connectedServices/connectedAccountMachinePlacement';
 import { createExecutionRunConnectedServicesBridge, registerExecutionRunConnectedServicesTarget, type CreateExecutionRunConnectedServicesBridgeDeps, type MaterializeMemberRunConnectedServices } from '../connectedServices/runs/executionRunMaterialization';
 import { createExecutionRunRequesterAccountAccess } from '../connectedServices/runs/requesterAccountContext';
-import { assertLentProviderKey, openSessionModelTransitionProvider, withLentProvider, withSelectedProvider } from '../providers/lentProvider';
+import { assertLentProviderKey, openSessionModelTransitionProvider, projectLentProviderAuthorization, withLentProvider, withSelectedProvider } from '../providers/lentProvider';
 import { takePendingRunProvider } from '../connectedServices/runs/pendingRunTeamAccount';
 import { createSessionLentConnectedAccountsReader, LentConnectedAccountsRefusedError, openLentConnectedAccounts } from '../connectedServices/sessionGrants/lentConnectedAccounts';
 import { acknowledgeConnectedServiceLaunchGeneration, resolveConnectedServiceAuthForLaunch } from '../connectedServices/resolveConnectedServiceAuthForLaunch';
@@ -15578,6 +15578,25 @@ export async function startDaemonSessionControlRuntime(
         }),
       };
     }
+    const signedStart = keepsAccountContentClosed(tracked, params.externalActionAccountId)
+      ? await readSignedStartRequester(tracked, context.signal) : undefined;
+    if (signedStart && !request.teamCredentialModel && request.selection && 'providerConnectionId' in request.selection
+      && request.selection.providerConnectionId !== null) {
+      const { agentTargetKey, modelId, providerConnectionId } = request.selection;
+      const refuse = (reason: RunProviderAuthorizationRefusal) => reportRunProviderAuthorizationRefusal(reason, 'requester_account');
+      const requesterAccountId = signedStart.attribution.accountId;
+      const lent = projectLentProviderAuthorization(signedStart, tracked, providerConnectionId,
+        takePendingRunProvider({ runId: request.runId, sessionId: context.sessionId, hostPid: tracked.sessionRunnerPid ?? tracked.pid,
+          requesterAccountId, agentTargetKey, modelId, providerConnectionId }));
+      if (lent.accountSettingsSnapshot.scopeKey !== expectedScopeKey) throw refuse('request_settings_scope_mismatch');
+      const readCurrentnessRefusal = async (): Promise<RunProviderAuthorizationRefusal | null> => readDaemonProviderUnavailable()
+        ?? (await context.isCurrent() ? null : readDaemonProviderUnavailable() ?? 'runner_service_no_longer_current');
+      const featureEnabled = await readFeatureEnabled();
+      const refusal = await readCurrentnessRefusal();
+      if (refusal) throw refuse(refusal);
+      return { providerAccountId: requesterAccountId, machineId: params.machineId, happyHomeDir: configuration.happyHomeDir,
+        featureEnabled, readCurrentnessRefusal, ...lent };
+    }
     const account = await traceRunPreparationPhase(request.runId, 'request_account_context', context.signal, () =>
       resolveAttachedProviderAccount(context.sessionId, tracked, expectedScopeKey,
         shutdownCancellationDomains.daemonWorkSignal, 'provider_authorization_changed', request));
@@ -18112,23 +18131,24 @@ export async function startDaemonSessionControlRuntime(
                         null,
                       requestAgentId: retainedAgent.agentId,
                       requestedSelection: request.operation.selection,
-                      authorizeProviderTarget: authority =>
-                        withSessionAccountContext(sessionId, requester => {
+                      authorizeProviderTarget: async authority => {
+                        const signedStart = keepsAccountContentClosed(tracked, params.externalActionAccountId)
+                          ? await readSignedStartRequester(tracked, context.signal) : undefined;
+                        const target = { sessionId, machineId: params.machineId, agentId: authority.agentId, agentTargetKey: authority.agentTargetKey,
+                          signal: context.signal, lease, input: authority.input };
+                        if (tracked && signedStart) return await authorizeSessionModelTransitionProviderTargetWithLease({ ...target,
+                          lent: projectLentProviderAuthorization(signedStart, tracked, authority.input.selection.providerConnectionId) });
+                        return await withSessionAccountContext(sessionId, requester => {
                           const savedSecretOperationContext = requester
                             ? withLentProvider(requester.bootstrap.savedSecretOperationContext, tracked) : undefined;
                           if (savedSecretOperationContext) assertLentProviderKey(savedSecretOperationContext, tracked, authority.input.selection.providerConnectionId);
                           return authorizeSessionModelTransitionProviderTargetWithLease({
-                            sessionId,
-                            machineId: params.machineId,
-                            agentId: authority.agentId,
-                            agentTargetKey: authority.agentTargetKey,
-                            signal: context.signal,
-                            lease,
+                            ...target,
                             savedSecretOperationContext,
                             ...(requester ? { readModelProjection: createRequesterLaunchModelProjectionReader(requester, undefined, savedSecretOperationContext) } : {}),
-                            input: authority.input,
                           });
-                        }, undefined, context.signal),
+                        }, undefined, context.signal);
+                      },
                     }),
                   );
                 return {
