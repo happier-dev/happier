@@ -19,6 +19,7 @@ import { McpAppFrameLoading } from '@/components/ui/surfaces/hostedHtml/HostedHt
 import { HostedHtmlSurfaceAdapter } from '@/components/ui/surfaces/hostedHtml/HostedHtmlSurfaceAdapter';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { useRetainedActivityEffect } from '@/components/ui/presentation/RetainedActivity';
 import { useSessionCockpitComposerChromeTop } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 import {
     useServerCredentialAccountScopeBinding,
@@ -100,7 +101,7 @@ function MountedMcpApp({ appRef, sessionId, title, input, result, binding, fallb
         setSettled(null);
         setAttempt((value) => value + 1);
     }, []);
-    React.useEffect(() => {
+    useRetainedActivityEffect(() => {
         const request = new AbortController();
         const subscription = binding.onRetire(() => request.abort());
         const signal = request.signal;
