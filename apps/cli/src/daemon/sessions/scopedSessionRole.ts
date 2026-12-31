@@ -9,11 +9,6 @@ import { updateSessionMarkerRole } from '../sessionRegistry';
 import type { ScopedSessionRequester } from '../spawn/scopedSessionLaunch';
 import type { TrackedSession } from '../types';
 
-/** The Role as this Machine keeps it with the start. A start with a sign-in keeps the text of all its person's Roles already. */
-export function keepStartRole(role: SessionRolesV1, startValues: ScopedSessionRequester['startValues']): SessionRolesV1 {
-  return startValues?.roles ? { ...role, sessionRoles: {} } : role;
-}
-
 /** Restore the person's kept Role choice with their Role sources from the original start. */
 export function readKeptStartRole({ role, startValues }: Pick<ScopedSessionRequester, 'role' | 'startValues'>): SessionRolesV1 | undefined {
   if (!role) return undefined;

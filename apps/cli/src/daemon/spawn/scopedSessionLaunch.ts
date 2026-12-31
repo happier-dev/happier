@@ -3,7 +3,6 @@ import { matchesInstalledRestrictedSpawnBinding, matchesInstalledRestrictedSpawn
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { ConnectedServicesBindingsIngressSchema } from '../connectedServices/parseConnectedServicesBindings';
 import type { RequesterWorkAttributionV1 } from '@/daemon/lifecycle/requesterWorkAttribution';
-import { keepStartRole } from '../sessions/scopedSessionRole';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isCustomAcpAgentContributionIdentityV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { readAgentCredentialEnvironmentNames } from './resolveSpawnChildEnvironment';
@@ -57,6 +56,11 @@ type SessionStartLimits = Readonly<{
   [Limit in 'allowedTools' | 'unlistedTools' | 'nativeSandbox' | 'workspaceWrites' | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived']:
     NonNullable<SpawnSessionOptions[Limit]> | null;
 } & Pick<SpawnSessionOptions, 'sessionMessageCollect' | 'tellLeadWhenQuietAfterMs'>>;
+
+/** The Role as this Machine keeps it with the start. A start with a sign-in keeps the text of all its person's Roles already. */
+function keepStartRole(role: SessionRolesV1, startValues: ScopedSessionRequester['startValues']): SessionRolesV1 {
+  return startValues?.roles ? { ...role, sessionRoles: {} } : role;
+}
 
 /** Retire only the prior Provider's exact picks. Other launch inputs keep their own references. */
 export function projectScopedSessionRequesterProvider(requester: ScopedSessionRequester,
