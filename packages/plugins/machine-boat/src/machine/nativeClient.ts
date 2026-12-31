@@ -281,6 +281,8 @@ export function createBoatNativeClient(options: BoatNativeClientOptions = {}) {
               ? { at: Date.parse(response.sandbox.stoppedAt) + BOAT_STOPPED_STORAGE_NOTICE.rule.afterMs } : {}),
           }] : [],
         };
+        if (state === 'error' || state === 'cancelled') return { kind: 'failed' as const, power: 'unknown' as const,
+          reason: 'native_resource_failed', ...facts };
         // Boat confirmed the sandbox ID. Degraded guest health still prevents bootstrap and confirmed resume.
         if (response.sandbox.health === 'degraded') return { kind: 'degraded' as const, power: 'unknown' as const,
           reason: 'native_resource_degraded', ...facts };
@@ -289,7 +291,6 @@ export function createBoatNativeClient(options: BoatNativeClientOptions = {}) {
         if (state === 'archiving') return { kind: 'present' as const, power: 'unknown' as const, ...facts };
         if (['init', 'provisioning', 'provisioned', 'cloning'].includes(state)) return { kind: 'pending' as const, power: 'unknown' as const,
           ...facts, storage: 'unknown' as const, reason: 'native_resource_creating' };
-        if (['error', 'cancelled'].includes(state)) return { kind: 'failed' as const, power: 'unknown' as const };
         return { kind: 'unknown' as const, power: 'unknown' as const };
       } catch (error) {
         if (error instanceof BoatNativeError && error.code === 'native_not_found') return { kind: 'absent' as const, power: 'unknown' as const };

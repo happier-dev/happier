@@ -129,7 +129,11 @@ it('serializes the SSH repair refusal for an older rental at the Home route', as
     }
 });
 
-it('lets a different encrypted Account rent on operator entries by press and by authorized repeating slot', async () => {
+it.each([
+    { title: 'lets a different encrypted Account rent on operator entries by press and by authorized repeating slot', failedState: null },
+    { title: 'lets a failed Boat rental (error) change key and be deleted', failedState: 'error' },
+    { title: 'lets a failed Boat rental (cancelled) change key and be deleted', failedState: 'cancelled' },
+] as const)('$title', async ({ failedState }) => {
     const homeId = `srv_${'a'.repeat(32)}`;
     const brokerId = 'rental-broker';
     const token = randomBytes(32).toString('base64url');
@@ -489,6 +493,45 @@ it('lets a different encrypted Account rent on operator entries by press and by 
             expect(response.statusCode, response.body).toBe(status);
             return { response, payload, input: { ...input, lease: routing.lease }, managedId, operationId, answerKey };
         };
+        if (failedState) {
+            const providerId = randomUUID();
+            const scope = { ...header, entryId: providerId, ref: { ...header.ref, accountId: providerId },
+                settings: { rental: { ...header.settings.rental, provider: { ...header.settings.rental.provider, id: providerId } } } };
+            const original = await prepareRentalKey(scope, operator, 'key-of-failed-boat');
+            const connected = await sendRoutedJob(original.payload);
+            expect(connected.statusCode, connected.body).toBe(200);
+
+            const beforeStart = provider.calls.length;
+            provider.state.createFailure = failedState;
+            const failed = await start(original.digest, operator, 86_400_000, undefined, 409, undefined, undefined, { providerId })
+                .finally(() => { delete provider.state.createFailure; });
+            expect(failed.response.json()).toMatchObject({ ok: false, errorCode: 'native_resource_unavailable' });
+            expect(provider.calls.slice(beforeStart).some(call => call.endsWith('/commands'))).toBe(false);
+            const resource = [...provider.sandboxes].find(([, sandbox]) => sandbox.managedId === failed.managedId);
+            if (!resource) throw new Error('Boat must retain the failed sandbox');
+            const [sandboxId, sandbox] = resource;
+            expect(sandbox.state).toBe(failedState);
+
+            const replacement = await prepareRentalKey({ ...scope, entryVersion: 2 }, operator, 'key-of-renewed-boat', original.digest);
+            const replaced = await sendRoutedJob(replacement.payload);
+            expect.soft(replaced.statusCode, `${failedState} / replace key: ${replaced.body}`).toBe(200);
+            const binding = await rentalBinding(failed.managedId);
+            expect.soft(binding, `${failedState} / moved rental`)
+                .toEqual({ entry_digest: replacement.digest, gone: false });
+
+            const deletion = await signed(MANAGED_DELETE_ACTION_ID_V1,
+                { kind: 'rental-control', command: 'delete', managedIds: [failed.managedId] }, [binding.entry_digest], operator);
+            const beforeDelete = provider.calls.length;
+            const removed = await send(HOME_BROKER_JOBS_PATH_V1, deletion, operator.bearer);
+            expect.soft(removed.json(), `${failedState} / signed Delete: ${removed.body}`).toMatchObject({
+                ok: true, result: { rentals: [{ managedId: failed.managedId, availability: 'absent' }] },
+            });
+            expect.soft(provider.calls.slice(beforeDelete), `${failedState} / provider DELETE`)
+                .toContain(`DELETE /api/v1/sandboxes/${sandboxId}`);
+            expect.soft(provider.sandboxes.has(sandboxId), `${failedState} / provider removed sandbox`).toBe(false);
+            return;
+        }
+
         const expectIndependent = async <T>(suffix: string, busy: () => Promise<T>, peer: () => Promise<unknown>) => {
             const entered = Promise.withResolvers<void>();
             const release = Promise.withResolvers<void>();
