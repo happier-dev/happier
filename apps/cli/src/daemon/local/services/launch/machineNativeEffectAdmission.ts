@@ -1,6 +1,6 @@
 import { recordFailureCause } from '@/diagnostics/recordFailureCause';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1, DEPLOYMENT_BACKUP_TEST_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1, DEPLOYMENT_BACKUP_TEST_ACTION_ID_V1, isDeploymentRolloutActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { ProviderRedactionLease } from '@/providers/spawn/redaction';
@@ -99,6 +99,14 @@ function conflicts(left: MachineNativeEffectKey, right: MachineNativeEffectKey):
 export const MACHINE_NATIVE_DATA_READ_KIND = 'dataRead';
 function sharesDatabaseService(left: MachineNativeEffectOperation, right: MachineNativeEffectOperation): boolean {
     return left.kind === MACHINE_NATIVE_DATA_READ_KIND && right.kind === MACHINE_NATIVE_DATA_READ_KIND;
+}
+
+/** Releases of two apps meet only where one of them needs the whole engine for a while, such as its image cleanup. */
+function waitsForAnotherAppsRelease(operation: MachineNativeEffectOperation, keys: readonly MachineNativeEffectKey[],
+    incumbent: ActiveEffect): boolean {
+    const projects = keys.filter(key => key.kind === 'composeProject').map(keyIdentity);
+    return isDeploymentRolloutActionIdV1(operation.kind) && isDeploymentRolloutActionIdV1(incumbent.context.operation.kind)
+        && projects.length > 0 && !incumbent.keys.some(key => projects.includes(keyIdentity(key)));
 }
 
 /** One target-daemon owner. Full coordinates are admitted once from the native
@@ -275,7 +283,8 @@ export function createMachineNativeEffectAdmission() {
                 const blockingOperation = incumbent.context.operation;
                 const waitsForShortRead = input.operation.kind === DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1
                     && (blockingOperation.kind === MACHINE_NATIVE_DATA_READ_KIND || blockingOperation.kind === DEPLOYMENT_BACKUP_TEST_ACTION_ID_V1);
-                if (!(input.allNative === true || incumbent.allNative || waitsForShortRead)
+                if (!(input.allNative === true || incumbent.allNative || waitsForShortRead
+                    || waitsForAnotherAppsRelease(input.operation, keys, incumbent))
                     || incumbent.state === 'unknown' && incumbent.originalFinalized || stages.getStore()?.entry === incumbent) {
                     throw new MachineNativeEffectAdmissionError('effect_in_progress', blockingOperation);
                 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1, DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1,
-    DEPLOYMENT_BACKUP_TEST_ACTION_ID_V1, DEPLOYMENT_BACKUP_INVENTORY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+    DEPLOYMENT_BACKUP_TEST_ACTION_ID_V1, DEPLOYMENT_BACKUP_INVENTORY_ACTION_ID_V1, DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { createMachineNativeEffectAdmission, MACHINE_NATIVE_DATA_READ_KIND, machineNativeEffectAdmission, type MachineNativeEffectContext, type MachineNativeEffectKey } from './machineNativeEffectAdmission';
 import { getActionSpec } from '@happier-dev/protocol/actions';
 import { createActionOperationRunner } from '@/daemon/actionOperations/actionOperationRunner';
@@ -646,6 +646,44 @@ describe('Machine native effect admission', () => {
             } finally { restoring.resolve(); await restore; }
         },
     );
+
+    it('lets a release wait while another app\'s release has the engine, and still refuses its own app and an unknown outcome', async () => {
+        const owner = createMachineNativeEffectAdmission();
+        const engine: MachineNativeEffectKey = { kind: 'dockerEngine', dockerEndpoint: 'engine' };
+        const run = (operationId: string, kind: string, keys: readonly MachineNativeEffectKey[], effect: () => Promise<void>, signal?: AbortSignal) =>
+            owner.run({ operation: { operationId, kind, ...(signal ? { signal } : {}) }, keys }, effect);
+        const cleaning = deferred();
+        const cleanup = run('deploy-A', DEPLOYMENT_DEPLOY_ACTION_ID_V1, [engine], () => cleaning.promise);
+        const observed: string[] = [];
+        const stop = new AbortController();
+        const releases = Promise.allSettled([
+            run('deploy-B', DEPLOYMENT_DEPLOY_ACTION_ID_V1, [project('B')], async () => { observed.push('B'); }),
+            run('rollback-C', DEPLOYMENT_ROLLBACK_ACTION_ID_V1, [project('C')], async () => { observed.push('C'); }, stop.signal),
+        ]);
+        try {
+            // Work that no release waits for keeps its answer, and so does the cleanup of a second release.
+            await expect(run('prune', 'storageDockerPrune', [engine], async () => {}))
+                .rejects.toMatchObject({ code: 'effect_in_progress', actionOperationId: 'deploy-A' });
+            await expect(run('cleanup-D', DEPLOYMENT_DEPLOY_ACTION_ID_V1, [engine], async () => {}))
+                .rejects.toMatchObject({ code: 'effect_in_progress', actionOperationId: 'deploy-A' });
+            stop.abort();
+            expect(observed).toEqual([]);
+        } finally { cleaning.resolve(); await cleanup; }
+        expect(await releases).toMatchObject([{ status: 'fulfilled' }, { status: 'rejected', reason: { errorCode: 'cancelled' } }]);
+        expect(observed).toEqual(['B']);
+
+        const running = deferred();
+        const first = run('deploy-B2', DEPLOYMENT_DEPLOY_ACTION_ID_V1, [project('B')], () => running.promise);
+        try {
+            await expect(run('deploy-B3', DEPLOYMENT_DEPLOY_ACTION_ID_V1, [project('B')], async () => {}))
+                .rejects.toMatchObject({ code: 'effect_in_progress', actionOperationId: 'deploy-B2' });
+        } finally { running.resolve(); await first; }
+
+        await owner.run({ operation: { operationId: 'lost-A', kind: DEPLOYMENT_DEPLOY_ACTION_ID_V1 }, keys: [engine] },
+            async context => { owner.markUnsettled(context); });
+        await expect(run('deploy-B4', DEPLOYMENT_DEPLOY_ACTION_ID_V1, [project('B')], async () => {}))
+            .rejects.toMatchObject({ code: 'effect_in_progress', actionOperationId: 'lost-A' });
+    });
 
     it('uses app equality and engine scope while allowing unrelated apps and portable setup', async () => {
         const owner = createMachineNativeEffectAdmission();
