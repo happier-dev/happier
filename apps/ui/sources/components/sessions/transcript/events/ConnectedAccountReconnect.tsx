@@ -17,7 +17,7 @@ import { useSessionSelector } from '@/sync/domains/state/storage';
 import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { t } from '@/text';
 
-type Props = Readonly<{
+export type SessionConnectedAccount = Readonly<{
     sessionId: string;
     serverId: string | null | undefined;
     serviceId: string;
@@ -28,13 +28,13 @@ type Props = Readonly<{
  * Which account a Session needs signed in again, and its sign-in while the account still needs it.
  * The account is the Session owner's, so another reader gets neither: theirs with the same id is a different one.
  */
-export function ConnectedAccountReconnect(props: Props) {
+export function ConnectedAccountReconnect(props: SessionConnectedAccount) {
     const reconnect = useConnectedAccountReconnect(props);
     return reconnect ? <ConnectedAccountReconnectContent {...reconnect} /> : null;
 }
 
 /** `connected` once the account is signed in again. */
-export function useConnectedAccountReconnect({ sessionId, serverId, serviceId, accountId }: Props) {
+export function useConnectedAccountReconnect({ sessionId, serverId, serviceId, accountId }: SessionConnectedAccount) {
     const owned = useSessionSelector(sessionId, serverId,
         session => session !== null && isSessionAccessOwner(session.access, session.accessLevel));
     const account = React.useMemo(() => {

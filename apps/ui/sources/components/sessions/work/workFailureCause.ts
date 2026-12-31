@@ -1,15 +1,17 @@
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import type { ExecutionRunError } from '@happier-dev/protocol/execution/runs/responseSchemas';
-import { readSessionRuntimeIssueNativeAuthAgentId, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { isSessionRuntimeIssueSignInFailure, readSessionRuntimeIssueNativeAuthAgentId, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { WORKFLOW_RUN_PRESET_LIMIT_WAIT_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
 import { summarizeQuestion } from '@/activity/presentation/questionSummary';
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
 import { createSessionAgentSignInRoute } from '@/components/sessions/presentation/sessionAgentAuthRequiredPresentation';
 import { describeSessionLastTurnFailure, presentExecutionRunFailureSummary, presentSessionRuntimeIssue, readUnexplainedTurnReason } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import type { SessionConnectedAccount } from '@/components/sessions/transcript/events/ConnectedAccountReconnect';
 import { isWorkStatusNeedsYou, type WorkStatusPresentation } from '@/components/work/status/resolveWorkStatusTone';
 import { presentWorkflowRunMachineWait } from '@/components/work/status/workflowWorkStatusFacts';
 import { resolveWorkflowRunProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
+import { resolveQualifiedConnectedAccountServiceKey } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 import { t } from '@/text';
 
 import type { WorkManagedRunSource, WorkReportSessionSource } from './workProjection';
@@ -33,6 +35,8 @@ export type WorkFailureCause = Readonly<{
     /** The name of what those who wait could go on without. */
     source?: string;
     repair?: WorkCauseRepair;
+    /** The connected account whose sign-in it waits for. */
+    account?: SessionConnectedAccount;
 }>;
 
 function issueKey(issue: SessionRuntimeIssueV1 | null | undefined) {
@@ -56,9 +60,25 @@ function causeKey(source: string, code: string, issue?: SessionRuntimeIssueV1 | 
     return JSON.stringify([source, code, diagnosticCode, ...issueKey(issue)]);
 }
 
-type CauseHome = Readonly<{ machineId?: string | null; serverId?: string | null }>;
+type CauseHome = Readonly<{ machineId?: string | null; serverId?: string | null; sessionId?: string }>;
+
+/** Work that ran on a connected account waits for that account's sign-in, on whichever computer or Agent it ran. */
+function readConnectedAccountSignIn(issue: SessionRuntimeIssueV1 | null | undefined, { serverId, sessionId }: CauseHome): WorkFailureCause | undefined {
+    const used = issue?.usageLimit?.connectedService;
+    if (!issue || !used || issue.teamCredential
+        || !(isSessionRuntimeIssueSignInFailure(issue) || readSessionRuntimeIssueNativeAuthAgentId(issue))) return undefined;
+    const { groupId, profileId, serviceId } = used;
+    return {
+        // Somebody else's account is withheld: only its own Session is known to wait for it.
+        ...wait(['connected_account', resolveQualifiedConnectedAccountServiceKey(serviceId) ?? serviceId, profileId, profileId ? null : groupId ?? sessionId],
+            t('connectedServices.diagnostics.status.connected_service_credential_reconnect_required')),
+        ...(profileId && sessionId ? { account: { sessionId, serverId, serviceId, accountId: profileId } } : {}),
+    };
+}
 
 export function readWorkSessionFailure(issue: SessionRuntimeIssueV1, diagnostic?: SessionRuntimeIssueV1, home: CauseHome = {}): WorkFailureCause | undefined {
+    const account = readConnectedAccountSignIn(issue, home);
+    if (account) return account;
     const generalKey = causeKey('session_turn', issue.code, issue);
     if (!generalKey) return undefined;
     // An Agent's own sign-in is one for each Agent and computer.
@@ -125,7 +145,9 @@ export function readWorkWorkflowRunWait({ machineName, machineReachable, run, ti
 export const readWorkPieceWait = (key: string, name: string): WorkFailureCause =>
     ({ ...wait(['piece', key], t('sessionWork.pieces.waitsFor', { name }), { kind: 'piece', key }), source: name });
 
-export function readWorkExecutionRunFailure(error: ExecutionRunError): WorkFailureCause | undefined {
+export function readWorkExecutionRunFailure(error: ExecutionRunError, home: CauseHome = {}): WorkFailureCause | undefined {
+    const account = readConnectedAccountSignIn(error.runtimeIssueV1, home);
+    if (account) return account;
     const key = causeKey('execution_run', error.code, error.runtimeIssueV1, error.failureCause?.errorCode);
     if (!key) return undefined;
     const { summary, reset } = presentExecutionRunFailureSummary(error);

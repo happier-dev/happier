@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { PieceMark } from '@happier-dev/plugin-ui/presentation';
 
+import { useConnectedAccountReconnect, type SessionConnectedAccount } from '@/components/sessions/transcript/events/ConnectedAccountReconnect';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
 import { useMachinePreset } from '@/components/settings/machines/managed/useMachinePresets';
@@ -25,8 +26,11 @@ type OnRepair = (repair: WorkCauseRepair) => void;
 /** Several that one thing stopped or holds up stand together: one reason, one press. */
 export function WorkFailureCards({ groups, onRepair, overPicture, projection }: Readonly<{ projection: WorkProjection; groups: readonly WorkCauseGroup[]; onRepair: OnRepair; /** The picture below shows the pieces already. */ overPicture?: boolean }>) {
     const workers = React.useMemo(() => [...indexWorkItems(projection).values()], [projection]);
-    return <View style={styles.cards}>{groups.map((group, index) => group.cause.waits
-        ? <WorkWaitCard key={group.key} first={index === 0} group={group} overPicture={overPicture} workers={workers} onRepair={onRepair} /> : <WorkFailureCard key={group.key} group={group} />)}</View>;
+    return <View style={styles.cards}>{groups.map((group, index) => {
+        if (!group.cause.waits) return <WorkFailureCard key={group.key} group={group} />;
+        const card = { first: index === 0, group, overPicture, workers, onRepair };
+        return group.cause.account ? <WorkAccountWaitCard key={group.key} {...card} account={group.cause.account} /> : <WorkWaitCard key={group.key} {...card} />;
+    })}</View>;
 }
 
 function CauseMarks({ asks = false, pieces }: Pick<WorkCauseGroup, 'pieces'> & Readonly<{ asks?: boolean }>) {
@@ -78,8 +82,15 @@ function useTryAgain(pieces: readonly WorkPiece[], display: 'secondary' | 'ghost
     };
 }
 
+type WaitCardProps = Readonly<{ first: boolean; workers: readonly WorkItem[]; group: WorkCauseGroup; overPicture?: boolean; onRepair: OnRepair }>;
+
+/** Names the connected account they wait for, and signs it in from here while it still needs that. */
+function WorkAccountWaitCard({ account, ...card }: WaitCardProps & Readonly<{ account: SessionConnectedAccount }>) {
+    return <WorkWaitCard {...card} signIn={useConnectedAccountReconnect(account)} />;
+}
+
 /** The cause once, how many wait for it, and the press that deals with it. */
-function WorkWaitCard({ first, group: { behind, cause, column, pieces }, onRepair, overPicture, workers }: Readonly<{ first: boolean; workers: readonly WorkItem[]; group: WorkCauseGroup; overPicture?: boolean; onRepair: OnRepair }>) {
+function WorkWaitCard({ first, group: { behind, cause, column, pieces }, onRepair, overPicture, signIn, workers }: WaitCardProps & Readonly<{ signIn?: ReturnType<typeof useConnectedAccountReconnect> }>) {
     const { theme } = useUnistyles();
     const asks = column === 'needs_you';
     const again = useTryAgain(pieces, 'ghost');
@@ -88,12 +99,15 @@ function WorkWaitCard({ first, group: { behind, cause, column, pieces }, onRepai
     return (
         <View testID="session-work-waiting-together" style={[styles.card, asks ? styles.asks : null]}>
             {asks ? <View style={styles.askMark}><Icon name="chat-dots" size={21} color={theme.colors.state.attention.textForeground} /></View> : null}
-            <Text variant="label" emphasis="semiBold" accessibilityRole="header" style={styles.title}>{cause.summary}</Text>
+            <Text variant="label" emphasis="semiBold" accessibilityRole="header" style={styles.title}>{signIn?.connected ? t('connectedServices.detail.profiles.connected') : cause.summary}</Text>
+            {signIn?.name ? <Text variant="body" testID="session-work-cause-account" style={[styles.cause, asks ? styles.askingCause : null]}>{signIn.name}</Text> : null}
             <Text variant="body" style={[styles.cause, asks ? styles.askingCause : null]}>{[cause.reset, t('sessionWork.waitingTogether.pieces', { count: pieces.length, behind })].filter(Boolean).join(' ')}</Text>
             {overPicture ? null : <CauseMarks asks={asks} pieces={pieces} />}
-            {cause.repair || cause.source || again.button ? (
+            {cause.repair || signIn?.onReconnect || cause.source || again.button ? (
                 <View style={[styles.actions, asks ? styles.askingActions : null]}>
                     {cause.repair ? <RepairButton strong={asks && first} repair={cause.repair} onRepair={onRepair} /> : null}
+                    {signIn?.onReconnect ? <RoundButton testID="session-work-cause-repair" size={size} display={asks && first ? 'default' : 'secondary'}
+                        title={signIn.actionLabel ?? t('session.accountSignedOut.action')} onPress={signIn.onReconnect} /> : null}
                     {cause.source ? <WorkGoOnWithout source={cause.source} pieces={pieces} workers={workers} size={size} onSaid={setSaid} /> : null}
                     {again.button}
                 </View>

@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { act } from 'react-test-renderer';
+import { QualifiedConnectedAccountProfileV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { buildWorkBoardItemKeyV1 } from '@happier-dev/protocol/boards/workBoardV1';
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -7,9 +9,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { pressTestInstanceAsync, renderScreen, standardCleanup } from '@/dev/testkit';
 import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { createMachineFixture, createMachineMetadataFixture } from '@/dev/testkit/fixtures/machineFixtures';
-import { createSessionFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createSessionAccessFixture, createSessionFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { Modal } from '@/modal';
 import { describePieceGroup } from '@/components/work/status/workStatusBuckets';
+import { NO_SESSION_AGENT_ACTIVITY_ATTENTION } from '@/sync/domains/session/agentActivity';
 import { setServerProfileIdentityForUrl, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import { storage } from '@/sync/domains/state/storage';
 import type { Session } from '@/sync/domains/state/storageTypes';
@@ -69,10 +74,10 @@ const run = (id: string, more: Partial<WorkflowRunSummaryV1>, machine: Partial<W
 const slot = (id: string, machine?: Partial<WorkManagedRunSource>, machineId = 'mini') => run(id, { state: 'running', startWaitReason: 'machine_start_capacity', machineId }, machine);
 
 type Task = Readonly<{ id: string; on?: string; run?: string; after?: readonly string[] }>;
-type Work = Readonly<{ sessions?: readonly Session[]; runs?: readonly WorkManagedRunSource[]; tasks: readonly Task[] }>;
+type Work = Readonly<{ background?: Readonly<Record<string, SessionRuntimeIssueV1>>; sessions?: readonly Session[]; runs?: readonly WorkManagedRunSource[]; tasks: readonly Task[] }>;
 
 /** The records of the Home through the real sources of Work. */
-function project({ runs = [], sessions = [], tasks }: Work, previous?: WorkProjection): WorkProjection {
+function project({ background = {}, runs = [], sessions = [], tasks }: Work, previous?: WorkProjection): WorkProjection {
     const refs = tasks.map(({ id }) => ({ kind: 'task', pluginId: 'happier.triage', qualifiedId: { serverId: HOME, id } }) as const);
     const items = new Map(tasks.map(({ after, id, on, run: runId }, index) => [buildWorkBoardItemKeyV1(refs[index]!), { title: `Screen ${id}`, task: {
         address: { ownerAccountId: 'nora', taskId: id },
@@ -80,7 +85,10 @@ function project({ runs = [], sessions = [], tasks }: Work, previous?: WorkProje
         ...(after ? { readiness: { ready: false, reason: 'blocker_not_terminal' }, blockedBy: after.map(taskId => ({ ownerAccountId: 'nora', taskId })) } : on || runId ? {} : { readiness: { ready: true } }),
     } }]));
     return projectWork({
-        sessionId: 'lead', serverId: HOME, accountId: 'nora', agentEntries: [], workflowHeadlineRuns: [], ownTriggerRunIds: new Set(),
+        sessionId: 'lead', serverId: HOME, accountId: 'nora', workflowHeadlineRuns: [], ownTriggerRunIds: new Set(),
+        agentEntries: Object.keys(background).map(id => ({ id, kind: 'execution_run', status: 'failed', title: id, metaDetail: null, startedAtMs: NOW, endedAtMs: NOW, provenance: 'local', detailState: 'loaded',
+            parentId: null, runId: id, sidechainId: null, subagentId: id, attentionKinds: NO_SESSION_AGENT_ACTIVITY_ATTENTION })),
+        readExecutionRunFailure: id => ({ code: 'provider_endpoint_auth_required', message: id, runtimeIssueV1: background[id]! }),
         managedRuns: runs, reportSessions: sessions.map(record => toWorkReportSessionSource(record, NOW)),
         pieceSources: projectSessionWorkTaskPieces({ sessionId: 'lead', scope: { serverId: HOME, accountId: 'nora' }, items: { items, linkedRefs: refs } } as unknown as Parameters<typeof projectSessionWorkTaskPieces>[0]),
         describeAgentStatus: entry => entry.status, describeProgress: () => '',
@@ -196,6 +204,69 @@ describe('pieces that wait for one and the same thing', () => {
         expect(JSON.stringify(routerPush.mock.calls)).toContain('mini');
         await screen.unmount();
         locks.restore();
+    }, 180_000);
+
+    it('sign in the connected account they ran on, once for all it stopped, and stop asking when it is signed in', async () => {
+        const accountId = 'work-owner';
+        const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+        const home = await restoreServerAccountForTest({ serverUrl: 'https://work-account.test', serverIdentityId: 'srv_work_account', accountId });
+        HOME = home.serverId;
+        showComputers();
+        const show = vi.spyOn(Modal, 'show').mockReturnValue('connect-sheet');
+        try {
+            storage.getState().activateProfileScope({ serverId: HOME, accountId });
+            const setStatus = (status: 'needs_reauth' | 'connected') => storage.getState().applyProfile({ ...storage.getState().profile, id: accountId,
+                connectedAccountsV4: [QualifiedConnectedAccountProfileV4Schema.parse({
+                    ref: { service, accountId: 'work' }, status, authenticationModeId: 'oauth', displayName: 'Work login',
+                    revisionSemantics: 'revisioned', credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', configurationReady: true, configurationRevision: null,
+                })] });
+            setStatus('needs_reauth');
+            const onAccount = (id: string, profileId: string | null, more: Partial<Session> = {}, issue: Partial<SessionRuntimeIssueV1> = {}): Session => {
+                const failed = session(id, 'signed_out', { machineId: id === 'delivery' ? 'studio' : 'mini' });
+                return { ...failed, access: createSessionAccessFixture(), ...more, lastRuntimeIssue: { ...failed.lastRuntimeIssue!, agentId: 'codex',
+                    usageLimit: { v: 1, resetAtMs: null, retryAfterMs: null, quotaScope: 'account', recoverability: 'manual',
+                        connectedService: { serviceId: 'happier.agent.codex/openai-codex', groupId: null, profileId } }, ...issue } };
+            };
+            const cart = onAccount('cart', 'work');
+            // Another computer, another Agent's own code, and a background Run: it is one account.
+            const sessions = [cart, onAccount('delivery', 'work', {}, { agentId: 'opencode', code: 'agent_session_error', failureCause: { phase: 'turn', failureReason: 'authentication_required' } })];
+            const other = onAccount('codes', 'private');
+            storage.getState().applySessions([...sessions, other]);
+            const projection = project({ sessions: [...sessions, other], background: { review: cart.lastRuntimeIssue! },
+                tasks: [{ id: 'a', on: 'cart' }, { id: 'b', on: 'delivery' }, { id: 'c', on: 'codes' }, { id: 'd', run: 'review' }] });
+            expect(projection.pieces.map(({ group }) => group)).toEqual(Array(4).fill('needs_you'));
+            const { cards, screen } = await open(projection);
+            expect(cards()).toHaveLength(1);
+            expect(cards()[0]).toContain(pieces(3));
+            expect(cards()[0]).toContain('Work login');
+            expect(cards()[0]).toContain(t('session.accountSignedOut.action'));
+            await pressTestInstanceAsync(screen.findByTestId('session-work-cause-repair')!);
+            expect(routerPush).not.toHaveBeenCalled();
+            expect(show).toHaveBeenCalledTimes(1);
+            expect(show).toHaveBeenCalledWith(expect.objectContaining({ props: expect.objectContaining({
+                request: expect.objectContaining({ intent: 'reconnect', account: { service, accountId: 'work' } }),
+            }) }));
+            await act(async () => setStatus('connected'));
+            expect(screen.findByTestId('session-work-cause-repair')).toBeNull();
+            expect(cards()[0]).toContain('Work login');
+            expect(cards()[0]).toContain(t('connectedServices.detail.profiles.connected'));
+            await screen.unmount();
+
+            // Whoever reads somebody else's Session can't sign its account in, named or withheld.
+            setStatus('needs_reauth');
+            for (const profileId of ['work', null]) {
+                const shared = onAccount('cart', profileId, { access: createSessionAccessFixture('view'), accessLevel: 'view' });
+                storage.getState().applySessions([shared]);
+                const reader = await open(project({ sessions: [shared], tasks: [{ id: 'a', on: 'cart' }, { id: 'b', on: 'cart' }] }));
+                expect(reader.cards()).toHaveLength(1);
+                expect(reader.cards()[0]).not.toContain('Work login');
+                expect(reader.screen.findByTestId('session-work-cause-repair')).toBeNull();
+                await reader.screen.unmount();
+            }
+        } finally {
+            show.mockRestore();
+            await home.dispose();
+        }
     }, 180_000);
 
     it('wait for a computer that went off, by its name, in the List as on the Board', async () => {

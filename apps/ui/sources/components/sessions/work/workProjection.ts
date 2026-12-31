@@ -550,7 +550,7 @@ function projectReportSessions(
                 word: t('session.usageLimitRecovery.status.waitingForQuotaReset'),
             };
             const cause = source.failureIssue
-                ? readWorkSessionFailure(source.failureIssue, input.readReportFailureDiagnostic?.(source), { machineId: source.machineId, serverId: input.serverId })
+                ? readWorkSessionFailure(source.failureIssue, input.readReportFailureDiagnostic?.(source), { machineId: source.machineId, serverId: input.serverId, sessionId: source.sessionId })
                 : readWorkSessionWait(source, key, status, input.serverId);
             // The report goes before its own reports, which the walk above already placed.
             items.splice(slot, 0, {
@@ -750,7 +750,7 @@ export function projectWork(input: WorkProjectionInput, previous?: WorkProjectio
         const changeAddress = entry.kind === 'execution_run' && runId && takesMessages === true && input.canSendAgentMessages
             ? createWorkChangeAddress(input, input.sessionId, runId) : undefined;
         const failure = entry.kind === 'execution_run' && entry.status === 'failed' ? input.readExecutionRunFailure?.(entry.id) : undefined;
-        const cause = failure && readWorkExecutionRunFailure(failure);
+        const cause = failure && readWorkExecutionRunFailure(failure, { serverId: input.serverId, sessionId: input.sessionId });
         const result = entry.kind === 'execution_run' ? input.readExecutionRunResult?.(entry.id) : undefined;
         const machine = result?.resultHostMachineId ? input.runMachines?.get(result.resultHostMachineId) : undefined;
         const item: WorkItem = {
