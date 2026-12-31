@@ -241,6 +241,9 @@ it('asks one of the person’s own Sessions, which answers because it is mention
     expect(request.firstMessage.mentionedSessionIds).toEqual(['print-numbers']);
 });
 
+/** The posts to a route; its query only says what this App understands. */
+const isPostTo = (row: Readonly<{ method: string; path: string }>, end: string) => row.method === 'POST' && row.path.split('?')[0]!.endsWith(end);
+
 it("lets the owner of somebody else's Bot into the Discussion the Bot reads, and sends nothing while the owner is unknown", async () => {
     const { serverId, scope, input } = await fixture();
     answerDiscussionThreadForTests(homes, serverId, { loseCreate: false, loseFirstRejoin: false });
@@ -262,8 +265,8 @@ it("lets the owner of somebody else's Bot into the Discussion the Bot reads, and
     // The Home lets the Bot in only once its owner holds the key.
     expect(request.participants).toEqual([{ kind: 'account', accountId: 'human-sam' }]);
     expect(request.firstMessage.mentionedSessionIds).toEqual([]);
-    const invited = homes.requests.findIndex(row => row.method === 'POST' && row.path.endsWith('/invite'));
-    const posted = homes.requests.findIndex(row => row.method === 'POST' && row.path.endsWith('/messages'));
+    const invited = homes.requests.findIndex(row => isPostTo(row, '/invite'));
+    const posted = homes.requests.findIndex(row => isPostTo(row, '/messages'));
     expect(homes.requests[invited]?.input).toMatchObject({ participant: { kind: 'session', sessionId: 'sams-bot' }, answerPolicy: 'when_mentioned' });
     expect(homes.requests[posted]?.input).toMatchObject({ mentionedSessionIds: ['sams-bot'] });
     expect(invited).toBeLessThan(posted);
@@ -285,7 +288,7 @@ it.each(['invite', 'post'] as const)("goes on after the %s of somebody else's Bo
     if (first.ok || !first.consultation) throw new Error(JSON.stringify(first));
     answerInvite(invited);
     expect(await actions.retry(first.consultation.id)).toMatchObject({ ok: true, consultation: { state: 'sent', route: { discussionId: 'committed-thread' } } });
-    const sent = (end: string) => homes.requests.filter(row => row.method === 'POST' && row.path.endsWith(end)).map(row => row.input as Record<string, unknown>);
+    const sent = (end: string) => homes.requests.filter(row => isPostTo(row, end)).map(row => row.input as Record<string, unknown>);
     // What is repeated carries the same identity, so the Home keeps one of each.
     const oneOf = (ids: unknown[]) => { expect(ids[0]).toEqual(expect.any(String)); expect(new Set(ids).size).toBe(1); };
     oneOf(sent('/v1/discussions').map(row => row.creationLocalId));
@@ -303,7 +306,7 @@ it("says an agent whose start never came back is not known, instead of asking fo
         selection: { kind: 'model', launch: { executionTarget: { serverId, machineId: 'machine-a' }, directory: { kind: 'path', path: '/workspace' },
             agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } } } } });
     expect(asked).toMatchObject({ ok: false, failure: { errorCode: 'outcome_unknown' }, consultation: { state: 'notConfirmed' } });
-    expect(homes.requests.filter(row => row.method === 'POST' && row.path.endsWith('/messages'))).toHaveLength(0);
+    expect(homes.requests.filter(row => isPostTo(row, '/messages'))).toHaveLength(0);
 });
 
 it.each([false, true])('asking again starts with sharing off (storage interrupted: %s)', async storageInterrupted => {
