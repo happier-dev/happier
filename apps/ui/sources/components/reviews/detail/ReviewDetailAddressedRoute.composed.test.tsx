@@ -1174,7 +1174,9 @@ const LIMIT = { kind: 'exhausted', rounds: 4 };
 async function openImproveReview(id: string, runs: Readonly<Record<string, ImproveRun | 'unreachable'>>, viewer: 'starter' | 'colleague' = 'starter',
     reviewerOutcomes: ReviewArtifactBodyV1['rounds'][number]['reviewerOutcomes'] = [],
     computerOnline = true, roundCount = 1, activeHome?: { serverId: string; accountId: string },
-    initialHistory?: Parameters<typeof homes.answer>[2], workerSessionId?: string) {
+    initialHistory?: Parameters<typeof homes.answer>[2], workerSessionId?: string,
+    /** The person marked the only finding fixed at this time; the last round found it again. */
+    personFixedAt?: number) {
     const machineId = 'improve-machine';
     const accountId = `${id}-home`;
     const home = await addReviewHome(id, accountId, 'Review the totals', activeHome === undefined, Promise.resolve(), computerOnline ? undefined : {
@@ -1205,13 +1207,16 @@ async function openImproveReview(id: string, runs: Readonly<Record<string, Impro
         ] }),
         finding: { id: 'rounding', title: 'Totals round twice', summary: 'Each line is rounded first.', severity: 'high', category: 'correctness' },
     });
+    if (personFixedAt !== undefined) currentFinding = { ...currentFinding, state: 'resolved', serverRevision: 2, transitions: [currentFinding.transitions[0]!,
+        { transitionId: 'fixed', fromState: 'open', toState: 'resolved', transitionedAt: personFixedAt, serverRevision: 2,
+            transitionedBy: { kind: 'user', userId: home.accountId } }] };
     const addressedFinding = buildReviewCommentFixture({
         id: 'addressed-finding', reviewId: id, accountId: home.accountId, roundOrdinal: 1, findingIdentity: 'b'.repeat(64), reviewTriageStatus: 'accept',
         appearances: [{ roundOrdinal: 1, reviewerId: 'step-1-reviewer-1', runId: 'reviewer-run-first' }],
         finding: { id: 'tax', title: 'Missing tax on export', summary: 'The export omitted tax.', severity: 'high', category: 'correctness' },
     });
     homes.answer(home.serverId, 'GET /v1/reviews/comments', { select: () => ({ body: { cursor: null,
-        items: (roundCount === 1 ? [currentFinding] : [currentFinding, addressedFinding]).map(storePlainReviewCommentFixture),
+        items: (roundCount === 1 || personFixedAt !== undefined ? [currentFinding] : [currentFinding, addressedFinding]).map(storePlainReviewCommentFixture),
     } }) });
     const dismissFindingFromAnotherDevice = async () => {
         currentFinding = { ...currentFinding, state: 'dismissed', reviewTriageStatus: 'reject', serverRevision: currentFinding.serverRevision + 1 };
@@ -1404,6 +1409,60 @@ it('lets a colleague hand over without claiming anything about a fix they may no
         await waitForHomeGovernance(() => expect(homes.requestsFor('/v3/automations/runs/workflow-storage').length).toBeGreaterThan(1));
         expect(page.handOverDisabled()).toBe(false);
         expect(page.screen.getTextContent()).not.toContain(t('reviewImprove.handOverWaits'));
+    } finally { await page.close(); }
+});
+
+const NOTHING_CONFIRMED = { kind: 'decision', value: 'nothing_confirmed' };
+/** The Run page of the same Run, beside the Review page's own sentence. */
+async function openRunPageOf(page: Awaited<ReturnType<typeof openImproveReview>>, reviewId: string) {
+    homes.answer(page.scope.serverId, 'POST /v1/reviews/list', { select: input => ({ body: { cursor: null,
+        items: (input as { workflowRunId?: string }).workflowRunId !== IMPROVE_RUN ? [] : [{ reviewId, projectSourceId: null, workflowId: null, workflowRunId: IMPROVE_RUN,
+            subjectKind: 'repository', sourceKind: 'direct', state: 'completed', currentRoundOrdinal: 1, startedAt: 1, finishedAt: 2, createdAt: 1, updatedAt: 2,
+            counts: { total: 1, needsDecision: 0 }, needsYou: { reviewId, roundOrdinal: 1, reason: 'review_needs_you', needsYou: false,
+                requestedVerdict: false, pendingDecisions: false, canSubmitVerdict: false } }] } }) });
+    navigator.params = { runId: IMPROVE_RUN, serverId: page.scope.serverId };
+    const { WorkflowRunScreen } = await import('@/components/workflows/screens/WorkflowRunScreen');
+    const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+    return renderScreenWithHappierUi(<AppPaneProvider><ModalProvider><WorkflowRunScreen /></ModalProvider></AppPaneProvider>);
+}
+
+it.each([
+    { order: 'before', personFixedAt: 5, foundAgain: true },
+    { order: 'after', personFixedAt: 20, foundAgain: false },
+])('says what was found again when the person marked it fixed $order the last round', async ({ order, personFixedAt, foundAgain }) => {
+    const sentence = t('reviewImprove.fixedFoundAgain', { count: 1 });
+    expect(sentence).not.toBe('reviewImprove.fixedFoundAgain');
+    const id = `person-fixed-${order}`;
+    const page = await openImproveReview(id, { [IMPROVE_RUN]: { state: 'succeeded', outcome: NOTHING_CONFIRMED } },
+        'starter', [], true, 2, undefined, undefined, undefined, personFixedAt);
+    try {
+        await page.says(foundAgain ? sentence : t('reviewImprove.nothingConfirmed'));
+        await page.says(t('reviewWalkthrough.detail.stillThere'));
+        expect(page.screen.getTextContent()).not.toContain(foundAgain ? t('reviewImprove.nothingConfirmed') : sentence);
+        await waitForHomeGovernance(() => expect(page.screen.findHostByTestId('review-detail:reopen-primary') !== null).toBe(foundAgain));
+        const runPage = await openRunPageOf(page, id);
+        try {
+            await waitForHomeGovernance(() => expect(runPage.getTextContent()).toContain(foundAgain ? sentence : t('reviewImprove.nothingConfirmed')));
+            expect(runPage.getTextContent()).not.toContain(foundAgain ? t('reviewImprove.nothingConfirmed') : sentence);
+        } finally { await runPage.unmount(); }
+        if (!foundAgain) return;
+        homes.answer(page.scope.serverId, 'POST /v1/reviews/comments/mutations/prepare', { status: 409, body: { error: 'review_comment_conflict' } });
+        await page.screen.pressByTestIdAsync('review-detail:reopen-primary');
+        await waitForHomeGovernance(() => expect(homes.requestsFor('/v1/reviews/comments/mutations/prepare')
+            .some(request => JSON.stringify(request.input).includes('"toState":"open"'))).toBe(true));
+    } finally { await page.close(); }
+});
+
+it('says on the Run page what its Review says when the rounds are used up', async () => {
+    const page = await openImproveReview('limit-on-run', { [IMPROVE_RUN]: { state: 'succeeded', outcome: LIMIT } });
+    const sentence = t('reviewImprove.openAfterRounds', { count: 1, rounds: 1 });
+    try {
+        await page.says(sentence);
+        const runPage = await openRunPageOf(page, 'limit-on-run');
+        try {
+            await waitForHomeGovernance(() => expect(runPage.getTextContent()).toContain(sentence));
+            expect(runPage.getTextContent()).not.toContain(t('reviewWalkthrough.detail.glanceAllDecided'));
+        } finally { await runPage.unmount(); }
     } finally { await page.close(); }
 });
 

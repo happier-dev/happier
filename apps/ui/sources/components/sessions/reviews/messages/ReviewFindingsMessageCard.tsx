@@ -27,6 +27,7 @@ import {
     isHighReviewSeverity,
 } from '@/components/sessions/reviews/findings/reviewFindingPresentation';
 import { resolveReviewFollowUpAvailability } from '@/components/sessions/reviews/findings/reviewFollowUpAvailability';
+import { presentReviewFindingsError } from '@/components/reviews/finding/reviewFindingsError';
 import { useReviewFindingsModel, type ReviewFindingsMember, type ReviewFindingDecisionTarget } from '@/components/reviews/finding/useReviewFindingsModel';
 import { ReviewSummary } from '@/components/reviews/summary/ReviewSummary';
 import { ReviewSummaryHost } from '@/components/reviews/summary/ReviewSummaryHost';
@@ -48,7 +49,6 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { Typography } from '@/constants/Typography';
 import { useSessionReviewFollowUps } from '@/sync/domains/state/storage';
 import {
@@ -241,8 +241,8 @@ function ReviewFindingsCardContent(props: ReviewFindingsMessageCardProps & Reado
         members, reviewerCount, scope, accountLifetime, serverId, sessionId, draftRunId: runId,
         canAct, pending: allPending, onDecideComment, onReplyComment,
     });
-    const { rows, followUp, implement, dockMembers, dockRecipient, error, failure, approval } = model;
-    const failurePresentation = failure ? presentActionExecutionFailure(failure) : null;
+    const { rows, followUp, implement, dockMembers, dockRecipient, approval } = model;
+    const findingsError = presentReviewFindingsError(model);
     const rowFindings = React.useMemo(() => rows.map((row) => row.finding), [rows]);
     const headline = React.useMemo(() => formatReviewFindingsHeadline(rowFindings), [rowFindings]);
     const highCount = React.useMemo(() => rowFindings.filter((finding) => isHighReviewSeverity(finding.severity)).length, [rowFindings]);
@@ -519,10 +519,7 @@ function ReviewFindingsCardContent(props: ReviewFindingsMessageCardProps & Reado
                     message={t('approvals.title')}
                     onOpenApproval={() => router.push(`/inbox/approvals/${encodeURIComponent(approval.approvalId!)}?serverId=${encodeURIComponent(scope.serverId)}`)} />
             ) : null}
-            {error ? <SurfaceStateCard kind="error" size="line" title={t('common.error')} reason={error}
-                diagnosticCode={failure?.errorCode}
-                diagnosticDetail={failurePresentation?.technicalDetails.filter(detail => detail.key !== 'code')
-                    .map(detail => `${detail.label}: ${detail.value}`).join('\n') || undefined} /> : null}
+            {findingsError ? <SurfaceStateCard kind="error" size="line" {...findingsError} /> : null}
         </ExecutionRunResultLayout>
     );
 }

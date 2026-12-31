@@ -52,7 +52,7 @@ import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/doma
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { isFetchTransportFailure } from '@/sync/runtime/connectivity/transientConnectivityErrors';
-import { isHomeUnreachableFailureCode, resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { isHomeUnreachableFailureCode, isUncausedFailureCode, resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { buildProjectNewSessionSeed } from '@/components/projects/detail/projectRouteState';
 import { readPluginNewSessionSeedV1 } from '@/components/sessions/new/newSessionSeedComposer';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
@@ -61,7 +61,7 @@ import { getStorage } from '@/sync/domains/state/storageStore';
 import { openSessionAuthoringAction } from '@/sync/ops/actions/sessionAuthoringActions';
 import { openSessionAuthoringSeed } from '@/sync/ops/actions/openSessionAuthoringSeed';
 import { reserveClipboardTextFromUi } from '@/utils/ui/clipboard';
-import { buildReviewFindingTaskDraft, isOpenReviewFinding, projectReviewFindingRoots, projectReviewFindingThreadComments } from './reviewFindingRoots';
+import { buildReviewFindingTaskDraft, isOpenReviewFinding, projectReviewFindingRoots, projectReviewFindingThreadComments, readReviewFindingStanding, wasFixedFindingFoundAgain } from './reviewFindingRoots';
 import type { FindingReviewers } from '../detail/useFindingReviewers';
 import { useReviewQuestionRuns } from '../detail/useReviewQuestionRuns';
 import { reviewRosterOf, reviewRoundReviewerIdentity, reviewRoundReviewerName } from '../reviewRoundReviewers';
@@ -202,7 +202,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
     members: readonly Member[];
     /** The Review resource supplies sealed findings; it supplies no Session follow-up authority. */
     record?: Readonly<{ round: ReviewFindingRoundContextV1 & Pick<Parameters<typeof reviewRoundReviewerName>[0],
-        'reviewerDisplayNames' | 'reviewerAgentIds' | 'reviewerEngineIds'> & { reviewedHead?: string; comparisonId?: string };
+        'reviewerDisplayNames' | 'reviewerAgentIds' | 'reviewerEngineIds'> & { startedAt: number; reviewedHead?: string; comparisonId?: string };
         /** The Review's roster (`reviewRosterOf`), so a finding names its reviewer as every round does. */
         roster?: ReturnType<typeof reviewRosterOf>;
         /** Who held each reviewer's place, round by round. */
@@ -315,6 +315,8 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
         accountLifetime: ServerAccountScopeLifetime; reviewId: string; selection: string;
     }> & ReviewApplyPreview | null>(null);
     const [errorState, setError] = React.useState<string | ActionExecuteFailure | null>(null);
+    // A choice on one finding that wasn't saved; it can be made again as it was.
+    const [unsavedChoice, setUnsavedChoice] = React.useState<Readonly<{ rowId: string; choice: ReviewFindingDecision | 'reopen'; cause: string | ActionExecuteFailure }> | null>(null);
     const failure = typeof errorState === 'object' ? errorState : null;
     const changed = failure?.errorCode === REVIEW_APPLY_FINDINGS_CHANGED_V1
         ? ReviewApplyFindingsChangedDetailsV1Schema.safeParse(failure.details).data : undefined;
@@ -329,6 +331,10 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
         setError(failure ?? fallback);
         return failure;
     }, []);
+    const recordUnsavedChoice = React.useCallback((rowId: string, choice: ReviewFindingDecision | 'reopen', error?: unknown) => {
+        const cause = recordFailure(error) ?? t('runPage.review.couldNotSaveChoice');
+        setUnsavedChoice({ rowId, choice, cause });
+    }, [recordFailure]);
     /** Once the Home answers again, "can't reach this Home" is no longer true; what it didn't keep is still undecided. */
     const dismissHomeUnreachable = React.useCallback(() => setError(current =>
         typeof current === 'object' && missedHome(current) ? null : current), []);
@@ -411,8 +417,8 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
             if (readReviewFindingDecision(root.reviewTriageStatus, root.state, pendingRef.current[root.id]) === decision) return;
             setError(null);
             fireAndForget(onDecideComment({ comment: root }, decision).then(saved => {
-                if (!saved) setError(t('runPage.review.couldNotSaveChoice'));
-            }).catch(error => { recordFailure(error); }), { tag: 'useReviewFindingsModel.decide' });
+                if (!saved) recordUnsavedChoice(rowId, decision);
+            }).catch(error => { recordUnsavedChoice(rowId, decision, error); }), { tag: 'useReviewFindingsModel.decide' });
             return;
         }
         const row = rowById.get(rowId);
@@ -426,12 +432,12 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
             decidedIds.add(source.comment.id);
             fireAndForget(
                 onDecideComment({ comment: source.comment, runId: source.member.runId }, decision).then((saved) => {
-                    if (!saved) setError(t('runPage.review.couldNotSaveChoice'));
-                }).catch(error => { recordFailure(error); }),
+                    if (!saved) recordUnsavedChoice(rowId, decision);
+                }).catch(error => { recordUnsavedChoice(rowId, decision, error); }),
                 { tag: 'useReviewFindingsModel.decide' },
             );
         }
-    }, [onDecideComment, recordFailure, rootById, rowById]);
+    }, [onDecideComment, recordUnsavedChoice, rootById, rowById]);
 
     const { onReopenComment, onUndoDecision } = params;
     const undoDecision = React.useCallback(async (rowId: string, expectedServerRevision: number): Promise<boolean> => {
@@ -448,8 +454,12 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
         const root = rootById.get(rowId);
         if (!root || !canActRef.current || !onReopenComment) return;
         setError(null);
-        fireAndForget(onReopenComment({ comment: root }).catch(error => { recordFailure(error); }), { tag: 'useReviewFindingsModel.reopen' });
-    }, [onReopenComment, recordFailure, rootById]);
+        fireAndForget(onReopenComment({ comment: root }).catch(error => { recordUnsavedChoice(rowId, 'reopen', error); }), { tag: 'useReviewFindingsModel.reopen' });
+    }, [onReopenComment, recordUnsavedChoice, rootById]);
+    // Any later failure or action replaces it. A refusal with a cause of its own needs something else than the same again.
+    const choiceNotSaved = unsavedChoice && errorState === unsavedChoice.cause ? unsavedChoice : null;
+    const retryChoice = choiceNotSaved && (typeof choiceNotSaved.cause === 'string' || missedHome(choiceNotSaved.cause) || isUncausedFailureCode(choiceNotSaved.cause.errorCode))
+        ? () => choiceNotSaved.choice === 'reopen' ? reopen(choiceNotSaved.rowId) : decide(choiceNotSaved.rowId, choiceNotSaved.choice) : null;
 
     const bulkDecide = React.useCallback(async (rowIds: readonly string[], decision: ReviewTriageStatus): Promise<ReviewFindingBulkDecisionResult> => {
         const ids = [...new Set(rowIds)];
@@ -915,11 +925,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
                 items.filter(comment => !comment.tombstone && !comment.flags.redacted), round.ordinal);
             const someUnavailable = unavailableFindings.some(({ state }) => !REVIEW_COMMENT_TERMINAL_DECISION_STATES_V1.some(ended => ended === state));
             const roundContext = { ...round, reviewId, roundOrdinal: round.ordinal };
-            const openFindings = rows.filter(({ comment }) => isOpenReviewFinding({
-                appearance: projectReviewFindingRoundStatusV1(comment, roundContext, rounds),
-                decision: readReviewFindingDecision(comment.reviewTriageStatus, comment.state),
-                fixed: isReviewFindingFixedV1(comment.state),
-            }));
+            const openFindings = rows.filter(({ comment }) => isOpenReviewFinding(readReviewFindingStanding(comment, roundContext, rounds)));
             const tried = describeReviewFixesSoFar(reviewId, rounds, rows.filter(({ comment }) =>
                 readReviewFindingDecision(comment.reviewTriageStatus, comment.state) !== 'reject'));
             const roster = reviewRosterOf(rounds);
@@ -1044,6 +1050,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
             threadEntries: threadEntriesByRowId.get(row.rowId) ?? EMPTY_THREAD,
             askContext: askContextOf(rowMembers, row.rowId),
             appearance,
+            foundAgain: wasFixedFindingFoundAgain(row.comment, appearance, record.round),
             reworded: (threadEntriesByRowId.get(row.rowId) ?? EMPTY_THREAD).some(entry => entry.kind === 'comment'
                 && isReviewFindingFoundAgainReplyV1(entry.comment, record.round.roundOrdinal)),
             // The round that opens a fixed finding again names itself as the reason.
@@ -1075,6 +1082,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
             threadEntries: threadEntriesByRowId.get(row.rowId) ?? EMPTY_THREAD,
             askContext: askContextOf(asked, row.rowId, draftRunId),
             appearance: noAppearance,
+            foundAgain: false,
             reworded: false,
             reopened: false,
         };
@@ -1168,6 +1176,8 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
         approval: followUpExecution.approval,
         error,
         failure,
+        /** `error` was a choice on one finding that wasn't saved: the same choice again, unless its cause asks for something else. */
+        unsavedChoice: choiceNotSaved ? { retry: retryChoice } : null,
         /** The last action found no Home to answer it. */
         failedToReachHome: missedHome(failure),
         dismissHomeUnreachable,

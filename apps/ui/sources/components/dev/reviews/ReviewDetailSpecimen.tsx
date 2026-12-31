@@ -653,7 +653,7 @@ export function ReviewDetailSpecimen(
         {reviewImproveLeftWork(improve) ? <TextLinkButton size="meta" label={t('reviewImprove.handOver')} disabled={scene === 'improve-unread'} onPress={() => undefined} /> : null}
         </View>
         </> : null}
-      glance={improve ? projectReviewImproveGlance(improve, { worker: 'Claude', roundOrdinal: rounds.at(-1)!.ordinal, openCount: scene === 'improve-left' ? 0 : improve === 'limit' ? 2 : pending + accepted, unfinishedNames: ['CodeRabbit'] })
+      glance={improve ? projectReviewImproveGlance(improve, { worker: 'Claude', roundOrdinal: rounds.at(-1)!.ordinal, openCounts: { open: scene === 'improve-left' ? 0 : improve === 'limit' ? 2 : pending + accepted, foundAgain: 0, stillFixed: 0 }, unfinishedNames: ['CodeRabbit'] })
         : scene === 'running' || head === 'head-running' ? {
         sentence: t('reviewWalkthrough.detail.glanceRunning'),
         tone: 'quiet',

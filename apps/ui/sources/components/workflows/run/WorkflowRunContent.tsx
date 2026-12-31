@@ -2207,6 +2207,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             {/* A phone page without its view switch row gives the summary the page's section gap before the Map (U8 R4 R3). */}
             {producedReviewId ? <WorkflowRunReview runId={props.run.id} scope={navigationScope} enabled={props.active !== false}
                 reviewId={producedReviewId} workflowId={props.resultReview?.workflowId ?? null}
+                glance={props.resultReview?.glance}
                 workflowFailureCode={props.run.errorCode}
                 openedFromHeader={resultIsReview}
                 showEarlierOpen={isTerminalWorkflowRunState(props.run.state)}

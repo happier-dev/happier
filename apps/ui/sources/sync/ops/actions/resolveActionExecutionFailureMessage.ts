@@ -502,6 +502,10 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
         return t('settings.relayAccess.missingUpstreamUrl');
     }
     if (code === 'client_update_required') return t('errors.accountKeyProofRequired');
+    if (code === 'prompt_doc_wrong_kind') return t('runs.runDetails.documentWrongKind');
+    if (code === 'prompt_doc_not_found') return t('runs.runDetails.documentNotFound');
+    if (code === 'prompt_doc_invalid_body') return t('runs.runDetails.documentUnreadable');
+    if (code === 'artifact_revision_unavailable') return t('runs.runDetails.versionNoLongerKept');
     if (code === 'artifact_kind_not_shareable') return t('shareSheet.documents.errors.unavailable');
     if (code === 'api_token_required') return t('approvalProfileConnections.failure.connectionGone');
     if (code === REASONING_EFFORT_NOT_ALLOWED) return t('teams.credentials.share.reasoningEffortNotAllowed');

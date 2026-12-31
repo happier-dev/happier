@@ -14,6 +14,7 @@ export const reviewImprove = createReviewImproveTranslations({
     limit: 'S’ha arribat al límit de correccions',
     openAfterRounds: ({ count, rounds }) => count === 1 ? `1 troballa continua oberta després de ${rounds} rondes` : `${count} troballes continuen obertes després de ${rounds} rondes`,
     nothingOpen: 'Ja no queda res obert',
+    fixedFoundAgain: ({ count }) => count === 1 ? 'S’ha tornat a trobar una troballa marcada com a corregida' : `S’han tornat a trobar ${count} troballes marcades com a corregides`,
     goneInRound: ({ round }) => `Resolta a la ronda ${round}`,
     beingFixed: 'S’està corregint',
     newFinding: 'Nova',

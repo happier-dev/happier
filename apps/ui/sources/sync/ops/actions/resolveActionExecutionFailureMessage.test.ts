@@ -34,6 +34,17 @@ import { resolveSessionSpawnErrorDetailFailureMessage, resolveSessionSpawnNewRes
 
 describe('Action failure presentation', () => {
     it.each([
+        ['prompt_doc_wrong_kind', 'runs.runDetails.documentWrongKind'],
+        ['prompt_doc_not_found', 'runs.runDetails.documentNotFound'],
+        ['prompt_doc_invalid_body', 'runs.runDetails.documentUnreadable'],
+        ['artifact_revision_unavailable', 'runs.runDetails.versionNoLongerKept'],
+    ] as const)('says in a sentence why a saved document could not be used: %s', (code, key) => {
+        expect(t(key)).not.toBe(key);
+        expect(resolveActionExecutionFailureMessage({ ok: false, errorCode: code, error: code }, 'Request failed.')).toBe(t(key));
+        expect(resolveActionExecutionFailureMessage({ ok: false, errorCode: 'action_failed', error: code }, 'Request failed.')).toBe(t(key));
+    });
+
+    it.each([
         // Sent to an App by the Home, by the service that keeps keys, or by the App's own signing step.
         'plain_broker_signer_on_another_device', 'plain_broker_signer_changed', 'broker_signer_unavailable',
         'broker_operation_unavailable', 'broker_unavailable', 'broker_not_configured', 'broker_operation_outcome_uncertain',

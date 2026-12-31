@@ -14,6 +14,7 @@ export const reviewImprove = createReviewImproveTranslations({
     limit: 'Limite de correções atingido',
     openAfterRounds: ({ count, rounds }) => count === 1 ? `1 achado continua aberto depois de ${rounds} rodadas` : `${count} achados continuam abertos depois de ${rounds} rodadas`,
     nothingOpen: 'Nada mais está aberto',
+    fixedFoundAgain: ({ count }) => count === 1 ? 'Um achado marcado como corrigido foi encontrado de novo' : `${count} achados marcados como corrigidos foram encontrados de novo`,
     goneInRound: ({ round }) => `Resolvido na rodada ${round}`,
     beingFixed: 'Em correção',
     newFinding: 'Novo',

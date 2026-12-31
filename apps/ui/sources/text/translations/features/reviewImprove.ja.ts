@@ -14,6 +14,7 @@ export const reviewImprove = createReviewImproveTranslations({
     limit: '修正の上限に達しました',
     openAfterRounds: ({ count, rounds }) => `${rounds} ラウンド後も未解決の指摘が ${count} 件あります`,
     nothingOpen: '未解決の指摘はもうありません',
+    fixedFoundAgain: ({ count }) => count === 1 ? '修正済みにした指摘が再び見つかりました' : `修正済みにした指摘 ${count} 件が再び見つかりました`,
     goneInRound: ({ round }) => `ラウンド ${round} で解消`,
     beingFixed: '修正中',
     newFinding: '新規',

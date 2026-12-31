@@ -14,6 +14,7 @@ export const reviewImprove = createReviewImproveTranslations({
     limit: 'Limite di correzioni raggiunto',
     openAfterRounds: ({ count, rounds }) => count === 1 ? `1 rilievo è ancora aperto dopo ${rounds} turni` : `${count} rilievi sono ancora aperti dopo ${rounds} turni`,
     nothingOpen: 'Non c’è più niente di aperto',
+    fixedFoundAgain: ({ count }) => count === 1 ? 'Un rilievo segnato come corretto è stato trovato di nuovo' : `${count} rilievi segnati come corretti sono stati trovati di nuovo`,
     goneInRound: ({ round }) => `Risolto nel turno ${round}`,
     beingFixed: 'In correzione',
     newFinding: 'Nuovo',

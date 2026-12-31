@@ -1,14 +1,46 @@
 import type { ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
-import { readReviewFindingFoundAgainReasonV1, reviewCommentFindingScopeV1, reviewFindingFoundAgainReasonV1, type ReviewFindingRoundStatusV1 } from '@happier-dev/protocol/reviews/comments/findingIdentity';
-import type { ReviewFindingDecisionV1 } from '@happier-dev/protocol/reviews/reviewTriageStatus';
+import { projectReviewFindingRoundStatusV1, readReviewFindingFoundAgainReasonV1, reviewCommentFindingScopeV1, reviewFindingFoundAgainReasonV1, type ReviewFindingRoundStatusV1 } from '@happier-dev/protocol/reviews/comments/findingIdentity';
+import { isReviewFindingFixedV1, readReviewFindingDecisionV1, type ReviewFindingDecisionV1 } from '@happier-dev/protocol/reviews/reviewTriageStatus';
 import { sortReviewFindingRows } from '@/components/sessions/reviews/findings/reviewFindingsMerge';
 
 export function isOpenReviewFinding(finding: Readonly<{
     appearance?: ReviewFindingRoundStatusV1 | null;
     decision: ReviewFindingDecisionV1 | 'undecided';
     fixed?: boolean;
+    /** `wasFixedFindingFoundAgain`: what is marked fixed isn't, so it is open. */
+    foundAgain?: boolean;
 }>): boolean {
-    return finding.appearance !== 'looks_addressed' && finding.decision !== 'reject' && !finding.fixed;
+    return finding.appearance !== 'looks_addressed' && finding.decision !== 'reject' && (!finding.fixed || finding.foundAgain === true);
+}
+
+/**
+ * The finding stood as Fixed when the round began, and that round found it again. Marked fixed later, the round read
+ * the code before that fix and says nothing about it.
+ */
+export function wasFixedFindingFoundAgain(comment: Pick<ReviewCommentV1, 'state' | 'transitions'>,
+    appearance: ReviewFindingRoundStatusV1 | null, round: Readonly<{ startedAt: number }>): boolean {
+    if (appearance !== 'still_there') return false;
+    const changes = comment.transitions.filter(change => change.fromState !== change.toState);
+    const atStart = changes.filter(change => change.transitionedAt <= round.startedAt).at(-1);
+    return atStart?.toState === 'resolved' && (comment.state !== 'resolved' || changes.at(-1) === atStart);
+}
+
+/** How many findings are open, and how many of those a round found again although they were marked fixed. */
+export type ReviewOpenCounts = Readonly<{ open: number; foundAgain: number; /** Of the found again: still marked fixed. */ stillFixed: number }>;
+
+export function countOpenReviewFindings(findings: readonly Parameters<typeof isOpenReviewFinding>[0][]): ReviewOpenCounts {
+    const open = findings.filter(isOpenReviewFinding);
+    const foundAgain = open.filter(finding => finding.foundAgain);
+    return { open: open.length, foundAgain: foundAgain.length, stillFixed: foundAgain.filter(finding => finding.fixed).length };
+}
+
+/** Where a saved finding stands after a round, from its stored comment alone. */
+export function readReviewFindingStanding(comment: ReviewCommentV1,
+    round: Parameters<typeof projectReviewFindingRoundStatusV1>[1] & Readonly<{ startedAt: number }>,
+    rounds: Parameters<typeof projectReviewFindingRoundStatusV1>[2]) {
+    const appearance = projectReviewFindingRoundStatusV1(comment, round, rounds);
+    return { appearance, decision: readReviewFindingDecisionV1(comment.reviewTriageStatus, comment.state),
+        fixed: isReviewFindingFixedV1(comment.state), foundAgain: wasFixedFindingFoundAgain(comment, appearance, round) };
 }
 
 export function buildReviewFindingTaskDraft(rows: readonly Readonly<{

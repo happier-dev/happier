@@ -7,6 +7,7 @@ import { formatReviewImproveEnd, readWorkflowFinalLoopOutcome } from '@/componen
 import { t } from '@/text';
 import { joinList } from '@/utils/text/joinList';
 import { hasReviewRunEnded } from './reviewContinuation';
+import type { ReviewOpenCounts } from '../finding/reviewFindingRoots';
 import type { ReviewDetailGlance } from './ReviewDetailView';
 
 /** What a Review that fixes and reviews again is doing between its rounds, or why it ended: its own words, or the recorded reason. */
@@ -52,17 +53,22 @@ export function projectReviewImproveState(input: Readonly<{
 export function projectReviewImproveGlance(state: ReviewImproveState, input: Readonly<{
   worker: string; roundOrdinal: number;
   /** Null until every finding of the round is read. */
-  openCount: number | null;
+  openCounts: ReviewOpenCounts | null;
   /** Reviewers of that round that did not finish: what they would have said is not in the verdict. */
   unfinishedNames: readonly string[];
 }>): ReviewDetailGlance {
   if (state === 'working') return { sentence: t('reviewImprove.working', { name: input.worker }), tone: 'quiet', live: true,
     facts: [t('reviewImprove.nextRound', { round: input.roundOrdinal + 1 }), t('reviewImprove.earlierResult')] };
-  const sentence = state === 'limit' ? input.openCount === null ? t('reviewImprove.limit') : input.openCount === 0 ? t('reviewImprove.nothingOpen')
-    : t('reviewImprove.openAfterRounds', { count: input.openCount, rounds: input.roundOrdinal }) : state === 'stopped' ? t('reviewImprove.stopped')
+  const openCount = input.openCounts?.open ?? null;
+  const { foundAgain, stillFixed } = input.openCounts ?? { foundAgain: 0, stillFixed: 0 };
+  // The Run ended without what a person had marked fixed. Its round found that again, so nothing here says all is well.
+  const leadsFoundAgain = foundAgain > 0 && (state === 'limit' ? stillFixed === openCount : !reviewImproveLeftWork(state));
+  const sentence = leadsFoundAgain ? t('reviewImprove.fixedFoundAgain', { count: foundAgain })
+    : state === 'limit' ? openCount === null ? t('reviewImprove.limit') : openCount === 0 ? t('reviewImprove.nothingOpen')
+    : t('reviewImprove.openAfterRounds', { count: openCount, rounds: input.roundOrdinal }) : state === 'stopped' ? t('reviewImprove.stopped')
     : state === 'failed' ? t('reviewImprove.fixFailed') : formatReviewImproveEnd({ kind: 'decision', value: state })!;
-  return { sentence, tone: state === 'failed' ? 'failed' : reviewImproveLeftWork(state) && state !== 'stopped' && !(state === 'limit' && input.openCount === 0) ? 'attention' : 'quiet',
-    facts: [...(input.openCount && state !== 'limit' ? [t('reviewImprove.stillOpen', { count: input.openCount })] : []),
+  return { sentence, tone: state === 'failed' ? 'failed' : leadsFoundAgain || reviewImproveLeftWork(state) && state !== 'stopped' && !(state === 'limit' && openCount === 0) ? 'attention' : 'quiet',
+    facts: [...(openCount && state !== 'limit' && !(leadsFoundAgain && openCount === foundAgain) ? [t('reviewImprove.stillOpen', { count: openCount })] : []),
       t('reviewImprove.lastChecked', { round: input.roundOrdinal }),
       ...(input.unfinishedNames.length ? [t('reviewWalkthrough.detail.reviewersDidntFinish', {
         names: joinList(input.unfinishedNames), count: input.unfinishedNames.length })] : [])] };

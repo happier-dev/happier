@@ -14,6 +14,7 @@ export const reviewImprove = createReviewImproveTranslations({
     limit: '已达到修正次数上限',
     openAfterRounds: ({ count, rounds }) => `${rounds} 轮之后仍有 ${count} 个发现未解决`,
     nothingOpen: '已没有未解决的发现',
+    fixedFoundAgain: ({ count }) => count === 1 ? '再次发现了一个已标记为修复的问题' : `再次发现了 ${count} 个已标记为修复的问题`,
     goneInRound: ({ round }) => `第 ${round} 轮已消失`,
     beingFixed: '正在修复',
     newFinding: '新发现',

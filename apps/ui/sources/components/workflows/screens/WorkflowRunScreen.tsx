@@ -1474,7 +1474,8 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     }), [allInvocations, visibleAcceptedContext?.frozenChildren, visibleDefinition, visibleResult]);
     // The Review this Run produced and whether it is the Run's result (a Hunt): the page shows that Review in place.
     const resultReview = useWorkflowRunResultReview({ runId, scope: activeAccountScope,
-        result: visibleResult, enabled: activelyViewed && mayProduceReview });
+        result: visibleResult, detail: contentBelongsToActiveScope ? detail ?? undefined : undefined, summary,
+        enabled: activelyViewed && mayProduceReview });
     const visibleFirstFailedInvocation = firstFailedInvocationResolution === 'resolved'
         ? selectWorkflowRunFirstFailedInvocation(visibleInvocations)
         : null;
@@ -3171,7 +3172,8 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                 usageLabel={visibleUsageLabel}
                 resultLabel={visibleResultLabel}
                 result={visibleResult}
-                loopOutcome={loopOutcome}
+                // Its Review says what was found again; the Run then only says that it finished.
+                loopOutcome={resultReview?.foundAgain ? null : loopOutcome}
                 catalogRef={visibleAcceptedContext?.source.kind === 'catalog' ? visibleAcceptedContext.source.ref : null}
                 flowProjection={announcementProjection}
                 resultReview={resultReview}

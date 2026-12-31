@@ -3,7 +3,9 @@ import type { StyleProp, ViewStyle } from 'react-native';
 import { View } from 'react-native';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { projectReviewFindingRoots } from '@/components/reviews/finding/reviewFindingRoots';
+import { countOpenReviewFindings, projectReviewFindingRoots, readReviewFindingStanding } from '@/components/reviews/finding/reviewFindingRoots';
+import type { ReviewDetailGlance } from '@/components/reviews/detail/ReviewDetailView';
+import { projectReviewImproveGlance, projectReviewImproveState, reviewImproveLeftWork } from '@/components/reviews/detail/reviewImprove';
 import { ReviewEarlierOpenFindings } from '@/components/reviews/detail/ReviewEarlierOpenFindings';
 import { reviewHistoryFacts } from '@/components/reviews/detail/reviewFindingFacts';
 import { ReviewSummaryHost } from '@/components/reviews/summary/ReviewSummaryHost';
@@ -12,7 +14,7 @@ import { useReviewHistory } from '@/components/reviews/useReviewHistory';
 import { useReviewList } from '@/components/reviews/useReviewList';
 import { useReviewDetail } from '@/components/reviews/useReviewDetail';
 import { useRunningReviewerRuns, type RunningReviewerRun } from '@/components/reviews/runningReviewerProgress';
-import { projectReviewRoundReviewers, reviewerProgressFacts, type ReviewRoundReviewer } from '@/components/reviews/reviewRoundReviewers';
+import { projectReviewRoundReviewers, reviewerProgressFacts, reviewRoundUnfinishedReviewers, type ReviewRoundReviewer } from '@/components/reviews/reviewRoundReviewers';
 import { readReviewFindingDecision } from '@/components/sessions/reviews/findings/reviewFindingComment';
 import { formatReviewFindingLocation } from '@/components/sessions/reviews/findings/reviewFindingPresentation';
 import { useReviewComments } from '@/components/sessions/reviews/findings/useReviewRunComments';
@@ -24,6 +26,8 @@ import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/use
 import { t } from '@/text';
 import { artifactResourceRoute } from '@/utils/url/resourceRoute';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import type { WorkflowRunGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { workflowRunReviewIsResult } from './workflowRunReviewResult';
 
 /** A finding's engine by name: the Review engine option's target through the backend label owner. */
@@ -51,6 +55,10 @@ export type WorkflowRunResultReview = Readonly<{
     isResult: boolean;
     /** Settled outcomes for this Run's own round, even after another Run retries the Review. */
     reviewers?: readonly ReviewRoundReviewer[];
+    /** How a Run that fixed and reviewed again ended, in the Review page's own words and from the same findings. */
+    glance?: ReviewDetailGlance;
+    /** Its last round found again what had been marked fixed, so the Run's own "nothing left" isn't true. */
+    foundAgain?: true;
 }>;
 
 /**
@@ -60,6 +68,8 @@ export function useWorkflowRunResultReview(params: Readonly<{
     runId: string | null;
     scope: ServerAccountScope | null;
     result: JsonValue | undefined;
+    detail?: Pick<WorkflowRunGetResultV1, 'acceptedContext' | 'result' | 'run'>;
+    summary?: Pick<WorkflowRunSummaryV1, 'state'> | null;
     enabled: boolean;
 }>): WorkflowRunResultReview | null {
     const review = useWorkflowRunProducedReview(params.runId ?? '', params.scope,
@@ -69,13 +79,28 @@ export function useWorkflowRunResultReview(params: Readonly<{
     const detail = useReviewDetail(reviewId ?? '', { scope: params.scope,
         enabled: params.enabled && reviewId !== null, includeRecord: true });
     const record = detail.data?.record;
+    const round = React.useMemo(() => record?.rounds.filter(round => round.runs.some(run => run.kind === 'workflow' && run.runId === params.runId)).at(-1),
+        [record, params.runId]);
+    const improve = React.useMemo(() => {
+        const state = projectReviewImproveState({ detail: params.detail, summary: params.summary, round, hasFindings: true });
+        return state === 'working' ? null : state;
+    }, [params.detail, params.summary, round]);
+    const comments = useReviewComments({ scope: params.scope, reviewId, enabled: params.enabled && improve !== null });
+    const openCounts = React.useMemo(() => {
+        if (!improve || !record || !round || reviewId === null || comments.status !== 'loaded' || comments.cursor) return null;
+        const context = { ...round, reviewId, roundOrdinal: round.ordinal };
+        return countOpenReviewFindings(projectReviewFindingRoots(reviewId, comments.comments, round.ordinal).rows
+            .map(({ comment }) => readReviewFindingStanding(comment, context, record.rounds)));
+    }, [improve, record, round, reviewId, comments.status, comments.cursor, comments.comments]);
     return React.useMemo(() => {
         if (reviewId === null) return null;
-        const round = record?.rounds.filter(round => round.runs.some(run => run.kind === 'workflow' && run.runId === params.runId)).at(-1);
-        return { reviewId, workflowId,
-            reviewers: round && round.state !== 'running' ? projectReviewRoundReviewers(round, undefined) : undefined,
+        const reviewers = round && round.state !== 'running' ? projectReviewRoundReviewers(round, undefined) : undefined;
+        return { reviewId, workflowId, reviewers,
+            ...(improve && round && reviewers ? { glance: projectReviewImproveGlance(improve, { worker: '', roundOrdinal: round.ordinal, openCounts,
+                unfinishedNames: reviewRoundUnfinishedReviewers(round, reviewers).map(reviewer => reviewer.name) }) } : {}),
+            ...(improve && !reviewImproveLeftWork(improve) && openCounts?.foundAgain ? { foundAgain: true as const } : {}),
             isResult: workflowRunReviewIsResult({ reviewId, result: params.result }) };
-    }, [reviewId, workflowId, record, params.runId, params.result]);
+    }, [reviewId, workflowId, round, improve, openCounts, params.result]);
 }
 
 const NO_RUNNING_REVIEWERS: readonly RunningReviewerRun[] = [];
@@ -92,6 +117,8 @@ export function WorkflowRunReview(
     /** Resolved Review identity from the parent Run reader so the embedded summary skips a second list query. */
     reviewId?: string | null;
     workflowId?: string | null;
+    /** What the Run page knows of how its fixes and rounds ended; without it the Review's own counts speak. */
+    glance?: ReviewDetailGlance;
     /** The run page's own header opens this Review (its result), so the summary offers no second way in. */
     openedFromHeader?: boolean;
     /** The Run settled on its own page: what earlier runs left open and this one didn't report stands under its findings. */
@@ -212,6 +239,7 @@ export function WorkflowRunReview(
         workflowFailureCode={props.workflowFailureCode}
         workflowTranscript={props.workflowTranscript}
         progress={progress}
+        settledGlance={props.glance}
         subject={null}
         rows={rows}
         reviewers={reviewers}

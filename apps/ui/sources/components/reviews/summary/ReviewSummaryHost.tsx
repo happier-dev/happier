@@ -20,6 +20,8 @@ export function ReviewSummaryHost(props: Readonly<{
     subject?: string | null;
     rows?: ReviewSummaryProps['rows'];
     transcriptGlance?: ReviewSummaryProps['glance'];
+    /** How the Review's fixes and rounds ended, from the host that knows their Run; it speaks before the counts. */
+    settledGlance?: ReviewSummaryProps['glance'];
     more?: ReviewSummaryProps['more'];
     reviewers?: ReviewSummaryProps['reviewers'];
     onOpenReview?: () => void;
@@ -43,7 +45,7 @@ export function ReviewSummaryHost(props: Readonly<{
         { ...(round ? { crew: reviewRoundCrew(round) } : {}), failureReason: reviewRoundFailureReason(reviewers), needsYou: detail.data?.human.needsYou,
             waitingFor: presentRequiredPeopleWaiting(detail.data?.human, names), workflowFailureCode: props.workflowFailureCode,
             workflowTranscript: props.workflowTranscript, progress: props.progress });
-    const glance = metadataGlance ?? (detail.error ? props.transcriptGlance : undefined);
+    const glance = props.settledGlance ?? metadataGlance ?? (detail.error ? props.transcriptGlance : undefined);
     const relevantServerIds = detail.scope ? [detail.scope.serverId] : [];
     if (!glance) return <HomeReachabilityGate variant="line" relevantServerIds={relevantServerIds}>
         {detail.error ? <ReviewReadFailure failure={detail.error} onRetry={detail.refresh} serverId={detail.scope?.serverId} />

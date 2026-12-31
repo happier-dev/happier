@@ -100,7 +100,7 @@ async function mountModel(canAct = true, selectedRowIds?: readonly string[], com
         const { binding } = useServerCredentialAccountScopeBinding(serverId);
         bound = binding !== null;
         return useReviewFindingsModel({ members, reviewerCount: 1,
-            record: { round: { reviewId, roundOrdinal: 1, state: 'completed', reviewerIds: ['first'], comparisonCapture }, comments },
+            record: { round: { reviewId, roundOrdinal: 1, startedAt: 1, state: 'completed', reviewerIds: ['first'], comparisonCapture }, comments },
             serverId, scope: binding?.scope ?? null, accountLifetime: binding, sessionId: null,
             canAct, pending: {}, selectedRowIds, onDecideComment: async () => false });
     });

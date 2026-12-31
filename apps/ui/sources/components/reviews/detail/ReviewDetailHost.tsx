@@ -146,7 +146,8 @@ import { useReviewImproveRun } from './useReviewImproveRun';
 import { ReviewHandedOver, useReviewHandoverHistory } from '../handover/ReviewHandedOver';
 import type { ReviewHandoverAttempt } from '../handover/reviewHandover';
 import { ReviewLimitReached, ReviewRoundThreads, type ReviewWayOn } from './ReviewLimitReached';
-import { isOpenReviewFinding } from '../finding/reviewFindingRoots';
+import { countOpenReviewFindings, isOpenReviewFinding } from '../finding/reviewFindingRoots';
+import { presentReviewFindingsError } from '../finding/reviewFindingsError';
 import { projectReviewRoundThreads } from './reviewRoundThreads';
 import { projectReviewImproveGlance, projectReviewImproveState, reviewImproveLeftWork } from './reviewImprove';
 import { readRunningReviewerRuns, type RunningReviewerRun } from '../runningReviewerProgress';
@@ -341,7 +342,7 @@ type DetailFindingRow = ReturnType<typeof useReviewFindingsModel>['rows'][number
 type ImplementableFindings = ReturnType<ReturnType<typeof useReviewFindingsModel>['implement']['eligible']>;
 
 function hasCheckedFindingFix(row: DetailFindingRow): boolean {
-  return row.fixed && row.fixCheck?.kind === 'checked';
+  return row.fixed && !row.foundAgain && row.fixCheck?.kind === 'checked';
 }
 
 /** What was marked fixed stays so when a round finds it again; the row then offers to open it. */
@@ -871,7 +872,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     return indexed;
   }, [record, roster]);
   const findingRound = React.useMemo(() => round && record ? { round: { reviewId: record.reviewId,
-    roundOrdinal: round.ordinal, reviewerIds: round.reviewerIds, state: round.state,
+    roundOrdinal: round.ordinal, startedAt: round.startedAt, reviewerIds: round.reviewerIds, state: round.state,
     comparisonCapture: round.comparisonCapture, reviewedHead: round.reviewedHead, comparisonId: round.comparisonId,
     reviewerDisplayNames: round.reviewerDisplayNames, reviewerAgentIds: round.reviewerAgentIds,
     reviewerEngineIds: round.reviewerEngineIds }, comments: comments.comments,
@@ -1026,16 +1027,13 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     openReviewHandover({ lifetime, handover, reviewId: record.reviewId, roundOrdinal: handOver.round.ordinal, rounds: handOver.rounds,
       workerAgentId, canGive, attempt: handoverAttempt });
   }) : undefined;
-  const findingsFailurePresentation = findings.failure ? presentActionExecutionFailure(findings.failure) : null;
+  const findingsError = presentReviewFindingsError(findings);
   const retryApply = isDocumentReview ? null : findings.implement.retryInSession;
   const { dismissHomeUnreachable } = findings;
   React.useEffect(() => homeUnreachable ? dismissHomeUnreachable : undefined, [dismissHomeUnreachable, homeUnreachable]);
   React.useEffect(() => homeUnreachable ? readCorrectionAgain : undefined, [homeUnreachable, readCorrectionAgain]);
   // While the page already says its Home can't be reached, the action it cost doesn't say it again.
-  const findingsErrorNotice = findings.error && !(homeUnreachable && findings.failedToReachHome) ? <SurfaceStateCard kind="error" size="line" title={t('common.error')}
-    reason={findings.error} diagnosticCode={findings.failure?.errorCode}
-    diagnosticDetail={findingsFailurePresentation?.technicalDetails.filter(detail => detail.key !== 'code')
-      .map(detail => `${detail.label}: ${detail.value}`).join('\n') || undefined}
+  const findingsErrorNotice = findingsError && !(homeUnreachable && findings.failedToReachHome) ? <SurfaceStateCard testID="review-detail:findings-error" kind="error" size="line" {...findingsError}
     // A message the Session hasn't confirmed is kept there: Retry sends that one again, never a second one.
     action={retryApply ? { testID: 'review-detail:implement-retry', label: t('common.retry'), onPress: () => {
       void retryApply().then(sessionId => {
@@ -1043,7 +1041,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
         if (props.oneByOne) clearRetainedWalkMessage(detail.lifetime, selectionKey);
         router.push(buildScopedSessionRouteHref({ sessionId, serverId: scope.serverId }) as never);
       });
-    } } : undefined} /> : null;
+    } } : findingsError.action} /> : null;
   const findingsApprovalNotice = findings.approval.approvalPending && findings.approval.approvalId && scope
     ? <ActionApprovalPendingNotice testID="review-detail:approval" message={t('approvals.title')}
         onOpenApproval={() => router.push(`/inbox/approvals/${encodeURIComponent(findings.approval.approvalId!)}?serverId=${encodeURIComponent(scope.serverId)}`)} /> : null;
@@ -1382,11 +1380,13 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const openReviewRun = useOpenReviewRun(scope);
   const waitingReviewer = round?.state === 'running'
     ? selectedRoundProjection?.reviewers.find(reviewer => reviewRoundReviewerWaitingLabel(reviewer) !== null) : undefined;
-  const openThreadIds = React.useMemo(() => comments.status === 'loaded' && !comments.cursor
-    ? findings.rows.flatMap(row => isOpenReviewFinding(row) ? [row.rowId] : []) : null,
-  [comments.status, comments.cursor, findings.rows]);
-  const openCount = openThreadIds?.length ?? null;
-  const limitReached = improve === 'limit' && round ? openCount : null;
+  const allFindingsRead = comments.status === 'loaded' && !comments.cursor;
+  const openCounts = React.useMemo(() => allFindingsRead ? countOpenReviewFindings(findings.rows) : null, [allFindingsRead, findings.rows]);
+  // What the ways on from the limit act on: a finding still marked fixed is opened again first.
+  const openThreadIds = React.useMemo(() => allFindingsRead
+    ? findings.rows.flatMap(row => isOpenReviewFinding(row) && !row.fixed ? [row.rowId] : []) : null,
+  [allFindingsRead, findings.rows]);
+  const limitReached = improve === 'limit' && round ? openThreadIds?.length ?? null : null;
   const roundThreads = React.useMemo(() => (improve === 'limit' || improve === 'working') && record
     ? { threads: projectReviewRoundThreads({ reviewId: record.reviewId, rounds: record.rounds, rows: findings.rows, commentById, fixing: improve === 'working' }),
       rounds: record.rounds.map(item => item.ordinal) } : null,
@@ -1406,13 +1406,13 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
       ? { total: review.counts.total, needsDecision: review.counts.needsDecision, blockersToDecide: review.counts.blockingCount ?? 0 } : null;
   }, [comments.cursor, comments.status, findings.rows, findings.unavailableFindings, record?.rounds.length, review]);
   const glance = React.useMemo(
-    () => (improve && round ? projectReviewImproveGlance(improve, { worker: workerName, roundOrdinal: round.ordinal, openCount,
+    () => (improve && round ? projectReviewImproveGlance(improve, { worker: workerName, roundOrdinal: round.ordinal, openCounts,
       unfinishedNames: (selectedRoundProjection?.unfinished ?? []).map(reviewer => reviewer.name) })
-      : record ? projectReviewGlance(round, review, { countsOnChips: true, fixedCount, needsYou: humanNeed, waitingFor: awaited, roundCounts, headFacts,
+      : record ? projectReviewGlance(round, review, { countsOnChips: true, fixedCount, needsYou: humanNeed, waitingFor: awaited, roundCounts, foundAgainCount: openCounts?.foundAgain, headFacts,
       failureReason: round?.state === 'failed' ? reviewRoundFailureReason(selectedRoundProjection?.reviewers) : null,
       waiting: waitingReviewer ? reviewRoundReviewerWaitingLabel(waitingReviewer) : null,
       reviewersDone: round?.state === 'running' ? reviewersDoneOf(selectedRoundProjection?.reviewers) : undefined }) : null),
-    [awaited, fixedCount, headFacts, humanNeed, improve, openCount, workerName, record, review, round, roundCounts, selectedRoundProjection, waitingReviewer],
+    [awaited, fixedCount, headFacts, humanNeed, improve, openCounts, workerName, record, review, round, roundCounts, selectedRoundProjection, waitingReviewer],
   );
 
   const listSelection = React.useMemo(
@@ -1495,6 +1495,12 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   } satisfies PageHeaderPrimaryAction : null;
   const implementAction = !isDocumentReview && canEdit && !improveRunRead.running && improve !== 'limit' && !comments.cursor
     ? offerImplementation(allImplementable) : null;
+  // A finding marked fixed that the latest round found again leads to its repair: open it again, or go to the first of several.
+  const fixedAgainIds = canEdit && !homeUnreachable && round?.ordinal === lastOrdinal && improve !== 'working' && openCounts?.stillFixed
+    && (improve !== null || roundCounts?.needsDecision === 0) ? findings.rows.flatMap(row => row.fixed && isOpenReviewFinding(row) ? [row.rowId] : []) : [];
+  const reopenAction = fixedAgainIds.length === 0 ? null : { testID: 'review-detail:reopen-primary',
+    ...(fixedAgainIds.length === 1 ? { title: t('files.reviewComments.durable.reopen'), onPress: () => findings.onReopen(fixedAgainIds[0]!) }
+      : { title: t('reviewWalkthrough.detail.tryIt.openFinding'), onPress: () => openTryItFinding(fixedAgainIds[0]!) }) };
   const newRoundAction = offersNewRound
     ? { title: t('reviewWalkthrough.detail.newRound'), loading: newRound.starting,
     onPress: () => { void newRound.open(); } } : null;
@@ -1544,7 +1550,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     : answerAction ? answerAction
     : stopAction ? stopAction
     : personPending || !findingsKnown ? null
-    : implementAction ?? documentAction ?? settledNewRoundAction;
+    : reopenAction ?? implementAction ?? documentAction ?? settledNewRoundAction;
   // A finding's standing words: its round status and captured scope, then (a Hunt's) its standing across runs.
   const findingFacts = (row: (typeof findings.rows)[number]) => {
     const comment = commentById.get(row.rowId);
@@ -1828,7 +1834,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
       accountLifetime={detail.lifetime} selection={props.pluginPageSelection}>{(menu, operations) => {
     const headerMenu: readonly PageHeaderMenuAction[] = [...(canSubmit && !submitLeads && !submitDraft ? [{ id: 'submit', testID: 'review-detail:submit-menu',
         title: t('reviewWalkthrough.detail.submitReview'), onSelect: openSubmit }] : []),
-        ...(submitLeads && implementAction ? [{ id: 'implement', testID: 'review-detail:implement-menu', title: implementAction.title,
+        ...((submitLeads || reopenAction) && implementAction ? [{ id: 'implement', testID: 'review-detail:implement-menu', title: implementAction.title,
         disabled: implementAction.disabled, onSelect: implementAction.onPress }] : []),
         ...(answerAction && stopAction ? [{ id: 'stop', testID: stopAction.testID, title: stopAction.title,
         disabled: stopAction.disabled, loading: stopAction.loading, onSelect: async () => { await stopAction.onPress(); } }] : []),

@@ -42,6 +42,8 @@ export function projectReviewGlance(round: ReviewArtifactV1['rounds'][number] | 
     roundCounts?: ReviewRoundCounts | null;
     /** `reviewHeadFacts`: when there are any, they stand in the place of the round's own summary. */
     headFacts?: readonly string[];
+    /** `countOpenReviewFindings`: findings marked fixed that the round found again. */
+    foundAgainCount?: number;
     fixedCount?: number; needsYou?: ReviewNeedsYouV1;
     /** `presentRequiredPeopleWaiting`: whose answer is still missing. */
     waitingFor?: RequiredPeopleWaiting | null; workflowFailureCode?: string | null;
@@ -95,8 +97,11 @@ export function projectReviewGlance(round: ReviewArtifactV1['rounds'][number] | 
   // Without the page's People row, a sentence that only counts them is followed by who they are.
   const awaitedNames = roundCounts === undefined ? options?.waitingFor?.names : undefined;
   const projected = said && awaitedNames?.length && said.sentence === waitingLabel ? { ...said, facts: [...awaitedNames, ...said.facts] } : said;
-  const glance = projected && options?.headFacts?.length && (round?.state === 'completed' || round?.state === 'partial')
-    ? { ...projected, facts: options.headFacts } : projected;
+  const settled = round?.state === 'completed' || round?.state === 'partial';
+  const factual = projected && options?.headFacts?.length && settled ? { ...projected, facts: options.headFacts } : projected;
+  // What was marked fixed and found again isn't decided for good; other findings to decide still come first.
+  const glance = factual && options?.foundAgainCount && settled && counts?.needsDecision === 0
+    ? { ...factual, sentence: t('reviewImprove.fixedFoundAgain', { count: options.foundAgainCount }), tone: 'attention' as const } : factual;
   if (glance?.live && options?.progress?.length) return { ...glance, facts: options.progress };
   const fixed = options?.fixedCount ?? 0;
   return glance && fixed > 0

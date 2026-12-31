@@ -14,6 +14,10 @@ export const reviewImprove = createReviewImproveTranslations({
     limit: 'Достигнут предел исправлений',
     openAfterRounds: ({ count, rounds }) => `После раундов (${rounds}) ещё открыто: ${count}`,
     nothingOpen: 'Больше ничего не открыто',
+    fixedFoundAgain: ({ count }) => {
+        const ten = count % 10, hundred = count % 100;
+        return count === 1 ? 'Снова найдено замечание, отмеченное как исправленное' : ten === 1 && hundred !== 11 ? `Снова найдено ${count} замечание, отмеченное как исправленное` : ten >= 2 && ten <= 4 && (hundred < 12 || hundred > 14) ? `Снова найдены ${count} замечания, отмеченные как исправленные` : `Снова найдено ${count} замечаний, отмеченных как исправленные`;
+    },
     goneInRound: ({ round }) => `Исчезло в раунде ${round}`,
     beingFixed: 'Исправляется',
     newFinding: 'Новое',
