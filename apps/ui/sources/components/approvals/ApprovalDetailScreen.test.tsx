@@ -3947,7 +3947,7 @@ describe('ApprovalDetailScreen', () => {
     expect(clientExecutionEffects()).toHaveLength(0);
   });
 
-  it.each(['approval_stale', 'action_failed'] as const)('refreshes a typed %s target refusal and only alerts non-stale failures', async (errorCode) => {
+  it.each(['approval_stale', 'action_failed'] as const)('shows a recorded %s target refusal on the page instead of in an alert', async (errorCode) => {
     const alert = await observeApprovalFailureAlerts();
     currentArtifact = await createApiTargetActionApprovalArtifact();
     const request = TargetActionApprovalRequestV1Schema.parse({
@@ -3962,13 +3962,13 @@ describe('ApprovalDetailScreen', () => {
     const screen = await renderScreen(<ApprovalDetailScreen artifactId="target-api-artifact-1" />);
     await screen.pressByTestIdAsync('approvals.approve');
 
+    await vi.waitFor(() => expect(approvalStatus(screen)).toBe(t('approvals.status.failed')));
     if (errorCode === 'approval_stale') expect(approvalItem(screen, 'approvals.status')?.props.subtitle).toBe(t('approvals.staleFailure'));
     expect(screen.findByTestId('approvals.execution-failure') === null).toBe(true);
-    expect(approvalStatus(screen)).toBe(t('approvals.status.failed'));
     expect(screen.findByTestId('approvals.approve')).toBeNull();
     expect(screen.findByTestId('approvals.reject')).toBeNull();
-    if (errorCode === 'approval_stale') expect(alert).not.toHaveBeenCalled();
-    else expect(alert).toHaveBeenCalledTimes(1);
+    if (errorCode === 'action_failed') expect(screen.getTextContent()).toContain('Current policy differs');
+    expect(alert).not.toHaveBeenCalled();
     expect(clientExecutionEffects()).toHaveLength(0);
     expect(artifactWrites()).toHaveLength(0);
   });
