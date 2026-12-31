@@ -1777,6 +1777,31 @@ describe('control adapter automation transport bridge', () => {
     expect(result).toMatchObject({ status: 'canceled', interruptionCompletion: 'stopped' });
     expect(calls.some((call) => call.method === 'Input.insertText')).toBe(false);
   });
+  it('says a click is done when the page had taken it before a person took over', async () => {
+    const letGo = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const { surface } = fakeContextCapture((method, params) => {
+      if (method === 'Runtime.evaluate') return cdpEvaluateValue({ x: 10, y: 10 });
+      if (params?.type === 'mouseReleased') {
+        letGo.resolve();
+        return release.promise;
+      }
+      return {};
+    });
+    const service = createBrowserAutomationDaemonService({ adapter: createBrowserAutomationCdpAdapter({
+      transport: createControlAdapterAutomationTransport({ adapter: controlAdapter(), contextCapture: surface }),
+    }) });
+    const pending = service.execute({ v: 1, ...view, automationRequestId: 'taken', actionKind: 'click', navigationGeneration: 0, timeoutMs: 5000,
+      requestedBy: 'agent', requesterRef: { kind: 'agent', id: 'agent_1' }, payload: { selector: '#save' },
+    });
+    await letGo.promise;
+    const takeover = service.recordHumanInput({ ...view, authority: 'present_user' });
+    release.resolve();
+    expect(await pending).toMatchObject({ status: 'succeeded', resultSummary: { interruptionCause: 'human_interrupted' } });
+    expect(await takeover).toEqual({ ok: true, completion: 'stopped' });
+    expect(service.getTimeline(view).entries.at(-1)).toMatchObject({ status: 'succeeded' });
+    expect(service.getStatus(view).controller).toBe('human');
+  });
   it('reports takeover with uncertain completion when Chromium cannot confirm held-input release', async () => {
     const pressed = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();

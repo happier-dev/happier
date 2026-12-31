@@ -5,7 +5,7 @@ import { browserViewKey } from '@happier-dev/protocol/browser/view/key';
 import type { RuntimeActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { BrowserAutomationActionResultV1Schema, BrowserCheckPayloadV1Schema, BrowserExactReviewedClickPayloadV1Schema, BrowserAutomationTimelineEntryV1Schema, BrowserAutomationTimelineV1Schema, hasPortableBrowserAutomationOperandsV1, isBrowserAutomationMutatingActionKind, isBrowserAutomationPageObservationV1 } from '@happier-dev/protocol/browser/automation/v1';
 
-import { executeBrowserAutomationAction, readBrowserAutomationReviewEvidence, type BrowserAutomationReviewCheck } from './actions';
+import { executeBrowserAutomationAction, readBrowserAutomationReviewEvidence, type BrowserAutomationActionOutcome, type BrowserAutomationReviewCheck } from './actions';
 import { redactTranscriptSecrets } from '@/api/session/client/transport/transcriptSecretRedaction';
 import type { BrowserAutomationAdapter, BrowserAutomationExecutionRequest, BrowserConfidentialFillPreparation } from './adapters/types';
 import type { BrowserAutomationSecretFillRequestV1 } from '@happier-dev/protocol/browser/automation/v1';
@@ -47,6 +47,11 @@ function projectAutomationRequesterToController(
   requester: BrowserAutomationRequesterKindV1,
 ): ActiveBrowserAutomationControllerKind {
   return AUTOMATION_CONTROLLER_BY_REQUESTER[requester];
+}
+
+/** The action finished, or sent its form, although somebody interrupted it: its own result is the truth. */
+function tookEffect(outcome: BrowserAutomationActionOutcome): boolean {
+  return outcome.result.status === 'succeeded' || outcome.result.interactionResult?.kind === 'submission';
 }
 
 function browserAdmissionError(errorCode: SurfaceInputAdmissionFailure): BrowserAutomationErrorCodeV1 {
@@ -496,7 +501,7 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
           ? { requiresObservation: 'during_effect' as const } : {}),
         signal: context?.signal,
         effect,
-        classifyCompletion: (outcome, signal) => outcome.result.interactionResult?.kind === 'submission' || outcome.interruptionCompletion === 'stopped' ? 'known'
+        classifyCompletion: (outcome, signal) => tookEffect(outcome) || outcome.interruptionCompletion === 'stopped' ? 'known'
           : signal.aborted || outcome.interruptionCompletion === 'uncertain' || outcome.result.status === 'canceled' ? 'unknown' : 'known',
       }) : { ok: true as const, value: readOutcome!, interrupted: context?.signal?.aborted ?? false, reason: undefined };
       if (!execution.ok) {
@@ -506,7 +511,7 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
       const completion = outcome.interruptionCompletion ?? 'uncertain';
       if (execution.interrupted) {
         const controlEpochAfter = owners.getControlEpoch(request);
-        if (outcome.result.interactionResult?.kind === 'submission') {
+        if (tookEffect(outcome)) {
           const interruptionCause = execution.reason === 'human_interrupted' || execution.reason === 'user_canceled'
             ? execution.reason : undefined;
           const result = { ...outcome.result, controlEpochAfter,
@@ -562,7 +567,6 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
     if (replacesViewer) runtime.humanViewerId = cancelInput.viewerId ?? null;
     else adoptSoleHumanViewer(runtime);
     if (replacesViewer && previousViewerId !== null) await releasePhysicalInput(cancelInput, runtime, interruption);
-    runtime.activeTarget = null;
     emitController(cancelInput);
     // Provenance is stored atomically with admission. Routes retain the authenticated
     // caller; approval to yield control does not turn an agent into a present user.

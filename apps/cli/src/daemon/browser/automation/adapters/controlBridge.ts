@@ -1309,7 +1309,8 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
       else if (held) result = held;
     }
     const protection = result.protectedOperand ? { protectedOperand: true as const } : {};
-    if (command.signal?.aborted && result.interactionResult?.kind !== 'submission') {
+    // Every input was acknowledged before the interruption could stop one: that action is done, not stopped.
+    if (command.signal?.aborted && !result.ok && result.interactionResult?.kind !== 'submission') {
       return { ok: false, errorCode: 'user_canceled', interruptionCompletion: uncertainEffect || cleanupFailed ? 'uncertain' : 'stopped', ...protection };
     }
     return uncertainEffect || cleanupFailed
