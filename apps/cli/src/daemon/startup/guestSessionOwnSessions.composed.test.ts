@@ -1402,7 +1402,7 @@ it.each(['running', 'stopped by itself', 'stopped by its person'] as const)("let
   }
 }, 180_000);
 
-it.each(['stopped by itself', 'stopped by its person', 'muted by its person'] as const)(
+it.each(['stopped by itself', 'stopped by its person', 'muted by its person', 'muted through Home'] as const)(
   "starts an encrypted guest's following Session here when its source reports (%s)", async state => {
   vi.stubEnv('HAPPIER_FEATURE_SESSIONS_FOLLOWING__ENABLED', 'true');
   const fixture = await openHome();
@@ -1410,6 +1410,7 @@ it.each(['stopped by itself', 'stopped by its person', 'muted by its person'] as
   const guest = await addGuest(fixture, 'e2ee');
   const source = await startSessionHere(fixture, guest, false);
   const receiver = await startSessionHere(fixture, guest, false, 12_373);
+  const muted = state === 'muted by its person' || state === 'muted through Home';
   if (state === 'stopped by its person') await keepScopedSessionStoppedByPerson(receiver.sessionId);
   const call = async (method: string, path: string, data?: unknown) => {
     const answer = await axios.request({ method, url: `${home.baseUrl}${path}`, data, validateStatus: () => true,
@@ -1424,12 +1425,17 @@ it.each(['stopped by itself', 'stopped by its person', 'muted by its person'] as
     createSessionCipher: createSessionDataKeyCipher, openDestinationDataKey: async () => new Uint8Array(receiver.key),
     request: request => call(request.method, request.path, request.method === 'PUT' ? request.body : undefined),
   })).toEqual({ kind: 'prepared' });
-  if (state === 'muted by its person') await call('PUT', `/v2/sessions/${receiver.sessionId}/delivery-mutes`,
+  if (muted) await call('PUT', `/v2/sessions/${receiver.sessionId}/delivery-mutes`,
     { scope: { kind: 'sender_session', sessionId: source.sessionId } });
-  const localId = randomUUID();
-  await db.sessionMessage.create({ data: { sessionId: source.sessionId, localId, seq: 1, messageRole: 'agent', content: { t: 'encrypted',
-    c: encryptSessionPayload({ ctx: { encryptionKey: source.key, encryptionVariant: 'dataKey' }, payload: { role: 'agent', content: { type: 'text', text: 'Done.' } } }) } } });
-  await db.session.update({ where: { id: source.sessionId }, data: { seq: 1 } });
+  const publishReport = async (seq: number) => {
+    const row = await inTx(async tx => {
+      const row = await tx.sessionMessage.create({ data: { sessionId: source.sessionId, localId: randomUUID(), seq, messageRole: 'agent', content: { t: 'encrypted',
+        c: encryptSessionPayload({ ctx: { encryptionKey: source.key, encryptionVariant: 'dataKey' }, payload: { role: 'agent', content: { type: 'text', text: 'Done.' } } }) } } });
+      await tx.session.update({ where: { id: source.sessionId }, data: { seq: row.seq } });
+      return row;
+    });
+    return { sourceSessionId: source.sessionId, sourceMessage: { localId: row.localId!, seq: row.seq } };
+  };
 
   const computer = await connectComputer(fixture, { token: home.daemonToken, machineId: home.machineId, accountId: home.accountId,
     installationId: home.installationId, installation: home.keys });
@@ -1441,22 +1447,142 @@ it.each(['stopped by itself', 'stopped by its person', 'muted by its person'] as
     home: { token: ownerCredentials.token, serverId, serverHttpBaseUrl: home.baseUrl },
     machineAdmissionTransport: (request, options) => enqueueSessionPendingByMachineOnSocket({ socket: computer, machineId: home.machineId,
       readInstallation: readInstallationIdentityIfExistsSync, request, ...(options ? { options } : {}) }) });
-  const original = { sourceSessionId: source.sessionId, sourceMessage: { localId, seq: 1 } };
-  const inputId = deriveSessionFollowInputLocalIdV1({ destinationSessionId: receiver.sessionId, original });
+  const transport = await open(receiver.sessionId);
+  if (!transport) throw new Error('Expected the signed Session transport');
+  const original = await publishReport(1);
+  const localIdFor = (report: Awaited<ReturnType<typeof publishReport>>) =>
+    deriveSessionFollowInputLocalIdV1({ destinationSessionId: receiver.sessionId, original: report });
+  const inputId = localIdFor(original);
   const admission = buildTrustedHostSessionInputAdmissionV1('agent');
-  const sent = await (await open(receiver.sessionId))!.send({ credentials: { token: ownerCredentials.token, encryption: null },
-    idOrPrefix: receiver.sessionId, wait: false, localId: inputId, timeoutMs: 10_000, message: 'Followed source changed.',
-    inputAdmission: { ...admission, request: { ...admission.request, followDeliveryV1: { v: 1, delivery: 'wake', original, event: { kind: 'update_posted' } } } },
-    followRelations: [{ relation: 'follower' }], informationDelivery: 'session_follow', executionAuthority: 'account_automation',
-    unattendedStart: true, resumeInactiveSession: true });
+  const { sendSessionMessage } = await import('../../session/services/sendSessionMessage');
+  const send = (report: typeof original) => {
+    const input = {
+      credentials: { token: ownerCredentials.token, encryption: null },
+      idOrPrefix: receiver.sessionId, wait: false, localId: localIdFor(report), timeoutMs: 10_000, message: 'Followed source changed.',
+      inputAdmission: { ...admission, request: { ...admission.request, followDeliveryV1: { v: 1, delivery: 'wake', original: report, event: { kind: 'update_posted' } } } },
+      followRelations: [{ relation: 'follower' }], informationDelivery: 'session_follow', executionAuthority: 'account_automation',
+      unattendedStart: true, resumeInactiveSession: true,
+    } satisfies Parameters<typeof sendSessionMessage>[0];
+    if (state !== 'muted through Home') return transport.send(input);
+    if (!guest.secret) throw new Error('Expected the guest device’s own key');
+    const credentials: StoredCredentials = { ...guest.credentials, encryption: { type: 'legacy', secret: guest.secret } };
+    return runWithServerHttpBaseUrl(home.baseUrl, () => sendSessionMessage({ ...input, credentials, resumeInactiveSession: false }));
+  };
+  const sent = await send(original);
+  if (muted) expect(sent).toMatchObject({
+    ok: true, suppressed: true, receiverDelivery: { disposition: 'drop', reason: 'muted' },
+    admissionResult: { status: 'rejected', code: 'session_input_muted' },
+  });
   expect(await db.sessionPendingMessage.count({ where: { sessionId: receiver.sessionId, localId: inputId, status: 'queued' } }), JSON.stringify(sent))
-    .toBe(state === 'muted by its person' ? 0 : 1);
+    .toBe(muted ? 0 : 1);
   // The Home asks this computer to start it, unless its person stopped or muted it.
   const startedFor: Array<string | undefined> = [];
   await reopenWaitingScopedSessions({ token: ownerCredentials.token, serverId, machineId: home.machineId, serverHttpBaseUrl: home.baseUrl,
     spawnSession: async options => {
       startedFor.push(options.scopedSessionReopen?.waitingMessageId); return { type: 'success', sessionId: receiver.sessionId }; } });
   expect(startedFor).toEqual(state === 'stopped by itself' ? [inputId] : []);
+  if (muted) {
+    await call('DELETE', `/v2/sessions/${receiver.sessionId}/delivery-mutes`,
+      { scope: { kind: 'sender_session', sessionId: source.sessionId } });
+    const next = await publishReport(2);
+    expect(await send(next)).toMatchObject({ ok: true });
+    expect(await send(next)).toMatchObject({ ok: true });
+    expect(await db.sessionPendingMessage.findMany({ where: { sessionId: receiver.sessionId }, orderBy: { position: 'asc' },
+      select: { localId: true, status: true } })).toEqual([
+      { localId: inputId, status: 'discarded' }, { localId: localIdFor(next), status: 'queued' },
+    ]);
+  }
+}, 180_000);
+
+it.each(['Home', 'Machine'] as const)('settles a muted Workflow Run report through %s', async ingress => {
+  vi.stubEnv('HAPPIER_FEATURE_SESSIONS_FOLLOWING__ENABLED', 'true');
+  const fixture = await openHome();
+  const { home, ownerCredentials } = fixture;
+  const sessionId = await createSession(home, { accountId: home.accountId, machineId: home.machineId, active: true });
+  await db.session.update({ where: { id: sessionId }, data: { runtimeMachineTarget: {
+    homeId: home.serverId, accountId: home.accountId, sessionId, machineId: home.machineId, installationId: home.installationId,
+  } } });
+  const automation = await db.automation.create({ data: {
+    accountId: home.accountId, name: 'Report source', enabled: false, targetType: 'new_session', templateCiphertext: '{}',
+  } });
+  const run = await db.automationRun.create({ data: {
+    accountId: home.accountId, automationId: automation.id, originKind: 'automation', scheduledAt: new Date(), dueAt: new Date(),
+    causeKind: 'manual', causeOccurredAt: new Date(), automationScopeCaptured: true,
+    workflowAcceptedSnapshotEnvelope: '{}', state: 'running', workflowCustodyState: 'pending', revision: 3,
+  } });
+  const source = { kind: 'workflow_run' as const, runId: run.id };
+  const receiver = { kind: 'session' as const, sessionId };
+  const { resolveSessionFollowActionRequest } = await import('@happier-dev/protocol/sessions/follow/actionTransport');
+  const { SESSION_FOLLOW_SOURCES_HTTP_PATHS_V1 } = await import('@happier-dev/protocol/sessions/follow/sessionFollowSourcesApi');
+  const { SessionFollowRunOccurrenceRoutesResponseV1Schema } = await import('@happier-dev/protocol/sessions/follow/sessionFollowTransportV1');
+  const { SessionFollowRelationWitnessesV1Schema } = await import('@happier-dev/protocol/sessions/follow/sessionFollowSourceOccurrenceV1');
+  const { deriveSessionFollowInputLocalIdV1 } = await import('@happier-dev/protocol/sessions/follow/sessionFollowInputV1');
+  const { buildTrustedHostSessionInputAdmissionV1 } = await import('@happier-dev/protocol/sessions/messages/sessionInputAdmission');
+  const { sendSessionMessage } = await import('../../session/services/sendSessionMessage');
+  const call = async (method: string, path: string, data?: unknown) => {
+    const answer = await axios.request({ method, url: `${home.baseUrl}${path}`, data, validateStatus: () => true,
+      headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Authorization: `Bearer ${ownerCredentials.token}` } });
+    expect(answer.status, JSON.stringify(answer.data)).toBe(200);
+    return answer.data;
+  };
+  const policy = { preset: 'important' as const };
+  await call('PUT', resolveSessionFollowActionRequest('follow.set', { receiver, source, policy }).path, { policy });
+  const mutePath = `/v2/sessions/${sessionId}/delivery-mutes`;
+  const mute = { scope: { kind: 'source', source } };
+  await call('PUT', mutePath, mute);
+  const routes = async () => {
+    const read = SessionFollowRunOccurrenceRoutesResponseV1Schema.parse(await call('POST',
+      SESSION_FOLLOW_SOURCES_HTTP_PATHS_V1.runOccurrenceRoutes, { v: 1, source }));
+    if (!read.ok || 'output' in read.original) throw new Error('Expected the Home Run occurrence');
+    const route = read.routes.find(row => row.destinationSessionId === sessionId);
+    if (!route || !('expectedRevision' in route)) throw new Error(`Expected the Home-authorized Workflow Run route: ${JSON.stringify(read)}`);
+    return { original: read.original, event: read.event, relation: { relation: route.relation, attachedAt: route.attachedAt,
+      source, expectedRevision: route.expectedRevision } };
+  };
+  const computer = ingress === 'Machine' ? await connectComputer(fixture, {
+    token: home.daemonToken, machineId: home.machineId, accountId: home.accountId,
+    installationId: home.installationId, installation: home.keys,
+  }) : null;
+  if (computer) await publishMachineOperationProtocolCapabilitiesOnSocket({ socket: computer, machineId: home.machineId, capabilities: computerRuns });
+  const localIdFor = (report: Awaited<ReturnType<typeof routes>>) =>
+    deriveSessionFollowInputLocalIdV1({ destinationSessionId: sessionId, original: report.original });
+  const send = (report: Awaited<ReturnType<typeof routes>>) => {
+    const localId = localIdFor(report);
+    // Retaining the manual Run requester's attribution uses authenticated Machine admission.
+    const admission = buildTrustedHostSessionInputAdmissionV1('agent', computer ? {
+      requestRef: localId, requester: { serverId: home.serverId, accountId: run.accountId },
+      persona: { serverId: home.serverId, sessionId }, origin: null,
+    } : undefined);
+    return runWithServerHttpBaseUrl(home.baseUrl, () => sendSessionMessage({
+      credentials: ownerCredentials, idOrPrefix: sessionId, wait: false, localId, timeoutMs: 10_000,
+      message: 'Followed Run changed.', informationDelivery: 'session_follow', executionAuthority: 'account_automation',
+      inputAdmission: { ...admission, request: { ...admission.request, followDeliveryV1: {
+        v: 1, delivery: 'next_turn', original: report.original, event: report.event,
+      } } },
+      followRelations: SessionFollowRelationWitnessesV1Schema.parse([report.relation]), resumeInactiveSession: false,
+      ...(computer ? { targetMachineId: home.machineId,
+        machineAdmissionTransport: (request, options) => enqueueSessionPendingByMachineOnSocket({
+          socket: computer, machineId: home.machineId, readInstallation: readInstallationIdentityIfExistsSync, request,
+          ...(options ? { options } : {}),
+        }) } : {}),
+    }));
+  };
+  await db.automationRun.update({ where: { id: run.id }, data: { state: 'succeeded', revision: 4 } });
+  const first = await routes();
+  const suppressed = await send(first);
+  expect(suppressed, JSON.stringify(suppressed)).toMatchObject({
+    ok: true, suppressed: true, receiverDelivery: { disposition: 'drop', reason: 'muted' },
+    admissionResult: { status: 'rejected', code: 'session_input_muted' },
+  });
+  await call('DELETE', mutePath, mute);
+  await db.automationRun.update({ where: { id: run.id }, data: { revision: 5 } });
+  const next = await routes();
+  expect(await send(next)).toMatchObject({ ok: true });
+  expect(await send(next)).toMatchObject({ ok: true });
+  expect(await db.sessionPendingMessage.findMany({ where: { sessionId }, orderBy: { position: 'asc' },
+    select: { localId: true, status: true } })).toEqual([
+    { localId: localIdFor(first), status: 'discarded' }, { localId: localIdFor(next), status: 'queued' },
+  ]);
 }, 180_000);
 
 it("opens a kept encrypted transcript for the Full guest's Agent", async () => {

@@ -2529,6 +2529,11 @@ export async function sendSessionMessage(
       });
       if (result.status === 'rejected') {
         await namedModel?.undo();
+        if (followOriginal && result.code === 'session_input_muted') return {
+          ok: true, sessionId, localId, waited: false, suppressed: true,
+          receiverDelivery: { disposition: 'drop', reason: 'muted' },
+          admissionResult: result,
+        };
         return {
           ok: false,
           code: 'admission_rejected',
