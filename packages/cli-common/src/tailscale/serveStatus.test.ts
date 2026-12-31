@@ -31,6 +31,39 @@ describe('classifyTailscaleServeRootSlot', () => {
       '|-- / proxy http://127.0.0.1:8080',
     ].join('\n'), 'http://127.0.0.1:3005')).toMatchObject({ kind: 'conflict', exposure: 'funnel' });
   });
+
+  it('ignores root proxy mappings on non-443 HTTPS ports', () => {
+    const statusNon443 = [
+      'https://machine.tailnet.ts.net:8443 (tailnet only)',
+      '|-- / proxy http://127.0.0.1:8080',
+    ].join('\n');
+    expect(classifyTailscaleServeRootSlot(statusNon443, 'http://127.0.0.1:3005')).toEqual({ kind: 'free' });
+
+    const statusBoth = [
+      'https://machine.tailnet.ts.net:8443 (Funnel on)',
+      '|-- / proxy http://127.0.0.1:8080',
+      '',
+      'https://machine.tailnet.ts.net (tailnet only)',
+      '|-- / proxy http://127.0.0.1:3005',
+    ].join('\n');
+    expect(classifyTailscaleServeRootSlot(statusBoth, 'http://127.0.0.1:3005')).toEqual({
+      kind: 'exact',
+      httpsUrl: 'https://machine.tailnet.ts.net',
+    });
+
+    const statusFunnelOnOtherPort = [
+      'https://machine.tailnet.ts.net:8443 (Funnel on)',
+      '|-- / proxy http://127.0.0.1:8080',
+      '',
+      'https://machine.tailnet.ts.net:443 (tailnet only)',
+      '|-- / proxy http://127.0.0.1:9090',
+    ].join('\n');
+    expect(classifyTailscaleServeRootSlot(statusFunnelOnOtherPort, 'http://127.0.0.1:3005')).toEqual({
+      kind: 'conflict',
+      exposure: 'serve',
+      httpsUrl: 'https://machine.tailnet.ts.net',
+    });
+  });
 });
 
 describe('parseTailscaleServeHttpsBaseUrlForPort', () => {
@@ -72,6 +105,15 @@ describe('tailscaleServeHttpsUrlForInternalServerUrlFromStatus', () => {
     expect(tailscaleServeHttpsUrlForInternalServerUrlFromStatus(status, 'http://127.0.0.1:3005')).toBe(
       'https://relay.tailnet.ts.net',
     );
+  });
+
+  it('returns null when only a longer port with the same prefix is proxied', () => {
+    const status = [
+      'https://machine.tailnet.ts.net (tailnet only)',
+      '|-- / proxy http://127.0.0.1:30050',
+    ].join('\n');
+
+    expect(tailscaleServeHttpsUrlForInternalServerUrlFromStatus(status, 'http://127.0.0.1:3005')).toBeNull();
   });
 });
 
@@ -120,5 +162,13 @@ describe('tailscaleServeStatusMatchesInternalServerUrl', () => {
     ].join('\n');
 
     expect(tailscaleServeStatusMatchesInternalServerUrl(status, 'http://127.0.0.1:3005')).toBe(false);
+
+    const sameHostStatus = [
+      'https://my-machine.tailnet.ts.net',
+      '|-- / proxy http://127.0.0.1:30050',
+      '',
+    ].join('\n');
+
+    expect(tailscaleServeStatusMatchesInternalServerUrl(sameHostStatus, 'http://127.0.0.1:3005')).toBe(false);
   });
 });

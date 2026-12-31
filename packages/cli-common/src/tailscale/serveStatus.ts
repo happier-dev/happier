@@ -62,25 +62,61 @@ function proxyTargetMatchesInternalServerUrl(target: URL, internalServerUrl: str
   );
 }
 
+function isDefaultHttpsPort(rawUrl: string): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return false;
+  }
+  return parsed.protocol === 'https:' && (parsed.port === '' || parsed.port === '443');
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 /**
  * Classify only the root HTTPS mount that `tailscale serve --bg <upstream>`
- * would replace. Other paths may coexist and are therefore not conflicts.
+ * would replace. Other paths and non-443 HTTPS ports may coexist and are
+ * therefore not conflicts.
  */
 export function classifyTailscaleServeRootSlot(
   statusText: string,
   internalServerUrl: string,
 ): TailscaleServeRootSlot {
   let currentHttpsUrl: string | null = null;
+  let currentIsDefaultHttpsPort = true;
+  let pendingExposure: 'serve' | 'funnel' = 'serve';
+  let currentExposure: 'serve' | 'funnel' = 'serve';
   const lines = String(statusText ?? '').split(/\r?\n/u);
   for (const rawLine of lines) {
     const line = String(rawLine ?? '').trim();
     if (!line) continue;
 
+    if (line.startsWith('#')) {
+      if (/\bfunnel\b/iu.test(line)) {
+        pendingExposure = 'funnel';
+      } else if (/\bserve\b/iu.test(line)) {
+        pendingExposure = 'serve';
+      }
+      continue;
+    }
+
     const maybeHttps = line.match(/^(https:\/\/\S+)/iu)?.[1];
     if (maybeHttps && !line.toLowerCase().includes('proxy')) {
       currentHttpsUrl = normalizeHttpsUrl(maybeHttps);
+      currentIsDefaultHttpsPort = isDefaultHttpsPort(maybeHttps);
+      if (/\bfunnel\b/iu.test(line)) {
+        currentExposure = 'funnel';
+      } else if (/\btailnet\s+only\b/iu.test(line)) {
+        currentExposure = 'serve';
+      } else {
+        currentExposure = pendingExposure;
+      }
       continue;
     }
+    if (!currentIsDefaultHttpsPort) continue;
     if (!isRootProxyLine(line)) continue;
 
     const target = tryParseProxyTargetFromLine(line);
@@ -89,7 +125,7 @@ export function classifyTailscaleServeRootSlot(
     }
     return {
       kind: 'conflict',
-      exposure: /\bfunnel\b/iu.test(statusText) ? 'funnel' : 'serve',
+      exposure: currentExposure,
       httpsUrl: currentHttpsUrl,
     };
   }
@@ -142,8 +178,13 @@ export function tailscaleServeStatusMatchesInternalServerUrl(
   const raw = String(internalServerUrl ?? '').trim();
   if (!raw) return true;
 
-  // Fast path.
-  if (serveStatusText.includes(raw)) return true;
+  // Exact URL match with a boundary so e.g. :3005 does not match :30050.
+  const normalizedRaw = stripTrailingSlash(raw);
+  const exactUrlRe = new RegExp(
+    String.raw`(?:^|[\s=])${escapeRegExp(normalizedRaw)}(?=$|[\s/?#])`,
+    'i',
+  );
+  if (exactUrlRe.test(serveStatusText)) return true;
 
   // Tailscale typically prints proxy targets like:
   //   |-- / proxy http://127.0.0.1:3005
