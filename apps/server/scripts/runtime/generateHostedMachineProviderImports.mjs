@@ -1,6 +1,7 @@
+import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const serverManifest = new URL('../../package.json', import.meta.url);
@@ -8,6 +9,7 @@ const providerImports = new URL('../../sources/app/workers/hostedMachineProvider
 const brokerDeclarations = new URL('../../../../packages/protocol/src/broker/hostedBrokerPluginDeclarations.generated.ts', import.meta.url);
 const brokerImports = new URL('../../sources/app/plugins/hostedBrokerPluginImports.ts', import.meta.url);
 const pluginsRoot = new URL('../../../../packages/plugins/', import.meta.url);
+const sourceRuntime = new URL('../../../../packages/cli-common/registerSourceRuntime.mjs', import.meta.url);
 const prefix = '@happier-dev/plugins-machine-';
 
 export function readServerPluginManifests({ root = fileURLToPath(pluginsRoot), serverPackage = serverManifest } = {}) {
@@ -18,6 +20,7 @@ export function readServerPluginManifests({ root = fileURLToPath(pluginsRoot), s
         const file = join(root, entry.name, 'package.json');
         if (!existsSync(file)) return [];
         const manifest = JSON.parse(readFileSync(file, 'utf8'));
+        Object.defineProperty(manifest, '__happierPackageDirectory', { value: dirname(file) });
         const machine = manifest.name.startsWith(prefix) && Object.hasOwn(manifest.happier ?? {}, 'hostedMachineProvisioners');
         if ((machine || manifest.happier?.hostedBroker) && !Object.hasOwn(dependencies, manifest.name)) {
             throw new Error(`${entry.name}/package.json declares hosted targets but is missing from server dependencies`);
@@ -67,7 +70,69 @@ export function renderHostedMachineProviderImports(manifests = readServerPluginM
     ].join('\n');
 }
 
-function readHostedBrokerPlugins(packages) {
+const readRefreshModesFromEntry = `
+const module = await import(process.argv[1]);
+const { pluginId, oauth } = JSON.parse(process.argv[2]);
+let contribution = module.hostedBrokerContribution;
+if (!contribution && typeof module.createHostedBrokerContribution === 'function') {
+    // Discover the exported operations without reading operator credentials or making requests.
+    const unavailable = () => { throw new Error('hosted Broker refresh discovery is offline'); };
+    contribution = module.createHostedBrokerContribution({ clientId: 'catalog-probe', clientSecret: 'catalog-probe' }, {
+        oauthRequest: () => unavailable,
+        openWebSocket: unavailable,
+        reportUnavailable: () => {},
+    });
+}
+if (contribution?.pluginId !== pluginId) {
+    throw new Error('Hosted Broker entry does not export the declared plugin ' + pluginId);
+}
+const modes = Object.create(null);
+const add = (service, mode) => {
+    if (!modes[service]) modes[service] = [];
+    if (!modes[service].includes(mode)) modes[service].push(mode);
+};
+const connectedAccounts = contribution?.connectedAccounts;
+if (connectedAccounts && typeof connectedAccounts.refreshByService === 'object') {
+    const descriptors = connectedAccounts.manifest?.contributes?.connectedAccountDescriptors ?? [];
+    for (const [service, refresh] of Object.entries(connectedAccounts.refreshByService)) {
+        if (typeof refresh !== 'function') continue;
+        const descriptor = descriptors.find(candidate => candidate.id === service);
+        for (const mode of descriptor?.authentication?.modes ?? []) {
+            if (mode.accessOnlyExport) add(service, mode.id);
+        }
+    }
+}
+if (typeof contribution?.readCredentialLifecycle === 'function') {
+    for (const [service, modeIds] of Object.entries(oauth)) {
+        for (const mode of modeIds) {
+            const lifecycle = contribution.readCredentialLifecycle(service, mode);
+            if (typeof lifecycle?.refresh === 'function') add(service, mode);
+        }
+    }
+}
+process.stdout.write(JSON.stringify(modes));
+`;
+
+function readHostedBrokerRefreshModes(manifest, { pluginId, entry, oauth }) {
+    const packageDirectory = manifest.__happierPackageDirectory;
+    const exportDeclaration = manifest.exports[entry];
+    const conditional = typeof exportDeclaration === 'object' && exportDeclaration !== null;
+    const workspaceSource = conditional ? exportDeclaration['happier-source'] : undefined;
+    const source = workspaceSource ?? (conditional ? exportDeclaration.default : exportDeclaration);
+    if (typeof packageDirectory !== 'string' || typeof source !== 'string') {
+        throw new Error(`${manifest.name} declares a hosted Broker entry without a source export`);
+    }
+    const moduleFile = join(packageDirectory, source);
+    const sourceOptions = workspaceSource
+        ? ['--conditions=happier-source', '--import', fileURLToPath(sourceRuntime)]
+        : [];
+    return JSON.parse(execFileSync(process.execPath, [
+        ...sourceOptions, '--input-type=module', '-e', readRefreshModesFromEntry,
+        pathToFileURL(moduleFile).href, JSON.stringify({ pluginId, oauth }),
+    ], { encoding: 'utf8' }));
+}
+
+export function readHostedBrokerPlugins(packages, { includeRefresh = false } = {}) {
     const imports = new Map();
     for (const manifest of packages) {
         const hosted = manifest.happier?.hostedBroker;
@@ -78,7 +143,9 @@ function readHostedBrokerPlugins(packages) {
             || (operatorApp !== undefined && (typeof operatorApp !== 'string' || !Object.hasOwn(oauth, operatorApp)))) {
             throw new Error(`${manifest.name} declares an invalid or duplicate hosted Broker entry`);
         }
-        imports.set(pluginId, { actions, oauth, ...(operatorApp === undefined ? {} : { operatorApp }),
+        const refresh = includeRefresh ? readHostedBrokerRefreshModes(manifest, { pluginId, entry, oauth }) : {};
+        imports.set(pluginId, { actions, oauth, ...(Object.keys(refresh).length ? { refresh } : {}),
+            ...(operatorApp === undefined ? {} : { operatorApp }),
             module: manifest.name + entry.slice(1) });
     }
     return [...imports.entries()].sort(([a], [b]) => a.localeCompare(b));
@@ -91,9 +158,19 @@ export function renderHostedBrokerPluginDeclarations(packages = readServerPlugin
         generated,
         '',
         'export const hostedBrokerPluginDeclarations = {',
-        ...readHostedBrokerPlugins(packages).map(([id, { module: _module, ...declaration }]) =>
+        ...readHostedBrokerPlugins(packages, { includeRefresh: true }).map(([id, { module: _module, ...declaration }]) =>
             `    ${JSON.stringify(id)}: ${JSON.stringify(declaration)},`),
         '} as const;',
+        '',
+        'export function readHostedBrokerCredentialRefreshModes(pluginId: string, localId: string): readonly string[] {',
+        '    const declaration = Object.hasOwn(hostedBrokerPluginDeclarations, pluginId)',
+        '        ? hostedBrokerPluginDeclarations[pluginId as keyof typeof hostedBrokerPluginDeclarations]',
+        '        : undefined;',
+        "    if (!declaration || !('refresh' in declaration)) return [];",
+        '    return Object.hasOwn(declaration.refresh, localId)',
+        '        ? declaration.refresh[localId as keyof typeof declaration.refresh]',
+        '        : [];',
+        '}',
         '',
     ].join('\n');
 }

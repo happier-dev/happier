@@ -3,6 +3,7 @@ import type { TrackedSession } from '@/daemon/types';
 import { logger } from '@/ui/logger';
 import { readUsageLimitIssueFailureAtMs } from '@/session/usageLimitRecoveryControls/readUsageLimitIssueFailureAtMs';
 import { isDeepStrictEqual } from 'node:util';
+import { BrokerConnectedAccountCredentialDeliveryError } from '@happier-dev/cli-common/connectedAccounts';
 import { readBuiltInLegacyConnectedAccountServiceKeyIngress } from '@happier-dev/protocol/connect/connected-service-bindings';
 import type { ConnectedAccountServiceKey, ConnectedServiceBindingsV2, QualifiedConnectedAccountGroupV4 } from '@happier-dev/protocol';
 import type { MultiProviderPoolRecoveryV1 } from '@happier-dev/protocol/connect/multiProviderPoolV1';
@@ -668,6 +669,8 @@ async function authorizeOrdinaryRuntimeAuthFailureSource(
 
 type RuntimeRecoveryActionRequired = Readonly<{
   status: 'recovery_action_required';
+  errorCode?: string;
+  uxDiagnostic?: ReturnType<typeof buildConnectedServiceUxDiagnostic>;
   action: Readonly<{
     kind: 'reconnect_profile';
     serviceId: ConnectedAccountServiceKey;
@@ -1075,7 +1078,7 @@ export async function handleConnectedServiceRuntimeAuthFailureForSession(input: 
     }>
   | Readonly<{
       status: 'recovery_handler_failed';
-      errorCode: typeof CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialRefreshUnavailable;
+      errorCode: string;
       uxDiagnostic: ReturnType<typeof buildConnectedServiceUxDiagnostic>;
     }>
   | RuntimeRecoveryActionRequired
@@ -1311,7 +1314,30 @@ export async function handleConnectedServiceRuntimeAuthFailureForSession(input: 
         restartRequested: false,
       };
     },
+  }).catch((error: unknown) => {
+    if (error instanceof BrokerConnectedAccountCredentialDeliveryError) return error;
+    throw error;
   });
+  if (credentialPreparation instanceof BrokerConnectedAccountCredentialDeliveryError) {
+    const { code: errorCode, reconnectRequired } = credentialPreparation;
+    const uxDiagnostic = buildConnectedServiceUxDiagnostic({
+      code: reconnectRequired
+        ? CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired
+        : CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialRefreshUnavailable,
+      failurePhase: 'runtime_auth_recovery', source: 'runtime_auth_recovery',
+      serviceId: selection.serviceId, profileId: activeProfileId, groupId: recoveryGroupId,
+      diagnostics: { reason: errorCode }, retryable: false,
+    });
+    if (reconnectRequired) {
+      return {
+        ...reconnectProfileAction({
+          serviceId: selection.serviceId, profileId: activeProfileId, groupId: recoveryGroupId, reason: classification.kind,
+        }),
+        errorCode, uxDiagnostic,
+      };
+    }
+    return { status: 'recovery_handler_failed', errorCode, uxDiagnostic };
+  }
   if (credentialPreparation.status === 'prepared') return credentialPreparation.result;
   const activeCredentialRefreshFailed = credentialPreparation.refreshFailed;
 

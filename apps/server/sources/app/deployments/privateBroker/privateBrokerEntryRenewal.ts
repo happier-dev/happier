@@ -20,7 +20,7 @@ export type HostedBrokerCredentialLifecycle<Material = string> = Readonly<{
         ReturnType<ConnectedAccountRuntime['refresh']>;
 }>;
 type Grant<Material> = { ok: true; grant: Material; ref: BrokerEntryHeaderV1['ref'] } | ReturnType<typeof brokerFailure>;
-type Renewal = { ok: true; credential: Credential; ref: BrokerEntryHeaderV1['ref'] } | ReturnType<typeof brokerFailure>;
+type Renewal = { ok: true; credential: Credential; ref: BrokerEntryHeaderV1['ref']; entryDigest: string } | ReturnType<typeof brokerFailure>;
 
 export function createBrokerEntryRenewal(
     store: Awaited<ReturnType<typeof connectPrivateBrokerStore>>,
@@ -33,11 +33,12 @@ export function createBrokerEntryRenewal(
 
     async function useSavedRenewal<Material>(
         row: BrokerEntryRow, version: string, lifecycle: HostedBrokerCredentialLifecycle<Material>,
-        operationId: string, signal: AbortSignal,
+        operationId: string, signal: AbortSignal, exactEntry: boolean,
     ): Promise<Renewal> {
         const [saved] = await store.readEntries([row.entry_digest]);
         if (!saved) return brokerUnavailable();
         if (saved.withdrawn) return brokerFailure('broker_credential_withdrawn');
+        if (exactEntry && saved.entry_digest !== row.entry_digest) return brokerFailure('broker_credential_replaced');
         if (saved.entry_digest === row.entry_digest && (!saved.storage_version || BigInt(saved.storage_version) <= BigInt(version))) {
             return brokerUnavailable();
         }
@@ -46,17 +47,17 @@ export function createBrokerEntryRenewal(
         if (!credential) return brokerUnavailable();
         try {
             await lifecycle.materialize({ ...credential, destination: saved.scope.destination, http, signal });
-            return { ok: true, credential, ref: saved.scope.ref };
+            return { ok: true, credential, ref: saved.scope.ref, entryDigest: saved.entry_digest };
         } catch (error) {
             if (!isPluginError(error) || error.code === 'outcome_unknown') return brokerUnavailable();
             if (error.code !== 'reconnect_required') return brokerFailure(error.code);
             if (signal.aborted) return brokerUnavailable();
-            return renew(saved, credential, lifecycle, operationId, signal);
+            return renew(saved, credential, lifecycle, operationId, signal, exactEntry);
         }
     }
 
     async function renew<Material>(row: BrokerEntryRow, local: Credential, lifecycle: HostedBrokerCredentialLifecycle<Material>,
-        operationId: string, signal: AbortSignal): Promise<Renewal> {
+        operationId: string, signal: AbortSignal, exactEntry: boolean): Promise<Renewal> {
         const { scope: { ref, authenticationModeId }, entry_digest: digest, storage_version: version } = row;
         if (!version || !('service' in ref)) return brokerUnavailable();
         const ownerId = randomUUID();
@@ -105,14 +106,14 @@ export function createBrokerEntryRenewal(
                 const saved = await store.settleEntryRenewal(digest, version, ownerId, { reauthRequired: true });
                 return saved ? brokerFailure('reauth_required') : brokerUnavailable();
             }
-            return { ok: true, credential, ref };
+            return { ok: true, credential, ref, entryDigest: digest };
         } catch {
-            return leaseRefused ? useSavedRenewal(row, version, lifecycle, operationId, signal).catch(() => brokerUnavailable()) : brokerUnavailable();
+            return leaseRefused ? useSavedRenewal(row, version, lifecycle, operationId, signal, exactEntry).catch(() => brokerUnavailable()) : brokerUnavailable();
         }
     }
 
     return async function materialize<Material>(row: BrokerEntryRow, lifecycle: HostedBrokerCredentialLifecycle<Material>,
-        operationId: string, signal: AbortSignal): Promise<Grant<Material>> {
+        operationId: string, signal: AbortSignal, { exactEntry = false } = {}): Promise<Grant<Material>> {
         if (row.reauth_required) return brokerFailure('reauth_required');
         const { entry_digest: digest, scope } = row;
         let pending = renewing.get(digest);
@@ -129,12 +130,13 @@ export function createBrokerEntryRenewal(
             }
             pending = renewing.get(digest);
             if (!pending) {
-                pending = renew(row, credential, lifecycle, operationId, signal).finally(() => renewing.delete(digest));
+                pending = renew(row, credential, lifecycle, operationId, signal, exactEntry).finally(() => renewing.delete(digest));
                 renewing.set(digest, pending);
             }
         }
         const renewal = await pending;
         if (!renewal.ok) return renewal;
+        if (exactEntry && renewal.entryDigest !== digest) return brokerFailure('broker_credential_replaced');
         try {
             const grant = await lifecycle.materialize({ ...renewal.credential, destination: scope.destination, http, signal });
             return { ok: true, grant, ref: renewal.ref };

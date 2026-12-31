@@ -6,6 +6,46 @@ import type { TrackedSession } from '../types';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
 describe('persistAcceptedSpawnMarker native runner witness', () => {
+    it.each([
+        { reason: 'ordinary own Session', accountId: 'owner' },
+        { reason: 'Session with grant accounts', accountId: null },
+        { reason: 'Session without native access', accountId: null },
+    ])('retains the Broker requester on re-adoption for a $reason', async ({ accountId }) => {
+        const home = await mkdtemp(join(tmpdir(), 'happier-session-delivery-'));
+        vi.stubEnv('HAPPIER_HOME_DIR', home);
+        vi.resetModules();
+        try {
+            const { persistAcceptedSpawnMarker } = await import('./persistAcceptedSpawnMarker');
+            const { readSessionMarker, writeSessionMarker } = await import('../sessionRegistry');
+            const { buildTrackedSessionFromMarker } = await import('../sessions/trackedSessionFromMarker');
+            const { readOrCreateDeviceLocalSecretStorage } = await import('../deviceLocalSecretStorage');
+            const storage = await readOrCreateDeviceLocalSecretStorage({ path: join(home, 'fixture-secret.key') });
+            const pid = 12345;
+            const trackingKey = legacyPidSessionTrackingKey(pid);
+            const requesterWorkAttributionV1 = { serverId: 'home', accountId: 'owner', machineId: 'machine', installationId: 'installation' };
+            const trackedSession: TrackedSession = {
+                trackingKey, happySessionId: 'session', pid, startedBy: 'daemon', spawnOptions: { directory: home },
+                requesterWorkAttributionV1, connectedAccountDelivery: { requesterAccountId: accountId },
+            };
+            await persistAcceptedSpawnMarker({
+                trackedSession, deviceLocalSecretStorage: storage,
+                readProcessIdentityByPidFn: async () => ({ pid, processStartTimeMs: 42, command: 'runner' }),
+            });
+            await writeSessionMarker({ trackingKey, pid, happySessionId: 'session', startedBy: 'daemon', processStartTimeMs: 42 });
+            const marker = await readSessionMarker(trackingKey);
+            expect(marker?.requesterWorkAttributionV1).toEqual(requesterWorkAttributionV1);
+            const adopted = buildTrackedSessionFromMarker({ marker: marker!, startedByFallback: 'reattached' });
+            expect(adopted.connectedAccountDelivery ?? {
+                requesterAccountId: adopted.requesterWorkAttributionV1?.accountId ?? null,
+                sessionId: adopted.happySessionId,
+            }).toEqual({ requesterAccountId: accountId, sessionId: 'session' });
+        } finally {
+            vi.unstubAllEnvs();
+            vi.resetModules();
+            await rm(home, { recursive: true, force: true });
+        }
+    });
+
     it('keeps only explicit start variables across successive stops and preserves the full crash environment', async () => {
         const home = await mkdtemp(join(tmpdir(), 'happier-stopped-launch-'));
         vi.stubEnv('HAPPIER_HOME_DIR', home);

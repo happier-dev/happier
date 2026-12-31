@@ -91,6 +91,8 @@ export function buildTrackedSessionFromMarker(params: Readonly<{
     ...(marker.linuxLaunchUnit ? { linuxLaunchUnit: marker.linuxLaunchUnit } : {}),
     ...(marker.requesterWorkAttributionV1
       ? { requesterWorkAttributionV1: marker.requesterWorkAttributionV1 } : {}),
+    ...(marker.brokerConnectedAccountDeliveryWithheld || marker.scopedSessionRequester
+      ? { connectedAccountDelivery: { requesterAccountId: null, sessionId: marker.happySessionId } } : {}),
     ...(marker.scopedSessionRequester ? { scopedSessionRequester: marker.scopedSessionRequester,
       followedApprovalProfile: marker.respawn?.approvalProfile } : {}),
     ...(marker.activeTurnId

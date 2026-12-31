@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import { QualifiedConnectedAccountGroupV4Schema, QualifiedConnectedAccountListResponseV4Schema } from '@happier-dev/protocol';
+import { parseConnectedAccountRequestAuthCapabilityDocument } from '@happier-dev/agents/request-auth';
+import { createConnectedAccountRequestAuthSubjectRegistry } from '@/daemon/connectedServices/requestAuth/ConnectedAccountRequestAuthSubjectRegistry';
+import { createConnectedAccountRequestAuthService } from '@/daemon/connectedServices/requestAuth/ConnectedAccountRequestAuthService';
 import { createForegroundAdmissionError } from '@/cli/foregroundAdmissionFailure';
 import { admitDaemonForegroundAgentRuntime } from '@/daemon/controlClient';
 import { readFile, stat } from 'node:fs/promises';
@@ -51,6 +54,91 @@ const claimInput = {
 
 describe('foreground Codex Connected Account lifecycle through real materialization', () => {
   afterEach(() => vi.restoreAllMocks());
+
+  it.each([
+    { agentId: 'codex', serviceId: 'openai-codex', home: 'CODEX_HOME', file: 'auth.json' },
+    { agentId: 'claude', serviceId: 'claude-subscription', home: 'CLAUDE_CONFIG_DIR', file: '.credentials.json' },
+  ] as const)('claims a terminal launch with a Broker sign-in for $agentId', async ({ agentId, serviceId, home, file }) => {
+    let account!: Awaited<ReturnType<typeof createQualifiedNativeRefreshHarness>>;
+    try {
+      await withRealForegroundAdmissionFixture({
+        async createRuntime({ home, controller }) {
+          account = await createQualifiedNativeRefreshHarness({ happyHomeDir: home, controller, serviceId,
+            openBrokerCredential: async ({ delivery }) => {
+              expect(delivery).toBeUndefined();
+              return { v: 1, values: { accessToken: 'broker-foreground-access', providerAccountId: 'foreground-account',
+                expiresAtMs: '1940000000000' } };
+            } });
+          const read = account.readCredential.getMockImplementation()!;
+          account.readCredential.mockImplementation(async request => {
+            const row = await read(request);
+            return { ...row, content: { t: 'plain', v: { pointer: 'broker' } },
+              metadata: { ...row.metadata, secretLocation: 'broker' } };
+          });
+          return account.admittedRuntime;
+        },
+      }, async fixture => {
+        const registry = createConnectedAccountRequestAuthSubjectRegistry();
+        const admitted = await fixture.prepare({ agentId,
+          backendTarget: { kind: 'backend', backendId: agentId, sourceKind: 'built_in' },
+          connectedServices: { v: 2, bindingsByServiceId: {
+            ...(agentId === 'claude' ? { 'happier.agent.claude/anthropic': { source: 'native' as const } } : {}),
+            [`happier.agent.${agentId}/${serviceId}`]: { source: 'connected', selection: 'profile', profileId: 'work' },
+          } },
+        }, {
+          connectedAccountsOwner: account.purposeRuntime.owner,
+          connectedAccountRequestAuthRegistry: registry,
+          resolveConnectedAccountRequestAuthHttpPort: () => claimInput.httpPort,
+          activateSessionPurposeBindings: account.purposeRuntime.activateSessionPurposeBindings,
+          activatePurposeBindings: account.purposeRuntime.activatePurposeBindings,
+          connectedServicesMaterializationBaseDir: join(fixture.home, 'materialized'),
+          resolveConnectedServiceAuthForSpawn: input => resolveConnectedServiceAuthForSpawn({
+            ...input, credentials: account.credentials, api: account.api, qualifiedConnectedAccountApi: account.qualifiedApi,
+            activeServerDir: join(fixture.home, 'active'), baseDir: join(fixture.home, 'materialized'),
+          }),
+          resolveDaemonSpawnHooks: async agentId => {
+            const entry = await fixture.runtime.registry.acquireAgentCatalogEntry?.(agentId);
+            return await entry?.getDaemonSpawnHooks?.() ?? null;
+          },
+        });
+        expect(admitted, admitted.ok ? undefined : JSON.stringify(admitted.error)).toMatchObject({ ok: true });
+        if (!admitted.ok) throw new Error(admitted.error.code);
+        try {
+          const claimed = await admitted.prepared.claim(claimInput);
+          expect(claimed, claimed.ok ? undefined : JSON.stringify(claimed.error)).toMatchObject({ ok: true });
+          if (!claimed.ok) throw new Error(claimed.error.code);
+          if (agentId === 'codex') {
+            expect(await readFile(join(claimed.environment[home]!, file), 'utf8')).toContain('broker-foreground-access');
+          } else {
+            const capabilityPath = claimed.environment.HAPPIER_CONNECTED_ACCOUNT_REQUEST_AUTH_CAPABILITY_PATH;
+            expect(capabilityPath).toBeDefined();
+            const capability = parseConnectedAccountRequestAuthCapabilityDocument(JSON.parse(await readFile(capabilityPath!, 'utf8')));
+            const subject = capability && registry.authenticate(capability.capability);
+            if (!subject) throw new Error('Foreground request auth was not published');
+            const [use] = subject.listPurposeUses();
+            if (!use) throw new Error('Claude request auth has no selected purpose');
+            const broker = createConnectedAccountRequestAuthService({
+              resolveCurrentBinding: ({ subject, binding }) => account.purposeRuntime.owner.resolveCurrentRequestAuthBinding({
+                subjectId: subject.subjectId, binding, signal: new AbortController().signal,
+              }),
+              materializeHeaders: ({ subject, binding, resolved, materialization }) => account.purposeRuntime.owner.materializeRequestAuthBearer({
+                subjectId: subject.subjectId, binding, resolved, materialization, signal: new AbortController().signal,
+              }),
+              refreshAfterAuthFailure: async () => { throw new Error('No external auth failure occurred'); },
+              reportQuotaFailure: async () => { throw new Error('No external quota failure occurred'); },
+            });
+            await expect(broker.lookupRequestAuth({ subject, purpose: use.binding.purpose })).resolves.toMatchObject({
+              headers: { authorization: 'Bearer broker-foreground-access' },
+            });
+          }
+        } finally {
+          await admitted.prepared.cleanup();
+        }
+      });
+    } finally {
+      await account?.dispose();
+    }
+  });
 
   it.each(['activation', 'claim'] as const)('records the prepared Pool member when the Pool moves before %s', async (phase) => {
     let account!: Awaited<ReturnType<typeof createQualifiedNativeRefreshHarness>>;

@@ -26,8 +26,16 @@ async function createProviderImportFixture(dependencies: Record<string, string>)
         ] as const) {
             const directory = join(root, 'packages/plugins', id);
             await mkdir(directory, { recursive: true });
-            await writeFile(join(directory, 'package.json'), JSON.stringify({ name: `@happier-dev/plugins-${id}`, happier, exports: { './hosted': './hosted.js' } }));
+            await writeFile(join(directory, 'package.json'), JSON.stringify({ name: `@happier-dev/plugins-${id}`, happier, exports: { './hosted': './hosted.mjs' } }));
         }
+        await writeFile(join(root, 'packages/plugins/broker/hosted.mjs'), `
+            export const hostedBrokerContribution = {
+                pluginId: 'test.broker',
+                readCredentialLifecycle(service, mode) {
+                    if (service === 'fixture' && mode === 'oauth') return { refresh: async () => ({}) };
+                },
+            };
+        `);
     } catch (error) {
         await rm(root, { force: true, recursive: true });
         throw error;
@@ -54,8 +62,9 @@ it('registers a newly declared hosted plugin without importing machine dependenc
         expect(imports).not.toContain('@happier-dev/plugins-machine-local');
         expect(await fixture.readBrokerImports()).toContain('load: () => import("@happier-dev/plugins-broker/hosted")');
         expect(await fixture.readBrokerDeclarations()).toContain(
-            '"test.broker": {"actions":{"describe":{"effect":"read","authenticationModeIds":{"fixture":["oauth"]}}},"oauth":{"fixture":["oauth"]}}',
+            '"test.broker": {"actions":{"describe":{"effect":"read","authenticationModeIds":{"fixture":["oauth"]}}},"oauth":{"fixture":["oauth"]}',
         );
+        expect(await fixture.readBrokerDeclarations()).toContain('"refresh":{"fixture":["oauth"]}');
     } finally {
         await fixture.dispose();
     }

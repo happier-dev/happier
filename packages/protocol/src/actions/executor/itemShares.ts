@@ -2,7 +2,7 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import type { ActionId } from '../actionIds.js';
 import type { ActionExecuteFailure } from '../actionExecutionResult.js';
-import { SharedSavedSecretCreateInputV1Schema, SharedSavedSecretGrantsSetInputV1Schema, SharedSavedSecretPromoteInputV1Schema,
+import { SharedSavedSecretCreateActionInputV1Schema, SharedSavedSecretGrantsSetInputV1Schema, SharedSavedSecretPromoteInputV1Schema,
   type SharedSavedSecretCreateInputV1 } from '../../account/settings/savedSecretResourceActionsV1.js';
 import { PROJECT_SOURCE_CREATE_ACTION_ID_V1, PROJECT_SOURCE_UPDATE_ACTION_ID_V1 } from '../specs/projectSourcesActionIdsV1.js';
 import { ProjectSourceOwnerV1Schema, ProjectSourcesCreateInputV1Schema, ProjectSourcesReadOutputV1Schema, ProjectSourcesUpdateInputV1Schema,
@@ -281,7 +281,7 @@ function readItemSharesOfAction(actionId: ActionId, input: unknown): ItemShares 
   const deployers = readEnvironmentDeployersOfAction(actionId, input);
   if (deployers) return { itemKind: 'artifact', readFailure: readDeploymentFailure, ...deployers };
   let changes: readonly ItemShareChangeV1[] = [];
-  if (actionId === 'secrets.shared.create') changes = created([SharedSavedSecretCreateInputV1Schema.parse(input)]);
+  if (actionId === 'secrets.shared.create') changes = created([SharedSavedSecretCreateActionInputV1Schema.parse(input)]);
   else if (actionId === 'secrets.shared.promote') {
     const promoted = SharedSavedSecretPromoteInputV1Schema.parse(input);
     changes = created([promoted, ...(promoted.additionalSavedSecretResources ?? [])]);

@@ -7,6 +7,7 @@ import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingD
 import { expect, it, vi } from 'vitest';
 
 import { activateHomeCloudAgent } from '@/app/session/cloud/homeCloudAgentCatalog';
+import { readHostedBrokerContributions } from '@/app/plugins/readHostedBrokerContributions';
 
 import { bindPrivateBrokerCloudInvocation } from './openPrivateBrokerCloudRuntime';
 import { createBrokerTestDatabase } from './privateBroker.testFixture';
@@ -122,5 +123,57 @@ it('masks each Cloud Session response and log when two invocations overlap durin
         }
     } finally {
         await database.close();
+    }
+});
+
+it('renews a saved Codex sign-in at the Broker and projects only the access lease for computers', async () => {
+    const database = await createBrokerTestDatabase();
+    const store = await connectPrivateBrokerStore(database.url);
+    try {
+        const { publicKey, secretKey: privateKey } = await createXWingDraft11Recipient(randomBytes(32));
+        const key = { keyId: 'fixture-wrapping-key', publicKey, privateKey };
+        let refreshes = 0;
+        const renewed = randomUUID();
+        const renewable = randomUUID();
+        const idToken = randomUUID();
+        const http = createFetchPluginHttpRuntime(async (url, init) => {
+            expect(new URL(String(url)).pathname).toBe('/oauth/token');
+            const body = init?.body instanceof Uint8Array ? new TextDecoder().decode(init.body) : String(init?.body);
+            expect(new URLSearchParams(body).get('refresh_token') === renewable).toBe(true);
+            refreshes++;
+            return Response.json({ access_token: renewed, refresh_token: randomUUID(), expires_in: 3600 });
+        });
+        const scope = {
+            v: 1, brokerId: 'fixture-broker', homeId: 'fixture-home', accountId: 'fixture-owner',
+            entryId: randomUUID(), entryVersion: 1, destination: null, settings: {},
+            ownerSigningPublicKey: 'fixture-signing-key', authenticationModeId: 'oauth',
+            ref: { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: 'fixture-account' },
+        } satisfies BrokerEntryHeaderV1;
+        const envelope = await sealBrokerEntrySecret(key, createBrokerEntrySealContextV1(scope, key.keyId), {
+            credentialValues: { accessToken: randomUUID(), expiresAtMs: '1', idToken, refreshToken: renewable }, configurationValues: {},
+        });
+        const digest = randomUUID();
+        expect(await store.enrollEntry(scope, envelope, digest)).toBe(true);
+        const [row] = await store.readEntries([digest]);
+        if (!row) throw new Error('Expected the enrolled credential');
+        const contributions = readHostedBrokerContributions([]);
+        const lifecycle = await contributions.readPersonalSessionCredential({ row, placement: 'rented',
+            requester: { accountId: scope.accountId, requestId: 'run-start', authority: 'present_user' },
+        });
+        expect(lifecycle !== undefined, 'the Broker loads the installed plugin renewal declaration').toBe(true);
+        if (!lifecycle) return;
+        const materialize = createBrokerEntryRenewal(store, { key }, http);
+        const first = await materialize(row, lifecycle, 'run-start', new AbortController().signal);
+        expect(first.ok ? 'ok' : first.errorCode).toBe('ok');
+        if (!first.ok) return;
+        expect(first.grant.values.accessToken === renewed).toBe(true);
+        expect(Object.hasOwn(first.grant.values, 'refreshToken')).toBe(false);
+        const [saved] = await store.readEntries([digest]);
+        if (!saved) throw new Error('Expected the settled credential');
+        const next = await materialize(saved, lifecycle, 'own-start', new AbortController().signal);
+        expect(next.ok && next.grant.values.accessToken === renewed).toBe(true);
+        expect(refreshes).toBe(1);
+    } finally {
+        try { await store.close(); } finally { await database.close(); }
     }
 });

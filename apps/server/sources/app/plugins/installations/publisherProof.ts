@@ -1,19 +1,17 @@
 import { createHash } from "node:crypto";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
-import { createPluginInstallationManifestPublisherSigningInputV1, PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1, PluginInstallationManifestPublisherHeaderV1Schema, stringifyPluginInstallationManifestCanonicalJsonV1, writePluginInstallationManifestCanonicalJsonV1, type PluginInstallationManifestPublisherHeaderV1 } from '@happier-dev/protocol/plugins/installations/manifests';
+import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1, writePluginInstallationManifestCanonicalJsonV1, type PluginInstallationManifestPublisherHeaderV1 } from '@happier-dev/protocol/plugins/installations/manifests';
 
 import { db } from "@/storage/db";
 import { matchesDecodedJsonCanonicalSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
-import { verifyEd25519Signature } from '@happier-dev/protocol/crypto/ed25519';
 import type { PluginUiArtifactDigestV1 } from '@happier-dev/protocol/plugins/ui/artifactIntegrity';
 import type { AutomationEventActionHttpCallerV1 } from '@happier-dev/protocol/automations/event';
 import type { verifyExternalActionMachinePublicationRequester } from '@/app/auth/externalActionExecutionAuthorization';
 
+import { createPublisherBodyHash, isPluginInstallationPublisherProofFresh, parseEncodedPluginInstallationPublisherProof, verifyPluginInstallationPublisherSignature } from './publisherProofSignature';
+
 type RequesterOperationPurpose = Pick<Parameters<typeof verifyExternalActionMachinePublicationRequester>[0],
     'previewCreate' | 'onVerifiedRequesterAuthentication'>;
-
-const DEFAULT_PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_PROOF_MAX_AGE_MS = 5 * 60_000;
-const DEFAULT_PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_PROOF_CLOCK_SKEW_MS = 60_000;
 
 export class PluginInstallationPublisherProofError extends Error {
     readonly code:
@@ -67,48 +65,18 @@ export function readPluginInstallationPublisherHeader(
 ): PluginInstallationManifestPublisherHeaderV1 | null {
     const raw = readPluginInstallationPublisherHeaderValue(headers);
     if (!raw) return null;
-    try {
-        const decoded = Buffer.from(raw, "base64url").toString("utf8");
-        return PluginInstallationManifestPublisherHeaderV1Schema.parse(JSON.parse(decoded));
-    } catch {
+    const header = parseEncodedPluginInstallationPublisherProof(raw);
+    if (!header) {
         throw new PluginInstallationPublisherProofError(
             "invalid",
             "Invalid plugin installation publisher proof",
         );
     }
-}
-
-function readPositiveIntegerEnv(name: string, fallback: number): number {
-    const raw = process.env[name];
-    if (!raw) return fallback;
-    const parsed = Number(raw);
-    return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : fallback;
-}
-
-function createPublisherBodyHash(body: unknown): string {
-    return createHash("sha256")
-        .update(stringifyPluginInstallationManifestCanonicalJsonV1(body ?? null))
-        .digest("base64url");
-}
-
-export function resolvePluginInstallationPublisherProofExpiresAt(
-    proof: PluginInstallationManifestPublisherHeaderV1["proof"],
-): Date {
-    const maxAgeMs = readPositiveIntegerEnv(
-        "HAPPIER_PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_PROOF_MAX_AGE_MS",
-        DEFAULT_PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_PROOF_MAX_AGE_MS,
-    );
-    return new Date(proof.issuedAt + maxAgeMs);
+    return header;
 }
 
 function assertPublisherProofFresh(proof: PluginInstallationManifestPublisherHeaderV1["proof"]): void {
-    const now = Date.now();
-    const expiresAt = resolvePluginInstallationPublisherProofExpiresAt(proof);
-    const clockSkewMs = readPositiveIntegerEnv(
-        "HAPPIER_PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_PROOF_CLOCK_SKEW_MS",
-        DEFAULT_PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_PROOF_CLOCK_SKEW_MS,
-    );
-    if (proof.issuedAt > now + clockSkewMs || now > expiresAt.getTime()) {
+    if (!isPluginInstallationPublisherProofFresh(proof)) {
         throw new PluginInstallationPublisherProofError(
             "expired",
             "Plugin installation publisher proof is expired",
@@ -187,26 +155,7 @@ export async function verifyPluginInstallationPublisherHeaderBeforeBody(params: 
             "Plugin installation publisher proof machine is not trusted",
         );
     }
-    const publicKey = new Uint8Array(machine.installationPublicKey);
-    const signature = Buffer.from(proof.signatureBase64Url, "base64url");
-    const verified = verifyEd25519Signature(
-        createPluginInstallationManifestPublisherSigningInputV1({
-            proof: {
-                v: proof.v,
-                alg: proof.alg,
-                machineId: proof.machineId,
-                installationId: proof.installationId,
-                issuedAt: proof.issuedAt,
-                nonce: proof.nonce,
-                method: proof.method,
-                path: proof.path,
-                bodySha256Base64Url: proof.bodySha256Base64Url,
-            },
-        }),
-        new Uint8Array(signature),
-        publicKey,
-    );
-    if (!verified) {
+    if (!verifyPluginInstallationPublisherSignature(proof, new Uint8Array(machine.installationPublicKey))) {
         throw new PluginInstallationPublisherProofError(
             "invalid",
             "Plugin installation publisher proof signature is invalid",

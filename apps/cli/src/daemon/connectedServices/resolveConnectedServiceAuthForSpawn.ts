@@ -1,5 +1,6 @@
 import { isSignedInOnAnotherAccountsMachine } from '@/daemon/sessionEncryption/ownMachineAccountKeys';
 import { assertPersonalConnectedAccountMachinePlacement } from './connectedAccountMachinePlacement';
+import type { BrokerConnectedAccountCredentialDelivery } from '@happier-dev/cli-common/connectedAccounts';
 import type { AgentPluginAccountSettingsSource } from '@/plugins/runtime/agentPluginSettings';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import { filterSuppressedConnectedServiceBindings } from '@/providers/spawn/authorize';
@@ -1394,6 +1395,7 @@ async function materializeAndVerifyConnectedServiceAuthForSpawn(params: Readonly
   allowNativeAccountState?: boolean;
   accountPluginSettingsSource?: AgentPluginAccountSettingsSource;
   connectedAccountsOwner?: Parameters<typeof materializeConnectedServicesForSpawn>[0]['connectedAccountsOwner'];
+  delivery?: BrokerConnectedAccountCredentialDelivery;
   isAccountRuntimeCurrent?: () => Promise<boolean>;
   vendorResumeId: string | null;
   resumeReachabilityRequired: boolean;
@@ -1427,6 +1429,8 @@ async function materializeAndVerifyConnectedServiceAuthForSpawn(params: Readonly
     allowNativeAccountState: params.allowNativeAccountState,
     accountPluginSettingsSource: params.accountPluginSettingsSource,
     connectedAccountsOwner: params.connectedAccountsOwner,
+    ...(params.delivery ? { delivery: params.delivery } : {}),
+    ...(params.requesterWorkAttributionV1?.accountId ? { requesterAccountId: params.requesterWorkAttributionV1.accountId } : {}),
     isAccountRuntimeCurrent: params.isAccountRuntimeCurrent,
     runtimeDescriptorV1: params.runtimeDescriptorV1,
     vendorResumeId: params.vendorResumeId,
@@ -1504,6 +1508,7 @@ type SpawnAuthInput = Readonly<{
   allowNativeAccountState?: boolean;
   accountPluginSettingsSource?: AgentPluginAccountSettingsSource;
   connectedAccountsOwner?: Parameters<typeof materializeConnectedServicesForSpawn>[0]['connectedAccountsOwner'];
+  delivery?: BrokerConnectedAccountCredentialDelivery;
   isAccountRuntimeCurrent?: () => Promise<boolean>;
   credentialRefreshService?: ConnectedServiceSpawnCredentialRefreshService | null;
   /**
@@ -1888,6 +1893,8 @@ export async function resolveConnectedServiceAuthForSpawn(params: SpawnAuthInput
         allowNativeAccountState: params.allowNativeAccountState,
         accountPluginSettingsSource: params.accountPluginSettingsSource,
         connectedAccountsOwner: params.connectedAccountsOwner,
+        ...(params.delivery ? { delivery: params.delivery } : {}),
+        ...(params.requesterWorkAttributionV1?.accountId ? { requesterAccountId: params.requesterWorkAttributionV1.accountId } : {}),
         isAccountRuntimeCurrent: params.isAccountRuntimeCurrent,
         vendorResumeId: params.vendorResumeId ?? null,
         resumeReachabilityRequired: params.resumeReachabilityRequired ?? false,

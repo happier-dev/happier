@@ -12,7 +12,7 @@ import type { BrokerWebhookVerifierReferenceV1 } from '@happier-dev/protocol/plu
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/actionInputApprovalDigestV1';
 import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import {
-    createBrokerPressSigningInputV1, hasValidBrokerPressTime, isAfterBrokerRestore, verifyBrokerOwnerSignatureV1, sameBrokerOwnerV1, readBrokerOwnerV1,
+    createBrokerPressSigningInputV1, hasValidBrokerPressTime, isAfterBrokerRestore, verifyBrokerOwnerSignatureV1, sameBrokerOwnerV1, readBrokerOwnerV1, HOME_BROKER_JOBS_PATH_V1,
     type BrokerPressTimeSettings, type BrokerPressV1, type BrokerSealedSecretV1,
 } from '@happier-dev/protocol/broker/brokerJobV1';
 import {
@@ -25,13 +25,16 @@ import {
     computeBrokerPermissionDelegateDigestV1, computeBrokerPermissionDigestV1,
     createBrokerPermissionDelegateContextV1, createBrokerPermissionSigningInputV1,
     createBrokerPermissionWithdrawalReceiptSigningInputV1, createBrokerPermissionWithdrawalSigningInputV1,
-    isBrokerEventPermissionV1, type BrokerDataViewDeliverySchedulePressJobV1, type BrokerEventPermissionV1, type BrokerPermissionRefV1, type BrokerStandingPermissionV1, type BrokerScheduledPermissionSubjectV1, type BrokerPermissionWithdrawalReceiptV1, type BrokerScheduledJobV1,
+    isBrokerEventPermissionV1, isBrokerMachinePermissionV1, type BrokerDataViewDeliverySchedulePressJobV1, type BrokerPermissionEnrollmentV1, type BrokerEventPermissionV1, type BrokerPermissionRefV1, type BrokerStandingPermissionV1, type BrokerScheduledPermissionSubjectV1, type BrokerPermissionWithdrawalReceiptV1, type BrokerScheduledJobV1,
 } from '@happier-dev/protocol/broker/brokerPermissionV1';
+import type { BrokerMachineCredentialJobV1 } from '@happier-dev/protocol/broker/brokerMachineCredentialV1';
+import { readMachineInstallationBindingPayloadV1, verifyMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { decodeCanonicalBase64UrlFixedLength } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
 import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import { deriveBrokerScheduledJobOperationIdV1 } from '@happier-dev/protocol/broker/brokerScheduledJobOperationIdV1';
 import { HOSTED_DATA_VIEW_DELIVER_ACTION_ID_V1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionIdsV1';
 
+import { createPublisherBodyHash, isPluginInstallationPublisherProofFresh, parseEncodedPluginInstallationPublisherProof, verifyPluginInstallationPublisherSignature } from '@/app/plugins/installations/publisherProofSignature';
 import { openPrivateBrokerDataViewDeliveryOperand } from './privateBrokerDataViewDelivery';
 import { admitBrokerAccount } from './privateBrokerAccountStore';
 import { openBrokerEntrySecret, readBrokerEntryWrappingKey, type BrokerEntryKeyring } from './privateBrokerEntrySecret';
@@ -129,12 +132,16 @@ export async function admitPrivateBrokerDataViewDeliverySchedulePress(
     };
 }
 
+async function readPermissions(database: Pool | PoolClient, ids: readonly string[]) {
+    const { rows } = await database.query<PermissionRow & { resource_id: string }>(`
+        SELECT resource_id, revision, scope, target, signing_public_key, envelope, withdrawn
+        FROM broker_credential_binding WHERE resource_id = ANY($1::text[]) AND target->>'kind' = 'permission'
+    `, [ids.map(permissionResourceId)]);
+    return rows;
+}
+
 async function readPermission(store: Store, permissionId: string): Promise<PermissionRow | undefined> {
-    const { rows } = await store.pool.query<PermissionRow>(`
-        SELECT revision, scope, target, signing_public_key, envelope, withdrawn
-        FROM broker_credential_binding WHERE resource_id = $1 AND target->>'kind' = 'permission'
-    `, [permissionResourceId(permissionId)]);
-    return rows[0];
+    return (await readPermissions(store.pool, [permissionId]))[0];
 }
 
 function matchesPermission(row: PermissionRow | undefined, ref: BrokerPermissionRefV1,
@@ -142,6 +149,34 @@ function matchesPermission(row: PermissionRow | undefined, ref: BrokerPermission
 ): row is PermissionRow {
     return row !== undefined && row.target.digest === ref.permissionDigest
         && row.scope.homeId === homeId && row.scope.brokerId === brokerId && row.scope.accountId === ownerAccountId;
+}
+
+export async function admitPrivateBrokerMachinePermission(
+    store: Store,
+    { delivery, publisher }: BrokerMachineCredentialJobV1,
+    settings: Pick<BrokerPressTimeSettings, 'restoredAt'> & BrokerEntryKeyring,
+) {
+    const { proof } = parseEncodedPluginInstallationPublisherProof(publisher) ?? {};
+    const now = Date.now();
+    if (!proof || proof.method !== 'POST' || proof.path !== HOME_BROKER_JOBS_PATH_V1
+        || !isPluginInstallationPublisherProofFresh(proof, now)
+        || proof.bodySha256Base64Url !== createPublisherBodyHash(delivery)) return null;
+
+    const row = await readPermission(store, delivery.permission.permissionId);
+    if (!matchesPermission(row, delivery.permission, { ...delivery, ownerAccountId: delivery.accountId }) || row.withdrawn) return null;
+    const { permission } = row.target;
+    const { subject } = permission;
+    if (subject.kind !== 'machine' || permission.entries[0]?.entryDigest !== delivery.entryDigest
+        || permission.startsAt > now || !isAfterBrokerRestore(permission.issuedAt, settings.restoredAt)) return null;
+
+    const { binding } = subject;
+    if (proof.machineId !== binding.machineId || proof.installationId !== binding.installationId
+        || !verifyPluginInstallationPublisherSignature(proof, Buffer.from(binding.installationEd25519Pk, 'base64url'))) return null;
+    return {
+        binding,
+        permissionResourceId: permissionResourceId(delivery.permission.permissionId),
+        openDeliverySigningSeed: () => openReceiptSeed(permission, row.envelope, settings),
+    };
 }
 
 async function openPermissionDelegate<T extends z.ZodMiniType>(
@@ -341,6 +376,94 @@ export function teamComputePermissionsMatch(items: readonly PersonEnrollment[], 
             && permission.entries[0]?.entryDigest === entry.entry_digest);
 }
 
+async function enrollMachinePermissions(
+    store: Store,
+    settings: BrokerEntryKeyring & Parameters<typeof hasValidBrokerPressTime>[2],
+    requestScope: { homeId: string; brokerId: string; ownerAccountId: string },
+    enrollments: readonly BrokerPermissionEnrollmentV1[],
+) {
+    const { homeId, brokerId, ownerAccountId: accountId } = requestScope;
+    const scope = { homeId, brokerId, accountId };
+    const now = Date.now();
+    const requested = enrollments.map(enrollment => ({
+        ...enrollment,
+        ref: {
+            permissionId: enrollment.permission.permissionId,
+            permissionDigest: computeBrokerPermissionDigestV1(enrollment.permission),
+        },
+    }));
+    const ids = requested.map(({ ref }) => ref.permissionId);
+    const conflict = Symbol();
+    try {
+        return await admitBrokerAccount(store.pool, scope, async database => {
+            const saved = new Map((await readPermissions(database, ids)).map(row => [row.resource_id, row]));
+            const newDigests = new Set(requested.flatMap(({ permission, ref }) =>
+                saved.has(permissionResourceId(ref.permissionId)) ? [] : permission.entries.map(entry => entry.entryDigest)));
+            const pinned = new Map(newDigests.size
+                ? (await store.readEntries([...newDigests], { client: database })).map(row => [row.pinned_digest, row]) : []);
+
+            const candidates = await Promise.all(requested.map(async ({ permission, signature, sealedDelegate, ref }) => {
+                if (!isBrokerMachinePermissionV1(permission) || permission.homeId !== homeId
+                    || permission.brokerId !== brokerId || permission.ownerAccountId !== accountId) return { error: brokerUnavailable() };
+                const existing = saved.get(permissionResourceId(ref.permissionId));
+                const signingBytes = createBrokerPermissionSigningInputV1(permission);
+                if (existing) {
+                    if (!matchesPermission(existing, ref, permission)
+                        || computeBrokerPermissionDelegateDigestV1(sealedDelegate) !== permission.sealedDelegateDigest
+                        || !await verifyBrokerOwnerSignatureV1(existing.signing_public_key, signature, signingBytes)) {
+                        return { error: signerUnavailable() };
+                    }
+                    if (existing.withdrawn) return { error: withdrawn() };
+                    return {};
+                }
+                const issuedAt = permission.issuedAt;
+                if (!hasValidBrokerPressTime({ issuedAt, expiresAt: issuedAt + settings.proofLifetimeMs }, now, settings)) {
+                    return { error: brokerUnavailable() };
+                }
+                const pin = pinned.get(permission.entries[0]!.entryDigest);
+                const ownerKey = pin?.scope.ownerSigningPublicKey;
+                if (!pin || !ownerKey || pin.entry_digest !== pin.pinned_digest
+                    || pin.scope.homeId !== homeId || pin.scope.brokerId !== brokerId
+                    || !sameBrokerOwnerV1(readBrokerOwnerV1(pin.scope), { kind: 'account', accountId })
+                    || !await verifyBrokerOwnerSignatureV1(ownerKey, signature, signingBytes)
+                    || !await verifyMachineInstallationBindingV1({
+                        binding: permission.subject.binding,
+                        expected: readMachineInstallationBindingPayloadV1(permission.subject.binding),
+                        accountMlDsa65Pk: ownerKey,
+                    })) return { error: signerUnavailable() };
+                if (pin.withdrawn) return { error: withdrawn() };
+                const receiptSeed = await openReceiptSeed(permission, sealedDelegate, settings);
+                if (!receiptSeed) return { error: brokerUnavailable() };
+                receiptSeed.fill(0);
+                return { binding: {
+                    resource_id: permissionResourceId(ref.permissionId),
+                    target: { kind: 'permission', permission, digest: ref.permissionDigest },
+                    signing_public_key: ownerKey,
+                    envelope: sealedDelegate,
+                } };
+            }));
+            const refusal = candidates.find(({ error }) => error)?.error;
+            if (refusal) return { error: refusal };
+            const bindings = candidates.flatMap(({ binding }) => binding ? [binding] : []);
+            if (bindings.length) {
+                const inserted = await database.query(`
+                    INSERT INTO broker_credential_binding (resource_id, revision, scope, target, signing_public_key, envelope)
+                    SELECT resource_id, 1, $1::jsonb, target, signing_public_key, envelope
+                    FROM jsonb_to_recordset($2::jsonb) AS binding(resource_id text, target jsonb, signing_public_key text, envelope jsonb)
+                    ON CONFLICT (resource_id) DO NOTHING
+                `, [scope, JSON.stringify(bindings)]);
+                // A conflicting resource belonging to another Account can race this Account's admission.
+                if (inserted.rowCount !== bindings.length) throw conflict;
+            }
+            return { permissions: requested.map(({ ref }) => ref), created: bindings.length > 0 };
+        });
+    } catch (error) {
+        if (error === conflict) return { error: signerUnavailable() };
+        throw error;
+    }
+}
+
+
 export function registerPrivateBrokerPermissionRoutes(app: FastifyInstance, store: Store, settings: BrokerPressTimeSettings & Readonly<{
     brokerId: string;
     authenticatedHome: (request: FastifyRequest) => string | undefined;
@@ -436,6 +559,17 @@ export function registerPrivateBrokerPermissionRoutes(app: FastifyInstance, stor
             }
             return reply.code(201).send({ ok: true, permissionId: permission.permissionId, permissionDigest });
         }
+        if ('machinePermissions' in parsed.data || isBrokerMachinePermissionV1(parsed.data.permission)) {
+            const isBatch = 'machinePermissions' in parsed.data;
+            const enrollments = isBatch ? parsed.data.machinePermissions : [parsed.data];
+            const permission = enrollments[0]!.permission;
+            if (!matchesHome(permission, request)) return reply.code(403).send(brokerUnavailable());
+            const result = await enrollMachinePermissions(store, settings, permission, enrollments);
+            if (!result?.permissions) return reply.code(403).send(result?.error ?? brokerUnavailable());
+            return reply.code(result.created ? 201 : 200).send(isBatch
+                ? { ok: true, permissions: result.permissions }
+                : { ok: true, ...result.permissions[0]! });
+        }
         if (!matchesHome(parsed.data.permission, request)) return reply.code(403).send(brokerUnavailable());
         const person = BrokerPersonPermissionEnrollmentV1Schema.safeParse(parsed.data);
         if (person.success) {
@@ -463,7 +597,7 @@ export function registerPrivateBrokerPermissionRoutes(app: FastifyInstance, stor
         const scheduled = !isBrokerEventPermissionV1(permission) && 'endsAt' in permission ? permission : undefined;
         const now = Date.now();
         if (!hasValidBrokerPressTime({ issuedAt, expiresAt: issuedAt + settings.proofLifetimeMs }, now, settings)
-            || (subject.kind !== 'person' && subject.requester.accountId !== accountId)
+            || ((subject.kind === 'schedule' || subject.kind === 'event') && subject.requester.accountId !== accountId)
             || ('endsAt' in permission && permission.endsAt !== undefined && permission.endsAt <= now)
             || (scheduled && (
                 (scheduled.subject.schedule.kind === 'once'
@@ -592,7 +726,7 @@ export function registerPrivateBrokerPermissionRoutes(app: FastifyInstance, stor
         const { request: withdrawal } = parsed.data;
         const { v, brokerId, homeId, permissionId, permissionDigest } = withdrawal;
         const row = await readPermission(store, permissionId);
-        if (!row && 'kind' in parsed.data) return reply.code(404).send(brokerFailure('broker_permission_not_found'));
+        if (!row) return reply.code(404).send(brokerFailure('broker_permission_not_found'));
         if (!matchesPermission(row, withdrawal, withdrawal)) return reply.code(403).send(brokerUnavailable());
         const { permission, receipt } = row.target;
         if ('kind' in parsed.data) {

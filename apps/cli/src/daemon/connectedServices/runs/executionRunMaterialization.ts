@@ -104,6 +104,7 @@ type ResolveAuthForSpawnInput = Readonly<{ parentSessionId: string | null;
     Parameters<typeof resolveConnectedServiceAuthForSpawn>[0],
     | 'agentId'
     | 'agentLaunchTarget'
+    | 'delivery'
     | 'connectedServicesBindingsRaw'
     | 'materializationKey'
     | 'sessionDirectory'
@@ -126,6 +127,7 @@ type CapturedExecutionRunRunnerIdentity = Readonly<{
     /** Canonical tracked Session object, also used by the exact exit owner. */
     identity: object;
     parentSessionId: string | null;
+    requesterAccountId?: string;
     teamCredentialBindings?: import('@happier-dev/protocol/teams').SessionTeamCredentialBindingIntentListV1;
     requesterSessionBootstrap?: import('@/daemon/sessionEncryption/requesterSessionCredentials').AdmittedRequesterSessionBootstrap;
     /**
@@ -1129,6 +1131,12 @@ export function createExecutionRunConnectedServicesBridge(
                         ...(memberLaunch ? { agentLaunchTarget: memberLaunch.target } : {}),
                         parentSessionId: runner.parentSessionId,
                         requesterSessionBootstrap: runner.requesterSessionBootstrap,
+                        delivery: {
+                            requesterAccountId: runner.lentConnectedAccounts || runner.requesterSessionBootstrap?.allowNativeAccountCredentials === false
+                                ? null : memberLaunch?.target.memberIdentity?.requester.accountId
+                                    ?? runner.requesterSessionBootstrap?.attribution.accountId ?? runner.requesterAccountId ?? null,
+                            ...(runner.parentSessionId ? { sessionId: runner.parentSessionId } : {}),
+                        },
                         ...(runner.lentConnectedAccounts ? { lentConnectedAccounts: runner.lentConnectedAccounts,
                             lentAccountsOwnMachine: runner.lentAccountsOwnMachine } : {}),
                         agentId,

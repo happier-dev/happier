@@ -157,6 +157,8 @@ const DaemonSessionMarkerSchema = lazyZodSchema(() => z.object({
   linuxLaunchUnit: z.optional(z.string().check(z.refine(unit => unit.startsWith('happier-') && !unit.includes('/') && unit.endsWith('.scope')))),
   requesterWorkAttributionV1: z.optional(RequesterWorkAttributionStoredReadV1Schema),
   scopedSessionRequester: z.optional(ScopedSessionRequesterSchema),
+  // Only an explicit refusal needs keeping beside the admitted requester.
+  brokerConnectedAccountDeliveryWithheld: z.optional(z.literal(true)),
   // The person of a scoped Session pressed Stop on this runner. Their own record of it doesn't open on this Machine.
   personStoppedAt: z.optional(z.number().check(z.int(), z.nonnegative())),
   // Legacy positive-classification witness and diagnostic snapshot. Mutable command text is not process generation.
@@ -1005,12 +1007,11 @@ async function writeSessionMarkerUnlocked(
   const incomingRequesterAttribution = marker.requesterWorkAttributionV1
     ? RequesterWorkAttributionV1Schema.parse(marker.requesterWorkAttributionV1)
     : undefined;
-  const existingRequesterAttribution = existingMarkerFromDisk?.requesterWorkAttributionV1
-    && marker.processStartTimeMs !== undefined
+  const sameRequesterProcess = existingMarkerFromDisk && marker.processStartTimeMs !== undefined
     && (canonicalAdoptionRequested || sessionMarkerProcessOwnershipMatches(existingMarkerFromDisk, {
       happySessionId: marker.happySessionId, processStartTimeMs: marker.processStartTimeMs,
-    }))
-      ? existingMarkerFromDisk.requesterWorkAttributionV1 : undefined;
+    }));
+  const existingRequesterAttribution = sameRequesterProcess ? existingMarkerFromDisk?.requesterWorkAttributionV1 : undefined;
   if (incomingRequesterAttribution && existingRequesterAttribution
     && !isDeepStrictEqual(incomingRequesterAttribution, existingRequesterAttribution)) {
     throw new Error('session_marker_requester_attribution_conflict');
@@ -1066,6 +1067,8 @@ async function writeSessionMarkerUnlocked(
     ...(controllerWorkspaceRelaySocketPath ? { controllerWorkspaceRelaySocketPath } : {}),
     ...(marker.linuxLaunchUnit ?? retainedLinuxLaunchUnit ? { linuxLaunchUnit: marker.linuxLaunchUnit ?? retainedLinuxLaunchUnit } : {}),
     ...(requesterWorkAttributionV1 ? { requesterWorkAttributionV1 } : {}),
+    ...(sameRequesterProcess && existingMarkerFromDisk?.brokerConnectedAccountDeliveryWithheld
+      ? { brokerConnectedAccountDeliveryWithheld: true } : {}),
     ...(scopedSessionRequester ? { scopedSessionRequester } : {}),
     ...(retainedConversationTranscript ? { retainedConversationTranscript } : {}),
     ...(keptTranscriptAttestation ? { agentRuntimeDaemonServiceSessionOpenAttestation: keptTranscriptAttestation } : {}),

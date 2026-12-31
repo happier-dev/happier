@@ -448,6 +448,7 @@ import {
 import {
   createQualifiedConnectedAccountEstablishedRuntimeOwner,
 } from './connectedServices/qualifiedConnectedAccountEstablishedRuntimeOwner';
+import { createOwnMachineBrokerCredentialOpener } from './connectedServices/brokerMachineCredential';
 import {
   createQualifiedConnectedAccountAttemptTransactionAdapters,
 } from './connectedServices/qualifiedConnectedAccountAttemptTransactionAdapters';
@@ -985,6 +986,10 @@ export async function startDaemon(
       logger.warn('[DAEMON RUN] Could not clear abandoned deployment registry configs for this daemon');
     }
     const credentials = bootstrapContext.credentials;
+    const openBrokerCredential = createOwnMachineBrokerCredentialOpener({
+      credentials,
+      readServerHttpBaseUrl: readDaemonHomeServerHttpBaseUrl,
+    });
     mutationCredentials = credentials;
     const api = bootstrapContext.api;
     // Authentication can establish a descriptor for a credential-seeded or
@@ -2025,6 +2030,7 @@ export async function startDaemon(
         getAccountEncryptionMode: (signal, options) => api.getAccountEncryptionMode({ ...options, signal }),
         configuration: connectedAccountPersistence.configuration,
         configurationOwner: connectedAccountConfigurationOwner,
+        openBrokerCredential,
         enrichCredentialContext: input => connectedServiceRefreshCoordinator
           ? connectedServiceRefreshCoordinator.enrichQualifiedConnectedAccountCredentialContext(input)
           : Promise.resolve({ status: 'unavailable' as const }),
@@ -3238,6 +3244,7 @@ export async function startDaemon(
       materializeSessionProcessEnvironment,
       materializeMemberRunConnectedServices,
     } = await startDaemonSessionControlRuntime({
+      readDaemonRequesterWorkAttribution,
       removeMemberReviewWork,
       ...(startupControl ? { startupControl } : {}),
       ...(startupSessionHosts ? { startupSessionHosts } : {}),

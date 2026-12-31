@@ -232,6 +232,8 @@ describe('qualified connected-account V4 wire contract', () => {
     });
 
     expect(isQualifiedConnectedAccountProfileActiveV4(active, 100)).toBe(true);
+    expect(isQualifiedConnectedAccountProfileActiveV4({ ...active, secretLocation: 'broker', expiresAt: 100 }, 100)).toBe(true);
+    expect(isQualifiedConnectedAccountProfileActiveV4({ ...active, secretLocation: 'broker', status: 'needs_reauth' }, 100)).toBe(false);
     for (const status of ['refreshing', 'refresh_failed_retryable'] as const) {
       const refreshing = { ...active, status };
       expect(isQualifiedConnectedAccountProfileActiveV4(refreshing, 100)).toBe(true);

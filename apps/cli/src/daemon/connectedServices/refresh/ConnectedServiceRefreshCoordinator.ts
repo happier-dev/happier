@@ -8,9 +8,16 @@ import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugi
 import { ConnectedServiceCredentialHealthV1Schema, ConnectedServiceCredentialRefreshFailureKindV1Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID } from '@happier-dev/protocol/connect/generatedBuiltInLegacyConnectedAccountCompatibility';
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES, type ConnectedServiceCredentialReconnectCauseV1 } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
-import type { AccountSettings, ConnectedAccountServiceKey, BuiltInLegacyConnectedAccountOperation, ConnectedServiceCredentialHealthV1, ConnectedServiceCredentialRecordV1, ConnectedServiceCredentialRevisionBoundaryV1, ConnectedServiceCredentialRevisionV1, ConnectedServiceExecutionAuthorityV1, ConnectedServiceId, QualifiedConnectedAccountPurposeBindingV1, QualifiedConnectedAccountCredentialSnapshotV4, QualifiedConnectedAccountGroupV4, QualifiedConnectedAccountProfileV4, QualifiedConnectedAccountRef } from '@happier-dev/protocol';
+import type { AccountSettings, ConnectedAccountServiceKey, BuiltInLegacyConnectedAccountOperation, ConnectedServiceCredentialHealthV1, ConnectedServiceCredentialRecordV1, ConnectedServiceCredentialRevisionBoundaryV1, ConnectedServiceCredentialRevisionV1, ConnectedServiceExecutionAuthorityV1, ConnectedServiceId, QualifiedConnectedAccountPurposeBindingV1, QualifiedConnectedAccountCredentialSnapshotV4, QualifiedConnectedAccountCredentialPayloadV1, QualifiedConnectedAccountGroupV4, QualifiedConnectedAccountProfileV4, QualifiedConnectedAccountRef } from '@happier-dev/protocol';
 import type { ConnectedAccountHealthResult as PluginConnectedAccountHealthResult } from '@happier-dev/plugin-sdk/connected-accounts';
 import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
+import { readSessionBrokerCredentialDelivery } from '../readSessionBrokerCredentialDelivery';
+import { QualifiedConnectedAccountCredentialSecretUnavailableError } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
+import {
+  type BrokerConnectedAccountCredentialDelivery,
+  type RevisionedQualifiedConnectedAccountCredentialSnapshotV4,
+} from '@happier-dev/cli-common/connectedAccounts';
+
 import { QualifiedConnectedAccountMaterialError } from '@happier-dev/cli-common/connectedAccounts/materialError';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { waitForAccountEncryptionObservation as waitForSharedOperation } from '@happier-dev/sync-client';
@@ -362,6 +369,27 @@ export type ConnectedServiceCredentialHealthNotificationTarget = Readonly<{
 }>;
 
 type SpawnTarget = ConnectedServiceRuntimeRefreshTarget;
+
+type BrokerRuntimeCredentialProof = Readonly<{
+  accessToken: string;
+  providerAccountId: string | null;
+  credentialRevision: ConnectedServiceCredentialRevisionV1;
+}>;
+
+// Only the two runtime-auth triggers consume this marker. An ordinary local credential
+// reader still refuses a Broker pointer without trying to open it as a Home sign-in.
+class BrokerRuntimeCredentialRequired extends QualifiedConnectedAccountCredentialSecretUnavailableError {
+  readonly #snapshot: RevisionedQualifiedConnectedAccountCredentialSnapshotV4;
+
+  constructor(snapshot: RevisionedQualifiedConnectedAccountCredentialSnapshotV4) {
+    super();
+    this.#snapshot = snapshot;
+  }
+
+  get snapshot(): RevisionedQualifiedConnectedAccountCredentialSnapshotV4 {
+    return this.#snapshot;
+  }
+}
 
 type RematerializedTargetFailure = Readonly<{
   target: SpawnTarget;
@@ -797,18 +825,28 @@ export class ConnectedServiceRefreshCoordinator {
     }
   }
 
-  private async readCredentialForRefresh(input: Parameters<typeof readCredentialForRefresh>[0], signal?: AbortSignal): ReturnType<typeof readCredentialForRefresh> {
+  private async readCredentialForRefresh(
+    input: Parameters<typeof readCredentialForRefresh>[0], signal?: AbortSignal, allowBrokerDelivery = false,
+  ): ReturnType<typeof readCredentialForRefresh> {
     signal?.throwIfAborted();
     const transport = this.resolveOperationTransport(input.binding, 'credential_read');
     if (this.params.qualifiedConnectedAccountRuntime && transport?.kind !== 'v4') {
       throw new QualifiedConnectedAccountCompatibilityError('connected_account_capability_indeterminate');
     }
+    const readCredential = this.params.qualifiedConnectedAccountRuntime?.readCredential;
     return await this.runCurrentAccountOperation(() => readCredentialForRefresh({
       ...input,
       ...(signal ? { signal } : {}),
-      ...(transport?.kind === 'v4' && this.params.qualifiedConnectedAccountRuntime
-        ? { readCredential: this.params.qualifiedConnectedAccountRuntime.readCredential }
-        : {}),
+      ...(transport?.kind === 'v4' && readCredential ? {
+        readCredential: allowBrokerDelivery ? async (request) => {
+          const snapshot = await readCredential(request);
+          if (snapshot?.revisionSemantics === 'revisioned' && snapshot.metadata.secretLocation === 'broker'
+            && qualifiedAccountKey(snapshot.ref) === qualifiedAccountKey(request.ref)) {
+            throw new BrokerRuntimeCredentialRequired(snapshot);
+          }
+          return snapshot;
+        } : readCredential,
+      } : {}),
     }), true, signal);
   }
 
@@ -1570,15 +1608,26 @@ export class ConnectedServiceRefreshCoordinator {
     refusedCredential?: RefusedRuntimeCredential;
   }>): Promise<ConnectedServiceRuntimeAuthCredentialRefreshResult> {
     const binding = { serviceId: input.serviceId, profileId: input.profileId };
-    const settled = await this.refreshOauthBinding(
-      binding,
-      this.params.now(),
-      {
-        force: true,
-        reason: 'runtime_auth_failure',
-        ...(input.refusedCredential ? { refusedCredential: input.refusedCredential } : {}),
-      },
-    );
+    let settled: ConnectedServiceCredentialRefreshResult;
+    try {
+      settled = await this.refreshOauthBinding(
+        binding,
+        this.params.now(),
+        {
+          force: true,
+          reason: 'runtime_auth_failure',
+          ...(input.refusedCredential ? { refusedCredential: input.refusedCredential } : {}),
+        },
+      );
+    } catch (error) {
+      if (!(error instanceof BrokerRuntimeCredentialRequired)) throw error;
+      const target = input.sessionId ? this.runtimeRegistry.getBySessionId(input.sessionId) : null;
+      const proof = target && await this.rematerializeBrokerRuntimeCredential(binding, target, error.snapshot, input.refusedCredential);
+      if (!proof) throw new QualifiedConnectedAccountCredentialSecretUnavailableError();
+      return { status: 'refreshed', credential: null, credentialRevision: proof.credentialRevision,
+        diagnostic: buildRefreshDiagnostic({ binding, reason: 'runtime_auth_failure', status: 'refreshed',
+          now: this.params.now(), refreshWindowMs: this.params.refreshWindowMs }) };
+    }
     // Another Session's failed home does not decide for this one; its own is checked below.
     const result = input.sessionId ? this.renewalByFailedDistribution.get(settled) ?? settled : settled;
     if (result.status !== 'refreshed') return result;
@@ -1678,7 +1727,12 @@ export class ConnectedServiceRefreshCoordinator {
           && input.expectedCredentialRevision !== selection.credentialRevision)) return unavailable;
       const proof = await existing.promise;
       if (proof.status !== 'refreshed') return unavailable;
-    const persisted = await this.readCredentialForRefresh({ api: this.params.api, credentials: this.params.credentials, binding });
+      const persisted = await this.readCredentialForRefresh({
+        api: this.params.api, credentials: this.params.credentials, binding,
+      }, undefined, true).catch((error: unknown) => {
+          if (error instanceof BrokerRuntimeCredentialRequired) return error.snapshot;
+          throw error;
+        });
       if (persisted?.revisionSemantics !== 'revisioned' || persisted.credentialRevision !== proof.result.credentialRevision
         || (selection.credentialRevision !== existing.expectedCredentialRevision
           && selection.credentialRevision !== persisted.credentialRevision)) return unavailable;
@@ -1724,14 +1778,31 @@ export class ConnectedServiceRefreshCoordinator {
     profileId: string;
     expectedCredentialRevision: ConnectedServiceCredentialRevisionV1;
     refusedCredential?: RefusedRuntimeCredential;
+    refreshAttemptId: string;
   }>, binding: BoundProfile): Promise<ConnectedServiceDaemonAuthBridgeRefreshResult> {
     const unavailable = { status: 'unavailable' as const, reason: 'connected_service_runtime_auth_target_unavailable' };
     let target = input.target;
     const targetIsCurrent = () => input.isCurrent() && this.runtimeRegistry.listTargets().includes(target);
-    const result = await this.refreshOauthBinding(binding, this.params.now(), {
-      force: true, reason: 'provider_auth_bridge', expectedCredentialRevision: input.expectedCredentialRevision,
-      ...(input.refusedCredential ? { refusedCredential: input.refusedCredential } : {}),
-    });
+    let result: ConnectedServiceCredentialRefreshResult;
+    try {
+      result = await this.refreshOauthBinding(binding, this.params.now(), {
+        force: true, reason: 'provider_auth_bridge', expectedCredentialRevision: input.expectedCredentialRevision,
+        ...(input.refusedCredential ? { refusedCredential: input.refusedCredential } : {}),
+      });
+    } catch (error) {
+      if (!(error instanceof BrokerRuntimeCredentialRequired)) throw error;
+      if (!targetIsCurrent()) return unavailable;
+      const proof = await this.rematerializeBrokerRuntimeCredential(
+        binding, target, error.snapshot, input.refusedCredential, input.refreshAttemptId,
+      );
+      if (!proof) return unavailable;
+      if (!targetIsCurrent()) {
+        const accepted = input.acceptSettledCredentialRevision?.(proof.credentialRevision);
+        if (!accepted) return unavailable;
+        target = accepted;
+      }
+      return targetIsCurrent() ? { status: 'refreshed', result: proof } : unavailable;
+    }
     if (result.status !== 'refreshed' || !result.credentialRevision || result.credential?.kind !== 'oauth') {
       if (!targetIsCurrent()) return unavailable;
       throw new ConnectedServiceCredentialRefreshError(result.diagnostic);
@@ -1768,6 +1839,41 @@ export class ConnectedServiceRefreshCoordinator {
       accessToken: credential.oauth.accessToken,
       providerAccountId: credential.oauth.providerAccountId,
     } };
+  }
+
+  private async rematerializeBrokerRuntimeCredential(
+    profile: BoundProfile,
+    target: ConnectedServiceRuntimeTarget,
+    snapshot: RevisionedQualifiedConnectedAccountCredentialSnapshotV4,
+    refusedCredential?: RefusedRuntimeCredential,
+    refreshAttemptId: string = randomUUID(),
+  ): Promise<BrokerRuntimeCredentialProof | null> {
+    const { sessionId } = target;
+    if (!sessionId || !this.runtimeRegistry.isSessionTarget(target)) return null;
+    const delivery = readSessionBrokerCredentialDelivery(sessionId, target);
+    if (!delivery.requesterAccountId) return null;
+    const selected = this.runtimeRegistry.listRefreshTargets().find((candidate) =>
+      candidate.runtimeIdentityKey === target.runtimeIdentityKey && candidate.revision === target.revision);
+    if (!selected) return null;
+    const refusedAccessTokenFingerprint = normalizeConnectedServiceAccessTokenFingerprint(refusedCredential?.accessTokenFingerprint);
+    const delivered: { proof?: BrokerRuntimeCredentialProof } = {};
+    const distribution = await this.rematerializeTargetsForBindingDetailed(profile, undefined, [selected], {
+      delivery: {
+        ...delivery,
+        refresh: {
+          attemptId: refreshAttemptId,
+          ref: snapshot.ref,
+          credentialRevision: snapshot.credentialRevision,
+          ...(refusedAccessTokenFingerprint ? { refusedAccessTokenFingerprint } : {}),
+          onDelivered(credential: QualifiedConnectedAccountCredentialPayloadV1) {
+            if (credential.values.accessToken) delivered.proof = { accessToken: credential.values.accessToken,
+              providerAccountId: credential.values.providerAccountId ?? null,
+              credentialRevision: snapshot.credentialRevision };
+          },
+        },
+      },
+    });
+    return distribution.rematerializedTargets.length > 0 ? delivered.proof ?? null : null;
   }
 
   async enrichQualifiedConnectedAccountCredentialContext(input: Readonly<{
@@ -1888,6 +1994,7 @@ export class ConnectedServiceRefreshCoordinator {
   ): Promise<QualifiedConnectedAccountSpawnPreflightResult> {
     if (profile.status === 'needs_reauth') return { status: 'reconnect_required', reconnectCause: 'listed_needs_reauth' };
     if (profile.revisionSemantics !== 'revisioned') return { status: 'refresh_failed' };
+    if (profile.secretLocation === 'broker') return { status: 'ready', profile };
     let readyProfile = profile;
     // Qualified metadata drives the same coordinator-owned refresh window as
     // legacy spawn. Never reverse-project a device/OAuth mode into a V2 record.
@@ -3006,7 +3113,7 @@ export class ConnectedServiceRefreshCoordinator {
       api: this.params.api,
       credentials: this.params.credentials,
       binding,
-    }, signal);
+    }, signal, options.reason === 'runtime_auth_failure' || options.reason === 'provider_auth_bridge');
     if (!source) {
       return {
         status: 'credential_missing',
@@ -3358,6 +3465,9 @@ export class ConnectedServiceRefreshCoordinator {
 
   private async rematerializeTargetsForBindingDetailed(
     binding: BoundProfile, signal?: AbortSignal, targets = this.runtimeRegistry.listRefreshTargets(),
+    options?: Readonly<{
+      delivery?: BrokerConnectedAccountCredentialDelivery;
+    }>,
   ): Promise<RematerializedTargetsResult> {
     signal?.throwIfAborted();
     await this.assertAccountRuntimeCurrent(signal);
@@ -3400,16 +3510,22 @@ export class ConnectedServiceRefreshCoordinator {
         continue;
       }
       const targetBindings = this.resolveBoundProfiles(target);
+      // A Broker renewal has already read the exact revisioned snapshot. Skip a
+      // target whose canonical group binding moved before opening that snapshot.
+      const localBindings = options?.delivery?.refresh
+        ? targetBindings.filter(candidate => candidate.serviceId !== binding.serviceId || candidate.profileId !== binding.profileId)
+        : targetBindings;
+      if (options?.delivery?.refresh && localBindings.length === targetBindings.length) continue;
       const resolutions =
         await this.runCurrentAccountOperation(() => resolveConnectedServiceCredentialResolutions({ ...(signal ? { signal } : {}),
           credentials: this.params.credentials,
           api: this.params.api,
-          bindings: targetBindings,
+          bindings: localBindings,
           ...(this.params.qualifiedConnectedAccountRuntime
             ? { readCredential: this.params.qualifiedConnectedAccountRuntime.readCredential }
             : {}),
         }), true, signal);
-      const unfencedBinding = targetBindings.find((candidate) =>
+      const unfencedBinding = localBindings.find((candidate) =>
         resolutions.get(candidate.serviceId)?.revisionSemantics
           !== 'revisioned'
       );
@@ -3531,6 +3647,9 @@ export class ConnectedServiceRefreshCoordinator {
           allowNativeAccountState: this.params.allowNativeAccountState,
           accountPluginSettingsSource: this.params.accountPluginSettingsSource,
           connectedAccountsOwner: this.params.connectedAccountsOwner,
+          delivery: options?.delivery ?? (target.sessionId
+            ? readSessionBrokerCredentialDelivery(target.sessionId, target)
+            : target.delivery),
           isAccountRuntimeCurrent: this.params.isAccountRuntimeCurrent
             ? () => this.params.isAccountRuntimeCurrent!(signal) : undefined,
           connectedAccountMaterializationAuthority: {

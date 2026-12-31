@@ -7,6 +7,7 @@ import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/acti
 
 import type { BrokerHostedOperation, HostedBrokerContribution } from '@/app/deployments/privateBroker/privateBrokerJobs';
 import { openServerPluginWebSocket } from '@/app/net/openServerPluginWebSocket';
+import { createBrokerPersonalSessionCredential, type BrokerPersonalSessionCredentialRequest } from '@/app/deployments/privateBroker/privateBrokerPersonalSessionCredential';
 import { warn } from '@/utils/logging/log';
 import { redactServerLogValue } from '@/utils/logging/redactServerLogValue';
 import {
@@ -196,7 +197,18 @@ export function readHostedBrokerContributions(configured: readonly HostedBrokerC
         async readCredentialLifecycle({ ref, authenticationModeId }: CredentialMode) {
             if (!('service' in ref)) return;
             const { pluginId, localId } = ref.service;
-            const read = (plugin: BundledHostedBrokerContribution) => plugin.readCredentialLifecycle(localId, authenticationModeId);
+            const read = (plugin: BundledHostedBrokerContribution) => plugin.readCredentialLifecycle?.(localId, authenticationModeId);
+            const configured = plugins.get(pluginId);
+            if (configured) return read(configured);
+            const entry = readDeclaration(pluginId);
+            if (entry) return readBundled(pluginId, entry, read);
+        },
+        async readPersonalSessionCredential(input: BrokerPersonalSessionCredentialRequest) {
+            const { ref } = input.row.scope;
+            if (!('service' in ref)) return;
+            const { pluginId } = ref.service;
+            const read = ({ connectedAccounts }: BundledHostedBrokerContribution) =>
+                connectedAccounts && createBrokerPersonalSessionCredential(connectedAccounts, input);
             const configured = plugins.get(pluginId);
             if (configured) return read(configured);
             const entry = readDeclaration(pluginId);

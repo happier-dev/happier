@@ -1182,6 +1182,9 @@ importers:
       '@happier-dev/plugins-analytics-views':
         specifier: 0.0.0
         version: link:../../packages/plugins/analytics-views
+      '@happier-dev/plugins-antigravity':
+        specifier: 0.0.0
+        version: link:../../packages/plugins/antigravity
       '@happier-dev/plugins-channel-discord':
         specifier: 0.0.0
         version: link:../../packages/plugins/channel-discord
@@ -1197,6 +1200,12 @@ importers:
       '@happier-dev/plugins-channels':
         specifier: 0.0.0
         version: link:../../packages/plugins/channels
+      '@happier-dev/plugins-claude':
+        specifier: 0.0.0
+        version: link:../../packages/plugins/claude
+      '@happier-dev/plugins-codex':
+        specifier: 0.0.0
+        version: link:../../packages/plugins/codex
       '@happier-dev/plugins-cursor':
         specifier: 0.0.0
         version: link:../../packages/plugins/cursor

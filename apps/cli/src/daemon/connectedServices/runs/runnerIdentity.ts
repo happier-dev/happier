@@ -111,6 +111,7 @@ export function createExecutionRunConnectedServicesRunnerIdentityCapture(params:
         const credentials = requester?.bootstrap?.credentials;
         const workflowStart = credentials?.heldWorkflowRun?.birth ?? (foreign ? credentials?.pressedWorkflowRun : undefined);
         return Object.freeze({ identity: params, parentSessionId: null, lentAccountsOwnMachine: !foreign,
+          requesterAccountId: attribution?.accountId,
           ...(requester?.bootstrap ? { requesterSessionBootstrap: requester.bootstrap } : {}),
           ...(workflowStart ? { lentConnectedAccounts: createRunLentConnectedAccountsReader(workflowStart.signIns ?? { defaultsByAgentTargetKey: {}, accounts: [] }) }
             : requester && !requester.workflowRunId && (!requester.bootstrap || requester.bootstrap.settingsWithheld || requester.runSignIns?.teamConnectedAccount)
@@ -165,6 +166,7 @@ export function createExecutionRunConnectedServicesRunnerIdentityCapture(params:
           && processGenerationMatches(currentRunner.processStartTimeMs, runnerStartTimeMs)));
     };
     return Object.freeze({ identity: tracked, parentSessionId,
+      requesterAccountId: requesterAccountId ?? sessionAccountId,
       ...(!othersRun ? { teamCredentialBindings: tracked.spawnOptions?.teamCredentialBindings } : {}),
       lentAccountsOwnMachine: reviewSignIns || restrictedReview ? false : params.externalActionAccountId === undefined
         ? undefined

@@ -10,10 +10,11 @@ import {
 import { SharedSavedSecretMutationOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import {
-    HOME_BROKER_ENTRIES_PATH_V1, HOME_BROKER_WITHDRAW_ENTRY_PATH_V1,
+    BROKER_JOBS_PATH_V1, HOME_BROKER_ENTRIES_PATH_V1, HOME_BROKER_WITHDRAW_ENTRY_PATH_V1,
     SignedBrokerPressV1Schema, computeBrokerEntryDigestV1, createBrokerEntrySigningInputV1, readBrokerEntryHeaderV1,
 } from '@happier-dev/protocol/broker/brokerJobV1';
-import { HOME_BROKER_PERMISSIONS_PATH_V1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
+import { CLAUDE_OAUTH_TOKEN_URL, OPENAI_CODEX_OAUTH_PROFILE, computeConnectedAccountAccessTokenFingerprint } from '@happier-dev/plugin-sdk/connected-accounts';
+import { HOME_BROKER_PERMISSIONS_PATH_V1, HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import {
     TeamCredentialBrokerPermissionPreparationV1Schema,
     TeamCredentialBrokerPermissionReadV1Schema,
@@ -38,7 +39,9 @@ import {
 import {
     applyAcpConfigOptionIntentSessionMetadata, applyAcpSessionModeIntentSessionMetadata, applyModelIntentSessionMetadata,
 } from '@happier-dev/agents/session/state/metadataWriters';
-import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
+import { signMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { expect, it, onTestFinished, vi } from 'vitest';
@@ -52,6 +55,7 @@ import { registerHomeSessionInputPictureRoutes } from '@/app/api/routes/session/
 import { registerSessionListingRoutes } from '@/app/api/routes/session/registerSessionListingRoutes';
 import { registerSessionReadBatchRoute } from '@/app/api/routes/session/registerSessionReadBatchRoute';
 import { registerHomeBrokerRoutes } from '@/app/api/routes/deployments/registerHomeBrokerRoutes';
+import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
 import { sessionPendingRoutes } from '@/app/api/routes/session/pendingRoutes';
 import { sessionRoutes } from '@/app/api/routes/session/sessionRoutes';
 import { eventRouter } from '@/app/events/eventRouter';
@@ -67,6 +71,8 @@ import { registerTeamCredentialResourceRoutes } from '@/app/teams/credentials/re
 import { db } from '@/storage/db';
 import { inReadSnapshot } from '@/storage/inTx';
 import { decodeSessionMessageContentFromStorage } from '@/storage/sessionMessageContent';
+import { encrypt } from '../../../../../cli/src/api/encryption';
+import { createMachineTerminalTokenForTests } from '@/testkit/machineTerminal.testkit';
 import { storedPlainPrivateLabel } from '@/testkit/privateLabelFixture';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { createAccountTokenForTests, createLightSqliteHarness } from '@/testkit/lightSqliteHarness';
@@ -79,7 +85,7 @@ import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '../../../../../
 import { requestTriageNewSessionAuthoringV1 } from '../../../../../../packages/plugins/triage/src/sessions/newSessionAuthoring';
 import { createAccountEncryptionCurrentnessFixtureForCredentials } from '../../../../../ui/sources/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '../../../../../ui/sources/dev/testkit/harness/homeGovernanceHarness';
-import { configureConnectedServerSocketBoundary, restoreServerAccountForTest } from '../../../../../ui/sources/dev/testkit/harness/serverAccountConnectionHarness';
+import { configureConnectedServerSocketBoundary, restoreServerAccountForTest, settleInitialHomeReadsForTest } from '../../../../../ui/sources/dev/testkit/harness/serverAccountConnectionHarness';
 import { prepareInstalledBrokerEntry, prepareInstalledBrokerPress, prepareInstalledBrokerWithdrawal, signInstalledPrivateBrokerProof, withInstalledBrokerJobSigningSeed } from '../../../../../ui/sources/sync/ops/actions/actionAccountAutomationArming';
 import { prepareInstalledBrokerPermission } from '../../../../../ui/sources/sync/ops/actions/actionBrokerSchedulePermission';
 import { createBrokerTestDatabase } from './privateBroker.testFixture';
@@ -111,6 +117,15 @@ it('recovers Broker Cloud after failed immediate take-up by Send, Open, and Stop
 it.each(['plain', 'e2ee'] as const)('requires current Allow for a signed Broker Start and inactive Open (%s)', mode =>
     exerciseBrokerCloudSession(mode, { verifyAllow: true }));
 
+it.each(['available', 'leased'] as const)('handles Allow for a previously connected Codex sign-in (%s)', renewableAllow =>
+    exerciseBrokerCloudSession('e2ee', { renewableAllow }));
+
+it.each(['composer', 'trigger'] as const)('keeps the original Cursor subscription after Allow in the %s', cursorAllow =>
+    exerciseBrokerCloudSession('e2ee', { renewableAllow: 'available', cursorAllow }));
+
+it.each(['codex', 'claude'] as const)('delivers the App sign-in to an offline own computer and renews its native access (%s)', ownDelivery =>
+    exerciseBrokerCloudSession('e2ee', { renewableAllow: 'available', ownDelivery }));
+
 it('delivers signed pictures on Start and on a waiting Send', () =>
     exerciseBrokerCloudSession('e2ee', { pictures: true }));
 
@@ -135,8 +150,8 @@ it.each(firstDeliveryScenarios)('settles first-message delivery after %s', first
     exerciseBrokerCloudSession(firstDelivery.startsWith('lost_turn_start_before_receipt') ? 'plain' : 'e2ee', { pictures: true, firstDelivery }));
 
 async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: {
-    verifyAllow?: true; outageOnly?: true; pictures?: true; sessionChoice?: true | 'catalog_unavailable';
-    firstDelivery?: typeof firstDeliveryScenarios[number]; taskStart?: true;
+    verifyAllow?: true; renewableAllow?: 'available' | 'leased'; outageOnly?: true; pictures?: true; sessionChoice?: true | 'catalog_unavailable';
+    firstDelivery?: typeof firstDeliveryScenarios[number]; taskStart?: true; ownDelivery?: 'codex' | 'claude'; cursorAllow?: 'composer' | 'trigger';
 }, transcriptReplay?: 'full replay' | 'suffix only') {
     const outageOnly = options?.outageOnly === true;
     const uncertainChoiceText = 'Cursor received this message but its receipt was lost';
@@ -173,6 +188,45 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: {
             const token = await createAccountTokenForTests(accountId, { kind: 'account', authority: 'present_user', signIn: 'new' });
             const credentials = { token, ...(mode === 'e2ee' ? { secret: encodeBase64(secret, 'base64url') } : {}) };
             const authority = { homeId, accountId, isCurrent: () => true, credentials, encryptionMode: mode };
+            const ownInstallation = options?.ownDelivery ? await (async () => {
+                const ed25519 = deriveEd25519KeyPair(randomBytes(32));
+                const xwingSeed = Uint8Array.from(randomBytes(32));
+                const recipient = await createXWingDraft11Recipient(xwingSeed);
+                const machineId = randomUUID();
+                const installationId = randomUUID();
+                const binding = await signMachineInstallationBindingV1({
+                    payload: { v: 1, homeId, accountId, machineId, installationId,
+                        installationEd25519Pk: encodeBase64(ed25519.publicKey, 'base64url'),
+                        installationXWingPk: encodeBase64(recipient.publicKey, 'base64url') },
+                    recoverySecret: secret,
+                    accountMlDsa65Pk: encodeBase64(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(secret)), 'base64url'),
+                    randomBytes,
+                });
+                if (!binding) throw new Error('Expected the App to certify its computer');
+                const metadata = encodeBase64(encrypt(secret, 'legacy', { host: 'offline', platform: 'linux', happyCliVersion: '0.3.0', homeDir: '/home/fixture', happyHomeDir: '/home/fixture/.happier' }));
+                const daemonState = encodeBase64(encrypt(secret, 'legacy', { status: 'stopped' }));
+                await db.machine.create({ data: {
+                    id: machineId, accountId, active: false, metadata, daemonState, installationBinding: binding, installationId,
+                    installationPublicKey: decodeBase64(binding.installationEd25519Pk, 'base64url'),
+                    installationXWingPublicKey: recipient.publicKey,
+                } });
+                const swappedInstallationId = randomUUID();
+                const swappedMachineId = randomUUID();
+                const certified = await signMachineInstallationBindingV1({
+                    payload: { v: 1, homeId, accountId, installationId: swappedInstallationId, machineId: swappedMachineId,
+                        installationEd25519Pk: binding.installationEd25519Pk, installationXWingPk: binding.installationXWingPk },
+                    recoverySecret: secret,
+                    accountMlDsa65Pk: encodeBase64(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(secret)), 'base64url'),
+                    randomBytes,
+                });
+                if (!certified) throw new Error('Expected the App to certify its second computer');
+                await db.machine.create({ data: {
+                    id: swappedMachineId, accountId, active: false, metadata, daemonState, installationBinding: certified, installationId: swappedInstallationId,
+                    installationPublicKey: deriveEd25519KeyPair(randomBytes(32)).publicKey,
+                    installationXWingPublicKey: recipient.publicKey,
+                } });
+                return { ed25519, installationId, machineId, xwingSeed, swappedMachineId, swappedInstallationId };
+            })() : undefined;
             const homeOrigin = 'https://cloud-home.example.test';
             const ref = { service: { pluginId: 'happier.agent.cursor', localId: 'cursor-account' }, accountId: 'broker-cursor' };
             let selected = await prepareInstalledBrokerEntry(authority, {
@@ -234,6 +288,11 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: {
             let slowStartReached = false;
             const slowStartPrompt = 'Start with a slow Broker receipt';
             const withdrawnStartPrompt = 'Start before withdrawing its Broker credential';
+            const renewals: string[] = [];
+            const originalRefreshToken = randomUUID();
+            const providerRefreshToken = randomUUID();
+            const providerAccountId = randomUUID();
+            const organizationUuid = randomUUID();
             const brokerClock = new AsyncLocalStorage<number>();
             let brokerOffsetMs = 0;
             const foreignHomeId = randomUUID();
@@ -244,6 +303,17 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: {
                 resolveProviderAddresses: async () => ['1.1.1.1'],
                 async fetchProvider(target, init) {
                     const url = new URL(String(target));
+                    if (options?.ownDelivery && url.href === (options.ownDelivery === 'claude'
+                        ? CLAUDE_OAUTH_TOKEN_URL : OPENAI_CODEX_OAUTH_PROFILE.tokenUrl)) {
+                        const body = await new Response(init?.body).text();
+                        const refreshToken = options.ownDelivery === 'claude' ? JSON.parse(body).refresh_token
+                            : new URLSearchParams(body).get('refresh_token');
+                        expect(refreshToken === (renewals.length ? providerRefreshToken : originalRefreshToken)).toBe(true);
+                        const accessToken = randomUUID();
+                        renewals.push(accessToken);
+                        return Response.json({ access_token: accessToken, refresh_token: providerRefreshToken, expires_in: 3600,
+                            account: { uuid: providerAccountId }, organization: { uuid: organizationUuid } });
+                    }
                     expect(url.origin).toBe('https://api.cursor.com');
                     providerPaths.push(url.pathname);
                     expect(new Headers(init?.headers).get('authorization')).toBe(`Basic ${Buffer.from('cursor-private-boundary-key:').toString('base64')}`);
@@ -409,6 +479,7 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: {
             const publisher = startHomeCloudPublisherHost(app, createSessionPublisherPresence());
             const priorFetch = globalThis.fetch;
             let address = await broker.app.listen({ host: '127.0.0.1', port: 0 });
+            let brokerConnectionRefused = false;
             const disconnectStartedReply = new AbortController();
             let failedAttaches = 0;
             const traffic: Array<{ path: string; kind?: string; status: number; failure?: string }> = [];
@@ -428,6 +499,11 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: {
             const relay = vi.spyOn(globalThis, 'fetch').mockImplementation(async (target, init) => {
                 const url = new URL(String(target));
                 expect(url.origin).toBe(origin);
+                if (brokerConnectionRefused && url.pathname === BROKER_JOBS_PATH_V1) {
+                    throw new TypeError('Broker connection refused', {
+                        cause: Object.assign(new Error('TCP connection refused'), { code: 'ECONNREFUSED', syscall: 'connect' }),
+                    });
+                }
                 const request = url.pathname === BROKER_SESSIONS_PATH && typeof init?.body === 'string'
                     ? JSON.parse(init.body) : undefined;
                 const signal = request?.kind === 'start' && !disconnectStartedReply.signal.aborted
@@ -541,6 +617,10 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: {
             try {
                 registerExternalActionRoutes(app, { dispatch: async () => { throw new Error('Cloud must execute from its Home'); } });
                 registerHomeBrokerRoutes(app);
+                if (options?.renewableAllow) {
+                    machinesRoutes(app);
+                    registerSessionListingRoutes(app);
+                }
                 if (options?.pictures) registerHomeSessionInputPictureRoutes(app);
                 registerTeamCredentialResourceRoutes(app);
                 if (options?.firstDelivery) {
@@ -565,7 +645,8 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: {
                 let startRequests = 0;
                 let uploadRequests = 0;
                 const startPath = `/v1/actions/${SESSION_SPAWN_NEW_ACTION_ID_V1}`;
-                const installedBroker = (options?.firstDelivery || options?.taskStart) ? vi.spyOn(config, 'loadAppConfig').mockReturnValue({
+                const installedBroker = (options?.firstDelivery || options?.taskStart || options?.renewableAllow) ? vi.spyOn(config, 'loadAppConfig').mockReturnValue({
+                    ...config.loadAppConfig(),
                     happierCloudBrokerPin: { v: 1, homeId, homeOrigin, brokerId, proofLifetimeMs,
                         callbackUrl: origin + '/v1/broker/oauth/callback', appCallbackUrl: 'https://app.test/oauth/connected-account/callback',
                         wrappingKey: { keyId, publicKey: encodeBase64(publicKey, 'base64url') } },
@@ -587,7 +668,7 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: {
                                 failedAppModelReads += 1;
                                 return Response.json({ error: 'invalid_request', code: 'target_unavailable' }, { status: 409 });
                             }
-                            const sessionRoute = options?.sessionChoice && /^\/v[1-5]\/sessions(?:\/|$)/.test(url.pathname);
+                            const sessionRoute = (options?.sessionChoice || options?.renewableAllow) && /^\/v[1-5]\/sessions(?:\/|$)/.test(url.pathname);
                             const pictureRoute = options?.taskStart && options.pictures && url.pathname.startsWith('/v1/session-input-pictures');
                             if (pictureRoute && init?.method === 'POST') {
                                 uploadRequests++;
@@ -598,10 +679,13 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: {
                             }
                             if (url.pathname !== '/v4/connect/qualified/credential' && url.pathname !== sendPath && !sessionRoute && !modelListRoute
                                 && url.pathname !== HOME_BROKER_PERMISSIONS_PATH_V1
+                                && url.pathname !== HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1
                                 && !url.pathname.startsWith('/v1/teams/')
                                 && !url.pathname.startsWith('/v1/account/saved-secrets/resources')
                                 && !(options?.taskStart && url.pathname === startPath) && !pictureRoute
-                                && !(options?.firstDelivery && (url.pathname.startsWith('/v1/actions/') || url.pathname.startsWith('/v2/sessions/')))) return homes.request(input, init);
+                                && !(options?.firstDelivery && (url.pathname.startsWith('/v1/actions/') || url.pathname.startsWith('/v2/sessions/')))
+                                && !(options?.renewableAllow && (url.pathname.startsWith('/v1/actions/')
+                                    || url.pathname.startsWith('/v1/machines') || url.pathname === HOME_BROKER_ENTRIES_PATH_V1))) return homes.request(input, init);
                             if (url.pathname === sendPath && checkAppSelectionSignature) {
                                 checkAppSelectionSignature = false;
                                 const altered = JSON.parse(String(init?.body));
@@ -687,14 +771,225 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: {
                         await store.close();
                     }
                     selected = { signedEntry, entryDigest, enrollment: { ...signedEntry, sealedSecret } };
-                } else if (!options?.firstDelivery && !options?.taskStart) {
+                } else if (!options?.firstDelivery && !options?.taskStart && !options?.renewableAllow) {
                     const enrolled = await app.inject({ method: 'POST', url: HOME_BROKER_ENTRIES_PATH_V1, headers, payload: selected.enrollment });
                     expect(enrolled.statusCode, enrolled.body).toBe(201);
                 }
                 const { entry } = selected.enrollment;
                 device = await restoreDevice(credentials);
+                if (options?.renewableAllow) await settleInitialHomeReadsForTest();
                 const firstApp = await captureLazyActionAccountContext(device.serverId);
                 const persistence = createUiConnectedAccountCredentialPersistence(firstApp);
+                if (options?.renewableAllow) {
+                    const [{ act, renderHook }, { useHomeCloudConsent }, { CLAUDE_CONNECTED_ACCOUNT_SERVICE, OPENAI_CODEX_CONNECTED_ACCOUNT_SERVICE }] = await Promise.all([
+                        import('../../../../../ui/sources/dev/testkit/hooks/renderHook'),
+                        import('../../../../../ui/sources/components/settings/connectedServices/account/useHomeCloudConsent'),
+                        import('@happier-dev/plugin-sdk/connected-accounts'),
+                    ]);
+                    const account = {
+                        service: options.cursorAllow ? { pluginId: 'happier.agent.cursor', localId: 'cursor-account' }
+                            : options.ownDelivery === 'claude' ? CLAUDE_CONNECTED_ACCOUNT_SERVICE : OPENAI_CODEX_CONNECTED_ACCOUNT_SERVICE,
+                        accountId: randomUUID(),
+                    };
+                    const oldCredential = await persistence.mutateCredential({
+                        ref: account, authenticationModeId: options.cursorAllow ? 'subscription' : 'oauth', expectedCredentialRevision: null,
+                        content: await persistence.content.seal('credential', 'e2ee', {
+                            v: 1, values: { accessToken: randomUUID(), refreshToken: originalRefreshToken,
+                                idToken: randomUUID(), providerAccountId, organizationUuid,
+                                expiresAtMs: String(Date.now() + (options.ownDelivery ? -1_000 : 60_000)) },
+                        }),
+                        metadata: { kind: 'oauth' }, savedSecretResourceIds: [], directExportContract: null,
+                    });
+                    if (options.renewableAllow === 'leased') {
+                        const { acquireQualifiedConnectedServiceRefreshLease } = await import('@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository');
+                        expect(await acquireQualifiedConnectedServiceRefreshLease({ accountId, ref: account,
+                            expectedCredentialRevision: oldCredential.credentialRevision, ownerId: randomUUID(), ttlMs: 120_000,
+                        })).toMatchObject({ status: 'resolved', acquired: true });
+                    }
+                    const scope = firstApp.accountLifetime.scope;
+                    try {
+                        if (options.cursorAllow === 'trigger') {
+                            const before = await persistence.readCredential(account);
+                            expect(before?.credentialRevision).toBe(oldCredential.credentialRevision);
+                            const { useHeldWorkflowSignIns } = await import('../../../../../ui/sources/components/workflows/triggers/useHeldWorkflowSignIns');
+                            const steps = JSON.stringify([{ name: 'Cursor step', connectedServices: {
+                                v: 2, bindingsByServiceId: { 'happier.agent.cursor/cursor-account': {
+                                    source: 'connected', selection: 'profile', profileId: account.accountId,
+                                } },
+                            } }]);
+                            const trigger = await renderHook(() => useHeldWorkflowSignIns(scope, steps, null));
+                            try {
+                                await vi.waitFor(() => expect(trigger.getCurrent().ask).toBeTruthy());
+                                await act(async () => { trigger.getCurrent().ask?.allow(); });
+                                await vi.waitFor(() => expect(trigger.getCurrent().ask?.pending ?? false).toBe(false));
+                            } finally {
+                                await trigger.unmount();
+                            }
+                            expect(await persistence.readCredential(account)).toEqual(before);
+                            expect(await persistence.readBrokerCredentialSnapshot(account)).toBeNull();
+                            return;
+                        }
+                        const hook = await renderHook(() => useHomeCloudConsent(scope, account, 'start', oldCredential.credentialRevision));
+                        try {
+                            await vi.waitFor(() => expect(hook.getCurrent().canGrant).toBe(true));
+                            let allowed: boolean | undefined;
+                            await act(async () => { allowed = await hook.getCurrent().change('grant'); });
+                            if (options.cursorAllow || options.renewableAllow === 'leased') {
+                                expect(allowed).not.toBe(true);
+                                expect(await persistence.readCredential(account)).toMatchObject({ credentialRevision: oldCredential.credentialRevision });
+                                expect(await persistence.readBrokerCredentialSnapshot(account)).toBeNull();
+                            } else {
+                                expect(allowed, 'Allow must transfer the Happier-managed sign-in').toBe(true);
+                                const row = await persistence.readBrokerCredentialSnapshot(account);
+                                expect(row?.credentialRevision).toBeDefined();
+                                expect(row?.credentialRevision).not.toBe(oldCredential.credentialRevision);
+                                await vi.waitFor(() => expect(hook.getCurrent().snapshot?.ready).toBe(true));
+                                if (ownInstallation && row) {
+                                    const pointer = await persistence.openBrokerCredential(row);
+                                    expect(pointer?.machinePermissions).toEqual([{ installationId: ownInstallation.installationId, receiptPublicKey: expect.any(String),
+                                        permission: { permissionId: expect.any(String), permissionDigest: expect.any(String) } }]);
+                                    const [{ createOwnMachineBrokerCredentialOpener }, { runWithServerHttpBaseUrl },
+                                        { readQualifiedConnectedAccountCredentialV4 }, { createAdmittedPluginRuntimeFixture },
+                                        { createQualifiedConnectedAccountEstablishedRuntimeOwner }] = await Promise.all([
+                                        import('../../../../../cli/src/daemon/connectedServices/brokerMachineCredential'),
+                                        import('../../../../../cli/src/api/client/serverHttpBaseUrl'),
+                                        import('../../../../../cli/src/api/client/qualifiedConnectedAccountApi'),
+                                        import('../../../../../cli/src/plugins/testkit/admittedRuntime'),
+                                        import('../../../../../cli/src/daemon/connectedServices/qualifiedConnectedAccountEstablishedRuntimeOwner'),
+                                    ]);
+                                    const terminalToken = await createMachineTerminalTokenForTests({ accountId, machineId: ownInstallation.machineId });
+                                    const terminalCredentials = { token: terminalToken, encryption: { type: 'legacy' as const, secret } };
+                                    const serverUrl = await app.listen({ host: '127.0.0.1', port: 0 });
+                                    const identity = {
+                                        version: 1 as const, installationId: ownInstallation.installationId, createdAt: Date.now(),
+                                        publicKey: encodeBase64(ownInstallation.ed25519.publicKey, 'base64url'),
+                                        privateKey: encodeBase64(ownInstallation.ed25519.secretKey, 'base64url'),
+                                    };
+                                    const openerOptions = { credentials: terminalCredentials, readServerHttpBaseUrl: () => serverUrl,
+                                        readInstallationSeed: async () => ownInstallation.xwingSeed.slice() };
+                                    const open = createOwnMachineBrokerCredentialOpener({ ...openerOptions,
+                                        readInstallation: async () => ({ machineId: ownInstallation.machineId, identity }),
+                                    });
+                                    const delivery = { requesterAccountId: accountId, sessionId: randomUUID() };
+                                    await runWithServerHttpBaseUrl(serverUrl, async () => {
+                                        const readSnapshot = () => readQualifiedConnectedAccountCredentialV4({ token: terminalToken, ref: account,
+                                            requestPurpose: 'connected-accounts:purpose-binding' });
+                                        const beforeRestore = await readSnapshot();
+                                        if (!beforeRestore) throw new Error('Expected the daemon to read the transferred credential');
+                                        expect(beforeRestore.credentialRevision).toBe(row.credentialRevision);
+                                        const oldPermission = pointer.machinePermissions?.[0]?.permission.permissionId;
+                                        if (!oldPermission) throw new Error('Expected an enrolled permission before restore');
+                                        // The Broker was restored without this permission; the sealed Account row survived.
+                                        await storage.database.query('DELETE FROM broker_credential_binding WHERE resource_id = $1',
+                                            [`permission:${oldPermission}`]);
+                                        await expect(open({ snapshot: beforeRestore, delivery, accountMode: 'e2ee' }))
+                                            .rejects.toMatchObject({ code: 'broker_machine_credential_permission_denied' });
+                                        const { createUiConnectedAccountBroker } = await import('../../../../../ui/sources/sync/ops/connectedAccounts/connectedAccountBroker');
+                                        const appBroker = createUiConnectedAccountBroker(firstApp);
+                                        if (!appBroker) throw new Error('Expected the App to reach the Broker');
+                                        await appBroker.computerPermissions.allowExisting(account);
+                                        const repairedRow = await persistence.readBrokerCredentialSnapshot(account);
+                                        if (!repairedRow) throw new Error('Expected the App to save the renewed permission');
+                                        const repaired = await persistence.openBrokerCredential(repairedRow);
+                                        expect(repaired?.machinePermissions).toEqual([
+                                            expect.objectContaining({ installationId: ownInstallation.installationId }),
+                                            pointer?.machinePermissions?.[0],
+                                        ]);
+                                        expect(repaired?.machinePermissions?.[0]?.permission.permissionId).not.toBe(oldPermission);
+                                        const snapshot = await readSnapshot();
+                                        if (!snapshot) throw new Error('Expected the daemon to read the repaired credential');
+                                        expect(snapshot.credentialRevision).not.toBe(beforeRestore.credentialRevision);
+                                        const opened = { snapshot, delivery, accountMode: 'e2ee' as const };
+                                        const swappedOpener = createOwnMachineBrokerCredentialOpener({ ...openerOptions,
+                                            readInstallation: async () => ({ machineId: ownInstallation.swappedMachineId,
+                                                identity: { ...identity, installationId: ownInstallation.swappedInstallationId } }),
+                                        });
+                                        await expect(swappedOpener(opened)).rejects.toMatchObject({ code: 'broker_machine_credential_permission_denied' });
+                                        await expect(open({ ...opened, delivery: { ...delivery, requesterAccountId: randomUUID() } }))
+                                            .rejects.toMatchObject({ code: 'broker_machine_credential_permission_denied' });
+                                        expect(renewals).toHaveLength(0);
+                                        const runtime = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: [account.service.pluginId] } });
+                                        try {
+                                            const owner = createQualifiedConnectedAccountEstablishedRuntimeOwner({
+                                                reloadController: runtime.controller, credentials: terminalCredentials,
+                                                getAccountEncryptionMode: async () => 'e2ee',
+                                                openBrokerCredential: open,
+                                                configuration: { read: async () => null, secrets: {
+                                                    admit: async () => undefined, has: async () => false,
+                                                    read: async () => { throw new Error('Access-only credential has no Home secret refs'); },
+                                                } },
+                                            });
+                                            const claude = options.ownDelivery === 'claude';
+                                            const fileId = claude ? '.credentials.json' : 'auth.json';
+                                            async function readNativeAccess(targetAccount = account, local = false): Promise<string> {
+                                                const receipt = await owner.invokeWithReceipt({ account: targetAccount,
+                                                    operation: { kind: 'materialize', request: { kind: 'files', fileIds: [fileId] } },
+                                                    ...(local ? {} : { delivery }),
+                                                });
+                                                if (receipt.result.kind !== 'files') throw new Error('Expected a native credential file');
+                                                const native = JSON.parse(new TextDecoder().decode(receipt.result.files[fileId]));
+                                                if (claude) {
+                                                    if (!local) expect(native.claudeAiOauth).not.toHaveProperty('refreshToken');
+                                                    return native.claudeAiOauth.accessToken;
+                                                }
+                                                if (!local) expect(native.tokens.refresh_token).toBe('');
+                                                return native.tokens.access_token;
+                                            }
+                                            const starting = await Promise.all([readNativeAccess(), readNativeAccess()]);
+                                            expect(renewals).toHaveLength(1);
+                                            expect(starting.every(token => token === renewals[0])).toBe(true);
+                                            const fingerprint = computeConnectedAccountAccessTokenFingerprint(renewals[0]);
+                                            if (!fingerprint) throw new Error('Expected an access-token fingerprint');
+                                            const nextRequest = { ...opened, delivery: { ...delivery, refresh: { attemptId: randomUUID(), refusedAccessTokenFingerprint: fingerprint } } };
+                                            const refreshed = await open(nextRequest);
+                                            const replay = await open(nextRequest);
+                                            expect(replay.values.accessToken === refreshed.values.accessToken).toBe(true);
+                                            expect(renewals).toHaveLength(2);
+                                            expect((await readNativeAccess()) === renewals[1]).toBe(true);
+                                            brokerConnectionRefused = true;
+                                            try {
+                                                await expect(open(opened)).rejects.toMatchObject({ code: 'server_unreachable' });
+                                            } finally {
+                                                brokerConnectionRefused = false;
+                                            }
+                                            expect(renewals).toHaveLength(2);
+
+                                            const localAccount = { ...account, accountId: randomUUID() };
+                                            const localAccess = randomUUID();
+                                            await persistence.mutateCredential({
+                                                ref: localAccount, authenticationModeId: 'oauth', expectedCredentialRevision: null,
+                                                content: await persistence.content.seal('credential', 'e2ee', {
+                                                    v: 1, values: { accessToken: localAccess, refreshToken: randomUUID(),
+                                                        idToken: randomUUID(), providerAccountId, organizationUuid,
+                                                        expiresAtMs: String(Date.now() + 60_000) },
+                                                }),
+                                                metadata: { kind: 'oauth' }, savedSecretResourceIds: [], directExportContract: null,
+                                            });
+                                            const localHome = createAuthenticatedTestApp({ authentication: 'real' });
+                                            registerQualifiedConnectedAccountCredentialRoutesV4(localHome);
+                                            try {
+                                                const localHomeUrl = await localHome.listen({ host: '127.0.0.1', port: 0 });
+                                                expect(await runWithServerHttpBaseUrl(localHomeUrl, () => readNativeAccess(localAccount, true)) === localAccess)
+                                                    .toBe(true);
+                                            } finally {
+                                                await localHome.close();
+                                            }
+                                            expect(renewals).toHaveLength(2);
+                                        } finally {
+                                            await runtime.dispose();
+                                        }
+                                    });
+                                }
+                            }
+                            expect(providerPaths).toHaveLength(0);
+                        } finally {
+                            await hook.unmount();
+                        }
+                    } finally {
+                        firstApp.dispose();
+                    }
+                    return;
+                }
                 // This manually enrolled test key has no OAuth completion.
                 const credentialContent = { v: 1, signedEntry: selected.signedEntry, entryDigest: selected.entryDigest,
                     ...(options?.sessionChoice || options?.firstDelivery || options?.taskStart ? { completion: { accountId: options?.sessionChoice ? ref.accountId : null, displayName: null } } : {}),

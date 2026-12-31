@@ -8,6 +8,7 @@ import { DeploymentIdentifierV1Schema, DeploymentTimestampV1Schema } from '../de
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { decodeCanonicalBase64UrlFixedLength } from '../machines/peer/mediation/strictBase64Url.js';
+import { MachineInstallationBindingV1Schema } from '../machines/identity/installationKeySchemas.js';
 import { TeamIdSchema } from '../teams/membership.js';
 import { HOSTED_DATA_VIEW_DELIVER_ACTION_ID_V1 } from '../dataViews/hostedDataViewActionIdsV1.js';
 import { BrokerDataViewDeliveryInputV1Schema } from '../dataViews/brokerDataViewDeliveryPinV1.js';
@@ -61,6 +62,12 @@ const personSubject = () => z.strictObject({
     signingPublicKey: BrokerPermissionPublicKeyV1Schema,
 });
 
+const machineSubject = () => z.strictObject({
+    kind: z.literal('machine'),
+    binding: MachineInstallationBindingV1Schema,
+});
+
+export type BrokerMachinePermissionSubjectV1 = z.output<ReturnType<typeof machineSubject>>;
 export type BrokerScheduledPermissionSubjectV1 = z.output<ReturnType<typeof scheduledSubject>>;
 export type BrokerPersonPermissionSubjectV1 = z.output<ReturnType<typeof personSubject>>;
 
@@ -108,18 +115,27 @@ const personPermission = () => z.strictObject({
     computerStart: z.optional(z.literal(true)),
 });
 
-const validPermission = (permission: z.output<ReturnType<typeof scheduledPermission> | ReturnType<typeof personPermission>>) =>
+const machinePermission = () => z.strictObject({
+    ...permissionFields(),
+    subject: machineSubject(),
+    replaces: z.optional(z.never()),
+    entries: BrokerPressV1Schema.shape.entries.check(z.maxLength(1)),
+});
+
+const validPermission = (permission: z.output<ReturnType<typeof scheduledPermission> | ReturnType<typeof personPermission> | ReturnType<typeof machinePermission>>) =>
     permission.issuedAt <= permission.startsAt
     && (!('endsAt' in permission) || (permission.startsAt < permission.endsAt
         && (!permission.withdrawsPredecessor || permission.replaces !== undefined)
         && (permission.entries.length === 0) === (permission.privateAnalytics !== undefined)
         && (!permission.privateAnalytics || (!permission.computer
             && permission.actions.length === 1 && permission.actions[0]?.actionId === HOSTED_DATA_VIEW_DELIVER_ACTION_ID_V1))))
+    && (permission.subject.kind !== 'machine' || (permission.subject.binding.accountId === permission.ownerAccountId
+        && permission.subject.binding.homeId === permission.homeId))
     && permission.permissionId !== permission.replaces?.permissionId
     && permission.withdrawalPublicKey !== permission.receiptPublicKey;
 
 export const BrokerPermissionV1Schema = lazyZodSchema(() =>
-    z.union([scheduledPermission(), personPermission()]).check(z.refine(validPermission)));
+    z.union([scheduledPermission(), personPermission(), machinePermission()]).check(z.refine(validPermission)));
 export type BrokerPermissionV1 = z.output<typeof BrokerPermissionV1Schema>;
 
 export const BrokerEventPermissionV1Schema = lazyZodSchema(() => z.strictObject({
@@ -146,6 +162,11 @@ export const BrokerEventPermissionV1Schema = lazyZodSchema(() => z.strictObject(
     entries.some(entry => entry.entryDigest === subject.verifierEntryDigest))));
 export type BrokerEventPermissionV1 = z.output<typeof BrokerEventPermissionV1Schema>;
 export type BrokerStandingPermissionV1 = BrokerPermissionV1 | BrokerEventPermissionV1;
+
+export function isBrokerMachinePermissionV1(permission: BrokerStandingPermissionV1): permission is
+    Extract<BrokerPermissionV1, { subject: BrokerMachinePermissionSubjectV1 }> {
+    return permission.subject.kind === 'machine';
+}
 
 export function isBrokerEventPermissionV1(permission: BrokerStandingPermissionV1): permission is BrokerEventPermissionV1 {
     return permission.subject.kind === 'event';
@@ -184,8 +205,15 @@ export const BrokerScopedPermissionV1Schema = lazyZodSchema(() => z.extend(Broke
 }));
 export type BrokerScopedPermissionV1 = z.output<typeof BrokerScopedPermissionV1Schema>;
 
+export const BrokerMachinePermissionBatchV1Schema = lazyZodSchema(() => z.strictObject({
+    machinePermissions: z.array(BrokerPermissionEnrollmentV1Schema).check(z.minLength(1), z.refine(enrollments =>
+        enrollments.every(({ permission }) => isBrokerMachinePermissionV1(permission))
+        && new Set(enrollments.map(({ permission }) => permission.permissionId)).size === enrollments.length)),
+}));
+
 export const BrokerPermissionAdmissionV1Schema = lazyZodSchema(() => z.union([
     BrokerPermissionEnrollmentV1Schema,
+    BrokerMachinePermissionBatchV1Schema,
     z.strictObject({ scopedPermission: BrokerScopedPermissionV1Schema, signature: signature() }),
 ]));
 
@@ -199,6 +227,12 @@ export const BrokerPersonPermissionBatchResultV1Schema = lazyZodSchema(() => z.s
         z.strictObject({ status: z.literal(403), body: ActionExecuteFailureSchema }),
     ])),
 }));
+
+export const BrokerMachinePermissionBatchSuccessV1Schema = lazyZodSchema(() => z.strictObject({
+    ok: z.literal(true),
+    permissions: z.array(BrokerPermissionRefV1Schema).check(z.minLength(1)),
+}));
+
 
 export const BrokerPermissionWithdrawalV1Schema = lazyZodSchema(() => z.extend(scope(), {
     ...BrokerPermissionRefV1Schema.shape,

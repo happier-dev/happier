@@ -918,6 +918,7 @@ export class ConnectedServiceRuntimeRegistry {
       ...(patch.agentLaunchMaterials.memberIdentity ? { memberIdentity: patch.agentLaunchMaterials.memberIdentity } : {}) }
       : patch.agentLaunchTarget ?? (previous?.agentId === agentId && previous.materializationKey === materializationKey
         ? previous.agentLaunchTarget : undefined);
+    const delivery = patch.delivery ?? previous?.delivery;
     const base = {
       pid,
       agentId,
@@ -932,6 +933,7 @@ export class ConnectedServiceRuntimeRegistry {
       connectedServiceMaterializationIdentityV1,
       sessionDirectory,
       ...(requesterWorkAttributionV1 ? { requesterWorkAttributionV1 } : {}),
+      ...(delivery ? { delivery } : {}),
       ...(patch.exactPurposeBindingSubjectId ?? previous?.exactPurposeBindingSubjectId
         ? { exactPurposeBindingSubjectId: patch.exactPurposeBindingSubjectId ?? previous?.exactPurposeBindingSubjectId }
         : {}),

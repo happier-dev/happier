@@ -52,6 +52,7 @@ export type ConnectedServiceRuntimeTargetInput = Readonly<{
   exactPurposeBindingSubjectId?: string;
   /** Nonsecret ownership retained from the admitted host producer, never wire authority. */
   requesterWorkAttributionV1?: RequesterWorkAttributionV1;
+  delivery?: Omit<import('@happier-dev/cli-common/connectedAccounts').BrokerConnectedAccountCredentialDelivery, 'refresh'>;
 }>;
 
 export type ConnectedServiceRuntimeTargetUpdate = ConnectedServiceRuntimeTargetInput;
@@ -72,6 +73,7 @@ export type ConnectedServiceRuntimeTarget = Readonly<{
   sessionDirectory: string | null;
   exactPurposeBindingSubjectId?: string;
   requesterWorkAttributionV1?: RequesterWorkAttributionV1;
+  delivery?: Omit<import('@happier-dev/cli-common/connectedAccounts').BrokerConnectedAccountCredentialDelivery, 'refresh'>;
   boundProfiles: ReadonlyArray<ConnectedServiceRuntimeBoundProfile>;
   activeBindings: ReadonlyArray<ConnectedServiceRuntimeBindingIdentity>;
   runtimeIdentityKey: string;

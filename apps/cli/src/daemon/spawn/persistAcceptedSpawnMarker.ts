@@ -91,6 +91,8 @@ export async function persistAcceptedSpawnMarker(params: Readonly<{
       })
     : undefined;
 
+  const requesterWorkAttributionV1 = trackedSession.requesterWorkAttributionV1
+    ?? trackedSession.spawnOptions.requesterWorkAttributionV1;
   const marker: Parameters<typeof writeSessionMarker>[0] = {
     trackingKey: trackedSession.trackingKey,
     pid: processPid,
@@ -114,8 +116,9 @@ export async function persistAcceptedSpawnMarker(params: Readonly<{
       ? { materializedStateObservationBinding: trackedSession.materializedStateObservationBinding }
       : {}),
     ...(trackedSession.commandSecretCustody ? { commandSecretCustody: trackedSession.commandSecretCustody } : {}),
-    ...(trackedSession.spawnOptions.requesterWorkAttributionV1
-      ? { requesterWorkAttributionV1: trackedSession.spawnOptions.requesterWorkAttributionV1 } : {}),
+    ...(requesterWorkAttributionV1 ? { requesterWorkAttributionV1 } : {}),
+    ...(trackedSession.connectedAccountDelivery?.requesterAccountId === null
+      ? { brokerConnectedAccountDeliveryWithheld: true } : {}),
     ...(trackedSession.scopedSessionRequester ? { scopedSessionRequester: trackedSession.scopedSessionRequester } : {}),
     ...(trackedSession.agentRuntimeDaemonServiceAuthorityFilePath
       ? {

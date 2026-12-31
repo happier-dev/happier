@@ -77,6 +77,8 @@ export async function prepareDaemonSpawnLifecycle(input: Readonly<{
     respawnEnvironmentOwner?: Parameters<typeof persistAcceptedSpawnMarker>[0]['respawnEnvironmentOwner'];
     explicitLaunchEnvironment?: Record<string, string>;
     requesterSessionRuntimeContext?: RequesterSessionRuntimeContext;
+    requesterWorkAttributionV1?: TrackedSession['requesterWorkAttributionV1'];
+    delivery?: TrackedSession['connectedAccountDelivery'];
     projectSetupOperation?: SpawnSessionOptions['projectSetupOperation'];
 }>): Promise<Readonly<{
     extraEnvForChildWithMessage: Record<string, string>;
@@ -171,15 +173,17 @@ export async function prepareDaemonSpawnLifecycle(input: Readonly<{
                     : {}),
             }),
         registerConnectedServiceRuntimeTarget: (target) => {
-            input.connectedServiceRuntimeRegistry.registerTarget({ ...target,
-                ...(input.requesterSessionRuntimeContext ? {
-                    requesterWorkAttributionV1: input.requesterSessionRuntimeContext.bootstrap.attribution,
-                } : {}),
-            });
+            const requesterWorkAttributionV1 = input.requesterSessionRuntimeContext?.bootstrap.attribution
+                ?? input.requesterWorkAttributionV1;
+            input.connectedServiceRuntimeRegistry.registerTarget({ ...target, requesterWorkAttributionV1, delivery: input.delivery });
         },
         getSpawnResourceCleanupOnExit: input.getSpawnResourceCleanupOnExit,
         onSpawnResourceCleanupArmed: input.onSpawnResourceCleanupArmed,
-        onTrackedSessionRegistered: input.onTrackedSessionRegistered,
+        onTrackedSessionRegistered: (trackedSession) => {
+            trackedSession.requesterWorkAttributionV1 = input.requesterSessionRuntimeContext?.bootstrap.attribution
+                ?? input.requesterWorkAttributionV1;
+            input.onTrackedSessionRegistered?.(trackedSession);
+        },
         projectSetupOperation: input.projectSetupOperation,
         spawnResourceCleanupByKey: input.spawnResourceCleanupByKey,
         getSessionAttachCleanup: () => sessionAttachCleanup,

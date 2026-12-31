@@ -3,17 +3,26 @@ import { archiveTeamGroupForActorInTx } from '@/app/teams/groups/groupService';
 import { inTx } from '@/storage/inTx';
 import { archiveTeamInTx, restoreTeamInTx } from '@/app/teams/lifecycle';
 import { homeDomainActionPathForMethod } from '@/app/api/routes/actions/homeDomainActionRoute';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { Client } from 'pg';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { expect, it, vi } from 'vitest';
 import { z } from 'zod/mini';
 
+import { BrokerMachineCredentialSuccessV1Schema, createBrokerMachineCredentialSealContextV1 } from '@happier-dev/protocol/broker/brokerMachineCredentialV1';
+import { openXWingBoxV1WithPortableKem } from '@happier-dev/protocol/crypto/xWingBoxV1';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
-import { BROKER_JOBS_PATH_V1, HOME_BROKER_ENTRIES_PATH_V1, HOME_BROKER_JOBS_PATH_V1, BrokerJobSuccessV1Schema } from '@happier-dev/protocol/broker/brokerJobV1';
+import { BROKER_JOBS_PATH_V1, HOME_BROKER_ENTRIES_PATH_V1, HOME_BROKER_JOBS_PATH_V1, BrokerJobSuccessV1Schema, readBrokerEntryHeaderV1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import {
     BrokerPermissionEnrollmentSuccessV1Schema, createBrokerPersonPressSigningInputV1, HOME_BROKER_PERMISSIONS_PATH_V1,
 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { deriveEd25519KeyPair, signEd25519Message } from '@happier-dev/protocol/crypto/ed25519';
+import {
+    createPluginInstallationManifestPublisherSigningInputV1,
+    stringifyPluginInstallationManifestCanonicalJsonV1,
+} from '@happier-dev/protocol/plugins/installations/manifests';
+import { signMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
@@ -68,10 +77,15 @@ const { prepareInstalledBrokerPermission } = appPermission;
 import { createBrokerTestDatabase } from './privateBroker.testFixture';
 import { defineBrokerHostedOperation } from './privateBrokerJobs';
 import { createPrivateDeploymentBroker } from './privateDeploymentBroker';
+import { connectPrivateBrokerStore } from './privateBrokerStore';
 
 const encode = (value: Uint8Array) => encodeBase64(value, 'base64url');
 
-it('refuses another key for an enrolled Team member without the predecessor, and accepts an explicit replacement', async () => {
+it('enrolls only an installation certified by the entry owner', () => exercisePermissions(true));
+it('refuses another key for an enrolled Team member without the predecessor, and accepts an explicit replacement',
+    () => exercisePermissions(false));
+
+async function exercisePermissions(machine: boolean) {
     const brokerOrigin = 'https://broker.example.test';
     const submitToken = encode(randomBytes(32));
     const home = await createLightSqliteHarness({
@@ -119,7 +133,15 @@ it('refuses another key for an enrolled Team member without the predecessor, and
             const keyId = 'team-wrapping-key';
             const { publicKey, secretKey: privateKey } = await createXWingDraft11Recipient(randomBytes(32));
             const wrappingKey = { keyId, publicKey: encode(publicKey) };
-            const fetchProvider = vi.fn<typeof fetch>(async () => Response.json({ id: 'private-provider-result' }));
+            const fetchProvider = vi.fn<typeof fetch>(async (url, init) => {
+                if (machine) {
+                    expect(new URL(String(url)).pathname).toBe('/oauth/token');
+                    const body = init?.body instanceof Uint8Array ? new TextDecoder().decode(init.body) : String(init?.body);
+                    expect(new URLSearchParams(body).get('refresh_token') === 'broker-refresh-fixture').toBe(true);
+                    return Response.json({ access_token: 'broker-renewed-access', refresh_token: 'broker-renewed-refresh', expires_in: 3600 });
+                }
+                return Response.json({ id: 'private-provider-result' });
+            });
             const requesters: object[] = [];
             const broker = await createPrivateDeploymentBroker({
                 databaseUrl: storage.url, resolveProviderAddresses: async () => ['93.184.216.34'], key: { keyId, publicKey, privateKey }, brokerId, proofLifetimeMs: 55_000,
@@ -216,6 +238,149 @@ it('refuses another key for an enrolled Team member without the predecessor, and
                     expect(BrokerPermissionEnrollmentSuccessV1Schema.parse(response.json()))
                         .toEqual({ ok: true, ...candidate.ref });
                 };
+
+                if (machine) {
+                    const installation = deriveEd25519KeyPair(randomBytes(32));
+                    const installationEd25519Pk = encode(installation.publicKey);
+                    const recipient = await createXWingDraft11Recipient(randomBytes(32));
+                    const installationXWingPk = encode(recipient.publicKey);
+                    async function certifyInstallation(account: typeof sharer, accountId: string) {
+                        const binding = await signMachineInstallationBindingV1({
+                            payload: { v: 1, homeId, accountId, machineId: randomUUID(), installationId: randomUUID(),
+                                installationEd25519Pk, installationXWingPk },
+                            accountMlDsa65Pk: account.publicKey, recoverySecret: account.secret, randomBytes,
+                        });
+                        if (!binding) throw new Error('Expected the Account to certify the machine');
+                        return binding;
+                    }
+                    async function prepareMachinePermission(binding: Awaited<ReturnType<typeof certifyInstallation>>, entry = selected) {
+                        const input = {
+                            brokerId, wrappingKey, entries: [entry],
+                            subject: { kind: 'machine', binding },
+                        } as const;
+                        const permission = await prepareInstalledBrokerPermission(authority, input);
+                        expect(Boolean(permission), 'the installed Account can prepare an exact machine permission').toBe(true);
+                        return permission!;
+                    }
+                    const installed = await prepareMachinePermission(await certifyInstallation(sharer, sharer.id));
+                    await expectEnrolled(installed);
+                    const forgedMachine = await prepareMachinePermission(await certifyInstallation(intruder, sharer.id));
+                    const other = await prepareMachinePermission(await certifyInstallation(sharer, sharer.id));
+                    const enrollBatch = (...candidates: ReadonlyArray<typeof installed>) => post(
+                        HOME_BROKER_PERMISSIONS_PATH_V1, { machinePermissions: candidates.map(candidate => candidate.enrollment) },
+                    );
+                    const mixed = await enrollBatch(other, forgedMachine);
+                    expect(mixed.statusCode).toBe(403);
+                    expect(mixed.json()).toMatchObject({ errorCode: 'broker_signer_unavailable' });
+                    await expectEnrolled(other);
+
+                    const further = await Promise.all(Array.from({ length: 22 }, async () =>
+                        prepareMachinePermission(await certifyInstallation(sharer, sharer.id))));
+                    const small = further.slice(0, 2);
+                    const batch = further.slice(2);
+                    const queries = vi.spyOn(Client.prototype, 'query');
+                    let first: Awaited<ReturnType<typeof enrollBatch>>;
+                    try {
+                        expect((await enrollBatch(...small)).statusCode).toBe(201);
+                        const smallQueryCount = queries.mock.calls.length;
+                        expect(smallQueryCount).toBeGreaterThan(0);
+                        queries.mockClear();
+                        first = await enrollBatch(...batch);
+                        expect(queries.mock.calls).toHaveLength(smallQueryCount);
+                    } finally {
+                        queries.mockRestore();
+                    }
+                    expect(first.statusCode).toBe(201);
+                    const accepted = { ok: true, permissions: batch.map(candidate => candidate.ref) };
+                    expect(first.json()).toEqual(accepted);
+                    const replay = await enrollBatch(...batch);
+                    expect(replay.statusCode).toBe(200);
+                    expect(replay.json()).toEqual(accepted);
+
+                    const refusedMachine = await admit(forgedMachine);
+                    expect(refusedMachine.statusCode).toBe(403);
+                    expect(refusedMachine.json()).toMatchObject({ errorCode: 'broker_signer_unavailable' });
+
+                    const codex = await prepareInstalledBrokerEntry(authority, {
+                        brokerId, wrappingKey,
+                        entry: {
+                            entryId: randomUUID(), entryVersion: 1, authenticationModeId: 'oauth', destination: null, settings: {},
+                            ref: { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: 'codex-fixture' },
+                        },
+                        secret: {
+                            credentialValues: {
+                                accessToken: 'broker-access-fixture', refreshToken: 'broker-refresh-fixture',
+                                expiresAtMs: '1', idToken: 'broker-identity-fixture',
+                            },
+                            configurationValues: {},
+                        },
+                    });
+                    if (!codex?.enrollment.sealedSecret || 'owner' in codex.enrollment.entry) throw new Error('Expected an Account entry');
+                    // Seed the already connected entry whose OAuth vendor sign-in is outside this delivery journey.
+                    const store = await connectPrivateBrokerStore(storage.url);
+                    try {
+                        expect(await store.enrollEntry(readBrokerEntryHeaderV1(codex.enrollment.entry), codex.enrollment.sealedSecret, codex.entryDigest)).toBe(true);
+                    } finally {
+                        await store.close();
+                    }
+                    const binding = await certifyInstallation(sharer, sharer.id);
+                    const permission = await prepareMachinePermission(binding, codex);
+                    await expectEnrolled(permission);
+                    const delivery = {
+                        v: 1 as const, brokerId, homeId, accountId: sharer.id, entryDigest: codex.entryDigest,
+                        permission: permission.ref, operationId: randomUUID(),
+                    };
+                    const job = (body: typeof delivery, secretKey = installation.secretKey, issuedAt = Date.now()) => {
+                        const proof = {
+                            v: 1 as const, alg: 'ed25519-machine-installation-v1' as const,
+                            machineId: binding.machineId, installationId: binding.installationId,
+                            issuedAt, nonce: randomUUID(), method: 'POST' as const, path: HOME_BROKER_JOBS_PATH_V1,
+                            bodySha256Base64Url: createHash('sha256')
+                                .update(stringifyPluginInstallationManifestCanonicalJsonV1(body)).digest('base64url'),
+                        };
+                        const signatureBase64Url = encode(signEd25519Message(
+                            createPluginInstallationManifestPublisherSigningInputV1({ proof }), secretKey,
+                        ));
+                        const publisher = encode(Buffer.from(JSON.stringify({ proof: { ...proof, signatureBase64Url } })));
+                        return { delivery: body, publisher };
+                    };
+                    const signedJob = job(delivery);
+                    const delivered = await post(HOME_BROKER_JOBS_PATH_V1, signedJob);
+                    expect(delivered.statusCode, delivered.body).toBe(200);
+                    const { result } = BrokerMachineCredentialSuccessV1Schema.parse(delivered.json());
+                    expect(delivered.body.includes('broker-renewed-access')).toBe(false);
+                    const opened = await openXWingBoxV1WithPortableKem({
+                        envelope: Buffer.from(result.sealedCredential, 'base64url'), recipient, purpose: 'team-credential',
+                        context: createBrokerMachineCredentialSealContextV1(delivery, binding.installationId),
+                    });
+                    const grant = JSON.parse(new TextDecoder().decode(opened ?? undefined));
+                    expect(grant.values.accessToken === 'broker-renewed-access').toBe(true);
+                    expect(Object.hasOwn(grant.values, 'refreshToken')).toBe(false);
+                    expect((await post(HOME_BROKER_JOBS_PATH_V1, signedJob)).json()).toEqual(delivered.json());
+                    const refused = await post(HOME_BROKER_JOBS_PATH_V1,
+                        job({ ...delivery, operationId: randomUUID() }, deriveEd25519KeyPair(randomBytes(32)).secretKey));
+                    expect(refused.statusCode, refused.body).toBe(403);
+                    expect(refused.json()).toMatchObject({ errorCode: 'broker_machine_credential_permission_denied' });
+                    const wrongEntry = await post(HOME_BROKER_JOBS_PATH_V1,
+                        job({ ...delivery, operationId: randomUUID(), entryDigest: selected.entryDigest }));
+                    expect(wrongEntry.statusCode, wrongEntry.body).toBe(403);
+                    expect(wrongEntry.json()).toMatchObject({ errorCode: 'broker_machine_credential_permission_denied' });
+                    const otherToken = await createAccountTokenForTests(intruder.id, { kind: 'account', authority: 'present_user' });
+                    const wrongAccount = await post(HOME_BROKER_JOBS_PATH_V1, job(delivery), otherToken);
+                    expect(wrongAccount.statusCode).toBe(403);
+                    expect(wrongAccount.json()).toMatchObject({ errorCode: 'broker_signer_unavailable' });
+                    for (const offset of [-120_000, 45_000]) {
+                        const inHomeWindow = await post(HOME_BROKER_JOBS_PATH_V1,
+                            job({ ...delivery, operationId: randomUUID() }, installation.secretKey, Date.now() + offset));
+                        expect.soft(inHomeWindow.statusCode, inHomeWindow.body).toBe(200);
+                    }
+                    const expired = await post(HOME_BROKER_JOBS_PATH_V1,
+                        job({ ...delivery, operationId: randomUUID() }, installation.secretKey, Date.now() - 301_000));
+                    expect(expired.statusCode).toBe(403);
+                    expect(expired.json()).toMatchObject({ errorCode: 'broker_machine_credential_permission_denied' });
+                    expect(fetchProvider).toHaveBeenCalledTimes(1);
+                    return;
+                }
 
                 const original = await signForMember(member.id, member.publicKey);
                 await expectEnrolled(original);
@@ -1114,4 +1279,4 @@ it('refuses another key for an enrolled Team member without the predecessor, and
     } finally {
         await home.close();
     }
-});
+}

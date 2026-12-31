@@ -1,4 +1,5 @@
 import { z } from 'zod/mini';
+import { BrokerConnectedAccountCredentialDeliveryError } from '@happier-dev/cli-common/connectedAccounts';
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { ConnectedServiceCredentialRevisionV1Schema, type ConnectedServiceCredentialRevisionV1 } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { readBuiltInLegacyConnectedAccountServiceKeyIngress } from '@happier-dev/protocol/connect/connected-service-bindings';
@@ -200,9 +201,15 @@ export async function refreshConnectedServiceRuntimeAuthForTarget(input: Readonl
       }, { target, authority: input.authority ?? target, isCurrent: input.isCurrent,
         acceptSettledCredentialRevision: input.acceptSettledCredentialRevision });
     } catch (error) {
-      const failureCode = readCredentialRefreshFailureCode(error);
-      if (!failureCode) throw error;
-      bridgeSettlement = { status: 'failed', reason: failureCode };
+      if (error instanceof BrokerConnectedAccountCredentialDeliveryError) {
+        bridgeSettlement = { status: 'failed',
+          reason: error.reconnectRequired ? CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired : error.code,
+          error: { code: error.code } };
+      } else {
+        const failureCode = readCredentialRefreshFailureCode(error);
+        if (!failureCode) throw error;
+        bridgeSettlement = { status: 'failed', reason: failureCode };
+      }
     }
     const settlement = parseDaemonAuthBridgeRefreshSettlement(bridgeSettlement, request.refreshAttemptId);
     // Another request may adopt the shared refresh's exact revision between

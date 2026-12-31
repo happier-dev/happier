@@ -284,6 +284,26 @@ describe('ConnectedServiceRefreshCoordinator qualified refresh integration', () 
     })).resolves.toMatchObject({ status: 'reconnect_required' });
   });
 
+  it('leaves renewal of an expired Broker-held OAuth credential to the Broker', async () => {
+    const harness = await createBuiltInQualifiedRefreshHarness();
+    createdRegistries.push(harness);
+    const vendor = vi.fn(async () => new Response('{}', { status: 503 }));
+    vi.stubGlobal('fetch', vendor);
+    const profile: QualifiedConnectedAccountProfileV4 = {
+      ref: harness.account, authenticationModeId: 'oauth', status: 'connected', kind: 'oauth',
+      expiresAt: now - 1, revisionSemantics: 'revisioned', credentialRevision: firstRevision,
+      configurationRevision: null, configurationReady: true, displayName: 'fixture', scopes: [],
+      secretLocation: 'broker',
+    };
+    await expect(harness.coordinator.refreshQualifiedConnectedAccountCredentialForSpawnPreflight({ profile }))
+      .resolves.toEqual({ status: 'ready', profile });
+    expect(vendor).not.toHaveBeenCalled();
+    expect(harness.acquireRefreshLease).not.toHaveBeenCalled();
+    await expect(harness.coordinator.refreshQualifiedConnectedAccountCredentialForSpawnPreflight({
+      profile: { ...profile, status: 'needs_reauth' },
+    })).resolves.toMatchObject({ status: 'reconnect_required' });
+  });
+
   it('still refuses an expired OAuth credential when refresh is unavailable', async () => {
     const harness = await createBuiltInQualifiedRefreshHarness();
     createdRegistries.push(harness);

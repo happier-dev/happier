@@ -1,11 +1,11 @@
 import {
     PluginInstallationPublisherProofError,
     readPluginInstallationPublisherHeader,
-    resolvePluginInstallationPublisherProofExpiresAt,
     verifyPluginInstallationPublisherHeader,
     type VerifiedPluginInstallationPublisher,
     type VerifiedPluginInstallationPublisherMachine,
 } from "@/app/plugins/installations/publisherProof";
+import { resolvePluginInstallationPublisherProofExpiresAt } from '@/app/plugins/installations/publisherProofSignature';
 import { db } from '@/storage/db';
 
 export const AUTOMATION_WORKER_CLAIM_HTTP_PATH = "/v3/automations/runs/claim";

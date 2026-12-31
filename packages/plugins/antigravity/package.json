@@ -5,7 +5,11 @@
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
+  "happier": {
+    "hostedBroker": { "pluginId": "happier.agent.antigravity", "entry": "./hosted-broker" }
+  },
   "exports": {
+    "./hosted-broker": { "happier-source": "./src/hostedBroker.ts", "types": "./dist/hostedBroker.d.ts", "default": "./dist/hostedBroker.js" },
     "./happier-plugin-ui/connected-account-authentication": {
       "happier-source": "./src/connectedAccounts/account.ts",
       "default": "./dist/connectedAccounts/account.js"

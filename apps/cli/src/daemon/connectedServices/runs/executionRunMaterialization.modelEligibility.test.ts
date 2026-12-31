@@ -101,6 +101,7 @@ import {
   PLUGIN_SERVICE_UNAVAILABLE_CODE,
 } from '@/plugins/runtime/invocation/services/unavailable';
 import { createConnectedAccountPurposeBindingOwner } from '../purposeBindings/ConnectedAccountPurposeBindingOwner';
+import { createOwnMachineBrokerCredentialOpener } from '../brokerMachineCredential';
 import { createQualifiedConnectedAccountEstablishedRuntimeOwner } from '../qualifiedConnectedAccountEstablishedRuntimeOwner';
 import { applyConnectedAccountRequestAuthRecovery, type ConnectedAccountRequestAuthRecoveryInput } from '../requestAuth/ConnectedAccountRequestAuthRecovery';
 import { createConnectedAccountRequestAuthSubjectRegistry } from '../requestAuth/ConnectedAccountRequestAuthSubjectRegistry';
@@ -514,16 +515,33 @@ async function createScenario() {
       revisionSemantics: 'revisioned',
       credentialRevision: credentialRevisions.get(ref.accountId),
       configurationRevision: null,
-      content: sealQualifiedConnectedAccountContentEnvelope({
-        kind: 'credential',
-        accountMode: 'plain',
-        payload: records.get(ref.accountId),
-        randomBytes: (length) => new Uint8Array(length),
-      }),
+      content: credentialMetadata.get(ref.accountId)?.secretLocation === 'broker'
+        ? { t: 'plain', v: { pointer: 'broker-test' } }
+        : sealQualifiedConnectedAccountContentEnvelope({
+            kind: 'credential',
+            accountMode: 'plain',
+            payload: records.get(ref.accountId),
+            randomBytes: (length) => new Uint8Array(length),
+          }),
       metadata: credentialMetadata.get(ref.accountId),
     });
   };
+  const installedBrokerOrigin = vi.fn(() => 'http://127.0.0.1:0');
+  const openInstalledBroker = createOwnMachineBrokerCredentialOpener({
+    credentials: {
+      ...credentials,
+      token: `header.${Buffer.from(JSON.stringify({ sub: requesterAttribution.accountId })).toString('base64url')}.signature`,
+    },
+    readServerHttpBaseUrl: installedBrokerOrigin,
+  });
+  let checkOwnBroker = false;
   const established = createQualifiedConnectedAccountEstablishedRuntimeOwner({
+    openBrokerCredential: async (request) => {
+      if (checkOwnBroker) return await openInstalledBroker(request);
+      expect(request.snapshot.ref.accountId).toBe('first');
+      return { v: 1, values: { accessToken: 'broker-run-access', providerAccountId: 'broker-run-account',
+        expiresAtMs: '1940000000000' } };
+    },
     reloadController: pluginReloadController,
     credentials,
     getAccountEncryptionMode: async () => 'plain',
@@ -560,11 +578,13 @@ async function createScenario() {
       account,
       request,
       credentialRevisionBasis,
+      delivery,
       signal,
     }) => {
       const receipt = await established.invokeWithReceipt({
         account,
         operation: { kind: 'materialize', request },
+        delivery,
         signal,
       });
       credentialRevisionBasis?.captureCredentialRevision(
@@ -887,6 +907,7 @@ async function createScenario() {
         ? {
             identity: runnerIdentity,
             parentSessionId: runnerParentSessionId,
+            requesterAccountId: requesterAttribution.accountId,
             isCurrent: () => runnerCurrent,
           }
         : null,
@@ -978,6 +999,10 @@ async function createScenario() {
     bridge,
     coordinator,
     materialize,
+    checkOwnBroker() {
+      checkOwnBroker = true;
+      return installedBrokerOrigin;
+    },
     createRestartedDaemon() {
       const targets = new ConnectedServiceRuntimeRegistry();
       return { bridge: createBridge(targets, createPurposeOwner()), targets };
@@ -1179,6 +1204,8 @@ async function createScenario() {
       });
     },
     reset() {
+      checkOwnBroker = false;
+      installedBrokerOrigin.mockClear();
       savedSignIn = null;
       runnerParentSessionId = null;
       quotaProbeUnavailable = false;
@@ -1238,7 +1265,15 @@ describe('composed finite Run model recovery', () => {
   afterAll(async () => {
     await scenario?.close();
   });
-  it('projects a detached Run’s selected account onto its admitted native target', async () => {
+  it('opens the moved sign-in for a detached Run', async () => {
+    scenario.credentialMetadata.set('first', { secretLocation: 'broker', kind: 'oauth' });
+    const materialized = await scenario.materialize('broker-detached-run');
+    const auth = JSON.parse(await readFile(join(materialized.env.CODEX_HOME!, 'auth.json'), 'utf8'));
+    expect(auth.tokens).toMatchObject({ access_token: 'broker-run-access', refresh_token: '' });
+  });
+
+  it.each(['local', 'broker'] as const)('projects a detached Run’s %s account onto its admitted native target', async (location) => {
+    if (location === 'broker') scenario.credentialMetadata.set('first', { secretLocation: 'broker', kind: 'oauth' });
     const home = join(scenario.root, 'member');
     const memberIdentity = { ...deriveAgentIsolationMemberIdentity({
       requester: requesterAttribution, homeServerIdentityId: requesterAttribution.serverId,
@@ -1261,8 +1296,29 @@ describe('composed finite Run model recovery', () => {
     const auth = material.selectedMaterials.find(file => file.relativePath === 'native-home/auth.json');
     expect(auth).toBeDefined();
     expect(JSON.parse(Buffer.from(auth!.contentBase64, 'base64').toString('utf8')).tokens.account_id)
-      .toBe('test-account-first');
+      .toBe(location === 'broker' ? 'broker-run-account' : 'test-account-first');
   });
+  it('refuses the installed Broker sign-in for a Workflow member with another requester', async () => {
+    scenario.credentialMetadata.set('first', { secretLocation: 'broker', kind: 'oauth' });
+    const readInstalledBrokerOrigin = scenario.checkOwnBroker();
+    const requester = { ...requesterAttribution, accountId: 'workflow-requester' };
+    const home = join(scenario.root, 'foreign-member');
+    const memberIdentity = { ...deriveAgentIsolationMemberIdentity({
+      requester, homeServerIdentityId: requester.serverId,
+    }), home, agentUid: 65534, agentGid: 65534 };
+    const receive = vi.fn<Parameters<typeof scenario.bridge.materializeForMember>[1]['receive']>();
+    const refused = await scenario.bridge.materializeForMember({
+      runId, runnerPid, agentId: 'codex', cwd: scenario.root, modelId,
+      connectedServices: { v: 2, bindingsByServiceId: {
+        [serviceId]: { source: 'connected', selection: 'group', groupId: 'pool' },
+      } },
+    }, { target: { memberIdentity, runtimeHome: join(home, 'operation') }, receive });
+
+    expect(refused).toMatchObject({ ok: false });
+    expect(receive).not.toHaveBeenCalled();
+    expect(readInstalledBrokerOrigin).not.toHaveBeenCalled();
+  });
+
   it('starts repeated Runs from committed pool authority without applying a generation to the parent Session', async () => {
     scenario.blockActiveModel();
     for (let index = 0; index < 3; index += 1) {

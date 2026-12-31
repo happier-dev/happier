@@ -1,3 +1,4 @@
+import { BrokerConnectedAccountNativeFileRequiredError, type BrokerConnectedAccountCredentialDelivery } from '@happier-dev/cli-common/connectedAccounts';
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import { qualifiedPurposeKey } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
 import type { QualifiedConnectedAccountRef, QualifiedConnectedAccountPurposeV1 } from '@happier-dev/protocol';
@@ -64,6 +65,8 @@ export async function materializeQualifiedConnectedAccountLaunchUses(input: Read
   exactPurposeBindingSubjectId?: string;
   processEnvironment?: Readonly<Record<string, string | undefined>>;
   sessionId?: string;
+  requesterAccountId?: string;
+  delivery?: BrokerConnectedAccountCredentialDelivery;
   signal: AbortSignal;
   agentLaunchTarget?: AgentLaunchMaterializationTarget;
   deferToNativeHome?: boolean;
@@ -131,6 +134,9 @@ export async function materializeQualifiedConnectedAccountLaunchUses(input: Read
 
   const MATERIALIZE_USE_CONCURRENCY = 8;
   const boundEnvironmentUses = (input.snapshot.environmentUses ?? []).filter((use) => isPurposeBound(use.purpose));
+  const nativeFilePurposeKeys = input.deferToNativeHome
+    ? new Set((input.snapshot.fileMaterializationPurposes ?? []).map(scope => qualifiedPurposeKey(scope.purpose)))
+    : null;
   const boundFileUses = (input.snapshot.fileEnvironmentUses ?? [])
     .map((use, index) => ({ index, use }))
     .filter(({ use }) => isPurposeBound(use.purpose));
@@ -145,6 +151,8 @@ export async function materializeQualifiedConnectedAccountLaunchUses(input: Read
           ? { exactPurposeBindingSubjectId: input.exactPurposeBindingSubjectId }
           : {}),
         ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+        ...(input.requesterAccountId ? { requesterAccountId: input.requesterAccountId } : {}),
+        ...(input.delivery ? { delivery: input.delivery } : {}),
         expectedAccount,
         observeMaterializationSecretValues: input.observeMaterializationSecretValues,
         request: Object.freeze({
@@ -152,6 +160,12 @@ export async function materializeQualifiedConnectedAccountLaunchUses(input: Read
           keys: Object.freeze([use.environmentKey]),
         }),
         signal: input.signal,
+      }).catch((error: unknown) => {
+        // This purpose's native writer acquires the Broker credential at the native
+        // home boundary. A launch environment value could outlive later file updates.
+        if (error instanceof BrokerConnectedAccountNativeFileRequiredError
+          && nativeFilePurposeKeys?.has(qualifiedPurposeKey(use.purpose))) return null;
+        throw error;
       });
       input.signal.throwIfAborted();
       return { use, materialization };
@@ -165,6 +179,8 @@ export async function materializeQualifiedConnectedAccountLaunchUses(input: Read
           ? { exactPurposeBindingSubjectId: input.exactPurposeBindingSubjectId }
           : {}),
         ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+        ...(input.requesterAccountId ? { requesterAccountId: input.requesterAccountId } : {}),
+        ...(input.delivery ? { delivery: input.delivery } : {}),
         expectedAccount,
         observeMaterializationSecretValues: input.observeMaterializationSecretValues,
         request: Object.freeze({
@@ -179,6 +195,7 @@ export async function materializeQualifiedConnectedAccountLaunchUses(input: Read
   ]);
 
   for (const { use, materialization } of envMaterializations) {
+    if (!materialization) continue;
     if (materialization.kind !== 'environment') {
       throw new Error(
         `Connected Account launch environment '${use.environmentKey}' returned the wrong materialization kind`,

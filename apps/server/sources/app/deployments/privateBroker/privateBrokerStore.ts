@@ -122,15 +122,15 @@ type BrokerCloudStart = BrokerCloudStartScope & Readonly<{ retryOf?: string; ret
 // OAuth and webhook standing pins follow activation. Rental control opts in separately.
 const followsReplacementPin = `(pin.target->>'oauth' IS NOT DISTINCT FROM 'replaced'
     OR pin.scope->>'authenticationModeId' IS NOT DISTINCT FROM '${BROKER_WEBHOOK_VERIFIER_AUTHENTICATION_MODE_V1}')`;
-const resolvedBrokerEntry = (standingRental = false) => `FROM broker_credential_binding AS pin
-    JOIN broker_credential_binding AS live ON live.entry_digest = ${standingRental
+const resolvedBrokerEntry = (standingRental = false, exactEntry = false) => `FROM broker_credential_binding AS pin
+    JOIN broker_credential_binding AS live ON live.entry_digest = ${exactEntry ? 'pin.entry_digest' : standingRental
         ? 'COALESCE(pin.replaced_by_digest, pin.entry_digest)'
         : `CASE WHEN ${followsReplacementPin} THEN COALESCE(pin.replaced_by_digest, pin.entry_digest) ELSE pin.entry_digest END`}`;
 
 const credentialFailure = `CASE
     WHEN live.withdrawn AND live.scope->'ref' ? 'savedSecret' AND live.replaced_by_digest IS NOT NULL THEN 'broker_credential_replaced'
     WHEN live.withdrawn THEN 'broker_credential_withdrawn'
-    WHEN live.target->>'oauth' = 'replaced' AND live.replaced_by_digest IS NULL THEN 'broker_credential_replaced'
+    WHEN live.target->>'oauth' = 'replaced' THEN 'broker_credential_replaced'
     END AS credential_failure`;
 
 type CredentialMutation = Extract<PrivateBrokerOperationRequestV1, { operation: 'enroll' | 'rotate' | 'withdraw' }>;
@@ -219,12 +219,13 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
     }
     async function consumeJobEntries(
         digests: readonly string[], operationId: string, digest: string,
-        { database = pool, initialResult, permissionResourceId, allowWithdrawn = false, standingRental = false, cloudStart }: {
+        { database = pool, initialResult, permissionResourceId, allowWithdrawn = false, standingRental = false, exactEntry = false, cloudStart }: {
             database?: Pool | PoolClient;
             initialResult?: object;
             permissionResourceId?: string;
             allowWithdrawn?: boolean;
             standingRental?: boolean;
+            exactEntry?: boolean;
             cloudStart?: BrokerCloudStart;
         } = {},
     ): Promise<BrokerEntryConsumeResult> {
@@ -233,7 +234,7 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
             SELECT ${entry}.resource_id, ${entry}.revision, ${entry}.scope, ${entry}.entry_digest, ${entry}.envelope,
                 live.withdrawn, ${entry}.storage_version, ${entry}.reauth_required, ${entry}.target->'installation' AS installation,
                 pin.entry_digest AS pinned_digest, ${entry}.target->>'oauth' = 'connected' AS oauth_completed, ${credentialFailure}
-            ${resolvedBrokerEntry(standingRental)}
+            ${resolvedBrokerEntry(standingRental, exactEntry)}
             WHERE pin.entry_digest = ANY($1::text[]) AND ($5::text IS NULL OR EXISTS (
                 SELECT 1 FROM broker_credential_binding AS permission
                 WHERE permission.resource_id = $5 AND NOT permission.withdrawn FOR UPDATE

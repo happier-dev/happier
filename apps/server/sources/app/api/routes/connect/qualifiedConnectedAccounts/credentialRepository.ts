@@ -1,6 +1,7 @@
 import { type ConnectedAccountDirectExportProjectionV1, ConnectedAccountDirectExportProjectionV1Schema } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { parseConnectedAccountConfigurationRecordContent } from '@happier-dev/cli-common/connectedAccounts';
 import { BrokerConnectedAccountCredentialV1Schema } from '@happier-dev/protocol/broker/brokerJobV1';
+import { readHostedBrokerCredentialRefreshModes } from '@happier-dev/protocol/broker/hostedBrokerPluginDeclarations.generated';
 import { isHappierCloudCredentialDeployment } from '@/app/serverUrls/effectiveServerUrls';
 import { randomBytes } from "node:crypto";
 import { humanizeConnectedServiceIdentity, resolveConnectedAccountPrimaryNameV1 } from '@happier-dev/protocol/connect/connectedServiceProfilePreferences';
@@ -617,6 +618,8 @@ export type QualifiedCredentialCreateMutationParams =
 
 export type QualifiedCredentialUpdateMutationParams =
     QualifiedCredentialMutationCommonParams & Readonly<{
+        /** Present-person first Allow is the only caller that moves an established sign-in to the Broker. */
+        transferToBroker?: true;
         expectedCredentialRevision: string;
         expectedConfigurationRevision: string | null;
         expectedLegacyCiphertext?: never;
@@ -1214,6 +1217,21 @@ async function mutateQualifiedConnectedServiceCredentialWithPreparedInTx(
     }
     if (current && current.authenticationModeId !== params.authenticationModeId) {
         return { status: "authentication_mode_mismatch" };
+    }
+    if ('transferToBroker' in params && params.transferToBroker) {
+        if (currentProjection?.presentation.kind !== 'oauth'
+            || currentProjection.presentation.secretLocation === 'broker'
+            || params.metadata.kind !== 'oauth' || params.metadata.secretLocation !== 'broker') {
+            return { status: 'broker_operation_unavailable' };
+        }
+        if (!readHostedBrokerCredentialRefreshModes(params.ref.service.pluginId, params.ref.service.localId)
+            .includes(params.authenticationModeId)) {
+            return { status: 'broker_operation_unavailable' };
+        }
+        if (current?.refreshLeaseExpiresAt && current.refreshLeaseExpiresAt > (params.now ?? new Date())) {
+            return { status: 'superseded', reason: 'concurrent_mutation',
+                credentialRevision: currentCredentialRevision, configurationRevision: currentConfigurationRevision };
+        }
     }
     if (params.refreshLeaseOwnerId !== undefined) {
         const now = params.now ?? new Date();

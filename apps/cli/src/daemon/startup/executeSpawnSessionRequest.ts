@@ -250,6 +250,7 @@ type SpawnApi = Parameters<typeof resolveConnectedServiceAuthForSpawn>[0]['api']
 type SpawnAccountUsageStore = Parameters<typeof resolveConnectedServiceAuthForSpawn>[0]['accountUsageStore'];
 type SpawnPredictiveSwitchGuard = Parameters<typeof resolveConnectedServiceAuthForSpawn>[0]['predictiveSwitchGuard'];
 export type ExecuteSpawnSessionRequestParams = Readonly<{
+    readDaemonRequesterWorkAttribution?: () => import('@/daemon/lifecycle/requesterWorkAttribution').RequesterWorkAttributionV1 | null;
     preparedProviderRestart?: PreparedConnectedAccountModelRestart;
     organizationPolicy?: import('@happier-dev/protocol/organizationPolicy/organizationPolicyV1').OrganizationPolicyLoadResult;
     prepareAgentIsolationMember?: import('../spawn/prepareDaemonConnectedServices').PrepareAgentIsolationMember;
@@ -1888,6 +1889,10 @@ export async function executeSpawnSessionRequest(
             }
             recordPreparationPhase('requester_custody');
 
+            const brokerCredentialDelivery = {
+                requesterAccountId: !allowNativeAccountCredentials || sessionGrantConnectedAccounts ? null : requesterAccountId,
+                ...(launchExistingSessionId ? { sessionId: launchExistingSessionId } : {}),
+            };
             const connectedServicesPromise = prepareDaemonConnectedServices({
                 preparedAgentIsolationIdentity,
                 signal: launchSignal,
@@ -1899,6 +1904,7 @@ export async function executeSpawnSessionRequest(
                 } : scopedSession ? { accountSettingsSnapshot: null } : {}),
                 ...(sessionGrantConnectedAccounts ? { sessionGrantConnectedAccounts } : {}),
                 allowNativeAccountCredentials,
+                delivery: brokerCredentialDelivery,
                 options: launchOptions,
                 onCredentialPreflightRefused: transitionLaunch?.credentialRefused,
                 transitionAccountAdmission: preparedProviderRestart?.accountAdmission ?? transitionLaunch?.accountAdmission,
@@ -2595,12 +2601,16 @@ export async function executeSpawnSessionRequest(
             }
             const protectedRuntime = requesterRuntime ?? scopedRequesterRuntime;
             const spawnLifecycle = await prepareDaemonSpawnLifecycle({
+                requesterWorkAttributionV1: requesterAttribution
+                    ?? (scopedSession ? undefined : params.readDaemonRequesterWorkAttribution?.()) ?? undefined,
+                delivery: brokerCredentialDelivery,
                 ...(agentLaunchMaterials ? { agentLaunchMaterials } : {}),
                 ...(effectiveOptionsForSpawn.projectSetupOperation ? { projectSetupOperation: effectiveOptionsForSpawn.projectSetupOperation } : {}),
                 ...(protectedRuntime ? { requesterSessionRuntimeContext: protectedRuntime } : {}),
                 // One registry lease per spawn: its post-report reconciliation reads this one.
                 readSpawnPluginRuntimeRegistry: () => pluginRuntimeLease.currentRegistry,
                 onTrackedSessionRegistered: (trackedSession) => {
+                    trackedSession.connectedAccountDelivery = brokerCredentialDelivery;
                     params.onStartingWorkerTracked?.(trackedSession);
                     if (connectedServiceAuth?.nativeHomeDirectCredentialResources) {
                         trackedSession.nativeHomeDirectCredentialResources = connectedServiceAuth.nativeHomeDirectCredentialResources;

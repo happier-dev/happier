@@ -22,7 +22,7 @@ import { acceptHostedTermsOptInInTx, HostedTermsOptInRequiredError } from '@/app
 import { type AccountSettingsStoredContentEnvelope } from '@happier-dev/protocol/account/settings/accountSettingsStoredContentEnvelope';
 import { acceptsManagedResourceDispositions, readManagedResourceDependenciesInTx } from '@/app/machines/managed/managedRead';
 import { resolveProjectSourcesAccessInTx } from '@/app/projects/sources/projectSourceService';
-import type { SavedSecretBackupRekeyRequiredV1, SavedSecretGrantAutomationScopeInputV1, SharedSavedSecretListInputV1, SharedHostedCredentialListInputV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import type { CloudSessionBrokerCredentialTransferV1, SavedSecretBackupRekeyRequiredV1, SavedSecretGrantAutomationScopeInputV1, SharedSavedSecretListInputV1, SharedHostedCredentialListInputV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import type { AccountSettingsUpgradeInputV1 } from '@happier-dev/protocol/account/settings/accountSettingsUpgradeV1';
 import { hostedProviderForSecretPurpose, readHostedSocialGrantFreshness } from '@happier-dev/plugins-social/scheduled-posts';
 import { standaloneSocialGrantBelongsTo } from '@/app/growth/standaloneSocialGrant';
@@ -2720,6 +2720,34 @@ export async function createSavedSecretResourceInTx(
     if (!result.ok) return result;
     const { resourceId, revision } = result.value;
     return { ok: true, value: { resourceId, revision } };
+}
+
+/** The owner's first Allow commits only with this exact Connected Account's Broker reference. */
+export async function createHomeCloudConsentWithBrokerCredentialInTx(
+    tx: Tx,
+    input: CreateSavedSecretResourceInput,
+    credential: CloudSessionBrokerCredentialTransferV1,
+): ReturnType<typeof createSavedSecretResourceInTx> {
+    if (input.homeCloudCredentialConsentByOwner !== true) return { ok: false, error: 'forbidden' };
+    const ref = readHomeCloudConsentRef(input.storedContent);
+    if (!ref || !sameQualifiedConnectedAccountRef(ref, credential.ref) || readHomeCloudCredentialCopy(input.storedContent)
+        || hostedWorkerConsents(input.storedContent).length !== 1
+        || input.accountGrants?.length || input.teamGrants?.length || input.groupGrants?.length) {
+        return { ok: false, error: 'invalid_resource' };
+    }
+    const written = await mutateQualifiedConnectedServiceCredentialInTx(tx, {
+        ...credential, accountId: input.accountId, transferToBroker: true, directExportContract: null, savedSecretResourceIds: [],
+    });
+    if (written.status !== 'written') {
+        return { ok: false, error: written.status === 'superseded' || written.status === 'revision_required'
+            ? 'resource_changed' : written.status === 'storage_mode_mismatch' ? 'account_mode_mismatch' : 'broker_operation_unavailable' };
+    }
+    const consent = await createSavedSecretResourceInTx(tx, input);
+    if (!consent.ok) throw new SavedSecretResourceTransactionAbort(consent.error);
+    await recordConnectedServiceAccountProfileChange({
+        tx, accountId: input.accountId, service: ref.service, reason: 'credential-replace',
+    });
+    return consent;
 }
 
 async function writeSavedSecretResourceInTx(

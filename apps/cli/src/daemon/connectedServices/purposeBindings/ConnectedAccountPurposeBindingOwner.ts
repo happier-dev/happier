@@ -1,5 +1,5 @@
 import { connectedAccountStartIdentity } from '@/settings/connectedAccounts/purposeCatalogStartControl';
-import { projectTeamResourceSelectionToSessionPurposeBinding, type PickPoolAccount, type SessionTeamDirectMaterialOrigin } from '@happier-dev/cli-common/connectedAccounts';
+import { projectTeamResourceSelectionToSessionPurposeBinding, type BrokerConnectedAccountCredentialDelivery, type PickPoolAccount, type SessionTeamDirectMaterialOrigin } from '@happier-dev/cli-common/connectedAccounts';
 import { withActionFailureDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import type { TeamCredentialDirectMaterialClient } from '../directMaterial/teamCredentialDirectMaterialClient';
 import type { TeamCredentialDirectMaterialConsumerV1 } from '@happier-dev/protocol/teams';
@@ -160,6 +160,9 @@ export type ConnectedAccountPurposeBindingOwnerDependencies = Readonly<{
     account: QualifiedConnectedAccountRef;
     assertConfiguredOrigin?: ConnectedAccountConfiguredOriginAssertion;
     expectedConfigurationRevision?: string | null;
+    requesterAccountId?: string;
+    sessionId?: string;
+    delivery?: BrokerConnectedAccountCredentialDelivery;
     credentialRevisionBasis?: ConnectedAccountMaterializationCredentialRevisionBasis;
     observeMaterializationPublicValues?: (values: readonly string[]) => void;
     observeMaterializationSecretValues?: (values: readonly string[]) => void;
@@ -1687,6 +1690,10 @@ export function createConnectedAccountPurposeBindingOwner(
           },
         })
       : null;
+    const delivery = input.delivery ?? (input.requesterAccountId ? {
+      requesterAccountId: input.requesterAccountId,
+      ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+    } : undefined);
     const materialization = await observeMaterializationPhase('materialization_invoke', async () => resolved.directMaterialOrigin
       ? await (await (openedDirect
           ?? openTeamDirect(resolved.directMaterialOrigin, resolved.resolved.account, input.signal))).materialize({
@@ -1700,11 +1707,15 @@ export function createConnectedAccountPurposeBindingOwner(
           })
       : await dependencies.materializeAccount({
           account: resolved.resolved.account,
+          ...(input.requesterAccountId ? { requesterAccountId: input.requesterAccountId } : {}),
+          ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+          ...(delivery ? { delivery } : {}),
           ...readAdmittedConfigurationBasis(input.exactPurposeBindingSubjectId, resolved.resolved.account),
           ...(input.openGitHubChannelRepositoryCredential ? { openGitHubChannelRepositoryCredential: input.openGitHubChannelRepositoryCredential } : {}),
           ...(input.observeMaterializationPublicValues ? { observeMaterializationPublicValues: input.observeMaterializationPublicValues } : {}),
           ...(input.observeMaterializationSecretValues ? { observeMaterializationSecretValues: input.observeMaterializationSecretValues } : {}),
           ...(credentialRevisionBasis ? { credentialRevisionBasis } : {}),
+
           request: input.request,
           ...(input.existingFiles ? { existingFiles: input.existingFiles } : {}),
           ...(input.sourceFiles ? { sourceFiles: input.sourceFiles } : {}),
@@ -1783,8 +1794,15 @@ export function createConnectedAccountPurposeBindingOwner(
       request: input.request,
       signal: input.signal,
     }).catch(error => markScopeRefusal(error, 'listed_target_account'));
+    const delivery = input.delivery ?? (input.requesterAccountId ? {
+      requesterAccountId: input.requesterAccountId,
+      ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+    } : undefined);
     const materialization = await dependencies.materializeAccount({
       account: input.account,
+      ...(input.requesterAccountId ? { requesterAccountId: input.requesterAccountId } : {}),
+      ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+      ...(delivery ? { delivery } : {}),
       ...(assertConfiguredOrigin ? { assertConfiguredOrigin } : {}),
       ...readAdmittedConfigurationBasis(input.exactPurposeBindingSubjectId, input.account),
       ...(input.observeMaterializationPublicValues ? { observeMaterializationPublicValues: input.observeMaterializationPublicValues } : {}),

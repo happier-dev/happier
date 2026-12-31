@@ -1,5 +1,6 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
+import { QualifiedConnectedAccountCredentialUpdateV4Schema } from '../../connect/qualifiedConnectedAccountCredentialMutationV4.js';
 import { HostedTermsAcceptanceSchema } from '../../auth/hostedTermsAcceptance.js';
 import { SavedSecretResourceIdV1Schema as ResourceIdSchema } from './savedSecretReferenceV1.js';
 import { SavedSecretResourceStoredContentV1Schema } from './savedSecretResourceContentSchemaV1.js';
@@ -22,5 +23,15 @@ export const SharedSavedSecretCreateInputV1Schema = lazyZodSchema(() => z.strict
   path: ['displayName'],
   message: 'A plain Saved Secret requires a display name',
 })));
+
+export const SharedSavedSecretCreateActionInputV1Schema = lazyZodSchema(() => z.safeExtend(SharedSavedSecretCreateInputV1Schema, {
+  brokerCredentialTransfer: z.optional(z.pick(QualifiedConnectedAccountCredentialUpdateV4Schema, {
+    ref: true, authenticationModeId: true, content: true, metadata: true,
+    expectedCredentialRevision: true, expectedConfigurationRevision: true,
+  })),
+}));
+
+export type CloudSessionBrokerCredentialTransferV1 =
+  NonNullable<z.infer<typeof SharedSavedSecretCreateActionInputV1Schema>['brokerCredentialTransfer']>;
 
 export type SharedSavedSecretCreateInputV1 = z.infer<typeof SharedSavedSecretCreateInputV1Schema>;

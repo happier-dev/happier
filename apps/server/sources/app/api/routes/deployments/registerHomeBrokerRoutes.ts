@@ -10,6 +10,7 @@ import { projectPersonalBrokerRepairRestart, readPersonalBrokerRepairEnrolmentIn
 import { Readable } from 'node:stream';
 import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID } from '@happier-dev/plugins-social/action-ids';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { BrokerMachineCredentialJobV1Schema, BrokerMachineCredentialSuccessV1Schema } from '@happier-dev/protocol/broker/brokerMachineCredentialV1';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import {
     BROKER_ENTRIES_PATH_V1,
@@ -31,6 +32,7 @@ import {
     BROKER_PERMISSIONS_PATH_V1, BROKER_WITHDRAW_PERMISSION_PATH_V1, HOME_BROKER_PERMISSIONS_PATH_V1,
     HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1, BrokerJobSubmissionV1Schema,
     BrokerPersonPermissionBatchV1Schema, BrokerPersonPermissionBatchResultV1Schema,
+    BrokerMachinePermissionBatchSuccessV1Schema,
     BrokerPermissionAdmissionV1Schema, BrokerPermissionEnrollmentSuccessV1Schema,
     BrokerPermissionWithdrawalReceiptV1Schema, SignedBrokerPermissionWithdrawalV1Schema,
 } from '@happier-dev/protocol/broker/brokerPermissionV1';
@@ -227,10 +229,12 @@ export function registerHomeBrokerRoutes(app: Fastify): void {
     registerHomeBrokerRoute(app, {
         homePath: HOME_BROKER_JOBS_PATH_V1,
         privatePath: BROKER_JOBS_PATH_V1,
-        body: BrokerJobSubmissionV1Schema,
-        answer: BrokerJobSuccessV1Schema,
-        accountId: body => 'press' in body ? body.press.request.requester.accountId : body.occurrence.ownerAccountId,
+        body: z.union([BrokerMachineCredentialJobV1Schema, BrokerJobSubmissionV1Schema]),
+        answer: z.union([BrokerMachineCredentialSuccessV1Schema, BrokerJobSuccessV1Schema]),
+        accountId: body => 'delivery' in body ? body.delivery.accountId
+            : 'press' in body ? body.press.request.requester.accountId : body.occurrence.ownerAccountId,
         admit: async (body, request) => {
+            if ('delivery' in body) return;
             const refused = { status: 403 as const, body: brokerUnavailable() };
             const { actionId } = 'press' in body ? body.press.request : body.occurrence;
             if (actionId === DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1 || actionId === DEPLOYMENT_OBSERVATION_GET_ACTION_ID_V1) return refused;
@@ -286,8 +290,9 @@ export function registerHomeBrokerRoutes(app: Fastify): void {
         homePath: HOME_BROKER_PERMISSIONS_PATH_V1,
         privatePath: BROKER_PERMISSIONS_PATH_V1,
         body: z.union([BrokerPermissionAdmissionV1Schema, BrokerPersonPermissionBatchV1Schema]),
-        answer: z.union([BrokerPermissionEnrollmentSuccessV1Schema, BrokerPersonPermissionBatchResultV1Schema]),
-        accountId: body => 'permission' in body ? body.permission.ownerAccountId : undefined,
+        answer: z.union([BrokerPermissionEnrollmentSuccessV1Schema, BrokerPersonPermissionBatchResultV1Schema, BrokerMachinePermissionBatchSuccessV1Schema]),
+        accountId: body => 'machinePermissions' in body ? body.machinePermissions[0]!.permission.ownerAccountId
+            : 'permission' in body ? body.permission.ownerAccountId : undefined,
         async admit(body, request) {
             if ('permissions' in body) {
                 if (body.permissions.some(({ permission }) => permission.ownerAccountId !== request.userId)) {
@@ -298,7 +303,7 @@ export function registerHomeBrokerRoutes(app: Fastify): void {
             if ('scopedPermission' in body) {
                 const failure = await admitScopedBrokerOwner(body.scopedPermission, request);
                 if (failure) return { status: 403, body: failure };
-            } else if ('privateAnalytics' in body.permission && body.permission.privateAnalytics) {
+            } else if ('permission' in body && 'privateAnalytics' in body.permission && body.permission.privateAnalytics) {
                 const { homeId, privateAnalytics: { projectId, environmentId } } = body.permission;
                 const authentication = readTeamOperationAuthenticationFromRequest(request);
                 const loaded = await inReadSnapshot(tx => admitHostedAnalyticsReadInTx(

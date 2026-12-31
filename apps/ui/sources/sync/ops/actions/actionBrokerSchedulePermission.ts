@@ -1,3 +1,5 @@
+import { hmac } from '@noble/hashes/hmac.js';
+import { sha256 } from '@noble/hashes/sha2.js';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/actionInputApprovalDigestV1';
 import type { BrokerSealedSecretV1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import type { BrokerPrivateAnalyticsAddressV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
@@ -10,7 +12,7 @@ import {
     computeBrokerPermissionDelegateDigestV1, computeBrokerPermissionDigestV1, createBrokerPermissionDelegateContextV1,
     createBrokerPermissionSigningInputV1, createBrokerPermissionWithdrawalReceiptSigningInputV1,
     createBrokerPermissionWithdrawalSigningInputV1, type BrokerPermissionRefV1, type BrokerPermissionV1,
-    type BrokerPersonPermissionSubjectV1, type BrokerScheduledPermissionSubjectV1,
+    type BrokerMachinePermissionSubjectV1, type BrokerPersonPermissionSubjectV1, type BrokerScheduledPermissionSubjectV1,
 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { BrokerPressV1Schema, SignedBrokerEntryV1Schema, verifyBrokerOwnerSignatureV1, type BrokerPressV1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { openBrokerAnswerV1 } from '@happier-dev/protocol/broker/brokerOAuthV1';
@@ -35,6 +37,12 @@ import {
 type PermissionScope = Pick<BrokerPermissionV1, 'v' | 'homeId' | 'brokerId'>;
 type PermissionReceiptPin = BrokerPermissionRefV1 & PermissionScope & Pick<BrokerPermissionV1, 'receiptPublicKey'>;
 
+// The credential keeps the exact permission ref and verification key. The Broker
+// receives the per-permission signing seed, scoped away from the Account key.
+function deriveComputerPermissionReceiptSeed(seed: Uint8Array, permissionId: string): Uint8Array {
+    return hmac(sha256, seed, new TextEncoder().encode(`happier:broker:computer-permission-receipt:v1:${permissionId}`));
+}
+
 type PermissionEntries = Readonly<{
     brokerId: string;
     wrappingKey: Readonly<{ keyId: string; publicKey: string }>;
@@ -54,6 +62,8 @@ type PermissionTerms = Readonly<{ replaces?: BrokerPermissionRefV1 }> & (Readonl
 }> | Readonly<{
     subject: Omit<BrokerPersonPermissionSubjectV1, 'rule'>;
     computerStart?: true;
+}> | Readonly<{
+    subject: BrokerMachinePermissionSubjectV1;
 }> | Readonly<{
     event: Omit<BrokerEventPermissionV1['subject'], 'requester' | 'kind'>;
     actionId: BrokerPressV1['actionId'];
@@ -130,8 +140,9 @@ async function prepareInstalledBrokerPermissions<Permission extends BrokerPermis
                     };
                 }
                 if (!('actionId' in input)) {
+                    if (input.subject.kind === 'machine') return { subject: input.subject };
                     return { subject: { ...input.subject, rule: 'entry_hosted_operations' as const },
-                        ...(input.computerStart ? { computerStart: input.computerStart } : {}) };
+                        ...('computerStart' in input && input.computerStart ? { computerStart: input.computerStart } : {}) };
                 }
                 const body = StrictJsonValueSchema.safeParse(input.input);
                 if (!body.success) return null;
@@ -143,12 +154,14 @@ async function prepareInstalledBrokerPermissions<Permission extends BrokerPermis
                 };
             })();
             if (!terms) return null;
-            const receiptSeed = getRandomBytes(32);
-            const withdrawalSeed = !computer && !('event' in input) ? getRandomBytes(32) : undefined;
+            const permissionId = computer?.permissionId ?? ('permissionId' in input ? input.permissionId : undefined) ?? randomUUID();
+            const ownMachine = terms.subject.kind === 'machine';
+            const receiptSeed = ownMachine ? deriveComputerPermissionReceiptSeed(signingSeed, permissionId) : getRandomBytes(32);
+            const withdrawalSeed = !ownMachine && !computer && !('event' in input) ? getRandomBytes(32) : undefined;
             try {
                 const issuedAt = 'event' in input ? Math.floor(Date.now() / 1000) * 1000 : Date.now();
                 const header = {
-                    v: 1 as const, brokerId, homeId, permissionId: computer?.permissionId ?? ('permissionId' in input ? input.permissionId : undefined) ?? randomUUID(), ownerAccountId: accountId,
+                    v: 1 as const, brokerId, homeId, permissionId, ownerAccountId: accountId,
                     entries: digests.map(entryDigest => ({ entryDigest })),
                     ...terms,
                     ...(input.replaces ? { replaces: input.replaces } : {}),
@@ -293,20 +306,41 @@ export async function prepareInstalledBrokerPersonPress(authority: InstalledBrok
     }
 }
 
-export async function signInstalledBrokerPermissionWithdrawal(
-    scope: PermissionScope & BrokerPermissionRefV1 & Pick<BrokerPermissionV1, 'ownerAccountId'>,
-    withdrawalSeed: string,
-) {
+type PermissionWithdrawalScope = PermissionScope & BrokerPermissionRefV1 & Pick<BrokerPermissionV1, 'ownerAccountId'>;
+
+async function signPermissionWithdrawal(scope: PermissionWithdrawalScope, seed: Uint8Array) {
     const request = BrokerPermissionWithdrawalV1Schema.safeParse({ ...scope, issuedAt: Date.now() });
     if (!request.success) return null;
+    const signature = await signAccountMlDsa65(createBrokerPermissionWithdrawalSigningInputV1(request.data), seed, getRandomBytes);
+    return { request: request.data, signature: encodeBase64(signature, 'base64url') };
+}
+
+export async function signInstalledBrokerPermissionWithdrawal(scope: PermissionWithdrawalScope, withdrawalSeed: string) {
     const seed = decodeCanonicalBase64UrlFixedLength(withdrawalSeed, 32);
     if (!seed) return null;
     try {
-        const signature = await signAccountMlDsa65(createBrokerPermissionWithdrawalSigningInputV1(request.data), seed, getRandomBytes);
-        return { request: request.data, signature: encodeBase64(signature, 'base64url') };
+        return await signPermissionWithdrawal(scope, seed);
     } finally {
         seed.fill(0);
     }
+}
+
+export async function withdrawInstalledBrokerComputerPermission(authority: InstalledBrokerJobAuthority,
+    target: BrokerPermissionRefV1 & Pick<PermissionScope, 'brokerId'>,
+    post: (withdrawal: NonNullable<Awaited<ReturnType<typeof signPermissionWithdrawal>>>) => Promise<unknown>,
+): Promise<boolean | null> {
+    return withInstalledBrokerJobSigningSeed(authority, false, async (homeId, seed) => {
+        const scope = { ...target, v: 1 as const, homeId, ownerAccountId: authority.accountId };
+        const withdrawal = await signPermissionWithdrawal(scope, seed);
+        if (!withdrawal) return false;
+        const receiptSeed = deriveComputerPermissionReceiptSeed(seed, target.permissionId);
+        try {
+            const receiptPublicKey = encodeBase64(await deriveAccountMlDsa65PublicKey(receiptSeed), 'base64url');
+            return await verifyInstalledBrokerPermissionWithdrawal({ ...scope, receiptPublicKey }, await post(withdrawal));
+        } finally {
+            receiptSeed.fill(0);
+        }
+    });
 }
 
 export async function verifyInstalledBrokerPermissionWithdrawal(pin: PermissionReceiptPin, input: unknown): Promise<boolean> {

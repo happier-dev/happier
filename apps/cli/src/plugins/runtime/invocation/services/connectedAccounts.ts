@@ -122,6 +122,7 @@ export type StablePluginConnectedAccountsOwner = Readonly<{
             sessionId?: string;
             expectedAccount?: PluginConnectedAccountRef;
             credentialRevisionBasis?: ConnectedAccountMaterializationCredentialRevisionBasis;
+            delivery?: import('@happier-dev/cli-common/connectedAccounts').BrokerConnectedAccountCredentialDelivery;
             /** Classification supplied by the established materialization owner only. */
             observeMaterializationPublicValues?: (values: readonly string[]) => void;
             /** Host-only: the secret values this materialization could write, for Session transcript redaction. */
@@ -158,6 +159,7 @@ export type StablePluginConnectedAccountsOwner = Readonly<{
             exactPurposeBindingSubjectId?: string;
             sessionId?: string;
             account: PluginConnectedAccountRef;
+            delivery?: import('@happier-dev/cli-common/connectedAccounts').BrokerConnectedAccountCredentialDelivery;
             observeMaterializationPublicValues?: (values: readonly string[]) => void;
             request: ConnectedAccountMaterializationRequest;
             signal: AbortSignal;

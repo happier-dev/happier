@@ -1,4 +1,10 @@
-import type { ConnectedAccountAttemptSettlementRequest, ConnectedAccountAttemptSettlementResult } from '@happier-dev/cli-common/connectedAccounts';
+import type { MachineInstallationBindingPayloadV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { readHostedBrokerCredentialRefreshModes } from '@happier-dev/protocol/broker/hostedBrokerPluginDeclarations.generated';
+import {
+    readQualifiedConnectedAccountConfigurationMaterial, readQualifiedConnectedAccountCredentialMaterial,
+    type ConnectedAccountAttemptSettlementRequest, type ConnectedAccountAttemptSettlementResult,
+} from '@happier-dev/cli-common/connectedAccounts';
+import type { CloudSessionBrokerCredentialTransferV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { readConnectedAccountSettlementMetadata } from '@happier-dev/cli-common/connectedAccounts/credentialSettlement';
 import { ConnectedServiceApiError } from '@/sync/api/account/connectedServiceApiError';
 import { isHappierCloudHomeOrigin } from '@happier-dev/cli-common/happierCloud';
@@ -41,6 +47,7 @@ import {
 import { offerTeamComputeStartPermissions } from '@/sync/ops/teams/teamComputeBrokerPermissions';
 import { TeamComputeErrorV1Schema } from '@happier-dev/protocol/home/governance';
 import { createUiConnectedAccountCredentialPersistence } from './connectedAccountCredentialPersistence';
+import { createUiConnectedAccountComputerPermissions } from './connectedAccountComputerPermissions';
 
 type Enrollment = Parameters<typeof prepareInstalledBrokerOAuthEntry>[1];
 type Begin = Readonly<{
@@ -149,9 +156,12 @@ export function createUiConnectedAccountBroker(account: LazyActionAccountContext
 export function createBoundUiConnectedAccountBroker(bound: Extract<ReturnType<typeof bindUiBrokerAccount>, { kind: 'bound' }>['broker']) {
     const { account, signal, authority, post, persistence } = bound;
     const { callbackUrl, appCallbackUrl, brokerId, proofLifetimeMs, wrappingKey } = bound.pin;
+    const computerPermissions = createUiConnectedAccountComputerPermissions({ account, signal, brokerId, wrappingKey,
+        authority, post, persistence, fail: connectedAccountBrokerFailure });
     type Prepare = (replaces?: string) => ReturnType<typeof prepareInstalledBrokerEntry>;
     type Prepared = NonNullable<Awaited<ReturnType<Prepare>>>;
-    const pending = new WeakMap<ConnectedAccountAttemptSettlementRequest, { prepared: Prepared; retry?: Prepare }>();
+    type PendingSettlement = { prepared: Prepared; retry?: Prepare; permitted?: BrokerConnectedAccountCredentialV1 };
+    const pending = new WeakMap<ConnectedAccountAttemptSettlementRequest, PendingSettlement>();
     const publishOnFirstEntry = async (signer: Awaited<ReturnType<typeof authority>>) => {
         if (signer.encryptionMode === 'plain') await publishInstalledPlainBrokerSigner(account, signer);
     };
@@ -168,12 +178,13 @@ export function createBoundUiConnectedAccountBroker(bound: Extract<ReturnType<ty
         }
     };
     async function saveTyped(request: ConnectedAccountAttemptSettlementRequest,
-        configuration?: Pick<Begin, 'settings' | 'secrets'>): Promise<ConnectedAccountAttemptSettlementResult> {
+        configuration?: Pick<Begin, 'settings' | 'secrets'>,
+        previousRow?: NonNullable<Awaited<ReturnType<typeof persistence.readCredential>>>): Promise<ConnectedAccountAttemptSettlementResult> {
         const ref = { service: request.service, accountId: request.accountId };
         const { expectedCredentialRevision, expectedCredentialConfigurationRevision: expectedConfigurationRevision } = request;
         let attempt = pending.get(request);
         if (!attempt) {
-            const row = expectedCredentialRevision === null ? null : await persistence.readCredential(ref);
+            const row = previousRow ?? (expectedCredentialRevision === null ? null : await persistence.readCredential(ref));
             if ((row?.credentialRevision ?? null) !== expectedCredentialRevision
                 || (row?.configurationRevision ?? null) !== expectedConfigurationRevision) return conflict();
             const previous = row?.metadata.secretLocation === 'broker' ? await persistence.openBrokerCredential(row) : null;
@@ -212,17 +223,19 @@ export function createBoundUiConnectedAccountBroker(bound: Extract<ReturnType<ty
                 const retried = await attempt.retry(successor.data.entryDigest);
                 if (!retried) return { status: 'unavailable', code: 'broker_signer_unavailable' };
                 prepared = retried;
-                pending.set(request, { prepared });
+                attempt = { prepared };
+                pending.set(request, attempt);
                 answer = await postEnrollment(prepared);
             }
         }
         if (!answer.ok) return { status: 'unavailable', code: answer.errorCode };
+        const metadata = readConnectedAccountSettlementMetadata(request);
+        const kept = { v: 1 as const, entryDigest: prepared.entryDigest, signedEntry: prepared.signedEntry };
+        attempt.permitted ??= metadata.kind === 'oauth' ? await computerPermissions.forAllComputers(ref, kept, authority) : kept;
         let committed;
         try {
             committed = await persistence.writeBrokerCredential({ ref, expectedCredentialRevision, expectedConfigurationRevision,
-                stagedAccountConfigurationContent: request.stagedAccountConfigurationContent,
-                kept: { v: 1, entryDigest: prepared.entryDigest, signedEntry: prepared.signedEntry },
-                metadata: readConnectedAccountSettlementMetadata(request) });
+                stagedAccountConfigurationContent: request.stagedAccountConfigurationContent, kept: attempt.permitted, metadata });
         } catch (error) {
             if (error instanceof ConnectedServiceApiError && error.status === 409) return conflict(error.code);
             throw error;
@@ -370,7 +383,63 @@ export function createBoundUiConnectedAccountBroker(bound: Extract<ReturnType<ty
         }
     }
     return {
+        computerPermissions,
+        async prepareCloudSessionCredentialTransfer(ref: QualifiedConnectedAccountRef, expectedCredentialRevision?: string | null):
+            Promise<CloudSessionBrokerCredentialTransferV1 | undefined> {
+            const row = await persistence.readCredential(ref);
+            if (!row || row.metadata.kind !== 'oauth' || row.metadata.secretLocation === 'broker') return;
+            if (row.authenticationModeId === null
+                || !readHostedBrokerCredentialRefreshModes(ref.service.pluginId, ref.service.localId)
+                    .includes(row.authenticationModeId)) {
+                return connectedAccountBrokerFailure('broker_operation_unavailable');
+            }
+            if (row.revisionSemantics !== 'revisioned' || row.authenticationModeId === null
+                || (expectedCredentialRevision != null && row.credentialRevision !== expectedCredentialRevision)) {
+                return connectedAccountBrokerFailure('connect_credential_mutation_superseded');
+            }
+            const material = await readQualifiedConnectedAccountCredentialMaterial({
+                account: ref, getAccountEncryptionMode: () => persistence.content.resolveAccountMode(),
+                readCredential: async () => row,
+                openCredentialContent: (mode, content) => persistence.content.open('credential', mode, content),
+                signal,
+            });
+            if (!material) return connectedAccountBrokerFailure('cloud_credential_missing');
+            const configuration = await readQualifiedConnectedAccountConfigurationMaterial({
+                material, readConfiguration: persistence.readConfiguration,
+                openConfigurationContent: (mode, content) => persistence.content.open('configuration', mode, content),
+            });
+            // An account's native settings carry inline configuration. An external
+            // reference needs its own selected-key admission before it may leave.
+            if (configuration && Object.keys(configuration.secretRefs).length) {
+                return connectedAccountBrokerFailure('broker_operation_unavailable');
+            }
+            const signer = await authority();
+            const prepared = await prepareInstalledBrokerEntry(signer, {
+                brokerId, wrappingKey, entry: { entryId: randomUUID(), entryVersion: 1, ref, destination: null,
+                    authenticationModeId: row.authenticationModeId, settings: { ...configuration?.values } },
+                secret: { credentialValues: { ...material.credential.values }, configurationValues: { ...configuration?.secretValues } },
+            });
+            if (!prepared) return connectedAccountBrokerFailure('broker_signer_unavailable');
+            await publishOnFirstEntry(signer);
+            const enrolled = await postEnrollment(prepared);
+            if (!enrolled.ok) throw createActionExecuteFailureError(enrolled);
+            const kept = await computerPermissions.forAllComputers(ref,
+                { v: 1, signedEntry: prepared.signedEntry, entryDigest: prepared.entryDigest }, () => signer);
+            return {
+                ...await persistence.prepareBrokerCredential({ ref, metadata: row.metadata, kept }),
+                expectedCredentialRevision: row.credentialRevision, expectedConfigurationRevision: row.configurationRevision,
+            };
+        },
         saveTyped,
+        async settleReconnect(request: ConnectedAccountAttemptSettlementRequest,
+            readConfiguration: () => Promise<Pick<Begin, 'settings' | 'secrets'> | undefined>) {
+            if (request.intent !== 'reconnect') return null;
+            const row = await persistence.readBrokerCredentialSnapshot({ service: request.service, accountId: request.accountId });
+            return row ? saveTyped(request, await readConfiguration(), row) : null;
+        },
+        reconcileReconnect(request: ConnectedAccountAttemptSettlementRequest) {
+            return pending.has(request) ? saveTyped(request) : null;
+        },
         reconcileTyped(request: ConnectedAccountAttemptSettlementRequest): Promise<ConnectedAccountAttemptSettlementResult> {
             return pending.has(request) ? saveTyped(request)
                 : Promise.resolve({ status: 'unavailable', code: 'connected_account_authentication_reconciliation_unavailable' });
@@ -482,6 +551,7 @@ export function createBoundUiConnectedAccountBroker(bound: Extract<ReturnType<ty
                 if (!authorizationUrl) return connectedAccountBrokerFailure('broker_operation_unavailable');
                 const { entryDigest, signedEntry } = attempt;
                 let kept: BrokerConnectedAccountCredentialV1 | undefined;
+                let allowed: BrokerConnectedAccountCredentialV1 | undefined;
                 // Keep the opened identity only while settling the existing credential CAS.
                 return {
                     authorizationUrl, callbackUrl: appCallbackUrl, entryDigest,
@@ -493,11 +563,13 @@ export function createBoundUiConnectedAccountBroker(bound: Extract<ReturnType<ty
                             if (!completion) return connectedAccountBrokerFailure('broker_operation_unavailable');
                             kept = { v: 1, entryDigest, signedEntry, completion };
                         }
-                        await persistence.writeBrokerCredential({ ...input, kept });
+                        allowed ??= await computerPermissions.forAllComputers(input.ref, kept, () => signer);
+                        await persistence.writeBrokerCredential({ ...input, kept: allowed });
                         kept = undefined;
+                        allowed = undefined;
                         return input.ref;
                     },
-                    close() { kept = undefined; attempt.close(); },
+                    close() { kept = undefined; allowed = undefined; attempt.close(); },
                 };
             } catch (error) {
                 attempt.close();
@@ -556,6 +628,21 @@ export async function useThisDeviceForPlainBrokerSigning(scope: ServerAccountSco
         account.dispose();
     }
 }
+
+/** Enroll only the installation proved by this App's completed Full pairing. */
+export async function enrollUiPairedComputerBrokerPermissions(payload: MachineInstallationBindingPayloadV1, signal?: AbortSignal): Promise<void> {
+    const pin = loadAppConfig().happierCloudBrokerPin;
+    if (!isInstalledBrokerOAuthPin(pin) || pin.homeId !== payload.homeId) return;
+    const account = await captureLazyActionAccountContext(payload.homeId, signal, undefined,
+        { serverId: payload.homeId, accountId: payload.accountId });
+    try {
+        if (account.credentialAuthorityKind !== 'account') return;
+        await createUiConnectedAccountBroker(account, signal, pin)?.computerPermissions.paired(payload);
+    } finally {
+        account.dispose();
+    }
+}
+
 
 /** Runs in the installed Account App after its initial sync becomes ready. */
 export async function reconcileUiTeamBrokerPermissions(scope: ServerAccountScope, signal: AbortSignal): Promise<void> {

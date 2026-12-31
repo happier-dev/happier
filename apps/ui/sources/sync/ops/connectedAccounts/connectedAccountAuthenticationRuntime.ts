@@ -233,12 +233,14 @@ export async function createUiConnectedAccountAuthenticationRuntime(input: Reado
         attemptAddresses: transactions.address, settlement: {
             async settle(request, admitted) {
                 const typed = enrollTyped(request.authenticationModeId);
-                if (!typed) return persistence.settlement.settle(request);
-                return typed.saveTyped(request, admitted ? await brokerConfiguration(request.authenticationModeId, admitted) : undefined);
+                const readConfiguration = async () => admitted ? brokerConfiguration(request.authenticationModeId, admitted) : undefined;
+                if (typed) return typed.saveTyped(request, await readConfiguration());
+                return await broker?.settleReconnect(request, readConfiguration) ?? persistence.settlement.settle(request);
             },
             reconcile(request) {
                 const typed = enrollTyped(request.authenticationModeId);
-                return typed ? typed.reconcileTyped(request) : persistence.settlement.reconcile(request);
+                if (typed) return typed.reconcileTyped(request);
+                return broker?.reconcileReconnect(request) ?? persistence.settlement.reconcile(request);
             },
         },
     });

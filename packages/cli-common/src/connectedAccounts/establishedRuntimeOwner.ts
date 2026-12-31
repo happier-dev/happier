@@ -1,4 +1,4 @@
-import { readConnectedAccountAccessOnlyExpiryMsV1, resolveConnectedAccountDirectExportContractV1, resolveConnectedAccountExportDeclarationV1, type ConnectedAccountDirectExportProjectionV1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
+import { projectConnectedAccountLendableMaterialV1, readConnectedAccountAccessOnlyExpiryMsV1, resolveConnectedAccountDirectExportContractV1, resolveConnectedAccountExportDeclarationV1, type ConnectedAccountDirectExportProjectionV1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { canonicalMcpOAuthResourceUrlV1 } from '@happier-dev/protocol/mcp/oauth/mcpOAuthResourceV1';
 import { QualifiedConnectedAccountCredentialSnapshotV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
@@ -58,10 +58,50 @@ type ConfigurationSnapshotReader = ConnectedAccountConfigurationSnapshotReader;
 type QualifiedConnectedAccountCredentialSnapshotV4 = ReturnType<
   typeof QualifiedConnectedAccountCredentialSnapshotV4Schema.parse
 >;
-type RevisionedQualifiedConnectedAccountCredentialSnapshotV4 = Extract<
+export type RevisionedQualifiedConnectedAccountCredentialSnapshotV4 = Extract<
   QualifiedConnectedAccountCredentialSnapshotV4,
   { revisionSemantics: 'revisioned' }
 >;
+export type BrokerConnectedAccountCredentialDelivery = Readonly<{
+  requesterAccountId: string | null;
+  sessionId?: string;
+  refresh?: Readonly<{
+    attemptId: string;
+    ref: QualifiedConnectedAccountRef;
+    credentialRevision: ConnectedServiceCredentialRevisionV1;
+    refusedAccessTokenFingerprint?: string;
+    onDelivered?: (credential: QualifiedConnectedAccountCredentialPayloadV1) => void;
+  }>;
+}>;
+
+/** The selected Broker credential can only be acquired by the native file writer. */
+export class BrokerConnectedAccountNativeFileRequiredError extends QualifiedConnectedAccountCredentialSecretUnavailableError {
+  constructor() {
+    super();
+    this.name = 'BrokerConnectedAccountNativeFileRequiredError';
+  }
+}
+
+export class BrokerConnectedAccountCredentialDeliveryError extends Error {
+  constructor(readonly code: string, readonly ref: QualifiedConnectedAccountRef) {
+    super('The Broker Connected Account credential could not be delivered.');
+    this.name = 'BrokerConnectedAccountCredentialDeliveryError';
+  }
+
+  get reconnectRequired(): boolean {
+    return this.code === 'broker_machine_credential_permission_denied' || this.code === 'broker_credential_withdrawn'
+      || this.code === 'reconnect_required';
+  }
+}
+
+export type BrokerConnectedAccountCredentialOpener = (input: Readonly<{
+  snapshot: RevisionedQualifiedConnectedAccountCredentialSnapshotV4;
+  delivery?: BrokerConnectedAccountCredentialDelivery;
+  accountMode: 'plain' | 'e2ee';
+  signal?: AbortSignal;
+}>) => Promise<QualifiedConnectedAccountCredentialPayloadV1>;
+
+
 type CredentialMaterialSnapshotV4 = RevisionedQualifiedConnectedAccountCredentialSnapshotV4
   & Readonly<{ authenticationModeId: string }>;
 type RevisionedQualifiedConnectedAccountConfigurationSnapshotV4 = Extract<
@@ -205,6 +245,7 @@ export type QualifiedConnectedAccountEstablishedRuntimeOwner<TQuota extends Conn
       /** Storage the host admitted for this refresh before taking its lock; seals the replacement without another read. */
       sealCredential?: QualifiedConnectedAccountCredentialSeal;
       beforeInvoke?: QualifiedConnectedAccountScheduledOperationOptions['beforeInvoke'];
+      delivery?: BrokerConnectedAccountCredentialDelivery;
       signal?: AbortSignal;
     }>,
   ): Promise<Readonly<{
@@ -455,6 +496,8 @@ export function createConnectedAccountEstablishedRuntimeOwner<
     status: 'enriched' | 'unchanged' | 'reconnect_required' | 'unavailable';
     diagnostic?: Readonly<{ code: string; message?: string }>;
   }>>;
+  /** Opens the installed machine's Broker credential once at the owner boundary. */
+  openBrokerCredential?: BrokerConnectedAccountCredentialOpener;
   /** Opens selected content, awaiting recovery history when needed. */
   openContent(input: Readonly<{ kind: 'credential' | 'configuration'; accountMode: 'plain' | 'e2ee'; envelope: QualifiedConnectedAccountCredentialSnapshotV4['content']; signal?: AbortSignal }>): unknown;
   sealCredentialContent(accountMode: 'plain' | 'e2ee', plaintext: unknown, signal?: AbortSignal):
@@ -658,7 +701,15 @@ export function createConnectedAccountEstablishedRuntimeOwner<
         signal: input.signal,
       }),
     });
-    let storedCredential = await openCredential(snapshots.credential);
+    const brokerHeld = snapshots.credential.metadata.secretLocation === 'broker';
+    if (brokerHeld && prepareDirectExport) {
+      throw new QualifiedConnectedAccountCredentialSecretUnavailableError();
+    }
+    // Quota source currentness uses the revision and configuration only.
+    // The operation obtains the live credential through invokeWithReceipt.
+    let storedCredential: QualifiedConnectedAccountCredentialPayloadV1 = brokerHeld
+      ? { v: 1, values: {} }
+      : await openCredential(snapshots.credential);
     let resolvedCredential = await resolveCredentialSecrets(storedCredential, params.configuration.secrets, input.signal);
     let credential = resolvedCredential.credential;
     const registryLease = await params.reloadController.acquireRuntimeRegistry();
@@ -876,9 +927,13 @@ export function createConnectedAccountEstablishedRuntimeOwner<
       acceptedCredentialKinds?: readonly ConnectedServiceCredentialKind[];
       sealCredential?: QualifiedConnectedAccountCredentialSeal;
       beforeInvoke?: QualifiedConnectedAccountScheduledOperationOptions['beforeInvoke'];
+      delivery?: BrokerConnectedAccountCredentialDelivery;
       signal?: AbortSignal;
     }>,
-    scheduledInitial?: ReturnType<typeof readExactSnapshots>,
+    scheduled?: Readonly<{
+      initial: ReturnType<typeof readExactSnapshots>;
+      openBrokerCredential?: BrokerConnectedAccountCredentialOpener;
+    }>,
   ): Promise<Readonly<{
     result: ConnectedAccountRuntimeEstablishedResult<TOperation, TQuota>;
     basis: QualifiedConnectedAccountEstablishedInvocationBasis;
@@ -889,7 +944,7 @@ export function createConnectedAccountEstablishedRuntimeOwner<
       if (accountMode === 'unknown') {
         throw new QualifiedConnectedAccountMaterialError('account_encryption_mode_unavailable', 'Connected-account account encryption mode is unavailable');
       }
-      const initial = await (scheduledInitial
+      const initial = await (scheduled?.initial
         ?? (input.operation.kind === 'materialize' && shareMaterializationOperation
           ? shareMaterializationOperation(
               ownerScopeIdentity,
@@ -989,17 +1044,52 @@ export function createConnectedAccountEstablishedRuntimeOwner<
               })
             : []);
         }
-        const credentialPayload = parseQualifiedConnectedAccountCredentialPlaintextV1({
-          ref: input.account,
-          authenticationModeId,
-          metadata: initial.credential.metadata,
-          plaintext: await params.openContent({
-            kind: 'credential',
+        const deliveryBasis = input.delivery?.refresh;
+        const refresh = deliveryBasis && sameService(deliveryBasis.ref.service, initial.credential.ref.service)
+          ? deliveryBasis : undefined;
+        if (refresh && (initial.credential.metadata.secretLocation !== 'broker'
+          || !sameQualifiedConnectedAccountRef(refresh.ref, initial.credential.ref)
+          || refresh.credentialRevision !== initial.credential.credentialRevision)) {
+          throw new QualifiedConnectedAccountCredentialSecretUnavailableError();
+        }
+        let credentialPayload: QualifiedConnectedAccountCredentialPayloadV1;
+        if (initial.credential.metadata.secretLocation === 'broker') {
+          if (input.operation.kind === 'materialize' && input.operation.request.kind === 'environment') {
+            throw new BrokerConnectedAccountNativeFileRequiredError();
+          }
+          if (input.operation.kind !== 'materialize' && input.operation.kind !== 'status'
+            && input.operation.kind !== 'quota' && input.operation.kind !== 'testConnection') {
+            throw new QualifiedConnectedAccountCredentialSecretUnavailableError();
+          }
+          const openBrokerCredential = scheduled?.openBrokerCredential ?? params.openBrokerCredential;
+          if (!openBrokerCredential || input.delivery?.requesterAccountId === null) {
+            throw new BrokerConnectedAccountCredentialDeliveryError('broker_machine_credential_permission_denied', input.account);
+          }
+          const delivered = await openBrokerCredential({
+            snapshot: initial.credential,
+            ...(input.delivery ? { delivery: { ...input.delivery, refresh } } : {}),
             accountMode,
-            envelope: initial.credential.content,
             signal: input.signal,
-          }),
-        });
+          });
+          const { accessOnlyExport } = resolveConnectedAccountExportDeclarationV1(mode, initial.credential.metadata.kind);
+          if (!accessOnlyExport) throw new QualifiedConnectedAccountCredentialSecretUnavailableError();
+          const projected = projectConnectedAccountLendableMaterialV1({ accessOnlyExport, credential: delivered, nowMs: Date.now() });
+          if (!projected.ok) throw new BrokerConnectedAccountCredentialDeliveryError(projected.code, input.account);
+          refresh?.onDelivered?.(delivered);
+          credentialPayload = projected.credential;
+        } else {
+          credentialPayload = parseQualifiedConnectedAccountCredentialPlaintextV1({
+            ref: input.account,
+            authenticationModeId,
+            metadata: initial.credential.metadata,
+            plaintext: await params.openContent({
+              kind: 'credential',
+              accountMode,
+              envelope: initial.credential.content,
+              signal: input.signal,
+            }),
+          });
+        }
         const exportProjection = declarationExportProjection(initial.credential,
           resolveConnectedAccountDirectExportContractV1(mode, initial.credential.metadata.kind), connectedAccountContributionContractVersion(runtimeLease));
         if (input.operation.kind === 'materialize' && shareMaterializationOperation) {
@@ -1185,6 +1275,9 @@ export function createConnectedAccountEstablishedRuntimeOwner<
             async prepareCredentialReplacement(
               mutation: QualifiedConnectedAccountCredentialMutationPreparationInput,
             ) {
+              if (initial.credential.metadata.secretLocation === 'broker') {
+                throw new QualifiedConnectedAccountCredentialSecretUnavailableError();
+              }
               // A returned refresh replacement must survive caller cancellation
               // and registry retirement: the provider may have consumed its token.
               const signal = input.operation.kind === 'refresh' ? undefined : input.signal;
@@ -1467,14 +1560,28 @@ export function createConnectedAccountEstablishedRuntimeOwner<
       const initial = runIndependentAccountRead(() => observeMaterializationPhase(
         'established_snapshots', () => readExactSnapshots(input.account, input.signal)), input.signal);
       void initial.catch(() => {}); // Both independently cancelled operations may reject before awaiting it.
+      const open = params.openBrokerCredential;
+      const statusSignal = input.status?.signal ?? input.signal;
+      const quotaSignal = input.quota?.signal ?? input.signal;
+      const deliveries = new Map<'plain' | 'e2ee', ReturnType<BrokerConnectedAccountCredentialOpener>>();
+      const scheduled = {
+        initial,
+        ...(open && input.status && input.quota && statusSignal === quotaSignal ? {
+          openBrokerCredential: (request: Parameters<BrokerConnectedAccountCredentialOpener>[0]) => {
+            const pending = deliveries.get(request.accountMode) ?? open(request);
+            deliveries.set(request.accountMode, pending);
+            return pending;
+          },
+        } : {}),
+      };
       const settled = <T>(work: Promise<T>): Promise<PromiseSettledResult<T>> => work.then(
         value => ({ status: 'fulfilled', value }), reason => ({ status: 'rejected', reason }));
       const [status, quota] = await Promise.all([
         input.status ? settled(runMaterialization(() => invokeWithReceipt({ account: input.account,
-          operation: { kind: 'status' as const }, ...input.status }, initial), input.status.signal)) : undefined,
+          operation: { kind: 'status' as const }, ...input.status, signal: statusSignal }, scheduled), statusSignal)) : undefined,
         input.quota ? settled(runIndependentAccountRead(() => invokeWithReceipt({ account: input.account,
           operation: { kind: 'quota' as const },
-          ...input.quota }, initial), input.quota.signal ?? input.signal)) : undefined,
+          ...input.quota, signal: quotaSignal }, scheduled), quotaSignal)) : undefined,
       ]);
       return { status, quota };
     },

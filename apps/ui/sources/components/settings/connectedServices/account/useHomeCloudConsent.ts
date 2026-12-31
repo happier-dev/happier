@@ -3,7 +3,7 @@ import { SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1 } from '@happier-dev/protocol/a
 import { SharedHostedCredentialListOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { isHostedWorkerConsentAllowedOnE2eeAccount } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
-import { isActionApprovalDeclinedErrorCode, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isActionApprovalDeclinedErrorCode, parseActionExecuteFailure, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { requestHostedTermsAcceptance } from '@/components/account/auth/requestHostedTermsAcceptance';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
@@ -13,7 +13,7 @@ import { followSignal, useLayoutPresentationSignal } from '@/components/ui/prese
 import { classifyHomeActionOutcome } from '@/sync/ops/home/homeActionOutcome';
 import { createSavedSecretResource, updateSavedSecretResource, type SavedSecretAdmittedMutationExecute } from '@/sync/ops/settings/savedSecretResourceOperations';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
-import { bindUiBrokerAccountCustody } from '@/sync/ops/connectedAccounts/connectedAccountBroker';
+import { bindUiBrokerAccountCustody, createUiConnectedAccountBroker } from '@/sync/ops/connectedAccounts/connectedAccountBroker';
 import { alertActionFailure } from '@/utils/errors/alertActionFailure';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { t, tLoose } from '@/text';
@@ -192,10 +192,33 @@ export function useHomeCloudConsent(
                 }
                 setLoaded({ binding, account, attempt, credentialRevision, emailEndpointId, pins: [],
                     broker: snapshot.broker, cloudEmail: availableEmail ? { kind: 'available' } : undefined });
+                if (!emailEndpoint && snapshot.broker) {
+                    const context = await captureLazyActionAccountContext(binding.scope.serverId, signal, undefined, binding.scope);
+                    try {
+                        await createUiConnectedAccountBroker(context, signal)?.computerPermissions.end(account);
+                    } finally {
+                        context.dispose();
+                    }
+                }
                 return;
             }
 
-            const copy = encrypted && !snapshot.broker
+            const existing = snapshot.pins[0];
+            const transfer = !emailEndpoint && (snapshot.broker || !existing) ? await (async () => {
+                const context = await captureLazyActionAccountContext(binding.scope.serverId, signal, undefined, binding.scope);
+                try {
+                    const broker = createUiConnectedAccountBroker(context, signal);
+                    if (snapshot.broker) {
+                        await broker?.computerPermissions.allowExisting(account);
+                        return undefined;
+                    }
+                    return await broker?.prepareCloudSessionCredentialTransfer(account, credentialRevision);
+                } finally {
+                    context.dispose();
+                }
+            })() : undefined;
+            if (!current()) return;
+            const copy = encrypted && !snapshot.broker && !transfer
                 ? await (await import('@/sync/ops/connectedAccounts/prepareHomeCloudConsentCredentialCopy'))
                     .prepareHomeCloudConsentCredentialCopy({ scope: binding.scope, ref: account,
                         requireFieldSelection: Boolean(emailEndpoint), signal })
@@ -205,7 +228,6 @@ export function useHomeCloudConsent(
                 showHomeCloudConsentFailure({ code: copy.code });
                 return;
             }
-            const existing = snapshot.pins[0];
             const save = (acceptedTerms = false) => {
                 const mutation = { scope: binding.scope, executeAdmittedMutation, signal,
                     ...(acceptedTerms ? { termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } } : {}) };
@@ -219,6 +241,7 @@ export function useHomeCloudConsent(
                     source: { kind: 'qualified-connected-account', ref: account },
                     accountGrants: [], teamGrants: [], groupGrants: [],
                     hostedWorkerConsents: [HOME_CLOUD_SESSION_CONSENT], createdForCloudSession: true,
+                    brokerCredentialTransfer: transfer,
                     cloudSessionCredential: copy?.ok ? copy.credentialCopy : undefined,
                     cloudSessionEmailEndpoint: emailEndpoint,
                 });
@@ -241,8 +264,11 @@ export function useHomeCloudConsent(
             }
             showHomeCloudConsentFailure(result.failure, result.reason);
             if (result.reason === 'outcome_unknown') retry();
-        } catch {
-            if (current()) showHomeCloudConsentFailure();
+        } catch (error) {
+            if (current()) {
+                const actionFailure = parseActionExecuteFailure(error);
+                showHomeCloudConsentFailure(actionFailure ? { code: actionFailure.errorCode, actionFailure } : undefined);
+            }
         } finally {
             if (pending.current === signal) pending.current = null;
             setBusy(previous => previous === signal ? null : previous);

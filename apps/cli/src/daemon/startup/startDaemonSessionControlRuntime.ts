@@ -1238,6 +1238,8 @@ export async function commitConnectedServiceHotApplyRuntimeTarget(
       materializationKey: input.materializationIdentity.id,
       connectedServiceMaterializationIdentityV1: input.materializationIdentity,
       connectedServicesBindingsRaw: input.acceptedConnectedServicesBindingsRaw,
+      requesterWorkAttributionV1: input.tracked.requesterWorkAttributionV1,
+      delivery: input.tracked.connectedAccountDelivery,
       connectedServiceSelectionsEnv:
         input.acceptedConnectedServiceSelectionsEnv,
     }, { groupApplicationTarget: input.groupApplicationTarget });
@@ -1358,6 +1360,7 @@ export async function startDaemonSessionControlRuntime(
     resolveManagedProjectFilesBaseline?: () => import('./createProductionDaemonWorkspaceSyncRuntime').ProductionDaemonWorkspaceSyncRuntime['readManagedProjectFilesBaseline'] | null;
     /** Existing helper lifetime owners expose generation-bound Stop, never raw signal callbacks. */
     readHelperProcessRoots?: () => readonly HappierProcessRootSource[];
+    readDaemonRequesterWorkAttribution?: () => import('@/daemon/lifecycle/requesterWorkAttribution').RequesterWorkAttributionV1 | null;
     readTerminalRequesterAttribution?: (terminalId: string) => import('@/daemon/lifecycle/requesterWorkAttribution').RequesterWorkAttributionV1 | undefined;
     /** Canonical daemon owner for External Session hook installation mutations. */
     externalSessionPluginAdmissionOwner?: ExternalSessionPluginAdmissionOwner;
@@ -2339,6 +2342,8 @@ export async function startDaemonSessionControlRuntime(
                   connectedServicesBindingsRaw:
                     omitAccountsReplacedAtStart(candidate.tracked, candidate.tracked.spawnOptions?.connectedServices),
                   connectedServiceSelectionsEnv: candidate.environment,
+                  requesterWorkAttributionV1: candidate.tracked.requesterWorkAttributionV1,
+                  delivery: candidate.tracked.connectedAccountDelivery,
                 },
               };
             },
@@ -5406,6 +5411,7 @@ export async function startDaemonSessionControlRuntime(
           const scopedRequester = scopedLaunch ? readScopedSessionRequester({ token: spawnParams.credentials.token, options }) : undefined;
           const launchWorker = async (onStartingWorkerTracked: ((tracked: TrackedSession) => void) | undefined) =>
               await (await import('./executeSpawnSessionRequest')).executeSpawnSessionRequest({
+                readDaemonRequesterWorkAttribution: params.readDaemonRequesterWorkAttribution,
                 requiredWorkspaceDirectory,
                 ...(params.resolveRequesterSessionRuntimeContext
                   ? { resolveRequesterSessionRuntimeContext: params.resolveRequesterSessionRuntimeContext } : {}),

@@ -492,8 +492,8 @@ export const QualifiedConnectedAccountGroupResponseV4Schema = lazyZodSchema(() =
 
 /**
  * A V4 account is eligible to authorize a current purpose only while its
- * revision-fenced credential is usable and unexpired. Direct targets and
- * group targets share this exact policy.
+ * revision-fenced credential is usable. Home-held credentials must be
+ * unexpired. The Broker decides access expiry for credentials it holds.
  */
 export function isQualifiedConnectedAccountProfileActiveV4(
   account: QualifiedConnectedAccountProfileV4,
@@ -501,7 +501,7 @@ export function isQualifiedConnectedAccountProfileActiveV4(
 ): boolean {
   return isConnectedServiceCredentialHealthStatusUsable(account.status)
     && account.revisionSemantics === 'revisioned'
-    && (typeof account.expiresAt !== 'number' || account.expiresAt > now);
+    && (account.secretLocation === 'broker' || typeof account.expiresAt !== 'number' || account.expiresAt > now);
 }
 
 /**

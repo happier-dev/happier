@@ -4,7 +4,7 @@ import { hasProviderMachineStateV1, removeProviderMachineStateV1 } from '../../p
 
 export type MachineRevokeWithProviderCleanupResult =
   | (Extract<RetiredMachineProviderCleanupResult, { ok: true }> & Readonly<{ machineAlreadyRevoked: boolean }>)
-  | Extract<RetiredMachineProviderCleanupResult, { ok: false }>
+  | (Extract<RetiredMachineProviderCleanupResult, { ok: false }> & Readonly<{ permissionWithdrawalError?: string }>)
   | Readonly<{ ok: false; status: number; error: string }>;
 
 type RetiredMachineProviderCleanupResult =
@@ -25,13 +25,18 @@ function pendingProviderCleanup(unreadable = false): Extract<RetiredMachineProvi
 /** One Account-scoped revoke/cleanup sequence; UI and CLI supply their incumbent transports. */
 export async function revokeMachineWithProviderCleanup(machineId: string, ports: ProviderCleanupPorts & Readonly<{
   revoke(): Promise<{ ok: true } | { ok: false; status: number; error: string }>;
+  withdrawPermissions?(): Promise<string | undefined>;
 }>): Promise<MachineRevokeWithProviderCleanupResult> {
   const id = String(machineId ?? '').trim();
   if (!id) return { ok: false, status: 400, error: 'machine_id_required' };
   const revoked = await ports.revoke();
   const machineAlreadyRevoked = !revoked.ok && revoked.status === 410 && revoked.error === 'machine_revoked';
   if (!revoked.ok && !machineAlreadyRevoked) return revoked;
+  const permissionWithdrawalError = await ports.withdrawPermissions?.();
   const cleanup = await retireMachineProviderState(id, ports);
+  if (permissionWithdrawalError) {
+    return { ...(cleanup.ok ? pendingProviderCleanup() : cleanup), permissionWithdrawalError };
+  }
   return cleanup.ok ? { ...cleanup, machineAlreadyRevoked } : cleanup;
 }
 

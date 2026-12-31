@@ -15,6 +15,7 @@ import { resolveConnectedServiceMaterializedRootDir } from '../connectedServices
 import { resolveConnectedServicesProviderStateSharingPolicyV1 } from '@happier-dev/protocol/account/settings/connected-services';
 import type { ConnectedServiceBindingsV2, ConnectedServiceMaterializationIdentityV1 } from '@happier-dev/protocol';
 
+import type { BrokerConnectedAccountCredentialDelivery } from '@happier-dev/cli-common/connectedAccounts';
 import type { PreparedManagedPurposeLaunch } from '@/providers/lifecycle/managedPurposeLaunch';
 import type { CatalogAgentId } from '@/agent/catalog/ids';
 import type {
@@ -25,6 +26,7 @@ import { getActiveAccountSettingsSnapshot, type ActiveAccountSettingsSnapshot } 
 import type { SpawnSessionOptions, SpawnSessionResult } from '@/session/shared/spawnSessionContract';
 import { REQUESTER_AGENT_HOME_UNAVAILABLE_MESSAGE, SPAWN_SESSION_ERROR_CODES, projectSpawnValidationFailure } from '@/session/shared/spawnSessionContract';
 import { logger } from '@/ui/logger';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 
 import {
     buildSpawnResumeUnreachableErrorResult,
@@ -160,6 +162,7 @@ type PrepareDaemonConnectedServicesInput = Readonly<{
     activeServerDir?: string;
     qualifiedConnectedAccountApi?: Parameters<typeof resolveConnectedServiceAuthForSpawn>[0]['qualifiedConnectedAccountApi'];
     connectedAccountsOwner?: Parameters<typeof resolveConnectedServiceAuthForSpawn>[0]['connectedAccountsOwner'];
+    delivery?: BrokerConnectedAccountCredentialDelivery;
     /** A Restricted birth's own granted connected accounts: they replace the Account owner and admission for this launch. */
     sessionGrantConnectedAccounts?: SessionGrantConnectedAccounts;
     isAccountRuntimeCurrent?: () => Promise<boolean>;
@@ -325,8 +328,17 @@ export async function prepareDaemonConnectedServices(input: PrepareDaemonConnect
         ...input.options,
         ...(input.managedPurpose || admittedBindings.data ? { connectedServices: admittedBindings.data } : {}),
     };
-    const allowNativeAccountCredentials = input.allowNativeAccountCredentials ?? allowsNativeAccountCredentials(input.options);
+    const allowNativeAccountCredentials = input.allowNativeAccountCredentials
+        ?? allowsNativeAccountCredentials(input.options, { token: input.credentials.token });
     const granted = input.sessionGrantConnectedAccounts;
+    const delivery = !allowNativeAccountCredentials || granted
+        ? { requesterAccountId: null, sessionId: input.normalizedExistingSessionId || undefined }
+        : input.delivery ?? {
+            requesterAccountId: input.options.requesterSessionBootstrap?.attribution.accountId
+                ?? input.options.requesterWorkAttributionV1?.accountId
+                ?? readAccountIdFromToken(input.credentials.token),
+            sessionId: input.normalizedExistingSessionId || undefined,
+        };
     const activatePurposeBindings = granted ? granted.owner.activatePurposeBindings : input.activatePurposeBindings;
     const accountPluginSettingsSource = input.options.requesterSessionBootstrap
         ? createRequesterPluginSettingsSource({ bootstrap: input.options.requesterSessionBootstrap,
@@ -418,6 +430,7 @@ export async function prepareDaemonConnectedServices(input: PrepareDaemonConnect
                 credentials: input.credentials,
                 ownMachine: input.ownMachine ?? options.requesterSessionBootstrap?.allowNativeAccountCredentials,
                 connectedAccountsOwner: granted ? granted.owner : input.connectedAccountsOwner,
+                delivery,
                 ...(granted ? { grantedCredentialRevisionsByServiceId: granted.credentialRevisionsByServiceId } : {}),
                 allowNativeAccountState: allowNativeAccountCredentials,
                 ...(accountPluginSettingsSource ? { accountPluginSettingsSource } : {}),

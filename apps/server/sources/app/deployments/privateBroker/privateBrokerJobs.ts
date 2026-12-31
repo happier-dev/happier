@@ -22,6 +22,12 @@ import {
     BrokerDataViewDeliverySchedulePressResultV1Schema,
     BrokerJobSubmissionV1Schema, type BrokerScheduledJobV1, type BrokerPermissionRefV1,
 } from '@happier-dev/protocol/broker/brokerPermissionV1';
+import {
+    BROKER_MACHINE_CREDENTIAL_PERMISSION_DENIED, BrokerMachineCredentialJobV1Schema,
+    BrokerMachineCredentialSuccessV1Schema, createBrokerMachineCredentialAnswerSigningInputV1, createBrokerMachineCredentialSealContextV1,
+} from '@happier-dev/protocol/broker/brokerMachineCredentialV1';
+import { sealXWingBoxV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
+import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { BrokerSignInRequestV1Schema, createBrokerOAuthActivationSigningInputV1, sealBrokerAnswerV1 } from '@happier-dev/protocol/broker/brokerOAuthV1';
 import { brokerDigestSchemaV1 } from '@happier-dev/protocol/broker/brokerEntryV1';
 import { decodeCanonicalBase64UrlFixedLength } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
@@ -49,10 +55,11 @@ import { openPrivateBrokerDataViewDeliveryOperand, runPrivateBrokerDataViewDeliv
 import { createPrivateBrokerJobProgress } from './privateBrokerJobProgress';
 import { BROKER_SESSIONS_PATH } from './privateBrokerSessionContract';
 import { createPrivateBrokerSessions } from './privateBrokerSessions';
-import { admitPrivateBrokerDataViewDeliverySchedulePress, admitPrivateBrokerPersonPermission, admitPrivateBrokerScopedPermission, admitPrivateBrokerScheduledJob, admitPrivateBrokerSchedulePress, registerPrivateBrokerPermissionRoutes } from './privateBrokerPermissions';
+import { admitPrivateBrokerDataViewDeliverySchedulePress, admitPrivateBrokerMachinePermission, admitPrivateBrokerPersonPermission, admitPrivateBrokerScopedPermission, admitPrivateBrokerScheduledJob, admitPrivateBrokerSchedulePress, registerPrivateBrokerPermissionRoutes } from './privateBrokerPermissions';
 import { brokerEntrySecret, openBrokerEntrySecret, openBrokerStoredEntrySecret, readBrokerEntryWrappingKey, type BrokerEntryKeyring } from './privateBrokerEntrySecret';
 import { createBrokerEntryRenewal, type HostedBrokerCredentialLifecycle } from './privateBrokerEntryRenewal';
 import { readBrokerOAuthEntry, registerBrokerOAuth, type HostedBrokerOAuth, type HostedBrokerSignIn } from './privateBrokerOAuth';
+import { signBrokerReceipt } from './privateBrokerReceiptSigning';
 import { BROKER_RENTAL_PROVIDER_WITHDRAW_PATH_V1, isHomeManagedBrokerRentalEntry } from './privateBrokerRentalWire';
 import type { BrokerEntryRow, BrokerPinnedEntryRow, connectPrivateBrokerStore } from './privateBrokerStore';
 import { brokerFailure, brokerUnavailable, brokerUncertain, runConsumedPrivateBrokerOperation } from './runPrivateBrokerOperation';
@@ -133,7 +140,8 @@ export type HostedBrokerContribution = Readonly<{
     pluginId: string;
     operations: readonly BrokerHostedOperation[];
     operatorApp?: Readonly<{ localId: string; stream?: BrokerStreamDeclaration }>;
-    readCredentialLifecycle(service: string, authenticationModeId: string): HostedBrokerCredentialLifecycle | undefined;
+    readCredentialLifecycle?(service: string, authenticationModeId: string): HostedBrokerCredentialLifecycle | undefined;
+    connectedAccounts?: import('./privateBrokerPersonalSessionCredential').HostedBrokerConnectedAccounts;
     /** Service and mode inventory for validating the cold declaration of a bundled entry. */
     oauthAuthenticationModeIds?: Readonly<Record<string, readonly string[]>>;
     readOAuth?(service: string, authenticationModeId: string): HostedBrokerOAuth | undefined;
@@ -272,7 +280,7 @@ export function registerPrivateBrokerJobRoutes(
     }
     const http = createFetchPluginHttpRuntime(outbound.fetch);
     const materialize = createBrokerEntryRenewal(store, settings, http);
-    const { supportsWrite, readAction, isOAuth: readOAuthMode, readOAuth, readSignIn, readStream, readCredentialLifecycle, operatorAppFacts } =
+    const { supportsWrite, readAction, isOAuth: readOAuthMode, readOAuth, readSignIn, readStream, readCredentialLifecycle, readPersonalSessionCredential, operatorAppFacts } =
         readHostedBrokerContributions(settings.hostedContributions, settings);
     registerPrivateBrokerOperatorAppFacts(app, operatorAppFacts);
     const entriesOfHomeChanged = registerPrivateBrokerStream(app, store.pool, { ...settings, http, readStream, shutdown: closing });
@@ -469,6 +477,56 @@ export function registerPrivateBrokerJobRoutes(
     app.post(BROKER_JOBS_PATH_V1, async (request, reply) => {
         const dataViewSchedulePress = BrokerDataViewDeliverySchedulePressJobV1Schema.safeParse(request.body);
         if (dataViewSchedulePress.success) return executeDataViewDeliverySchedulePress(dataViewSchedulePress.data, request, reply);
+        if (request.body && typeof request.body === 'object' && 'delivery' in request.body) {
+            const machineCredential = BrokerMachineCredentialJobV1Schema.safeParse(request.body);
+            if (!machineCredential.success) return reply.code(403).send(brokerUnavailable());
+            const job = machineCredential.data;
+            const { delivery } = job;
+            if (!matchesHome(delivery, request)) return reply.code(403).send(brokerUnavailable());
+            reply.header('Cache-Control', 'no-store');
+            const authority = await admitPrivateBrokerMachinePermission(store, job, settings);
+            if (!authority) return reply.code(403).send(brokerFailure(BROKER_MACHINE_CREDENTIAL_PERMISSION_DENIED));
+            const { binding, permissionResourceId } = authority;
+            const { accountId, entryDigest, operationId, refusedAccessTokenFingerprint } = delivery;
+            const context = createBrokerMachineCredentialSealContextV1(delivery, binding.installationId);
+            const digest = computeCanonicalDomainSeparatedDigest('happier:broker:machine-credential-operation:v1', [context]);
+            const signal = closing.signal;
+            return shareConsumed(reply, operationId, digest, () => runConsumedPrivateBrokerOperation({
+                store, operationId, digest, signal, success: BrokerMachineCredentialSuccessV1Schema,
+                consume: () => store.consumeJobEntries([entryDigest], operationId, digest, { permissionResourceId, exactEntry: true }),
+                readOutcome: () => store.readOutcome(operationId), preInvocationFailure: brokerUnavailable,
+                async run([row]) {
+                    if (!row) return brokerUnavailable();
+                    const signingSeed = await authority.openDeliverySigningSeed();
+                    if (!signingSeed) return brokerFailure(BROKER_MACHINE_CREDENTIAL_PERMISSION_DENIED);
+                    try {
+                        const lifecycle = await readPersonalSessionCredential({
+                            row, placement: 'own', requester: { accountId, requestId: operationId, authority: 'account_automation' },
+                            ...(refusedAccessTokenFingerprint ? { refusedAccessTokenFingerprint } : {}),
+                        });
+                        if (!lifecycle) return brokerUnavailable();
+                        const grant = await materialize(row, lifecycle, operationId, signal, { exactEntry: true });
+                        if (!grant.ok) return grant;
+                        const plaintext = Buffer.from(JSON.stringify(grant.grant));
+                        try {
+                            const envelope = sealXWingBoxV1({
+                                plaintext, recipientPublicKey: Buffer.from(binding.installationXWingPk, 'base64url'),
+                                purpose: 'team-credential', context, kem: await loadXWingDraft11(), randomBytes,
+                            });
+                            const sealedCredential = Buffer.from(envelope).toString('base64url');
+                            const deliverySignature = await signBrokerReceipt(
+                                createBrokerMachineCredentialAnswerSigningInputV1(context, sealedCredential), signingSeed,
+                            );
+                            return { ok: true, result: { sealedCredential, deliverySignature } };
+                        } finally {
+                            plaintext.fill(0);
+                        }
+                    } finally {
+                        signingSeed.fill(0);
+                    }
+                },
+            }));
+        }
         const standingRead = PrivateBrokerStandingReadSchema.safeParse(request.body);
         if (!standingRead.success) return executeJob(request, reply, request.body);
         return executeStandingRead(request, reply, standingRead.data);
@@ -486,7 +544,7 @@ export function registerPrivateBrokerJobRoutes(
     async function openCredential(plugin: HostedSelection['plugin'], row: BrokerPinnedEntryRow, operationId: string, signal: AbortSignal) {
         const { ref, authenticationModeId } = row.scope;
         if (!('service' in ref)) return brokerUnavailable();
-        const lifecycle = plugin.readCredentialLifecycle(ref.service.localId, authenticationModeId);
+        const lifecycle = plugin.readCredentialLifecycle?.(ref.service.localId, authenticationModeId);
         if (!lifecycle) return brokerUnavailable();
         const grant = await materialize(row, lifecycle, operationId, signal);
         if (!grant.ok) return grant;

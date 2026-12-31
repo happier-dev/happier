@@ -778,6 +778,36 @@ describe('materializeSessionConnectedServiceRuntimeAuthSelection', () => {
     await expect(materializeSessionConnectedServiceRuntimeAuthSelection(params)).rejects.toBe(refused);
   });
 
+  it.each(['profile', 'group'] as const)('uses the exact Broker revision to prepare a running %s switch', async (kind) => {
+    const serviceId = CODEX_SERVICE_KEY;
+    const profileId = 'broker-backup';
+    const groupId = 'broker-pool';
+    const target = kind === 'profile'
+      ? { source: 'connected' as const, selection: kind, profileId, groupId: null }
+      : { source: 'connected' as const, selection: kind, profileId, groupId };
+    const bindings: ConnectedServiceBindingsV2 = { v: 2, bindingsByServiceId: {
+      [serviceId]: kind === 'profile' ? { source: 'connected', selection: kind, profileId }
+        : { source: 'connected', selection: kind, groupId },
+    } };
+    vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
+      ref: { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: profileId },
+      authenticationModeId: 'oauth', revisionSemantics: 'revisioned', credentialRevision: CREDENTIAL_REVISION,
+      configurationRevision: null, content: { t: 'plain', v: { pointer: 'home-pointer' } },
+      metadata: { kind: 'oauth', secretLocation: 'broker', providerIdentity: { accountId: 'provider-account' } },
+    }) });
+    const result = await materializeSessionConnectedServiceRuntimeAuthSelection({
+      credentials: { token: 'token', encryption: null },
+      api: { getAccountEncryptionMode: async () => 'plain' } as unknown as ApiClient,
+      input: { mode: 'preflight',
+        tracked: { trackingKey: legacyPidSessionTrackingKey(123), startedBy: 'daemon', happySessionId: 'broker-session', pid: 123 },
+        sessionId: 'broker-session', agentId: 'codex', serviceId,
+        previous: null, next: { ...target, serviceId }, previousBindings: bindings, normalizedBindings: bindings,
+      },
+    });
+    expect(result).toMatchObject({ profileId, credentialRevision: CREDENTIAL_REVISION, sourceProviderAccountId: 'provider-account' });
+    expect(result).not.toHaveProperty('credential');
+  });
+
   it('prepares the exact qualified credential revision for restart without a legacy native record', async () => {
     const serviceId = 'acme.plugin/novel-service';
     const bindings: ConnectedServiceBindingsV2 = { v: 2, bindingsByServiceId: {

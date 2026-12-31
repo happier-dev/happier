@@ -49,6 +49,7 @@ export async function createBuiltInQualifiedRefreshHarness(input: Readonly<{
   runAccountOperation?: ConstructorParameters<typeof ConnectedServiceRefreshCoordinator>[0]['runAccountOperation'];
   isAccountRuntimeCurrent?: ConstructorParameters<typeof ConnectedServiceRefreshCoordinator>[0]['isAccountRuntimeCurrent'];
   primaryAccountId?: string;
+  ownerToken?: string;
   setupToken?: string;
   accountMode?: 'plain' | 'e2ee';
   controller?: PluginReloadController;
@@ -59,6 +60,7 @@ export async function createBuiltInQualifiedRefreshHarness(input: Readonly<{
   readGroup?: NonNullable<ConstructorParameters<typeof ConnectedServiceRefreshCoordinator>[0]['qualifiedConnectedAccountRuntime']>['readGroup'];
   onQualifiedConnectedAccountCredentialUpdated?: NonNullable<ConstructorParameters<typeof ConnectedServiceRefreshCoordinator>[0]['qualifiedConnectedAccountRuntime']>['onCredentialUpdated'];
   onReauthRequired?: NonNullable<ConstructorParameters<typeof ConnectedServiceRefreshCoordinator>[0]['qualifiedConnectedAccountRuntime']>['onReauthRequired'];
+  openBrokerCredential?: Parameters<typeof createQualifiedConnectedAccountEstablishedRuntimeOwner>[0]['openBrokerCredential'];
   onAuthUpdated?: ConstructorParameters<typeof ConnectedServiceRefreshCoordinator>[0]['onAuthUpdated'];
   registerSessionTranscriptSecrets?: ConstructorParameters<typeof ConnectedServiceRefreshCoordinator>[0]['registerSessionTranscriptSecrets'];
   backupNeedsReauth?: boolean;
@@ -83,7 +85,7 @@ export async function createBuiltInQualifiedRefreshHarness(input: Readonly<{
   const controller = input.controller ?? createPluginReloadController({ happyHomeDir });
   const accountMode = input.accountMode ?? 'plain';
   const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(8) };
-  const credentials: Credentials = { token: 'happier-token', encryption: material };
+  const credentials: Credentials = { token: input.ownerToken ?? 'happier-token', encryption: material };
   let qualifiedAuthenticationModeId: string = input.setupToken
     ? BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID['claude-subscription'].authenticationModeByCredentialKind.token
     : compatibility.authenticationModeByCredentialKind.oauth;
@@ -172,6 +174,7 @@ export async function createBuiltInQualifiedRefreshHarness(input: Readonly<{
       reloadController: controller,
       credentials,
       getAccountEncryptionMode,
+      openBrokerCredential: input.openBrokerCredential,
       enrichCredentialContext: input => coordinator.enrichQualifiedConnectedAccountCredentialContext(input),
       readCredential,
       readConfiguration: vi.fn(async () => null),
@@ -338,7 +341,7 @@ export async function createBuiltInQualifiedRefreshHarness(input: Readonly<{
 
 /** Real selection, purpose resolution and file materialization over the same HTTP/storage fixture. */
 export async function createBuiltInQualifiedNativeRefreshHarness(
-  resources: Pick<NonNullable<Parameters<typeof createBuiltInQualifiedRefreshHarness>[0]>, 'controller' | 'happyHomeDir' | 'serviceId' | 'runtimeRegistry' | 'isAccountRuntimeCurrent' | 'onAuthUpdated' | 'registerSessionTranscriptSecrets' | 'onQualifiedConnectedAccountCredentialUpdated' | 'onReauthRequired' | 'backupNeedsReauth' | 'additionalPluginIds' | 'readGroup' | 'refreshLeaseMs'> & Readonly<{
+  resources: Pick<NonNullable<Parameters<typeof createBuiltInQualifiedRefreshHarness>[0]>, 'controller' | 'happyHomeDir' | 'runtimeRegistry' | 'serviceId' | 'ownerToken' | 'isAccountRuntimeCurrent' | 'onAuthUpdated' | 'registerSessionTranscriptSecrets' | 'openBrokerCredential' | 'onQualifiedConnectedAccountCredentialUpdated' | 'onReauthRequired' | 'backupNeedsReauth' | 'additionalPluginIds' | 'readGroup' | 'refreshLeaseMs'> & Readonly<{
     groupBinding?: boolean;
     observeGroupRead?: () => Promise<void>;
     groupPolicy?: ConnectedServiceAuthGroupPolicyV2;

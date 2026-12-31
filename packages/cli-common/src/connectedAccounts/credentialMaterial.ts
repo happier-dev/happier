@@ -80,14 +80,29 @@ export async function resolveQualifiedConnectedAccountCredentialSecrets(
 
 /** One exact selected Account read. Selection/grants remain with the binding
  * owner; transport and Account cipher acquisition are supplied by the host. */
-export async function readQualifiedConnectedAccountCredentialMaterial(input: Readonly<{
+type CredentialReadInput = Readonly<{
     account: QualifiedConnectedAccountRef;
     getAccountEncryptionMode(signal?: AbortSignal): Promise<'plain' | 'e2ee' | 'unknown'>;
     readCredential(input: Readonly<{ ref: QualifiedConnectedAccountRef; signal?: AbortSignal }>): Promise<QualifiedConnectedAccountCredentialSnapshotV4 | null>;
     openCredentialContent(mode: 'plain' | 'e2ee', envelope: StoredJsonContentEnvelope): unknown | Promise<unknown>;
     secrets?: ConnectedAccountCredentialSecretReader;
     signal?: AbortSignal;
-}>): Promise<QualifiedConnectedAccountCredentialMaterial | null> {
+}>;
+
+export type QualifiedConnectedAccountCredentialSelection = QualifiedConnectedAccountCredentialMaterial | Readonly<{
+    snapshot: CredentialMaterialSnapshot;
+    credential: null;
+    storageMode: 'plain' | 'e2ee';
+}>;
+
+/** Switch planning needs the admitted revision; only the runtime owner opens a Broker reference. */
+export function readQualifiedConnectedAccountCredentialMaterial(input: CredentialReadInput & Readonly<{
+    includeBrokerReference: true;
+}>): Promise<QualifiedConnectedAccountCredentialSelection | null>;
+export function readQualifiedConnectedAccountCredentialMaterial(input: CredentialReadInput): Promise<QualifiedConnectedAccountCredentialMaterial | null>;
+export async function readQualifiedConnectedAccountCredentialMaterial(input: CredentialReadInput & Readonly<{
+    includeBrokerReference?: true;
+}>): Promise<QualifiedConnectedAccountCredentialSelection | null> {
     assertNotAborted(input.signal);
     const accountMode = await input.getAccountEncryptionMode(input.signal);
     if (accountMode === 'unknown') {
@@ -97,6 +112,12 @@ export async function readQualifiedConnectedAccountCredentialMaterial(input: Rea
     assertNotAborted(input.signal);
     if (!snapshot) return null;
     assertCredentialSnapshot(snapshot, input.account);
+    if (input.includeBrokerReference && snapshot.metadata.secretLocation === 'broker') {
+        if ((snapshot.content.t === 'plain') !== (accountMode === 'plain')) {
+            throw new QualifiedConnectedAccountMaterialError('credential_content_unavailable', 'Connected-account credential content is unavailable for the current account mode');
+        }
+        return Object.freeze({ snapshot, credential: null, storageMode: accountMode });
+    }
     const plaintext = await input.openCredentialContent(accountMode, snapshot.content);
     if (plaintext === null) {
         throw new QualifiedConnectedAccountMaterialError('credential_content_unavailable', 'Connected-account credential content is unavailable for the current account mode');

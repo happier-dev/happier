@@ -1,3 +1,4 @@
+import type { BrokerConnectedAccountCredentialDelivery } from '@happier-dev/cli-common/connectedAccounts';
 import type { AgentPluginAccountSettingsSource } from '@/plugins/runtime/agentPluginSettings';
 import { isConnectedAccountStatusConsented, resolveConnectedAccountStatusConsentContext } from '@/daemon/connectedServices/consent/connectedAccountStatusConsent';
 import { resolveAgentAccountSettingsApplicationContext } from '@/plugins/runtime/agentPluginSettings';
@@ -206,6 +207,8 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
   allowNativeAccountState?: boolean;
   accountPluginSettingsSource?: AgentPluginAccountSettingsSource;
   connectedAccountsOwner?: Parameters<typeof materializeQualifiedConnectedAccountLaunchUses>[0]['connectedAccountsOwner'];
+  requesterAccountId?: string;
+  delivery?: BrokerConnectedAccountCredentialDelivery;
   isAccountRuntimeCurrent?: () => Promise<boolean>;
   accountSettings?: AccountSettings | Readonly<Record<string, unknown>> | null;
   snapshot?: AgentSpawnQualifiedPurposeBindingSnapshot | null;
@@ -384,6 +387,7 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
         }));
       }
     }
+    const requesterAccountId = params.requesterAccountId ?? params.requesterWorkAttributionV1?.accountId;
     let memberAccountSettingsApplication: import('@/daemon/agentIsolation/agentLaunchFrame').AgentLaunchAccountSettingsApplication | undefined;
     return await runWithConnectedAccountMaterializationSnapshotReuse(async (): Promise<ConnectedServicesMaterialization> => {
     const launchEnvironment: Awaited<ReturnType<typeof materializeQualifiedConnectedAccountLaunchUses>> = snapshot && connectedAccountsOwner
@@ -404,6 +408,8 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
         signal: signalController.signal,
         agentLaunchTarget: params.agentLaunchTarget,
         deferToNativeHome: nativeHome !== undefined,
+        ...(requesterAccountId ? { requesterAccountId } : {}),
+        ...(params.delivery ? { delivery: params.delivery } : {}),
         writeArtifacts,
         expectedAccountsByPurposeKey,
         ...(identity && currentRuntime
@@ -841,6 +847,8 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
                 : {}),
               expectedAccount,
               ...(credentialRevisionBasis ? { credentialRevisionBasis } : {}),
+              ...(requesterAccountId ? { requesterAccountId } : {}),
+              ...(params.delivery ? { delivery: params.delivery } : {}),
               existingFiles: snapshotFiles(preparedCredentialFiles),
               sourceFiles: snapshotFiles(sourceConfigFiles),
               request: fileRequest,
@@ -1026,6 +1034,8 @@ export async function materializeConnectedServicesForSpawn(params: Readonly<{
   allowNativeAccountState?: boolean;
   accountPluginSettingsSource?: AgentPluginAccountSettingsSource;
   connectedAccountsOwner?: Parameters<typeof materializeQualifiedConnectedAccountLaunchUses>[0]['connectedAccountsOwner'];
+  requesterAccountId?: string;
+  delivery?: BrokerConnectedAccountCredentialDelivery;
   isAccountRuntimeCurrent?: () => Promise<boolean>;
   /**
    * Rematerializing a running Session: registers each materialization's secret values with that
@@ -1082,6 +1092,8 @@ async function materializeConnectedServicesForSpawnUnlocked(params: Readonly<{
   allowNativeAccountState?: boolean;
   accountPluginSettingsSource?: AgentPluginAccountSettingsSource;
   connectedAccountsOwner?: Parameters<typeof materializeQualifiedConnectedAccountLaunchUses>[0]['connectedAccountsOwner'];
+  requesterAccountId?: string;
+  delivery?: BrokerConnectedAccountCredentialDelivery;
   isAccountRuntimeCurrent?: () => Promise<boolean>;
 }>, rootDir: string): Promise<ConnectedServicesMaterialization | null> {
   const containmentRoot = resolveMaterializedStoreRoot(params.baseDir);
