@@ -10090,6 +10090,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.social.detail.partial.part'
     | 'plugins.social.detail.performance'
     | 'plugins.social.detail.post.subtitle'
+    | 'plugins.social.detail.previewOn'
     | 'plugins.social.detail.replies'
     | 'plugins.social.detail.replies.allAnswered'
     | 'plugins.social.detail.replies.none'
@@ -10098,6 +10099,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.social.detail.sender'
     | 'plugins.social.detail.thread'
     | 'plugins.social.detail.thread.subtitle'
+    | 'plugins.social.detail.when'
     | 'plugins.social.drafts'
     | 'plugins.social.drafts.delete'
     | 'plugins.social.drafts.deleted'
@@ -10133,6 +10135,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.social.filter.state.scheduled'
     | 'plugins.social.loading'
     | 'plugins.social.loadingAccounts'
+    | 'plugins.social.media.missing'
     | 'plugins.social.metric.bookmarks'
     | 'plugins.social.metric.conversions'
     | 'plugins.social.metric.impressions'
@@ -10180,10 +10183,13 @@ export type BundledPluginTranslationKey =
     | 'plugins.social.published.empty.description'
     | 'plugins.social.published.likes'
     | 'plugins.social.published.likesOne'
+    | 'plugins.social.published.post'
     | 'plugins.social.published.replies'
     | 'plugins.social.published.repliesNew'
     | 'plugins.social.published.repliesNewOne'
     | 'plugins.social.published.repliesOne'
+    | 'plugins.social.published.thread'
+    | 'plugins.social.published.viewOn'
     | 'plugins.social.published.views'
     | 'plugins.social.published.viewsOne'
     | 'plugins.social.queue'
@@ -10286,6 +10292,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.social.state.mediaMissing.reason.bare'
     | 'plugins.social.state.missed'
     | 'plugins.social.state.missed.reason'
+    | 'plugins.social.state.missed.reason.unnamed'
     | 'plugins.social.state.notConfirmed'
     | 'plugins.social.state.notConfirmed.claim'
     | 'plugins.social.state.notConfirmed.reason'
@@ -12033,6 +12040,9 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.draftUnavailable'
     | 'plugins.triage.tasks.due.overdue'
     | 'plugins.triage.tasks.due.today'
+    | 'plugins.triage.tasks.earlier.pullRequest'
+    | 'plugins.triage.tasks.earlier.session'
+    | 'plugins.triage.tasks.earlier.title'
     | 'plugins.triage.tasks.edit'
     | 'plugins.triage.tasks.editNotes'
     | 'plugins.triage.tasks.editShort'
@@ -12066,6 +12076,29 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.firstRun.trackers.title'
     | 'plugins.triage.tasks.firstRun.trustLive'
     | 'plugins.triage.tasks.fromDiscussion'
+    | 'plugins.triage.tasks.give.given'
+    | 'plugins.triage.tasks.give.handedOver'
+    | 'plugins.triage.tasks.give.openUnused'
+    | 'plugins.triage.tasks.give.refused.changed'
+    | 'plugins.triage.tasks.give.refused.claimed'
+    | 'plugins.triage.tasks.give.refused.other'
+    | 'plugins.triage.tasks.give.refused.paused'
+    | 'plugins.triage.tasks.give.refused.waiting'
+    | 'plugins.triage.tasks.give.started'
+    | 'plugins.triage.tasks.give.undo'
+    | 'plugins.triage.tasks.give.undoFailed'
+    | 'plugins.triage.tasks.give.undoTooLate'
+    | 'plugins.triage.tasks.give.undone'
+    | 'plugins.triage.tasks.handover.asked'
+    | 'plugins.triage.tasks.handover.branch'
+    | 'plugins.triage.tasks.handover.cameBack'
+    | 'plugins.triage.tasks.handover.nothingOpen'
+    | 'plugins.triage.tasks.handover.nothingYet'
+    | 'plugins.triage.tasks.handover.open'
+    | 'plugins.triage.tasks.handover.press'
+    | 'plugins.triage.tasks.handover.returned'
+    | 'plugins.triage.tasks.handover.session'
+    | 'plugins.triage.tasks.handover.version'
     | 'plugins.triage.tasks.hideDone'
     | 'plugins.triage.tasks.hold.allow'
     | 'plugins.triage.tasks.hold.pause'
@@ -12079,6 +12112,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.hold.working.other'
     | 'plugins.triage.tasks.initialStatus.default'
     | 'plugins.triage.tasks.invalidField'
+    | 'plugins.triage.tasks.investigateWords'
     | 'plugins.triage.tasks.job.accepted'
     | 'plugins.triage.tasks.job.add'
     | 'plugins.triage.tasks.job.addNeed'
@@ -12275,6 +12309,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.released.hostLost'
     | 'plugins.triage.tasks.released.runEnded'
     | 'plugins.triage.tasks.released.title'
+    | 'plugins.triage.tasks.reopen'
     | 'plugins.triage.tasks.reorder'
     | 'plugins.triage.tasks.reportBack'
     | 'plugins.triage.tasks.reportBackToADiscussion'
@@ -22736,6 +22771,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.social.detail.partial.part",
   "plugins.social.detail.performance",
   "plugins.social.detail.post.subtitle",
+  "plugins.social.detail.previewOn",
   "plugins.social.detail.replies",
   "plugins.social.detail.replies.allAnswered",
   "plugins.social.detail.replies.none",
@@ -22744,6 +22780,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.social.detail.sender",
   "plugins.social.detail.thread",
   "plugins.social.detail.thread.subtitle",
+  "plugins.social.detail.when",
   "plugins.social.drafts",
   "plugins.social.drafts.delete",
   "plugins.social.drafts.deleted",
@@ -22779,6 +22816,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.social.filter.state.scheduled",
   "plugins.social.loading",
   "plugins.social.loadingAccounts",
+  "plugins.social.media.missing",
   "plugins.social.metric.bookmarks",
   "plugins.social.metric.conversions",
   "plugins.social.metric.impressions",
@@ -22826,10 +22864,13 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.social.published.empty.description",
   "plugins.social.published.likes",
   "plugins.social.published.likesOne",
+  "plugins.social.published.post",
   "plugins.social.published.replies",
   "plugins.social.published.repliesNew",
   "plugins.social.published.repliesNewOne",
   "plugins.social.published.repliesOne",
+  "plugins.social.published.thread",
+  "plugins.social.published.viewOn",
   "plugins.social.published.views",
   "plugins.social.published.viewsOne",
   "plugins.social.queue",
@@ -22932,6 +22973,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.social.state.mediaMissing.reason.bare",
   "plugins.social.state.missed",
   "plugins.social.state.missed.reason",
+  "plugins.social.state.missed.reason.unnamed",
   "plugins.social.state.notConfirmed",
   "plugins.social.state.notConfirmed.claim",
   "plugins.social.state.notConfirmed.reason",
@@ -24679,6 +24721,9 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.draftUnavailable",
   "plugins.triage.tasks.due.overdue",
   "plugins.triage.tasks.due.today",
+  "plugins.triage.tasks.earlier.pullRequest",
+  "plugins.triage.tasks.earlier.session",
+  "plugins.triage.tasks.earlier.title",
   "plugins.triage.tasks.edit",
   "plugins.triage.tasks.editNotes",
   "plugins.triage.tasks.editShort",
@@ -24712,6 +24757,29 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.firstRun.trackers.title",
   "plugins.triage.tasks.firstRun.trustLive",
   "plugins.triage.tasks.fromDiscussion",
+  "plugins.triage.tasks.give.given",
+  "plugins.triage.tasks.give.handedOver",
+  "plugins.triage.tasks.give.openUnused",
+  "plugins.triage.tasks.give.refused.changed",
+  "plugins.triage.tasks.give.refused.claimed",
+  "plugins.triage.tasks.give.refused.other",
+  "plugins.triage.tasks.give.refused.paused",
+  "plugins.triage.tasks.give.refused.waiting",
+  "plugins.triage.tasks.give.started",
+  "plugins.triage.tasks.give.undo",
+  "plugins.triage.tasks.give.undoFailed",
+  "plugins.triage.tasks.give.undoTooLate",
+  "plugins.triage.tasks.give.undone",
+  "plugins.triage.tasks.handover.asked",
+  "plugins.triage.tasks.handover.branch",
+  "plugins.triage.tasks.handover.cameBack",
+  "plugins.triage.tasks.handover.nothingOpen",
+  "plugins.triage.tasks.handover.nothingYet",
+  "plugins.triage.tasks.handover.open",
+  "plugins.triage.tasks.handover.press",
+  "plugins.triage.tasks.handover.returned",
+  "plugins.triage.tasks.handover.session",
+  "plugins.triage.tasks.handover.version",
   "plugins.triage.tasks.hideDone",
   "plugins.triage.tasks.hold.allow",
   "plugins.triage.tasks.hold.pause",
@@ -24725,6 +24793,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.hold.working.other",
   "plugins.triage.tasks.initialStatus.default",
   "plugins.triage.tasks.invalidField",
+  "plugins.triage.tasks.investigateWords",
   "plugins.triage.tasks.job.accepted",
   "plugins.triage.tasks.job.add",
   "plugins.triage.tasks.job.addNeed",
@@ -24921,6 +24990,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.released.hostLost",
   "plugins.triage.tasks.released.runEnded",
   "plugins.triage.tasks.released.title",
+  "plugins.triage.tasks.reopen",
   "plugins.triage.tasks.reorder",
   "plugins.triage.tasks.reportBack",
   "plugins.triage.tasks.reportBackToADiscussion",

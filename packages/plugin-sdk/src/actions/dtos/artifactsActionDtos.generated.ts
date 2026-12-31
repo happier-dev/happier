@@ -75,6 +75,10 @@ export type ArtifactsActionInputById = {
         search?: string | undefined;
         kind?: string | undefined;
         projectKey?: string | undefined;
+        returned?: undefined | {
+            sessionIds: string[];
+            since?: number | undefined;
+        };
         kinds?: string[] | undefined;
         approvalStates?: ('approved' | 'canceled' | 'executed' | 'executing' | 'failed' | 'open' | 'outcome_unknown' | 'rejected')[] | undefined;
         includeBinaryBodyPresence?: true | undefined;
