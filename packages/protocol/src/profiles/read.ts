@@ -1,3 +1,5 @@
+import { actionStartTargetUnavailableV1 } from '../actions/executor/actionStartDiagnostics.js';
+import type { ProfileCatalogSnapshotV1 } from './profileCatalogV1.js';
 import { hasAgentCliOverride } from '../plugins/contributions/agentCliMetadata.js';
 import type { LaunchProfilePlacementPreferenceV1, LaunchProfileCheckoutPreferenceV1 } from './launchPreferencesV1.js';
 import { AIBackendProfileSchema, buildBackendProfileSchema } from './backendProfileSchema.js';
@@ -597,6 +599,22 @@ async function listSharedLaunchProfileIds(
     cursor = page.nextCursor;
   } while (cursor);
   return ids;
+}
+
+export const PROFILE_UPGRADE_REQUIRED_MESSAGE_V1 =
+  'Open the Happier App once to finish the upgrade. Then this Preset works again.';
+
+/** The caller already tried to open the Preset. Check the destination inventory before consulting retained Settings. */
+export function readMissingProfileUpgradeRefusalV1(profileId: string, catalog: ProfileCatalogSnapshotV1 | undefined,
+  rawSettings: Readonly<Record<string, unknown>> | null | undefined) {
+  if (catalog?.status !== 'ready' || catalog.source !== 'destination'
+    || catalog.records.some(({ record }) => record.id === profileId)
+    || catalog.tombstones?.some(({ id }) => id === profileId)
+    || catalog.diagnostics.some(({ id }) => id === profileId)
+    || !Array.isArray(rawSettings?.profiles)
+    || !rawSettings.profiles.some((profile: unknown) => readOwnStringId(profile) === profileId)) return undefined;
+  return { ...actionStartTargetUnavailableV1(undefined, 'agent_start_context', 'profile_unavailable'),
+    error: PROFILE_UPGRADE_REQUIRED_MESSAGE_V1 };
 }
 
 function readOwnStringId(raw: unknown): string | null {

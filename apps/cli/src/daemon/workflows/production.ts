@@ -2845,7 +2845,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
             ? { agentInstallErrorCode: details.errorCode } : {}),
           ...(diagnostic?.agentId === undefined ? {} : { targetUnavailableAgentId: diagnostic.agentId }),
           ...(settingSource === undefined ? {} : { targetUnavailableSettingSource: settingSource }),
-          ...(failure?.errorCode === SAVED_CONTENT_AUTHORSHIP_REQUIRED ? {
+          ...(failure?.errorCode === SAVED_CONTENT_AUTHORSHIP_REQUIRED || (failure?.errorCode === 'target_unavailable' && failure.error !== failure.errorCode) ? {
             message: failure.error,
             ...(failure.failureCause === undefined ? {} : { failureCause: failure.failureCause }),
           } : {}),
@@ -2862,7 +2862,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           cause: redactDoctorDiagnosticText(cause instanceof Error ? `${cause.name}: ${cause.message}` : String(cause)) });
         // Only a failed read of the Workflow itself says that the Workflow is unavailable.
         return refuse(stage, known ? code : stage === 'source' ? 'source_unavailable' : 'admission_unavailable',
-          undefined, thrown.details, code === SAVED_CONTENT_AUTHORSHIP_REQUIRED ? parseActionExecuteFailure(error) : undefined);
+          undefined, thrown.details, known ? parseActionExecuteFailure(error) : undefined);
       };
       if (!claim.automationId || !claim.automationCause) return refuse('claim', 'content_unavailable');
       const checkNowRequested = claim.subject?.subjectKind === AUTOMATION_CHECK_NOW_SUBJECT_KIND;
@@ -3745,7 +3745,10 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         if (repositoryWorkflow) {
           claim.signal?.throwIfAborted();
           const code = readActionErrorCodeV1(error);
-          if (code) return refuse('materialization', code);
+          if (code) {
+            const failure = parseActionExecuteFailure(error);
+            return refuse('materialization', code, undefined, failure?.details, failure);
+          }
         }
         return refuseSourceRead('materialization', error);
       }

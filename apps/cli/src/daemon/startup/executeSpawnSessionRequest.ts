@@ -661,6 +661,7 @@ export async function executeSpawnSessionRequest(
         };
         const readProfileFacts = () => ({
             rawSettings: readProfileSettingsFromAccountSnapshot(activeAccountSettingsSnapshot),
+            retainedSourceSettings: activeAccountSettingsSnapshot?.rawSettings,
             profileCatalog: activeAccountSettingsSnapshot?.profileCatalog,
             artifactsById: profilesSnapshot?.artifactsById,
             profilesSnapshot,

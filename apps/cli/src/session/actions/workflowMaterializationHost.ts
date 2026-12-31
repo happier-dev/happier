@@ -10,6 +10,7 @@ import { roleEngineModelFieldsV1 } from '@happier-dev/protocol/prompts/roles/rol
 import type { refreshActiveAcpCatalog } from '@/agent/acp/catalog/hydrateAcpCatalog';
 import type { readAccountLaunchProfiles } from '@/settings/profiles/readProfilesFromAccountSettings';
 import type { ActionExecutorContext, AiLaunchProfile, AccountSettings, AgentStartContextV1 } from '@happier-dev/protocol';
+import { readMissingProfileUpgradeRefusalV1 } from '@happier-dev/protocol/profiles/read';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readMachineActionRpcResult } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
@@ -463,7 +464,12 @@ export function createCredentialedWorkflowMaterializationHostV1(params: Omit<Wor
       const readLaunchProfile = async (profileId: string) => {
         const { readAccountLaunchProfiles } = await import("@/settings/profiles/readProfilesFromAccountSettings");
         launchProfiles ??= readAccountLaunchProfiles(current.settings, params.credentials, target.signal, undefined, operation);
-        const matching = (await launchProfiles).visibleProfiles.filter((candidate) => candidate.id === profileId);
+        const profiles = await launchProfiles;
+        const matching = profiles.visibleProfiles.filter((candidate) => candidate.id === profileId);
+        if (matching.length === 0) {
+          const upgrade = readMissingProfileUpgradeRefusalV1(profileId, profiles.profileCatalog, readSnapshot()?.rawSettings);
+          if (upgrade) throw createActionExecuteFailureError(upgrade);
+        }
         return matching.length === 1 && matching[0]!.enabled !== false ? matching[0]! : null;
       };
       const originRoleSelection = target.roleSelection;

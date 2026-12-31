@@ -509,7 +509,7 @@ export function resolveSessionRuntimeSnapshot(
 }
 
 type PresetLaunchInputs = Parameters<typeof resolveSpawnLaunchProfileDefaults>[0];
-type RetainedPresetFacts = Pick<PresetLaunchInputs, 'rawSettings' | 'profileCatalog' | 'artifactsById' | 'profilesSnapshot' | 'readRole'>;
+type RetainedPresetFacts = Pick<PresetLaunchInputs, 'rawSettings' | 'retainedSourceSettings' | 'profileCatalog' | 'artifactsById' | 'profilesSnapshot' | 'readRole'>;
 export type ReadRetainedPreset = (profileId: string) => Promise<
   | { ok: true; facts: RetainedPresetFacts }
   | { ok: false; result: SpawnSessionResult }

@@ -121,6 +121,7 @@ export async function prepareInactiveSessionControlLaunchScope(
       ? projectAdmittedSpawnProfileValues(options, admittedRecipe.admittedPresetSecretBindingsV1, profiles)
       : await resolveSpawnLaunchProfileDefaults({ options, effectiveBackendTarget: backendTarget,
           rawSettings: readProfileSettingsFromAccountSnapshot(snapshot), profileCatalog: snapshot?.profileCatalog,
+          retainedSourceSettings: snapshot?.rawSettings,
           artifactsById: profiles?.artifactsById, profilesSnapshot: profiles,
           hasStoredSessionRole: hasStoredSessionRolesV1(adapterParams.metadata),
           readRole: roleId => readAccountStartRoleSelection({

@@ -1,6 +1,7 @@
 import { AGENT_IDS, type AgentId } from '@happier-dev/agents';
 import { readBackendTargetKeyV2, type BackendTargetRefV2Input } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
-import { isLaunchProfileV2, readLegacyProviderBuiltInProfilesV1 } from '@happier-dev/protocol/profiles/read';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isLaunchProfileV2, readLegacyProviderBuiltInProfilesV1, readMissingProfileUpgradeRefusalV1 } from '@happier-dev/protocol/profiles/read';
 import { isProfileCompatibleWithAgent, isProfileCompatibleWithBackendTarget } from '@happier-dev/protocol/profiles/profileCompatibility';
 import { PROVIDER_MIGRATION_SOURCE_PROFILE_IDS } from '@happier-dev/protocol/profiles/builtInBackendProfiles';
 import { resolveBackendProfile } from '@happier-dev/protocol/profiles/resolveBackendProfile';
@@ -20,6 +21,8 @@ const REMOVED_LEGACY_PROFILE_ALIASES = new Map<string, string>([
 class ProfileArgumentError extends Error {
   readonly code = 'invalid_arguments' as const;
 }
+
+class UnknownProfileArgumentError extends ProfileArgumentError {}
 
 export class RemovedLegacyProfileError extends ProfileArgumentError {
   readonly profileId: string;
@@ -114,7 +117,7 @@ export function resolveProfileForAgent(params: Readonly<{
   if (!resolved.ok) {
     const removedLegacyProfileId = REMOVED_LEGACY_PROFILE_ALIASES.get(params.query.trim().toLocaleLowerCase());
     if (removedLegacyProfileId) throw new RemovedLegacyProfileError(removedLegacyProfileId);
-    throw new ProfileArgumentError(`Unknown profile "${params.query}". Run "happier profiles list" to see available profiles.`);
+    throw new UnknownProfileArgumentError(`Unknown profile "${params.query}". Run "happier profiles list" to see available profiles.`);
   }
 
   const profile = resolved.profile;
@@ -146,24 +149,42 @@ export async function resolveAccountProfileForSessionStart(params: Readonly<{
   const { resolveAccountSettingsScopeKey } = await import('@/settings/accountSettings/accountSettingsScopeKey');
   const lifetimeToken = getActiveAccountSettingsSnapshotLifetimeToken();
   const scopeKey = resolveAccountSettingsScopeKey(params.credentials);
-  const capture = (profile: CliAiLaunchProfile) => {
+  const readCapturedSettings = () => {
     const active = getActiveAccountSettingsSnapshot();
     if (active?.scopeKey !== scopeKey || getActiveAccountSettingsSnapshotLifetimeToken() !== lifetimeToken) {
       throw new ProfileCatalogUnavailableError('unavailable');
     }
+    return active;
+  };
+  const resolve = (snapshot: Awaited<ReturnType<typeof readAccountLaunchProfiles>>) => {
+    const active = readCapturedSettings();
+    const query = params.query.trim();
+    const rejectIfPendingUpgrade = () => {
+      const upgrade = readMissingProfileUpgradeRefusalV1(query, snapshot.profileCatalog, active.rawSettings);
+      if (upgrade) throw createActionExecuteFailureError(upgrade);
+    };
+    let profile: CliAiLaunchProfile;
+    try {
+      profile = resolveProfileForAgent({
+        query: params.query, backendTarget: params.backendTarget,
+        customProfiles: snapshot.visibleProfiles, terminalMigratedProfileIds: snapshot.terminalMigratedProfileIds,
+      });
+    } catch (error) {
+      if (!(error instanceof UnknownProfileArgumentError)) throw error;
+      rejectIfPendingUpgrade();
+      throw error;
+    }
+    // A retained exact id takes precedence over a name match such as the built-in Work Preset.
+    if (profile.id !== query) rejectIfPendingUpgrade();
     return { profile, accountSettingsContext: { ...params.accountSettingsContext, ...active, whenRefreshed: null } };
   };
-  const resolve = (snapshot: Awaited<ReturnType<typeof readAccountLaunchProfiles>>) => resolveProfileForAgent({
-    query: params.query, backendTarget: params.backendTarget,
-    customProfiles: snapshot.visibleProfiles, terminalMigratedProfileIds: snapshot.terminalMigratedProfileIds,
-  });
   try {
-    return capture(resolve(await readAccountLaunchProfiles(params.accountSettingsContext.settings, params.credentials)));
+    return resolve(await readAccountLaunchProfiles(params.accountSettingsContext.settings, params.credentials));
   } catch (error) {
     if (!(error instanceof ProviderProfileMigrationFactsUnavailableError)) throw error;
     const { prepareProviderConnectionsCatalogForCli } = await import('@/providers/settings/hydrate');
     const catalog = await prepareProviderConnectionsCatalogForCli({ expectedScopeKey: resolveAccountSettingsScopeKey(params.credentials) });
     if (catalog.status !== 'ready') throw error;
-    return capture(resolve(await readAccountLaunchProfiles(getActiveAccountSettingsSnapshot()?.settings, params.credentials)));
+    return resolve(await readAccountLaunchProfiles(getActiveAccountSettingsSnapshot()?.settings, params.credentials));
   }
 }

@@ -72,6 +72,7 @@ export function createUiProfileActionExecuteV1(account: LazyActionAccountContext
             await readAddressedActiveProfileInContext(account, id, context.signal) ?? (await resolveOperations()).read({ id });
         const execute = createProfileActionExecuteV1({
             operations: resolveOperations,
+            readSourceSettings: () => account.readRawSettings(),
             read,
             save: input => saveUiProfileInContext({ scope: account.accountLifetime.scope, context: account,
                 signal: context.signal, isCurrent }, input, resolveOperations),

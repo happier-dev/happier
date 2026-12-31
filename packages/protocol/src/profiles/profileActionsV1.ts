@@ -236,7 +236,8 @@ export type ProfileActionOutputByIdV1 = {
   readonly [TId in ProfileActionIdV1]: z.output<(typeof PROFILE_ACTION_OUTPUT_SCHEMAS_V1)[TId]>;
 };
 export type ProfileActionRequestV1 = {
-  [TId in ProfileActionIdV1]: Readonly<{ actionId: TId; input: ProfileActionInputByIdV1[TId] }>;
+  [TId in ProfileActionIdV1]: Readonly<{ actionId: TId; input: ProfileActionInputByIdV1[TId] }>
+    & (TId extends 'launch_profiles.read' ? Readonly<{ forSessionStart?: true }> : unknown);
 }[ProfileActionIdV1] | Readonly<{
   actionId: typeof PROFILE_CREATE_ACTION_ID_V1;
   // The host can attach an acknowledged copy. Public Create still takes a Preset definition.
@@ -269,6 +270,7 @@ type HostOperation<TId extends ProfileActionIdV1> = (input: ProfileActionInputBy
 export type ProfileActionHostPortsV1 = Readonly<{
   operations: ProfileOperations | (() => Promise<ProfileOperations>);
   read?: HostOperation<'launch_profiles.read'>;
+  readSourceSettings?: () => Promise<Readonly<Record<string, unknown>>>;
   createTeam?: (input: Parameters<typeof createTeamLaunchProfileV1>[0], context: ActionExecutorContext) => ReturnType<typeof createTeamLaunchProfileV1>;
   save?: HostOperation<'launch_profiles.save'>;
   select?: HostOperation<'launch_profiles.select'>;
@@ -304,6 +306,12 @@ export function createProfileActionExecuteV1(ports: ProfileActionHostPortsV1) {
       case 'launch_profiles.read':
         result = readBuiltInSessionPresetOperationV1(request.input.id)
           ?? (ports.read ? await ports.read(request.input, context) : (await resolveOperations()).read(request.input));
+        if (request.forSessionStart && ports.readSourceSettings && 'status' in result
+          && result.status === 'invalid' && result.reason === 'profile-not-found') {
+          const rawSettings = await ports.readSourceSettings();
+          const upgrade = (await resolveOperations()).readMissingUpgradeRefusal(request.input.id, rawSettings);
+          if (upgrade) return upgrade;
+        }
         break;
       case 'launch_profiles.search': result = (await resolveOperations()).search(request.input); break;
       case PROFILE_CREATE_ACTION_ID_V1: {

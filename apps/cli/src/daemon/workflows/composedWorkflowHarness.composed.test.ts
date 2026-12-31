@@ -150,6 +150,9 @@ import { projectWorkflowPermissionRequests } from '../../../../../apps/ui/source
 import { installVitestRnShim } from '../../../../../apps/ui/sources/dev/vitestRnShim';
 import { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { createCredentialedWorkflowMaterializationHostV1 } from '@/session/actions/workflowMaterializationHost';
+import { prepareLegacyProfileRecordsV1, removeTransferredProfileSourcesV1 } from '@happier-dev/protocol/profiles/read';
+import { AUTHORING_MEMORY_ROUTE_V1 } from '@happier-dev/protocol/account/authoringMemory';
+import { openAutomationRunFailureDetailStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationRunFailureDetailStoredContent';
 import { PROFILE_ROWS_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
@@ -665,6 +668,7 @@ function workflowDaemonProcess(input: Readonly<{
   originRuntimeSnapshot?: Parameters<typeof projectWorkflowConversationRoleSelection>[0]['runtimeSnapshot'];
   readActualConversation?: boolean;
   materializeWithHomeSources?: boolean;
+  materializationMachineAction?: Parameters<typeof createCredentialedWorkflowMaterializationHostV1>[0]['callMachineAction'];
   readLaunchProfile?: NonNullable<Parameters<typeof materializeWorkflowAcceptedSnapshotV1>[0]['effects']['readLaunchProfile']>;
   preparePullRequestPublication?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['preparePullRequestPublication'];
   onCommittedTransition?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['onCommittedTransition'];
@@ -693,7 +697,8 @@ function workflowDaemonProcess(input: Readonly<{
   });
   const resolveHomeMaterializer = input.materializeWithHomeSources ? createCredentialedWorkflowMaterializationHostV1({
     credentials, accountId: input.accountId ?? accountId, serverId: 'server-1',
-    callMachineAction: async () => { throw new Error('Existing Session must not inspect Agent launch inventory'); },
+    callMachineAction: input.materializationMachineAction
+      ?? (async () => { throw new Error('Existing Session must not inspect Agent launch inventory'); }),
     readWorkflowDefinition: async () => { throw new Error('Frozen predecessor template must not read saved Workflows'); },
   }) : undefined;
   const coordinate = createProductionWorkflowRunCoordinator({
@@ -5398,6 +5403,107 @@ describe('composed Automation workflow claim and optional receipt', () => {
     expect(post.mock.calls.some(([url]) => /\/(?:start|fail|reconcile)$/.test(url))).toBe(false);
     expect(kit.calls).toContainEqual(expect.objectContaining({ operation: 'accepted-snapshot.resolve',
       runId, expectedAttempt: 2, definitionEnvelope: frozen }));
+  });
+
+  it('refuses the scheduled predecessor Preset, then starts the next occurrence when the conversion rows appear', async () => {
+    const directory = await projectDirectory();
+    const profileId = 'home';
+    const predecessor = JSON.parse(await readFile(new URL(
+      '../../../../ui/sources/sync/engine/settings/releasedAccountSettings.v0.2.28.fixture.json', import.meta.url,
+    ), 'utf8'));
+    const rawSettings = { profiles: predecessor.profiles };
+    const converted = prepareLegacyProfileRecordsV1(rawSettings);
+    expect(converted.records.some(row => row.id === profileId && row.enabled)).toBe(true);
+    const automationId = 'automation-with-preset';
+    const triggerId = AutomationTriggerIdSchema.parse('retained-preset-schedule');
+    // cli-v0.2.29 saved an embedded new_session template. The same bytes get
+    // frozen for both scheduled claims even though Account Settings convert.
+    const templateCiphertext = JSON.stringify({ kind: 'happier_automation_template_plain_v1',
+      payload: { directory, agent: 'codex', profileId, prompt: 'Review the release' } });
+    let upgraded = false;
+    vi.spyOn(axios, 'get').mockImplementation(async url => {
+      const path = new URL(url).pathname;
+      if (path === '/v2/account/settings') return { status: 200, data: { version: upgraded ? 2 : 1,
+        content: { t: 'plain', v: upgraded ? removeTransferredProfileSourcesV1(rawSettings, converted.records.map(row => row.id)) : rawSettings } } };
+      if (path === PROFILE_ROWS_ROUTE_V1) return { status: 200, data: {
+        status: 'listed', rows: upgraded ? converted.records.map(record => ({ id: record.id, revision: 1,
+          content: { t: 'plain', v: record } })) : [], nextCursor: null, complete: true, referenceGuardRevision: 'absent',
+        transferControl: { status: 'absent' }, diagnostics: [],
+      } };
+      if (path === PROFILE_TRANSFER_ROUTE_V1 || path === `${AUTHORING_MEMORY_ROUTE_V1}/lastUsedProfile`) {
+        return { status: 200, data: { status: 'absent' } };
+      }
+      if (path === `${PROFILE_ROWS_ROUTE_V1}/reference-guard`) return { status: 200, data: { status: 'ready', revision: 'absent' } };
+      if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+      if (path === '/v1/artifacts') return { status: 200, data: { items: [], hasUnclassified: false,
+        coverage: { status: 'complete', unclassifiedCount: 0 } } };
+      return await readSessionReadiness(url);
+    });
+
+    const started = vi.fn<WorkflowSessionStartup>(async () => ({ sessionId: 'converted-preset-session' }));
+    freshSessionRecords.set('converted-preset-session', createSessionRecordFixture({ id: 'converted-preset-session',
+      active: true, encryptionMode: 'plain', machineId, metadata: JSON.stringify({ machineId, path: directory }) }));
+    const failRun = vi.fn<Parameters<typeof executeClaimedRun>[0]['claimClient']['failRun']>(async () => {});
+    const runs = new Map<string, WorkflowRunStorageTestkit>();
+    const coordinateWorkflowRun = workflowDaemonProcess({
+        storage: { execute: (request, ...args) => {
+          const run = runs.get(request.runId);
+          if (!run) throw new Error('Unexpected Run at the storage boundary');
+          return run.execute(request, ...args);
+        } }, directory, sessionInput: sessionInputBoundary({}, { sessionId: 'converted-preset-session' }),
+        materializeWithHomeSources: true, sessionStartup: started,
+        materializationMachineAction: ({ machineId, method, request }) => {
+          if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+            return Promise.resolve({ protocolVersion: 1, projection: { v: 2, generation: 1, familiesById: {},
+              agentsById: { codex: { id: 'codex', identity: { pluginId: 'happier.agent.codex', localId: 'codex' },
+                title: 'Codex', capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } } } } });
+          }
+          return machineRpc.callExactMachineRpc({ credentials: { token: 'token', encryption: null },
+            machineId, method, request, authorityCeiling: 'account_automation' });
+        },
+    });
+    const claimNextOccurrence = async (runId: string, scheduledFor: number) => {
+      const kit = createWorkflowRunStorageTestkit({ runId, machineId, state: 'claimed', origin: { kind: 'automation', automationId } });
+      runs.set(runId, kit);
+      await executeClaimedRun({ machineId, claimClient: {
+        heartbeatRun: async request => Date.now() + request.leaseDurationMs, failRun,
+      },
+      resolveAutomationAccountEncryption: async () => ({ kind: 'available', witness: currentness }),
+      heartbeatMs: 60_000, leaseDurationMs: 120_000, coordinateWorkflowRun,
+      claimed: { protocol: 'v3', accountCurrentness: currentness,
+        automation: { id: automationId, name: 'Scheduled release review', enabled: true },
+        run: { id: runId, automationId, attempt: 1, leaseExpiresAt: Date.now() + 120_000, revision: 0, recipeKind: 'legacy', triggerId,
+          cause: AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'schedule', triggerId, triggerRevision: 0,
+            occurredAt: scheduledFor, evidence: { scheduledFor }, occurrenceKey: deriveAutomationOccurrenceKeyV1({
+              triggerId, evidence: { v: 1, kind: 'schedule', scheduledFor },
+            }) }),
+          causeWorkDepth: 0, resultDelivery: { kind: 'none' },
+          executionInputEnvelope: JSON.stringify({ kind: 'happier_automation_run_execution_input_v1', targetType: 'new_session',
+            templateVersion: 1, templateCiphertext, origin: { kind: 'scheduled', scheduledFor } }) } },
+      });
+      return kit;
+    };
+    const refused = await claimNextOccurrence('71717171-7171-4171-8171-717171717171', 60_000);
+    expect(refused.acceptedEnvelope()).toBeNull();
+    expect(started).not.toHaveBeenCalled();
+    expect(failRun).toHaveBeenCalledWith(expect.objectContaining({ errorCode: 'target_unavailable' }));
+    expect(openAutomationRunFailureDetailStoredEnvelopeV1({ mode: 'plain',
+      envelope: JSON.parse(String(failRun.mock.calls[0]?.[0].errorDetailEnvelope)),
+    })).toMatchObject({ kind: 'available',
+      detail: 'Open the Happier App once to finish the upgrade. Then this Preset works again.',
+      failureCause: { errorCode: 'target_unavailable', diagnostic: { reason: 'profile_unavailable' } },
+    });
+
+    upgraded = true;
+    const admitted = await claimNextOccurrence('72727272-7272-4272-8272-727272727272', 120_000);
+    const retryFailure = failRun.mock.calls[1]?.[0];
+    const retryDetail = retryFailure?.errorDetailEnvelope ? openAutomationRunFailureDetailStoredEnvelopeV1({
+      mode: 'plain', envelope: JSON.parse(retryFailure.errorDetailEnvelope),
+    }) : undefined;
+    expect(retryFailure?.errorCode, retryDetail?.kind === 'available' ? retryDetail.detail : undefined).toBeUndefined();
+    expect(admitted.acceptedEnvelope()).not.toBeNull();
+    expect(started).toHaveBeenCalledOnce();
+    expect(failRun).toHaveBeenCalledOnce();
   });
 
   it.each(['retained encrypted', 'strict classic', 'mismatched origin'] as const)('refuses frozen %s bytes at Workflow admission without any Session effect', async (kind) => {

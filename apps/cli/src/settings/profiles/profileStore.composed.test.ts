@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
@@ -26,6 +27,7 @@ import { CallToolResultSchema } from "@modelcontextprotocol/core";
 import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/createActionToolExecutorBridge';
 import { registerHappierMcpBuiltInTools } from '@/mcp/server/registerHappierMcpBuiltInTools';
 import { refreshActiveProfileCatalog } from './hydrateProfileCatalog';
+import { resolveAccountProfileForSessionStart } from './resolveProfileForAgent';
 
 it.each(['active', 'native'] as const)('opens one addressed %s Profile without reading siblings', async kind => {
   const database = await createLightSqliteHarness({ tempDirPrefix: 'happier-addressed-profile-', initAuth: true, initEncrypt: true });
@@ -136,24 +138,34 @@ it('reuses the refreshed Profile catalog for a direct launch-profile lookup', as
   }
 }, 120_000);
 
-it('refuses an unknown launch Profile through real admission and MCP without reading remembered builtin visibility', async () => {
+it.each([
+  { id: 'qa-r37g-no-such-profile', message: 'This Preset is no longer available. Choose another Preset.' },
+  { id: 'work', message: 'Open the Happier App once to finish the upgrade. Then this Preset works again.' },
+])('refuses missing launch Preset $id through real admission and MCP', async ({ id, message }) => {
+  const { profiles } = JSON.parse(readFileSync(new URL(
+    '../../../../ui/sources/sync/engine/settings/releasedAccountSettings.v0.2.28.fixture.json', import.meta.url,
+  ), 'utf8'));
   const database = await createLightSqliteHarness({ tempDirPrefix: 'happier-profile-admission-', initAuth: true, initEncrypt: true });
   const server = createAuthenticatedTestApp({ authentication: 'real' }) as Fastify;
   try {
-    const account = await db.account.create({ data: { encryptionMode: 'plain', settingsVersion: 7 } });
+    const account = await db.account.create({ data: { encryptionMode: 'plain', settingsVersion: 7,
+      settings: JSON.stringify({ t: 'plain', v: { profiles } }),
+    } });
     const credentials = { token: await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user', signIn: { none: 'readiness' } }), encryption: null };
     const reads: string[] = [];
+    let authoringMemoryAvailable = false;
     server.addHook('onRequest', async (request, reply) => {
       reads.push(`${request.method} ${request.url}`);
       // Unrelated remembered builtin evidence is an unavailable HTTP boundary.
-      if (request.url.includes('authoring-memory')) return reply.code(503).send();
+      if (!authoringMemoryAvailable && request.url.includes('authoring-memory')) return reply.code(503).send();
     });
     accountRoutes(server);
     artifactsRoutes(server);
     const origin = await server.listen({ port: 0, host: '127.0.0.1' });
     await runWithServerHttpBaseUrl(origin, async () => {
-      setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {},
-        settingsVersion: 7, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) });
+      const settings = { source: 'network' as const, settings: accountSettingsParse({}), rawSettings: { profiles },
+        settingsVersion: 7, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) };
+      setActiveAccountSettingsSnapshot(settings);
       const diagnostics: { phase: string; elapsedMs?: number }[] = [];
       const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
         profileActionExecute: createCliProfileActionExecuteV1({ credentials, serverId: 'profile-home', serverHttpBaseUrl: origin,
@@ -178,7 +190,7 @@ it('refuses an unknown launch Profile through real admission and MCP without rea
       const execute = tools.get('action_execute');
       if (!execute) throw new Error('Missing real MCP Action registration');
       const response = CallToolResultSchema.parse(await execute({ actionId: 'session.spawn_new', input: {
-        creationKey: 'unknown-profile-child', profileId: 'qa-r37g-no-such-profile',
+        creationKey: 'unknown-profile-child', profileId: id,
         executionTarget: { serverId: 'profile-home', machineId: 'profile-machine' },
         directory: { kind: 'path', path: '/workspace' },
         agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
@@ -186,7 +198,7 @@ it('refuses an unknown launch Profile through real admission and MCP without rea
       const text = response.content.find(block => block.type === 'text');
       if (text?.type !== 'text') throw new Error('Missing MCP result text');
       expect({ isError: response.isError, result: JSON.parse(text.text) }).toEqual({ isError: true,
-        result: { errorCode: 'target_unavailable', error: 'This Preset is no longer available. Choose another Preset.',
+        result: { errorCode: 'target_unavailable', error: message,
           requestId: expect.any(String), details: { code: 'target_unavailable', reason: 'profile_unavailable' },
           failureCause: { phase: 'agent_start.preset', errorClass: 'Error', errorCode: 'target_unavailable',
             httpStatus: null, diagnostic: { reason: 'profile_unavailable' } } } });
@@ -204,6 +216,17 @@ it('refuses an unknown launch Profile through real admission and MCP without rea
       await expect(executor.execute('launch_profiles.read', { id: 'azure-openai' }, context))
         .resolves.toMatchObject({ ok: false, errorCode: 'action_failed' });
       expect(reads.some(path => path.includes('authoring-memory'))).toBe(true);
+      authoringMemoryAvailable = true;
+      const selection = resolveAccountProfileForSessionStart({
+        credentials, query: id, accountSettingsContext: { ...settings, whenRefreshed: null },
+      });
+      if (id === 'work') {
+        await expect(selection).rejects.toMatchObject({
+          message, code: 'target_unavailable', details: { reason: 'profile_unavailable' },
+        });
+      } else {
+        await expect(selection).rejects.toMatchObject({ code: 'invalid_arguments', message: expect.stringContaining(id) });
+      }
     });
   } finally {
     resetActiveAccountSettingsSnapshotForTests();

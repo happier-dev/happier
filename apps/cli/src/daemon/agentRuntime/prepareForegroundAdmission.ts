@@ -240,6 +240,7 @@ function readExactForegroundProfileSnapshot(
   try {
     const source = readProfileSettingsFromAccountSnapshot(settingsSnapshot);
     const resolved = resolveCanonicalSpawnProfile({ rawSettings: source,
+      retainedSourceSettings: settingsSnapshot.rawSettings,
       profileId: request.profileId, artifactsById, profileCatalog: settingsSnapshot.profileCatalog,
       expectedProfileRecordRevision: request.profileRecordRevision,
       explicitLegacyProviderSettings: settingsSnapshot.providerConnectionsCatalog?.status === 'ready'
