@@ -1,3 +1,4 @@
+import type { SessionDirectoryIntentV1 } from '@happier-dev/protocol/sessions/creation/sessionDirectoryIntentV1';
 import { z } from 'zod/mini';
 import { buildVoiceConversationBirthMetadataV1 } from '@happier-dev/protocol/voice/voiceConversationBirthV1';
 import { ApprovalProfileIdV1Schema } from '@happier-dev/protocol/actions/approvalProfiles';
@@ -524,11 +525,12 @@ export function buildScopedSessionBirthMetadata(
     machineId: string,
     start: Parameters<typeof applyInitialSessionCreationFactsToMetadata>[1]
         & BirthChoices
-        & Readonly<{ roleId?: string; initialSessionRolesV1?: SessionRolesV1; agentModeId?: string; configuration?: AgentSessionConfigurationSnapshotV1; directory: Readonly<{ kind: 'path'; path: string } | { kind: 'managed' }> }>,
+        & Readonly<{ roleId?: string; initialSessionRolesV1?: SessionRolesV1; agentModeId?: string; configuration?: AgentSessionConfigurationSnapshotV1; directory: SessionDirectoryIntentV1 }>,
 ) {
     const { directory, roleId, configuration } = start;
     const sessionRolesV1 = start.initialSessionRolesV1 ?? (roleId ? snapshotSessionRolesAtSpawnV1({ roleId, roles: {} }) : undefined);
     const modeId = start.agentModeId ?? configuration?.mode.value;
+    // The other Machine keeps this person's work in their own private folder, also inside a Dev Container.
     const chosen = applySessionConfigOptionOverridesToMetadata(applyBirthChoices({ machineId,
         ...(directory.kind === 'path' ? { path: directory.path } : { sessionDirectoryV1: { v: 1 as const, kind: 'managed' as const } }),
     }, start), configuration ? buildSessionConfigOptionOverridesFromServerStart(configuration) : null);

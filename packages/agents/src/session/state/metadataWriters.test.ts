@@ -43,6 +43,11 @@ describe('metadataWriters', () => {
     expect(owner).toMatchObject({ ok: true, ownerMetadata: { runtime: { modelSelectionIntentV1: { v: 1, updatedAt: 3, selection } } } });
   });
 
+  it.each(['managed', 'devcontainerWorkspace'] as const)('records the private folder of a %s start on another person\'s Machine', kind => {
+    const owner = createSessionOwnerMetadataV1({ metadata: metadataWriters.buildScopedSessionBirthMetadata('machine-shared', { directory: { kind } }) });
+    expect(owner).toMatchObject({ ok: true, ownerMetadata: { workspace: { sessionDirectoryV1: { v: 1, kind: 'managed' } } } });
+  });
+
   it('keeps the Role a Session starts as on another person\'s Machine, without a copy of its text', () => {
     const roleOf = (start: { roleId?: string; initialSessionRolesV1?: SessionRolesV1 }) => {
       const owner = createSessionOwnerMetadataV1({ metadata: metadataWriters.buildScopedSessionBirthMetadata('machine-shared', {
