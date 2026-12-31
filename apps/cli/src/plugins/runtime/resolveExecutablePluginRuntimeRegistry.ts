@@ -3812,7 +3812,14 @@ export async function resolveExecutablePluginRuntimeRegistry(
                     status: 'unavailable' as const, code: 'plugin_action_generation_retired', message: 'The Account caller is retired',
                     actionHandlerInvocation: 'notStarted' as const };
                 const context = request.approvalContext;
-                if (context?.admittedReadOnlyContributedAction) {
+                // This Machine holds no Account key of another person, so their admitted work can't open
+                // a call from this Machine to itself. Their signed root is already here.
+                const withheldRequesterWork = machineId === params.accountExecution.hostMachineId
+                    && params.accountExecution.savedSecretOperationContext?.accountMaterialWithheld
+                    && context?.externalActionExecutionAuthorization !== undefined
+                    && !context.externalActionExecutionAuthorization.binding.sessionActionOrigin
+                    && !request.readObservation && !request.admittedTargetedOperation;
+                if (context && (context.admittedReadOnlyContributedAction || withheldRequesterWork)) {
                     const actionId = formatQualifiedPluginActionId(request.action);
                     if (machineId !== params.accountExecution.hostMachineId) return {
                         status: 'unavailable', code: 'credential_scope_denied', message: 'credential_scope_denied',
@@ -3825,10 +3832,18 @@ export async function resolveExecutablePluginRuntimeRegistry(
                     // The signed root already reached this daemon. Spend that admission in its committed
                     // registry, without creating an unrelated RPC invocation under the installed bearer.
                     const invoke = createCommittedContributedActionInvoker({ inheritedInvocation: {
-                        caller: request.caller, operationRequestId: request.requestId, requiredReadOnly: true,
+                        caller: request.caller, operationRequestId: request.requestId,
+                        ...(context.admittedReadOnlyContributedAction || request.requiredReadOnly ? { requiredReadOnly: true as const } : {}),
+                        // The person's press keeps its own policy for this step, as it does over Machine RPC.
+                        ...(withheldRequesterWork ? { admittedPluginActionSurface: 'plugin' as const,
+                            ...(request.presentUserIntent ? { presentUserIntent: request.presentUserIntent } : {}) } : {}),
                     } });
+                    // The step has reached the Machine it named; its own steps choose theirs.
+                    const { contributedActionMachineTarget: _reached, ...reachedContext } = context;
                     return projectContributedActionExecuteResult(await invoke({
-                        action: request.action, input: request.input, context, signal: request.signal,
+                        action: request.action, input: request.input, signal: request.signal,
+                        context: { ...reachedContext, ...(request.expectedContributorOccurrenceId === undefined ? {}
+                            : { expectedContributedActionOccurrenceId: request.expectedContributorOccurrenceId }) },
                         requiredDangerLevel: request.requiredDangerLevel,
                     }));
                 }

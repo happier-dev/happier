@@ -160,11 +160,13 @@ export function createCommittedContributedActionInvoker(input: Readonly<{
   daemonHoldsApprovalWaiter?: true;
   /** Constraints already admitted by a containing SDK call, across execution realms. */
   inheritedInvocation?: Pick<Parameters<typeof import('./executeContributedAction').executeContributedAction>[0],
-    'requiredDangerLevel' | 'requiredReadOnly' | 'resourceSessionId' | 'readObservation' | 'inheritedTargetedOperation'> & Readonly<{
+    'requiredDangerLevel' | 'requiredReadOnly' | 'resourceSessionId' | 'readObservation' | 'inheritedTargetedOperation' | 'presentUserIntent'> & Readonly<{
       /** Existing originating request identity, diagnostic only. */
       operationRequestId?: string;
       /** Immediate host-stamped caller retained across an Account execution hop. */
       caller?: PluginInvocationCaller;
+      /** An Account Action's step runs on its target's plugin surface, whatever surface started the parent. */
+      admittedPluginActionSurface?: 'plugin';
     }>;
   managedProviderOperationAuthority?: ManagedProviderOperationAuthority;
   executeAdmittedSessionCollectorRead?: Parameters<typeof import('./executeContributedAction').executeContributedAction>[0]['executeAdmittedSessionCollectorRead'];
@@ -315,7 +317,8 @@ export function createCommittedContributedActionInvoker(input: Readonly<{
           surface,
           invocationSurface: context.mountedHostedUiAction ? 'ui' : surface,
           // An Action calls its reviewed child as a plugin would. A Run's own step stays the step, also with a person's yes.
-          ...(readHostReviewedChildRootV1(approvalContext, formatQualifiedPluginActionId(action), actionInput)
+          ...(input.inheritedInvocation?.admittedPluginActionSurface
+            || readHostReviewedChildRootV1(approvalContext, formatQualifiedPluginActionId(action), actionInput)
             && !readHostReviewedChildOperationV1(approvalContext, formatQualifiedPluginActionId(action), actionInput)?.approvedBy
             ? { admittedPluginActionSurface: 'plugin' as const } : {}),
           ...(mountedSelectedActionInput ? {
