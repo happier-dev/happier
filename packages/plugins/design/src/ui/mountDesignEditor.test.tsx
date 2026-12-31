@@ -5114,15 +5114,19 @@ describe('Studio tools on a brand-new Work', () => {
         const presentFailure = vi.fn(async () => 'The computer is offline.');
         let offlineBeforeRead = false;
         const repairs: unknown[] = [];
+        let releaseAfterRepair: (() => void) | undefined;
+        let pendingRead: Promise<void> | undefined;
         const executeAction = vi.fn(async (id: string, input: any): Promise<unknown> => {
             if (id === 'discussion.list') return emptyDiscussions;
             if (id === DESIGN_ACTION_IDS.builtList) return { builds: [{ number: 2, createdAt: 2, bytes: 10 }, { number: 1, createdAt: 1, bytes: 10 }] };
             if (id === DESIGN_ACTION_IDS.mixHandoff) {
                 if (gone) throw new PluginError({ code: 'session_target_unavailable' });
                 repairs.push({ kind: 'repair', sessionId: 'make', at: input.repairAt, observationId: 'price' });
+                pendingRead = new Promise<void>(resolve => { releaseAfterRepair = resolve; });
                 return { kind: 'sendResult', session: { serverId: 'home', sessionId: 'make' }, result: { status: 'accepted', localId: 'sent' } };
             }
             if (id !== DESIGN_ACTION_IDS.builtRead) return {};
+            if (!input.picture && input.number === 2 && pendingRead) await pendingRead;
             if (offlineBeforeRead && input.projection === 'manifest') {
                 offlineBeforeRead = false;
                 throw offline;
@@ -5163,6 +5167,10 @@ describe('Studio tools on a brand-new Work', () => {
         expect(executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.mixHandoff).at(-1)![1]).toMatchObject({ sessionId: 'make', savedBuild: {
             intent: 'repair', number: 2, viewId: 'desktop', designArtifactRef: { serverId: 'home', artifactId: 'work' }, feedback: { kind: 'observation', observationId: 'price' } } });
         const page = host.querySelector('section[aria-label="Built 2"]')!;
+        expect(page.querySelector('[role=status]')?.textContent).toContain('is repairing it');
+        expect(page.querySelector('li')?.textContent).toContain('Being repaired');
+        await act(async () => releaseAfterRepair?.());
+        await settle();
         expect(page.querySelector('[role=heading]')?.textContent).toBe('One thing is being repaired');
         expect(page.textContent).toContain('Being repaired');
         expect([...page.querySelectorAll('button')].some(item => item.textContent === 'Repair')).toBe(false);

@@ -105,7 +105,13 @@ export type DesignBuiltControls = Readonly<{
     /** The name of the part of the design at a place: “Basket”. */
     partAt?(pair: DesignBuiltPair, place: DesignBuiltPlace): string | undefined;
     /** An agent is at work on it now: repairing it, or building it anew. */
-    working?: Readonly<{ agent: string; anew?: boolean; onOpen?: () => void }>;
+    working?: Readonly<{
+        agent: string;
+        anew?: boolean;
+        /** The accepted item repair, available while the open build's saved answers refresh. */
+        repair?: Readonly<{ number: number; observationId: string }>;
+        onOpen?: () => void;
+    }>;
     /** A look that didn't work, after the newest version. */
     missed?: Readonly<{ title: string; reason: string }>;
     /** This person may not edit the design, so the page says who decides. */

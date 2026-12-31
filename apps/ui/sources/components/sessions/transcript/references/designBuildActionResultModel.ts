@@ -8,9 +8,12 @@ import { isRecord, readHappierActionExecuteActionId, readHappierActionToolPayloa
 
 const builtSave = formatQualifiedPluginActionId({ pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.builtSave });
 
+export function isDesignBuildSaveCall(tool: ToolCall): boolean {
+    return readHappierActionExecuteActionId(tool.name, tool.input, (id): id is typeof builtSave => id === builtSave) !== null;
+}
+
 export function readDesignBuildActionResultReference(tool: ToolCall): DesignBuildActionResultReference | null {
-    if (tool.state !== 'completed' || !readHappierActionExecuteActionId(tool.name, tool.input,
-        (id): id is typeof builtSave => id === builtSave)) return null;
+    if (tool.state !== 'completed' || !isDesignBuildSaveCall(tool)) return null;
     const payload = readHappierActionToolPayload(tool.input);
     const input = isRecord(payload) ? readHappierActionToolPayload(payload.input) : null;
     const address = DesignBuildAddressV1Schema.safeParse(isRecord(input) ? { designArtifactRef: input.designArtifactRef } : null);

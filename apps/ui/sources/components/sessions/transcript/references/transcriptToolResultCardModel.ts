@@ -16,10 +16,9 @@ import { resolveTranscriptComputerActionReference } from './transcriptComputerAc
 import { isTranscriptWorkflowDefinitionWrite } from './transcriptWorkflowDefinitionReference';
 import { isTranscriptDeploySuggestionCheckCall } from './transcriptDeploySuggestionReference';
 import { OFFICE_ACTION_REFS, OfficeEditResultSchema } from '@happier-dev/plugins-document-previews/office-action-contract';
+import { isDesignBuildSaveCall, readDesignBuildActionResultReference } from './designBuildActionResultModel';
 
 const officeEditActionId = formatQualifiedPluginActionId(OFFICE_ACTION_REFS.edit);
-
-import { readDesignBuildActionResultReference } from './designBuildActionResultModel';
 
 export { readDesignBuildActionResultReference };
 
@@ -38,7 +37,7 @@ export function readTranscriptToolResultCardKind(tool: ToolCall) {
     if (actionId && isMemoryWriteActionV1(actionId)) return 'memory-mutation';
     if (isDesignProposalCall(tool, actionId)) return 'design-proposal';
     if (readHappierActionExecuteActionId(tool.name, tool.input, isDesignPanelStartActionId)) return 'design-panel';
-    if (readDesignBuildActionResultReference(tool)) return 'design-build';
+    if (isDesignBuildSaveCall(tool)) return 'design-build';
     if (isTranscriptWorkflowDefinitionWrite(tool)) return 'workflow-definition';
     if (isTranscriptDeploySuggestionCheckCall(tool)) return 'deploy-suggestion';
     if (readTranscriptOfficeEditReference(tool)) return 'office-edit';

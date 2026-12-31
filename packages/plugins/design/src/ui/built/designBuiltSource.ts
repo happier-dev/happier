@@ -194,7 +194,7 @@ export function createDesignBuiltSource(input: SourceInput): DesignBuiltSource {
     /** The newest build's records, and the Sessions they name. */
     let latest: Readonly<{ number: number; build: SavedDesignBuild }> | undefined;
     /** What this page just asked for, until that Session rests. */
-    let asking: Readonly<{ sessionId: string; anew: boolean }> | undefined;
+    let asking: Readonly<{ sessionId: string; request: DesignBuiltRequest }> | undefined;
     let own: Readonly<{ version: number; at: number }> | undefined;
     const sessions = new Map<string, Awaited<ReturnType<NonNullable<SourceInput['session']>['read']>>>();
     const works = (id: string | undefined) => id !== undefined && sessions.get(id)?.working === true;
@@ -248,7 +248,7 @@ export function createDesignBuiltSource(input: SourceInput): DesignBuiltSource {
             await follow(sessionId);
             // It says so itself as soon as it starts.
             sessions.set(sessionId, { ...sessions.get(sessionId), working: true });
-            asking = { sessionId, anew: request.intent === 'build_again' };
+            asking = { sessionId, request };
         }
         again();
         return sessionId;
@@ -294,6 +294,10 @@ export function createDesignBuiltSource(input: SourceInput): DesignBuiltSource {
     function publish(versions: readonly DesignBuiltVersion[]) {
         const newest = latest?.number === versions[0]?.number ? latest?.build : undefined;
         const asked = newest && [...(asking ? [asking.sessionId] : []), ...repairSessions(newest)].find(works);
+        const activeRequest = asking?.sessionId === asked ? asking?.request : undefined;
+        const feedback = activeRequest?.intent === 'repair' ? activeRequest.feedback : undefined;
+        const repair = feedback?.kind === 'observation' && activeRequest
+            ? { number: activeRequest.number, observationId: feedback.observationId } : undefined;
         const { failedLook } = newest ?? {};
         const { open: onOpen } = input.session ?? {};
         highest = Math.max(highest, ...versions.map(({ number }) => number));
@@ -305,7 +309,12 @@ export function createDesignBuiltSource(input: SourceInput): DesignBuiltSource {
             open, picture, ...(onDelete ? { onDelete } : {}), ...(onFine ? { onFine } : {}), ...(onClearComment ? { onClearComment } : {}),
             ...(onRepair ? { onRepair } : {}), ...(onChangeDesign ? { onChangeDesign } : {}), ...(onTryAgain && failedLook ? { onTryAgain } : {}),
             ...(onSay ? { onSay, audiences: [...(actions.ask ? ['agent' as const] : []), ...(actions.comment ? ['design' as const] : [])] } : {}),
-            ...(asked ? { working: { agent: sessions.get(asked)?.agent ?? say('plugins.design.built.anAgent', 'An agent'), ...(asking?.anew && asking.sessionId === asked ? { anew: true } : {}), ...(onOpen ? { onOpen: () => onOpen(asked) } : {}) } }
+            ...(asked ? { working: {
+                agent: sessions.get(asked)?.agent ?? say('plugins.design.built.anAgent', 'An agent'),
+                ...(activeRequest?.intent === 'build_again' ? { anew: true } : {}),
+                ...(repair ? { repair } : {}),
+                ...(onOpen ? { onOpen: () => onOpen(asked) } : {}),
+            } }
                 : failedLook ? { missed: { title: failedLook.title, reason: failedLook.reason } } : {}),
         };
         if (!signal.aborted) input.onChange();

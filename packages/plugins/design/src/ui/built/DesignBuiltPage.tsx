@@ -199,7 +199,15 @@ function BuiltVersion(props: PageProps & Readonly<{
             (error: unknown) => { if (!stop.signal.aborted) setUnread(errorMessage(error, say('plugins.design.built.couldNotOpen', 'It couldn’t be opened.'))); });
         return () => stop.abort();
     }, [controls.open, number, attempt]); // eslint-disable-line react-hooks/exhaustive-deps -- `open` is the subscription's identity
-    const observations = useMemo(() => opened?.observations.filter(({ state }) => state !== 'fine') ?? [], [opened]);
+    const repair = controls.working?.repair;
+    const repairingObservationId = repair?.number === number ? repair.observationId : undefined;
+    const observations = useMemo(() => (opened?.observations ?? []).flatMap((item): DesignBuiltObservation[] => {
+        if (item.state === 'fine') return [];
+        if (item.state === 'open' && item.rightSince === undefined && item.id === repairingObservationId) {
+            return [{ ...item, state: 'repairing' }];
+        }
+        return [item];
+    }), [opened, repairingObservationId]);
     const fine = opened?.observations.filter(({ state }) => state === 'fine') ?? [];
     const { onLooking, viewId: link } = props;
     const previous = looking.pair;

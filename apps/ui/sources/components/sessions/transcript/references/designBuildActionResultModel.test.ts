@@ -3,7 +3,16 @@ import type { ToolCall } from '@happier-dev/session-core/messages';
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/action-ids';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 
+import { normalizeRawMessage } from '@happier-dev/session-core/raw';
+import { createReducer, reducer } from '@happier-dev/session-core/reducer';
+import { normalizeToolCallV2, normalizeToolResultV2 } from '../../../../../../cli/src/agent/tools/normalization/index';
+import { extractToolResultBlocksFromSdkMessage, extractToolUseBlocksFromSdkMessage } from '../../../../../../../packages/plugins/claude/src/agent/runtime/remote/sdk/streamEvents';
+import { projectClaudeJsonlLineToDirectMessages } from '../../../../../../../packages/plugins/claude/src/agent/transcripts/projection';
+import { createCodexAppServerToolEventProjector } from '../../../../../../../packages/plugins/codex/src/agent/runtime/appServer/projection/toolEvents';
+
+import { isRecord, readHappierActionToolResultCandidates } from './happierActionToolResult';
 import { readDesignBuildActionResultReference } from './transcriptToolResultCardModel';
+import { isToolCallMessageGroupableInTranscript } from '../toolCalls/isToolCallMessageGroupableInTranscript';
 
 function saveCall(result: unknown): ToolCall {
     return {
@@ -25,6 +34,74 @@ describe('Design Build transcript result', () => {
             designArtifactRef: { serverId: 'home', artifactId: 'design' }, number: 7,
         });
         expect(readDesignBuildActionResultReference({ ...tool, state: 'running' })).toBeNull();
+    });
+
+    it.each(['Claude SDK', 'Claude JSONL', 'Codex'] as const)('keeps the %s save in the reply column through approval and completion', (carrier) => {
+        const agentId = carrier === 'Codex' ? 'codex' : 'claude';
+        const name = 'mcp__happier__action_execute';
+        const callId = 'save-build';
+        const designArtifactRef = { kind: 'artifact', serverId: 'home', artifactId: 'design' };
+        const input = {
+            actionId: formatQualifiedPluginActionId({ pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.builtSave }),
+            input: {
+                designArtifactRef, requestId: '4bf71235-4550-4514-a798-36cb2ad66038', sessionId: 'build-session',
+                selection: { kind: 'revision', revision: { headerVersion: 1, bodyVersion: 1 } }, views: [],
+            },
+        };
+        const source = { protocol: 'native', agent: { pluginId: `happier.${agentId}`, localId: agentId } } as const;
+
+        const transcript = (result: object) => {
+            const content = [{ type: 'text', text: JSON.stringify(result) }];
+            const assistant = { type: 'assistant', uuid: 'native-call', message: { role: 'assistant', content: [{ type: 'tool_use', id: callId, name, input }] } };
+            const user = { type: 'user', uuid: 'native-result', message: { role: 'user', content: [
+                { type: 'tool_result', tool_use_id: callId, content, is_error: false },
+            ] } };
+            const jsonl = (lineValue: unknown, lineStartOffsetBytes: number) => {
+                const [item] = projectClaudeJsonlLineToDirectMessages({ fileRelPath: 'session.jsonl', lineStartOffsetBytes, lineValue });
+                const raw = item?.raw;
+                if (raw?.role !== 'agent' || !isRecord(raw.content) || raw.content.type !== 'acp') return null;
+                return isRecord(raw.content.data) ? raw.content.data : null;
+            };
+            const codex = createCodexAppServerToolEventProjector();
+            const codexItem = { type: 'mcpToolCall', id: callId, server: 'happier', tool: 'action_execute', arguments: input };
+            const nativeCall = carrier === 'Claude JSONL' ? jsonl(assistant, 1)
+                : carrier === 'Claude SDK' ? extractToolUseBlocksFromSdkMessage(assistant)[0]
+                    : codex.project({ scopeId: 'turn', method: 'item/started', notificationParams: { item: { ...codexItem, status: 'inProgress' } } })
+                        .find(event => event.type === 'tool-call');
+            const nativeResult = carrier === 'Claude JSONL' ? jsonl(user, 1024)
+                : carrier === 'Claude SDK' ? extractToolResultBlocksFromSdkMessage({ ...user, tool_use_result: content })[0]
+                    : codex.project({ scopeId: 'turn', method: 'item/completed', notificationParams: {
+                        item: { ...codexItem, status: 'completed', result: { Ok: { content } } },
+                    } }).find(event => event.type === 'tool-result');
+            if (!nativeCall || !('name' in nativeCall) || typeof nativeCall.name !== 'string' || !('input' in nativeCall)
+                || !nativeResult || !('output' in nativeResult)) throw new Error('Expected the projected save call and result');
+            const normalized = normalizeToolCallV2({ source, toolName: nativeCall.name, rawInput: nativeCall.input, callId });
+            const raw = (id: string, seq: number, data: object) => {
+                const row = normalizeRawMessage(id, null, seq, { role: 'agent', content: { type: 'acp', agentId, data } }, { seq });
+                if (!row) throw new Error('Expected a transcript row');
+                return row;
+            };
+            const state = createReducer();
+            const call = raw('call', 1, { type: 'tool-call', id: 'call', callId, name: normalized.canonicalToolName, input: normalized.input });
+            const running = reducer(state, [call]).messages.find(message => message.kind === 'tool-call');
+            const output = normalizeToolResultV2({ source, rawToolName: nativeCall.name, canonicalToolName: normalized.canonicalToolName,
+                rawOutput: nativeResult.output });
+            const completed = reducer(state, [raw('result', 2, { type: 'tool-result', id: 'result', callId, output })])
+                .messages.find(message => message.kind === 'tool-call');
+            if (!running || !completed) throw new Error('Expected both transcript states');
+            return { running, completed };
+        };
+
+        // The MCP request may pause at approval, then the native replay of the save can produce the build.
+        const receipt = { kind: 'approval_request_created', artifactId: 'approval', actionId: input.actionId };
+        const approval = transcript(receipt);
+        const saved = transcript({ number: 1 });
+        expect.soft(isToolCallMessageGroupableInTranscript(approval.running)).toBe(false);
+        expect.soft(isToolCallMessageGroupableInTranscript(approval.completed)).toBe(false);
+        expect.soft(readHappierActionToolResultCandidates(approval.completed.tool.result)).toContainEqual(receipt);
+        expect.soft(readDesignBuildActionResultReference(approval.completed.tool)).toBeNull();
+        expect.soft(isToolCallMessageGroupableInTranscript(saved.completed)).toBe(false);
+        expect(readDesignBuildActionResultReference(saved.completed.tool)).toEqual({ designArtifactRef, number: 1 });
     });
 
     it('keeps the original failed-look words from the saved row', () => {
