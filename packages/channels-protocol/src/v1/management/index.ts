@@ -79,8 +79,8 @@ import {
     AutomationConversationTargetsListResultV1Schema,
 } from '@happier-dev/plugin-sdk/automations';
 
+export { CHANNELS_PLUGIN_ID } from '../actionIds.js';
 export {
-    CHANNELS_PLUGIN_ID,
     CHANNELS_SESSION_CONVERSATIONS_RESOURCE_ID,
     ConversationExternalConversationV1Schema,
     ConversationExternalConversationV1JsonSchema,
