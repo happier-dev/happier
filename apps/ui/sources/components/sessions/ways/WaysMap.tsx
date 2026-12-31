@@ -16,6 +16,8 @@ export type WaysPlace = Readonly<{
     icon: React.ReactNode;
     name: string;
     detail: string;
+    /** The account it is read with, and whose that is. */
+    account?: string;
     chosen: boolean;
     /** What became of reading it, once it was asked for. */
     read?: 'reading' | 'complete' | 'partial' | 'refused';
@@ -57,6 +59,7 @@ function PlaceRow({ testID, place }: Readonly<{ testID: string; place: WaysPlace
         <View style={[styles.words, chosen ? null : styles.closed]}>
             <Text variant="label" emphasis="medium" numberOfLines={1}>{place.name}</Text>
             <Text variant="body" numberOfLines={1} style={styles.quiet}>{place.detail}</Text>
+            {place.account ? <Text testID={`${testID}.account`} variant="meta" numberOfLines={2} style={styles.quiet}>{place.account}</Text> : null}
         </View>
         {read === 'reading' ? <ActivitySpinner size="small" color={theme.colors.text.secondary} />
             : read === 'refused' || read === 'partial' ? <Icon name="warning-circle" size={18} color={theme.colors.state.attention.foreground} />
@@ -64,7 +67,7 @@ function PlaceRow({ testID, place }: Readonly<{ testID: string; place: WaysPlace
     </>;
     return onChange
         ? <HappierPressable testID={testID} accessibilityRole="checkbox" accessibilityState={{ checked: chosen }} aria-checked={chosen}
-            accessibilityLabel={`${place.name}, ${place.detail}`} onPress={() => onChange(!chosen)}
+            accessibilityLabel={[place.name, place.detail, place.account].filter(Boolean).join(', ')} onPress={() => onChange(!chosen)}
             style={({ focused }) => [styles.place, chosen ? styles.chosen : styles.open, focusRingStyle({ focused, color: theme.colors.border.focus })]}>{body}</HappierPressable>
         : <View testID={testID} style={[styles.place, chosen ? styles.chosen : styles.open]}>{body}</View>;
 }

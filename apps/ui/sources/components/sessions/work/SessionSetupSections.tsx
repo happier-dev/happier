@@ -45,7 +45,7 @@ import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/ser
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
-import { WaysToHelpEntry } from '@/components/sessions/ways/WaysToHelpSheet';
+import { WaysToHelpEntry } from '@/components/sessions/ways/WaysToHelpEntry';
 import { t } from '@/text';
 
 import { SessionHooksSection } from './hooks/SessionHooksSection';

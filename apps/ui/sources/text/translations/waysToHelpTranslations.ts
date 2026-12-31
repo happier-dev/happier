@@ -9,7 +9,8 @@ type Words = Readonly<{
     whyNow: string; seenIn: string; readPartly: string; notRead: string; whatHappens: string; whatHappened: string;
     hO: string; hL: string; hS: string; later: string; notAgain: string; notAgainShort: string;
     reason: string; start: string; openWork: string; notAgainDone: string; undoFailed: string; laterDone: string;
-    goOn: string; questionDone: string; place: string;
+    goOn: string; questionDone: string; place: string; when: string; whenBody: string; yours: string;
+    theirs: string; nextLook: string; foundOne: string; everyLook: string; inPlaces: string;
 }>;
 
 /** "Find ways to help": its window, its card and its weekly look, in every language. */
@@ -30,6 +31,9 @@ const words = {
         reason: 'Why not? Only if you like', start: 'Start', openWork: 'Open that work',
         notAgainDone: 'I won’t bring up “{item}” again until it changes', undoFailed: 'This couldn’t be undone', laterDone: '“{item}” comes back later',
         goOn: 'Continue', questionDone: 'See what came of “{item}”?', place: 'A connected place',
+        when: 'When should I look?', whenBody: 'One look each time. You only hear from me when there’s something new.', yours: '{account}, your account',
+        theirs: '{account}, {owner}’s account', nextLook: 'Next look', foundOne: 'Found one thing',
+        everyLook: 'Look again by itself', inPlaces: 'In {sources}',
     },
     fr: {
         find: 'Trouver comment aider', findBody: 'Il regarde là où tu dis, et t’apporte une seule chose.', choose: 'Choisir où…',
@@ -47,6 +51,9 @@ const words = {
         reason: 'Pourquoi ? Seulement si tu veux', start: 'Commencer', openWork: 'Ouvrir ce travail',
         notAgainDone: 'Je ne reparlerai pas de « {item} » tant que rien ne change', undoFailed: 'Impossible d’annuler', laterDone: '« {item} » reviendra plus tard',
         goOn: 'Continuer', questionDone: 'Voir ce que « {item} » a donné ?', place: 'Un endroit connecté',
+        when: 'Quand dois-je regarder ?', whenBody: 'Un seul coup d’œil à chaque fois. Tu n’entends parler de moi que s’il y a du nouveau.', yours: '{account}, ton compte',
+        theirs: '{account}, compte de {owner}', nextLook: 'Prochain passage', foundOne: 'Une chose trouvée',
+        everyLook: 'Regarder à nouveau tout seul', inPlaces: 'Dans {sources}',
     },
     de: {
         find: 'Finden, wo es helfen kann', findBody: 'Es schaut dort, wo du sagst, und bringt dir eine Sache.', choose: 'Auswählen, wo…',
@@ -64,6 +71,9 @@ const words = {
         reason: 'Warum nicht? Nur wenn du magst', start: 'Starten', openWork: 'Diese Arbeit öffnen',
         notAgainDone: '„{item}“ kommt erst wieder, wenn sich etwas ändert', undoFailed: 'Das ließ sich nicht rückgängig machen', laterDone: '„{item}“ kommt später wieder',
         goOn: 'Weitermachen', questionDone: 'Ansehen, was aus „{item}“ geworden ist?', place: 'Ein verbundener Ort',
+        when: 'Wann soll ich schauen?', whenBody: 'Jedes Mal ein Blick. Du hörst nur von mir, wenn es etwas Neues gibt.', yours: '{account}, dein Konto',
+        theirs: '{account}, Konto von {owner}', nextLook: 'Nächster Blick', foundOne: 'Eine Sache gefunden',
+        everyLook: 'Von selbst wieder schauen', inPlaces: 'In {sources}',
     },
     es: {
         find: 'Buscar cómo ayudar', findBody: 'Mira donde tú digas y te trae una sola cosa.', choose: 'Elegir dónde…',
@@ -81,6 +91,9 @@ const words = {
         reason: '¿Por qué no? Solo si quieres', start: 'Empezar', openWork: 'Abrir ese trabajo',
         notAgainDone: 'No volveré a mencionar «{item}» hasta que cambie', undoFailed: 'No se pudo deshacer', laterDone: '«{item}» volverá más tarde',
         goOn: 'Continuar', questionDone: '¿Ver en qué quedó «{item}»?', place: 'Un lugar conectado',
+        when: '¿Cuándo debo mirar?', whenBody: 'Una mirada cada vez. Solo sabrás de mí si hay algo nuevo.', yours: '{account}, tu cuenta',
+        theirs: '{account}, cuenta de {owner}', nextLook: 'Próxima vez', foundOne: 'Encontró una cosa',
+        everyLook: 'Volver a mirar por sí solo', inPlaces: 'En {sources}',
     },
     it: {
         find: 'Trova come aiutare', findBody: 'Guarda dove dici tu e ti porta una cosa sola.', choose: 'Scegli dove…',
@@ -98,6 +111,9 @@ const words = {
         reason: 'Perché no? Solo se vuoi', start: 'Inizia', openWork: 'Apri quel lavoro',
         notAgainDone: 'Non parlerò più di “{item}” finché non cambia', undoFailed: 'Non è stato possibile annullare', laterDone: '“{item}” tornerà più tardi',
         goOn: 'Continua', questionDone: 'Vedere com’è andata con “{item}”?', place: 'Un posto collegato',
+        when: 'Quando devo guardare?', whenBody: 'Uno sguardo ogni volta. Mi senti solo se c’è qualcosa di nuovo.', yours: '{account}, il tuo account',
+        theirs: '{account}, account di {owner}', nextLook: 'Prossimo sguardo', foundOne: 'Trovata una cosa',
+        everyLook: 'Guardare di nuovo da solo', inPlaces: 'In {sources}',
     },
     pt: {
         find: 'Encontrar como ajudar', findBody: 'Ele olha onde você disser e traz uma coisa só.', choose: 'Escolher onde…',
@@ -115,6 +131,9 @@ const words = {
         reason: 'Por que não? Só se quiser', start: 'Começar', openWork: 'Abrir esse trabalho',
         notAgainDone: 'Não vou falar de “{item}” de novo até mudar', undoFailed: 'Não foi possível desfazer', laterDone: '“{item}” volta mais tarde',
         goOn: 'Continuar', questionDone: 'Ver no que deu “{item}”?', place: 'Um lugar conectado',
+        when: 'Quando devo olhar?', whenBody: 'Uma olhada de cada vez. Você só ouve de mim se houver algo novo.', yours: '{account}, sua conta',
+        theirs: '{account}, conta de {owner}', nextLook: 'Próxima olhada', foundOne: 'Uma coisa encontrada',
+        everyLook: 'Olhar de novo sozinho', inPlaces: 'Em {sources}',
     },
     ca: {
         find: 'Trobar com ajudar', findBody: 'Mira on tu diguis i et porta una sola cosa.', choose: 'Tria on…',
@@ -132,6 +151,9 @@ const words = {
         reason: 'Per què no? Només si vols', start: 'Comença', openWork: 'Obre aquesta feina',
         notAgainDone: 'No tornaré a parlar de «{item}» fins que canviï', undoFailed: 'No s’ha pogut desfer', laterDone: '«{item}» tornarà més tard',
         goOn: 'Continua', questionDone: 'Veure com ha acabat «{item}»?', place: 'Un lloc connectat',
+        when: 'Quan he de mirar?', whenBody: 'Una mirada cada vegada. Només sabràs de mi si hi ha res de nou.', yours: '{account}, el teu compte',
+        theirs: '{account}, compte de {owner}', nextLook: 'Propera mirada', foundOne: 'Ha trobat una cosa',
+        everyLook: 'Tornar a mirar tot sol', inPlaces: 'A {sources}',
     },
     pl: {
         find: 'Znajdź, jak pomóc', findBody: 'Zagląda tam, gdzie wskażesz, i przynosi jedną rzecz.', choose: 'Wybierz gdzie…',
@@ -149,6 +171,9 @@ const words = {
         reason: 'Dlaczego? Tylko jeśli chcesz', start: 'Zacznij', openWork: 'Otwórz tę pracę',
         notAgainDone: 'Nie wrócę do „{item}”, dopóki coś się nie zmieni', undoFailed: 'Nie udało się cofnąć', laterDone: '„{item}” wróci później',
         goOn: 'Kontynuuj', questionDone: 'Zobaczyć, co wyszło z „{item}”?', place: 'Połączone miejsce',
+        when: 'Kiedy mam zaglądać?', whenBody: 'Za każdym razem jedno sprawdzenie. Odezwę się tylko, gdy będzie coś nowego.', yours: '{account}, twoje konto',
+        theirs: '{account}, konto: {owner}', nextLook: 'Następne sprawdzenie', foundOne: 'Znaleziono jedną rzecz',
+        everyLook: 'Sprawdzaj ponownie samodzielnie', inPlaces: 'Gdzie: {sources}',
     },
     ru: {
         find: 'Найти, чем помочь', findBody: 'Смотрит там, где вы скажете, и приносит одно дело.', choose: 'Выбрать где…',
@@ -166,6 +191,9 @@ const words = {
         reason: 'Почему? Если хотите', start: 'Начать', openWork: 'Открыть эту работу',
         notAgainDone: '«{item}» не появится, пока что-то не изменится', undoFailed: 'Не удалось отменить', laterDone: '«{item}» вернётся позже',
         goOn: 'Продолжить', questionDone: 'Посмотреть, что вышло из «{item}»?', place: 'Подключённое место',
+        when: 'Когда мне смотреть?', whenBody: 'Каждый раз один просмотр. Я напишу, только если появится что-то новое.', yours: '{account}, ваш аккаунт',
+        theirs: '{account}, аккаунт: {owner}', nextLook: 'Следующий просмотр', foundOne: 'Найдено одно дело',
+        everyLook: 'Смотреть снова автоматически', inPlaces: 'Где: {sources}',
     },
     ja: {
         find: '手伝えることを探す', findBody: '指定した場所を見て、ひとつだけ持ってきます。', choose: '場所を選ぶ…',
@@ -183,6 +211,9 @@ const words = {
         reason: '理由（任意）', start: '始める', openWork: 'その作業を開く',
         notAgainDone: '「{item}」は変わるまで出しません', undoFailed: '元に戻せませんでした', laterDone: '「{item}」はあとで戻ってきます',
         goOn: '続ける', questionDone: '「{item}」の結果を見ますか？', place: '接続した場所',
+        when: 'いつ見ればいいですか？', whenBody: '毎回一度だけ見ます。新しいことがあるときだけお知らせします。', yours: '{account}（あなたのアカウント）',
+        theirs: '{account}（{owner}のアカウント）', nextLook: '次に見る日', foundOne: 'ひとつ見つけました',
+        everyLook: '自動でまた見る', inPlaces: '{sources}',
     },
     'zh-Hans': {
         find: '寻找能帮上忙的事', findBody: '它只看你指定的地方，然后带回一件事。', choose: '选择位置…',
@@ -200,6 +231,9 @@ const words = {
         reason: '为什么？可不填', start: '开始', openWork: '打开那项工作',
         notAgainDone: '“{item}”有变化前不会再提', undoFailed: '无法撤销', laterDone: '“{item}”稍后会再出现',
         goOn: '继续', questionDone: '看看“{item}”的结果？', place: '已连接的位置',
+        when: '我应该什么时候看？', whenBody: '每次只看一遍。有新内容时才会通知你。', yours: '{account}，你的账户',
+        theirs: '{account}，{owner}的账户', nextLook: '下次查看', foundOne: '找到一件事',
+        everyLook: '自动再次查看', inPlaces: '在{sources}中',
     },
     'zh-Hant': {
         find: '尋找能幫上忙的事', findBody: '它只看你指定的地方，然後帶回一件事。', choose: '選擇位置…',
@@ -217,6 +251,9 @@ const words = {
         reason: '為什麼？可不填', start: '開始', openWork: '開啟那項工作',
         notAgainDone: '「{item}」有變化前不會再提', undoFailed: '無法復原', laterDone: '「{item}」稍後會再出現',
         goOn: '繼續', questionDone: '看看「{item}」的結果？', place: '已連接的位置',
+        when: '我應該什麼時候看？', whenBody: '每次只看一遍。有新內容時才會通知你。', yours: '{account}，你的帳戶',
+        theirs: '{account}，{owner}的帳戶', nextLook: '下次查看', foundOne: '找到一件事',
+        everyLook: '自動再次查看', inPlaces: '在{sources}中',
     },
 } satisfies Readonly<Record<SupportedLanguage, Words>>;
 
@@ -235,5 +272,7 @@ export function waysToHelpTranslations(language: SupportedLanguage) {
         whatHappens: w.whatHappens, whatHappened: w.whatHappened, happens: { open: w.hO, linked: w.hL, settled: w.hS },
         later: w.later, notAgain: w.notAgain, notAgainShort: w.notAgainShort, reason: w.reason, start: w.start, openWork: w.openWork,
         notAgainDone: item(w.notAgainDone), undoFailed: w.undoFailed, laterDone: item(w.laterDone), goOn: w.goOn,
+        when: w.when, whenBody: w.whenBody, yours: fillTranslation<{ account: string }>(w.yours), theirs: fillTranslation<{ account: string; owner: string }>(w.theirs),
+        nextLook: w.nextLook, foundOne: w.foundOne, everyLook: w.everyLook, inPlaces: sources(w.inPlaces),
     } };
 }

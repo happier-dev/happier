@@ -2,6 +2,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createSessionWorkSuggestionWorkflowV1 as definition } from '@happier-dev/protocol/workflows/builtins/sessionWorkSuggestion';
+import { WorkflowTriggerSetV1Schema, type WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
 import { createSessionFixture, renderScreen, standardCleanup } from '@/dev/testkit';
@@ -43,6 +44,7 @@ const { Modal, ModalProvider } = await import('@/modal');
 const { showWaysToHelpSheet } = await import('./WaysToHelpSheet');
 
 const SESSION = 'shop-session';
+const TRIGGER = '3b1c54b8-7f3c-4a5e-9d0e-6f0a1c2b3d4e';
 function sentrySource(id: string, label: string) {
     const configured = { v: 1, instance: { source: { pluginId: 'happier.sentry', localId: 'sentry-issues' }, sourceInstanceId: id },
         binding: { purpose: 'sentry-account-use', account: { service: { pluginId: 'happier.sentry', localId: 'sentry-account' }, accountId: `account-${id}` } },
@@ -56,13 +58,26 @@ let serverId = '';
 let previousState = getStorage().getState();
 let runState: Partial<WorkflowRunSummaryV1> = {};
 let runResult: unknown;
+/** What the Home keeps of the looks that repeat, and who owns the Sentry account it would read. */
+let sets: WorkflowTriggerSetV1[] = [];
+let reviewed: unknown;
 const starts = () => home.calls.filter(call => call.actionId === 'workflow.run.start');
 const reads = () => home.calls.filter(call => call.actionId.startsWith('workflow.run.'));
 
-async function openWindow() {
+const nativeRead = { actionId: 'session.work_state.get', input: { sessionId: SESSION }, connectedAccount: null };
+/** The stored weekly look of this conversation, as the Home answers it. */
+function savedLook(trigger: Readonly<{ enabled?: boolean }> = {}): WorkflowTriggerSetV1 {
+    return WorkflowTriggerSetV1Schema.parse({ automationId: 'weekly-look', revision: 3, enabled: true, health: 'available', scopeSessionId: SESSION,
+        target: { kind: 'inline', definition: definition() }, context: { executionTarget: { kind: 'session' }, inputs: { sessionId: SESSION, itemId: 'photos' } },
+        triggers: [{ id: TRIGGER, kind: 'schedule', enabled: trigger.enabled ?? true, revision: 1, nextRunAt: Date.UTC(2040, 0, 5, 8), createdAt: 1, updatedAt: 1, triggerDefinitionEnvelope: null,
+            schedule: { kind: 'cron', scheduleExpr: '0 8 * * 4', everyMs: null, timezone: 'Europe/Zurich' } }] });
+}
+const writes = () => home.calls.filter(call => /^workflow\.trigger\.(add|update|remove)$/.test(call.actionId));
+
+async function openWindow(schedule?: true) {
     const screen = await renderScreen(<ModalProvider><></></ModalProvider>);
-    await act(async () => { showWaysToHelpSheet({ sessionId: SESSION, serverId }); });
-    await waitForHomeGovernance(() => { expect(screen.findByTestId('ways-to-help.try')).toBeTruthy(); });
+    await act(async () => { showWaysToHelpSheet({ sessionId: SESSION, serverId, schedule }); });
+    await waitForHomeGovernance(() => { expect(screen.findByTestId(schedule ? 'ways-to-help.save' : 'ways-to-help.try')).toBeTruthy(); });
     return screen;
 }
 
@@ -84,6 +99,9 @@ beforeEach(async () => {
     home.sources = [SHOP];
     runState = { state: 'skipped', skippedReason: 'unchanged' };
     runResult = undefined;
+    sets = [];
+    reviewed = undefined;
+    homes.answer(serverId, 'POST /v3/automations/query', { status: 200, body: { status: 'ready', nextRunAt: Date.UTC(2040, 0, 5, 8) } });
     const run = (id: unknown) => createWorkflowRunSummaryFixture({ id: String(id), origin: { kind: 'direct', originSessionId: SESSION }, finishedAt: '2026-09-08T10:01:00.000Z', ...runState });
     home.answer = ({ actionId, input }) => {
         if (actionId === 'workflow.run.start') return { admission: 'created', run: run(input.runId) };
@@ -91,6 +109,9 @@ beforeEach(async () => {
             acceptedContext: { startedBy: 'user', source: { kind: 'inline' }, inputs: {}, machineId: 'machine-1', executionTarget: { kind: 'session' },
                 workspaceTarget: { project: { machineId: 'machine-1', directory: '/shop', checkoutRootPath: '/shop' } }, origin: { kind: 'direct', originSessionId: SESSION },
                 materializedLeaves: [], frozenChildren: {} }, ...(runResult === undefined ? {} : { result: runResult }) };
+        if (actionId === 'workflow.trigger.list') return { sets, ...('fixedReadReview' in input ? { fixedReadReview: reviewed } : {}) };
+        if (actionId === 'workflow.trigger.add') return { set: savedLook({ ...input.trigger as object }) };
+        if (actionId === 'workflow.trigger.update') return { set: savedLook({ enabled: (input.patch as { enabled: boolean }).enabled }) };
         throw new Error(`no answer for ${actionId}`);
     };
 });
@@ -172,5 +193,62 @@ describe('Where may I look?', () => {
         await screen.pressByTestIdAsync('ways-to-help.try');
         await waitForHomeGovernance(() => expect(screen.findByTestId('ways-to-help.status')).toBeTruthy());
         expect(screen.findByTestId('ways-to-help.try')).toBeTruthy();
+    });
+});
+
+describe('When should I look?', () => {
+    it('names the account it would read Sentry with, and saves nothing until it is turned on', async () => {
+        const account = { service: { pluginId: 'happier.sentry', localId: 'sentry-account' }, accountId: 'account-shop' };
+        reviewed = { steps: [nativeRead, { actionId: 'happier.sentry/actions/sentry/scan-issues', input: { v: 1 }, connectedAccount: { account, ownerAccountId: 'nora' } }] };
+        const screen = await openWindow(true);
+        const place = `ways-to-help.place.${SHOP.configured.instance.sourceInstanceId}`;
+        await waitForHomeGovernance(() => expect(screen.findByTestId(`${place}.account`)).toBeTruthy());
+        await waitForHomeGovernance(() => expect(screen.findByTestId('ways-to-help.save')!.props.disabled).toBeFalsy());
+        expect(writes()).toEqual([]);
+        expect(starts()).toEqual([]);
+        await screen.pressByTestIdAsync('ways-to-help.save');
+        expect(writes()).toMatchObject([{ actionId: 'workflow.trigger.add', input: { lifetimeSession: { sessionId: SESSION }, fixedReadReview: reviewed, actionApproval: 'automatic',
+            inputs: { sessionId: SESSION, itemId: 'photos', sourceRead: SHOP.sourceRead }, trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'cron', scheduleExpr: '0 8 * * 4' } } } }]);
+    });
+
+    it('asks again what it may read once a place is left out', async () => {
+        reviewed = { steps: [nativeRead] };
+        const screen = await openWindow(true);
+        const place = `ways-to-help.place.${SHOP.configured.instance.sourceInstanceId}`;
+        await waitForHomeGovernance(() => expect(screen.findByTestId(place)).toBeTruthy());
+        await screen.pressByTestIdAsync(place);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('ways-to-help.save')!.props.disabled).toBeFalsy());
+        await screen.pressByTestIdAsync('ways-to-help.save');
+        expect(writes()[0]!.input.inputs).toEqual({ sessionId: SESSION, itemId: 'photos' });
+    });
+
+    it('can not be turned on while the Home refuses the reads, and says so', async () => {
+        const { WorkflowActionError } = await import('@/sync/domains/workflows/workflowActionError');
+        const answer = home.answer;
+        home.answer = call => {
+            if ('fixedReadReview' in call.input) throw new WorkflowActionError({ message: 'access_denied', rawCode: 'access_denied' });
+            return answer(call);
+        };
+        const screen = await openWindow(true);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('ways-to-help.status')).toBeTruthy());
+        expect(screen.findByTestId('ways-to-help.save')!.props.disabled).toBe(true);
+        expect(writes()).toEqual([]);
+    });
+
+    it('changes the saved look instead of adding a second one, and stops it', async () => {
+        reviewed = { steps: [nativeRead] };
+        sets = [savedLook()];
+        home.sources = [];
+        const screen = await openWindow(true);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('ways-to-help.turn-off')).toBeTruthy());
+        await waitForHomeGovernance(() => expect(screen.findByTestId('ways-to-help.save')!.props.disabled).toBeFalsy());
+        await screen.pressByTestIdAsync('ways-to-help.save');
+        expect(writes()).toMatchObject([{ actionId: 'workflow.trigger.update', input: { automationId: 'weekly-look', triggerId: TRIGGER, expectedRevision: 3, fixedReadReview: reviewed,
+            patch: { trigger: { schedule: { scheduleExpr: '0 8 * * 4', timezone: 'Europe/Zurich' } } } } }]);
+        const again = await openWindow(true);
+        await waitForHomeGovernance(() => expect(again.findByTestId('ways-to-help.turn-off')).toBeTruthy());
+        await again.pressByTestIdAsync('ways-to-help.turn-off');
+        expect(writes().at(-1)).toMatchObject({ actionId: 'workflow.trigger.update', input: { triggerId: TRIGGER, patch: { enabled: false } } });
+        expect(writes().at(-1)!.input.fixedReadReview).toBeUndefined();
     });
 });

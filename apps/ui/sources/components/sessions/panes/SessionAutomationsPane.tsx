@@ -20,7 +20,7 @@ import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { sessionDisplayActions } from '@/sync/ops/sessions/sessionDisplayActions';
 import { useSessionSelector } from '@/sync/store/hooks';
-import { WaysToHelpEntry } from '@/components/sessions/ways/WaysToHelpSheet';
+import { WaysToHelpEntry } from '@/components/sessions/ways/WaysToHelpEntry';
 import { t } from '@/text';
 import { alertActionFailure } from '@/utils/errors/alertActionFailure';
 import { formatWorkflowProblemMessage } from '@/components/workflows/presentation/workflowProblemPresentation';
