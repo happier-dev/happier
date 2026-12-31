@@ -12,7 +12,7 @@ import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { EditionReadersWithoutKeyError } from '@/sync/ops/discussions/taskReturnEditionShareError';
 import { t } from '@/text';
-import { describeDiscussionAudience, describeUnableReasons, useDiscussionReviewedAudience } from './discussionAudience';
+import { describeDiscussionAudience, useDiscussionReviewedAudience } from './discussionAudience';
 import { ParticipantAgentMark } from './DiscussionParticipantsPopover';
 import { DiscussionDraftFrame } from './DiscussionDraftFrame';
 import { DiscussionTaskEyebrow, DiscussionTaskResultWords } from './DiscussionTaskResult';
@@ -56,7 +56,7 @@ export function useDiscussionTaskReturnReview(draft: DiscussionDraftApproval | n
         readers: audience.status === 'ready' && accountId ? describeDiscussionAudience(audience.preview, accountId, audience.cannotOpen) : null,
         homeReadable: audience.status === 'ready' && audience.preview.homeReadable,
         // Named before the answer, so one reader who holds no key yet doesn't keep the result from the others.
-        unable: audience.status === 'ready' && audience.cannotOpen.length > 0 ? { reasons: describeUnableReasons(audience.cannotOpen) } : null,
+        unable: audience.status === 'ready' && audience.cannotOpen.length > 0,
         copyClosedTo: editions?.some(edition => !omitted.has(edition.copyId)) ? describeCopyClosedTo(unsaid) : null,
         draftUnavailable: editions === null,
         loading: audience.status === 'loading' || !repository && supportResolving,
@@ -128,7 +128,7 @@ function DraftResult({ draft, review, testID }: ReviewProps) {
 function DiscussionTaskReturnFacts(props: Readonly<{ testID: string; review: DiscussionTaskReturnReviewState; inThread?: Readonly<{ readersChanged: boolean }> }>) {
     const { review, testID, inThread } = props;
     const unavailable = !review.readers && !review.loading;
-    const showsReaders = !inThread || inThread.readersChanged || review.homeReadable || review.unable !== null || unavailable;
+    const showsReaders = !inThread || inThread.readersChanged || review.homeReadable || review.unable || unavailable;
     return <View style={styles.facts}>
             <Fact testID={`${testID}-private`} icon="lock" text={t('session.collaboration.discussion.draftReview.onlyYou')} />
             {inThread ? null : <Fact testID={`${testID}-destination`} icon="chats-circle" text={review.discussionTitle} />}
@@ -139,7 +139,6 @@ function DiscussionTaskReturnFacts(props: Readonly<{ testID: string; review: Dis
                         <Fact testID={`${testID}-readers`} icon="eye" text={t('session.collaboration.discussion.reviewedAudience.unavailable')} />
                         <TextLinkButton testID={`${testID}-readers-retry`} size="meta" label={t('common.retry')} onPress={review.retry} />
                     </View>}
-            {review.unable?.reasons ? <Fact testID={`${testID}-unable`} icon="lock" text={review.unable.reasons} /> : null}
             {review.copyClosedTo ? <Fact testID={`${testID}-closed-to`} icon="lock" text={review.copyClosedTo} /> : null}
             {review.draftUnavailable ? <Fact testID={`${testID}-draft-unavailable`} icon="warning-circle"
                 text={t('approvals.cannotRun')} /> : null}

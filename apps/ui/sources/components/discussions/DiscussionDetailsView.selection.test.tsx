@@ -3593,15 +3593,15 @@ describe('DiscussionDetailsView selection', () => {
 
     const mixed = await shows(['Pasqual', 'nora_kiln'], [account('Pasqual', summary(1)), account('nora_kiln', summary(0, 1)),
       grant({ kind: 'team', teamId: 'crew' }, 'Shop crew', summary(2, 0, 1))]);
-    expect(mixed).toContain('Visible to Pasqual and anyone who joins the Team later. nora_kiln and some people in Shop crew can’t open this Discussion yet');
-    expect(mixed).toContain('Can’t open it: uses Home-managed storage');
-    expect(mixed).toContain('Can’t open it until they finish encryption setup');
+    expect(mixed).toContain('Visible to Pasqual and anyone who joins the Team later. nora_kiln can’t open this Discussion: their account isn’t encrypted. '
+      + 'Some people in Shop crew can’t open this Discussion until they finish encryption setup');
+    expect(mixed).not.toContain('Can’t open it');
 
     // Nobody but the writer can read it by now.
     expect(await shows(['nora_kiln'], [account('nora_kiln', summary(0, 1))]))
-      .toContain('Visible to only you. nora_kiln can’t open this Discussion yet');
+      .toContain('Visible to only you. nora_kiln can’t open this Discussion: their account isn’t encrypted');
     expect(await shows(['Pasqual'], [account('Pasqual', summary(1)), grant({ kind: 'team', teamId: 'crew' }, 'Shop crew', summary(2, 1))]))
-      .toContain('Visible to Pasqual. Some people in Shop crew can’t open this Discussion yet');
+      .toContain('Visible to Pasqual. Some people in Shop crew can’t open this Discussion: their accounts aren’t encrypted');
     // A key that is still on its way arrives by itself, and an older Home says nothing about it.
     const waiting = await shows(['Pasqual', 'Lena'], [account('Pasqual', { ...summary(0), pendingCount: 1 }), account('Lena')]);
     expect(waiting).toContain('Visible to Pasqual, Lena');

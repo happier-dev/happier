@@ -25,20 +25,29 @@ it('says nothing more where the Home can\'t read it either', async () => {
     expect(screen.getTextContent()).toBe('');
 });
 
-const plainAccount = (accountId: string, name: string): DiscussionUnableReader => ({ key: `account:${accountId}`, principal: { kind: 'account', accountId }, name,
-    readiness: { readyCount: 0, pendingCount: 0, unavailableCounts: { plain_account: 1, encryption_setup_required: 0, encryption_inconsistent: 0 } } });
+const unableAccount = (accountId: string, name: string, reason: Partial<DiscussionUnableReader['readiness']['unavailableCounts']>): DiscussionUnableReader => ({ key: `account:${accountId}`,
+    principal: { kind: 'account', accountId }, name,
+    readiness: { readyCount: 0, pendingCount: 0, unavailableCounts: { plain_account: 0, encryption_setup_required: 0, encryption_inconsistent: 0, ...reason } } });
+const plainAccount = (accountId: string, name: string) => unableAccount(accountId, name, { plain_account: 1 });
 
 it('names who can\'t open it, also where the surface names the one reader', async () => {
     const encrypted = { ...onlySam, homeReadable: false };
     const withHelena = { ...encrypted, namedReaders: [...onlySam.namedReaders, { accountId: 'helena', name: 'Helena' }] };
     const screen = await renderScreen(<UnderSam preview={withHelena} cannotOpen={[plainAccount('helena', 'Helena')]} />);
-    expect(screen.getTextContent()).toContain('Helena can’t open this Discussion yet');
-    expect(screen.getTextContent()).toContain('uses Home-managed storage');
-    expect(screen.getTextContent()).not.toContain('Visible to');
+    expect(screen.getTextContent()).toBe('Helena can’t open this Discussion: their account isn’t encrypted');
 
     // Sam can't open it either: no longer the one who sees it.
     await screen.update(<UnderSam preview={encrypted} cannotOpen={[plainAccount('sam', 'Sam')]} />);
-    expect(screen.getTextContent()).toContain('Visible to only you. Sam can’t open this Discussion yet');
+    expect(screen.getTextContent()).toBe('Visible to only you. Sam can’t open this Discussion: their account isn’t encrypted');
+});
+
+it('names people with the same reason together, and each other reason in its own sentence', async () => {
+    const team: DiscussionUnableReader = { key: 'team:crew', principal: { kind: 'team', teamId: 'crew' }, name: 'Shop crew',
+        readiness: { readyCount: 0, pendingCount: 0, unavailableCounts: { plain_account: 1, encryption_setup_required: 0, encryption_inconsistent: 1 } } };
+    const screen = await renderScreen(<UnderSam preview={{ ...onlySam, homeReadable: false }} cannotOpen={[plainAccount('helena', 'Helena'),
+        unableAccount('mei', 'Mei', { encryption_setup_required: 1 }), plainAccount('nora', 'Nora'), team]} />);
+    expect(screen.getTextContent()).toBe('Helena, Nora, and some people in Shop crew can’t open this Discussion: their accounts aren’t encrypted. '
+        + 'Mei can’t open this Discussion until they finish encryption setup. Some people in Shop crew can’t open this Discussion until their encryption keys are repaired');
 });
 
 it.each<[string, Partial<DiscussionAudiencePreviewV1>, string]>([

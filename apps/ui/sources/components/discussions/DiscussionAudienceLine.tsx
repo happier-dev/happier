@@ -3,7 +3,7 @@ import * as React from 'react';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { t } from '@/text';
 
-import { describeDiscussionAudience, describeUnableReaders, describeUnableReasons, type DiscussionReviewedAudience } from './discussionAudience';
+import { describeDiscussionAudience, describeUnableReaders, type DiscussionReviewedAudience } from './discussionAudience';
 import { discussionFailureLabel } from './discussionFailureLabel';
 
 export function DiscussionAudienceLine({ audience, viewerAccountId, onRetry, testID, readersSaid }: Readonly<{
@@ -19,7 +19,7 @@ export function DiscussionAudienceLine({ audience, viewerAccountId, onRetry, tes
         const title = readersSaid ? describeUnableReaders(audience.cannotOpen) ?? homeReadable : describeDiscussionAudience(audience.preview, viewerAccountId, audience.cannotOpen);
         if (!title) return null;
         return <SurfaceStateCard testID={testID} size="line" kind="empty" iconName="eye" accessibilitySemantics="status"
-            title={title} reason={title === homeReadable ? undefined : describeUnableReasons(audience.cannotOpen) ?? homeReadable} />;
+            title={title} reason={title === homeReadable ? undefined : homeReadable} />;
     }
     if (audience.status === 'unavailable') {
         // Nobody can post there, so asking again changes nothing.

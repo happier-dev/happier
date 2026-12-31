@@ -33,12 +33,24 @@ const namedWhoCanOpen = (preview: DiscussionAudiencePreviewV1, viewerAccountId: 
     preview.namedReaders.filter(({ accountId }) => accountId !== viewerAccountId
         && !cannotOpen.some(({ principal }) => principal.kind === 'account' && principal.accountId === accountId));
 
-/** "Nora and some people in Shop crew can't open this Discussion yet", or null when everybody can. */
+/** In the order they are said. */
+const UNABLE_REASONS = ['plain_account', 'encryption_setup_required', 'encryption_inconsistent'] as const;
+
+/** "Nora and Sam can't open this Discussion: their accounts aren't encrypted", one sentence for each reason, or null when everybody can. */
 export function describeUnableReaders(cannotOpen: readonly DiscussionUnableReader[]): string | null {
-    if (cannotOpen.length === 0) return null;
-    const some = cannotOpen.filter(({ principal, name, readiness }) => principal.kind !== 'account' && name !== null && readiness.readyCount + readiness.pendingCount > 0);
-    const unnamed = cannotOpen.filter(({ name }) => name === null);
-    const names = cannotOpen.flatMap(reader => reader.name === null || some.includes(reader) ? [] : [reader.name]);
+    return UNABLE_REASONS.flatMap((reason) => {
+        const readers = cannotOpen.filter(({ readiness }) => readiness.unavailableCounts[reason] > 0);
+        return readers.length > 0 ? [describeUnableFor(reason, readers)] : [];
+    }).reduce<string | null>((first, second) => first === null ? second
+        : t('session.collaboration.discussion.reviewedAudience.andThen', { first, second }), null);
+}
+
+function describeUnableFor(reason: typeof UNABLE_REASONS[number], readers: readonly DiscussionUnableReader[]): string {
+    // Of a Team or Group with others in it, for whom this isn't the reason, only some are meant.
+    const some = readers.filter(({ principal, name, readiness: { readyCount, pendingCount, unavailableCounts } }) => principal.kind !== 'account' && name !== null
+        && readyCount + pendingCount + Object.values(unavailableCounts).reduce((sum, count) => sum + count, 0) > unavailableCounts[reason]);
+    const unnamed = readers.filter(({ name }) => name === null);
+    const names = readers.flatMap(reader => reader.name === null || some.includes(reader) ? [] : [reader.name]);
     const who = [
         ...names,
         ...some.flatMap(({ name }) => name === null ? [] : [t('session.collaboration.discussion.reviewedAudience.someIn', { name })]),
@@ -47,8 +59,10 @@ export function describeUnableReaders(cannotOpen: readonly DiscussionUnableReade
     // Our own words start the sentence with a capital; a name keeps the letters it has.
     if (names.length === 0 && !(some[0]?.name && who[0]!.startsWith(some[0].name))) who[0] = who[0]!.charAt(0).toUpperCase() + who[0]!.slice(1);
     // "Some people" is more than one, also when nobody else is named.
-    return t('session.collaboration.discussion.reviewedAudience.cannotOpen', { who: joinList(who),
-        count: some.length + unnamed.length > 0 ? 2 : who.length });
+    const said = { who: joinList(who), count: some.length + unnamed.length > 0 ? 2 : who.length };
+    if (reason === 'plain_account') return t('session.collaboration.discussion.reviewedAudience.cannotOpenPlain', said);
+    return reason === 'encryption_setup_required' ? t('session.collaboration.discussion.reviewedAudience.cannotOpenSetup', said)
+        : t('session.collaboration.discussion.reviewedAudience.cannotOpenRepair', said);
 }
 
 /** Everybody a post reaches besides its writer, from the Home's own preview of who can read the Discussion, and who can't open it. */

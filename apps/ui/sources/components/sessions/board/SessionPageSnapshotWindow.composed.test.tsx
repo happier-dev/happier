@@ -452,7 +452,7 @@ it('says before the press whom an encrypted Account’s copy stays closed to, an
         // In an encrypted Discussion the readers' line already names who can't open it, so nothing is said twice and nobody who was named stops the post.
         readers = ['sam', 'nora'];
         await again();
-        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Visible to Sam. Nora can’t open this Discussion yet'));
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Visible to Sam. Nora can’t open this Discussion: their account isn’t encrypted'));
         await flushHookEffects({ cycles: 4 });
         expect(closedTo()).toBeNull();
         expect(postOff()).toBe(false);
@@ -468,7 +468,7 @@ it('says before the press whom an encrypted Account’s copy stays closed to, an
         readers = ['nora'];
         await again();
         await vi.waitFor(() => expect(closedTo()).toBe('Nobody else in Market stall can open this copy, so it can’t be posted there.'));
-        expect(screen.getTextContent()).toContain('Visible to only you. Nora can’t open this Discussion yet');
+        expect(screen.getTextContent()).toContain('Visible to only you. Nora can’t open this Discussion: their account isn’t encrypted');
         expect(postOff()).toBe(true);
         homeReadable = true;
 
