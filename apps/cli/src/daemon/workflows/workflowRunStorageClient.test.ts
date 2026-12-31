@@ -13,6 +13,7 @@ vi.mock('axios', async importOriginal => {
 import type { CreatePluginInstallationPublisherHeader } from '@/plugins/installations/publisherProof';
 import { createWorkflowRunStorageClient } from './workflowRunStorageClient';
 import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from '@happier-dev/protocol';
+import { WORKFLOW_RUN_ON_STOP_HTTP_PROJECTION_V1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { createWorkflowRunStorageTestkit } from './workflowRunStorage.testkit';
 import { captureServerHttpBaseUrl, publishServerHttpRuntimeOrigin } from '@/api/client/serverHttpBaseUrl';
 
@@ -48,6 +49,15 @@ describe('workflow Run storage client', () => {
     post.mockResolvedValue({ data: {} });
     await client.execute({ operation: 'invocations.fact', runId: 'test-run', onStop });
     expect(post.mock.calls[0]?.[1]).toMatchObject({ onStop });
+  });
+
+  it('asks a cancelled Run what became of its visitors, and nothing else for that', async () => {
+    const client = createWorkflowRunStorageClient({ token: 'requester', serverHttpBaseUrl: 'https://home.test' });
+    post.mockResolvedValue({ data: {} });
+    await client.execute({ operation: 'cancel', runId: 'test-run', expectedRevision: 3 });
+    await client.execute({ operation: 'pause', runId: 'test-run', expectedRevision: 3 });
+    expect(post.mock.calls[0]?.[2].headers).toHaveProperty('Accept', WORKFLOW_RUN_ON_STOP_HTTP_PROJECTION_V1);
+    expect(post.mock.calls[1]?.[2].headers).not.toHaveProperty('Accept');
   });
 
   it('sends a cleared Stop address only to a Home that knows it', async () => {

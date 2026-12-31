@@ -3,7 +3,7 @@ import { iterateBinaryUploadFrameV1 } from '@happier-dev/transfers';
 import axios from '@/api/client/credentialAxios';
 import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol/plugins/installations/manifests';
 import { bindWorkflowRunFilmHttpPathV1, supportsWorkflowRunFilmV1, supportsWorkflowRunOnStopV1, WORKFLOW_RUN_FILM_CAPABILITY_HTTP_PATH, WORKFLOW_RUN_FILM_CONTENT_TYPE_V1, WorkflowRunFilmUploadV1Schema,
-  type WorkflowRunFilmUploadV1, isWorkflowRunExecutorStorageOperationV1, PRESSED_WORKFLOW_RUN_HEADER_V1, WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
+  type WorkflowRunFilmUploadV1, isWorkflowRunExecutorStorageOperationV1, PRESSED_WORKFLOW_RUN_HEADER_V1, WORKFLOW_RUN_ON_STOP_HTTP_PROJECTION_V1, WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { WorkflowRunHomeOriginResponseV1Schema, type WorkflowRunHomeOriginCancelV1, type WorkflowRunHomeOriginInputV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import type { WorkflowRunStorageOperation } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 export type { WorkflowRunStorageOperation } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
@@ -327,6 +327,7 @@ export function createWorkflowRunStorageClient(params: Readonly<{
                 ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
                 ...authorizationHeaders,
                 'Content-Type': 'application/json',
+                ...(currentOperation.operation === 'cancel' ? { Accept: WORKFLOW_RUN_ON_STOP_HTTP_PROJECTION_V1 } : {}),
                 ...(pressedRun ? { [PRESSED_WORKFLOW_RUN_HEADER_V1]: params.pressedRunId } : {}),
                 ...(publisherHeader ? { [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: publisherHeader } : {}),
               },

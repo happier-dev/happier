@@ -1,3 +1,4 @@
+import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import * as React from 'react';
 
 import { resolveWorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
@@ -13,7 +14,7 @@ import type { ExperimentVisitorAnswering } from './ExperimentVisitorQuestion';
 import type { ExperimentVisitorAnswer } from './experimentVisitorView';
 
 /** Each question takes its own answers. One that doesn’t fit it is never turned into another. */
-function writeAnswer(blockId: ExperimentVisitorWait['blockId'], choice: ExperimentVisitorAnswer, versionId: string | undefined) {
+function writeAnswer(blockId: ExperimentVisitorWait['blockId'], choice: ExperimentVisitorAnswer, versionId: string | undefined): JsonValue | undefined {
     if (blockId === 'visitor-answer-next') return choice === 'not_now' || choice === 'show' ? choice : undefined;
     if (choice === 'leave_out') return { choice: 'go_back' };
     return (choice === 'keep' || choice === 'keep_and_show') && versionId !== undefined ? { choice, versionId } : undefined;
