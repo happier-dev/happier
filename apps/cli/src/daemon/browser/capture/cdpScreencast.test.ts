@@ -117,6 +117,7 @@ describe('shared browser screencast encoding owner', () => {
                     return oldCommand.promise;
                 }
                 if (command.sessionId === 'reopened-cdp' && failCurrentCommand) return Promise.reject(failure);
+                return undefined;
             });
             const errors: unknown[] = [];
             try {
