@@ -171,8 +171,8 @@ In the current Developer Preview source, API Tokens are server-side credentials:
 the server retains a digest-backed record, while the full token is shown only to
 its creator. They authenticate automation, not a present user, so they cannot
 loosen the security controls that limit them. A token can opt into approving
-tool-use prompts and requests inside its granted targets, including requests
-it started itself. That scope never permits root-token administration or security
+tool-use prompts and requests inside its granted targets, but not requests
+it made itself. That scope never permits root-token administration or security
 and plugin-trust changes.
 
 On an E2EE account, a trusted current device can optionally create a compound
