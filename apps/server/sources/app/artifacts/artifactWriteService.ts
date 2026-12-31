@@ -1159,7 +1159,7 @@ export async function createArtifact(params: {
 
 type CreateArtifactTxParams = {
     /** Issued only by the Home Account notice writer under the Account content fence. */
-    homeSealedNotice?: true;
+    homeSealedArtifact?: true;
     /** A Home-issued sign-in notice may exceed the Account limit, but still counts toward usage. */
     allowAccountBudgetOverflow?: true;
     /** Only the hosted deployment owner may explicitly disclose these two kinds. */
@@ -1385,7 +1385,7 @@ export async function createArtifactTx(tx: Tx, params: CreateArtifactTxParams): 
     const { owner, ownerDisplayName } = state;
     const teamOwned = owner.kind === 'team';
     if (params.recipientKeyEnvelopes && (!teamOwned || mode !== 'e2ee')) return { ok: false, error: 'invalid-params' };
-    if (teamOwned && (params.idScope || params.homeSealedNotice || params.hostedDeploymentContent
+    if (teamOwned && (params.idScope || params.homeSealedArtifact || params.hostedDeploymentContent
         || params.markChanged || params.memoryDecisionSource)) return { ok: false, error: 'artifact_access_forbidden' };
     // Existing owner rows above retain exact-id retry semantics. Only new
     // creates enter the reserved namespace, including opaque/ordinary kinds.
@@ -1397,7 +1397,7 @@ export async function createArtifactTx(tx: Tx, params: CreateArtifactTxParams): 
             encryptionMode: mode }) });
     if (decisionFailure) return { ok: false, error: decisionFailure };
 
-    const requiresRecipient = mode === 'e2ee' && !params.homeSealedNotice;
+    const requiresRecipient = mode === 'e2ee' && !params.homeSealedArtifact;
     const creatorFingerprint = params.expectedOwnerContentPublicKeyFingerprint;
     const creatorProvenanceKey = params.provenanceDataEncryptionKey;
     if (teamOwned && requiresRecipient && (!creatorFingerprint || !creatorProvenanceKey
@@ -1418,7 +1418,7 @@ export async function createArtifactTx(tx: Tx, params: CreateArtifactTxParams): 
         body: params.body,
         dataEncryptionKey: params.dataEncryptionKey,
         kind: params.kind,
-        homeSealedNotice: params.homeSealedNotice,
+        homeSealedArtifact: params.homeSealedArtifact,
         accountRecipientAdmitted,
     })
     ) {

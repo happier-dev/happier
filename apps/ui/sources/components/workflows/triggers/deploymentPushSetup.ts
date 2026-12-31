@@ -1,5 +1,6 @@
 import { GITHUB_HOME_APP_INSTALL_PATH_V1 } from '@happier-dev/protocol/plugins/contributions/webhooks';
 import { GithubHomeAppInstallResultV1Schema } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
+import { resolveGithubHomeAppFailureCopy } from '@/components/plugins/homeChannelApps/githubHomeAppFailureCopy';
 import { homeAppRefusal, postToHome } from '@/components/plugins/homeChannelApps/homeAppApproval';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { addWorkflowTrigger } from '@/sync/domains/workflows/workflowTriggerActions';
@@ -12,6 +13,8 @@ import { GITHUB_CONNECTED_ACCOUNT_SERVICE } from '@happier-dev/plugins-scm-githu
 import { GITLAB_CONNECTED_ACCOUNT_SERVICE } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { AutomationDeploymentTriggerV1 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import type { AutomationPluginEventDefinitionTrigger, AutomationTriggerDefinitionInput } from '@happier-dev/protocol/automations/automationTriggerDefinition';
+import { requiresPrivateBrokerDeploymentCustodyV1 } from '@happier-dev/protocol/deployments/vercelDeploymentIdentityV1';
+import type { ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import type { DeploymentEnvironmentRefV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentRefV1';
 import { getWorkflowStarterExamplesV1 } from '@happier-dev/protocol/workflows/builtins/examples';
 import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
@@ -26,6 +29,38 @@ export type DeploymentPushSetupConfig = Readonly<{
   | Readonly<{ hosted?: false; project: WorkflowProjectTargetV1; repository?: string;
       provider?: Readonly<{ kind: 'gitlab'; baseUrl: string }> }>
 );
+
+/**
+ * Why Deploy on push can't be set up on an Environment without a controller; null while a fact is unread or nothing is in
+ * the way. Each line is one case: a case that becomes possible loses its line and its sentence.
+ */
+export function describeHostedDeploymentPushRefusal(facts: Readonly<{
+  ownEnvironment: boolean;
+  target: Readonly<{ pluginId: string; targetKind: string }>;
+  source: Pick<ProjectSourceV1, 'repository'> | undefined;
+  /** The Git repository the platform's project is connected to; undefined while the linked target is unread. */
+  platformGit: Readonly<{ type: string }> | null | undefined;
+  /** Whether this Home runs its own GitHub App; undefined until the Home has answered. */
+  homeGithubApp: boolean | undefined;
+}>): string | null {
+  const { source } = facts;
+  if (!facts.ownEnvironment) return t('projects.deployments.overviewStatus.pushNeeds.ownEnvironment');
+  if (!requiresPrivateBrokerDeploymentCustodyV1(facts.target.pluginId, facts.target.targetKind)) return t('projects.deployments.overviewStatus.pushNeeds.vercel');
+  if (source && source.repository?.provider.kind !== 'github') return t('projects.deployments.overviewStatus.pushNeeds.github');
+  if (source?.repository && facts.platformGit !== undefined && facts.platformGit?.type !== 'github') {
+    return t('projects.deployments.overviewStatus.pushNeeds.vercelGit', { repository: source.repository.repository.nameWithOwner });
+  }
+  if (facts.homeGithubApp === false) return t('projects.deployments.overviewStatus.pushNeeds.homeGithubApp');
+  return null;
+}
+
+/** What the Home answered when the person opened the setup, in words that fit a setup without its own approval step. */
+export function describeHostedDeploymentPushFailure(code: string, repository: string): string {
+  if (code === 'route_unavailable') return t('projects.deployments.overviewStatus.pushNeeds.homeGithubApp');
+  if (code === 'github_app_not_installed') return t('projects.deployments.overviewStatus.pushNeeds.githubAppConnection', {
+    repository, tab: t('settingsPlugins.eventAutomationComposer.githubHomeApp.tab') });
+  return resolveGithubHomeAppFailureCopy(code);
+}
 
 export async function readHostedDeploymentPushSource(
     repository: string, repositoryId: string, accountLifetime: ServerAccountScopeLifetime,

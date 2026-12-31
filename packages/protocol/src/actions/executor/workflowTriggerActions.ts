@@ -1589,7 +1589,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
   };
   /** A trigger that is switched off keeps its yes for when the person switches it on. */
   const prepareActionConsent = async (input: ActionConsentSource & Readonly<{
-    triggerId: string; enabled: boolean; mode?: 'automatic' | 'ask'; initialDeployment?: boolean;
+    triggerId: string; enabled: boolean; mode?: 'automatic' | 'ask'; initialDeployment?: boolean; hostedPush?: boolean;
     triggerKind?: AutomationTriggerDefinition['kind'];
     fixedReadReview?: Readonly<{ lifetimeSessionId?: string }>;
     parent: Readonly<{ actionId: 'workflow.trigger.add' | 'workflow.trigger.update'; input: WorkflowApprovedOperationV1['parent']['input'] }>;
@@ -1603,7 +1603,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       withoutTriggerAsk(input.context, input.triggerId);
       if (input.mode === 'ask') input.context.actionAsks = [...input.context.actionAsks ?? [], AutomationTriggerIdSchema.parse(input.triggerId)];
     }
-    if (input.mode === 'ask') return;
+    if (input.mode === 'ask' || input.hostedPush) return;
     try {
       await saveActionConsent(input, retained);
     } catch (error) {
@@ -2747,7 +2747,6 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       const target = input.target ?? { kind: 'workflow' as const, ref: input.workflow! };
       const hostedPush = input.deployment?.brokerManaged === true;
       if (hostedPush) {
-        if (input.actionApproval === 'ask') refuse('approval_required');
         if (scope || !caller || !hasPresentUserActionConsentV1(WORKFLOW_TRIGGER_ADD_ACTION_ID, input, caller)) {
           refuse('present_user_required');
         }
@@ -2897,7 +2896,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         triggerEvents, [{ triggerId, trigger: input.trigger, authoredFilterPath: '/trigger/filter' }],
         input.armingCustody === 'hosted' ? 'restricted' : input.cloudGrowth ? 'unavailable' : undefined, undefined, undefined, true, readRunActionStep, isSchedule);
       const automationId = deps.newId('automation');
-      if (!hostedPush) await prepareActionConsent({ context, definition: admittedSource.definition, project: targetProject, target, triggerId, enabled: input.trigger.enabled,
+      await prepareActionConsent({ context, definition: admittedSource.definition, project: targetProject, target, triggerId, enabled: input.trigger.enabled, hostedPush,
         triggerKind: input.trigger.kind,
         mode: input.actionApproval, initialDeployment: input.trigger.kind === 'pluginEvent' && input.deployment !== undefined,
         fixedReadReview: { lifetimeSessionId: scope?.sessionId }, parent, caller });
@@ -3015,11 +3014,10 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         && !sameWorkSpendingLimitV1(current.context.spendingLimits?.[previousTrigger.id] ?? null, nextSpendingLimit);
       const hostedPush = row.executionRecipe?.v === 2 && row.executionRecipe.placement === 'hosted_deploy_on_push';
       if (hostedPush) {
-        if (actionApproval === 'ask') refuse('approval_required');
         if (trigger !== undefined || nextTarget !== undefined || nextProject !== undefined || 'inputs' in contextPatch
           || registrationRepository !== undefined || input.armingCustody !== undefined
           || (deployment !== undefined && deployment?.brokerManaged !== true)) refuse('invalid_input');
-        if ((enabled === true || deployment !== undefined) && (!caller
+        if ((enabled === true || deployment !== undefined || actionApproval !== undefined) && (!caller
           || !hasPresentUserActionConsentV1(WORKFLOW_TRIGGER_UPDATE_ACTION_ID, input, caller))) refuse('present_user_required');
       } else if (deployment?.brokerManaged) refuse('invalid_input');
       assertHostedWorkflowSiteInput(
@@ -3294,7 +3292,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         'inputs' in contextPatch || nextTarget !== undefined || trigger !== undefined || enabled === true, undefined,
         row.triggers.every(item => (item.id === input.triggerId ? trigger ?? item : item).kind === 'schedule'));
       const parent = { actionId: WORKFLOW_TRIGGER_UPDATE_ACTION_ID, input: approvalInput(reviewedInput ?? input) } as const;
-      if (!hostedPush && input.triggerId !== undefined) await prepareActionConsent({ context, definition: admittedSource.definition, project: targetProject, target,
+      if (input.triggerId !== undefined) await prepareActionConsent({ context, definition: admittedSource.definition, project: targetProject, target, hostedPush,
         triggerKind: trigger?.kind ?? previousTrigger?.kind,
         triggerId: input.triggerId, enabled: setEnabled && (enabled ?? row.triggers.find(item => item.id === input.triggerId)?.enabled ?? false),
         initialDeployment: deployment != null && !current.context.deploymentTriggers?.some(item => item.triggerId === input.triggerId)

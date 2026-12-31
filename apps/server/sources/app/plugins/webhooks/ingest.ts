@@ -5,7 +5,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { PRIVATE_WEBHOOK_VERIFICATION_PATH_V1, BrokerWebhookEventResultV1Schema, PrivateWebhookVerificationV1Schema,
     BrokerWebhookVerificationResultV1Schema, PrivateWebhookVerificationResultV1Schema,
-    type BrokerHostedPushAdmissionV1, type SharedGitHubWebhookVerifierReferenceV1, type StoredPrivateWebhookReferenceV1 } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
+    type BrokerHostedPushAdmissionV1, type BrokerHostedPushApprovalV1, type SharedGitHubWebhookVerifierReferenceV1, type StoredPrivateWebhookReferenceV1 } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
 import { submitPrivateBrokerRequest, submitPrivateBrokerRequestWithStatus } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 import { PluginWebhookDeliveryContentV1Schema, PluginWebhookSelectedHeaderV1Schema } from '@happier-dev/protocol/plugins/webhooks/deliveryV1';
 
@@ -138,6 +138,7 @@ export type VerifiedPluginWebhookSignatureV1 = Readonly<{
     resolvedEndpoint?: ActivePluginWebhookEndpointV1 | null;
     brokerWorkflowTriggers?: readonly BrokerEventWorkflowTriggerV1[];
     brokerHostedPush?: readonly BrokerHostedPushAdmissionV1[];
+    brokerHostedPushApprovals?: readonly BrokerHostedPushApprovalV1[];
     brokerRetryRequired?: true;
     installation?: VerifiedBodyInstallationV1;
     providerParentInstallationId?: string;
@@ -251,6 +252,7 @@ export async function preparePluginWebhookSignatureVerifierV1(params: Readonly<{
                 resolvedEndpoint: endpoint, ...(installation ? { installation } : {}),
                 ...(event?.ok && event.workflowTriggers.length > 0 ? { brokerWorkflowTriggers: event.workflowTriggers } : {}),
                 ...(event?.ok && event.hostedPush ? { brokerHostedPush: event.hostedPush } : {}),
+                ...(event?.ok && event.hostedPushApprovals ? { brokerHostedPushApprovals: event.hostedPushApprovals } : {}),
                 ...(eventResponse?.status === 503 ? { brokerRetryRequired: true } : {}) };
         } } };
     }
@@ -572,6 +574,15 @@ export async function admitVerifiedPluginWebhookV1(params: Readonly<{
                 for (const push of hostedPush) {
                     const recorded = await recordAdmittedBrokerHostedPush(push, broker.homeId);
                     if (!recorded.ok && recorded.retryable) retry = true;
+                }
+            }
+            if (params.verification.brokerHostedPushApprovals && broker) {
+                const { writeHostedPushApproval } = await import('@/app/deployments/writeHostedPushApproval');
+                for (const approval of params.verification.brokerHostedPushApprovals) {
+                    if (approval.accountId !== endpoint.accountId || approval.endpointId !== endpoint.endpointId) {
+                        return { kind: "rejected", statusCode: 401, code: "unauthorized" };
+                    }
+                    if (!await writeHostedPushApproval(approval, broker.homeId, now.getTime())) retry = true;
                 }
             }
             if (retry) return { kind: "rejected", statusCode: 503, code: "unavailable" };

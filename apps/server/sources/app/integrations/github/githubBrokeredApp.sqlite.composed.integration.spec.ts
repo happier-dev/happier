@@ -1,10 +1,11 @@
+import { APPROVAL_ARTIFACT_KINDS_V1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
 import { createHmac, createHash, createPublicKey, generateKeyPairSync, randomBytes, randomUUID, verify } from 'node:crypto';
 
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readIndexedBundledDeclarationManifest } from '../../../../../cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
 import { normalizePluginReleaseFactsV1, readDeclaredPackageAssetsV1 } from '@happier-dev/protocol';
-import { HOSTED_DEPLOYMENT_SAVED_SECRET_CONSENT_V1, sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { HOSTED_DEPLOYMENT_SAVED_SECRET_CONSENT_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { DeploymentEnvironmentCreateResultV1Schema, DeploymentEnvironmentGetResultV1Schema, DeploymentActionOutputSchemasV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DEPLOYMENT_TARGET_LINK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { deriveDeploymentTargetLinkIdV1 } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
@@ -106,7 +107,7 @@ function createGitHubApp(id: number, organization: string) {
     };
 }
 
-async function openGitHubJourney(apps: ReturnType<typeof createGitHubApp>[], deploymentRequests?: unknown[]) {
+async function openGitHubJourney(apps: ReturnType<typeof createGitHubApp>[], deploymentRequests?: unknown[], accountMode: 'plain' | 'e2ee' = 'plain') {
     const submitToken = randomBytes(32).toString('base64url');
     const home = await createLightSqliteHarness({ initAuth: true, initEncrypt: true, tempDirPrefix: 'broker-github-app-', env: {
         HAPPIER_PUBLIC_SERVER_URL: homeOrigin,
@@ -166,11 +167,17 @@ async function openGitHubJourney(apps: ReturnType<typeof createGitHubApp>[], dep
             id: 'home', authenticationPolicy: { v: 1, admission: 'self_service' },
             teamProviderPolicy: { v: 1, allowedTeamProviderKinds: ['github_app_identity'], teamJitAllowed: false, approvedGitHubEnterpriseOrigins: [] },
         } });
-        const { id: accountId } = await db.account.create({ data: { encryptionMode: 'plain', homeRole: 'owner' } });
+        const recoverySecret = accountMode === 'e2ee' ? randomBytes(32) : undefined;
+        const { createSignedAccountContentBinding, enrollE2eeFixtureAccount } = await import('@/testkit/accountEncryption');
+        const { default: nacl } = await import('tweetnacl');
+        const contentPublicKey = recoverySecret ? await (await import('../../../../../ui/sources/sync/encryption/encryption')).deriveContentPublicKey(recoverySecret) : undefined;
+        const { id: accountId } = await db.account.create({ data: { encryptionMode: accountMode, homeRole: 'owner',
+            ...(recoverySecret ? createSignedAccountContentBinding(contentPublicKey, nacl.sign.keyPair.fromSeed(recoverySecret)) : {}) } });
+        if (recoverySecret) await enrollE2eeFixtureAccount(accountId, recoverySecret);
         const token = await createAccountTokenForTests(accountId, { kind: 'account', authority: 'present_user', signIn: 'new' });
-        const credentials = { token };
+        const credentials = { token, ...(recoverySecret ? { secret: encodeBase64(recoverySecret, 'base64url') } : {}) };
         await homes.addHome({ name: 'GitHub Home', serverUrl: homeOrigin, serverIdentityId: homeId,
-            accountId, credentials, accountEncryptionMode: 'plain' });
+            accountId, credentials, accountEncryptionMode: accountMode });
         const { publicKey, secretKey: privateKey } = await createXWingDraft11Recipient(randomBytes(32));
         const keyId = 'github-app-test-key';
         const pin = {
@@ -223,7 +230,7 @@ async function openGitHubJourney(apps: ReturnType<typeof createGitHubApp>[], dep
                 if (url.origin === 'https://api.vercel.com' && deploymentRequests) {
                     if (path === '/v13/deployments' && method === 'POST') {
                         const deployment = JSON.parse(text);
-                        expect(authorization).toBe(deployment.gitSource.sha === '8'.repeat(40)
+                        expect(authorization).toBe(['8'.repeat(40), '9'.repeat(40)].includes(deployment.gitSource.sha)
                             ? 'vercel-fixture-replacement-token' : 'vercel-fixture-token');
                         deploymentRequests.push(deployment);
                         servingDeploymentId = 'dpl_exact_' + deploymentRequests.length;
@@ -314,12 +321,12 @@ async function openGitHubJourney(apps: ReturnType<typeof createGitHubApp>[], dep
         /** A Home that names another App than the one the person sees. */
         const lies: { list?: (body: { registrations: Record<string, unknown>[] }) => unknown } = {};
         let loseAppUpdateReply = false;
-        const connect = (accountId: string, credentials: { token: string }) =>
+        const connect = (accountId: string, credentials: { token: string; secret?: string }) =>
             restoreServerAccountForTest({ serverUrl: homeOrigin, serverIdentityId: homeId, accountId, credentials,
             configureSocket: configureConnectedServerSocketBoundary, request: async (input, init) => {
                 const url = new URL(String(input));
                 if (!homePaths.has(url.pathname) && (!deploymentRequests
-                    || !/^\/(?:v3\/automations|v1\/(?:deployments|artifacts|machines|features|actions|projects|plugins\/webhooks|broker\/permissions|account\/saved-secrets))(?:\/|$)/u.test(url.pathname)))
+                    || !/^\/(?:v3\/automations|v1\/(?:deployments|artifacts|machines|features|actions|projects|plugins\/webhooks|broker\/permissions|account\/(?:saved-secrets|encryption|private-labels)))(?:\/|$)/u.test(url.pathname)))
                     return homes.request(input, init);
                 const payload = init?.body == null ? undefined : String(init.body);
                 const method = (init?.method ?? 'GET') as 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
@@ -474,6 +481,13 @@ async function openGitHubJourney(apps: ReturnType<typeof createGitHubApp>[], dep
             close, homeId, accountId, token, pin, scope, broker, github, githubApps, homeMessages, homeStatuses, brokerRequests, brokerAvailability, listApps, createManually,
             verifyInstallation, readAccess, replaceKeys, entriesOf, lies, expectNoKeys, openBrowser, returnFromGitHub, land, finishInItsOwnBrowser,
             switchAdministrator, loseNextAppUpdateReply: () => { loseAppUpdateReply = true; },
+            async signInOnSecondDevice() {
+                await connection.dispose();
+                vi.stubGlobal('__TAURI_INTERNALS__', createDesktopSecureStorageBoundary());
+                const token = await createAccountTokenForTests(accountId, { kind: 'account', authority: 'present_user', signIn: 'new' });
+                connection = await connect(accountId, { ...credentials, token });
+                return connection.serverId;
+            },
             inject: (path: string, init?: RequestInit) => homeApi.inject({ method: init?.method === 'PATCH' ? 'PATCH' : init?.method === 'POST' ? 'POST' : 'GET', url: path,
                 headers: Object.fromEntries(new Headers(init?.headers)), payload: init?.body == null ? undefined : String(init.body) }),
         };
@@ -628,10 +642,10 @@ async function seedOfflineGitHubWatcher(journey: Journey) {
     });
     return { machineId, materializationId, pluginId };
 }
-it('runs offline Deploy on push through key renewal, custody change, edits, Off and On, relinking and Deploy key replacement', async () => {
+it.each(['plain', 'e2ee'] as const)('runs offline Deploy on push with %s account credentials', async (accountMode) => {
     const app = createGitHubApp(73, 'Acme');
     const deploymentRequests: unknown[] = [];
-    const journey = await openGitHubJourney([app], deploymentRequests);
+    const journey = await openGitHubJourney([app], deploymentRequests, accountMode);
     const deploymentWorker = startDeploymentWorker();
     try {
         const created = await journey.createManually(homeOwner, app);
@@ -690,18 +704,17 @@ it('runs offline Deploy on push through key renewal, custody change, edits, Off 
         const { source, env } = await createEnvironment(journey.accountId, journey.token);
         const otherEnvironment = (await createEnvironment(other.id, otherToken)).env;
 
-        const authority = { homeId: journey.homeId, accountId: journey.accountId, isCurrent: () => true,
-            encryptionMode: 'plain' as const, credentials: { token: journey.token } };
-        const hostedCredential = { resourceId: randomUUID(), resourceRevision: 1 };
-        const { consentDeploymentSavedSecretWithBroker } = await import('../../../../../ui/sources/sync/ops/settings/deploymentSavedSecretBroker');
-        const secret = await consentDeploymentSavedSecretWithBroker({ authority: async () => authority, pin: journey.pin, post }, {
-            mode: 'plain', resourceId: hostedCredential.resourceId, revision: hostedCredential.resourceRevision,
-            name: 'Deploy key', kind: 'token', value: 'vercel-fixture-token', consent: HOSTED_DEPLOYMENT_SAVED_SECRET_CONSENT_V1,
+        const { createSavedSecretResource } = await import('../../../../../ui/sources/sync/ops/settings/savedSecretResourceOperations');
+        const secret = await createSavedSecretResource({
+            scope: journey.scope, name: 'Deploy key', kind: 'token', value: 'vercel-fixture-token',
+            accountGrants: [], teamGrants: [], groupGrants: [], hostedWorkerConsents: [HOSTED_DEPLOYMENT_SAVED_SECRET_CONSENT_V1],
         });
-        await post('/v1/account/saved-secrets/resources', {
-            resourceId: hostedCredential.resourceId, displayName: secret.name, kind: 'token', encryptionMode: 'plain',
-            storedContent: sealSavedSecretResourceStoredContentV1({ mode: 'plain', resourceId: hostedCredential.resourceId, content: secret }),
-        });
+        expect(secret, JSON.stringify(secret)).toMatchObject({ ok: true, resourceRef: expect.any(String), revision: 1 });
+        if (!secret.ok) throw new Error(JSON.stringify(secret));
+        const { parseSavedSecretRefV1 } = await import('@happier-dev/protocol/account/settings/savedSecretReferenceV1');
+        const selected = parseSavedSecretRefV1(secret.resourceRef);
+        if (selected.kind !== 'shared_resource') throw new Error('Expected the saved Deploy key');
+        const hostedCredential = { resourceId: selected.resourceId, resourceRevision: secret.revision };
         const pluginId = 'happier.deploy.vercel';
         const provider = DeploymentTargetLinkProviderContentV1Schema.parse({
             sourceMethod: 'gitIntegration', credentialPrincipal: { kind: 'account', accountId: journey.accountId,
@@ -733,7 +746,7 @@ it('runs offline Deploy on push through key renewal, custody change, edits, Off 
             account.dispose();
         }
 
-        const { listWorkflowTriggerSets, updateWorkflowTrigger, writeAccountTriggerEnabled } = await import('../../../../../ui/sources/sync/domains/workflows/workflowTriggerActions');
+        const { listWorkflowTriggerSets, removeWorkflowTrigger, updateWorkflowTrigger, writeAccountTriggerEnabled } = await import('../../../../../ui/sources/sync/domains/workflows/workflowTriggerActions');
         const { readHostedDeploymentPushSource, saveDeploymentPushTrigger } = await import('../../../../../ui/sources/components/workflows/triggers/deploymentPushSetup');
         const { installRealActionExecutorModuleLoader } = await import('../../../../../ui/sources/dev/testkit/harness/actionHomesHttpHarness');
         const { captureActiveServerAccountScopeLifetime } = await import('../../../../../ui/sources/sync/domains/scope/activeServerAccountScope');
@@ -746,10 +759,8 @@ it('runs offline Deploy on push through key renewal, custody change, edits, Off 
                 targetLinkId, hosted: true as const, repository: repo.full_name, repositoryId: String(repo.id),
             };
             const trigger = await readHostedDeploymentPushSource(config.repository, config.repositoryId, accountLifetime);
-            await expect(saveDeploymentPushTrigger(config, trigger, 'ask', 'main', { accountLifetime }))
-                .rejects.toMatchObject({ rawCode: 'approval_required' });
             const saveStart = journey.homeStatuses.length;
-            const saved = await saveDeploymentPushTrigger(config, trigger, 'automatic', 'main', { accountLifetime }).catch((cause) => {
+            const saved = await saveDeploymentPushTrigger(config, trigger, accountMode === 'e2ee' ? 'ask' : 'automatic', 'main', { accountLifetime }).catch((cause) => {
                 throw new Error(`The App save failed after ${JSON.stringify(journey.homeStatuses.slice(saveStart))}`, { cause });
             });
             expect(saved.set.triggers).toEqual([expect.objectContaining({
@@ -763,6 +774,26 @@ it('runs offline Deploy on push through key renewal, custody change, edits, Off 
                         'x-github-event': 'push', 'x-hub-signature-256': 'sha256=' + createHmac('sha256', secret).update(body).digest('hex') },
                 });
             };
+            if (accountMode === 'e2ee') {
+                const push = await deliver('encrypted-approval', 'b'.repeat(40));
+                expect(push.statusCode, push.body).toBe(202);
+                const { decodeArtifactKindV1, readArtifactKindFromHintV1 } = await import('@happier-dev/protocol/artifacts/artifactKindV1');
+                const approvals = (await db.artifact.findMany({ where: { accountId: journey.accountId } }))
+                    .filter(row => readArtifactKindFromHintV1(decodeArtifactKindV1(row.kind).kindHint) === APPROVAL_ARTIFACT_KINDS_V1.builtIn);
+                expect(approvals).toHaveLength(1);
+                expect(Buffer.from(approvals[0]!.body).includes('b'.repeat(40))).toBe(false);
+                expect(deploymentRequests).toHaveLength(0);
+                const serverId = await journey.signInOnSecondDevice();
+                const { createDefaultActionExecutor } = await import('../../../../../ui/sources/sync/ops/actions/defaultActionExecutor');
+                const executor = createDefaultActionExecutor({ resolveServerIdForSessionId: () => serverId });
+                const approved = await executor.execute('approval.request.decide', { artifactId: approvals[0]!.id, decision: 'approve' }, {
+                    surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId,
+                });
+                expect(approved, JSON.stringify(approved)).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
+                await expect.poll(() => db.deployment.count({ where: { environmentId: env.environmentId, state: 'succeeded' } })).toBe(1);
+                expect(deploymentRequests).toEqual([expect.objectContaining({ project: 'prj_exact', gitSource: expect.objectContaining({ sha: 'b'.repeat(40) }) })]);
+                return;
+            }
             const first = await deliver('shared-push-a', 'b'.repeat(40));
             const duplicate = await deliver('shared-push-b', 'b'.repeat(40));
             expect(first.statusCode, first.body).toBe(202);
@@ -1025,6 +1056,118 @@ it('runs offline Deploy on push through key renewal, custody change, edits, Off 
             const stored = await db.pluginWebhookRoute.findUnique({ where: { opaqueRouteId: route } });
             expect(JSON.stringify(stored)).not.toContain(app.keys.webhookSecret);
             expect(JSON.stringify(stored)).not.toContain(oldWebhookSecret);
+
+            const askSet = await updateWorkflowTrigger({
+                automationId: replacementSet.automationId, triggerId: replacementTriggerId, expectedRevision: refreshedTrigger.set.revision,
+                patch: { deployment: { branch: 'main', brokerManaged: true }, actionApproval: 'ask' },
+            }, { accountLifetime });
+            expect(askSet.set.context?.actionAsks).toContain(replacementTriggerId);
+            const { decodeArtifactKindV1, readArtifactKindFromHintV1 } = await import('@happier-dev/protocol/artifacts/artifactKindV1');
+            const approvalIds = async () => (await db.artifact.findMany({
+                where: { accountId: journey.accountId }, select: { id: true, kind: true },
+            })).filter(row => readArtifactKindFromHintV1(decodeArtifactKindV1(row.kind).kindHint) === APPROVAL_ARTIFACT_KINDS_V1.builtIn).map(row => row.id);
+            const beforeAsk = new Set(await approvalIds());
+            const asks = await Promise.all([deliver('ask-commit', '9'.repeat(40)), deliver('ask-redelivery', '9'.repeat(40))]);
+            for (const response of asks) expect(response.statusCode, response.body).toBe(202);
+            const open = (await approvalIds()).filter(id => !beforeAsk.has(id));
+            expect(open).toHaveLength(1);
+            await deploymentWorker.settled();
+            expect(deploymentRequests).toHaveLength(8);
+
+            const { createDefaultActionExecutor } = await import('../../../../../ui/sources/sync/ops/actions/defaultActionExecutor');
+            const executor = createDefaultActionExecutor({ resolveServerIdForSessionId: () => journey.scope.serverId });
+            const decide = (artifactId: string, decision: 'approve' | 'reject') =>
+                executor.execute('approval.request.decide', { artifactId, decision }, {
+                    surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: journey.scope.serverId,
+                });
+            const approved = await decide(open[0]!, 'approve');
+            expect(approved, JSON.stringify(approved)).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
+            await expect.poll(async () => {
+                const accepted = await db.deployment.findFirst({ where: { environmentId: env.environmentId, requestKey: open[0]! },
+                    select: { state: true, acceptedHostedOperation: true } });
+                const operation = accepted?.acceptedHostedOperation as { outcome?: unknown } | null;
+                return { state: accepted?.state, outcome: operation?.outcome };
+            }).toMatchObject({ state: 'succeeded' });
+            await deploymentWorker.settled();
+            expect(deploymentRequests).toHaveLength(9);
+            expect(deploymentRequests.at(-1)).toMatchObject({ project: 'prj_other', gitSource: { sha: '9'.repeat(40) } });
+
+            const askFor = async (label: string, commit: string) => {
+                const before = new Set(await approvalIds());
+                const response = await deliver(label, commit.repeat(40));
+                expect(response.statusCode, response.body).toBe(202);
+                const requests = (await approvalIds()).filter(id => !before.has(id));
+                expect(requests).toHaveLength(1);
+                return requests[0]!;
+            };
+            const sameAccountOtherDevice = await askFor('other-device-commit', 'a');
+            const { plainInstalledBrokerSignerKey } = await import('../../../../../ui/sources/sync/ops/actions/plainInstalledBrokerSigner');
+            const signerKey = await plainInstalledBrokerSignerKey(journey.homeId, journey.accountId);
+            const originalDevice = Reflect.get(globalThis, '__TAURI_INTERNALS__') as ReturnType<typeof createDesktopSecureStorageBoundary>;
+            const secondDevice = createDesktopSecureStorageBoundary();
+            for (const [key, value] of originalDevice.values) {
+                if (key !== signerKey) secondDevice.values.set(key, value);
+            }
+            expect(originalDevice.values.has(signerKey)).toBe(true);
+            vi.stubGlobal('__TAURI_INTERNALS__', secondDevice);
+            try {
+                const missingSigner = await decide(sameAccountOtherDevice, 'approve');
+                expect(missingSigner, JSON.stringify(missingSigner)).toMatchObject({
+                    ok: true, result: { status: 'failed', execution: { ok: false, errorCode: 'broker_signer_unavailable' } },
+                });
+            } finally {
+                vi.stubGlobal('__TAURI_INTERNALS__', originalDevice);
+            }
+            const staleCredentialAsk = await askFor('old-credential-commit', 'b');
+            const staleLinkAsk = await askFor('old-link-commit', 'c');
+            const decline = await askFor('decline-commit', 'd');
+            const approveAfterOff = await askFor('off-approval-commit', 'e');
+            const secondKeyOwner = await captureLazyActionAccountContext(journey.scope.serverId);
+            try {
+                await expect(updateSavedSecretResourceInContext(secondKeyOwner, {
+                    resourceId: hostedCredential.resourceId, expectedRevision: 2, nextValue: 'vercel-fixture-third-token',
+                })).resolves.toMatchObject({ ok: true });
+            } finally {
+                secondKeyOwner.dispose();
+            }
+            const replacedKey = await decide(staleCredentialAsk, 'approve');
+            expect(replacedKey, JSON.stringify(replacedKey)).toMatchObject({
+                ok: true, result: { status: 'failed', execution: { ok: false, errorCode: 'broker_credential_replaced' } },
+            });
+            const latestTargetId = await relinkTarget(refreshedTargetId, { ...hostedCredential, resourceRevision: 3 });
+            const replacedLink = await decide(staleLinkAsk, 'approve');
+            expect(replacedLink, JSON.stringify(replacedLink)).toMatchObject({
+                ok: true, result: { status: 'failed', execution: { ok: false, errorCode: 'deployment_conflict' } },
+            });
+            const beforeOff = await approvalIds();
+            await writeAccountTriggerEnabled(askSet.set, replacementTriggerId, false, accountLifetime);
+            const offPush = await deliver('off-commit', 'f'.repeat(40));
+            expect(offPush.statusCode, offPush.body).toBe(202);
+            expect(await approvalIds()).toEqual(beforeOff);
+            const offApproval = await decide(approveAfterOff, 'approve');
+            expect(offApproval, JSON.stringify(offApproval)).toMatchObject({
+                ok: true, result: { status: 'failed', execution: { ok: false, errorCode: 'deployment_conflict' } },
+            });
+            expect(await decide(decline, 'reject')).toMatchObject({ ok: true, result: { status: 'rejected' } });
+
+            const addedAsk = await saveDeploymentPushTrigger({ ...config, targetLinkId: latestTargetId }, trigger, 'ask', 'main', { accountLifetime });
+            const addedAskTrigger = addedAsk.set.triggers.find(candidate => candidate.enabled);
+            expect(addedAsk.set.context?.actionAsks).toContain(addedAskTrigger?.id);
+            if (!addedAskTrigger) throw new Error('Expected the saved Ask trigger');
+            const approveAfterDelete = await askFor('deleted-trigger-approval', '1');
+            const declineAfterDelete = await askFor('deleted-trigger-decline', '2');
+            await removeWorkflowTrigger({ automationId: addedAsk.set.automationId, triggerId: addedAskTrigger.id,
+                expectedRevision: addedAskTrigger.revision }, { accountLifetime });
+            const beforeDeleted = await approvalIds();
+            const deletedPush = await deliver('deleted-trigger-push', '3'.repeat(40));
+            expect(deletedPush.statusCode, deletedPush.body).toBe(202);
+            expect(await approvalIds()).toEqual(beforeDeleted);
+            expect(await decide(approveAfterDelete, 'approve')).toMatchObject({
+                ok: true, result: { status: 'failed', execution: { ok: false, errorCode: 'deployment_conflict' } },
+            });
+            expect(await decide(declineAfterDelete, 'reject')).toMatchObject({ ok: true, result: { status: 'rejected' } });
+            await deploymentWorker.settled();
+            expect(deploymentRequests).toHaveLength(9);
         } finally {
             disposeExecutorLoader();
         }
@@ -1032,7 +1175,7 @@ it('runs offline Deploy on push through key renewal, custody change, edits, Off 
         await deploymentWorker.stop();
         await journey.close();
     }
-    expect(deploymentRequests).toHaveLength(8);
+    expect(deploymentRequests).toHaveLength(9);
 }, 240_000);
 
 it('connects a Home GitHub App by hand and signs people in only in the browser that started', async () => {

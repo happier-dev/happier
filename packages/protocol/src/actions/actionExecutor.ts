@@ -3137,6 +3137,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           serverId => serverId === originServerId) };
       }
       if (replayedActionId.startsWith('machines.') || replayedActionId === 'deployments.bindings.set'
+        || (replayedActionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1 && Object.hasOwn(operands, 'pushApproval'))
         || isProjectSourceActionIdV1(replayedActionId)) {
         return operands.serverId === originServerId ? { ...input, serverId: replayServerId } : input;
       }

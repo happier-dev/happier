@@ -599,7 +599,7 @@ describe('Environment-owned Automation controller assignment', () => {
                 ...definition.workflow.v, actionAsks: [triggerId],
             } } }),
         } });
-        await expect(admit()).rejects.toThrow('approval_required');
+        await expect(admit()).resolves.toBe(true);
 
         await db.automation.update({ where: { id: saved.id }, data: {
             templateCiphertext: JSON.stringify({ ...definition, placement: undefined, workflow: { t: 'plain', v: {

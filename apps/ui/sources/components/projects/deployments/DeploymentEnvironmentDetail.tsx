@@ -11,6 +11,9 @@ import { isDeploymentRollbackSourceEligibleV1, resolveDeploymentSourceMethodV1 }
 import { deploymentTargetLinkRequiresTeardownV1, isCurrentManagedDataLinkV1, isDeploymentReadDemandActiveV1, readFailedDeploymentActivationV1, readOpenedDeploymentHistoryReceiptFactsV1, selectDeploymentTargetRemovalChoicesV1 } from '@happier-dev/deployments';
 import { useDeploymentReferenceFacts } from './useDeploymentReferenceFacts';
 import { SubjectTriggersSection } from '@/components/workflows/triggers/SubjectTriggersSection';
+import { describeHostedDeploymentPushRefusal } from '@/components/workflows/triggers/deploymentPushSetup';
+import { useServerFeaturesSnapshotForServerId } from '@/sync/domains/features/featureDecisionRuntime';
+import { HOME_CHANNEL_APP_PLUGIN_IDS_V1 } from '@happier-dev/protocol/plugins/contributions/webhooks';
 import { useResourceAutomationsSectionDeferred } from '@/components/workflows/triggers/useResourceAutomationsSection';
 import { isSameDeploymentName } from './DeploymentEnvironmentCollection';
 import { readProjectSourceRepositoryIdentityV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
@@ -630,6 +633,18 @@ export const DeploymentEnvironmentDetail = React.memo(
     // The draft lives with the page, so a tab switch keeps unsaved Variables edits.
     const addCheck = detail?.environment.capabilities.manage ? () => openTab('settings', 'checks-alerts') : null;
     const hosted = detail?.environment.controllerMachineId === null;
+    // Deploy on push without a controller: offered, or said why not to whoever manages the Environment.
+    const ownEnvironment = detail?.environment.owner.kind === 'account' && detail.environment.owner.accountId === props.accountId;
+    const hostedPushTarget = hosted && detail.environment.capabilities.manage && detail.content?.definition.kind === 'repository'
+      && runtime?.source.kind === 'plugin' && (detail.hostedBrokerEntry || !ownEnvironment)
+      ? { pluginId: runtime.source.contribution.pluginId, targetKind: runtime.targetKind } : null;
+    const homeFeatures = useServerFeaturesSnapshotForServerId(props.serverId, { enabled: hostedPushTarget !== null && ownEnvironment });
+    const hostedPushRefusal = hostedPushTarget ? describeHostedDeploymentPushRefusal({
+      ownEnvironment, target: hostedPushTarget, source: projectSource.source?.source,
+      platformGit: runtimeContent ? runtimeContent.preparedNative?.gitSource ?? null : undefined,
+      homeGithubApp: homeFeatures.status === 'ready'
+        ? homeFeatures.features.capabilities.plugins?.homeChannelApps?.includes(HOME_CHANNEL_APP_PLUGIN_IDS_V1.github) === true : undefined,
+    }) : null;
     // Once opened, the answer stays with the page as the draft does: a Deploy from another tab saves that draft first.
     const variablesOpened = React.useRef(false);
     if (tab === 'variables') variablesOpened.current = true;
@@ -2329,7 +2344,7 @@ export const DeploymentEnvironmentDetail = React.memo(
               {/* Once something serves, they are a titled section of their own beside the Environment's other agent work. */}
               {arrival.agentActions === 'secondary' ? environmentAgentActions : null}
               {/* Triggers (with push setup) and Deploy from CI close the Overview (dEnvOv KEEP lede). */}
-              {triggerSubject || hosted && runtime?.source.kind === 'plugin' && detail.hostedBrokerEntry ? (
+              {triggerSubject || hostedPushRefusal || hosted && runtime?.source.kind === 'plugin' && detail.hostedBrokerEntry ? (
                 <View ref={automationsReveal.hostRef} collapsable={false}>
                 <SubjectTriggersSection subject={triggerSubject ?? { kind: 'environment', serverId: props.serverId, environmentId: props.environmentId }}
                   contextSubjects={backupContext} automations={triggerSubject ? triggerAutomations : undefined}
@@ -2351,9 +2366,7 @@ export const DeploymentEnvironmentDetail = React.memo(
                       ? { repository: sourceRepository.repository.nameWithOwner } : {}),
                     ...(sourceRepository?.provider.kind === 'gitlab'
                       ? { provider: { kind: 'gitlab', baseUrl: sourceRepository.provider.baseUrl } } : {}),
-                  } : hosted && detail.hostedBrokerEntry && detail.environment.capabilities.manage
-                    && detail.environment.owner.kind === 'account' && detail.environment.owner.accountId === props.accountId
-                    && detail.content.definition.kind === 'repository' && runtime?.source.kind === 'plugin'
+                  } : hostedPushTarget && !hostedPushRefusal && runtime
                     && sourceRepository?.provider.kind === 'github' && runtimeContent?.preparedNative?.gitSource?.type === 'github' ? {
                     hosted: true,
                     environment: { serverId: detail.environment.serverId, projectSourceId: detail.environment.projectSourceId,
@@ -2361,7 +2374,8 @@ export const DeploymentEnvironmentDetail = React.memo(
                     targetLinkId: runtime.id,
                     repository: sourceRepository.repository.nameWithOwner,
                     repositoryId: runtimeContent.preparedNative.gitSource.repoId,
-                  } : undefined} />
+                  } : undefined}
+                  pushRefusal={hostedPushRefusal} />
                 </View>
               ) : null}
               {/* Deploy from CI is a section of its own (lab ci/box): what it lets CI do, then the one token row. */}

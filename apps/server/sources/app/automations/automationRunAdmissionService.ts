@@ -426,6 +426,8 @@ export type AutomationTriggerAdmissionRef = Readonly<{
     accountId: string;
     automationId: string;
     triggerId: string;
+    triggerRevision?: number;
+    automationTemplateVersion?: number;
 }>;
 
 export async function readEnabledAutomationTriggerRefsInTx(
@@ -433,7 +435,7 @@ export async function readEnabledAutomationTriggerRefsInTx(
     refs: readonly AutomationTriggerAdmissionRef[],
 ): Promise<ReadonlySet<string>> {
     if (refs.length === 0) return new Set();
-    const refKeys = new Set(refs.map(ref => `${ref.accountId}:${ref.automationId}:${ref.triggerId}`));
+    const refKeys = new Map(refs.map(ref => [`${ref.accountId}:${ref.automationId}:${ref.triggerId}`, ref]));
     const rows = await tx.automationTrigger.findMany({
         where: {
             id: { in: [...new Set(refs.map(ref => ref.triggerId))] },
@@ -444,12 +446,17 @@ export async function readEnabledAutomationTriggerRefsInTx(
             id: true,
             automationId: true,
             enabled: true,
-            automation: { select: { accountId: true, enabled: true } },
+            revision: true,
+            automation: { select: { accountId: true, enabled: true, templateVersion: true } },
         },
     });
     return new Set(rows.flatMap(row => {
         const key = `${row.automation.accountId}:${row.automationId}:${row.id}`;
-        return row.automation.enabled && row.enabled && refKeys.has(key) ? [key] : [];
+        const expected = refKeys.get(key);
+        return row.automation.enabled && row.enabled && expected
+            && (expected.triggerRevision === undefined || row.revision === expected.triggerRevision)
+            && (expected.automationTemplateVersion === undefined || row.automation.templateVersion === expected.automationTemplateVersion)
+            ? [key] : [];
     }));
 }
 

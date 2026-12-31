@@ -8,7 +8,8 @@ import { readDeploymentTargetInspectionV1 } from '@happier-dev/deployments';
 import { bindPlatformDeploymentReceipt } from '@happier-dev/deployments/platform';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { HOSTED_DEPLOYMENT_SAVED_SECRET_CONSENT_V1, readBrokerSavedSecretConsentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
-import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { derivePrivateBrokerOccurrenceIdV1 } from '@happier-dev/protocol/deployments/privateBrokerOccurrenceIdV1';
+import { APPROVAL_REQUEST_CREATE_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { BrokerEventPermissionV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { DeploymentIdentifierV1Schema, DeploymentRevisionV1Schema } from '@happier-dev/protocol/deployments/deploymentIdentifiersV1';
 import { ScmCommitOidSchema } from '@happier-dev/protocol/scm/commitPublication';
@@ -30,7 +31,7 @@ import {
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { normalizeScmHostingRepositoryIdentity, sameScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 import { brokerDigestSchemaV1 } from '@happier-dev/protocol/broker/brokerEntryV1';
-import { BrokerHostedPushAdmissionV1Schema, type BrokerHostedPushJobV1 } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
+import { BrokerHostedPushAdmissionV1Schema, type BrokerHostedPushApprovalV1, type BrokerHostedPushJobV1 } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
 
 import { createRequestAbortSignal } from '@/app/api/utils/createRequestAbortSignal';
 import type { OutboundIdentityFetch } from '@/app/net/outboundIdentityFetch';
@@ -59,6 +60,7 @@ const pushDeploymentTarget = z.strictObject({
     targetLinkId: DeploymentIdentifierV1Schema, targetLinkRevision: DeploymentRevisionV1Schema,
     source: z.strictObject({ id: DeploymentIdentifierV1Schema, revision: DeploymentRevisionV1Schema }),
     repositoryId: DeploymentIdentifierV1Schema, claim: DeploymentTargetLinkProviderContentV1Schema,
+    targetArtifactId: z.optional(DeploymentIdentifierV1Schema),
 });
 
 const hostedPushEffectOutcome = z.union([brokerDeploymentEffectResultV1, ActionExecuteFailureSchema]);
@@ -77,7 +79,9 @@ const pushEventFacts = z.object({
 
 export function supportsPrivatePushDeployment(permission: BrokerEventPermissionV1, target: unknown): boolean {
     const { subject, ownerAccountId, actions: [{ actionId }] } = permission;
-    if (actionId !== brokerDeploymentEffectAction.deploy || subject.events.length !== 1 || subject.events[0] !== 'push'
+    if ((actionId !== brokerDeploymentEffectAction.deploy && actionId !== APPROVAL_REQUEST_CREATE_ACTION_ID_V1)
+        || (actionId === APPROVAL_REQUEST_CREATE_ACTION_ID_V1 && !subject.trigger)
+        || subject.events.length !== 1 || subject.events[0] !== 'push'
         || (subject.trigger !== undefined && subject.githubInstallationId === undefined)) return false;
     const branch = subject.filter.ref;
     const filterSize = Object.keys(subject.filter).length;
@@ -140,7 +144,7 @@ export function createPrivateDeploymentPress(store: Awaited<ReturnType<typeof co
         const { subject, actions: [{ actionId }] } = authority.permission;
         // The Home's Workflow admission owner receives exactly the trigger the Broker admitted.
         if (actionId === WORKFLOW_RUN_START_ACTION_ID_V1) return subject.trigger;
-        if (actionId !== brokerDeploymentEffectAction.deploy) return;
+        if (actionId !== brokerDeploymentEffectAction.deploy && actionId !== APPROVAL_REQUEST_CREATE_ACTION_ID_V1) return;
         const target = pushDeploymentTarget.safeParse(authority.target);
         const facts = pushEventFacts.safeParse(event.facts);
         if (!target.success || !facts.success) return;
@@ -157,6 +161,18 @@ export function createPrivateDeploymentPress(store: Awaited<ReturnType<typeof co
             || principal.kind !== 'account' || principal.target.kind !== 'hosted') return;
         const { operationId, digest, digests, permissionResourceId } = authority;
         const credential = principal.target.hostedCredential;
+        if (actionId === APPROVAL_REQUEST_CREATE_ACTION_ID_V1) {
+            // The keyed Account entry authenticates the permission. An Ask never consumes or opens it.
+            const [credentialDigest] = digests;
+            const { targetArtifactId } = target.data;
+            if (digests.length !== 1 || !credentialDigest || !subject.trigger || !targetArtifactId) return;
+            const approvalId = derivePrivateBrokerOccurrenceIdV1('happier:deployment:push-approval:v1',
+                reference.homeId, reference.accountId, JSON.stringify([subject.trigger.triggerId, evidence.occurrenceId]), 0);
+            return { operationId: approvalId, repositoryId, accountId: reference.accountId, endpointId: reference.endpoint.endpointId,
+                trigger: subject.trigger, environmentId: target.data.environmentId, targetLinkId: target.data.targetLinkId,
+                targetArtifactId, branch: branch.data, commitSha, credential, credentialDigest,
+            } satisfies BrokerHostedPushApprovalV1;
+        }
         const sourceIntent = projectHostedDeploymentSourceIntentV1({
             source, target: target.data.target, branch: branch.data, commitSha,
         });

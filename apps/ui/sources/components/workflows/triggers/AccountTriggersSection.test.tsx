@@ -3336,8 +3336,8 @@ describe('Account Workflow Library and settings', () => {
         const screen = await renderAccountScreen(<AccountTriggersSection />);
         await waitForHomeGovernance(() => expect(screen.findByTestId(`workflows-column:trigger:${saved.id}`)).not.toBeNull());
         await screen.pressByTestIdAsync(`workflows-column:trigger:${saved.id}`);
-        expect(screen.findByType(DeploymentPushTriggerFields).props.approval).toBe('automatic');
-        // Nothing asks again before one runs, so the row names where these deploys go.
+        expect(screen.findByType(DeploymentPushTriggerFields).props.approval).toBe(hosted ? 'ask' : 'automatic');
+        if (hosted) await screen.pressByTestIdAsync('deployment-push-approval:automatic');
         await waitForHomeGovernance(() => expect(screen.getTextContent())
             .toContain('deployApproval.automaticNamedDescription(name=Production)'));
         expect(screen.findByTestId('deployment-push-branch')?.props.value).toBe('main');
@@ -3350,6 +3350,7 @@ describe('Account Workflow Library and settings', () => {
             expect(writtenContext(writes()[0]!)).toMatchObject({
                 deploymentTriggers: [{ triggerId, branch: 'main', brokerManaged: true }],
             });
+            expect(writtenContext(writes()[0]!)).not.toHaveProperty('actionAsks');
             expect(rows[0]?.triggers.map(trigger => trigger.id)).toEqual([triggerId]);
             return;
         }

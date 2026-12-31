@@ -41,6 +41,15 @@ type DeploymentOverviewTranslations = Readonly<{
   ciCopyStep: string;
   ciStepHint: string;
   ciClientRequired: string;
+  /** Why Deploy on push isn’t offered on an Environment without a controller, one sentence per case. */
+  pushNeeds: Readonly<{
+    ownEnvironment: string;
+    vercel: string;
+    github: string;
+    vercelGit: (params: { repository: string }) => string;
+    homeGithubApp: string;
+    githubAppConnection: (params: { repository: string; tab: string }) => string;
+  }>;
   ciDescription: (params: { name: string }) => string;
   ciTokensTitle: string;
   ciTokensBody: string;
@@ -261,6 +270,14 @@ export const deploymentOverviewTranslations = {
     ciCopyStep: "Copy GitHub Actions step",
     ciStepHint: "Install the Happier CLI on your runner, save the token as HAPPIER_TOKEN in Actions secrets, then add this step.",
     ciClientRequired: "CI can’t deploy for an encrypted account. Deploy from the app, with the Happier CLI on your own computer, or on a schedule.",
+    pushNeeds: {
+      ownEnvironment: "Available only for Environments you own yourself, not for a Team’s.",
+      vercel: "Available only for Environments on Vercel.",
+      github: "Available only when the repository is on GitHub.",
+      vercelGit: ({ repository }) => `Connect this project to ${repository} in Vercel, then check the linked target again in Environment settings.`,
+      homeGithubApp: "Needs this Home’s own GitHub App, which an owner of this Home can set up.",
+      githubAppConnection: ({ repository, tab }) => `This Home’s GitHub App isn’t connected to ${repository}. To connect it, add a GitHub trigger to a Workflow and choose “${tab}”.`,
+    },
     ciDescription: ({ name }) => `Let your CI deploy an exact commit to ${name} after its own checks pass.`,
     ciTokensTitle: "CI tokens",
     ciTokensBody: "Happier creates a token that works only in this environment. It deploys, and does more only if you turn it on.",
@@ -434,6 +451,14 @@ export const deploymentOverviewTranslations = {
     ciCopyStep: "Copier l’étape GitHub Actions",
     ciStepHint: "Installez la CLI Happier sur votre runner, enregistrez le jeton comme HAPPIER_TOKEN dans les secrets Actions, puis ajoutez cette étape.",
     ciClientRequired: "La CI ne peut pas déployer pour un compte chiffré. Déployez depuis l’application, avec la CLI Happier sur votre propre ordinateur, ou selon un calendrier.",
+    pushNeeds: {
+      ownEnvironment: "Disponible uniquement pour les environnements qui vous appartiennent, pas pour ceux d’une équipe.",
+      vercel: "Disponible uniquement pour les environnements sur Vercel.",
+      github: "Disponible uniquement si le dépôt est sur GitHub.",
+      vercelGit: ({ repository }) => `Connectez ce projet à ${repository} dans Vercel, puis vérifiez de nouveau la cible associée dans les réglages de l’environnement.`,
+      homeGithubApp: "Nécessite la GitHub App de ce Home, qu’un propriétaire de ce Home peut configurer.",
+      githubAppConnection: ({ repository, tab }) => `La GitHub App de ce Home n’est pas connectée à ${repository}. Pour la connecter, ajoutez un déclencheur GitHub à un workflow et choisissez « ${tab} ».`,
+    },
     ciDescription: ({ name }) => `Laissez votre CI déployer un commit précis sur ${name} une fois ses propres vérifications passées.`,
     ciTokensTitle: "Jetons CI",
     ciTokensBody: "Happier crée un jeton qui ne fonctionne que dans cet environnement. Il déploie, et ne fait rien de plus sans que vous l’activiez.",
@@ -607,6 +632,14 @@ export const deploymentOverviewTranslations = {
     ciCopyStep: "GitHub-Actions-Schritt kopieren",
     ciStepHint: "Installiere die Happier CLI auf deinem Runner, speichere das Token als HAPPIER_TOKEN in den Actions-Secrets und füge diesen Schritt hinzu.",
     ciClientRequired: "CI kann für ein verschlüsseltes Konto nicht bereitstellen. Stelle über die App, mit der Happier CLI auf deinem eigenen Computer oder nach Zeitplan bereit.",
+    pushNeeds: {
+      ownEnvironment: "Nur für Umgebungen verfügbar, die dir selbst gehören, nicht für die eines Teams.",
+      vercel: "Nur für Umgebungen auf Vercel verfügbar.",
+      github: "Nur verfügbar, wenn das Repository auf GitHub liegt.",
+      vercelGit: ({ repository }) => `Verbinde dieses Projekt in Vercel mit ${repository} und prüfe das verknüpfte Ziel dann erneut in den Umgebungseinstellungen.`,
+      homeGithubApp: "Braucht die eigene GitHub App dieses Home, die ein Eigentümer dieses Home einrichten kann.",
+      githubAppConnection: ({ repository, tab }) => `Die GitHub App dieses Home ist nicht mit ${repository} verbunden. Füge dazu einem Workflow einen GitHub-Auslöser hinzu und wähle „${tab}“.`,
+    },
     ciDescription: ({ name }) => `Lass deine CI einen bestimmten Commit nach ihren eigenen Prüfungen auf ${name} bereitstellen.`,
     ciTokensTitle: "CI-Tokens",
     ciTokensBody: "Happier erstellt ein Token, das nur in dieser Umgebung funktioniert. Es stellt bereit und tut mehr nur, wenn du es einschaltest.",
@@ -780,6 +813,14 @@ export const deploymentOverviewTranslations = {
     ciCopyStep: "Copiar el paso de GitHub Actions",
     ciStepHint: "Instala la CLI de Happier en tu runner, guarda el token como HAPPIER_TOKEN en los secretos de Actions y añade este paso.",
     ciClientRequired: "La CI no puede desplegar para una cuenta cifrada. Despliega desde la aplicación, con la CLI de Happier en tu propio ordenador o de forma programada.",
+    pushNeeds: {
+      ownEnvironment: "Disponible solo para los entornos que son tuyos, no para los de un equipo.",
+      vercel: "Disponible solo para entornos en Vercel.",
+      github: "Disponible solo si el repositorio está en GitHub.",
+      vercelGit: ({ repository }) => `Conecta este proyecto con ${repository} en Vercel y vuelve a comprobar el destino vinculado en los ajustes del entorno.`,
+      homeGithubApp: "Necesita la GitHub App propia de este Home, que un propietario de este Home puede configurar.",
+      githubAppConnection: ({ repository, tab }) => `La GitHub App de este Home no está conectada con ${repository}. Para conectarla, añade un disparador de GitHub a un workflow y elige «${tab}».`,
+    },
     ciDescription: ({ name }) => `Deja que tu CI despliegue un commit exacto en ${name} cuando pasen sus propias comprobaciones.`,
     ciTokensTitle: "Tokens de CI",
     ciTokensBody: "Happier crea un token que solo funciona en este entorno. Despliega, y hace algo más solo si lo activas.",
@@ -953,6 +994,14 @@ export const deploymentOverviewTranslations = {
     ciCopyStep: "Copia il passaggio GitHub Actions",
     ciStepHint: "Installa la CLI Happier sul runner, salva il token come HAPPIER_TOKEN nei segreti Actions e aggiungi questo passaggio.",
     ciClientRequired: "La CI non può distribuire per un account crittografato. Distribuisci dall’app, con la CLI Happier sul tuo computer o in modo pianificato.",
+    pushNeeds: {
+      ownEnvironment: "Disponibile solo per gli ambienti che appartengono a te, non per quelli di un team.",
+      vercel: "Disponibile solo per gli ambienti su Vercel.",
+      github: "Disponibile solo se il repository è su GitHub.",
+      vercelGit: ({ repository }) => `Collega questo progetto a ${repository} in Vercel, poi controlla di nuovo la destinazione collegata nelle impostazioni dell’ambiente.`,
+      homeGithubApp: "Richiede la GitHub App di questo Home, che un proprietario di questo Home può configurare.",
+      githubAppConnection: ({ repository, tab }) => `La GitHub App di questo Home non è collegata a ${repository}. Per collegarla, aggiungi un trigger GitHub a un workflow e scegli “${tab}”.`,
+    },
     ciDescription: ({ name }) => `Lascia che la tua CI distribuisca un commit preciso su ${name} dopo aver superato i propri controlli.`,
     ciTokensTitle: "Token CI",
     ciTokensBody: "Happier crea un token che funziona solo in questo ambiente. Distribuisce, e fa altro solo se lo attivi.",
@@ -1126,6 +1175,14 @@ export const deploymentOverviewTranslations = {
     ciCopyStep: "Copiar etapa do GitHub Actions",
     ciStepHint: "Instale a CLI Happier no runner, salve o token como HAPPIER_TOKEN nos segredos do Actions e adicione esta etapa.",
     ciClientRequired: "A CI não pode implantar para uma conta criptografada. Implante pelo app, com a CLI Happier no seu próprio computador ou de forma agendada.",
+    pushNeeds: {
+      ownEnvironment: "Disponível apenas para ambientes que são seus, não para os de uma equipe.",
+      vercel: "Disponível apenas para ambientes na Vercel.",
+      github: "Disponível apenas quando o repositório está no GitHub.",
+      vercelGit: ({ repository }) => `Conecte este projeto a ${repository} na Vercel e verifique novamente o destino vinculado nas configurações do ambiente.`,
+      homeGithubApp: "Precisa do GitHub App próprio deste Home, que um proprietário deste Home pode configurar.",
+      githubAppConnection: ({ repository, tab }) => `O GitHub App deste Home não está conectado a ${repository}. Para conectá-lo, adicione um gatilho do GitHub a um workflow e escolha “${tab}”.`,
+    },
     ciDescription: ({ name }) => `Deixe sua CI implantar um commit exato em ${name} depois que as próprias verificações passarem.`,
     ciTokensTitle: "Tokens de CI",
     ciTokensBody: "O Happier cria um token que funciona apenas neste ambiente. Ele implanta, e só faz mais se você ativar.",
@@ -1299,6 +1356,14 @@ export const deploymentOverviewTranslations = {
     ciCopyStep: "Copia el pas de GitHub Actions",
     ciStepHint: "Instal·la la CLI Happier al runner, desa el token com a HAPPIER_TOKEN als secrets d’Actions i afegeix aquest pas.",
     ciClientRequired: "La CI no pot desplegar per a un compte xifrat. Desplega des de l’app, amb la CLI Happier al teu ordinador o de manera programada.",
+    pushNeeds: {
+      ownEnvironment: "Disponible només per als entorns que són teus, no per als d’un equip.",
+      vercel: "Disponible només per a entorns a Vercel.",
+      github: "Disponible només si el repositori és a GitHub.",
+      vercelGit: ({ repository }) => `Connecta aquest projecte amb ${repository} a Vercel i torna a comprovar la destinació vinculada a la configuració de l’entorn.`,
+      homeGithubApp: "Necessita la GitHub App pròpia d’aquest Home, que un propietari d’aquest Home pot configurar.",
+      githubAppConnection: ({ repository, tab }) => `La GitHub App d’aquest Home no està connectada amb ${repository}. Per connectar-la, afegeix un activador de GitHub a un workflow i tria «${tab}».`,
+    },
     ciDescription: ({ name }) => `Deixa que la teva CI desplegui un commit exacte a ${name} quan passin les seves comprovacions.`,
     ciTokensTitle: "Tokens de CI",
     ciTokensBody: "Happier crea un token que només funciona en aquest entorn. Desplega, i només fa més coses si les actives.",
@@ -1472,6 +1537,14 @@ export const deploymentOverviewTranslations = {
     ciCopyStep: "Kopiuj krok GitHub Actions",
     ciStepHint: "Zainstaluj CLI Happier na runnerze, zapisz token jako HAPPIER_TOKEN w sekretach Actions i dodaj ten krok.",
     ciClientRequired: "CI nie może wdrażać dla zaszyfrowanego konta. Wdrażaj z aplikacji, za pomocą CLI Happier na własnym komputerze lub według harmonogramu.",
+    pushNeeds: {
+      ownEnvironment: "Dostępne tylko dla środowisk, które należą do ciebie, a nie do zespołu.",
+      vercel: "Dostępne tylko dla środowisk w Vercel.",
+      github: "Dostępne tylko wtedy, gdy repozytorium jest na GitHubie.",
+      vercelGit: ({ repository }) => `Połącz ten projekt z ${repository} w Vercel, a potem sprawdź połączony cel ponownie w ustawieniach środowiska.`,
+      homeGithubApp: "Wymaga własnej aplikacji GitHub tego Home, którą może skonfigurować właściciel tego Home.",
+      githubAppConnection: ({ repository, tab }) => `Aplikacja GitHub tego Home nie jest połączona z ${repository}. Aby ją połączyć, dodaj wyzwalacz GitHub do workflow i wybierz „${tab}”.`,
+    },
     ciDescription: ({ name }) => `Pozwól CI wdrożyć konkretny commit do ${name} po przejściu jej własnych testów.`,
     ciTokensTitle: "Tokeny CI",
     ciTokensBody: "Happier tworzy token, który działa tylko w tym środowisku. Wdraża, a więcej robi tylko wtedy, gdy to włączysz.",
@@ -1645,6 +1718,14 @@ export const deploymentOverviewTranslations = {
     ciCopyStep: "Скопировать шаг GitHub Actions",
     ciStepHint: "Установите Happier CLI на машину выполнения, сохраните токен как HAPPIER_TOKEN в секретах Actions и добавьте этот шаг.",
     ciClientRequired: "CI не может развёртывать для зашифрованной учётной записи. Развёртывайте из приложения, через Happier CLI на своём компьютере или по расписанию.",
+    pushNeeds: {
+      ownEnvironment: "Доступно только для окружений, которые принадлежат вам, а не команде.",
+      vercel: "Доступно только для окружений в Vercel.",
+      github: "Доступно, только если репозиторий находится на GitHub.",
+      vercelGit: ({ repository }) => `Подключите этот проект к ${repository} в Vercel, затем снова проверьте привязанную цель в настройках окружения.`,
+      homeGithubApp: "Нужно собственное приложение GitHub этого Home; его может настроить владелец этого Home.",
+      githubAppConnection: ({ repository, tab }) => `Приложение GitHub этого Home не подключено к ${repository}. Чтобы подключить его, добавьте триггер GitHub в рабочий процесс и выберите «${tab}».`,
+    },
     ciDescription: ({ name }) => `Пусть ваш CI развёртывает точный коммит в ${name} после своих проверок.`,
     ciTokensTitle: "Токены CI",
     ciTokensBody: "Happier создаёт токен, который работает только в этом окружении. Он развёртывает, а большее делает, только если вы это включите.",
@@ -1818,6 +1899,14 @@ export const deploymentOverviewTranslations = {
     ciCopyStep: "GitHub Actions のステップをコピー",
     ciStepHint: "ランナーに Happier CLI をインストールし、トークンを Actions シークレットの HAPPIER_TOKEN として保存して、このステップを追加してください。",
     ciClientRequired: "暗号化アカウントでは CI からデプロイできません。アプリ、自分のコンピューターの Happier CLI、またはスケジュールからデプロイしてください。",
+    pushNeeds: {
+      ownEnvironment: "自分が所有する環境でのみ利用できます。チームの環境では利用できません。",
+      vercel: "Vercel 上の環境でのみ利用できます。",
+      github: "リポジトリが GitHub にある場合のみ利用できます。",
+      vercelGit: ({ repository }) => `Vercel でこのプロジェクトを ${repository} に接続してから、環境設定でリンク済みのデプロイ先をもう一度確認してください。`,
+      homeGithubApp: "この Home 専用の GitHub App が必要です。この Home のオーナーが設定できます。",
+      githubAppConnection: ({ repository, tab }) => `この Home の GitHub App は ${repository} に接続されていません。接続するには、ワークフローに GitHub トリガーを追加して「${tab}」を選んでください。`,
+    },
     ciDescription: ({ name }) => `CI 自身のチェックが通ったら、特定のコミットを ${name} にデプロイできます。`,
     ciTokensTitle: "CI トークン",
     ciTokensBody: "Happier は、この環境でのみ機能するトークンを作成します。デプロイを行い、それ以外はオンにした場合だけ行います。",
@@ -1991,6 +2080,14 @@ export const deploymentOverviewTranslations = {
     ciCopyStep: "复制 GitHub Actions 步骤",
     ciStepHint: "在运行器上安装 Happier CLI，将令牌保存为 Actions 密钥 HAPPIER_TOKEN，然后添加此步骤。",
     ciClientRequired: "加密账户无法通过 CI 部署。请从应用、你自己电脑上的 Happier CLI 或按计划部署。",
+    pushNeeds: {
+      ownEnvironment: "仅适用于你自己拥有的环境，不适用于团队的环境。",
+      vercel: "仅适用于 Vercel 上的环境。",
+      github: "仅当仓库在 GitHub 上时可用。",
+      vercelGit: ({ repository }) => `请在 Vercel 中将此项目连接到 ${repository}，然后在环境设置中重新检查关联的目标。`,
+      homeGithubApp: "需要此 Home 自己的 GitHub App，此 Home 的所有者可以设置。",
+      githubAppConnection: ({ repository, tab }) => `此 Home 的 GitHub App 未连接到 ${repository}。如需连接，请为工作流添加 GitHub 触发器并选择“${tab}”。`,
+    },
     ciDescription: ({ name }) => `让你的 CI 在自身检查通过后，将指定提交部署到 ${name}。`,
     ciTokensTitle: "CI 令牌",
     ciTokensBody: "Happier 会创建一个仅在此环境中有效的令牌。它会部署，其他操作只有在你开启后才会执行。",
@@ -2164,6 +2261,14 @@ export const deploymentOverviewTranslations = {
     ciCopyStep: "複製 GitHub Actions 步驟",
     ciStepHint: "在執行器上安裝 Happier CLI，將權杖儲存為 Actions 機密 HAPPIER_TOKEN，然後新增此步驟。",
     ciClientRequired: "加密帳戶無法透過 CI 部署。請從應用程式、你自己電腦上的 Happier CLI 或依排程部署。",
+    pushNeeds: {
+      ownEnvironment: "僅適用於你自己擁有的環境，不適用於團隊的環境。",
+      vercel: "僅適用於 Vercel 上的環境。",
+      github: "僅當儲存庫在 GitHub 上時可用。",
+      vercelGit: ({ repository }) => `請在 Vercel 中將此專案連接到 ${repository}，然後在環境設定中重新檢查關聯的目標。`,
+      homeGithubApp: "需要此 Home 自己的 GitHub App，此 Home 的擁有者可以設定。",
+      githubAppConnection: ({ repository, tab }) => `此 Home 的 GitHub App 未連接到 ${repository}。如要連接，請為工作流程新增 GitHub 觸發器並選擇「${tab}」。`,
+    },
     ciDescription: ({ name }) => `讓你的 CI 在自身檢查通過後，將指定提交部署到 ${name}。`,
     ciTokensTitle: "CI 權杖",
     ciTokensBody: "Happier 會建立一個僅在此環境中有效的權杖。它會部署，其他操作只有在你開啟後才會執行。",

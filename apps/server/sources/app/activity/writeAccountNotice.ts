@@ -1,10 +1,5 @@
-import { randomBytes, randomUUID } from 'node:crypto';
-import {
-    ARTIFACT_PLAIN_DATA_KEY_MARKER,
-    decodePlainArtifactStoredContent,
-    encodePlainArtifactStoredContent,
-    sealSessionDataKeyBundleV0,
-} from '@happier-dev/protocol';
+import { randomUUID } from 'node:crypto';
+import { decodePlainArtifactStoredContent } from '@happier-dev/protocol';
 import {
     ACCOUNT_NOTICE_ARTIFACT_KIND_V1,
     AccountNoticeArtifactBodyV1Schema,
@@ -18,10 +13,10 @@ import type { WorkflowCheckToldNoticeV1 } from '@happier-dev/protocol/workflows/
 import { deriveArtifactKindV1, encodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 
 import { resolveArtifactPublicationAdmissionIntent } from '@/app/artifacts/artifactAccessService';
-import { createArtifactTx, type CreateArtifactResult } from '@/app/artifacts/artifactWriteService';
+import { sealHomeAccountArtifact } from '@/app/artifacts/sealHomeAccountArtifact';
+import { type CreateArtifactResult } from '@/app/artifacts/artifactWriteService';
 import { acquireAccountChangePublicationLocksInTx } from '@/app/changes/markAccountChanged';
 import { readAccountSealRecipientInTx } from '@/app/encryption/accountRecipientEnvelopeReadiness';
-import { sealDataKeyForAccountRecipient } from '@/app/encryption/sealToAccountRecipient';
 import { inTx, type Tx } from '@/storage/inTx';
 import { log } from '@/utils/logging/log';
 
@@ -95,36 +90,22 @@ async function publishAccountNoticeInTx(
     const bodyEnvelope = ArtifactBodyEnvelopeV1Schema.parse({
         body: JSON.stringify(metricCurve ? AccountNoticeArtifactBodyV1Schema.parse({ ...body, metricCurve }) : body),
     });
-    const key = recipient.kind === 'plain' ? null : new Uint8Array(randomBytes(32));
-    try {
-        const written = await createArtifactTx(tx, {
-            actorUserId: accountId,
-            artifactId,
-            kind: encodeArtifactKindV1(kind),
-            homeSealedNotice: true,
-            ...(body.source.kind === 'host' && body.source.topic === 'account_sign_in'
-                ? { allowAccountBudgetOverflow: true } : {}),
-            header: key ? await sealSessionDataKeyBundleV0(header, key) : Buffer.from(encodePlainArtifactStoredContent(header), 'base64'),
-            body: key ? await sealSessionDataKeyBundleV0(bodyEnvelope, key) : Buffer.from(encodePlainArtifactStoredContent(bodyEnvelope), 'base64'),
-            dataEncryptionKey: key && recipient.kind !== 'plain'
-                ? await sealDataKeyForAccountRecipient({ recipient, purpose: 'account-notice', dataKey: key })
-                : Buffer.from(ARTIFACT_PLAIN_DATA_KEY_MARKER, 'base64'),
-        });
-        if (written.ok) {
-            const result = { id: artifactId, didWrite: written.didWrite };
-            if (written.didWrite) return {
-                ...result, plainPresentation: recipient.kind === 'plain' ? { title: header.title, body: body.body, curve: metricCurve } : undefined,
-            };
-            // Artifact creation returns an existing same-owner row even when it belongs to a different kind.
-            if (written.artifact.kindHint !== kind.kindHint) return null;
-            if (recipient.kind !== 'plain') return { ...result, plainPresentation: undefined };
-            const retained = readRetainedPlainNoticePresentation(written.artifact, accountId);
-            return retained ? { ...result, plainPresentation: retained } : null;
-        }
-        log({ module: logModule, level: 'warn', reason: written.error,
-            ...(written.error === 'quota_exceeded' ? { budget: written.budget } : {}) }, 'Inbox notice skipped');
-        return null;
-    } finally {
-        key?.fill(0);
+    const written = await sealHomeAccountArtifact(tx, {
+        accountId, artifactId, recipient, kind: encodeArtifactKindV1(kind), header, body: bodyEnvelope,
+        allowAccountBudgetOverflow: body.source.kind === 'host' && body.source.topic === 'account_sign_in',
+    });
+    if (written.ok) {
+        const result = { id: artifactId, didWrite: written.didWrite };
+        if (written.didWrite) return {
+            ...result, plainPresentation: recipient.kind === 'plain' ? { title: header.title, body: body.body, curve: metricCurve } : undefined,
+        };
+        // Artifact creation returns an existing same-owner row even when it belongs to a different kind.
+        if (written.artifact.kindHint !== kind.kindHint) return null;
+        if (recipient.kind !== 'plain') return { ...result, plainPresentation: undefined };
+        const retained = readRetainedPlainNoticePresentation(written.artifact, accountId);
+        return retained ? { ...result, plainPresentation: retained } : null;
     }
+    log({ module: logModule, level: 'warn', reason: written.error,
+        ...(written.error === 'quota_exceeded' ? { budget: written.budget } : {}) }, 'Inbox notice skipped');
+    return null;
 }

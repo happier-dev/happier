@@ -5,8 +5,9 @@ import { isPlainArtifactDataKeyMarker, isPlainArtifactStoredContent, decodePlain
 import { ArtifactPrivateRevisionMetadataV1Schema, ArtifactPrivateRevisionMetadataV1StoredSchema, projectArtifactReaderProvenanceV1, type ArtifactPrivateRevisionMetadataV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { isLegacyEncryptedDataKeyEnvelopeV1, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { APPROVAL_ARTIFACT_KINDS_V1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
 import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/activity/accountNoticeArtifactKindsV1';
-import { decodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { decodeArtifactKindV1, readArtifactKindFromHintV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { readSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
 import type { ArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
 import { StoredJsonContentEnvelopeSchema, isStoredJsonContentEnvelopeModeCompatible, type StoredJsonContentEnvelope } from '@happier-dev/protocol/storage/storedJsonContentEnvelope';
@@ -137,8 +138,8 @@ export function artifactStoredContentMatchesAccountMode(params: Readonly<{
     body: Uint8Array;
     dataEncryptionKey: Uint8Array;
     kind?: string | null;
-    /** Internal authority supplied by the Account notice writer. */
-    homeSealedNotice?: true;
+    /** Internal authority supplied by the Home's Account recipient sealer. */
+    homeSealedArtifact?: true;
     /** Set only after recipient admission or when comparing an exact retained owner envelope. */
     accountRecipientAdmitted?: boolean;
 }>): boolean {
@@ -151,13 +152,12 @@ export function artifactStoredContentMatchesAccountMode(params: Readonly<{
     }
     {
         const ownerTag = readEncryptedDataKeyEnvelopeV1Tag(params.dataEncryptionKey);
-        // The Home has no content root, so the notices it writes to a switched Account
-        // are wrapped OTHER to that Account's current PQ key (`writeAccountNotice`).
-        const homeSealedNotice = params.homeSealedNotice === true
+        const kind = readArtifactKindFromHintV1(decodeArtifactKindV1(params.kind).kindHint);
+        const homeSealedArtifact = params.homeSealedArtifact === true
             && ownerTag === ENCRYPTED_DATA_KEY_OTHER_TAG
-            && decodeArtifactKindV1(params.kind).kindHint === ACCOUNT_NOTICE_ARTIFACT_KIND_V1;
+            && (kind === ACCOUNT_NOTICE_ARTIFACT_KIND_V1 || kind === APPROVAL_ARTIFACT_KINDS_V1.builtIn);
         const currentAccount = ownerTag === ENCRYPTED_DATA_KEY_OTHER_TAG && params.accountRecipientAdmitted === true;
-        if (ownerTag !== ENCRYPTED_DATA_KEY_LEGACY_TAG && ownerTag !== ENCRYPTED_DATA_KEY_SELF_TAG && !homeSealedNotice && !currentAccount) return false;
+        if (ownerTag !== ENCRYPTED_DATA_KEY_LEGACY_TAG && ownerTag !== ENCRYPTED_DATA_KEY_SELF_TAG && !homeSealedArtifact && !currentAccount) return false;
     }
     return !isPlainStoredContent(params.header) && !isPlainStoredContent(params.body);
 }

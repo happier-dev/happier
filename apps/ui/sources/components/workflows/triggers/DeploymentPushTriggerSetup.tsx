@@ -1,5 +1,4 @@
 import { Modal } from '@/modal';
-import { resolveGithubHomeAppFailureCopy } from '@/components/plugins/homeChannelApps/githubHomeAppFailureCopy';
 import { readHomeAppRefusalCode } from '@/components/plugins/homeChannelApps/homeAppApproval';
 import type { PluginEventTriggerInput } from './sessionTriggerForm';
 import * as React from 'react';
@@ -11,7 +10,7 @@ import { sync } from '@/sync/sync';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { DeploymentPushTriggerFields, showDeploymentPushDeliveryResult } from './DeploymentPushTriggerFields';
 import { TriggerPopover } from './TriggerPopover';
-import { buildDeploymentPushEventSeed, readHostedDeploymentPushSource, saveDeploymentPushTrigger, type DeploymentPushSetupConfig } from './deploymentPushSetup';
+import { buildDeploymentPushEventSeed, describeHostedDeploymentPushFailure, readHostedDeploymentPushSource, saveDeploymentPushTrigger, type DeploymentPushSetupConfig } from './deploymentPushSetup';
 
 const NO_WORKFLOWS = [] as const;
 
@@ -46,7 +45,8 @@ function HostedDeploymentPushTriggerSetup(props: Omit<SetupProps, 'config'> & Re
     }, error => {
       if (!active || !accountLifetime.isCurrent()) return;
       close.current();
-      void Modal.alert(t('common.error'), resolveGithubHomeAppFailureCopy(readHomeAppRefusalCode(error)));
+      void Modal.alert(t('settingsPlugins.eventAutomationComposer.githubHomeApp.notConnected'),
+        describeHostedDeploymentPushFailure(readHomeAppRefusalCode(error), repository));
     });
     return () => { active = false; };
   }, [repository, repositoryId, accountLifetime]);
@@ -76,7 +76,7 @@ function DeploymentPushTriggerEditor(props: SetupProps & Readonly<{ fixedSource?
     directory={props.config.hosted ? null : props.config.project.directory}
     serverId={props.accountLifetime?.scope.serverId ?? props.config.environment.serverId}
     afterRows={when => <DeploymentPushTriggerFields branch={branch} onBranchChange={setBranch}
-      approval={displayedApproval} automaticOnly={props.config.hosted} inherited={approval === undefined} onApprovalChange={setApproval}
+      approval={displayedApproval} inherited={approval === undefined} onApprovalChange={setApproval}
       environment={props.config.environment}
       confirmedWebhookEndpointId={props.fixedSource?.observationTransport.kind === 'durablePush'
         ? props.fixedSource.observationTransport.webhookEndpointId : undefined}
@@ -84,7 +84,7 @@ function DeploymentPushTriggerEditor(props: SetupProps & Readonly<{ fixedSource?
     onSubmit={async (_value, write) => {
       if (write.trigger === null) return;
       const saved = await saveDeploymentPushTrigger(props.config, write.trigger,
-        props.config.hosted ? 'automatic' : approval, branch,
+        approval, branch,
         props.accountLifetime === undefined ? {} : { accountLifetime: props.accountLifetime });
       showDeploymentPushDeliveryResult(saved.managedGithubRepositoryHook);
       fireAndForget(sync.refreshAutomations());

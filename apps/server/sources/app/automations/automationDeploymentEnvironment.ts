@@ -372,7 +372,6 @@ async function assertEnvironmentPlacementInTx(tx: Tx, admitted: AdmittedEnvironm
         }
         if (placement.recipe.workflow.t === 'plain') {
             const workflow = AutomationStoredWorkflowDefinitionV2ReadSchema.parse(placement.recipe.workflow.v);
-            if (workflow.actionAsks?.length) throw new AutomationValidationError('approval_required');
             const [filter] = workflow.deploymentTriggers ?? [];
             const [block] = workflow.inlineDefinition?.blocks ?? [];
             // The signed push permit pins the current link. Saved recipe inputs can predate a relink.

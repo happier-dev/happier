@@ -500,7 +500,9 @@ function AccountTriggerPopover(props: Readonly<{
     const [branch, setBranch] = React.useState(deploymentTrigger?.branch ?? '');
     const [actionApproval, setActionApproval] = React.useState<'automatic' | 'ask' | undefined>();
     const hostedPush = deploymentTrigger?.brokerManaged === true;
-    const savedActionApproval = hostedPush || set.context?.actionApprovals?.some(approval => approval.triggerId === triggerId) ? 'automatic' : 'ask';
+    const savedActionApproval = hostedPush
+        ? (set.context?.actionAsks?.some(id => id === triggerId) ? 'ask' : 'automatic')
+        : (set.context?.actionApprovals?.some(approval => approval.triggerId === triggerId) ? 'automatic' : 'ask');
     const managed = set.target && readManagedMachineTriggerAction(set.target);
     // Ending a computer on a schedule uses no AI.
     const limitsSpending = !managed && canLimitScheduleSpending(set);
@@ -617,7 +619,7 @@ function AccountTriggerPopover(props: Readonly<{
                     : undefined,
             }}
             afterRows={deploymentTrigger ? when => <DeploymentPushTriggerFields branch={branch} onBranchChange={setBranch}
-                approval={actionApproval ?? savedActionApproval} automaticOnly={hostedPush} onApprovalChange={setActionApproval}
+                approval={actionApproval ?? savedActionApproval} onApprovalChange={setActionApproval}
                 environment={deploymentEnvironment}
                 source={when.kind === 'pluginEvent' ? when.value : undefined}
                 confirmedWebhookEndpointId={confirmedWebhookEndpointId} /> : set.observationOnly ? controllerField
@@ -637,7 +639,8 @@ function AccountTriggerPopover(props: Readonly<{
                 if (hostedPush && deploymentTrigger && triggerId !== null) {
                     receipt.finish(await updateWorkflowTrigger({
                         automationId: set.automationId, triggerId, expectedRevision,
-                        patch: { deployment: buildDeploymentPushFilter(branch, deploymentTrigger) },
+                        patch: { deployment: buildDeploymentPushFilter(branch, deploymentTrigger),
+                            ...(actionApproval === undefined ? {} : { actionApproval }) },
                     }, props.accountLifetime === undefined ? {} : { accountLifetime: props.accountLifetime }));
                     return;
                 }

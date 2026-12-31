@@ -1,7 +1,7 @@
 import { createActionExecuteFailureError, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { APPROVAL_REQUEST_CREATE_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { WorkflowWebhookPermissionChange } from '@happier-dev/protocol/actions/executor/workflowTriggerAccountHost';
 import { HOME_BROKER_PERMISSIONS_PATH_V1, HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1, BrokerPermissionEnrollmentSuccessV1Schema } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -94,7 +94,7 @@ export async function reconcileInstalledBrokerWebhookPermissions(
                     const branch = deploymentTrigger.branch;
                     const filter: Record<string, JsonValue> = branch ? { ref: branch.startsWith('refs/') ? branch : 'refs/heads/' + branch } : {};
                     return { ...account.pin, ...replaces, entries: [destination.entry],
-                        actionId: DEPLOYMENT_DEPLOY_ACTION_ID_V1,
+                        actionId: deployment.actionAsks?.includes(trigger.id) ? APPROVAL_REQUEST_CREATE_ACTION_ID_V1 : DEPLOYMENT_DEPLOY_ACTION_ID_V1,
                         event: { ...event, githubInstallationId: verifier.githubInstallationId, events: ['push'], filter },
                         target: destination.target };
                 }

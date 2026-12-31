@@ -17,7 +17,7 @@ import { PRIVATE_WEBHOOK_CREDENTIAL_PATH_V1, PRIVATE_WEBHOOK_VERIFICATION_PATH_V
     OperatorSlackWebhookVerificationV1Schema, PrivateWebhookVerificationV1Schema, createPrivateWebhookSigningInputV1, SignedPrivateWebhookCredentialV1Schema,
     BROKER_WEBHOOK_VERIFIER_AUTHENTICATION_MODE_V1, BrokerWebhookVerificationV1Schema, BrokerWebhookVerifierSettingsV1Schema,
     SharedGitHubWebhookVerificationV1Schema, type SharedGitHubWebhookVerifierReferenceV1,
-    type BrokerHostedPushAdmissionV1, type BrokerWebhookVerifierReferenceV1, type PrivateWebhookBrokerPin,
+    type BrokerHostedPushAdmissionV1, type BrokerHostedPushApprovalV1, type BrokerWebhookVerifierReferenceV1, type PrivateWebhookBrokerPin,
 } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
 
 import { readPluginWebhookSignedVerifierV1, verifyPluginWebhookEvidenceV1, type VerifiedPluginWebhookEventV1 } from '@/app/plugins/webhooks/verifiers/catalog';
@@ -63,7 +63,7 @@ export async function readSharedGitHubWebhookVerifierEntry(store: Pick<Store, 'r
 type SignedEvidence = NonNullable<ReturnType<typeof verifyPluginWebhookEvidenceV1>>;
 type EventDispatch = (reference: BrokerWebhookVerifierReferenceV1, permission: BrokerPermissionRefV1,
     event: VerifiedPluginWebhookEventV1, evidence: SignedEvidence, now: number) =>
-        Promise<BrokerEventWorkflowTriggerV1 | BrokerHostedPushAdmissionV1 | ActionExecuteFailure | void>;
+        Promise<BrokerEventWorkflowTriggerV1 | BrokerHostedPushAdmissionV1 | BrokerHostedPushApprovalV1 | ActionExecuteFailure | void>;
 
 async function dispatchBrokerWebhookEvent(
     reply: FastifyReply, dispatch: EventDispatch | undefined, reference: BrokerWebhookVerifierReferenceV1,
@@ -73,12 +73,14 @@ async function dispatchBrokerWebhookEvent(
     if (!dispatch) return reply.code(503).send(brokerUnavailable());
     const workflowTriggers: BrokerEventWorkflowTriggerV1[] = [];
     const hostedPush: BrokerHostedPushAdmissionV1[] = [];
+    const hostedPushApprovals: BrokerHostedPushApprovalV1[] = [];
     let retry: ActionExecuteFailure | undefined;
     if (event) {
         for (const permission of permissions) {
             const outcome = await dispatch(reference, permission, event, evidence, now).catch(brokerUncertain);
             if (!outcome) continue;
             if ('ok' in outcome) retry ??= outcome;
+            else if ('credentialDigest' in outcome) hostedPushApprovals.push(outcome);
             else if ('operationId' in outcome) hostedPush.push(outcome);
             else workflowTriggers.push(outcome);
         }
@@ -86,7 +88,8 @@ async function dispatchBrokerWebhookEvent(
     // A Home workflow delivery seals the complete trigger list. On retry it must still be able to publish that list.
     // Shared GitHub admissions are independently recorded by operation ID and can be returned on a partial failure.
     if (retry && hostedPush.length === 0) return reply.code(503).send(retry);
-    const result = { ok: true, ...evidence, workflowTriggers, ...(hostedPush.length > 0 ? { hostedPush } : {}) };
+    const result = { ok: true, ...evidence, workflowTriggers, ...(hostedPush.length > 0 ? { hostedPush } : {}),
+        ...(hostedPushApprovals.length > 0 ? { hostedPushApprovals } : {}) };
     return retry ? reply.code(503).send(result) : result;
 }
 

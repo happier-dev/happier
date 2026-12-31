@@ -150,6 +150,8 @@ export type SubjectTriggersSectionProps = Readonly<{
       addCheckRefusal?: string | null;
       addCheckDisabled?: boolean;
       pushSetup?: DeploymentPushSetupConfig;
+      /** Why Deploy on push can't be set up here, said on its entry to the person who could set it up. */
+      pushRefusal?: string | null;
       /** The page already says its subject is offline: starts it can't read then add no line and hold no Link place. */
       offlineStatedAbove?: boolean;
 }>;
@@ -260,7 +262,7 @@ export const SubjectTriggersSectionContent = React.memo(
     const { status } = read;
     const legacy = 'serverId' in props.subject || props.subject.kind === 'action' ? null : props.subject;
     const actionId = props.subject.kind === 'action' ? props.subject.actionId : null;
-    const starters = legacy ? SUBJECT_TRIGGER_STARTERS[legacy.kind] : props.pushSetup?.hosted ? HOSTED_PUSH_STARTERS : NO_STARTERS;
+    const starters = legacy ? SUBJECT_TRIGGER_STARTERS[legacy.kind] : props.pushSetup?.hosted || props.pushRefusal ? HOSTED_PUSH_STARTERS : NO_STARTERS;
     const persistentStarters = legacy ? SUBJECT_TRIGGER_PERSISTENT_STARTERS[legacy.kind] : starters;
     const addAnchor = React.useRef<View>(null);
     const attachAddAnchor = React.useCallback((node: View | null) => { addAnchor.current = node; }, []);
@@ -273,12 +275,12 @@ export const SubjectTriggersSectionContent = React.memo(
       setLinkOpenRef.current?.(next?.kind === 'link' && next.exactTurn === undefined);
     }, []);
     React.useEffect(() => () => setLinkOpenRef.current?.(false), []);
-    const { onAddCheck, addCheckRefusal } = props;
+    const { onAddCheck, addCheckRefusal, pushRefusal } = props;
     const starterAvailable = (starter: SubjectTriggerStarter) => {
       if (starter === 'addCheck') return Boolean(onAddCheck || addCheckRefusal);
       if (starter === 'scheduledJob') return props.deploymentEnvironment !== undefined;
       if (starter === 'folderWatch' || starter === 'healthFailed') return props.machineIsShared !== true;
-      return starter !== 'deployOnPush' || props.pushSetup !== undefined;
+      return starter !== 'deployOnPush' || props.pushSetup !== undefined || Boolean(pushRefusal);
     };
     const empty = rows.length === 0;
     const serverId = accountLifetime?.scope.serverId;
@@ -359,7 +361,7 @@ export const SubjectTriggersSectionContent = React.memo(
     }, [onAddCheck, openSentence, setOpening]);
     const renderStarter = (starter: SubjectTriggerStarter) => (
       <StarterRow key={starter} starter={starter} onOpen={openStarter}
-        refusal={starter === 'addCheck' ? addCheckRefusal ?? undefined : undefined}
+        refusal={(starter === 'addCheck' ? addCheckRefusal : starter === 'deployOnPush' ? pushRefusal : null) ?? undefined}
         disabled={starter === 'addCheck' && props.addCheckDisabled} />
     );
     // Nothing known yet: the section keeps its place with its header and two placeholder rows, so the

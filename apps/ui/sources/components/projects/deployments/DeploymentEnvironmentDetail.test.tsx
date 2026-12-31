@@ -7570,3 +7570,105 @@ it('passes the Environment overflow menu into PageHeader\'s canonical menu slot 
 });
 
 });
+
+const PUSH_REFUSALS = {
+  offered: null,
+  'another owner': 'ownEnvironment',
+  'another platform': 'vercel',
+  'a repository outside GitHub': 'github',
+  'an unconnected Vercel project': 'vercelGit',
+  'a Home without a GitHub App': 'homeGithubApp',
+  'a viewer who only deploys': null,
+} as const;
+
+it.each(Object.keys(PUSH_REFUSALS) as (keyof typeof PUSH_REFUSALS)[])(
+  'answers Deploy on push on an Environment without a controller (%s)',
+  async situation => {
+    const { t } = await import('@/text');
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const { installPortableAccountPluginReleaseForTest } = await import('@/dev/testkit/harness/portableAccountPlugin');
+    const { createDeploymentTargetsTestPlugin, DEPLOYMENT_TARGETS_TEST_EXECUTION } = await import('./deploymentPlatformTargetPlugin.testFixture');
+    const { DeploymentTargetLinkProviderContentV1Schema } = await import('@happier-dev/protocol/plugins/contributions/v2');
+    const { ProjectSourcesReadOutputV1Schema } = await import('@happier-dev/protocol/projects/sources/projectSourceV1');
+    const { AutomationDefinitionListResponseSchema } = await import('@happier-dev/protocol/automations/automationApiV3');
+    const { HOME_CHANNEL_APP_PLUGIN_IDS_V1 } = await import('@happier-dev/protocol/plugins/contributions/webhooks');
+    const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+    const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    const { SubjectTriggersSection } = await import('@/components/workflows/triggers/SubjectTriggersSection');
+    const anotherOwner = situation === 'another owner' || situation === 'a viewer who only deploys';
+    const manage = situation !== 'a viewer who only deploys';
+    scope.serverId = await restoreDeploymentPlatformFixtureHome('https://environment-navigation.test', 'srv_environment_navigation');
+    const features = createRootLayoutFeaturesResponse({ capabilities: {
+      serverIdentity: { serverIdentityId: 'srv_environment_navigation' },
+      plugins: { homeChannelApps: situation === 'a Home without a GitHub App' ? [] : [HOME_CHANNEL_APP_PLUGIN_IDS_V1.github] },
+    } });
+    for (const path of ['/v1/features', '/v1/features/authenticated']) homes.answer(scope.serverId, path, { body: features });
+    primeServerFeaturesSnapshot({ serverId: scope.serverId, snapshot: { status: 'ready', features } });
+    const context = await captureLazyActionAccountContext(scope.serverId);
+    const pluginId = situation === 'another platform' ? 'com.example.push-platform' : 'happier.deploy.vercel';
+    const authored = createDeploymentTargetsTestPlugin(pluginId);
+    const installed = await installPortableAccountPluginReleaseForTest({ manifest: authored.manifest,
+      activate: api => authored.activateAccount(api, DEPLOYMENT_TARGETS_TEST_EXECUTION.account),
+      accountLifetime: context.accountLifetime, publishProjection: true });
+    const contribution = { pluginId, localId: 'beta' };
+    const base = environmentDetailForHome();
+    const environment = { ...base.environment, id: 'hosted-push', controllerMachineId: null, runtimeTargetLinkId: 'hosted-push-link',
+      owner: anotherOwner ? { kind: 'team' as const, teamId: 'team-web' } : { kind: 'account' as const, accountId: scope.accountId },
+      capabilities: { ...base.environment.capabilities, manage } };
+    const targetLink = createDeploymentTargetLinkHeaderV1({ id: environment.runtimeTargetLinkId, environmentId: environment.id,
+      source: { kind: 'plugin', contribution }, targetKind: situation === 'another platform' ? 'beta' : 'vercel',
+      state: 'configured', activeDeploymentId: undefined, machines: [], members: [], machineId: undefined, installationId: undefined });
+    const content = DeploymentTargetLinkProviderContentV1Schema.parse({
+      credentialPrincipal: { kind: 'account', accountId: scope.accountId, purpose: { consumer: contribution, purpose: 'deploy.manage' },
+        target: { kind: 'hosted', hostedCredential: { resourceId: 'push-token', resourceRevision: 7 } } },
+      providerIdentity: { providerAccountId: 'vercel-account', providerResourceId: 'app', providerEnvironment: 'production' },
+      providerEnvironment: { kind: 'native', selection: { kind: 'production' } }, sourceMethod: 'gitIntegration',
+      preparedNative: { projectName: 'app', ...(situation === 'an unconnected Vercel project' ? {} : { gitSource: { type: 'github', repoId: '123' } }) },
+    });
+    const detail = environmentDetailForHome({ environment, targetLinks: [{ targetLink, content }],
+      content: { ...base.content, definition: { kind: 'repository', ref: 'main' } } });
+    // The Home names the Broker entry of the viewer's own credential only; a Team's page never carries one.
+    if (!anotherOwner) Object.assign(detail, { hostedBrokerEntry: {
+      accountCurrentness: createPlainAccountEncryptionCurrentnessFixture(),
+      entryMaterial: SavedSecretResourceMaterialV1Schema.parse({ resourceId: 'push-token', encryptionMode: 'plain',
+        storedContent: null, recipientEnvelope: null, entry: { ref: formatSavedSecretCatalogReferenceV1({ kind: 'shared_resource', id: 'push-token' }),
+          source: 'shared_resource', relationship: 'owner', name: 'Vercel', kind: 'token', revision: 7, materialStatus: 'preparing_encrypted_access',
+          capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } } }),
+    } });
+    const forge = situation === 'a repository outside GitHub' ? 'gitlab' as const : 'github' as const;
+    const sourceId = environment.projectSourceId;
+    homes.answer(scope.serverId, `GET /v1/projects/sources/${encodeURIComponent(sourceId)}`, {
+      body: ProjectSourcesReadOutputV1Schema.parse({ ok: true, canManage: true, source: { id: sourceId, revision: 1, name: 'My app',
+        owner: { kind: 'account', accountId: scope.accountId }, audience: [], createdByAccountId: scope.accountId,
+        repository: { provider: { id: forge, kind: forge, displayName: forge, baseUrl: `https://${forge}.com` },
+          repository: { nameWithOwner: 'owner/app' }, protocol: 'https' } } }) });
+    homes.answer(scope.serverId, 'POST /v3/automations/query', { body: AutomationDefinitionListResponseSchema.parse({
+      automations: [], attached: [], nextCursor: null, skippedNotSharedCount: 0 }) });
+    const { controller } = controllerFor({ detail, history: [] });
+    const screen = await renderScreen(<DeploymentEnvironmentDetail controller={controller} environmentId={environment.id}
+      demand={shown} accountId={scope.accountId} serverId={scope.serverId} phone={false} deploy={null}
+      review={noReview} onOpenReceipt={() => {}} lifetime={context.accountLifetime} />);
+    const starter = 'subject-triggers-starter:deployOnPush';
+    try {
+      if (situation === 'a viewer who only deploys') {
+        await waitForContent(screen, 'project-deployments.environment.serving.none');
+        expect(screen.findByTestId(starter)).toBeNull();
+        return;
+      }
+      const reason = PUSH_REFUSALS[situation];
+      await waitForContent(screen, starter);
+      await waitForHomeGovernance(() => expect(screen.findAll(node => node.props.testID === starter)[0]?.props.subtitle)
+        .toBe(reason === null ? t('workflows.triggers.guided.starterState') : reason === 'vercelGit'
+          ? t('projects.deployments.overviewStatus.pushNeeds.vercelGit', { repository: 'owner/app' })
+          : t(`projects.deployments.overviewStatus.pushNeeds.${reason}`)));
+      // A refused entry can't be opened, and the page hands the section no setup behind it.
+      expect(typeof screen.findAll(node => node.props.testID === starter)[0]?.props.onPress).toBe(reason === null ? 'function' : 'undefined');
+      expect(screen.findAllByType(SubjectTriggersSection)[0]?.props.pushSetup === undefined).toBe(reason !== null);
+    } finally {
+      await screen.unmount();
+      controller.retire();
+      await installed.dispose();
+      context.dispose();
+    }
+  },
+);

@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { GITHUB_EVENT_SETUP_ACTIONS_V1, GITHUB_MANAGED_PUSH_EVENT_LOCAL_ID_V1, GITLAB_DEPLOYMENT_PUSH_EVENT_REF_V1 } from '@happier-dev/protocol/automations/event-setup-result';
 import { GITLAB_CONNECTED_ACCOUNT_SERVICE } from '@happier-dev/plugin-sdk/connected-accounts';
+import { GITHUB_HOME_APP_INSTALL_PATH_V1 } from '@happier-dev/protocol/plugins/contributions/webhooks';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { t } from '@/text';
 import { WorkflowTriggerAddRequestV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
@@ -128,6 +129,34 @@ describe('Deploy on push consent', () => {
         expect(screen.getTextContent()).toContain(t('settingsApiTokens.grant.deployApproval.ask'));
         await screen.pressByTestIdAsync('deployment-push-approval:ask');
         expect(changeApproval).toHaveBeenCalledWith('ask');
+    });
+
+    it.each([
+        ['route_unavailable', () => t('projects.deployments.overviewStatus.pushNeeds.homeGithubApp')],
+        ['github_app_not_installed', () => t('projects.deployments.overviewStatus.pushNeeds.githubAppConnection',
+            { repository: 'acme/widgets', tab: t('settingsPlugins.eventAutomationComposer.githubHomeApp.tab') })],
+        ['github_administrator_evidence_unavailable', () => t('settingsPlugins.eventAutomationComposer.githubHomeApp.failure.other')],
+    ] as const)('closes the setup and says what the Home answered (%s)', async (code, sentence) => {
+        const { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+        const { resolveServerCredentialAccountScope, captureServerCredentialAccountScopeLifetime } = await import('@/sync/domains/scope/serverCredentialAccountScope');
+        const homes = createHomeGovernanceHarness();
+        installHomeGovernanceBoundaries(homes);
+        const serverId = await homes.addHome({ name: 'Push', serverUrl: 'https://push-refusal.test', accountId: 'account-owner',
+            serverIdentityId: 'srv_push_refusal', currentAccount: true });
+        homes.answer(serverId, `POST ${GITHUB_HOME_APP_INSTALL_PATH_V1}`, { status: 409, body: { error: code } });
+        const resolution = await resolveServerCredentialAccountScope(serverId);
+        if (resolution.kind !== 'bound') throw new Error('Expected the push Account scope');
+        const accountLifetime = captureServerCredentialAccountScopeLifetime(resolution);
+        const { DeploymentPushTriggerSetup } = await import('./DeploymentPushTriggerSetup');
+        const close = vi.fn();
+        await renderScreen(React.createElement(DeploymentPushTriggerSetup, {
+            config: { hosted: true, environment: config.environment, targetLinkId: 'runtime', repository: 'acme/widgets', repositoryId: '123' },
+            anchorRef: { current: null }, onRequestClose: close, accountLifetime,
+        }));
+
+        await waitForHomeGovernance(() => expect(Modal.alert).toHaveBeenCalledWith(
+            t('settingsPlugins.eventAutomationComposer.githubHomeApp.notConnected'), sentence()));
+        expect(close).toHaveBeenCalledOnce();
     });
 
     it('does not claim direct GitHub webhook delivery for an unconfirmed durablePush draft', async () => {

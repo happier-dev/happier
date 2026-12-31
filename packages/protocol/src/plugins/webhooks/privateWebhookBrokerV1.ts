@@ -85,6 +85,22 @@ export const BrokerHostedPushAdmissionV1Schema = lazyZodSchema(() => z.strictObj
 }));
 export type BrokerHostedPushAdmissionV1 = z.output<typeof BrokerHostedPushAdmissionV1Schema>;
 
+export const BrokerHostedPushApprovalV1Schema = lazyZodSchema(() => z.strictObject({
+    operationId: DeploymentIdentifierV1Schema,
+    accountId: DeploymentIdentifierV1Schema,
+    repositoryId: DeploymentIdentifierV1Schema,
+    endpointId: DeploymentIdentifierV1Schema,
+    trigger: BrokerEventWorkflowTriggerV1Schema,
+    environmentId: DeploymentIdentifierV1Schema,
+    targetLinkId: DeploymentIdentifierV1Schema,
+    targetArtifactId: DeploymentIdentifierV1Schema,
+    branch: ScmBranchSourceRefSchema,
+    commitSha: ScmCommitOidSchema,
+    credential: DeploymentHostedCredentialPinV1Schema,
+    credentialDigest: brokerDigestSchemaV1,
+}));
+export type BrokerHostedPushApprovalV1 = z.output<typeof BrokerHostedPushApprovalV1Schema>;
+
 export const BrokerHostedPushJobV1Schema = lazyZodSchema(() => z.strictObject({
     kind: z.literal('deployment.push'),
     operationId: DeploymentIdentifierV1Schema,
@@ -96,6 +112,7 @@ export type BrokerHostedPushJobV1 = z.output<typeof BrokerHostedPushJobV1Schema>
 export const BrokerWebhookEventResultV1Schema = lazyZodSchema(() => z.extend(BrokerWebhookVerificationResultV1Schema, {
     workflowTriggers: z.array(BrokerEventWorkflowTriggerV1Schema),
     hostedPush: z.optional(z.array(BrokerHostedPushAdmissionV1Schema)),
+    hostedPushApprovals: z.optional(z.array(BrokerHostedPushApprovalV1Schema)),
 }));
 
 export const PrivateWebhookBrokerPinSchema = z.strictObject({

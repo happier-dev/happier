@@ -21,6 +21,7 @@ import { readProjectSourcesCustodyInTx, resolveProjectSourceAudienceInTx, resolv
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { isServerFeatureEnabledForHome, readHomeEffectiveEnv } from '@/app/features/catalog/serverFeatureGate';
 import { admitHostedIngressEventInTx } from '@/app/plans/accountPlanEntitlement';
+import { readEnabledAutomationTriggerRefsInTx } from '@/app/automations/automationRunAdmissionService';
 import { disableDeploymentEnvironmentAutomationsInTx } from '@/app/automations/automationDeploymentEnvironment';
 import { getActivePrismaRuntime, getDbProviderFromEnv } from '@/storage/prisma';
 import { readArtifactAudienceForPublicationInTx } from '@/app/artifacts/artifactGrantStorageAdapter';
@@ -514,6 +515,14 @@ export async function createDeploymentInTx(tx: Tx, actorAccountId: string,
     // Retired associations still identify the exact retained native resources.
     if (!link || (prepared && link.revision !== prepared.expectedTargetLinkRevision)
         || link.deletedAt && !isRetainedTeardownTarget(operation, loaded.row, link)) return deploymentFailure('deployment_conflict');
+    if ('pushApproval' in input && input.pushApproval) {
+        const { trigger, credentialDigest, targetArtifactId } = input.pushApproval;
+        if (!press || link.contentArtifactId !== targetArtifactId || loaded.row.runtimeTargetLinkId !== link.id) return deploymentFailure('deployment_conflict');
+        if (press.entries.length !== 1 || press.entries[0]?.entryDigest !== credentialDigest) return deploymentFailure('deployment_conflict');
+        if (!(await readEnabledAutomationTriggerRefsInTx(tx, [{ accountId: actorAccountId, ...trigger }])).size) {
+            return deploymentFailure('deployment_conflict');
+        }
+    }
     const requiresBuilder = operation !== 'teardown' && isOwnServerDeploymentTarget(link);
     const buildMachineId = requiresBuilder ? loaded.row.buildMachineId : null;
     const accepted = executionBinding && !hosted ? await admitDeploymentAcceptedControllerInTx(tx, {

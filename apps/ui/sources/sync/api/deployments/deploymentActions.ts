@@ -391,7 +391,9 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
         const deliverListArtifacts = actionId === DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1 ? deliverInventoryArtifacts : undefined;
         const deliverGetArtifacts = actionId === DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1 ? deliverInventoryArtifacts : undefined;
         const deliverArtifacts = deliverListArtifacts ?? deliverGetArtifacts;
-        const { hostedReview, ...transportFields } = 'hostedReview' in input ? input : { ...input, hostedReview: undefined };
+        const { hostedReview: authoredHostedReview, ...transportFields } = 'hostedReview' in input ? input : { ...input, hostedReview: undefined };
+        let hostedReview = authoredHostedReview;
+        const pushApproval = hostedIntent && 'pushApproval' in hostedIntent ? hostedIntent.pushApproval : undefined;
         const nativePreview = actionId === DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1 && 'findPreview' in input
             && input.projection === 'findPreview' && input.machineId === undefined
             && context.authority === 'present_user' && account.credentialAuthorityKind === 'account';
@@ -406,6 +408,14 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
         if (usesSavedKey && custody?.kind === 'unbound') return failure('broker_signer_unavailable');
         const installedAuthority = { homeId: account.serverIdentityId, accountId: account.accountId, credentials: account.credentials,
             isCurrent: () => account.accountLifetime.isCurrent() && !context.signal?.aborted };
+        const approvedTarget = pushApproval && hostedIntent && hostedCredential
+            ? custody?.kind === 'bound' && context.authority === 'present_user' && context.presentUserApproval?.actionId === actionId
+                ? await readPushBrokerTarget(custody.broker, { ...hostedIntent, repositoryId: pushApproval.repositoryId }, context,
+                    { ...pushApproval, targetLinkId: hostedIntent.targetLinkId, credential: hostedCredential })
+                : failure('broker_signer_unavailable')
+            : undefined;
+        if (approvedTarget && !approvedTarget.ok) return approvedTarget;
+        if (approvedTarget) hostedReview = approvedTarget.review;
         const targetClaim = requestsBrokerEntry && 'hostedProvider' in input
             ? await signConfirmedTarget(input, custody?.kind === 'bound' ? custody.broker : null, installedAuthority) : null;
         const refuseUnconfirmedTarget = async (authority: InstalledBrokerJobAuthority) => {
@@ -492,20 +502,27 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
             body = actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1 ? DeploymentHostedDeployAdmissionInputV1Schema.parse(storageInput)
                 : DeploymentHostedRollbackAdmissionInputV1Schema.parse(storageInput);
         }
-        if (hostedIntent && hostedCredential && hostedReview && hostedBrokerEntry && usesSavedKey) {
+        if (hostedIntent && hostedCredential && hostedReview && (approvedTarget || hostedBrokerEntry) && usesSavedKey) {
             if (custody?.kind !== 'bound' || readInstalledBrokerClient() === null || account.credentialAuthorityKind !== 'account' || context.authority !== 'present_user') {
                 return failure('broker_signer_unavailable');
             }
-            const { accountCurrentness, entryMaterial } = hostedBrokerEntry;
-            if (!('encryptionMode' in entryMaterial) || entryMaterial.encryptionMode !== accountCurrentness.mode) return failure('broker_signer_unavailable');
-            const encryption = accountCurrentness.mode === 'e2ee'
-                ? await account.resolveAccountEncryption(context.signal, projectAccountEncryptionIdentity(accountCurrentness))
-                : undefined;
-            const entry = await openOwnedDeploymentSavedSecretBrokerEntry(account, hostedCredential, entryMaterial, context.signal, encryption);
+            const authority = approvedTarget?.authority ?? {
+                ...installedAuthority, encryptionMode: hostedBrokerEntry?.accountCurrentness.mode, signal: context.signal,
+            };
+            let entry = approvedTarget?.entry;
+            if (!approvedTarget && hostedBrokerEntry) {
+                const { accountCurrentness, entryMaterial } = hostedBrokerEntry;
+                if (!('encryptionMode' in entryMaterial) || entryMaterial.encryptionMode !== accountCurrentness.mode) return failure('broker_signer_unavailable');
+                const encryption = accountCurrentness.mode === 'e2ee'
+                    ? await account.resolveAccountEncryption(context.signal, projectAccountEncryptionIdentity(accountCurrentness))
+                    : undefined;
+                const opened = await openOwnedDeploymentSavedSecretBrokerEntry(account, hostedCredential, entryMaterial, context.signal, encryption);
+                if (!opened) return failure('broker_signer_unavailable');
+                entry = opened;
+                const unconfirmed = await refuseUnconfirmedTarget(authority);
+                if (unconfirmed) return unconfirmed;
+            }
             if (!entry) return failure('broker_signer_unavailable');
-            const authority = { ...installedAuthority, encryptionMode: accountCurrentness.mode, signal: context.signal };
-            const unconfirmed = await refuseUnconfirmedTarget(authority);
-            if (unconfirmed) return unconfirmed;
             const operationId = hostedIntent.requestKey ?? context.actionRequestId ?? randomUUID();
             const { environmentRevision, targetLinkRevision, claim, target, source, priorDeployment } = hostedReview;
             const common = { serverId: transportInput.serverId, environmentId: hostedIntent.environmentId,
@@ -733,7 +750,10 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
     async function readPushBrokerTarget(broker: VariablesBroker,
         { serverId, environmentId, repositoryId }: Readonly<{
             serverId: string; environmentId: string; repositoryId: string;
-        }>, context: ActionExecutorContext) {
+        }>, context: ActionExecutorContext, approved?: Readonly<{
+            targetLinkId: string; targetArtifactId: string; credentialDigest: string;
+            credential: { resourceId: string; resourceRevision: number };
+        }>) {
         const read = await storage(DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, { serverId, environmentId }, context);
         if (isDeploymentActionFailure(read)) return read;
         const current = DeploymentEnvironmentGetResultV1Schema.parse(read);
@@ -741,6 +761,9 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
         // The person is authoring a new permission for this Environment. Its active link
         // supplies the destination only after we verify that person's signed claim.
         const link = current.targetLinks.find(link => link.id === current.environment.runtimeTargetLinkId);
+        if (approved && (link?.id !== approved.targetLinkId || link?.contentArtifactId !== approved.targetArtifactId)) {
+            return failure('deployment_conflict');
+        }
         if (!link?.contentArtifactId) return failure('target_mismatch');
         const { environment } = current;
         if (environment.owner.kind !== 'account' || environment.owner.accountId !== account.accountId) return failure('deployment_access_denied');
@@ -748,9 +771,17 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
         if (!selection.ok) return selection;
         const proof = await verifyHostedBrokerTargetClaim(broker, environment.id, link.id, selection);
         if (!proof.ok) return proof;
-        const { claim, target, pin } = selection;
-        const held = await readHostedDeploymentSavedSecretCustody(account, pin, context.signal);
+        const { claim, target, targetLocalId, pin } = selection;
+        if (approved && (pin.resourceId !== approved.credential.resourceId || pin.resourceRevision !== approved.credential.resourceRevision)) {
+            return failure('broker_credential_replaced');
+        }
+        const held = await readHostedDeploymentSavedSecretCustody(account, pin, context.signal).catch(error => {
+            if (approved && parseActionExecuteFailure(error)?.errorCode === 'resource_changed') return null;
+            throw error;
+        });
+        if (!held) return failure('broker_credential_replaced');
         if (held.kind !== 'broker') return failure('broker_signer_unavailable');
+        if (approved && held.entry.entryDigest !== approved.credentialDigest) return failure('broker_credential_replaced');
         const repoAccess = claim.repositoryAccess;
         const gitSource = claim.preparedNative?.gitSource;
         if (repoAccess?.status !== 'ready' || repoAccess.repository.kind !== 'github'
@@ -762,10 +793,11 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
         if (!sameScmHostingRepositoryIdentity(readProjectSourceRepositoryIdentityV1(source.source.repository),
             normalizeScmHostingRepositoryIdentity(repoAccess.repository)))
             return failure('source_unavailable');
-        return { ok: true as const, entry: held.entry, target: projectNativeJsonValueForTransport({
-            target, environmentId, environmentRevision: current.environment.revision, targetLinkId: link.id,
-            targetLinkRevision: link.revision,
-            source: { id: source.source.id, revision: source.source.revision }, repositoryId, claim,
+        const review = { target, targetLocalId, environmentRevision: current.environment.revision,
+            targetLinkRevision: link.revision, claim, source: { id: source.source.id, revision: source.source.revision } };
+        return { ok: true as const, entry: held.entry, authority: proof.authority, review, target: projectNativeJsonValueForTransport({
+            target, environmentId, environmentRevision: review.environmentRevision, targetLinkId: link.id,
+            targetLinkRevision: review.targetLinkRevision, targetArtifactId: link.contentArtifactId, source: review.source, repositoryId, claim,
         }) };
     }
 
