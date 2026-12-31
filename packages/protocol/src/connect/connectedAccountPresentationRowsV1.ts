@@ -10,7 +10,7 @@ import { createStoredReadSchema } from '../json/storedReadSchema.js';
 
 import { buildQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '../plugins/contributionIdentity.js';
 import { sameQualifiedConnectedAccountRef } from './qualifiedConnectedAccountPersistence.js';
-import { readBuiltInLegacyConnectedServiceIdForQualifiedService } from './connectedServiceBindings.js';
+import { readStoredBuiltInLegacyConnectedServiceId } from './connectedServiceBindings.js';
 import { connectedServiceProfileKey } from './connectedServiceProfilePreferences.js';
 import { BackendTargetKeyV2Schema } from '../backends/targets/backendTargetRefV2.js';
 import { isAccountScopedBlobCiphertextForKind } from '../crypto/accountScopedCipherEnvelope.js';
@@ -99,7 +99,7 @@ export function sealConnectedAcknowledgementsContentV1(input: SealInput<Connecte
     return sealContent(input, CONNECTED_ACKNOWLEDGEMENTS_ACCOUNT_CIPHER_KIND_V1, ConnectedAcknowledgementsRecordV1Schema);
 }
 function serviceKeys(service: PluginContributionIdentityV1): readonly string[] {
-    const legacy = readBuiltInLegacyConnectedServiceIdForQualifiedService(service);
+    const legacy = readStoredBuiltInLegacyConnectedServiceId(service);
     return legacy ? [buildQualifiedPluginContributionKey(service), legacy] : [buildQualifiedPluginContributionKey(service)];
 }
 function objectRecord(value: unknown): value is Readonly<Record<string, unknown>> {

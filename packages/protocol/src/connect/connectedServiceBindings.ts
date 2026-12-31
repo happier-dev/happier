@@ -235,6 +235,20 @@ export const ConnectedServiceBindingsV1Schema = lazyZodSchema(() => z.strictObje
 export type ConnectedServiceBindingsV1 = z.infer<typeof ConnectedServiceBindingsV1Schema>;
 
 /**
+ * The scalar id under which 0.2 stored this service's records and settings.
+ * It includes ids that closed 0.2 peers never exchange, so use it to read
+ * stored data only; it admits no peer request.
+ */
+export function readStoredBuiltInLegacyConnectedServiceId(
+    service: Readonly<{ pluginId: string; localId: string }>,
+): BuiltInLegacyConnectedServiceId | null {
+    const stored = Object.entries(BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID)
+        .find(([, compatibility]) => compatibility.service.pluginId === service.pluginId
+            && compatibility.service.localId === service.localId);
+    return stored ? stored[0] as BuiltInLegacyConnectedServiceId : null;
+}
+
+/**
  * The exact released bundled scalar service id behind a qualified Connected
  * Account service identity, read from the sole generated built-in mapping
  * above. Novel external services have no scalar member and return `null` —
@@ -246,17 +260,8 @@ export type ConnectedServiceBindingsV1 = z.infer<typeof ConnectedServiceBindings
 export function readBuiltInLegacyConnectedServiceIdForQualifiedService(
     service: Readonly<{ pluginId: string; localId: string }>,
 ): ConnectedServiceId | null {
-    for (const legacyServiceId of ConnectedServiceIdSchema.options) {
-        const compatibility = BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID[legacyServiceId];
-        if (
-            compatibility
-            && compatibility.service.pluginId === service.pluginId
-            && compatibility.service.localId === service.localId
-        ) {
-            return legacyServiceId;
-        }
-    }
-    return null;
+    const peerServiceId = ConnectedServiceIdSchema.safeParse(readStoredBuiltInLegacyConnectedServiceId(service));
+    return peerServiceId.success ? peerServiceId.data : null;
 }
 
 export function readBuiltInLegacyConnectedAccountServiceKeyIngress(

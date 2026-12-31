@@ -20,6 +20,7 @@ import {
     type ConnectedServiceQuotaRecoveryCreditsV1,
     type ConnectedServiceQuotaSnapshotV1,
 } from './connectedServiceSchemas.js';
+import { readStoredBuiltInLegacyConnectedServiceId } from './connectedServiceBindings.js';
 import {
     ProviderAccountUsageSnapshotV1Schema,
     type ProviderAccountUsageSnapshotV1,
@@ -312,22 +313,10 @@ function findLegacyCompatibilityForRef(
     serviceId: BuiltInLegacyConnectedServiceId;
     compatibility: BuiltInLegacyConnectedAccountCompatibility;
 }> | null {
-    for (const [serviceId, compatibility] of Object.entries(
-        BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID,
-    ) as Array<[
-        BuiltInLegacyConnectedServiceId,
-        typeof BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID[
-            BuiltInLegacyConnectedServiceId
-        ],
-    ]>) {
-        if (
-            compatibility.service.pluginId === ref.service.pluginId
-            && compatibility.service.localId === ref.service.localId
-        ) {
-            return { serviceId, compatibility };
-        }
-    }
-    return null;
+    const serviceId = readStoredBuiltInLegacyConnectedServiceId(ref.service);
+    return serviceId
+        ? { serviceId, compatibility: BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID[serviceId] }
+        : null;
 }
 
 // Persisted predecessor ids include storage-only mappings that never belonged
@@ -345,6 +334,22 @@ const BuiltInLegacyStoredCredentialRecordV1Schema = z.lazy(() => {
 });
 
 type BuiltInLegacyStoredCredentialRecordV1 = z.infer<typeof BuiltInLegacyStoredCredentialRecordV1Schema>;
+
+/** Reads the plaintext record of a 0.2 credential row, bound to the service and profile that the row names. */
+export function parseBuiltInLegacyStoredCredentialRecordV1(params: Readonly<{
+    serviceId: string;
+    profileId: string;
+    plaintext: unknown;
+}>): BuiltInLegacyStoredCredentialRecordV1 {
+    const record = createStoredReadSchema(BuiltInLegacyStoredCredentialRecordV1Schema).safeParse(params.plaintext);
+    if (!record.success) {
+        throw new BuiltInLegacyConnectedServiceCompatibilityError('connected_service_credential_invalid');
+    }
+    if (record.data.serviceId !== params.serviceId || record.data.profileId !== params.profileId) {
+        throwLegacyAssertionMismatch();
+    }
+    return record.data;
+}
 
 function readNonEmptyValue(
     values: Readonly<Record<string, string>>,
