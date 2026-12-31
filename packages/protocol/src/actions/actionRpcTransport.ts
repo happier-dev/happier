@@ -3,7 +3,8 @@ import { z } from '../zodRuntimePolicy.js';
 import { PluginIdSchema } from '../plugins/pluginId.js';
 import { PluginContributionLocalIdSchema } from '../plugins/contributionIdentity.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
-import { DiscussionParticipantLaunchReservationV1Schema } from '../discussions/modelParticipantLaunch.js';
+import { DiscussionParticipantLaunchReservationV1Schema,
+  type DiscussionReservedParticipantLaunchV1 } from '../discussions/modelParticipantLaunch.js';
 import { ManagedWorkspaceAddressV2Schema } from '../workspaces/workspaceRefV1.js';
 
 import {
@@ -74,9 +75,12 @@ export function createTargetedActionRpcRequestV1(
   context: Readonly<{
     defaultSessionId?: string | null;
     pluginCaller?: TargetedActionRpcRequestV1['pluginCaller'];
-    reservedDiscussionParticipantLaunch?: TargetedActionRpcRequestV1['reservedDiscussionParticipantLaunch'];
+    /** The caller may hold the opened launch; only a sealed reservation crosses this request. */
+    reservedDiscussionParticipantLaunch?: TargetedActionRpcRequestV1['reservedDiscussionParticipantLaunch']
+      | DiscussionReservedParticipantLaunchV1;
   }> = {},
 ): TargetedActionRpcRequestV1 {
+  const launch = context.reservedDiscussionParticipantLaunch;
   return TargetedActionRpcRequestV1Schema.parse({
     v: 1,
     kind: 'targeted_action_rpc',
@@ -84,7 +88,6 @@ export function createTargetedActionRpcRequestV1(
     target,
     ...(context.defaultSessionId ? { defaultSessionId: context.defaultSessionId } : {}),
     ...(context.pluginCaller ? { pluginCaller: context.pluginCaller } : {}),
-    ...(context.reservedDiscussionParticipantLaunch
-      ? { reservedDiscussionParticipantLaunch: context.reservedDiscussionParticipantLaunch } : {}),
+    ...(launch && 'reserved' in launch ? { reservedDiscussionParticipantLaunch: launch } : {}),
   });
 }
