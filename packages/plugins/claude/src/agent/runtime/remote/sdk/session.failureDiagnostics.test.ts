@@ -160,7 +160,7 @@ describe('Claude SDK turn failure diagnostics', () => {
         const boundary = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service);
         const exec = createDetachedClaudeExec(sdk);
         const context = {
-            services: { exec, logger: boundary.logger, settings: boundary.settings, storage: boundary.storage },
+            services: { exec, logger: boundary.logger, settings: boundary.settings, storage: boundary.storage, interactions: {} },
             signal: new AbortController().signal,
             executionRun: { id: 'signed-out-run', services: {} },
         } as unknown as AgentExecutionRunRuntimeContextV1;
@@ -678,7 +678,7 @@ describe('Claude SDK turn failure diagnostics', () => {
                     session_id: 'native-claude-contract', result: text });
             });
             return runtime.sessions.open(request, {
-                services: { exec, logger: boundary.logger, settings: boundary.settings, storage: boundary.storage },
+                services: { exec, logger: boundary.logger, settings: boundary.settings, storage: boundary.storage, interactions: {} },
                 signal, scope: { kind: 'execution_run', executionRunId: request.runId },
                 executionRun: { id: request.runId, services: {} },
             } as AgentExecutionRunRuntimeContextV1);
@@ -727,7 +727,7 @@ describe('Claude SDK turn failure diagnostics', () => {
             materialization: { v: 1 as const, kind: 'spawnEnv' as const },
         } : undefined;
         const services = (exec: ReturnType<typeof createDetachedClaudeExec>) => ({
-            exec, logger: boundary.logger, settings: boundary.settings, storage: boundary.storage,
+            exec, logger: boundary.logger, settings: boundary.settings, storage: boundary.storage, interactions: {},
         });
         const sessionExec = createDetachedClaudeExec(createSdkExecFixture());
         const runExec = createDetachedClaudeExec(createSdkExecFixture());
@@ -813,7 +813,7 @@ describe('Claude SDK turn failure diagnostics', () => {
                     route === 'ultracode' ? { ultracode: { value: true, updatedAtMs: 1 } } : {},
             }),
         }, {
-            services: { exec, logger: boundary.logger, settings: boundary.settings, storage: boundary.storage },
+            services: { exec, logger: boundary.logger, settings: boundary.settings, storage: boundary.storage, interactions: {} },
             signal, scope: { kind: 'execution_run', executionRunId: runId }, executionRun: { id: runId, services: {} },
         } as unknown as AgentExecutionRunRuntimeContextV1);
         try {
@@ -850,7 +850,7 @@ describe('Claude SDK turn failure diagnostics', () => {
         const boundary = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service);
         const exec = createDetachedClaudeExec(sdk);
         const context = {
-            services: { exec, logger: boundary.logger, settings: boundary.settings, storage: boundary.storage },
+            services: { exec, logger: boundary.logger, settings: boundary.settings, storage: boundary.storage, interactions: {} },
             signal: new AbortController().signal,
             executionRun: { id: 'source-qualified-run', services: {} },
         } as unknown as AgentExecutionRunRuntimeContextV1;
