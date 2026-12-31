@@ -5,6 +5,7 @@ import type {
 } from '@happier-dev/protocol/voice/realtime/events';
 import type { BackendTargetRefV1 } from '@happier-dev/protocol/backends/targets/backendTargetRef';
 import { t } from '@/text';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import {
     voiceTranscriptProjector as projector,
@@ -63,15 +64,20 @@ export function appendVoiceConversationNoteText(params: Readonly<{
     backendTarget?: BackendTargetRefV1;
     localId?: string;
     createdAt?: number;
+    persist?: boolean;
 }>): ReturnType<typeof projector.projectNoteText> {
     return projector.projectNoteText(params);
 }
 
 export function appendVoiceServiceContinuationNotice(conversationSessionId: string, service: string): void {
-    appendVoiceConversationNoteText({
-        conversationSessionId,
-        text: t('voiceSurface.earlierConversationUnavailable', { service }),
-    });
+    fireAndForget(
+        Promise.resolve(appendVoiceConversationNoteText({
+            conversationSessionId,
+            text: t('voiceSurface.earlierConversationUnavailable', { service }),
+            persist: true,
+        })),
+        { tag: 'voice.transcript.continuation_notice.persist' },
+    );
 }
 
 export function projectCanonicalVoiceTranscriptEvent(params: Readonly<{

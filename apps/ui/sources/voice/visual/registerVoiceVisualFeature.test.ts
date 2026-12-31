@@ -762,9 +762,9 @@ it.runIf(packagePresent)('watches the held Computer region from live frames and 
         expect(watch.read(binding)).toBeNull();
         deliver(pixel(0, 0));
         deliver(pixel(0, 9));
-        expect(watch.read(binding)).toEqual({ kind: 'region', status: 'watching' });
+        expect(watch.read(binding)).toEqual({ kind: 'region', area: 'marked_region', status: 'watching' });
         deliver(pixel(9, 9));
-        expect(watch.read(binding)).toEqual({ kind: 'region', status: 'changed' });
+        expect(watch.read(binding)).toEqual({ kind: 'region', area: 'marked_region', status: 'changed' });
         expect(release).toHaveBeenCalledOnce();
         expect(frames).toHaveBeenCalledOnce();
 
@@ -787,12 +787,12 @@ it.runIf(packagePresent)('watches the held Computer region from live frames and 
         binding.marks.present(null);
         deliver(pixel(5, 0));
         // Live Watch reports the change and keeps watching against the changed picture.
-        expect(watch.read(binding)).toEqual({ kind: 'region', status: 'watching', changes: 1 });
+        expect(watch.read(binding)).toEqual({ kind: 'region', area: 'marked_region', status: 'watching', changes: 1 });
         expect(frames).toHaveBeenCalledTimes(2);
         deliver(pixel(5, 0));
-        expect(watch.read(binding)).toEqual({ kind: 'region', status: 'watching', changes: 1 });
+        expect(watch.read(binding)).toEqual({ kind: 'region', area: 'marked_region', status: 'watching', changes: 1 });
         feature.stopWatching(binding);
-        expect(watch.read(binding)).toEqual({ kind: 'region', status: 'stopped' });
+        expect(watch.read(binding)).toEqual({ kind: 'region', area: 'marked_region', status: 'stopped' });
         expect(release).toHaveBeenCalledTimes(2);
 
         binding.marks.present(picture);
@@ -832,7 +832,7 @@ it.runIf(packagePresent)('ends the watch on the shared picture with Stop sharing
         feature.stopSharing();
         expect(await started).toBe('tool_cancelled');
         // The person ended it, so there is no result to announce.
-        expect(feature.regionWatch.read(binding)).toEqual({ kind: 'region', status: 'stopped' });
+        expect(feature.regionWatch.read(binding)).toEqual({ kind: 'region', area: 'whole_picture', status: 'stopped' });
 
         await share();
         feature.runWatch.start('run', () => new Promise(() => {}));

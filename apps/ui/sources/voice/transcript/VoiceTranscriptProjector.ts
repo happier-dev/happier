@@ -707,19 +707,24 @@ export function createVoiceTranscriptProjector(deps: VoiceTranscriptProjectorDep
     };
 
     type NoteTextInput = Readonly<{ conversationSessionId: string; text: string; continuation?: VoiceContinuationProvenance;
-        backendTarget?: BackendTargetRefV1; localId?: string; createdAt?: number }>;
+        backendTarget?: BackendTargetRefV1; localId?: string; createdAt?: number; persist?: boolean }>;
     function projectNoteText(params: NoteTextInput & { continuation: VoiceContinuationProvenance }): Promise<NormalizedMessage>;
     function projectNoteText(params: NoteTextInput & { continuation?: undefined }): NormalizedMessage | null;
     function projectNoteText(params: NoteTextInput): NormalizedMessage | null | Promise<NormalizedMessage>;
     function projectNoteText(params: NoteTextInput) {
-        const message = projectTextMessage({ ...params, role: 'note' });
-        if (!params.continuation) return message;
+        const message = projectTextMessage({
+            ...params,
+            role: 'note',
+            ...(params.persist ? { persistBeforeProjection: true } : {}),
+        });
+        if (!params.continuation && !params.persist) return message;
         return (async () => {
             try {
                 const localId = message?.localId;
                 if (!message || !localId || !deps.persistFinal) throw new Error('voice_continuation_persist_unavailable');
                 await deps.persistFinal({ sessionId: params.conversationSessionId, localId, createdAt: message.createdAt,
-                    messageRole: 'agent', rawRecord: { ...buildRealtimeConversationRawRecord({ id: localId, role: 'assistant', text: 'Voice continued.',
+                    messageRole: 'agent', rawRecord: { ...buildRealtimeConversationRawRecord({ id: localId, role: 'assistant',
+                        text: params.continuation ? 'Voice continued.' : params.text,
                         backendTarget: params.backendTarget }), meta: message.meta } });
                 return message;
             } catch (error) {

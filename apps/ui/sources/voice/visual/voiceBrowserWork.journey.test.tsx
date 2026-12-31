@@ -1589,6 +1589,41 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         }
     });
 
+    it('takes control from the Voice card while the Browser pane is closed, and keeps Voice paused when refused', async () => {
+        const { work, controls, machine, page, site } = draft;
+        await draft.fill('#to', 'nora@example.test');
+        draft.closeTab();
+        const card = await renderScreen(<VoiceBrowserWorkCard onStop={() => {}} />);
+        const waitFor = (assertion: () => void) => act(async () => { await vi.waitFor(assertion); });
+        try {
+            await card.pressByTestIdAsync('voice-browser-work-take');
+            await waitFor(() => expect(work.read()).toMatchObject({ hold: 'taken' }));
+            expect(machine.getStatus(page)).toMatchObject({ controller: 'human' });
+            expect(controls).toEqual(['takeControl']);
+            expect(card.getTextContent()).toContain(t('browserPresence.youHaveControl'));
+
+            await card.pressByTestIdAsync('voice-browser-work-hand-back');
+            await waitFor(() => expect(work.read()).toMatchObject({ hold: null }));
+            expect(controls).toEqual(['takeControl', 'handBack']);
+
+            // A form that waited for the person's answer is read and asked again, also without an open pane.
+            await draft.askToSend();
+            await act(async () => { await work.takeOver(); });
+            await waitFor(() => expect(work.read()).toMatchObject({ phase: 'working', hold: 'taken' }));
+            await card.pressByTestIdAsync('voice-browser-work-hand-back');
+            await waitFor(() => expect(work.read()).toMatchObject({ phase: 'review', hold: null }));
+
+            site.yields = false;
+            await act(async () => { await work.takeOver(); });
+            await waitFor(() => expect(work.read()).toMatchObject({ hold: 'paused', messages: [expect.any(String)] }));
+            const reason = work.read()?.messages[0];
+            expect(reason).toBeTruthy();
+            expect(card.getTextContent()).toContain(reason!);
+        } finally {
+            await card.unmount();
+        }
+    });
+
     it('offers a tab of a stopped Session that opens while the person looks at the empty list', async () => {
         const { Modal } = await import('@/modal');
         const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');

@@ -146,7 +146,11 @@ export function createVoiceBrowserWork(host: Readonly<{
     };
     const patch = (change: Partial<VoiceBrowserWorkState>) => { if (state) publish({ ...state, ...change }); };
     const readController = () => current && host.readController(current.selection);
-    const humanHasControl = () => readController()?.controller === 'human';
+    // A closed tab has no view to read; the hold its taking of control left says it then.
+    const humanHasControl = () => {
+        const controller = readController();
+        return controller ? controller.controller === 'human' : state?.hold === 'taken';
+    };
     const openGate = (proceed: boolean) => {
         gate?.open(proceed);
         gate = null;
@@ -215,7 +219,7 @@ export function createVoiceBrowserWork(host: Readonly<{
         }
         if (!continues) current = { selection };
         publish({ steps: continues ? state!.steps : [], phase: 'working',
-            hold: humanHasControl() ? 'taken' : null, review: null, messages: [] });
+            hold: readController()?.controller === 'human' ? 'taken' : null, review: null, messages: [] });
         if (!continues) host.present();
     }
 
@@ -474,15 +478,22 @@ export function createVoiceBrowserWork(host: Readonly<{
                 return;
             }
             openGate(false);
-            patch({ hold: humanHasControl() ? 'taken' : null });
+            patch({ hold: 'taken' });
         },
         async handBack() {
             const held = current;
             if (!held || !humanHasControl()) return;
             const result = await host.control('handBack', held.selection);
             if (current !== held) return;
-            if (!result.ok) patch({ messages: describeFailure(result) });
-            else await recovery;
+            if (!result.ok) {
+                patch({ messages: describeFailure(result) });
+                return;
+            }
+            if (!readController() && state?.hold === 'taken') {
+                if (state.phase === 'working') resumeBrowserWork();
+                else patch({ hold: null });
+            }
+            await recovery;
         },
         async decide(reviewId, decision, by, shownForm) {
             const next = submit;

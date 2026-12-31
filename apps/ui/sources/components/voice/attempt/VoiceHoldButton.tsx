@@ -38,6 +38,7 @@ export function VoiceHoldControl({ beginHoldToTalk, isActivelyFocused, onHoldCha
     const heldInput = React.useRef<VoiceHeldInput | null>(null);
     const secondaryGesture = React.useRef(false);
     const moved = React.useRef(false);
+    const mouse = React.useRef<Readonly<{ id: number; mark: HTMLElement; place: DOMRect }> | null>(null);
     const cancel = React.useCallback(() => {
         moved.current = true;
         const held = heldInput.current;
@@ -57,7 +58,10 @@ export function VoiceHoldControl({ beginHoldToTalk, isActivelyFocused, onHoldCha
         secondaryGesture.current = true;
         if (moved.current || heldInput.current || isActivelyFocused === false) return;
         heldInput.current = beginHoldToTalk?.() ?? null;
-        if (heldInput.current) onHoldChange?.(true);
+        if (!heldInput.current) return;
+        // The call's own words change beside the mark and may move it. The hold stays with the place that was pressed.
+        mouse.current?.mark.setPointerCapture(mouse.current.id);
+        onHoldChange?.(true);
     }, [beginHoldToTalk, isActivelyFocused, onHoldChange]);
     // A held key repeats: that is the keyboard's press and hold. A single key press stays the ordinary press.
     const onKeyDown = React.useCallback((key: string, event: unknown) => {
@@ -91,9 +95,19 @@ export function VoiceHoldControl({ beginHoldToTalk, isActivelyFocused, onHoldCha
     return (
         <View testID={`${testID}-gesture`} onTouchEnd={release} onTouchCancel={cancel}
             onPointerUp={release} onPointerCancel={cancel} onPointerLeave={cancel}
-            {...(Platform.OS === 'web' ? { onKeyUp: (event: Readonly<{ key?: string; nativeEvent?: Readonly<{ key?: string }> }>) => {
-                if (isActivationKey(event.key ?? event.nativeEvent?.key)) release();
-            } } : null)}>
+            {...(Platform.OS === 'web' ? {
+                onPointerDown: ({ nativeEvent, currentTarget }: React.PointerEvent<HTMLElement>) => {
+                    mouse.current = nativeEvent.pointerType === 'mouse'
+                        ? { id: nativeEvent.pointerId, mark: currentTarget, place: currentTarget.getBoundingClientRect() } : null;
+                },
+                onPointerMove: ({ nativeEvent: { clientX: x, clientY: y } }: React.PointerEvent<HTMLElement>) => {
+                    const place = mouse.current?.place;
+                    if (heldInput.current && place && (x < place.left || x > place.right || y < place.top || y > place.bottom)) cancel();
+                },
+                onKeyUp: (event: Readonly<{ key?: string; nativeEvent?: Readonly<{ key?: string }> }>) => {
+                    if (isActivationKey(event.key ?? event.nativeEvent?.key)) release();
+                },
+            } as object : null)}>
             {control}
         </View>
     );
