@@ -606,6 +606,7 @@ it.each([
     { mode: 'e2ee', registration: 'delayed' },
     { mode: 'plain', registration: 'never' },
     { mode: 'plain', registration: 'refused' },
+    { mode: 'plain', registration: 'outcome_unknown' },
 ] as const)('settles the original App Send on a recorded Full replacement ($mode, publisher $registration)', async ({ mode, registration }) => {
     const { Encryption } = await import('@/sync/encryption/encryption');
     const { captureLazyActionAccountContext } = await import('./actionAccountContext');
@@ -662,6 +663,9 @@ it.each([
         serverUrl: origin, serverIdentityId: homeId, accountId: account.id, tokenEpoch: account.tokenEpoch,
         machineId: successor.id, installationId: successor.installationId!, actionId: 'session.message.send', requesterInvocation: 'optional',
         ...(encryption ? { encryption } : {}),
+        failure: () => registration === 'outcome_unknown'
+            ? { errorCode: 'action_outcome_unknown', error: 'action_outcome_unknown' }
+            : null,
         async execute(raw) {
             effects.push('input');
             const input = SessionSendMessageInputSchema.parse(raw);
@@ -826,6 +830,11 @@ it.each([
             }]);
             expect(storage.getState().sessions[session.id]?.resumingAt).toBeNull();
             releaseStoppedRead.resolve();
+            if (registration === 'outcome_unknown') {
+                await expect(originalSend).resolves.toMatchObject({ status: 'alreadyAccepted', localId: originalLocalId });
+                expect(await db.sessionPendingMessage.count({ where: { sessionId: session.id, localId: originalLocalId } })).toBe(1);
+                return;
+            }
             expect.soft(await originalSend).toMatchObject({ status: 'accepted', localId: originalLocalId });
             expect.soft(boundaryErrors).toEqual([]);
             expect.soft(effects).toEqual(['resume', 'input']);

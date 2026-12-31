@@ -675,6 +675,18 @@ export function createSessionMessageDelivery(params: Readonly<{
           } } };
         }
       }
+      if (receiptLost && localId && canWaitAtHome && !isApprovalResult && !requiresReplyCustody
+        && !isRecipient && 'message' in input) {
+        // A computer may have stored this exact input before its Action receipt was lost.
+        // Reuse Home's pending road with the same local ID so either case settles once.
+        const waiting = await waitWithFiles(machineId, asksForStart ? true : undefined, files);
+        if (!('status' in waiting) || waiting.status !== 'outcomeUnknown') return waiting;
+        const arrival = await readConflictingSessionMessageArrival({ scope: account.accountLifetime.scope, sessionId, localId,
+          message: input.message, includeRetainedInput: true, isCurrent: account.accountLifetime.isCurrent }).catch(() => undefined);
+        account.assertCurrent();
+        throwIfAborted(signal);
+        return arrival === 'arrived' ? { status: 'alreadyAccepted' as const, localId } : waiting;
+      }
       const queued = failure.success ? await queueIfAway(failure.data.errorCode) : null;
       if (queued) return queued;
       if (failure.success && waitsAfterRefusal(failure.data)) return await waitWithFiles(machineId, asksForStart ? true : undefined, files);

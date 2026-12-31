@@ -175,11 +175,12 @@ export async function readConflictingSessionMessageArrival(
         message: string;
         expectedHomePictureUploadIds?: readonly string[];
         requireDelivered?: boolean;
+        includeRetainedInput?: boolean;
     }>,
 ): Promise<'arrived' | 'absent' | 'different'> {
     return withSourceTranscript(source, async context => {
         const includesPictures = expectedHomePictureUploadIds !== undefined;
-        const row = await readSourceRow(context, source.sessionId, source.localId, includesPictures);
+        const row = await readSourceRow(context, source.sessionId, source.localId, includesPictures || source.includeRetainedInput === true);
         const raw = row?.raw;
         if (!row || raw?.role !== 'user' || raw.content.type !== 'text') return 'absent';
         if (raw.content.text !== message) return 'different';
