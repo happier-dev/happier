@@ -2036,3 +2036,26 @@ describe('updateSessionMetadataTupleWithRetry', () => {
     expect(refresh).not.toHaveBeenCalled();
   });
 });
+
+it.each(['plain', 'e2ee'] as const)('converts a released Voice Session after its run was cleared (%s)', async mode => {
+  const migrate = updateSessionMetadataTupleWithRetry({
+    initialSnapshot: legacyOwnerSnapshot({
+      metadata: { path: '/repo', voiceAgentRunV1: null },
+      metadataVersion: 1, metadataCiphertext: 'legacy-metadata',
+      agentStateVersion: 1, agentStateCiphertext: 'legacy-agent-state',
+    }),
+    mutation: { kind: 'ownerMigration' },
+    crypto: mode === 'plain' ? cryptoAdapter() : {
+      encryptPayload: displayCryptoAdapter().encryptPayload,
+      encodeOwnerMetadata: displayCryptoAdapter().encodeOwnerMetadata,
+    },
+    commit: async () => ({ result: 'success', metadataVersion: 2, agentStateVersion: 1 }),
+    ownerMigrationCurrentness: mode === 'plain'
+      ? { expectedAccountEncryptionMode: 'plain', expectedAccountContentPublicKeyFingerprint: null }
+      : displayOwnerCurrentness,
+  });
+
+  const { value } = await migrate;
+  expect(value.metadata).toMatchObject({ path: '/repo' });
+  expect(value.metadata).not.toHaveProperty('voiceAgentRunV1');
+});

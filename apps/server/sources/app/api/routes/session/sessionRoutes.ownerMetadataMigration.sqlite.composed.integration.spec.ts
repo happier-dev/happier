@@ -258,7 +258,10 @@ describe("session owner metadata migration route (SQLite integration)", () => {
         await expect(db.accountChange.count({ where: { accountId: owner.id } })).resolves.toBe(changesBefore);
     });
 
-    it("atomically migrates the exact plain layout-zero tuple to canonical layout one", async () => {
+    it.each([
+        { label: 'empty', legacyMetadata: LEGACY_METADATA },
+        { label: 'cleared Voice run', legacyMetadata: JSON.stringify({ voiceAgentRunV1: null }) },
+    ])("atomically migrates the exact plain layout-zero tuple with $label metadata", async ({ legacyMetadata }) => {
         const owner = await db.account.create({
             data: {
                 publicKey: null,
@@ -272,7 +275,7 @@ describe("session owner metadata migration route (SQLite integration)", () => {
                 tag: `legacy-frozen-${Math.random()}`,
                 encryptionMode: "plain",
                 metadataLayoutVersion: 0,
-                metadata: LEGACY_METADATA,
+                metadata: legacyMetadata,
                 metadataVersion: 4,
                 ownerMetadata: null,
                 agentState: LEGACY_AGENT_STATE,
@@ -295,7 +298,7 @@ describe("session owner metadata migration route (SQLite integration)", () => {
                         metadataLayoutVersion: 0,
                         metadata: {
                             version: 4,
-                            ciphertext: LEGACY_METADATA,
+                            ciphertext: legacyMetadata,
                         },
                         ownerMetadata: null,
                         agentState: {

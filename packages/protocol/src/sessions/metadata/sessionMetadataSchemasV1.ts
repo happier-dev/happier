@@ -2853,7 +2853,10 @@ export function createSessionOwnerMetadataV1(params: Readonly<{
       };
     }
   }
-  if (metadata.voiceAgentRunV1 !== undefined) {
+  if (storedRead && metadata.voiceAgentRunV1 === null) {
+    // Released clients cleared retired Voice runs with a stored null.
+    delete systemInput.voiceAgentRunV1;
+  } else if (metadata.voiceAgentRunV1 !== undefined) {
     const voiceAgentRun = readRecord(metadata.voiceAgentRunV1);
     if (!voiceAgentRun || Object.keys(voiceAgentRun).some(
       (key) => key !== 'streamId' && !Object.hasOwn(SessionOwnerVoiceAgentRunV1Schema.shape, key),
