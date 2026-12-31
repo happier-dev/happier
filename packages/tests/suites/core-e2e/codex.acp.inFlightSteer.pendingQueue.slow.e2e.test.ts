@@ -1,309 +1,207 @@
-import { afterEach, describe, expect, it } from 'vitest';
-import { randomBytes, randomUUID } from 'node:crypto';
-import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
-import { delimiter, join, resolve } from 'node:path';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { expect, it } from 'vitest';
+import * as personActionClient from '@happier-tests/ui-action-client';
+import { resolveAgentCliOverrideEnvKey } from '@happier-dev/cli-common/agents/resolution';
+import { buildSessionMessagesPath, SessionMessagesPageV1Schema } from '@happier-dev/protocol';
+import { SessionTurnsProjectionV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 
-import { createRunDirs } from '../../src/testkit/runDir';
-import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
-import { createTestAuth } from '../../src/testkit/auth';
-import { createSessionWithCiphertexts, fetchMessagesSince, fetchSessionV2 } from '../../src/testkit/sessions';
-import { repoRootDir } from '../../src/testkit/paths';
-import { spawnLoggedProcess, type SpawnedProcess } from '../../src/testkit/process/spawnProcess';
-import { encryptLegacyBase64, decryptLegacyBase64 } from '../../src/testkit/messageCrypto';
-import { waitFor } from '../../src/testkit/timing';
-import { writeTestManifestForServer } from '../../src/testkit/manifestForServer';
-import { writeCliSessionAttachFile } from '../../src/testkit/cliAttachFile';
-import { seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
+import { writeExecutableShim } from '../../../../apps/cli/src/testkit/fs/executableShim';
+import { daemonControlPostJson } from '../../src/testkit/daemon/controlServerClient';
+import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
 import { fetchJson } from '../../src/testkit/http';
-import { enqueuePendingQueueV2 } from '../../src/testkit/pendingQueueV2';
-import { resolveCliTestLaunchSpec } from '../../src/testkit/process/cliLaunchSpec';
-import { ensureCliSharedDepsBuilt } from '../../src/testkit/process/cliDist';
+import { listPendingQueueV2 } from '../../src/testkit/pendingQueueV2';
+import { createRunDirs } from '../../src/testkit/runDir';
+import { waitForApi } from '../../src/testkit/timing';
 
-import { resolveAcpSdkTestRuntime } from "../../src/testkit/providers/acpSdkTestRuntime";
+const run = createRunDirs({ runLabel: 'codex-acp-pending-queue' });
 
-const run = createRunDirs({ runLabel: 'core' });
+async function writeCodexAcpPeer(directory: string) {
+  await mkdir(directory, { recursive: true });
+  const script = join(directory, 'codex-acp-peer.mjs');
+  const log = join(directory, 'events.jsonl');
+  const release = join(directory, 'release');
+  await writeFile(release, '');
+  await writeFile(script, String.raw`
+import { randomUUID } from 'node:crypto';
+import { appendFileSync, watch } from 'node:fs';
+import { createInterface } from 'node:readline';
 
-describe('core e2e: Codex ACP in-flight steer (mid-turn)', () => {
-  let server: StartedServer | null = null;
-
-  afterEach(async () => {
-    await server?.stop();
-    server = null;
-  });
-
-  it('steers a second user message into the same in-flight turn (no abort)', async () => {
-    const testDir = run.testDir('codex-acp-in-flight-steer-pending-queue');
-    const startedAt = new Date().toISOString();
-
-    server = await startServerLight({ testDir });
-    const serverBaseUrl = server.baseUrl;
-    const auth = await createTestAuth(serverBaseUrl);
-
-    const cliHome = resolve(join(testDir, 'cli-home'));
-    const workspaceDir = resolve(join(testDir, 'workspace'));
-    await mkdir(cliHome, { recursive: true });
-    await mkdir(workspaceDir, { recursive: true });
-
-    const secret = Uint8Array.from(randomBytes(32));
-    await seedCliAuthForTestAccount({ cliHome, serverUrl: serverBaseUrl, auth, mode: 'legacy' });
-
-    const metadataCiphertextBase64 = encryptLegacyBase64(
-      {
-        path: workspaceDir,
-        host: 'e2e',
-        name: 'codex-acp-in-flight-steer-pending-queue',
-        createdAt: Date.now(),
-        permissionMode: 'default',
-        permissionModeUpdatedAt: 1000,
-      },
-      secret,
-    );
-
-    const { sessionId } = await createSessionWithCiphertexts({
-      baseUrl: serverBaseUrl,
-      token: auth.token,
-      tag: `e2e-codex-acp-steer-${randomUUID()}`,
-      metadataCiphertextBase64,
-      agentStateCiphertextBase64: null,
-    });
-
-    const attachFile = await writeCliSessionAttachFile({ cliHome, sessionId, secret });
-
-    const { sdkEntry, agentAppAdapterEntry } = resolveAcpSdkTestRuntime(repoRootDir());
-    const fakeBinDir = resolve(join(testDir, 'fake-bin'));
-    await mkdir(fakeBinDir, { recursive: true });
-
-    const fakeAgentPath = resolve(join(fakeBinDir, 'codex-acp'));
-    const promptLogPath = resolve(join(testDir, 'prompt-log.jsonl'));
-    await writeFile(
-      fakeAgentPath,
-      `#!/usr/bin/env node
-import { Readable, Writable } from "node:stream";
-import { appendFileSync } from "node:fs";
-import { randomUUID } from "node:crypto";
-import { pathToFileURL } from "node:url";
-
-const sdkEntry = process.env.HAPPIER_E2E_ACP_SDK_ENTRY;
-if (!sdkEntry) throw new Error("Missing HAPPIER_E2E_ACP_SDK_ENTRY");
-const acp = await import(pathToFileURL(sdkEntry).href);
-const adapterEntry = process.env.HAPPIER_E2E_ACP_AGENT_APP_ADAPTER_ENTRY ?? ${JSON.stringify(agentAppAdapterEntry)};
-if (!adapterEntry) throw new Error("Missing HAPPIER_E2E_ACP_AGENT_APP_ADAPTER_ENTRY");
-const { connectAcpTestAgentApp } = await import(pathToFileURL(adapterEntry).href);
-
-const promptLogPath = process.env.HAPPIER_E2E_PROMPT_LOG;
-let primary = "";
-let steer = "";
-let promptCount = 0;
-
-function log(obj) {
-  if (!promptLogPath) return;
-  try { appendFileSync(promptLogPath, JSON.stringify({ at: Date.now(), ...obj }) + "\\n", "utf8"); } catch {}
+if (process.argv.includes('--version')) {
+  console.log('0.16.0');
+  process.exit(0);
 }
-
-class FakeAgent {
-  connection;
-  constructor(connection) { this.connection = connection; }
-  async initialize() { return { protocolVersion: acp.PROTOCOL_VERSION, agentCapabilities: { loadSession: false } }; }
-  async authenticate() { return {}; }
-  async newSession() { return { sessionId: randomUUID() }; }
-  async prompt(params) {
-    const blocks = params?.prompt;
-    const text = Array.isArray(blocks) && blocks[0] && typeof blocks[0].text === "string" ? blocks[0].text : "";
-    if (promptCount === 0) {
-      primary = text;
-      // Mark the primary prompt as in-flight immediately so concurrent prompt requests are treated as steer input.
-      // (ACP steer uses the same session/prompt method; the agent must interpret re-entrant prompts as steer.)
-      promptCount = 1;
-      log({ kind: "primary_prompt_received", text });
-      // Keep this prompt request in-flight so a steer prompt can arrive concurrently.
-      // Wait for the steer message (best-effort) before emitting output so the transcript proves steering.
-      const maxMsRaw = Number(process.env.HAPPIER_E2E_PRIMARY_MAX_MS || "8000");
-      const maxMs = Number.isFinite(maxMsRaw) ? maxMsRaw : 8000;
-      const startedAt = Date.now();
-      while (!steer && Date.now() - startedAt < maxMs) {
-        await new Promise((r) => setTimeout(r, 25));
-      }
-      if (!steer) log({ kind: "primary_prompt_timeout_waiting_for_steer" });
-      const primaryContainsHello = primary.includes("hello");
-      await this.connection.sessionUpdate({
-        sessionId: params.sessionId,
-        update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "primaryContainsHello=" + primaryContainsHello + "; steer=" + steer } },
-      });
-      return { stopReason: "end_turn" };
-    }
-    // Treat subsequent prompts as "steer" messages.
-    steer = text;
-    log({ kind: "steer_prompt_received", text });
-    return { stopReason: "end_turn" };
+const record = event => appendFileSync(${JSON.stringify(log)}, JSON.stringify(event) + '\n');
+const send = message => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n');
+let active;
+createInterface({ input: process.stdin }).on('line', async line => {
+  const { id, method, params } = JSON.parse(line);
+  const reply = result => send({ id, result });
+  if (method === 'initialize') {
+    return reply({ protocolVersion: 1, agentCapabilities: { loadSession: true },
+      authMethods: [{ id: 'openai-api-key', name: 'OpenAI API key' }] });
   }
-  async cancel() {}
+  if (method === 'session/new') return reply({ sessionId: randomUUID() });
+  if (method === 'session/cancel') {
+    active?.resolve('cancelled');
+    return;
+  }
+  if (method === 'session/prompt') {
+    const text = params.prompt.map(block => block.text ?? '').join('\n');
+    const wasActive = active !== undefined;
+    record({ kind: wasActive ? 'concurrent' : 'prompt', text });
+    // The real ACP peer leaves a concurrent prompt without its own reply.
+    if (wasActive) return;
+    let stopReason = 'end_turn';
+    if (text.includes('HOLD_FOR_FINISH') || text.includes('HOLD_FOR_STOP')) {
+      active = Promise.withResolvers();
+      const watcher = text.includes('HOLD_FOR_FINISH')
+        ? watch(${JSON.stringify(release)}, () => active.resolve('end_turn'))
+        : undefined;
+      try {
+        send({ method: 'session/update', params: { sessionId: params.sessionId,
+          update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Started held turn.' } } } });
+        stopReason = await active.promise;
+      } finally {
+        watcher?.close();
+        active = undefined;
+      }
+    } else {
+      send({ method: 'session/update', params: { sessionId: params.sessionId,
+        update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Finished.' } } } });
+    }
+    record({ kind: stopReason, text });
+    return reply({ stopReason });
+  }
+  if (id !== undefined) reply({});
+}).on('close', () => process.exit(0));
+`);
+  const windows = process.platform === 'win32';
+  return {
+    path: await writeExecutableShim({ dir: directory, fileName: windows ? 'codex-acp.cmd' : 'codex-acp', contents: windows
+      ? `@"${process.execPath}" "${script}" %*\r\n`
+      : `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n` }),
+    finishTurn: () => writeFile(release, 'finish'),
+    trace: async (): Promise<{ kind: string; text: string }[]> =>
+      (await readFile(log, 'utf8').catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return '';
+        throw error;
+      })).split('\n').filter(Boolean).map(line => JSON.parse(line)),
+  };
 }
 
-const stream = acp.ndJsonStream(Writable.toWeb(process.stdout), Readable.toWeb(process.stdin));
-const connection = connectAcpTestAgentApp({ acp, stream, createAgent: (client) => new FakeAgent(client) });
-await connection.closed;
-`,
-      'utf8',
-    );
-    await chmod(fakeAgentPath, 0o755);
-
-    writeTestManifestForServer({
-      testDir,
-      server,
-      startedAt,
-      runId: run.runId,
-      testName: 'codex-acp-in-flight-steer-pending-queue',
-      sessionIds: [sessionId],
-      env: {},
-    });
-
-    const cliEnv: NodeJS.ProcessEnv = {
-      ...process.env,
-      CI: '1',
-      HAPPIER_SESSION_AUTOSTART_DAEMON: '0',
-      HAPPIER_VARIANT: 'dev',
-      HAPPIER_CODEX_BACKEND_MODE: 'acp',
-      HAPPIER_HOME_DIR: cliHome,
-      HAPPIER_SERVER_URL: serverBaseUrl,
-      HAPPIER_WEBAPP_URL: serverBaseUrl,
-      HAPPIER_SESSION_ATTACH_FILE: attachFile,
-      HAPPIER_E2E_PROVIDERS: '1',
-      HAPPIER_EXPERIMENTAL_CODEX_ACP: '1',
-      // Prefer PATH stub to avoid relying on npx / installs.
-      HAPPIER_CODEX_ACP_BIN: fakeAgentPath,
-      HAPPIER_E2E_ACP_SDK_ENTRY: sdkEntry,
-      HAPPIER_E2E_ACP_AGENT_APP_ADAPTER_ENTRY: agentAppAdapterEntry,
-      HAPPIER_E2E_PROMPT_LOG: promptLogPath,
-      HAPPIER_E2E_PRIMARY_MAX_MS: '8000',
-      HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
-      PATH: `${fakeBinDir}${delimiter}${process.env.PATH ?? ''}`,
+it('Codex ACP keeps input in Pending until the turn finishes or the person presses Send now (interrupt)', async () => {
+  const testDir = run.testDir('codex-acp-queue-and-interrupt');
+  const peer = await writeCodexAcpPeer(join(testDir, 'peer'));
+  const home = await startProjectDaemonFixture({
+    testDir, dbProvider: 'sqlite', daemonAuthentication: 'existing-terminal', personActionSurface: 'coreAction',
+    personActionClient,
+    serverEnv: { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'plain' },
+  });
+  try {
+    const person = await home.createAccount('person', { encryptionMode: 'plain' });
+    const peerEnv = {
+      HAPPIER_CODEX_ACP_BIN: peer.path,
+      [resolveAgentCliOverrideEnvKey('codex')]: peer.path,
+      OPENAI_API_KEY: 'test-fixture',
     };
-
-    await ensureCliSharedDepsBuilt({ testDir, env: cliEnv });
-
-    const cliLaunchSpec = await resolveCliTestLaunchSpec(
-      { testDir, env: cliEnv },
-      { snapshotDir: resolve(join(testDir, 'cli-dist')), preferSourceEntrypoint: true },
-    );
-
-    const proc: SpawnedProcess = spawnLoggedProcess({
-      command: cliLaunchSpec.command,
-      args: [
-        ...cliLaunchSpec.args,
-        'codex',
-        '--existing-session',
-        sessionId,
-        '--started-by',
-        'terminal',
-        '--happy-starting-mode',
-        'remote',
-      ],
-      cwd: repoRootDir(),
-      env: {
-        ...cliEnv,
-        ...(cliLaunchSpec.env ?? {}),
+    const machine = await home.enrollDaemon(person, { env: peerEnv });
+    const { state } = machine.daemon;
+    const spawned = await daemonControlPostJson<{ success: boolean; sessionId?: string }>({
+      port: state.httpPort, controlToken: state.controlToken, path: '/spawn-session',
+      body: {
+        directory: machine.workspaceDir, terminal: { mode: 'plain' },
+        backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+        runtimeDescriptorV1: { v: 1, agentId: 'codex', agent: { backendMode: 'acp' } },
+        environmentVariables: peerEnv,
       },
-      stdoutPath: resolve(join(testDir, 'cli.stdout.log')),
-      stderrPath: resolve(join(testDir, 'cli.stderr.log')),
     });
+    expect(spawned.status, JSON.stringify(spawned.data)).toBe(200);
+    expect(spawned.data?.success, JSON.stringify(spawned.data)).toBe(true);
+    const sessionId = spawned.data.sessionId;
+    if (!sessionId) throw new Error('Daemon did not return a Session ID');
 
-    const baseline = await fetchSessionV2(serverBaseUrl, auth.token, sessionId);
-    const baselineAgentStateVersion = baseline.agentStateVersion;
+    const baseUrl = person.serverHttpBaseUrl;
+    const token = person.auth.token;
+    const readPending = async () => {
+      const response = await listPendingQueueV2({ baseUrl, token, sessionId });
+      expect(response.status).toBe(200);
+      return response.data.pending;
+    };
+    const readTurns = async () => {
+      const response = await fetchJson<unknown>(`${baseUrl}/v1/sessions/${sessionId}/turns`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      expect(response.status).toBe(200);
+      return SessionTurnsProjectionV1Schema.parse(response.data).turns;
+    };
+    const readMessages = async () => {
+      const path = buildSessionMessagesPath({ sessionId, scope: 'main', afterSeq: 0 });
+      const response = await fetchJson<unknown>(`${baseUrl}${path}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      expect(response.status).toBe(200);
+      return SessionMessagesPageV1Schema.parse(response.data).messages;
+    };
+    const until = (context: string, ready: () => boolean | Promise<boolean>) =>
+      waitForApi(ready, { timeoutMs: 120_000, context, failFast: true });
+    const prompt = (kind: string, text: string) => ({ kind, text: expect.stringContaining(text) });
 
-    try {
-      // Wait until the CLI has attached to the existing remote session.
-      // Machine registration is not a reliable attachment signal here because daemon startup is optional,
-      // but agentState flips once the session runtime is actually connected and ready to process messages.
-      await waitFor(async () => {
-        const snap = await fetchSessionV2(serverBaseUrl, auth.token, sessionId);
-        const agentState = snap.agentState ? (decryptLegacyBase64(snap.agentState, secret) as any) : null;
-        return (
-          snap.agentStateVersion > baselineAgentStateVersion
-          && agentState
-          && typeof agentState === 'object'
-          && agentState.controlledByUser === false
-          && agentState.capabilities
-          && typeof agentState.capabilities === 'object'
-          && agentState.capabilities.inFlightSteer === true
-        );
-      }, { timeoutMs: 45_000 });
-
-      const localIdPrimary = `msg-${randomUUID()}`;
-      const msgPrimary = {
-        role: 'user',
-        content: { type: 'text', text: 'hello' },
-        localId: localIdPrimary,
-        meta: { source: 'ui', sentFrom: 'e2e' },
+    await person.withPersonActionClient(async (execute, compose) => {
+      const send = async (text: string) => {
+        const sent = await compose(sessionId, text);
+        expect(sent, JSON.stringify(sent)).toMatchObject({ type: 'success' });
       };
-      const ciphertextPrimary = encryptLegacyBase64(msgPrimary, secret);
-      {
-        const enqueue = await enqueuePendingQueueV2({
-          baseUrl: serverBaseUrl,
-          token: auth.token,
-          sessionId,
-          localId: localIdPrimary,
-          ciphertext: ciphertextPrimary,
-          timeoutMs: 20_000,
+      const cases = [
+        { held: 'HOLD_FOR_FINISH', follow: 'SEND_AFTER_FINISH', interrupted: false },
+        { held: 'HOLD_FOR_STOP', follow: 'SEND_AFTER_STOP', interrupted: true },
+      ] as const;
+      const trace: ReturnType<typeof prompt>[] = [];
+
+      for (const { held, follow, interrupted } of cases) {
+        const before = await readTurns();
+        await send(held);
+        await until(`Codex turn started for ${held}`, async () => {
+          const events = await peer.trace();
+          return events.some(event => event.kind === 'prompt' && event.text.includes(held))
+            && (await readTurns()).some(turn => !before.some(old => old.turnId === turn.turnId) && turn.status === 'in_progress');
         });
-        expect(enqueue.status).toBe(200);
+        trace.push(prompt('prompt', held));
+
+        await send(follow);
+        const pending = await readPending();
+        expect(pending).toEqual([expect.objectContaining({
+          status: 'queued', localId: expect.any(String),
+          content: { t: 'plain', v: expect.objectContaining({ content: { type: 'text', text: follow } }) },
+        })]);
+        const localId = pending![0]!.localId;
+        expect(await peer.trace()).toEqual(trace);
+
+        if (interrupted) {
+          const sent = await execute('session.pending.sendNow', { sessionId, localId, deliveryIntent: 'interrupt_and_send' });
+          expect(sent, JSON.stringify(sent)).toMatchObject({ ok: true });
+        } else {
+          await peer.finishTurn();
+        }
+
+        await until(`both turns settled and Pending drained for ${follow}`, async () =>
+          (await readTurns()).filter(turn => turn.status === 'completed' || turn.status === 'cancelled').length === before.length + 2
+            && (await readPending())?.length === 0);
+        const rows = (await readMessages()).filter(row => row.localId === localId);
+        expect(rows).toEqual([expect.objectContaining({
+          content: { t: 'plain', v: expect.objectContaining({ content: { type: 'text', text: follow } }) },
+        })]);
+        const turns = (await readTurns()).filter(turn => !before.some(old => old.turnId === turn.turnId));
+        const followingTurn = turns.find(turn => turn.transcriptAnchors?.userMessageSeqs?.includes(rows[0]!.seq));
+        expect(turns).toHaveLength(2);
+        expect(followingTurn).toMatchObject({ status: 'completed', transcriptAnchors: { userMessageSeqs: [rows[0]!.seq] } });
+        expect(turns.find(turn => turn.turnId !== followingTurn?.turnId)?.status).toBe(interrupted ? 'cancelled' : 'completed');
+
+        trace.push(prompt(interrupted ? 'cancelled' : 'end_turn', held), prompt('prompt', follow), prompt('end_turn', follow));
+        expect(await peer.trace()).toEqual(trace);
       }
-
-      // Wait until the ACP agent has received the primary prompt so the next message is steered mid-turn.
-      await waitFor(async () => {
-        const raw = await readFile(promptLogPath, 'utf8').catch(() => '');
-        return raw.includes('"kind":"primary_prompt_received"');
-      }, { timeoutMs: 30_000 });
-
-      const localIdSteer = `msg-${randomUUID()}`;
-      const msgSteer = {
-        role: 'user',
-        content: { type: 'text', text: 'steer-now' },
-        localId: localIdSteer,
-        meta: { source: 'ui', sentFrom: 'e2e' },
-      };
-      const ciphertextSteer = encryptLegacyBase64(msgSteer, secret);
-      {
-        // Steer messages should arrive as committed transcript messages (agent_queue style),
-        // not via server-backed pending queue.
-        const res = await fetchJson<any>(`${serverBaseUrl}/v2/sessions/${sessionId}/messages`, {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${auth.token}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ ciphertext: ciphertextSteer, localId: localIdSteer }),
-          timeoutMs: 20_000,
-        });
-        expect(res.status).toBe(200);
-        expect(res.data?.didWrite).toBe(true);
-      }
-
-      // Ensure the second message was routed as an ACP steer prompt (not queued as a new turn).
-      await waitFor(async () => {
-        const raw = await readFile(promptLogPath, 'utf8').catch(() => '');
-        return raw.includes('"kind":"steer_prompt_received"');
-      }, { timeoutMs: 30_000 });
-
-      // Wait for the assistant response that reflects the steer prompt being applied mid-turn.
-      const startAfterSeq = baseline.seq ?? 0;
-      await waitFor(async () => {
-        const rows = await fetchMessagesSince({ baseUrl: serverBaseUrl, token: auth.token, sessionId, afterSeq: startAfterSeq });
-        for (const row of rows) {
-          const decrypted = decryptLegacyBase64(row.content.c, secret) as any;
-          if (!decrypted || typeof decrypted !== 'object') continue;
-          if (decrypted.role !== 'agent') continue;
-          const content = decrypted.content;
-          if (!content || typeof content !== 'object') continue;
-          if (content.type !== 'acp') continue;
-          if (content.agentId !== 'codex') continue;
-          const data = content.data;
-          if (!data || typeof data !== 'object') continue;
-          if (data.type !== 'message') continue;
-          const msgText = (data as any).message;
-          if (typeof msgText !== 'string') continue;
-           return msgText.includes('primaryContainsHello=true') && msgText.includes('steer=steer-now');
-         }
-        return false;
-      }, { timeoutMs: 90_000 });
-    } finally {
-      await proc.stop().catch(() => {});
-    }
-  }, 240_000);
+    });
+  } finally {
+    await home.stop();
+  }
 });
