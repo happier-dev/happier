@@ -738,6 +738,11 @@ export type ListItemSelectionContextValue = Readonly<{
 export const ListItemSelectionContext =
   createContext<ListItemSelectionContextValue | null>(null);
 
+/** Whether the row's own menu carries Select, which gives it a ⋯ even without actions of its own. */
+export const listItemOffersSelect = (
+  selection: Pick<ListItemSelectionContextValue, 'activatable' | 'multiSelectable'>,
+): boolean => selection.activatable && selection.multiSelectable;
+
 /** A `rovingFocus` List's row traversal, for a navigation row that renders its own pressable. */
 const ListRowRovingContext = createContext<HappierRovingCollectionItem | null>(null);
 
@@ -2822,8 +2827,7 @@ function ListItemRow(props: ListItemProps): ReactElement {
   // In a `rovingFocus` List the row is a traversal stop, whether or not it has a press of its own.
   const listRoving = useListRowRoving();
   const theme = usePluginTheme();
-  const canSelectRow =
-    selection?.activatable === true && selection.multiSelectable;
+  const canSelectRow = selection !== null && listItemOffersSelect(selection);
   const selectActionId = 'selection.select';
   // The row menu's Select is the only way a finger builds a set, so it follows the set: it adds this row to a live
   // selection (never replaces it) and offers Deselect for a row already chosen.

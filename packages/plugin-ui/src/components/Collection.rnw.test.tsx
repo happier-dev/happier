@@ -8606,6 +8606,19 @@ describe('grid', () => {
     }
   });
 
+  it.each(['grid', 'board'] as const)("keeps Select's ⋯ inside a %s card that has no actions of its own", (presentation) => {
+    const store = createListMultiSelectionStore({ scopeKey: 'entries', visibleOrderedKeys: [] });
+    const view = mount({ presentation, detail: 'none', grouped: presentation === 'board', selection: { multiple: { store } } });
+    try {
+      view.measure(presentation === 'grid' ? 390 : 1440);
+      const trigger = view.query('row:a')!.closest<HTMLElement>('[role="row"]')!.querySelector<HTMLElement>('[aria-label="More actions"]')!;
+      // Beside the card it would take width from the card's frame; in its corner the frame keeps the whole cell.
+      expect(getComputedStyle(trigger.closest<HTMLElement>('[role="gridcell"]')!).position).toBe('absolute');
+    } finally {
+      view.unmount();
+    }
+  });
+
   it('stands a preview card on its band: mark beside the title, where under it, kind and age at the foot (lab artifacts A1)', () => {
     const previewed: CollectionAnatomy<Entry> = {
       ...anatomy,

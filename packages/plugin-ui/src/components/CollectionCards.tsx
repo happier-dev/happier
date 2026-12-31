@@ -36,7 +36,7 @@ import { resolveHappierTypeRoleStyle } from '../presentation/text/typeRole.js';
 import { scaleTextStyleMetrics } from '../presentation/text/textStyleScale.js';
 import type { CollectionAnatomy, CollectionGroupAction, CollectionProps } from './Collection.js';
 import { ListItemOverlayActions, ListItemTrailingValue, useHappierListRowHovered } from '../presentation/collection/ListItemFrame.js';
-import { List, ListItemSelectionContext, useRowFocusRequest, type ItemProps } from './List.js';
+import { List, ListItemSelectionContext, listItemOffersSelect, useRowFocusRequest, type ItemProps } from './List.js';
 import { activateListItem, useListMultiSelectionRow, type ListMultiSelectionStore } from './ListMultiSelection.js';
 import { renderCollectionItemDestination } from './collectionItemDestination.js';
 import { ListCollectionControlContext, type ListCollectionControl } from './listCollectionControl.js';
@@ -486,10 +486,12 @@ function BoardCardRow<Item>(props: Readonly<{
   const dense = anatomy.card?.dense === true;
   const item = props.useRowItem?.(props.item) ?? props.item;
   const actions = props.useRowActions?.(item) ?? {};
+  const selection = useContext(ListItemSelectionContext);
   // Row actions are the card's own corner control, not a sibling beside the card: they sit at the title line's
   // end inside the card's body (its top and side insets), revealed like a grid card's. The title stands on the
   // card's top inset (the frame centres its controls on that line), so the corner's box centres there too.
   const hasRowActions = ((actions.secondaryActions !== undefined && actions.secondaryActions.length > 0)
+    || (selection !== null && listItemOffersSelect(selection))
     || (host?.renderDestinationRow !== undefined && anatomy.destination?.(item) != null));
   const actionsCorner = useMemo(() => hasRowActions ? {
     top: (dense ? DENSE.cardInsetTop : card.padding + card.boardItemStyle.paddingVertical) - (CARD.markSize - (dense ? cardText.description : cardText.title)) / 2,
@@ -995,6 +997,7 @@ function GridCardView<Item>(props: Readonly<{
   // Row actions sit at the title line's end (the line reserves their width), not beside the card's body.
   // A host destination can add its own row actions (open in a new tab), so a destination card reserves the place too.
   const hasRowActions = ((actions.secondaryActions !== undefined && actions.secondaryActions.length > 0)
+    || listItemOffersSelect({ activatable, multiSelectable: selectable })
     || (host?.renderDestinationRow !== undefined && anatomy.destination?.(item) != null));
   // Under a band there is no identity row: the corner centres on the title's own line instead.
   const picture = geometry.previewHeight > 0 && anatomy.card?.picture === true;
