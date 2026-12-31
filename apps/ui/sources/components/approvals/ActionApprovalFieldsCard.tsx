@@ -108,7 +108,7 @@ function leadWithQuestion(rows: readonly ApprovalFieldRow[]): readonly ApprovalF
     const asked = rows.find(row => row.kind === 'structuredAnswers');
     if (!asked) return rows;
     const unanswered = isUnansweredRow(asked);
-    return [asked, ...rows.filter(row => row !== asked).map(row => unanswered && row.kind === 'value' && row.path === 'decision' ? { ...row, lead: true } : row)];
+    return [asked, ...rows.filter(row => row !== asked).map(row => unanswered && row.kind === 'value' && row.path === 'decision' ? { ...row, lead: true as const } : row)];
 }
 function isPermissionRow(row: ApprovalFieldRow): boolean {
     return row.kind === 'value' && (isPermissionFieldPath(row.path)
@@ -294,13 +294,13 @@ function DatabaseChangeApprovalFields(props: ApprovalFieldsReadingProps & Readon
         const database = readDatabaseTargetName(target);
         return [
             ...(target.kind === 'connection' ? [{ kind: 'value' as const, path: 'input.target.database',
-                title: t('projects.deployments.services.columnDatabase'), value: target.connectionId, lead: true,
+                title: t('projects.deployments.services.columnDatabase'), value: target.connectionId, lead: true as const,
                 reference: { kind: 'databaseConnection' as const, id: target.connectionId, ownerAccountId: target.ownerAccountId } }] : []),
             ...(database ? [{ kind: 'value' as const, path: 'input.target.database', title: t('projects.deployments.services.columnDatabase'),
-                value: database, lead: true }] : []),
+                value: database, lead: true as const }] : []),
             ...(environment ? [{ kind: 'value' as const, path: 'input.target.environment', title: t('projects.deployments.services.columnEnvironment'),
-                value: name ?? t(settled ? 'common.unknown' : 'common.loading'), lead: true }] : []),
-            ...presentation.rows.map(row => DATABASE_CHANGE_LEAD_PATHS.has(row.path) ? { ...row, lead: true } : row),
+                value: name ?? t(settled ? 'common.unknown' : 'common.loading'), lead: true as const }] : []),
+            ...presentation.rows.map(row => DATABASE_CHANGE_LEAD_PATHS.has(row.path) ? { ...row, lead: true as const } : row),
         ];
     }, [environment, name, presentation.rows, settled, target]);
     return <ApprovalFieldsReading {...props} presentation={{ ...presentation, rows }} />;
@@ -331,10 +331,10 @@ function TriggerWorkflowApprovalFields(props: WorkflowTriggerApprovalFieldsProps
     const definition = referenced.definition ?? (!asked && savedTarget?.kind === 'inline' ? savedTarget.definition : null);
     const rows = React.useMemo((): readonly ApprovalFieldRow[] => [
         ...(workflow && !presentation.rows.some(row => row.path === 'workflow') ? [{ kind: 'value' as const, path: 'workflow',
-            title: localizeBuiltinInputFieldTitle('Workflow'), value: workflow, lead: true, reference: { kind: 'workflow' as const, id: workflow } }] : []),
-        ...presentation.rows.map(row => row.path === 'workflow' ? { ...row, lead: true } : row),
+            title: localizeBuiltinInputFieldTitle('Workflow'), value: workflow, lead: true as const, reference: { kind: 'workflow' as const, id: workflow } }] : []),
+        ...presentation.rows.map(row => row.path === 'workflow' ? { ...row, lead: true as const } : row),
         ...(definition && showsSteps ? describeApprovalRequestFields({ actionId: 'workflow.run.start', actionArgs: { source: { kind: 'inline', definition } } })
-            .rows.filter(row => row.path === 'source.definition').map(row => ({ ...row, lead: true })) : []),
+            .rows.filter(row => row.path === 'source.definition').map(row => ({ ...row, lead: true as const })) : []),
     ], [definition, presentation.rows, showsSteps, workflow]);
     // A saved Workflow is named above; a trigger's own steps go by the name of the trigger.
     return <WorkflowTriggerApprovalFields {...props} automationId={workflow ? null : automationId} presentation={{ ...presentation, rows }} />;
@@ -383,7 +383,7 @@ const ApprovalFieldsReading = React.memo(function ApprovalFieldsReading(props: A
             if (threadPaths.has(row.path) || isNamedByThread(row.reference)
                 || row.entries?.length && row.entries.every(entry => isNamedByThread(entry.reference))) return { ...row, technical: true };
             // When a post goes out is as much of the question as its words.
-            return row.valueFormat === 'timestamp' ? { ...row, lead: true } : row;
+            return row.valueFormat === 'timestamp' ? { ...row, lead: true as const } : row;
         });
     }, [postThreads, props.presentation.rows]);
     const threads = postThreads?.length ? <ApprovalPostThreads threads={postThreads} serverId={props.serverId ?? null} /> : null;
