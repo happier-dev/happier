@@ -4,6 +4,9 @@ import { Platform, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { useOptionalAuth } from '@/auth/context/AuthContext';
+import { useCurrentRoutePathnameSelector } from '@/components/appShell/workspace/currentRouteLocation';
+import { useWorkspaceNavigationActive } from '@/components/appShell/workspace/WorkspaceNavigationContext';
+import { isLinkQuestionRoute } from '@/components/appShell/workspace/workspacePageOverlayRoutes';
 import type { ConnectFamilyPhase } from '@/components/connectFamily/ConnectFamilyHead';
 import { useGlyphFieldTap } from '@/components/atmosphere/glyph/useHomeGlyphField';
 import { ConnectFamilyFrame } from '@/components/connectFamily/ConnectFamilyFrame';
@@ -63,6 +66,9 @@ const stylesheet = StyleSheet.create((theme) => ({
         flex: 1,
         backgroundColor: theme.colors.background.canvas,
     },
+    overHome: {
+        flex: 1,
+    },
     // How it works: the browser line, then the facts as a small two-column table centred under it (lab `.facts`).
     how: {
         alignItems: 'center',
@@ -111,16 +117,25 @@ function TerminalConnectFrame(props: Omit<React.ComponentProps<typeof ConnectFam
     return props.signedIn ? <TerminalConnectPage>{frame}</TerminalConnectPage> : frame;
 }
 
-/** Signed in, this route is still a whole page of its own, so its sheet stands on the signed-out page's atmosphere, without its planet. */
+function selectLinkQuestion(pathname: string): boolean {
+    return isLinkQuestionRoute({ pathname, platformOs: Platform.OS });
+}
+
+/**
+ * Signed in, the question stands over Home where the workspace hosts the link's address. Anywhere else (the scanner,
+ * a phone app, a Home that didn't open) it is a page of its own, on the signed-out page's atmosphere without its planet.
+ */
 function TerminalConnectPage(props: Readonly<{ children: React.ReactNode }>) {
     const host = React.useRef<View | null>(null);
     const { tap, onTouchEnd } = useGlyphFieldTap(host);
     const phone = useUnauthShellLayout() === 'compact';
+    const linkQuestion = useCurrentRoutePathnameSelector(selectLinkQuestion);
+    const overHome = useWorkspaceNavigationActive() && linkQuestion;
     return (
-        <View ref={host} collapsable={false} style={stylesheet.page} onTouchEnd={onTouchEnd}>
-            <FirstOpenOwnsWelcomePaint.Provider value={WELCOME_WITHOUT_PLANET}>
+        <View ref={host} collapsable={false} style={overHome ? stylesheet.overHome : stylesheet.page} onTouchEnd={onTouchEnd}>
+            {overHome ? null : <FirstOpenOwnsWelcomePaint.Provider value={WELCOME_WITHOUT_PLANET}>
                 <WelcomeAtmosphere state="deep" stepId="terminal-connect" phone={phone} host={host} nativeTap={tap} quietColumn={null} />
-            </FirstOpenOwnsWelcomePaint.Provider>
+            </FirstOpenOwnsWelcomePaint.Provider>}
             {props.children}
         </View>
     );

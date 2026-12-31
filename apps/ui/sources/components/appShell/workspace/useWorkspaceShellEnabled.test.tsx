@@ -17,10 +17,13 @@ vi.mock('react-native', async () => {
 });
 
 const { useWorkspacePresentation, useWorkspaceShellEnabled } = await import('./useWorkspaceShellEnabled');
+const { storage } = await import('@/sync/domains/state/storage');
+const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
 
 afterEach(() => {
     standardCleanup();
     vi.unstubAllGlobals();
+    storage.setState({ isDataReady: false, homeAdmission: null });
     boundary.authenticated = true; boundary.pathname = '/settings/server/add'; boundary.width = 1440;
 });
 
@@ -58,4 +61,34 @@ describe('workspace route presentation owner', () => {
             const hook = await renderHook(useWorkspacePresentation);
             expect(hook.getCurrent()).toBe('entry');
         });
+
+    it.each(['/join/invitation', '/share/public-link', '/terminal/connect'])(
+        'opens the workspace under %s once its Home is ready', async pathname => {
+            boundary.pathname = pathname;
+            storage.setState({ isDataReady: true });
+            const hook = await renderHook(useWorkspacePresentation);
+            expect(hook.getCurrent()).toBe('shell');
+
+            boundary.width = 390;
+            await hook.rerender();
+            expect(hook.getCurrent()).toBe('phone');
+
+            boundary.authenticated = false;
+            await hook.rerender();
+            expect(hook.getCurrent()).toBeNull();
+        });
+
+    it('keeps a link question on its own page when its Home did not open, and other public pages always', async () => {
+        storage.setState({ isDataReady: true });
+        boundary.pathname = '/restore/manual';
+        const hook = await renderHook(useWorkspacePresentation);
+        expect(hook.getCurrent()).toBe('entry');
+
+        const { serverId, serverUrl, generation } = getActiveServerSnapshot();
+        storage.getState().setHomeAdmission({ target: { serverId, serverUrl, generation },
+            verdict: { kind: 'failed', code: 'restore_failed', retryable: true } });
+        boundary.pathname = '/share/public-link';
+        await hook.rerender();
+        expect(hook.getCurrent()).toBe('entry');
+    });
 });

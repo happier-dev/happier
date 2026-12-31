@@ -1,4 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+
+vi.mock('react-native', async () => {
+    const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
+    return createReactNativeWebMock({ Platform: { OS: 'web' } });
+});
 
 import {
     isOverlaySurfaceRoutePathname,
@@ -34,5 +39,12 @@ describe('sessionSurfaceAnchorPathname', () => {
     it('uses the root stack Home anchor when a direct modal link has no observed background', () => {
         expect(resolveSurfaceRouteAnchor('/new', null).anchorPathname).toBe('/');
         expect(resolveSurfaceRouteAnchor('/new/pick/machine', null).anchorPathname).toBe('/');
+    });
+
+    it('keeps a surface active behind a link question', () => {
+        for (const pathname of ['/share/tok-1', '/join/tok-1', '/terminal/connect']) {
+            expect(resolveSurfaceRouteAnchor(pathname, null)).toEqual({ anchorPathname: '/', overlayRouteActive: true });
+            expect(resolveSurfaceRouteAnchor(pathname, '/session/session-1').anchorPathname).toBe('/session/session-1');
+        }
     });
 });

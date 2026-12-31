@@ -11,6 +11,7 @@ import type { Href } from '@/components/appShell/workspace/destinationRoute';
 import type { DestinationScreenOptions } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { RouteFallbackBackButton } from './sessionsFallbackBack';
 import { PROJECT_PAGE_ROUTE_NAMES } from '@/components/workspaceCockpit/project/projectPages';
+import { LINK_QUESTION_ROUTE_NAMES } from '@/components/appShell/workspace/workspacePageOverlayRoutes';
 
 export type StackScreenOptions = Exclude<NonNullable<ComponentProps<typeof Stack.Screen>['options']>, (...args: never[]) => unknown>
     & Pick<WebRouteModalOptions, 'webModalStyle'> & Pick<DestinationScreenOptions, 'headerFallbackLeft'>;
@@ -122,6 +123,11 @@ export function createRootStackRouteOptions(newSessionPresentationMode: NewSessi
                 ...createFriendsStackScreenOptions(t),
             },
             hiddenHeader,
+            // Over Home on the web, as the floating composer is; its sheet paints its own ground there. A native device asks on a page.
+            linkQuestion: Platform.OS === 'web' ? {
+                ...hiddenHeader, presentation: 'transparentModal', animation: 'none',
+                contentStyle: { backgroundColor: 'transparent' }, gestureEnabled: false,
+            } : hiddenHeader,
             'all-tabs': {
                 headerShown: false,
                 title: t('phoneNav.allTabs.title'),
@@ -357,16 +363,15 @@ export function createRootStackRouteOptions(newSessionPresentationMode: NewSessi
         'teams/[teamId]/sign-in': options.hiddenHeader,
         // The page heads itself with the Team's lockup; the header only carries Back.
         'teams/[teamId]/setup': options.teamSetup,
-        'join/[token]': options.hiddenHeader,
         // An older account QR's answer is a signed-out step; it heads itself.
         account: options.hiddenHeader,
         // A Source setup link heads itself: a signed-out step, or the Sources page with its own Back.
         'projects/setup': options.hiddenHeader,
-        'terminal/connect': options.hiddenHeader,
         'terminal/index': options.hiddenHeader,
         'scan/terminal': options.hiddenHeader,
-        // A shared Session link and a certificate's return ask on the connect family's frame; the transcript heads itself.
-        'share/[token]': options.hiddenHeader,
+        // A link asks on the connect family's frame, over Home on the web; what follows its answer heads itself.
+        ...Object.fromEntries(LINK_QUESTION_ROUTE_NAMES.map(name => [name, options.linkQuestion])),
+        // So does a certificate's return, on its own page.
         mtls: options.hiddenHeader,
         'scan/account': options.hiddenHeader,
         'homes/sign-in': options.hiddenHeader,

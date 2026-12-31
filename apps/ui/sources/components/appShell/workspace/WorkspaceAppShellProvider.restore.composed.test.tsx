@@ -173,6 +173,55 @@ it('lets the live signed-out route commit its landing before the workspace takes
     }
 });
 
+it('keeps a link’s question mounted while Home opens under it and while another Home takes its place', async () => {
+    const previousHref = window.location.href;
+    navigation.pathname = '/join/secret-token';
+    window.history.replaceState(null, '', navigation.pathname);
+    const restore = (accountId: string) => restoreServerAccountForTest({
+        serverUrl: `https://${accountId}.example.test`, accountId,
+        request: async (input, init) => {
+            const path = new URL(String(input)).pathname;
+            if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
+            if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+            if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse());
+            if (path === '/v1/account/profile') return Response.json({ ...profileDefaults, id: accountId });
+            return createEmptyAccountBootstrapHttpResponse(path, init);
+        },
+    });
+    const events: string[] = [];
+    function Question() {
+        const hosted = useOptionalWorkspaceNavigation(workspace => workspace?.active === true);
+        React.useEffect(() => { events.push('asked'); return () => { events.push('removed'); }; }, []);
+        return React.createElement('Question', { overHome: hosted });
+    }
+    const app = (credentials: Readonly<{ token: string }>) => <InjectedAuthProvider credentials={credentials}>
+        <AppShellPluginUiProjectionProvider><WorkspaceAppShellProvider><Question /></WorkspaceAppShellProvider></AppShellPluginUiProjectionProvider>
+    </InjectedAuthProvider>;
+    const overHome = () => screen.root.findByType('Question').props.overHome;
+    const first = restore('link-first-home');
+    const firstAccount = await first;
+    const screen = await renderScreen(app(firstAccount.credentials));
+    let secondAccount: typeof firstAccount | undefined;
+    try {
+        await vi.waitFor(() => expect(overHome()).toBe(true));
+        // Render every step of the switch, as the page does, not only its end.
+        const switching = restore('link-second-home').then(account => { secondAccount = account; });
+        while (!secondAccount) await act(async () => { await Promise.race([switching, new Promise(resolve => setTimeout(resolve, 0))]); });
+        await screen.update(app(secondAccount!.credentials));
+        await vi.waitFor(() => {
+            expect(storage.getState().profileScope?.accountId).toBe('link-second-home');
+            expect(overHome()).toBe(true);
+        });
+        expect(events).toEqual(['asked']);
+    } finally {
+        await screen.unmount();
+        window.history.replaceState(null, '', previousHref);
+        navigation.pathname = '/';
+        await secondAccount?.dispose();
+        await firstAccount.dispose();
+    }
+});
+
 it.each(['cold', 'compact arrival'] as const)('admits the first Account workspace after real Sync restore reaches data-ready (%s)', async arrival => {
     const { WorkspaceShell } = await import('./WorkspaceShell');
     const { registerWorkspaceRouteContext } = await import('./workspaceRouteContext');

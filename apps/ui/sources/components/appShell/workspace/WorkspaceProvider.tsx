@@ -14,7 +14,7 @@ import { randomUUID } from '@/platform/randomUUID';
 import { Modal } from '@/modal';
 import { t } from '@/text';
 
-import { isNewSessionModalRoute } from '@/components/sessions/new/navigation/newSessionPresentation';
+import { isWorkspacePageOverlayRoute } from './workspacePageOverlayRoutes';
 import { useActiveServerAccountScope, useSetting } from '@/sync/domains/state/storage';
 import { getActiveUnsavedChangesGuard, mountedTabHoldsUnsavedWork, runGuardedNavigation, runGuardedTabNavigation, type NavigationDepartureIntent } from '@/utils/navigation/runGuardedNavigation';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -170,7 +170,7 @@ export function WorkspaceProvider(props: Readonly<{
     const inputPending = props.inputPending === true;
     const renderCatalog = inputPending ? props.presentationCatalog ?? props.catalog : props.catalog;
     const newSessionMode = useSetting('newSessionPresentationModeV1');
-    const newSessionOverlay = Platform.OS === 'web' && isNewSessionModalRoute({
+    const pageOverlay = Platform.OS === 'web' && isWorkspacePageOverlayRoute({
         pathname: routeHref.split(/[?#]/)[0]!, mode: newSessionMode, platformOs: Platform.OS,
     });
     const phone = props.phone === true && !props.enabled;
@@ -203,7 +203,7 @@ export function WorkspaceProvider(props: Readonly<{
     const ownsHref = React.useCallback((href: string) => canHostRoutes
         && resolveDestinationRefFromHref(renderCatalog, href) !== null, [canHostRoutes, renderCatalog]);
     const ownsRoute = ownsHref(routeHref);
-    const hostsMobileWeb = phone && Platform.OS === 'web' && (ownsRoute || newSessionOverlay);
+    const hostsMobileWeb = phone && Platform.OS === 'web' && (ownsRoute || pageOverlay);
     const hostsRoute = props.enabled || hostsMobileWeb || (entry && ownsRoute);
     const phoneTransport = phone && !hostsMobileWeb;
     const phoneTabHref = phone ? resolvePhoneWorkspaceTabHref(props.catalog, routeHref) : null;
@@ -259,8 +259,8 @@ export function WorkspaceProvider(props: Readonly<{
         scopeKey: string | null; titles: Readonly<Record<string, WorkspaceDestinationTitle>>;
     }>>({ scopeKey, titles: {} });
     const destinationTitles = publishedTitles.scopeKey === scopeKey ? publishedTitles.titles : NO_DESTINATION_TITLES;
-    const latest = React.useRef({ owner, router, catalog: props.catalog, inputPending, enabled: props.enabled, entry, phone, phoneTransport, hostsRoute, newSessionOverlay, scope, scopeKey, phoneTabHref, findSeedContext, destinationTitles, readPaneDriver, paneSubscription, pathname, segments, expoHref: '' });
-    latest.current = { owner, router, catalog: props.catalog, inputPending, enabled: props.enabled, entry, phone, phoneTransport, hostsRoute, newSessionOverlay, scope, scopeKey, phoneTabHref, findSeedContext, destinationTitles, readPaneDriver, paneSubscription, pathname, segments, expoHref };
+    const latest = React.useRef({ owner, router, catalog: props.catalog, inputPending, enabled: props.enabled, entry, phone, phoneTransport, hostsRoute, pageOverlay, scope, scopeKey, phoneTabHref, findSeedContext, destinationTitles, readPaneDriver, paneSubscription, pathname, segments, expoHref: '' });
+    latest.current = { owner, router, catalog: props.catalog, inputPending, enabled: props.enabled, entry, phone, phoneTransport, hostsRoute, pageOverlay, scope, scopeKey, phoneTabHref, findSeedContext, destinationTitles, readPaneDriver, paneSubscription, pathname, segments, expoHref };
     const publishDestinationTitle = React.useCallback((tabId: string, ref: DestinationRef, title: string | null, source: WorkspaceDestinationTitle['source'] = 'fallback') => {
         // The body may finish an effect after navigation. Its old identity must
         // never name the new destination retained under the same tab key.
@@ -686,7 +686,9 @@ export function WorkspaceProvider(props: Readonly<{
                 runtime.projectedHref = null;
             }
         }
-        if (inputPending || !hostsRoute || !owner.isReady || !eligible) return;
+        // An overlay opened straight from its address has nothing under it yet. Home comes in there as at '/'.
+        const opensOverHome = pageOverlay && !runtime.initialized;
+        if (inputPending || !hostsRoute || !owner.isReady || (!eligible && !opensOverHome)) return;
         const backTarget = appWindowRecord?.backTarget;
         if (backTarget) {
             const admitted = runtime.admittedWindowLocation;
@@ -705,8 +707,10 @@ export function WorkspaceProvider(props: Readonly<{
             const retainedHref = appWindowRef.current?.record.selectedAddress.kind === 'home'
                 ? hrefForDestinationRef(latest.current.catalog, state.tabs[state.groups[state.focusedGroupId].activeTabId].target) : null;
             const unresolvedTabId = !appWindowRef.current && initialTab.target.kind === 'newTab' ? initialTab.id : undefined;
-            runtime.adapter.initialize(retainedHref ?? routeHref, { unresolvedTabId,
+            runtime.adapter.initialize(retainedHref ?? (opensOverHome ? '/' : routeHref), { unresolvedTabId,
                 presentedTabId: Platform.OS === 'web' && !appWindowRef.current ? initialTab.id : undefined });
+            // The address is still the overlay's own: leaving it for Home must not be held back as Home's mounting parent.
+            if (opensOverHome) setAdmittedWorkspaceEntryHref(null);
             runtime.initialized = true;
         } else if (runtime.projectedHref === routeHref) {
             if (!runtime.browser) runtime.projectedHref = null;
@@ -716,7 +720,7 @@ export function WorkspaceProvider(props: Readonly<{
             runtime.projectedHref = null;
             runtime.adapter.acceptUrl(routeHref);
         }
-    }, [appWindowRecord, eligible, owner.isReady, hostsRoute, initialTab, inputPending, pathname, routeHref, runtime]);
+    }, [appWindowRecord, eligible, owner.isReady, hostsRoute, initialTab, inputPending, pageOverlay, pathname, routeHref, runtime]);
 
     React.useLayoutEffect(() => {
         if (Platform.OS !== 'web' || props.appWindow) return;
@@ -826,7 +830,7 @@ export function WorkspaceProvider(props: Readonly<{
         }
         const open: WorkspaceMove = navigation => {
             // Associate Expo's Wizard entry with its underlying destination before opening a page above it.
-            const retainOverlaySource = latest.current.newSessionOverlay && !options?.replace && (options?.mode ?? 'preview') === 'preview';
+            const retainOverlaySource = latest.current.pageOverlay && !options?.replace && (options?.mode ?? 'preview') === 'preview';
             return navigation.openHref(href, retainOverlaySource ? { ...options, retainOverlaySource: true } : options);
         };
         const result = runtime.runMove(() => {
@@ -1048,11 +1052,11 @@ export function WorkspaceProvider(props: Readonly<{
         // not another hydration barrier on a ready remount.
         // A navigation accepted from Search already belongs to this workspace
         // while Expo still presents the overlay's previous URL.
-        active: hostsRoute && (inputPending || owner.isRestored) && (eligible || (newSessionOverlay && runtime.initialized)
+        active: hostsRoute && (inputPending || owner.isRestored) && (eligible || (pageOverlay && runtime.initialized)
             || (overlayRoute && runtime.projectedHref !== null)),
         // Expo portals the route modal above the retained workspace. Its URL
         // must not replace the background destination or withdraw its column.
-        overlayActive: newSessionOverlay,
+        overlayActive: pageOverlay,
         ownsRoute,
         launchPathname,
         sectionPathname: runtime.adapter.sectionPathname,
@@ -1066,7 +1070,7 @@ export function WorkspaceProvider(props: Readonly<{
         openHref, navigationForTab,
         findOpenHref, registerBackStep, activateTab,
         closeTab, closeTabs: closeTabsTogether, dispatch, back, forward,
-    }), [activateTab, back, closeTab, closeTabsTogether, dispatch, findOpenHref, forward, registerBackStep, readDestinationTitles, publishDestinationTitle, eligible, historyVersion, hostsRoute, navigationForTab, openHref, overlayRoute, newSessionOverlay, ownsRoute, launchPathname, phoneControls, owner.isRestored, displayedState, inputPending, localOwner.windowId, props.appWindow?.record.layoutId, props.appWindow?.record.windowId, renderCatalog, runtime, scope]);
+    }), [activateTab, back, closeTab, closeTabsTogether, dispatch, findOpenHref, forward, registerBackStep, readDestinationTitles, publishDestinationTitle, eligible, historyVersion, hostsRoute, navigationForTab, openHref, overlayRoute, pageOverlay, ownsRoute, launchPathname, phoneControls, owner.isRestored, displayedState, inputPending, localOwner.windowId, props.appWindow?.record.layoutId, props.appWindow?.record.windowId, renderCatalog, runtime, scope]);
     hostsActiveRoute.current = navigation.active;
     const content = <><WorkspaceWindowTitle />{typeof props.children === 'function' ? props.children(navigation) : props.children}</>;
     return <WorkspaceRouteHostingContext.Provider value={ownsHref}>

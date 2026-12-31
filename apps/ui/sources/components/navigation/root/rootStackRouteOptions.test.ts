@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { installPanelCommonModuleMocks } from '@/components/ui/panels/panelTestHelpers';
 import { createRootStackRouteOptions, resolveRootStackRouteOptions } from './rootStackRouteOptions';
 import { workspaceRouteFiles } from '@/components/appShell/workspace/workspaceRoutes';
+import { LINK_QUESTION_ROUTE_NAMES } from '@/components/appShell/workspace/workspacePageOverlayRoutes';
 
 installPanelCommonModuleMocks();
 
@@ -16,6 +17,12 @@ describe('root route identity ownership', () => {
     });
     it.each(['share/[token]', 'mtls'] as const)('draws no outer bar over the connect family frame of %s', (name) => {
         expect(createRootStackRouteOptions('auto')[name]).toMatchObject({ headerShown: false });
+    });
+    it('asks every link question over Home on the web', () => {
+        const options = createRootStackRouteOptions('auto');
+        for (const name of LINK_QUESTION_ROUTE_NAMES) {
+            expect(options[name], name).toMatchObject({ headerShown: false, presentation: 'transparentModal' });
+        }
     });
     // The root stack applies a route's options only to a screen it registers; an unregistered route
     // takes the stack's default bar, which then sits over a page that heads itself.

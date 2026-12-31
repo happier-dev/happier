@@ -13,9 +13,7 @@ const runtimeFetchMock = vi.hoisted(() => vi.fn());
 // stays real, including the refusal cases that must issue no mutation.
 const setOptionsSpy = vi.hoisted(() => vi.fn());
 const routerReplaceSpy = vi.hoisted(() => vi.fn());
-// A cold-start deep link has no history behind it: the safe exit owner must
-// replace to the root instead of issuing a `back` that goes nowhere.
-const routerCanGoBackMock = vi.hoisted(() => vi.fn(() => false));
+const routerDismissToSpy = vi.hoisted(() => vi.fn());
 // The route reads its link from the router, and Expo Router updates a mounted
 // dynamic route's params IN PLACE. This holder is how a second link arrives.
 const routeParams = vi.hoisted(() => ({ current: {} as Record<string, string> }));
@@ -24,7 +22,7 @@ vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
     return createExpoRouterMock({
         navigation: { setOptions: setOptionsSpy },
-        router: { replace: routerReplaceSpy, canGoBack: routerCanGoBackMock },
+        router: { replace: routerReplaceSpy, dismissTo: routerDismissToSpy },
         params: () => routeParams.current,
         pathname: () => routePathname.current,
     }).module;
@@ -482,7 +480,7 @@ describe('TeamJoinScreen', () => {
         expect(rendered.findByTestId('team-join-invalid')).not.toBeNull();
     });
 
-    it('exits a cold-start invitation link through the safe back owner when there is no history', async () => {
+    it('leaves an invitation link for Home itself, never back through the page Expo opened with the bearer', async () => {
         const rendered = await renderScreen(<TeamJoinScreen token="not-a-token" />);
         // The state reads as a dead-end step: its heading names the problem and "Back to Happier"
         // is the one way out, in place of the shell's back chevron.
@@ -492,7 +490,7 @@ describe('TeamJoinScreen', () => {
 
         await rendered.pressByTestIdAsync('unauth-shell-leave');
 
-        expect(routerReplaceSpy).toHaveBeenCalledWith('/');
+        expect(routerDismissToSpy).toHaveBeenCalledWith('/');
     });
 
     it('rejects a malformed bearer before it can reach any Home', async () => {

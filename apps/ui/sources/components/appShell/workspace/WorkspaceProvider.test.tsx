@@ -4044,6 +4044,72 @@ describe('consumed workspace navigation owner', () => {
             expect(location.pathname + location.search).toBe('/session/S1?serverId=home-a');
         } finally { await screen.unmount(); }
     });
+    it.each([
+        { address: '/share/secret-token', params: { token: 'secret-token' }, phone: false, saved: false },
+        { address: '/share/secret-token', params: { token: 'secret-token' }, phone: true, saved: false },
+        { address: '/join/secret-token?target=home-target', params: { token: 'secret-token', target: 'home-target' }, phone: false, saved: true },
+        { address: '/terminal/connect#key=secret-token', params: { '#': 'key=secret-token' }, phone: false, saved: false },
+        { address: '/terminal/connect#key=secret-token', params: { '#': 'key=secret-token' }, phone: true, saved: true },
+    ])('keeps Home under a link question opened in a fresh tab: $address (phone=$phone, saved tabs=$saved)', async ({ address, params, phone, saved }) => {
+        boundary.platform = 'web';
+        boundary.dataReady = true;
+        const url = new URL(address, 'https://happier.test');
+        boundary.pathname = url.pathname;
+        boundary.params = params;
+        const layoutKey = workspaceLayoutScopeKey({ ...boundary.scope, windowId: 'main' });
+        if (saved) boundary.layouts = { [layoutKey]: serializeWorkspaceLayout(createWorkspaceState({ id: 'saved', pinned: false, preview: false,
+            target: { kind: 'session', params: { id: 'S1', serverId: 'home-a' } } })) };
+        const location = { pathname: url.pathname, search: url.search, hash: url.hash };
+        const written: string[] = [];
+        const history = { state: null as unknown,
+            replaceState: (state: unknown, _unused: string, href?: string | URL | null) => {
+                history.state = state;
+                const next = new URL(href ?? location.pathname + location.search + location.hash, 'https://happier.test');
+                location.pathname = next.pathname; location.search = next.search; location.hash = next.hash;
+                written.push(JSON.stringify(state), next.pathname + next.search + next.hash);
+            },
+            pushState: (state: unknown, unused: string, href: string) => history.replaceState(state, unused, href), go: () => {},
+        };
+        installBrowserBoundary({ location, history, sessionStorage: { getItem: () => 'main' } });
+        boundary.mirrors.length = 0;
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: {
+            externalSessions: false, inbox: false, workflows: false, friends: false,
+        } });
+        // The person's question stands alone until their Account is ready; then the shell comes in behind it.
+        const element = (ready: boolean) => <WorkspaceProvider enabled={ready && !phone} phone={ready && phone} entry={!ready} catalog={catalog}>
+            {navigation => React.createElement('WorkspaceOwner', { navigation })}
+        </WorkspaceProvider>;
+        const screen = await renderScreen(element(false));
+        const navigation = () => screen.root.findByType('WorkspaceOwner').props.navigation as WorkspaceNavigationContextValue;
+        const activeTab = () => {
+            const { state } = navigation();
+            return state.tabs[state.groups[state.focusedGroupId].activeTabId]!;
+        };
+        try {
+            expect(navigation().active).toBe(false);
+            await screen.update(element(true));
+            expect(navigation()).toMatchObject({ active: true, overlayActive: true, ownsRoute: false });
+            expect(activeTab().target).toEqual({ kind: 'sessions', params: {} });
+            expect(location.pathname + location.search + location.hash).toBe(address);
+            const home = activeTab().id;
+
+            // Declining: Expo returns to its Home under the link.
+            await act(async () => {
+                history.replaceState(null, '', '/');
+                boundary.pathname = '/';
+                boundary.params = {};
+                await screen.update(element(true));
+            });
+            expect(navigation()).toMatchObject({ active: true, overlayActive: false, ownsRoute: true });
+            expect(activeTab()).toMatchObject({ id: home, target: { kind: 'sessions', params: {} } });
+            expect(location.pathname + location.search + location.hash).toBe('/');
+
+            // The link is a secret: it stays in the address it arrived in.
+            const kept = JSON.stringify([boundary.layouts, navigation().state, projectWorkspaceSharedTabs(navigation().state),
+                boundary.mirrors, written.filter(entry => entry !== address)]);
+            expect(kept).not.toContain('secret-token');
+        } finally { await screen.unmount(); }
+    });
     it('releases a pending Account URL when sign-out withdraws workspace hosting', async () => {
         boundary.platform = 'web';
         boundary.pathname = '/';

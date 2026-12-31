@@ -24,10 +24,10 @@ import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { teamDetailPath, teamSetupPath } from '@/components/settings/teams/teamsRoutes';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { ConnectFamilyHead } from '@/components/connectFamily/ConnectFamilyHead';
+import { useLeaveConnectLink } from '@/components/connectFamily/useConnectFamilyGoHome';
 import { parseToken } from '@/utils/auth/parseToken';
 import { HomeCredentialUnreadableCard } from '@/components/sessions/access/UnboundSessionHomeScopeCard';
 import { TeamJoinedContent } from './TeamJoinedContent';
-import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
 import { openAddHome } from '@/components/homes/add/openAddHome';
 import { createHomeCertificateRepairAction } from '@/components/homes/add/homeCertificateRepairAction';
 import { describeHomeCertificateFailure } from '@/components/homes/add/homeClientCertificatePresentation';
@@ -102,14 +102,7 @@ export const TeamJoinScreen = React.memo(function TeamJoinScreen(props: Readonly
     // its scope/lifecycle guards and cannot enter the replacement workspace.
     const routerRef = React.useRef(router);
     React.useLayoutEffect(() => { routerRef.current = router; }, [router]);
-    /**
-     * `/join/<token>` is a cold-start deep link more often than not, so there
-     * is frequently nothing behind it. Every exit goes through the one safe
-     * back owner, which falls back to the root instead of a no-op `back`.
-     */
-    const exit = React.useCallback(() => {
-        safeRouterBack({ router, navigation, fallbackHref: '/' });
-    }, [navigation, router]);
+    const exit = useLeaveConnectLink();
     const [selection, setSelection] = React.useState<TeamAuthEntrySelection | null>(null);
     /**
      * Before an email-bound invitation mutates anything, the person may choose

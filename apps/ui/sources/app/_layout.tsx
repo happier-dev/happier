@@ -840,12 +840,10 @@ const AppBootFaviconPermissionIndicator = React.memo(function AppBootFaviconPerm
     return isTerminalConnectRoute ? null : <DeferredFaviconPermissionIndicator />;
 });
 
-/** Narrow boolean leaf so session/route switches do not re-render AppBoot for docked composer gating. */
 const AppBootDockedHostGate = React.memo(function AppBootDockedHostGate(props: React.PropsWithChildren<Readonly<{
     fullChrome: boolean;
 }>>): React.ReactElement {
-    const isTerminalConnectRoute = useCurrentRoutePathnameSelector(isTerminalConnectWebPathname);
-    return props.fullChrome && !isTerminalConnectRoute
+    return props.fullChrome
         ? <SignedInNewSessionDockedHost>{props.children}</SignedInNewSessionDockedHost>
         : <>{props.children}</>;
 });
@@ -1180,9 +1178,14 @@ function SignedInNewSessionDockedHost(props: React.PropsWithChildren) {
     return <SideChatHost enabled={isAuthenticated}>
         <View style={GESTURE_HANDLER_ROOT_STYLE}>
             {props.children}
-            {isAuthenticated ? <DeferredNewSessionDockedRuntime /> : null}
+            {isAuthenticated ? <SignedInNewSessionDockedRuntime /> : null}
         </View>
     </SideChatHost>;
+}
+
+/** The terminal question has no docked composer. A leaf decides, so leaving it keeps the Home under it mounted. */
+function SignedInNewSessionDockedRuntime(): React.ReactElement | null {
+    return useCurrentRoutePathnameSelector(isTerminalConnectWebPathname) ? null : <DeferredNewSessionDockedRuntime />;
 }
 
 /** Breakpoint geometry updates this frame without rebuilding the boot/provider/route tree. */

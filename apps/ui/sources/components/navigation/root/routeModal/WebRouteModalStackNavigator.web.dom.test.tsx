@@ -49,6 +49,7 @@ import type { NativeStackNavigationProp } from 'expo-router/build/react-navigati
 const { WebRouteModalPresenter } = await import('./WebRouteModalPresenter');
 const { createNewSessionStackScreenOptions, createRootStackRouteOptions } = await import('../rootStackRouteOptions');
 const { useMachinePickerRouteOptions } = await import('@/components/sessions/new/navigation/machinePickerRouteOptions');
+const { useLeaveConnectLink } = await import('@/components/connectFamily/useConnectFamilyGoHome');
 const { t } = await import('@/text');
 const { lightTheme } = await import('@/theme');
 const { AppShellContentPaneContext, useAppShellContentPane } = await import('@/components/navigation/shell/appShellContentPane');
@@ -390,5 +391,42 @@ describe('web route-modal stack', () => {
     expectNamedDialogWithValidReferences(t('externalSessions.browseTitle'));
     await pressEscape();
     expect(currentRoute()?.name).toBe('home');
+  });
+
+  it.each([
+    ['share/[token]', '/share/secret-token'],
+    ['join/[token]', '/join/secret-token?target=home-target'],
+    ['terminal/connect', '/terminal/connect#key=secret-token'],
+  ] as const)('asks a %s link over Home, and leaving it takes the link out of the address and history', async (name, address) => {
+    installViewport(1440);
+    window.history.replaceState(null, '', address);
+    const historyLength = window.history.length;
+    function Question() {
+      const leave = useLeaveConnectLink();
+      return <button data-testid="link-question" onClick={leave}>Don’t open</button>;
+    }
+    const context = getMockContext({
+      _layout: {
+        unstable_settings: { anchor: 'index' },
+        default: () => (
+          <WebRouteModalStack>
+            <Stack.Screen name={name} options={createRootStackRouteOptions('auto')[name]} />
+          </WebRouteModalStack>
+        ),
+      },
+      index: HomeRoute,
+      [name]: Question,
+    });
+    await act(async () => { root.render(<ExpoRoot context={context} location={new URL(window.location.href)} />); });
+    await vi.waitFor(() => { expect(document.querySelector('[role="dialog"] [data-testid="link-question"]')).not.toBeNull(); });
+    expect(document.querySelector('[data-testid="page-stack"] [data-testid="open-picker"]')).not.toBeNull();
+    expect(window.location.pathname + window.location.search + window.location.hash).toBe(address);
+
+    await act(async () => { document.querySelector<HTMLButtonElement>('[data-testid="link-question"]')!.click(); });
+    await vi.waitFor(() => { expect(window.location.pathname).toBe('/'); });
+    expect(window.location.href).toBe(new URL('/', window.location.origin).href);
+    expect(window.history.length).toBe(historyLength);
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(JSON.stringify([navigation.getState(), window.history.state])).not.toContain('secret-token');
   });
 });

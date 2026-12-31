@@ -2,7 +2,7 @@ import { readAccountNameFromLegacyProfileV1 } from '@happier-dev/protocol/accoun
 import type { SessionMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { View } from 'react-native';
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useLocalSearchParams } from 'expo-router';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { t } from '@/text';
 import { Avatar } from '@/components/ui/avatar/Avatar';
@@ -56,12 +56,11 @@ import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { formatAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
 import { readSessionTitleInMetadata } from '@happier-dev/protocol/sessions/metadata/sessionTitle';
 import { ConnectFamilyFrame } from '@/components/connectFamily/ConnectFamilyFrame';
-import { useConnectFamilyGoHome } from '@/components/connectFamily/useConnectFamilyGoHome';
+import { useConnectFamilyGoHome, useLeaveConnectLink } from '@/components/connectFamily/useConnectFamilyGoHome';
 import { resolveHomeSentenceLabel } from '@/components/settings/server/homeDisplayName';
 import { areServerProfileIdentifiersEquivalent, getActiveServerSnapshot, getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
-import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
 
 
 type ShareOwner = {
@@ -394,8 +393,8 @@ export default memo(function PublicShareViewerScreen() {
     const activeHome = useActiveServerSnapshot();
     const [home, setHome] = useState<PublicShareHome>(activeHome);
     if (!isSameHome(home, activeHome)) setHome(activeHome);
-    const router = useRouter();
     const leaveHome = useConnectFamilyGoHome();
+    const leaveLink = useLeaveConnectLink();
     const { theme } = useUnistyles();
     const tokenParam = resolvePublicShareTokenParam(
         typeof token === 'string' ? token : null,
@@ -771,7 +770,7 @@ export default memo(function PublicShareViewerScreen() {
     const question = dataset === null && consentInfo?.requiresConsent ? consentInfo : null;
     if ((isLoading && !question) || (dataset !== null && !hasCurrentPublishedDataset)) {
         return (
-            <View style={styles.center}>
+            <View style={[styles.page, styles.center]}>
                 <ActivitySpinner size="large" color={theme.colors.text.link} />
             </View>
         );
@@ -779,8 +778,6 @@ export default memo(function PublicShareViewerScreen() {
 
     // The connect family with the shared link at the end of the line: consent is its question, and a link that leads
     // nowhere is its problem, with one way on and Go to Home.
-    // The frame's own Back (the sheet's close when signed in): this route draws no bar of its own.
-    const leaveLink = () => safeRouterBack({ router, fallbackHref: '/' });
     if (problem) {
         const goHome = { testID: 'public-share-go-home', label: t('terminal.goToHome'), onPress: leaveHome };
         const retry = { testID: 'public-share-retry', label: t('surfaceState.tryAgain'), onPress: () => { void load(consentedRef.current); }, iconName: null };
@@ -854,14 +851,14 @@ export default memo(function PublicShareViewerScreen() {
 
     return (
         <>
-            <View style={{ flex: 1 }}>
+            <View style={styles.page}>
                 <PaneHeaderScrollScope>
                 {/* The header takes its own room, so it can grow with large text without covering the transcript. */}
                 <PaneHeader
                     testID="share-header"
                     title={sessionName}
                     subtitle={t('session.sharing.sharedBy', { name: ownerName })}
-                    navigation={{ onBack: () => router.back(), includeTopInset: true }}
+                    navigation={{ onBack: leaveLink, includeTopInset: true }}
                 />
                 <View style={{ flex: 1 }}>
                     <PublicShareTranscript
@@ -877,9 +874,13 @@ export default memo(function PublicShareViewerScreen() {
     );
 });
 
-const styles = StyleSheet.create(() => ({
-    center: {
+const styles = StyleSheet.create((theme) => ({
+    // Signed in, only the question's sheet stands over Home: the wait before it and the transcript after it are pages.
+    page: {
         flex: 1,
+        backgroundColor: theme.colors.surface.base,
+    },
+    center: {
         alignItems: 'center',
         justifyContent: 'center',
         paddingHorizontal: 24,

@@ -6,9 +6,10 @@ import { resolveDesktopWindowContext } from '@/desktop/window/isDesktopAuxiliary
 import { isTerminalConnectWebPathname } from '@/utils/path/terminalConnectUrl';
 import { isPublicRouteForUnauthenticated, readProtectedSignInDestinationParam } from '@/auth/routing/authRouting';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
-import { useStorage } from '@/sync/domains/state/storage';
+import { useIsDataReady, useStorage } from '@/sync/domains/state/storage';
 import { selectHomeAdmission } from '@/sync/runtime/connectivity/homeAdmissionReadiness';
 import { matchWorkspaceDestinationRoute } from './workspaceRoutes';
+import { isLinkQuestionRoute } from './workspacePageOverlayRoutes';
 
 /** The same shell eligibility owns both navigation and responsive chrome. */
 export function useWorkspaceShellEnabled(): boolean {
@@ -19,7 +20,8 @@ export function useWorkspaceShellEnabled(): boolean {
  * Where the workspace owner runs: the desktop/tablet shell (it owns navigation), a phone (it owns
  * the open-tab set while the phone's stack keeps navigation), or nowhere (signed out, the activity
  * overlay, this device's Homes page while its Home didn't open). Standalone authenticated public web pages retain only route entry, so their explicit
- * destination goes through the workspace before its chrome appears.
+ * destination goes through the workspace before its chrome appears. A link's question is such a page only until its
+ * Home is ready; from then on it stands over that Home.
  */
 function selectWebWorkspaceBypass(pathname: string): boolean {
     return selectWebPublicPage(pathname) && !matchWorkspaceDestinationRoute(pathname);
@@ -32,6 +34,10 @@ function selectWebPublicPage(pathname: string): boolean {
     const normalized = pathname.split('/').filter(Boolean);
     if (normalized.length === 0 || normalized[0] === 'index') return false;
     return isPublicRouteForUnauthenticated(normalized);
+}
+
+function selectLinkQuestion(pathname: string): boolean {
+    return isLinkQuestionRoute({ pathname, platformOs: Platform.OS });
 }
 
 function hasProtectedSignInDestination(params: Parameters<typeof readProtectedSignInDestinationParam>[0]): boolean {
@@ -50,6 +56,8 @@ export function useWorkspacePresentation(): 'shell' | 'destination' | 'phone' | 
     const returningToDestination = useCurrentRouteParamsSelector(hasProtectedSignInDestination);
     const bypass = useCurrentRoutePathnameSelector(returningToDestination ? selectSignInWorkspaceBypass : selectWebWorkspaceBypass);
     const publicPage = useCurrentRoutePathnameSelector(selectWebPublicPage);
+    const linkQuestion = useCurrentRoutePathnameSelector(selectLinkQuestion);
+    const dataReady = useIsDataReady();
     const requestedHome = useActiveServerSnapshot();
     // A Home that didn't open can't host this device's Homes page, where its connection is changed or it is removed.
     const homeDidNotOpen = useStorage(state => {
@@ -60,7 +68,7 @@ export function useWorkspacePresentation(): 'shell' | 'destination' | 'phone' | 
     const windowContext = resolveDesktopWindowContext();
     if (!auth.isAuthenticated || windowContext.role === 'presenter') return null;
     if (windowContext.role === 'secondary') return windowContext.chrome === 'destination' ? 'destination' : 'shell';
-    if (bypass) return 'entry';
+    if (bypass && !(linkQuestion && dataReady && !homeDidNotOpen)) return 'entry';
     if (homeDidNotOpen) return null;
     return isTablet ? 'shell' : 'phone';
 }
