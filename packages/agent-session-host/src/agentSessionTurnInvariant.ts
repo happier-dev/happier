@@ -1,3 +1,4 @@
+import { isAsyncSubAgentLaunchToolResult } from '@happier-dev/protocol/tools/v2/subAgentFamilies';
 import { createProviderContinuationContexts } from './providerContinuations.js';
 import { isNativeAgentTurnTerminal } from '@happier-dev/agents';
 import { isSessionScopedRuntimeTranscriptEvent } from './runtimeTranscriptScope.js';
@@ -388,7 +389,9 @@ export function createAgentSessionTurnInvariant<TProviderContext extends object 
                     if (!terminalTurn.agentTurnId && observedAgentTurnId) {
                         terminalTurn.agentTurnId = observedAgentTurnId;
                     }
-                    terminalTurn.pendingToolCallIds.delete(event.toolCallId);
+                    if (event.isError || !isAsyncSubAgentLaunchToolResult(event.output)) {
+                        terminalTurn.pendingToolCallIds.delete(event.toolCallId);
+                    }
                     if (terminalTurn.pendingToolCallIds.size === 0) {
                         terminalTurnsWithPendingToolCalls.delete(turnId);
                     }
@@ -422,7 +425,7 @@ export function createAgentSessionTurnInvariant<TProviderContext extends object 
                 if (!turn.agentTurnId && observedAgentTurnId) turn.agentTurnId = observedAgentTurnId;
                 if (event.kind === 'tool-call') {
                     turn.pendingToolCallIds.add(event.toolCallId);
-                } else if (event.kind === 'tool-result') {
+                } else if (event.kind === 'tool-result' && (event.isError || !isAsyncSubAgentLaunchToolResult(event.output))) {
                     turn.pendingToolCallIds.delete(event.toolCallId);
                 }
                 if (event.kind === 'turn-rollback-boundary') {

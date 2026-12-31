@@ -1728,6 +1728,97 @@ it('ends the Session on loss of its owned app-server connection and releases hel
   } finally { await session.dispose(); }
 }));
 
+it.each(['during the second turn', 'after the second answer'] as const)('cleans a finished child’s command on Stop %s', async timing => {
+  const child = { threadId: 'child-thread', turnId: 'child-turn' };
+  const helperId = JSON.stringify([child.threadId, child.turnId]);
+  const command = { type: 'commandExecution', id: 'exec-23a83eb0-813c-40e8-a183-e863b7ddf18a',
+    command: "/bin/bash -lc 'for i in $(seq 1 60); do echo x >> tick; sleep 1; done'", processId: '81688', source: 'unifiedExecStartup', status: 'inProgress', exitCode: null };
+  const commandProcess = new AbortController();
+  const stoppedWithSession = timing === 'after the second answer';
+  const mainCommand = { ...command, id: 'main-background-command', processId: '81689' };
+  await withCodexEngine(async engine => {
+    const { vendor } = engine;
+    const conversation = await openSession(engine, 'First message');
+    const cards = () => {
+      const { rows, agentState } = conversation.readAppTranscriptSources();
+      const state = createReducer();
+      const { messages } = reducer(state, rows, agentState, [], { mainHistoryStartLoaded: true });
+      const status = (cards: typeof messages, id: string) => {
+        const card = cards.find(card => card.kind === 'tool-call' && card.tool.id === id);
+        return card?.kind === 'tool-call' ? resolveToolStatusIndicatorKind(card.tool) : undefined;
+      };
+      return {
+        helper: status(messages, helperId),
+        main: status(messages, mainCommand.id),
+        command: [...state.sidechains.keys()].flatMap(id => projectSidechainMessages(state, id))
+          .find(card => card.kind === 'tool-call' && card.tool.name === 'Bash'),
+      };
+    };
+    const statuses = () => {
+      const { helper, main, command } = cards();
+      return { helper, main, command: command?.kind === 'tool-call' ? resolveToolStatusIndicatorKind(command.tool) : undefined };
+    };
+    try {
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+      await vendor.replay!([
+        { method: 'item/started', params: { threadId: '$conversation', turnId: '$turn',
+          item: { id: 'start-child', type: 'subAgentActivity', kind: 'started', agentThreadId: child.threadId, agentPath: '/root/look' } } },
+        { method: 'turn/started', params: { threadId: child.threadId, turn: { id: child.turnId, status: 'inProgress' } } },
+      ]);
+      await vendor.say('SAYMSGAANSWER.');
+      await vendor.finishTurn();
+      expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
+      // The parent has answered. Codex reports the native command and returns its live process ID
+      // to the model before the child itself answers and completes.
+      await vendor.replay!([
+        { method: 'item/completed', params: { ...child, item: { id: 'before', type: 'agentMessage', text: 'child runs' } } },
+        { method: 'rawResponseItem/completed', params: { ...child, item: { type: 'custom_tool_call', id: 'ctc_zndwfxsox6',
+          call_id: 'call_q54ld65rz9', name: 'exec', input: 'const r = await tools.exec_command({ cmd: "for i in $(seq 1 60); do echo x >> tick; sleep 1; done" }); text(JSON.stringify(r));' } } },
+        { method: 'item/started', params: { ...child, item: command } },
+        { method: 'rawResponseItem/completed', params: { ...child, item: { type: 'custom_tool_call_output', id: 'script-output',
+          call_id: 'call_q54ld65rz9', output: [{ type: 'input_text', text: 'Script completed\nWall time 10.2 seconds\nOutput:\n' },
+            { type: 'input_text', text: JSON.stringify({ chunk_id: '2ffb31', wall_time_seconds: 10.000723245, session_id: 81688, original_token_count: 0, output: '' }) }] } } },
+        { method: 'rawResponseItem/completed', params: { ...child, item: { type: 'message', id: 'command-sessions', role: 'developer',
+          content: [{ type: 'input_text', text: '<command_sessions>running 81688</command_sessions>' }] } } },
+        { method: 'item/completed', params: { ...child, item: { id: 'after', type: 'agentMessage', text: 'SAYCHILDDONE.' } } },
+        { method: 'turn/completed', params: { threadId: child.threadId, turn: { id: child.turnId, status: 'completed' } } },
+      ]);
+      await vi.waitFor(() => expect({ ...statuses(), shown: conversation.shown() }).toMatchObject({ helper: 'completed', command: 'running' }));
+
+      await conversation.send('Second message');
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2));
+      if (stoppedWithSession) {
+        await vendor.replay!([{ method: 'item/started', params: {
+          threadId: '$conversation', turnId: '$turn', item: mainCommand,
+        } }]);
+        await vendor.say('SAYMSGBANSWER.');
+        await vendor.finishTurn();
+        expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
+        expect(statuses()).toEqual({ helper: 'completed', main: 'running', command: 'running' });
+        expect(await conversation.stopSession()).toEqual({ status: 'requested' });
+        await vi.waitFor(() => expect(vendor.running).toBe(0));
+        expect(vendor.permissionRequests('thread/backgroundTerminals/clean')).toHaveLength(0);
+        await vi.waitFor(() => expect(statuses()).toEqual({ helper: 'completed', main: 'stopped', command: 'stopped' }));
+      } else {
+        const stop = conversation.stop();
+        void stop.catch(() => undefined);
+        await vi.waitFor(() => expect(vendor.permissionRequests('thread/backgroundTerminals/clean'))
+          .toContainEqual(expect.objectContaining({ threadId: child.threadId })));
+        await stop;
+        await vi.waitFor(() => expect(commandProcess.signal.aborted).toBe(true));
+        await vi.waitFor(() => expect(statuses()).toMatchObject({ helper: 'completed', command: 'stopped' }));
+      }
+    } finally { await conversation.dispose(); }
+  }, undefined, undefined, false, {
+    onBackgroundTerminalsClean({ params, emitNotification }) {
+      if (params.threadId !== child.threadId) return;
+      commandProcess.abort();
+      emitNotification('item/completed', { ...child,
+        item: { ...command, status: 'failed', exitCode: 143, aggregatedOutput: 'Wall time: 12.000 seconds\naborted by user' } });
+    },
+  });
+});
+
 describe.each(['Session', 'Run'] as const)('Codex children in a %s', surface => {
   const parent = { threadId: '$conversation', turnId: '$turn' };
 

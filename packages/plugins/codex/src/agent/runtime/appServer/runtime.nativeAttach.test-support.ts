@@ -169,6 +169,10 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
   turnCompletedBeforeInterrupt?: () => boolean;
   beforeTurnStartResponse?: () => Promise<void>;
   beforeTurnInterruptResponse?: () => Promise<void>;
+  onBackgroundTerminalsClean?: (input: Readonly<{
+    params: Record<string, unknown>;
+    emitNotification(method: string, params: Record<string, unknown>): void;
+  }>) => void;
   turnStartFailure?: Readonly<{ code: number; message: string; data?: unknown }>;
   /** Codex rust-v0.163.0 counts Unicode scalars in UserInput::Text, not skill/image items. */
   maxInputUnicodeCharacters?: number;
@@ -420,6 +424,8 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
           turn.status = 'completed';
           error = { code: -32600, message: 'no active turn to interrupt' };
         } else turn.status = 'interrupted';
+      } else if (message.method === 'thread/backgroundTerminals/clean') {
+        options.onBackgroundTerminalsClean?.({ params, emitNotification });
       } else if (message.method === 'thread/revert') {
         if (revertFailure === 'methodNotFound') error = { code: -32601, message: 'Method not found' };
         else if (revertFailure) error = { code: -32000, message: 'Rollback reply lost' };

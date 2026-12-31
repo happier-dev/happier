@@ -505,6 +505,20 @@ async function delay(ms: number): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+async function requestCodexBackgroundTerminalCleanup(params: Readonly<{
+  client: DisposableCodexAppServerClient;
+  logger: CodexAppServerRuntimeHost['logger'];
+  threadId: string;
+  signal?: AbortSignal;
+}>): Promise<void> {
+  try {
+    await params.client.request('thread/backgroundTerminals/clean', { threadId: params.threadId },
+      params.signal ? { signal: params.signal } : undefined);
+  } catch (error) {
+    params.logger.warn('Codex background terminal cleanup failed after Stop', buildCodexAppServerSafeErrorIdentity(error));
+  }
+}
+
 async function requestCodexTurnInterrupt(params: Readonly<{
   client: DisposableCodexAppServerClient;
   logger: CodexAppServerRuntimeHost['logger'];
@@ -524,12 +538,7 @@ async function requestCodexTurnInterrupt(params: Readonly<{
     if (!(await params.reconcileRefusal?.(error))) throw error;
     outcome = 'providerTerminal';
   }
-  try {
-    // The turn's terminal receipt does not close its thread's background commands.
-    await params.client.request('thread/backgroundTerminals/clean', { threadId: params.threadId }, requestOptions);
-  } catch (error) {
-    params.logger.warn('Codex background terminal cleanup failed after Stop', buildCodexAppServerSafeErrorIdentity(error));
-  }
+  await requestCodexBackgroundTerminalCleanup(params);
   return outcome;
 }
 
@@ -4245,6 +4254,9 @@ export function createCodexAppServerRuntime(
           params.host.logger.warn('Codex child turn interrupt failed', buildCodexAppServerSafeErrorIdentity(error));
         });
       }
+      for (const threadId of nativeChildren.readBackgroundCommandThreads()) {
+        void requestCodexBackgroundTerminalCleanup({ client, logger: params.host.logger, threadId });
+      }
     }
     // A turn/start reply identifies the turn. Only native start makes Stop actionable.
     const agentTurnId = await Promise.race([
@@ -4419,7 +4431,6 @@ export function createCodexAppServerRuntime(
     if (activeTurn) clearPendingHappierTitleToolNamesForTurn(activeTurn.sessionTurnId);
     activeTurn?.resolve();
     terminalPendingTurnFailure = null;
-    toolEventProjector.clear();
     terminatedProviderTurnIds.clear();
     settledPromptCache = null;
     pendingHappierTitleToolNamesByCallId.clear();
@@ -4446,8 +4457,12 @@ export function createCodexAppServerRuntime(
     ]);
     if ((ownsStdioAppServer && currentClient && clientRelease.status === 'fulfilled')
       || (waitsForSharedAppServerExit && releaseHost && hostRelease.status === 'fulfilled')) {
-      nativeChildren.endRunningChildren();
+      for (const { scopeId, events } of toolEventProjector.stopBackgroundCommands()) {
+        publishProjectedToolEvents(scopeId, null, events);
+      }
+      nativeChildren.endRunningChildren({ stopBackgroundCommands: true });
     }
+    toolEventProjector.clear();
     // What did not end stays here for the next Stop.
     if (clientRelease.status === 'rejected') client ??= currentClient;
     if (clientRelease.status === 'rejected') throw clientRelease.reason;

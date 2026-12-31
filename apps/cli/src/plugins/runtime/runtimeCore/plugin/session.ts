@@ -279,7 +279,8 @@ function bindReplaceableNativeAgentSessionOperations(params: Readonly<{
         const bindingEpoch = runtimeBindingEpoch;
         runtimeEventUnsubscribe = currentOperations.subscribeRuntimeEvents((event) => {
             if (bindingEpoch !== runtimeBindingEpoch) return;
-            if (runtimeClosed && event.kind !== 'turn-cancelled'
+            // Keep results the native host admitted for work already shown in the Session.
+            if (runtimeClosed && event.kind !== 'turn-cancelled' && event.kind !== 'tool-result'
                 && !(event.kind === 'runtime-activity-snapshot' && event.state !== 'active')) return;
             for (const handler of Array.from(runtimeEventHandlers)) {
                 handler(event);

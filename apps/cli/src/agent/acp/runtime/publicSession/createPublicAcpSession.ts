@@ -990,6 +990,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     sidechainId: string;
     turnId: string;
     stopToolId?: string;
+    journalLaunchLocalId?: string;
     streamedAssistantText: boolean;
     approval?: Readonly<{
       permissionContext: NonNullable<ReturnType<NonNullable<PluginCurrentSessionInteractionsService['captureNativeChildPermissionContext']>>>;
@@ -1390,6 +1391,8 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         }
       }
       if (turn?.turnId === turnId && message.isError === false) turn.hasCompletedTool = true;
+      const launch = subagentLaunches.get(message.callId);
+      if (launch?.journalLaunchLocalId === message.callLocalId && launch) delete launch.journalLaunchLocalId;
       const toolName = origin?.toolName ?? message.toolName ?? '';
       const subagentSidechainId = origin?.sidechainId ?? resolveSubagentSidechainId(turnId, message.callId, toolName, undefined);
       if (subagentSidechainId) {
@@ -1554,6 +1557,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       const sidechainId = subagent?.kind === 'launch' ? resolveLaunchSidechainId(turnId, message.callId)
         : isSubagentLaunch ? parentLaunchSidechainId(turnId, message.callId) : null;
       let stopToolId: string | undefined;
+      let publishJournalLaunch = false;
       if (isSubagentLaunch && (attributeSubagentToolCall || subagent?.kind === 'launch')) {
         const canStop = subagent?.kind === 'launch' && !message.lateUpdate
           && canStopNativeChild();
@@ -1563,12 +1567,17 @@ async function createPublicAcpConversationFromAwaitableAdapter(
           }).callLocalId;
         }
         const previousLaunch = subagentLaunches.get(message.callId);
+        // The provider journal can settle this launch after the ACP prompt has answered.
+        publishJournalLaunch = Boolean(providerTurns && subagent?.kind === 'launch' && message.localId
+          && previousLaunch?.journalLaunchLocalId !== message.localId);
         subagentLaunches.set(message.callId, {
           sidechainId: sidechainId ?? message.callId,
           turnId,
           streamedAssistantText: previousLaunch?.turnId === turnId && previousLaunch.streamedAssistantText,
           ...(previousLaunch?.turnId === turnId && previousLaunch.approval ? { approval: previousLaunch.approval } : {}),
           ...(stopToolId ? { stopToolId } : {}),
+          ...(publishJournalLaunch && message.localId ? { journalLaunchLocalId: message.localId }
+            : previousLaunch?.journalLaunchLocalId ? { journalLaunchLocalId: previousLaunch.journalLaunchLocalId } : {}),
         });
       }
       if (turn && !message.lateUpdate) turn.assistantMessageId = undefined;
@@ -1585,6 +1594,10 @@ async function createPublicAcpConversationFromAwaitableAdapter(
             ...(stopToolId ? { nativeChildControl: { stop: true, toolId: stopToolId } } : {}),
           } : input.data,
       }, message);
+      if (publishJournalLaunch && sidechainId) {
+        publish({ kind: 'tool-result', turnId, toolCallId: message.callId,
+          output: { status: 'async_launched', sidechainId } }, message);
+      }
       publishChildObservations(message, origin);
       if (turn) providerTurns?.capture(message.callId, captureProviderTurnParent(turn));
     }
@@ -1730,10 +1743,24 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     }
   };
 
+  const settleJournalLaunches = (status: 'failed' | 'interrupted'): boolean => {
+    let published = false;
+    for (const [toolCallId, launch] of subagentLaunches) {
+      if (!launch.journalLaunchLocalId) continue;
+      delete launch.journalLaunchLocalId;
+      published = true;
+      publish({ kind: 'tool-result', turnId: launch.turnId, toolCallId,
+        output: { status, sidechainId: launch.sidechainId },
+        ...(status === 'failed' ? { isError: true } : {}) });
+    }
+    return published;
+  };
+
   const publishRuntimeEndedForTransportTermination = (
     termination: AcpTransportTermination,
   ): void => {
     const isProcessExit = termination.kind === 'processExit';
+    if (isProcessExit) settleJournalLaunches('failed');
     publish({
       kind: 'runtime-ended',
       cause: isProcessExit ? 'processExited' : 'connectionLost',
@@ -3791,6 +3818,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     },
     dispose() {
       disposePromise ??= (async () => {
+        if (settleJournalLaunches('interrupted')) await publishTail;
         disposed = true;
         withdrawChildApprovals();
         accountUsageLifetime?.abort();

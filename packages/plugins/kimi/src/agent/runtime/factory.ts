@@ -1,4 +1,4 @@
-import { buildQualifiedPluginContributionKey } from '@happier-dev/plugin-sdk';
+import { buildQualifiedPluginContributionKey, isRecord } from '@happier-dev/plugin-sdk';
 import { createAcpConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
 import { join } from 'node:path';
 import type { AgentAcpRuntimeOptions, AgentRuntimeFactory, AgentSessionOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -55,7 +55,14 @@ const options: AgentAcpRuntimeOptions = {
     },
     toolNameResolver: resolveKimiAgentToolName,
     sessionUpdates: {
-      project: () => null,
+      project(update) {
+        // Kimi may refine a pending Agent row without sending a separate launch acknowledgement.
+        if (!isRecord(update) || update.sessionUpdate !== 'tool_call_update' || update.status !== 'in_progress'
+          || update.kind !== 'other' || typeof update.title !== 'string'
+          || !/^Launching background .+ agent: /u.test(update.title)
+          || !isRecord(update.rawInput) || update.rawInput.run_in_background !== true) return null;
+        return { toolMetadata: { nativeSubagent: { kind: 'launch' } } };
+      },
       isOutputNotice: isKimiModelRetryNotice,
       isInterruptedOutputNotice: isKimiModelRetryNotice,
       projectTerminalEvidence: projectKimiTerminalEvidence,

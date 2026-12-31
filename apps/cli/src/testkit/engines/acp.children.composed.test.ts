@@ -1,13 +1,18 @@
+import { isAsyncSubAgentLaunchToolResult } from '@happier-dev/protocol/tools/v2/subAgentFamilies';
 import { appendFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { isGenericSubAgentToolName, readSubAgentToolSidechainId } from '@happier-dev/protocol/tools/v2';
 
+import { namespaceSidechainCallId } from '@happier-dev/protocol/tools/v2/subAgentFamilies';
+import { createReducer, projectSidechainMessages, reducer } from '@happier-dev/session-core/reducer';
+import { resolveToolStatusIndicatorKind } from '@happier-dev/session-core/tools';
+
 import type { AgentMessage } from '@/agent/core/AgentMessage';
 import { canonicalizeToolNameV2 } from '@/agent/tools/normalization';
 
 import { withGrokEngine, withKiroEngine, withVersionedKimiEngine } from './acp';
-import { openSession, startRun, withRuntimeObserver } from './host';
+import { createRunParentSession, openSession, startRun, withRuntimeObserver } from './host';
 
 const parentText = 'The parent answer';
 const message = (text: string) => ({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } });
@@ -151,7 +156,8 @@ actual_subagent_type: coder
 automatic_notification: true
 
 description: Look it up` }];
-      const result = () => events.find(event => event.kind === 'tool-result' && event.toolCallId === launchId);
+      const result = () => events.find(event => event.kind === 'tool-result' && event.toolCallId === launchId
+        && !isAsyncSubAgentLaunchToolResult(event.output));
       try {
         await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1), { timeout: 5_000 });
         const path = join(engine.env!.KIMI_CODE_HOME!, 'sessions', 'workspace', vendor.prompts[0]!.conversation,
@@ -276,6 +282,75 @@ describe.each(['Session', 'Run'] as const)('Grok helper in a %s after the foregr
           await vi.waitFor(() => expect(result()).toMatchObject({ isError: false }), { timeout: 5_000 });
         }
         expect(events.some(event => event.kind === 'runtime-activity-snapshot' && event.state === 'active')).toBe(false);
+      } finally {
+        await conversation.dispose();
+      }
+    });
+  });
+});
+
+describe.each(['Session', 'Run'] as const)('Kimi background launch in a %s', surface => {
+  it.each(['completed', 'failed', 'process exit', 'Stop'] as const)('keeps the late-refined launch open until %s', async end => {
+    await withVersionedKimiEngine('2.11.1')(async engine => {
+      const { vendor } = engine;
+      const session = surface === 'Session' ? await openSession(engine, 'First message') : null;
+      const run = surface === 'Run' ? await startRun(engine, 'First message', { attached: createRunParentSession(engine) }) : null;
+      const conversation = (session ?? run)!;
+      const nativeCallId = 'toolu_b994u1fmpx';
+      const launchId = `0:${nativeCallId}`;
+      const input = { description: 'Look it up', prompt: 'CHILDTASK say the word', run_in_background: true };
+      const helper = { taskId: 'agent-xlc2w4fa', description: input.description, kind: 'agent', detached: true,
+        agentId: 'agent-0', parentToolCallId: nativeCallId, status: 'running' };
+      const status = () => {
+        const { rows, agentState, sidechainId } = conversation.readAppTranscriptSources();
+        const state = createReducer();
+        const { messages } = reducer(state, rows, agentState, [], { mainHistoryStartLoaded: true });
+        const cards = sidechainId ? projectSidechainMessages(state, sidechainId) : messages;
+        const id = sidechainId ? namespaceSidechainCallId({ sidechainId, toolCallId: launchId }) : launchId;
+        const card = cards.find(card => card.kind === 'tool-call' && card.tool.id === id);
+        return card?.kind === 'tool-call' ? resolveToolStatusIndicatorKind(card.tool) : undefined;
+      };
+      try {
+        await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1), { timeout: 5_000 });
+        const prompt = vendor.captureAcpPrompt!();
+        const path = join(engine.env!.KIMI_CODE_HOME!, 'sessions', 'workspace', vendor.prompts[0]!.conversation,
+          'agents', 'main', 'wire.jsonl');
+        const write = (...rows: object[]) => appendFileSync(path, rows.map(row => JSON.stringify(row)).join('\n') + '\n');
+        const content = (text: string) => [{ type: 'content', content: { type: 'text', text } }];
+        const acp = vendor.acp!;
+        const update = (frame: object) => acp.notify('session/update', { toolCallId: launchId, ...frame });
+        // Kimi 2.11.1 sends a pending row, a text-only update, and then the typed launch input.
+        update({ sessionUpdate: 'tool_call', title: 'Agent', kind: 'other', status: 'pending', content: content('') });
+        update({ sessionUpdate: 'tool_call_update', status: 'in_progress', content: content(JSON.stringify(input)) });
+        write(
+          { type: 'context.append_loop_event', agentId: 'main', event: { type: 'tool.call', turnId: '0',
+            uuid: 'tool-uuid', toolCallId: nativeCallId, name: 'Agent', args: input } },
+          { type: 'subagent.spawned', subagentId: 'agent-0', parentAgentId: 'main', parentToolCallId: nativeCallId,
+            description: input.description, runInBackground: true, taskId: helper.taskId },
+          { type: 'subagent.started', subagentId: 'agent-0' },
+          { type: 'task.started', agentId: 'main', info: helper },
+        );
+        update({ sessionUpdate: 'tool_call_update', title: 'Launching background coder agent: Look it up',
+          kind: 'other', status: 'in_progress', rawInput: input, content: content(JSON.stringify(input)) });
+        await vendor.say('SAYMSGAANSWER.');
+        await vendor.finishTurn();
+        expect(await conversation.outcome()).toEqual({ status: 'completed', reason: '' });
+        await vi.waitFor(() => expect(status()).toBe('running'));
+
+        await conversation.send('Second message');
+        await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2));
+        await vendor.say('Second answer');
+        await vendor.finishTurn();
+        expect(await conversation.outcome()).toEqual({ status: 'completed', reason: '' });
+        expect(status()).toBe('running');
+
+        if (end === 'process exit') prompt.exitProgram();
+        else if (end === 'Stop') {
+          if (session) expect(await session.stopSession()).toEqual({ status: 'requested' });
+          else await run!.stopRun();
+        } else write({ type: 'task.terminated', agentId: 'main', info: { ...helper, status: end } });
+        await vi.waitFor(() => expect(status()).toBe(end === 'completed' ? 'completed'
+          : end === 'Stop' ? 'stopped' : 'error'), { timeout: 5_000 });
       } finally {
         await conversation.dispose();
       }

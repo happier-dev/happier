@@ -3055,7 +3055,7 @@ export class AcpBackend implements CatalogAcpBackend {
         : outcome.kind === 'aborted' ? { kind: 'cancelled' as const } : { kind: 'failed' as const };
       retainToolCallIds = this.providerTurns.onForegroundTurnFinished(foregroundOutcome);
     }
-    if (outcome.kind === 'completed' && (this.options.nativeChildCapabilities || this.options.hasDistinctChildSessions)) {
+    if (outcome.kind === 'completed' && (this.providerTurns || this.options.nativeChildCapabilities || this.options.hasDistinctChildSessions)) {
       const liveChildIds = this.toolCalls.listRunningNativeChildIds();
       if (liveChildIds.length > 0) {
         retainToolCallIds = [...(retainToolCallIds ?? []), ...liveChildIds];

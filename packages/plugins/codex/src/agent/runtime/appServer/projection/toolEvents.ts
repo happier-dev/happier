@@ -564,6 +564,10 @@ export function createCodexAppServerToolEventProjector(options?: Readonly<{
   const runningCommands = new Map<string, { call: Extract<CodexAppServerProjectedToolEvent, { type: 'tool-call' }>; output: string }>();
   const localKey = (type: string, callId: string) => `${type}:${callId}`;
   const childParentKey = (scopeId: string, callId: string) => `${scopeId.length}:${scopeId}:${callId}`;
+  const readBackgroundCommand = (scopeId: string, callId: string) => {
+    const command = runningCommands.get(childParentKey(scopeId, callId));
+    return asRecord(command?.call.input)?.processId == null ? undefined : command;
+  };
   const getOrCreateScopePublished = (scopeId: string): Set<string> => {
     let scopePublished = publishedByScope.get(scopeId);
     if (!scopePublished) {
@@ -582,6 +586,7 @@ export function createCodexAppServerToolEventProjector(options?: Readonly<{
         pending.delete(event.callId);
         if (pending.size === 0) lateResultCallIdsByScope.delete(scopeId);
         publishedChildParents.delete(childParentKey(scopeId, event.callId));
+        runningCommands.delete(childParentKey(scopeId, event.callId));
         return true;
       });
     }
@@ -632,6 +637,24 @@ export function createCodexAppServerToolEventProjector(options?: Readonly<{
     }
   };
   const projector = {
+    hasBackgroundCommands(scopeId: string): boolean {
+      for (const callId of lateResultCallIdsByScope.get(scopeId) ?? []) {
+        if (readBackgroundCommand(scopeId, callId)) return true;
+      }
+      return false;
+    },
+    *stopBackgroundCommands(): IterableIterator<{ scopeId: string; events: ToolResult[] }> {
+      for (const [scopeId, callIds] of lateResultCallIdsByScope) {
+        const events: ToolResult[] = [];
+        for (const callId of callIds) {
+          const command = readBackgroundCommand(scopeId, callId);
+          if (!command) continue;
+          events.push({ type: 'tool-result', callId, sidechainId: command.call.sidechainId,
+            output: { status: 'interrupted', ...(command.output ? { stdout: command.output } : {}) } });
+        }
+        if (events.length) yield { scopeId, events };
+      }
+    },
     hasToolActivity(scopeId: string): boolean {
       return (publishedByScope.get(scopeId)?.size ?? 0) > 0 || scopes.has(scopeId) || refusedReviews.has(scopeId);
     },
@@ -688,7 +711,7 @@ export function createCodexAppServerToolEventProjector(options?: Readonly<{
             if (!scopePublished.has(localKey('tool-result', callId))) {
               unresolved ??= new Set();
               unresolved.add(callId);
-              runningCommands.delete(childParentKey(scopeId, callId));
+              if (!readBackgroundCommand(scopeId, callId)) runningCommands.delete(childParentKey(scopeId, callId));
             }
           }
           publishedByScope.delete(scopeId);

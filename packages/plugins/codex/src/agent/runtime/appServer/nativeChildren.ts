@@ -244,7 +244,8 @@ export function createCodexNativeChildObserver(params: Readonly<{
       if (!isTerminal) publishActivity();
     }
     const key = child.key;
-    if (child.terminal && method !== 'item/completed' && method !== 'rawResponseItem/completed') return;
+    if (child.terminal && method !== 'item/completed' && method !== 'rawResponseItem/completed'
+      && method !== 'item/commandExecution/outputDelta') return;
     if (method === 'error') {
       if (readRecord(notificationParams)?.willRetry === true) {
         child.projector.supersedeUnfinishedAssistantMessages({ sidechainId: childThreadId, streamScopeId: key });
@@ -284,7 +285,24 @@ export function createCodexNativeChildObserver(params: Readonly<{
     }
   }
 
-  const endRunningChildren = (): void => {
+  function* readBackgroundCommandThreads(): IterableIterator<string> {
+    for (const [threadId, turns] of nativeChildTurns) {
+      if (Array.from(turns.values()).every(child => child.terminal)
+        && Array.from(turns.values()).some(child => child.tools.hasBackgroundCommands(child.key))) yield threadId;
+    }
+  }
+
+  const endRunningChildren = (options?: Readonly<{ stopBackgroundCommands: true }>): void => {
+    if (options?.stopBackgroundCommands) {
+      for (const turns of nativeChildTurns.values()) {
+        for (const child of turns.values()) {
+          for (const { events } of child.tools.stopBackgroundCommands()) {
+            for (const event of events) params.publish({ kind: 'tool-result', toolCallId: event.callId,
+              sidechainId: event.sidechainId ?? child.threadId, output: event.output });
+          }
+        }
+      }
+    }
     let ended = false;
     for (const child of readRunningChildren()) {
       child.terminal = true;
@@ -300,6 +318,6 @@ export function createCodexNativeChildObserver(params: Readonly<{
     return undefined;
   };
 
-  return { registerProvenance, observe, readApproval, stopApproval, stopApprovals, readRunningChild, readRunningChildren, endRunningChildren,
+  return { registerProvenance, observe, readApproval, stopApproval, stopApprovals, readRunningChild, readRunningChildren, readBackgroundCommandThreads, endRunningChildren,
     isChildThread: (childThreadId: string): boolean => nativeChildren.has(childThreadId) };
 }

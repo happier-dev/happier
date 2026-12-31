@@ -52,7 +52,7 @@ export function createAcpAgentMessageForwarder(params: {
   const terminalToolCallId = ns('happier:terminal-output');
   let terminalToolCallSent = false;
   const suppressedThinkToolCallIds = new Set<string>();
-  const runningCalls = new Map<string, { rowId: string; sidechainId: string | undefined; toolName: string; sessionScoped?: true }>();
+  const runningCalls = new Map<string, { rowId: string; sidechainId: string | undefined; toolName: string; sessionScoped?: true; launchAcknowledged?: true }>();
   const unansweredCalls = new Map<string, string>();
   const liveToolOutput = createLiveToolOutputJoiner();
   let pendingThinkingDelta = '';
@@ -114,10 +114,10 @@ export function createAcpAgentMessageForwarder(params: {
   };
 
   // A real result that arrives after this fallback still owns the row.
-  const settleUnansweredTools = (reason: 'cancelled' | 'failed', keepSessionScoped = false): void => {
+  const settleUnansweredTools = (reason: 'cancelled' | 'failed', keepContinuingTools = false): void => {
     flushPendingThinkingDelta();
     for (const [callId, row] of runningCalls) {
-      if (keepSessionScoped && row.sessionScoped) continue;
+      if (keepContinuingTools && (row.sessionScoped || row.launchAcknowledged)) continue;
       runningCalls.delete(callId);
       liveToolOutput.settle(callId);
       unansweredCalls.set(callId, row.toolName);
@@ -129,7 +129,7 @@ export function createAcpAgentMessageForwarder(params: {
         id: params.makeId(),
         isError: true,
         ...(row.sidechainId ? { sidechainId: row.sidechainId } : {}),
-        ...(row.sessionScoped ? { meta: { source: 'runtime', runtimeEventKind: 'tool-result' } } : {}),
+        ...(row.sessionScoped || row.launchAcknowledged ? { meta: { source: 'runtime', runtimeEventKind: 'tool-result' } } : {}),
       });
     }
   };
@@ -232,6 +232,7 @@ export function createAcpAgentMessageForwarder(params: {
         const sessionScoped = msg.sessionScoped || runningCall?.sessionScoped;
         const launchAcknowledged = !msg.isError && isAsyncSubAgentLaunchToolResult(msg.result)
           && (sessionScoped || (toolName !== undefined && isGenericSubAgentToolName(toolName)));
+        if (launchAcknowledged && runningCall) runningCall.launchAcknowledged = true;
         if (!launchAcknowledged) {
           liveToolOutput.settle(callId);
           runningCalls.delete(callId);

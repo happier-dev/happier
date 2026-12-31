@@ -1363,7 +1363,10 @@ export function createNativeAgentSessionOperations(params: Readonly<{
         if (subscription) return;
         let current = true;
         const watch = session.watch((event) => {
+            // Disposal may finish already-published background work. The
+            // invariant and transcript owner still admit results against their rows.
             if (current && (!disposeStarted
+                || event.kind === 'tool-result'
                 || (event.kind === 'runtime-activity-snapshot' && event.state !== 'active')
                 || (event.kind === 'turn-cancelled' && event.turnId === invariant.read().activeTurnId))) {
                 observeNativeEvent(event);
