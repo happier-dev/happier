@@ -764,7 +764,13 @@ export async function admitApprovalRequesterDecisionV1(params: ApprovalRequester
     return { ok: false, errorCode: 'approval_self_approval_forbidden', effectAttempted: false,
       error: 'This credential cannot approve a request it made. Ask someone to approve it in Happier or use a different credential with Approve.' };
   }
-  return admitApprovalRequesterReplayV1(params);
+  const admission = await admitApprovalRequesterReplayV1(params);
+  if (admission.ok || admission.errorCode !== 'approval_requester_unavailable' || decision !== 'reject'
+    || request.status !== 'open' || context.requesterApprovalDecision || context.authority !== 'present_user') return admission;
+  // Declining runs nothing. Without a person who can confirm, the Account the request waits with may still turn it down.
+  const origin = request.executionOriginV1;
+  return origin?.accountId !== undefined && origin.accountId === context.runtimeAccountId
+    && (origin.serverIdentityId ?? origin.serverId) === (context.serverIdentityId ?? context.serverId) ? { ok: true } : admission;
 }
 
 /** Verify the requester binding for the stored result or an admitted continuation. */

@@ -278,10 +278,10 @@ describe('CLI input requester through protected custody and danger approval', ()
     await expect(decide('colleague', 'reject')).resolves.toMatchObject({ ok: false });
     expect(stored).toMatchObject({ status: 'open' });
     if (scenario === 'background') {
-      for (const decision of ['approve', 'reject'] as const) {
-        await expect(decide(accountId, decision)).resolves.toMatchObject({ ok: false, errorCode: 'approval_requester_unavailable' });
-      }
+      await expect(decide(accountId, 'approve')).resolves.toMatchObject({ ok: false, errorCode: 'approval_requester_unavailable' });
       expect(stored).toMatchObject({ status: 'open' });
+      await expect(decide(accountId, 'reject')).resolves.toMatchObject({ ok: true });
+      expect(stored).toMatchObject({ status: 'rejected' });
     } else {
       const result = await decide(accountId, scenario);
       expect(result, JSON.stringify(result)).toMatchObject({ ok: true });

@@ -216,6 +216,32 @@ describe('settled Task Discussion draft', () => {
     expect(sessionInputs).toEqual([]);
   });
 
+  it.each([
+    ['nobody', null],
+    ['another person', { accountId: 'bob', serverId: 'srv_home' }],
+  ] as const)('lets the present owner turn down, but not post, a retained draft whose turn names %s', async (_name, requester) => {
+    const h = worker();
+    expect(await h.executor.execute('tasks.internal.transition', finish, workerContext)).toMatchObject({ ok: true });
+    const draft = h.stored()!;
+    h.replaceApproval({ ...draft, executionOriginV1: { ...draft.executionOriginV1,
+      actionRequestAttributionV1: ActionRequestAttributionV1Schema.parse({ requestRef: 'work-turn', requester,
+        persona: { serverId: 'srv_home', sessionId: 'receiver' }, origin: null }) } });
+    const decide = (decision: 'approve' | 'reject', caller: Partial<ActionExecutorContext> = {}) =>
+      h.executor.execute('approval.request.decide', { artifactId: 'private-draft', decision },
+        { surface: 'ui', authority: 'present_user', serverId: 'home', serverIdentityId: 'srv_home', runtimeAccountId: 'alice', ...caller });
+    for (const refused of [
+      await decide('approve'),
+      await decide('reject', { runtimeAccountId: 'bob' }),
+      await decide('reject', { serverId: 'other', serverIdentityId: 'srv_other' }),
+    ]) expect(refused).toMatchObject({ ok: false, errorCode: 'approval_requester_unavailable' });
+    // An Agent's own turn is no person's answer.
+    expect(await decide('reject', { surface: 'agent', authority: 'account_automation' })).toMatchObject({ ok: false });
+    expect(h.stored()).toMatchObject({ status: 'open' });
+    expect(await decide('reject')).toMatchObject({ ok: true });
+    expect(h.stored()).toMatchObject({ status: 'rejected' });
+    expect(h.publications).toHaveLength(0);
+  });
+
   it('keeps the existing draft without a failure notice when the finish replays in a later turn, and creates a new draft for new work', async () => {
     const approvals = new Map<string, ApprovalRequestV2>();
     const h = worker('alice', 'discussion', {
