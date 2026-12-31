@@ -914,6 +914,11 @@ export function createCliWorkflowFamily(
               const materialize = createRestrictedWorkflowMaterializationHostV1({ credentials: pressedCredentials,
                 machineTransport: transport, serverId: projectHomeId, serverIdentityId: params.serverIdentityId,
                 serverHttpBaseUrl: workflowRunServerHttpBaseUrl,
+                ...(params.externalActionMachineInstallationId ? { externalActionMachineInstallationId: params.externalActionMachineInstallationId } : {}),
+                ...(params.externalActionMachineRequestPrivateKey ? { externalActionMachineRequestPrivateKey: params.externalActionMachineRequestPrivateKey } : {}),
+                originSession: { caller: { ...args.context,
+                  defaultSessionId: args.context.defaultSessionId ?? params.sessionId,
+                  externalActionExecutionAuthorization: args.context.externalActionExecutionAuthorization ?? pressed } },
                 readHostActionContract: createWorkflowHostActionContractReader({ ...params, credentials: pressedCredentials }, host.readLocalActionSpec),
                 readWorkflowDefinition: (ref, signal) => resolveWorkflowDefinitionRefV1(formatWorkflowDefinitionRefV1(ref), {
                   readPluginWorkflows: definitions.readPluginWorkflows,

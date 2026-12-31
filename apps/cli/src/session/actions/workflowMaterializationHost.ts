@@ -24,9 +24,11 @@ import type { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
 import type { WorkflowSessionConversation } from '@/daemon/workflows/sessionStepExecutor';
 import { projectStoredAccountLeveledSettingsV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
-import type { WorkflowAuthorizedSession } from '@/daemon/workflows/authorizedSession';
-import { readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import type { WorkflowAuthorizedSession, WorkflowSessionAuthorizationHeaders } from '@/daemon/workflows/authorizedSession';
+import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readAdmittedActionRequesterAccountId } from '@/daemon/lifecycle/requesterWorkAttribution';
+import { createExternalActionAuthorizedRequestHeaders } from '@/api/externalActionRequestHeaders';
+import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 
 /** What the shared owner answers, so a fact it adds reaches the callers of this adapter. */
 type Materialization = Awaited<ReturnType<ReturnType<typeof createPortableWorkflowMaterializationHostV1>>>;
@@ -94,9 +96,13 @@ export type WorkflowMaterializationHostDeps = Omit<WorkflowMaterializationHostDe
 }>;
 
 /** Reads a Session as these credentials may read it, or null. */
-async function readWorkflowSession(deps: Pick<WorkflowMaterializationHostDeps, 'credentials' | 'serverHttpBaseUrl'>, sessionId: string, signal?: AbortSignal) {
+async function readWorkflowSession(deps: Pick<WorkflowMaterializationHostDeps, 'credentials' | 'serverHttpBaseUrl'> & Readonly<{
+  resolveAuthorizationHeaders?: WorkflowSessionAuthorizationHeaders;
+}>, sessionId: string, signal?: AbortSignal) {
   const { resolveWorkflowAuthorizedSession } = await import('@/daemon/workflows/authorizedSession');
-  const read = () => resolveWorkflowAuthorizedSession({ credentials: deps.credentials, sessionId, ...(signal ? { signal } : {}) });
+  const read = () => resolveWorkflowAuthorizedSession({ credentials: deps.credentials, sessionId,
+    ...(deps.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: deps.resolveAuthorizationHeaders } : {}),
+    ...(signal ? { signal } : {}) });
   const { runWithServerHttpBaseUrl } = await import('@/api/client/serverHttpBaseUrl');
   return deps.serverHttpBaseUrl ? runWithServerHttpBaseUrl(deps.serverHttpBaseUrl, read) : read();
 }
@@ -149,6 +155,9 @@ export function createRestrictedWorkflowMaterializationHostV1(input: Readonly<{
   serverHttpBaseUrl?: string;
   serverId: string;
   serverIdentityId?: string;
+  externalActionMachineInstallationId?: string;
+  externalActionMachineRequestPrivateKey?: WorkflowMaterializationHostDeps['externalActionMachineRequestPrivateKey'];
+  originSession?: Readonly<{ caller: ActionExecutorContext; observation?: WorkflowAuthorizedSession }>;
   machineTransport: import('./cliActionDeps/types').MachineActionDirectTargetTransport;
   readHostActionContract?: WorkflowMaterializationHostDeps['readHostActionContract'];
   readWorkflowDefinition?: WorkflowMaterializationHostDeps['readWorkflowDefinition'];
@@ -156,6 +165,9 @@ export function createRestrictedWorkflowMaterializationHostV1(input: Readonly<{
   const { machineTransport } = input;
   return createLocalFactsMaterializationHost({ credentials: input.credentials, serverHttpBaseUrl: input.serverHttpBaseUrl,
     serverId: input.serverId, serverIdentityId: input.serverIdentityId,
+    ...(input.externalActionMachineInstallationId ? { externalActionMachineInstallationId: input.externalActionMachineInstallationId } : {}),
+    ...(input.externalActionMachineRequestPrivateKey ? { externalActionMachineRequestPrivateKey: input.externalActionMachineRequestPrivateKey } : {}),
+    ...(input.originSession ? { originSession: input.originSession } : {}),
     readWorkflowDefinition: input.readWorkflowDefinition ?? (async () => null),
     ...(input.readHostActionContract ? { readHostActionContract: input.readHostActionContract } : {}),
     callMachineAction: callThisMachine(machineTransport) });
@@ -233,13 +245,48 @@ function readHeldOriginSelection(birth: NonNullable<StoredCredentials['heldWorkf
 /** Host facts and the requester's selected launch data, as admitted in the scoped start. */
 function createLocalFactsMaterializationHost(input: Pick<WorkflowMaterializationHostDepsV1,
   'serverId' | 'serverIdentityId' | 'callMachineAction' | 'readHostActionContract' | 'readWorkflowDefinition'>
-  & Pick<WorkflowMaterializationHostDeps, 'credentials' | 'serverHttpBaseUrl'>) {
+  & Pick<WorkflowMaterializationHostDeps, 'credentials' | 'serverHttpBaseUrl' | 'externalActionMachineInstallationId' | 'externalActionMachineRequestPrivateKey'>
+  & Readonly<{ originSession?: Readonly<{ caller: ActionExecutorContext; observation?: WorkflowAuthorizedSession }> }>) {
   const birth = input.credentials.heldWorkflowRun?.birth ?? input.credentials.pressedWorkflowRun;
   const materialize = createPortableWorkflowMaterializationHostV1({ ...input,
     acpCatalogSnapshot: readAdmittedWorkflowAcpCatalog(input.credentials),
     sessionActionPermissionDefaults: birth?.signIns?.managedDefaults?.memberDefaults?.permissionModeByAgentTargetKey,
     isHomeEquivalent: id => id === input.serverId || id === input.serverIdentityId,
     readAuthorizedSession: async (sessionId, signal) => {
+      const origin = input.originSession;
+      if (origin?.observation?.target.sessionId === sessionId) return origin.observation;
+      const caller = origin?.caller;
+      if (caller?.defaultSessionId === sessionId) {
+        const authorization = caller.externalActionExecutionAuthorization;
+        const requester = readRequesterAccountActionTransportContext(authorization) ?? readRequesterAccountActionContext(authorization);
+        const resolveAuthorizationHeaders = authorization
+          ? (request: Parameters<WorkflowSessionAuthorizationHeaders>[0]) => {
+            const installed = input.externalActionMachineRequestPrivateKey ? null : readInstallationIdentityIfExistsSync();
+            const installationId = input.externalActionMachineInstallationId ?? installed?.installationId;
+            const privateKey = input.externalActionMachineRequestPrivateKey ?? installed?.privateKey;
+            if (!installationId || !privateKey
+              || installationId !== authorization.binding.installationId
+              || authorization.binding.serverIdentityId !== (input.serverIdentityId ?? input.serverId)) return null;
+            return createExternalActionAuthorizedRequestHeaders({
+              authorization,
+              effectActionId: authorization.binding.actionId,
+              target: authorization.binding.target,
+              installationId,
+              method: request.method,
+              path: request.path,
+              ...(request.body === undefined ? {} : { body: request.body }),
+              privateKey,
+            });
+          } : undefined;
+        if (requester) {
+          const authorized = await readWorkflowSession(requester, sessionId, signal);
+          return authorized && await requester.isCurrent() ? authorized : null;
+        }
+        const authorized = await readWorkflowSession({ ...input,
+          ...(resolveAuthorizationHeaders ? { resolveAuthorizationHeaders } : {}),
+        }, sessionId, signal);
+        return authorized && { target: authorized.target, machineId: authorized.machineId };
+      }
       const { isSessionNamedByHeldWorkflowStart } = await import('@/daemon/workflows/heldWorkflowStepSession');
       return isSessionNamedByHeldWorkflowStart(input.credentials, sessionId) ? await readWorkflowSession(input, sessionId, signal) : null;
     },

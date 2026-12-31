@@ -747,7 +747,7 @@ export async function admitWorkflowRunTx(tx: Tx, params: AdmitWorkflowRunInput, 
             || pressedWorkflowStart.invocationTransportKey || pressedWorkflowStart.installationRecipient
             || pressedWorkflowStart.scmRefineSession || pressedWorkflowStart.providerDescribeCodec
             || pressedWorkflowStart.managedFiniteWake
-            || Boolean(pressedWorkflowStart.requesterAccountContext) !== (params.accountCurrentness.mode === 'e2ee'))
+            || params.accountCurrentness.mode === 'e2ee' && !pressedWorkflowStart.requesterAccountContext)
             || params.brokerRental && (!pressed || params.origin.originSessionId || params.origin.discussion)
             || workflowRunProviderSignIns && (!pressed || pressed.accountEncryptionMode !== 'plain'
                 || params.accountCurrentness.mode !== 'plain')) {

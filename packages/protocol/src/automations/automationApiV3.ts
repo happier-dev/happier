@@ -1873,7 +1873,7 @@ export const AutomationV3WorkerClaimResponseSchema = lazyZodSchema(() => z.stric
     || !isRestrictedWorkflowStartBindingV1(pressed.binding) || pressed.binding.workflowRequesterConfirmation.runId !== value.run.id
     || value.run.machineAdmission?.encryptionMode !== pressed.binding.accountEncryptionMode
     || snapshot && pressed.binding.accountId !== snapshot.run.ownerAccountId
-    || (pressed.binding.accountEncryptionMode === 'e2ee') !== (pressed.requesterAccountContext !== undefined))) {
+    || pressed.binding.accountEncryptionMode === 'e2ee' && pressed.requesterAccountContext === undefined)) {
     context.addIssue({ code: 'custom', path: ['pressedWorkflowStart'], message: 'A pressed Workflow claim carries the admitted start for this Run' });
   }
   if (restricted && (snapshot || !value.run

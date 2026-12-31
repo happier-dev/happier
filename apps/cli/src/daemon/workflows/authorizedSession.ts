@@ -24,12 +24,18 @@ export async function resolveWorkflowAuthorizedSession(params: Readonly<{
   observedSession?: ResolvedSessionTransportTarget['rawSession'];
 }>): Promise<WorkflowAuthorizedSession | null> {
   const heldRun = params.credentials.heldWorkflowRun !== undefined;
-  const enrolled = isEnrolledRunCredentials(params.credentials) ? await openEnrolledStepSession(params) : undefined;
-  if (enrolled && !enrolled.ok) {
-    params.onUnavailable?.({ code: 'workflow_conversation_unavailable', reason: enrolled.reason,
-      expected: { kind: 'session', ids: [params.sessionId] }, observed: { kind: 'unavailable' } });
-    return null;
+  const enrolledStep = isEnrolledRunCredentials(params.credentials) ? await openEnrolledStepSession(params) : undefined;
+  if (enrolledStep && !enrolledStep.ok) {
+    // A plain pressed Workflow may name its requester's existing Session before
+    // this computer has enrolled a child Session. Its signed Home headers are
+    // the admitted read authority for that one origin Session.
+    if (!params.resolveAuthorizationHeaders) {
+      params.onUnavailable?.({ code: 'workflow_conversation_unavailable', reason: enrolledStep.reason,
+        expected: { kind: 'session', ids: [params.sessionId] }, observed: { kind: 'unavailable' } });
+      return null;
+    }
   }
+  const enrolled = enrolledStep?.ok ? enrolledStep : undefined;
   const target = enrolled ? enrolled.target : await resolveSessionTransportContext({ reason: 'session-control',
     usage: heldRun ? 'read' : 'owner-read',
     credentials: params.credentials, idOrPrefix: params.sessionId,

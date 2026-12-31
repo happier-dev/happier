@@ -55,8 +55,8 @@ export function matchesInstalledRestrictedWorkflowStartScope(
   return Boolean(restrictedDestination && confirmation
     && (enrollment ? confirmation.brokerRental?.managedId === enrollment.managedId : !confirmation.brokerRental)
     && !binding.sealsRequesterSignIn
-    && (binding.accountEncryptionMode === 'e2ee' ? requesterAccountContext?.installationId === binding.installationId
-      : !requesterAccountContext));
+    && (requesterAccountContext ? requesterAccountContext.installationId === binding.installationId
+      : binding.accountEncryptionMode === 'plain'));
 }
 
 /**
