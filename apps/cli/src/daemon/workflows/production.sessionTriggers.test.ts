@@ -210,8 +210,8 @@ describe('scoped workflow claim admission', () => {
     period: { kind: 'month', timeZoneOffsetMinutes: 0 } } as const;
 
   it.each(['exact', 'at_least', 'partial', 'unknown', 'manual', 'shared', 'sibling'] as const)(
-    'opens the spending limit only for its independent scheduled start (%s)', async (mode) => {
-      const crossing = mode === 'exact' || mode === 'at_least';
+    'opens the spending limit only for its own scheduled start (%s)', async (mode) => {
+      const crossing = mode === 'exact' || mode === 'at_least' || mode === 'shared';
       const harness = crossing
         ? admissionHarness(() => { throw new Error('Workspace must remain unopened'); }) : admissionHarness();
       const triggerId = AutomationTriggerIdSchema.parse('monthly-report-schedule');
@@ -226,7 +226,7 @@ describe('scoped workflow claim admission', () => {
           evidence: { v: 1, kind: 'schedule', scheduledFor } }),
       });
       const shouldCheck = crossing || mode === 'partial' || mode === 'unknown';
-      if (shouldCheck) harness.useSpendingCoverage(mode);
+      if (shouldCheck) harness.useSpendingCoverage(mode === 'shared' ? 'exact' : mode);
       const result = harness.coordinate({ ...claim(definition), automationCause, scopeSessionId: mode === 'shared' ? 'origin-session' : null,
         definitionEnvelope: JSON.stringify({ t: 'plain', v: { inlineDefinition: definition,
           workspace: { directory: '/repo' }, executionTarget: { kind: 'session' }, spendingLimits: { [triggerId]: monthlyLimit } } }),

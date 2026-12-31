@@ -12,6 +12,7 @@ import { WorkflowActionOutputSchemasV1 } from '@happier-dev/protocol/workflows/a
 import { registerAccountEncryptionRoutes } from '@/app/api/routes/account/registerAccountEncryptionRoutes';
 import { registerAutomationV3Routes } from '@/app/api/routes/automations/registerAutomationV3Routes';
 import { registerWorkflowRunStorageRoutes } from '@/app/api/routes/automations/registerWorkflowRunStorageRoutes';
+import { recordWorkflowPaidWorkUsageInTx } from '@/app/usage/usageWriteService';
 import { registerSessionListingRoutes } from '@/app/api/routes/session/registerSessionListingRoutes';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { auth } from '@/app/auth/auth';
@@ -44,7 +45,10 @@ beforeAll(async () => {
 afterEach(() => { vi.useRealTimers(); });
 afterAll(async () => { await harness?.close(); });
 
-it('reopens the first two-lead Morning brief and skips unreadable history for a later occurrence', async () => {
+it.each([
+    { title: 'reopens the first two-lead Morning brief and skips unreadable history for a later occurrence', scoped: false },
+    { title: 'pauses only the spending-limited report scheduled inside a Session', scoped: true },
+])('$title', async ({ scoped }) => {
     const { id: accountId } = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
     const keys = tweetnacl.sign.keyPair();
     const identity = { version: 1 as const, installationId: randomUUID(), createdAt: Date.now(),
@@ -58,18 +62,26 @@ it('reopens the first two-lead Morning brief and skips unreadable history for a 
         metadata: JSON.stringify({ t: 'plain', v: { path: directory, host: 'worker', machineId } }) } });
     const serverId = await getOrCreateServerIdentityId();
     const everyMs = 30 * 60_000;
-    vi.setSystemTime(new Date(Date.now() - 3 * everyMs));
+    vi.setSystemTime(scoped ? new Date('2026-12-15T12:00:00Z') : new Date(Date.now() - 3 * everyMs));
     const schedule = prepareMorningDigestScheduleV1({ project: { machineId, directory },
         leads: [{ serverId, sessionId }, { serverId, sessionId: otherSessionId }],
         trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'interval', everyMs, scheduleExpr: null, timezone: null } } });
     if (schedule.target?.kind !== 'inline') throw new Error('Expected the Morning brief starter');
     const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
+    const siblingId = AutomationTriggerIdSchema.parse(randomUUID());
     const automation = await createAutomation({ accountId, input: AutomationDefinitionCreateRequestSchema.parse({
         automationId: randomUUID(), name: 'Morning digest', enabled: true, assignments: [{ machineId }],
-        triggers: [{ triggerId, trigger: schedule.trigger }],
+        ...(scoped ? { scopeSessionId: sessionId } : {}),
+        triggers: [{ triggerId, trigger: schedule.trigger }, ...(scoped ? [{
+            triggerId: siblingId, trigger: { kind: 'schedule', enabled: true, schedule: {
+                kind: 'interval', everyMs: 3 * everyMs, scheduleExpr: null, timezone: null,
+            } },
+        }] : [])],
         executionRecipe: { v: 2, templateVersion: 1, triggerEvidence: null, workflow: { t: 'plain', v: {
             inlineDefinition: schedule.target.definition, workspace: { directory }, executionTarget: { kind: 'session' },
             inputs: schedule.inputs,
+            ...(scoped ? { spendingLimits: { [triggerId]: { basis: 'money_billed', unit: 'cost_usd', amount: '1',
+                response: 'pause', period: { kind: 'month', timeZoneOffsetMinutes: 0 } } } } : {}),
         } } },
     }) });
     const where = { accountId, automationId: automation.id };
@@ -102,6 +114,7 @@ it('reopens the first two-lead Morning brief and skips unreadable history for a 
                 const storage = createWorkflowRunStorageClient({ token, serverHttpBaseUrl: origin, machineId, createPublisherHeader });
                 const claimed = await claimClient.claimRun({ machineId, leaseDurationMs: 30_000, scope: 'workflow' });
                 if (claimed.run === null) throw new Error('Expected the scheduled Run to be claimed');
+                if (scoped) expect(claimed.automation).toMatchObject({ scopeSessionId: sessionId });
                 expect(claimed.run).toMatchObject({
                     id: run.id,
                     workflowAdmission: { createdAt: run.createdAt.getTime(), schedulePeriodMs: everyMs },
@@ -139,20 +152,45 @@ it('reopens the first two-lead Morning brief and skips unreadable history for a 
                         machineId, directory: projectTarget.directory!, checkoutRootPath: projectTarget.directory!,
                     } } }),
                     execution: { credentials, serverId, serverIdentityId: serverId, machineAdmissionTransport: unexpected,
-                        resolveExistingSessionConversation: unexpected,
+                        resolveExistingSessionConversation: scoped ? async ({ sessionId: selectedId }) => selectedId === sessionId
+                            ? { sessionId: selectedId, machineId, directory } : null : unexpected,
                         detachedRun: { actionExecutor: { execute: unexpected }, buildActionContext: () => workflowContext },
                         action: { executor: actions, buildContext: async execution => ({
                             ...buildWorkflowActionContext(execution), serverId, serverIdentityId: serverId, runtimeAccountId: accountId,
                         }), observeRun: unexpected },
                     },
                 });
-                const execute = async (claim: Parameters<typeof executeClaimedRun>[0]['claimed']) => {
+                const execute = async (claim: Parameters<typeof executeClaimedRun>[0]['claimed'],
+                    outcome: Readonly<{ state: string; errorCode: string | null }> = { state: 'succeeded', errorCode: null }) => {
                     await executeClaimedRun({ machineId, claimClient, claimed: claim, heartbeatMs: 5_000, leaseDurationMs: 30_000,
                         resolveAutomationAccountEncryption: async () => encryption, coordinateWorkflowRun: coordinate });
                     await expect(db.automationRun.findUniqueOrThrow({ where: { id: claim.run.id },
-                        select: { state: true, errorCode: true } })).resolves.toEqual({ state: 'succeeded', errorCode: null });
+                        select: { state: true, errorCode: true } })).resolves.toEqual(outcome);
                 };
                 await execute(claimed);
+
+                if (scoped) {
+                    expect(await inTx(tx => recordWorkflowPaidWorkUsageInTx(tx, {
+                        accountId, workflowRunId: claimed.run.id, sessionId, machineId,
+                        observation: { id: randomUUID(), observedAt: dueAt.getTime(), reportedCostUsd: 2 },
+                    }))).toMatchObject({ ok: true });
+                    const scheduleAndClaim = async (selected: string) => {
+                        const { nextRunAt } = await db.automationTrigger.findUniqueOrThrow({ where: { id: selected } });
+                        if (!nextRunAt) throw new Error('Expected the next schedule');
+                        vi.setSystemTime(nextRunAt);
+                        expect(await runAutomationScheduleWorkerPass({ now: nextRunAt })).toMatchObject({ progressed: true, failed: false });
+                        const next = await claimClient.claimRun({ machineId, leaseDurationMs: 30_000, scope: 'workflow' });
+                        if (next.run === null) throw new Error('Expected a scheduled claim');
+                        expect(next.automation).toMatchObject({ scopeSessionId: sessionId });
+                        expect(next.run.cause).toMatchObject({ kind: 'trigger', triggerKind: 'schedule', triggerId: selected });
+                        return next;
+                    };
+                    await execute(await scheduleAndClaim(triggerId), { state: 'skipped', errorCode: 'work_spending_limit_reached' });
+                    await expect(db.automationTrigger.findUniqueOrThrow({ where: { id: triggerId } }))
+                        .resolves.toMatchObject({ nextRunAt: new Date('2027-01-01T00:00:00Z') });
+                    await execute(await scheduleAndClaim(siblingId));
+                    return;
+                }
 
                 // Replay the scheduler's retained occurrence through the same admission owner after execution.
                 const replay = await inTx(tx => admitAutomationRunTx({ tx, accountId, automationId: automation.id, now: dueAt, cause }));

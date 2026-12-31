@@ -3723,7 +3723,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           return refuse('trigger_evidence', HOME_VIEW_CHECK_BINDING_MISMATCH_V1);
         }
       }
-      const spendingLimit = cause.kind === 'trigger' && (cause.triggerKind === 'schedule' || isHomeViewCheck) && scopeSessionId == null
+      const spendingLimit = cause.kind === 'trigger' && (cause.triggerKind === 'schedule' || (isHomeViewCheck && scopeSessionId == null))
         ? storedDefinition.data.spendingLimits?.[cause.triggerId] : undefined;
       if (spendingLimit !== undefined) {
         const nowMs = Date.now();

@@ -1235,11 +1235,13 @@ async function failAutomationRunInternal(params: {
                     ...(params.spendingLimitDisposition === undefined ? [{ workflowCustodyState: null }] : []),
                     { workflowCustodyState: "pending", state: "claimed", startedAt: null,
                         workflowAcceptedSnapshotEnvelope: null },
-                ] }, ...(params.spendingLimitDisposition === undefined ? [] : [standaloneWorkflowSpendingCauseWhere])],
+                ] }, ...(params.spendingLimitDisposition === undefined ? [] : [
+                    standaloneWorkflowSpendingCauseWhere,
+                    { OR: [{ causeTriggerKind: "schedule" }, { automation: { is: { scopeSessionId: null } } }] },
+                ])],
                 ...(params.spendingLimitDisposition === undefined ? {} : {
                     triggerId: { not: null }, causeTriggerRevision: { not: null },
                     workflowCheckpointEnvelope: null,
-                    automation: { is: { scopeSessionId: null } },
                     assignments: { some: { machineId: params.machineId,
                         admittedMachineInstallationId: params.spendingLimitDisposition.installationId } },
                 }),
