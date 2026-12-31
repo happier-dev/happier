@@ -33,7 +33,7 @@ afterEach(async () => {
   host = null;
 });
 
-async function measureHeader(width: number, filePath: string, phone = false) {
+async function measureHeader(width: number, filePath: string, phone = false, added = 0) {
   const { DetailsTabHeader } = await import('@/components/appShell/panes/details/header/DetailsTabHeader');
   const { SurfaceStateSizeProvider } = await import('@/components/ui/surfaces/surfaceStateSize');
   const { FilePageBreadcrumb, buildFilePageCrumbs, readFilePageCrumbsText } = await import('./FilePageBreadcrumb');
@@ -48,7 +48,8 @@ async function measureHeader(width: number, filePath: string, phone = false) {
           leading={<View style={{ width: 18, height: 18 }} />}
           metaLeading={<FilePageBreadcrumb filePath={filePath} onOpenFolder={() => {}} testID="folders" />}
           metaLeadingText={readFilePageCrumbsText(filePath)}
-          meta={[{ key: 'status', text: 'New, not tracked yet' }]}
+          meta={[{ key: 'status', text: 'New, not tracked yet' },
+            ...(added ? [{ key: 'stat', kind: 'diffStat' as const, added, removed: 0 }] : [])]}
           metaTrailing={<FilePageAttributionFact testID="author" agentName="Claude" requesterName={null} updatedAt={Date.now()} separated />}
           menu={<View testID="actions" style={{ width: 28, height: 28 }} />}
         />
@@ -81,6 +82,22 @@ describe("an open file's facts line", () => {
     expect(last.width).toBeGreaterThan(25);
     expect(last.right).toBeLessThanOrEqual(folders.right + 0.5);
     expect(folders.right).toBeLessThanOrEqual(layout.rect('pane').right - 8);
+  });
+
+  // A phone clips the facts to whole lines, so a row past the last one is as unread as one cut in half.
+  it.each([
+    { width: 390, added: 0 }, { width: 390, added: 1 }, { width: 390, added: 1284 }, { width: 360, added: 1284 },
+  ])('shows every row of a phone file\'s facts whole ($width px, +$added)', async ({ width, added }) => {
+    const { layout } = await measureHeader(width, LONG_FOLDERS, true, added);
+    const shown = layout.rect('header.subtitle');
+    const author = layout.rect('author');
+    expect(author.text).toBe('Updated by Claude just now');
+    expect(author.scrollWidth!).toBeLessThanOrEqual(author.clientWidth!);
+    expect(author.right).toBeLessThanOrEqual(shown.right + 0.5);
+    for (const fact of ['folders', 'author']) {
+      expect(layout.rect(fact).top).toBeGreaterThanOrEqual(shown.top - 0.5);
+      expect(layout.rect(fact).bottom).toBeLessThanOrEqual(shown.bottom + 0.5);
+    }
   });
 
   it('ends the author in dots, inside the pane, once the folders have no room left to give', async () => {

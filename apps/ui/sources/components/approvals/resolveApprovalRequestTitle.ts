@@ -26,7 +26,7 @@ import {
   readDeploymentReviewApproval,
 } from './DeploymentReviewApprovalFacts';
 
-export type ApprovalRequestTitleInput = Pick<ActionApprovalPresentationInput, 'execution' | 'executionOriginV1' | 'incomingDiscussionNames' | 'serverId'> & Readonly<{
+export type ApprovalRequestTitleInput = Pick<ActionApprovalPresentationInput, 'execution' | 'executionOriginV1' | 'incomingDiscussionNames' | 'serverId' | 'settledReceiptV1'> & Readonly<{
     storedTitle: string | null | undefined;
     /** The request's own generated summary: a first line that only restates it is not a title the person chose. */
     previewSummary?: string | null;
@@ -163,6 +163,7 @@ export function readApprovalArtifactTitleInput(
     status: parsed.request.status,
     execution: parsed.request.execution,
     preview: parsed.request.preview,
+    settledReceiptV1: parsed.request.v === 2 ? parsed.request.settledReceiptV1 : undefined,
     executionOriginV1: parsed.request.v === 2 ? parsed.request.executionOriginV1 : undefined,
     sessionIds,
   };

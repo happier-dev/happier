@@ -108,6 +108,19 @@ export const DiffHunkRow = React.memo(function DiffHunkRow(
   const keepReason = keep ? reason('keep') : null;
   // The reason speaks wherever its buttons show: the current change, and any change hovered or focused.
   const shownReason = current || showActions ? (discardReason ?? keepReason) : null;
+  // The current change says its reason whole: beside its name while there is room, else on a line of its own beneath.
+  // A hovered change keeps one line, so the code under the pointer holds still; its Discard says the rest.
+  const reasonBelow = narrow && current && shownReason !== null;
+  const reasonText = shownReason ? (
+    <Text
+      testID={`diff-hunk-reason-${hunk.index}`}
+      variant="micro"
+      numberOfLines={current ? undefined : 1}
+      style={[styles.reason, reasonBelow ? styles.reasonBelow : null, { color: theme.colors.text.secondary }]}
+    >
+      {shownReason}
+    </Text>
+  ) : null;
   const textInset = React.useContext(DiffHunkRowTextInsetContext);
   // The surface follows which change crosses its reading line from the mounted rows (phone review).
   const registry = React.useContext(DiffHunkRowRegistryContext);
@@ -149,6 +162,7 @@ export const DiffHunkRow = React.memo(function DiffHunkRow(
               { borderLeftColor: theme.colors.text.secondary },
             ]
           : null,
+        reasonBelow ? styles.rowWrap : null,
         busy ? styles.rowBusy : null,
       ]}
       {...(hoverHandlers ?? {})}
@@ -200,15 +214,7 @@ export const DiffHunkRow = React.memo(function DiffHunkRow(
         </View>
       )}
       <View style={styles.grow} />
-      {shownReason ? (
-        <Text
-          variant="micro"
-          numberOfLines={1}
-          style={[styles.reason, { color: theme.colors.text.secondary }]}
-        >
-          {shownReason}
-        </Text>
-      ) : null}
+      {reasonBelow ? null : reasonText}
       {!phone && (keep || discard) ? (
         <View
           style={[styles.actions, showActions ? null : styles.actionsQuiet]}
@@ -257,6 +263,7 @@ export const DiffHunkRow = React.memo(function DiffHunkRow(
           ) : null}
         </View>
       ) : null}
+      {reasonBelow ? reasonText : null}
     </HoverView>
   );
   if (!hasMenu) return row;
@@ -302,6 +309,10 @@ const styles = StyleSheet.create((theme) => ({
   rowCurrent: {
     backgroundColor: theme.colors.surface.selected,
   },
+  rowWrap: {
+    flexWrap: 'wrap',
+    rowGap: 0,
+  },
   // A web <button> shrinks to its content inside Pierre's block slot; the row spans its column.
   pressFill: {
     alignSelf: 'stretch',
@@ -310,7 +321,7 @@ const styles = StyleSheet.create((theme) => ({
   rowBusy: {
     opacity: 0.6,
   },
-  // The change's name never gives way to the reason: in a narrow column the reason ellipsizes first.
+  // The change's name never gives way to the reason: in a narrow column the reason moves beneath it.
   label: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -327,6 +338,10 @@ const styles = StyleSheet.create((theme) => ({
   reason: {
     flexShrink: 1,
     minWidth: 0,
+    paddingVertical: theme.space.s4,
+  },
+  reasonBelow: {
+    flexBasis: '100%',
   },
   actions: {
     flexShrink: 0,

@@ -119,6 +119,7 @@ export function ApprovalReviewFacts(props: ApprovalReviewFactsInput & Readonly<{
   handoffTarget?: React.ReactNode;
   resourceProposal?: React.ReactNode;
   fileEditorDraft?: FileEditorReviewSnapshot | null;
+  settledReceiptV1?: StoredApprovalRequestV2['settledReceiptV1'];
   decided?: boolean;
   /** The host may place the consequence sentence in its own header or Request section. */
   summaryPlacement?: 'body' | 'host';
@@ -177,7 +178,8 @@ export function ApprovalReviewFacts(props: ApprovalReviewFactsInput & Readonly<{
   const handoff = React.useMemo(() => HandoffTargetReplacementApprovalV1Schema.safeParse(readRecord(preview).handoffTargetReplacementApproval), [preview]);
   const sourceMove = readRecord(readRecord(preview).moveToTeam);
   const language = usePreferredLanguage();
-  const fileEditor = React.useMemo(() => presentFileEditorApproval({ actionId, actionArgs, preview }), [actionId, actionArgs, language, preview]);
+  const fileEditor = React.useMemo(() => presentFileEditorApproval({ actionId, actionArgs, preview, settledReceiptV1: props.settledReceiptV1 }),
+    [actionId, actionArgs, language, preview, props.settledReceiptV1]);
   const hasSourceMove = actionId === PROJECT_SOURCE_MOVE_TO_TEAM_ACTION_ID_V1 && typeof sourceMove.teamId === 'string';
   const generic = !hasSourceMove && !deploymentRequest && !template && !command && !computer && !edit && !resource && !props.resourceProposal && !petImport && !fileEditor;
   const fields = React.useMemo(() => generic && props.fields === undefined ? describeApprovalRequestFields(request) : null, [generic, language, props.fields, request]);

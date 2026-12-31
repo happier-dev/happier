@@ -64,7 +64,7 @@ import { readHappierActionCallId } from '@/components/sessions/transcript/refere
 import { resolveToolActionFailure } from '@/components/tools/shell/presentation/resolveToolActionFailure';
 import { formatApprovalStatusLabel, formatToolPermissionDecisionLabel, resolveNativePermissionAnswer } from '@/components/approvals/approvalStatusLabel';
 import { ActivitySpinner, iconMatchedSpinnerSize } from '@/components/ui/feedback/ActivitySpinner';
-import { buildApprovalToolCallLocation, selectScriptChildApprovalRequest, selectMatchingToolApprovalRequests, readDeclinedApprovalAtCall, readToolOutputText } from './toolApprovalPromptMatching';
+import { buildApprovalToolCallLocation, selectScriptChildApprovalRequest, selectMatchingToolApprovalRequests, selectToolResultApprovalRequests, readDeclinedApprovalAtCall, readToolOutputText } from './toolApprovalPromptMatching';
 import { isRaisedQuestion, questionBodySaysItEnded } from '@/components/tools/renderers/workflow/askUserQuestionContent';
 import { QuestionStandsAlone } from '@/components/tools/renderers/workflow/QuestionCard';
 import { isAskUserQuestionToolName } from '@happier-dev/protocol/activity/agentRequestSummary';
@@ -252,6 +252,8 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
             }),
         [normalizedToolName, props.approvalRequests, props.messageId, props.sessionId, toolForRendering],
     );
+    const resultApprovalRequests = selectToolResultApprovalRequests({
+        matching: matchingApprovalRequests, requests: props.approvalRequests, tool: toolForRendering });
     const declinedApproval = readDeclinedApprovalAtCall(matchingApprovalRequests);
     const declinedApprovalShown = declinedApproval !== null;
     const statusText = headerModel.statusText;
@@ -616,7 +618,7 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
             )}
 
             <TranscriptToolResultCard tool={toolForRendering} sessionId={props.sessionId} serverId={props.serverId} messageId={props.messageId}
-                approvalRequests={matchingApprovalRequests}
+                approvalRequests={resultApprovalRequests}
                 mediaPreviewEnabled={'canPreviewMedia' in interaction && interaction.canPreviewMedia === true} />
 
             <McpAlwaysAllowSettledLineReporter.Provider value={setCatalogSettledLineShown}>

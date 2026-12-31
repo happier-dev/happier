@@ -96,6 +96,8 @@ export type ActionApprovalPresentationInput = Readonly<{
     status?: ApprovalRequest['status'];
     execution?: ApprovalRequest['execution'];
     preview?: unknown;
+    /** What a settled request still says about itself. */
+    settledReceiptV1?: StoredApprovalRequestV2['settledReceiptV1'];
     authoredTitle?: string | null;
     authoredSummary?: string | null;
     subject?: string | null;

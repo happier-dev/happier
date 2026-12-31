@@ -1,5 +1,5 @@
 import { socketRpcAnsweringClientResultFieldsV1 } from '../rpc/answeringClient.js';
-import { SCOPE_ACTION_IDS, WORKFLOW_LIBRARY_VIEW_ACTION_IDS, WORKFLOW_RUN_VIEW_ACTION_IDS } from './scopeActionIdsV1.js';
+import { FILE_EDITOR_RESOLUTIONS, SCOPE_ACTION_IDS, WORKFLOW_LIBRARY_VIEW_ACTION_IDS, WORKFLOW_RUN_VIEW_ACTION_IDS } from './scopeActionIdsV1.js';
 export { SCOPE_ACTION_IDS } from './scopeActionIdsV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { readRecord } from '../inputs/inputRecords.js';
@@ -51,7 +51,7 @@ const SettingsColumnFilterTargetSchema = lazyZodSchema(() => z.strictObject({
   serverId: z.string().check(z.trim(), z.minLength(1)), accountId: z.string().check(z.trim(), z.minLength(1)),
 }));
 
-const FileEditorResolutionSchema = lazyZodSchema(() => z.enum(['useMine', 'useTheirs', 'discardDraft']));
+const FileEditorResolutionSchema = lazyZodSchema(() => z.enum(FILE_EDITOR_RESOLUTIONS));
 
 const FileEditorApprovalReviewSchema = lazyZodSchema(() => z.strictObject({
   path: z.string().check(z.minLength(1)),

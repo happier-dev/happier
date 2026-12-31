@@ -98,9 +98,12 @@ export function describeBrowserCall(reference: TranscriptBrowserActionReference,
         : describeBrowserAction(reference, readBrowserCallOutcome(tool, approvalRequests));
 }
 
-/** Browser tool receipts remain available to the originating row after their execution settles. */
+/** Browser tool receipts remain available to the originating row after they settle. */
 export function presentsSettledBrowserToolApproval(approval: ApprovalRequest): boolean {
-    if (!approval.execution || !isBrowserActionId(approval.actionId)) return false;
+    if (!isBrowserActionId(approval.actionId)) return false;
+    // A declined request never runs; its row still says that the person said no.
+    if (approval.status === 'rejected' || approval.status === 'canceled') return true;
+    if (!approval.execution) return false;
     if (approval.origin?.kind === 'transcript_tool_call' || approval.status === 'executed') return true;
     // Without a tool origin only the delivered host result can retain the failure.
     return approval.status === 'failed' && approval.v === 2

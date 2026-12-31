@@ -1093,6 +1093,7 @@ export function useApprovalReview(props: ApprovalReviewInput): ApprovalReviewRes
           actionId={parsed.request.actionId} actionArgs={parsed.request.actionArgs} preview={parsed.request.preview}
           execution={parsed.request.execution}
           fileEditorDraft={editorReview?.snapshot}
+          settledReceiptV1={parsed.request.v === 2 ? parsed.request.settledReceiptV1 : undefined}
           executionOriginV1={parsed.request.v === 2 ? parsed.request.executionOriginV1 : undefined}
           status={parsed.request.status} serverId={approvalServerId} testID="approvals" summaryPlacement="host"
           artifactId={props.artifactId}
@@ -1197,9 +1198,10 @@ export function useApprovalReview(props: ApprovalReviewInput): ApprovalReviewRes
     // A reviewed deploy's decision is the request's own title (its tab and Inbox row read the same one).
     title: projectCommandTitle ?? (computerAction ? readComputerActLine(computerAction) : null)
       ?? targetPresentation.title ?? (requestTitle.title || t('approvals.untitled')),
-    description: (parsed.request.status === 'open' ? deploymentDecision?.description : undefined) ?? fileEditor?.summary ?? targetPresentation.detail ?? (parsed.kind === 'target' && parsed.request.detail
+    description: (parsed.request.status === 'open' ? deploymentDecision?.description : undefined) ?? (fileEditor ? fileEditor.summary ?? undefined
+      : targetPresentation.detail ?? (parsed.kind === 'target' && parsed.request.detail
       ? parsed.request.detail
-      : requestTitle.detail ?? undefined),
+      : requestTitle.detail ?? undefined)),
     headerFacts,
     /** Why a waiting Workflow request asks, when its Run recorded it. */
     workflowReason,

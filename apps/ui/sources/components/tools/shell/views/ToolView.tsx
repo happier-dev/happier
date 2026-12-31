@@ -59,7 +59,7 @@ import { Typography } from '@/constants/Typography';
 import { isGenericSubAgentToolName, isSubAgentTranscriptToolName } from '@happier-dev/protocol/tools/v2';
 import { isToolCallOnOfflineMachine, resolveInactiveSessionToolCallFailure } from '../permissions/resolveInactiveSessionToolCallFailure';
 import { navigateWithBlurOnWeb } from '@/utils/platform/navigateWithBlurOnWeb';
-import { buildApprovalToolCallLocation, selectScriptChildApprovalRequest, selectMatchingToolApprovalRequests, readDeclinedApprovalAtCall, readToolOutputText } from './toolApprovalPromptMatching';
+import { buildApprovalToolCallLocation, selectScriptChildApprovalRequest, selectMatchingToolApprovalRequests, selectToolResultApprovalRequests, readDeclinedApprovalAtCall, readToolOutputText } from './toolApprovalPromptMatching';
 import { TranscriptJumpAttention } from '@/components/sessions/transcript/navigation/TranscriptJumpHighlightOverlay';
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import { RowActionRevealSlot } from '@/components/ui/lists/RowActionRevealSlot';
@@ -236,6 +236,8 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
             normalizedToolName,
         });
     }, [messageId, normalizedToolName, props.approvalRequests, sessionId, toolForRendering]);
+    const resultApprovalRequests = selectToolResultApprovalRequests({
+        matching: matchingApprovalRequests, requests: props.approvalRequests, tool: toolForRendering });
     const declinedApproval = readDeclinedApprovalAtCall(matchingApprovalRequests);
     const declinedApprovalShown = declinedApproval !== null;
     let knownTool = headerModel.knownTool;
@@ -627,7 +629,7 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
             ) : null}
         </TranscriptJumpAttention>
         <TranscriptToolResultCard tool={toolForRendering} sessionId={sessionId} serverId={props.serverId} messageId={props.messageId}
-            approvalRequests={matchingApprovalRequests}
+            approvalRequests={resultApprovalRequests}
             mediaPreviewEnabled={'canPreviewMedia' in interaction && interaction.canPreviewMedia === true} />
         </TranscriptRowSeqProvider>
         </NativePlanApprovalScope>

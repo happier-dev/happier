@@ -37,6 +37,9 @@ export const FILE_VIEW_SET_ACTION_ID_V1 = 'file.view.set';
 
 const FILE_EDITOR_MUTATION_ACTION_IDS = ['file.editor.save', 'file.editor.resolve'] as const;
 
+/** Whose text wins, or that the edits go. */
+export const FILE_EDITOR_RESOLUTIONS = ['useMine', 'useTheirs', 'discardDraft'] as const;
+
 export function isFileEditorMutationActionId(id: string): id is typeof FILE_EDITOR_MUTATION_ACTION_IDS[number] {
   return FILE_EDITOR_MUTATION_ACTION_IDS.some(candidate => candidate === id);
 }

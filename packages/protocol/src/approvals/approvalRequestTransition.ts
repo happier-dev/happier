@@ -8,6 +8,8 @@ const ACTION_ID_SET: ReadonlySet<string> = new Set(ACTION_IDS);
 import { requiresLiveApprovalInput } from '../actions/specs/definition.js';
 import { getActionSpec } from '../actions/actionSpecs.js';
 import { PROJECT_PREPARE_ACTION_ID_V1 } from '../actions/projectActionIdsV1.js';
+import { isFileEditorMutationActionId } from '../actions/scopeActionIdsV1.js';
+import { readFileEditorApprovalReview } from '../actions/scopeActionFamily.js';
 import { readRecord } from '../inputs/inputRecords.js';
 import { computeActionInputApprovalDigestV1 } from '../actions/decisionAuthority.js';
 import { readPluginInstallApprovalPendingReview } from '../actions/actionApprovalPresentation.js';
@@ -209,6 +211,7 @@ function projectApprovalReceiptFacts(request: ApprovalRequestV2, execution: Appr
   const service = request.actionId === 'localServices.launcher.start'
     ? DaemonLocalServiceLauncherStartRequestV1Schema.safeParse(request.actionArgs) : null;
   const serviceName = service?.success ? readLocalServiceDeclarationName(service.data.declaration) : null;
+  const fileEdit = isFileEditorMutationActionId(request.actionId) ? readFileEditorApprovalReview(request.preview) : undefined;
   const pluginObligationKey = readPluginPublicationApprovalSubject(request)?.localId;
   const pending = request.actionId === 'plugins.install' ? readPluginInstallApprovalPendingReview(request.preview) : null;
   const development = pending ? developmentPluginInstallApprovalIdentityV1(pending, request.executionOriginV1) : null;
@@ -224,6 +227,7 @@ function projectApprovalReceiptFacts(request: ApprovalRequestV2, execution: Appr
     ...(terminal?.success ? { terminalMemberDigest: digestMachineTerminalMemberV1(terminal.data as Record<string, unknown>) } : {}),
     ...(service?.success ? { serviceStart: { machineId: service.data.machineId, targetId: service.data.targetId,
       ...(serviceName ? { name: serviceName } : {}) } } : {}),
+    ...(fileEdit ? { fileEdit: { path: fileEdit.path, ...(fileEdit.resolution ? { resolution: fileEdit.resolution } : {}) } } : {}),
     ...(pluginObligationKey ? { pluginObligationKey } : {}),
     ...(pending ? { pluginInstall: { pendingChangeId: pending.pendingChangeId, reviewDigest: digestPluginInstallApprovalReviewV1(pending),
       ...(development ? { developmentIdentityDigest: digestPluginInstallDevelopmentIdentityV1(development) } : {}) } } : {}),

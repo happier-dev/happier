@@ -3,6 +3,7 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { projectNativeJsonValueForTransport } from '../json/strictJsonValue.js';
+import { FILE_EDITOR_RESOLUTIONS } from '../actions/scopeActionIdsV1.js';
 import { SessionBoardUpsertReceiptBindingV1Schema } from '../sessions/board/actions.js';
 import { StorageItemRefV1Schema } from '../storage/storageV1.js';
 import type { ApprovalRequestV2 } from './approvalRequestV1.js';
@@ -26,6 +27,8 @@ export const ApprovalReceiptFactsV1Schema = lazyZodSchema(() => z.strictObject({
   terminalMemberDigest: z.optional(ApprovalReceiptDigestV1Schema),
   /** Which Service was started, to explain a failed start. How it is started is not kept. */
   serviceStart: z.optional(z.strictObject({ machineId: id(), targetId: id(), name: z.optional(id()) })),
+  /** Which open file was saved or settled, and whose text won. The edits themselves are not kept. */
+  fileEdit: z.optional(z.strictObject({ path: id(), resolution: z.optional(z.enum(FILE_EDITOR_RESOLUTIONS)) })),
   pluginObligationKey: z.optional(id()),
   pluginInstall: z.optional(z.strictObject({
     pendingChangeId: id(),

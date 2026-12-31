@@ -53,7 +53,7 @@ export const DETAILS_TAB_HEADER_METRICS: Readonly<Record<DetailsTabHeaderDensity
         paddingStartPx: HEADER_BAND_HORIZONTAL_PADDING_PX,
         paddingEndPx: HEADER_BAND_HORIZONTAL_PADDING_PX,
         // One size with the facts of the large header these words stand among.
-        meta: { ...Typography.variant('body'), ...happierPageTextMetrics('pageDescription') },
+        meta: { ...Typography.variant('meta'), ...happierPageTextMetrics('meta') },
         body: Typography.variant('body'),
     },
 });

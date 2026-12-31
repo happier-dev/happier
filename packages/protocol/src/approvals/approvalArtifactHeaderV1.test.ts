@@ -124,19 +124,23 @@ describe('approval Artifact header correspondence', () => {
 
   it.each([
     ['machines.terminal.open', { serverId: 'profile-1', machineId: 'machine-1', terminalKey: 'pane', cwd: '/private-folder' },
-      { terminalMemberDigest: expect.any(String) }],
+      { terminalMemberDigest: expect.any(String) }, undefined],
     ['localServices.launcher.start', { machineId: 'machine-1', targetId: 'declared:web',
       declaration: { workspaceRefId: 'checkout', selection: { kind: 'manifest', name: 'Private web' } } },
-      { serviceStart: { machineId: 'machine-1', targetId: 'declared:web', name: 'Private web' } }],
-  ] as const)('keeps what a finished %s was for in the private body, not in the header its Home can read', (actionId, actionArgs, facts) => {
-    const request = ApprovalRequestV2Schema.parse({ ...builtIn, actionId, actionArgs,
+      { serviceStart: { machineId: 'machine-1', targetId: 'declared:web', name: 'Private web' } }, undefined],
+    ['file.editor.save', { tabId: 'file:src/private.ts' }, { fileEdit: { path: 'src/private.ts' } },
+      { fileEditorReview: { path: 'src/private.ts', baseHash: 'disk', draftDigest: 'a'.repeat(64) } }],
+    ['file.editor.resolve', { tabId: 'file:src/private.ts', resolution: 'useMine' }, { fileEdit: { path: 'src/private.ts', resolution: 'useMine' } },
+      { fileEditorReview: { path: 'src/private.ts', resolution: 'useMine', baseHash: 'disk', draftDigest: 'a'.repeat(64) } }],
+  ] as const)('keeps what a finished %s was for in the private body, not in the header its Home can read', (actionId, actionArgs, facts, preview) => {
+    const request = ApprovalRequestV2Schema.parse({ ...builtIn, actionId, actionArgs, ...(preview ? { preview } : {}),
       executionOriginV1: { ...builtIn.executionOriginV1, actionId } });
     const receipt = ApprovalRequestV2Schema.parse({ ...settleApprovalRequestReplayInputs(request), status: 'executed',
       updatedAtMs: 3, execution: { executedAtMs: 3, ok: true, result: null } });
     expect(receipt.settledReceiptV1).toEqual(facts);
     expect(JSON.stringify(receipt)).not.toContain('/private-folder');
     const header = JSON.stringify(buildApprovalRequestArtifactHeaderV1(receipt));
-    for (const secret of ['terminalMemberDigest', 'serviceStart', 'declared:web', 'Private web',
+    for (const secret of ['terminalMemberDigest', 'serviceStart', 'fileEdit', 'src/private.ts', 'declared:web', 'Private web',
       receipt.settledReceiptV1?.terminalMemberDigest]) {
       if (secret) expect(header).not.toContain(secret);
     }

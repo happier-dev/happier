@@ -6141,6 +6141,55 @@ describe('ApprovalDetailScreen', () => {
     expect(readRenderedText(screen)).toContain('src/main.ts');
   });
 
+  // The review itself (draft and diff) is dropped once a request settles, so this reads the record the App then holds.
+  it.each([
+    { name: 'a save', actionId: 'file.editor.save', resolution: undefined, result: { status: 'saved', hash: 'written' },
+      said: () => [t('files.editing.approval.saveTitle', { file: 'main.ts' }), t('files.editing.approval.savedSummary')] },
+    { name: 'a save that met a newer version', actionId: 'file.editor.save', resolution: undefined, result: { status: 'conflict' },
+      said: () => [t('files.editing.approval.saveTitle', { file: 'main.ts' }), t('files.editing.conflictOnDisk'), t('files.editing.editsKept')] },
+    { name: 'Use mine', actionId: 'file.editor.resolve', resolution: 'useMine', result: { status: 'resolved', hash: 'written' },
+      said: () => [t('files.editing.approval.useMineTitle', { file: 'main.ts' }), t('files.editing.approval.savedSummary')] },
+    { name: 'Use theirs', actionId: 'file.editor.resolve', resolution: 'useTheirs', result: { status: 'resolved' },
+      said: () => [t('files.editing.approval.useTheirsTitle', { file: 'main.ts' }), t('files.editing.editsSetAside')] },
+    { name: 'Discard', actionId: 'file.editor.resolve', resolution: 'discardDraft', result: { status: 'resolved' },
+      said: () => [t('files.editing.approval.discardTitle', { file: 'main.ts' }), t('files.editing.approval.discardedSummary')] },
+    { name: 'a declined Use mine', actionId: 'file.editor.resolve', resolution: 'useMine', result: null,
+      said: () => [t('files.editing.approval.useMineTitle', { file: 'main.ts' })] },
+  ] as const)('names the file and what happened after $name, on the page and in the dialog', async ({ actionId, resolution, result, said }) => {
+    const { settleApprovalRequestReplayInputs } = await import('@happier-dev/protocol/approvals/approvalRequestTransition');
+    const artifact = await createCurrentApprovalArtifact('server-approval');
+    const base = ApprovalRequestV2Schema.parse(JSON.parse(artifact.body));
+    const execution = result ? { executedAtMs: 3, ok: true as const, result } : undefined;
+    const asked = ApprovalRequestV2Schema.parse({
+      ...base, actionId, actionArgs: { tabId: 'file:src/main.ts', ...(resolution ? { resolution } : {}) }, summary: getActionSpec(actionId).title,
+      executionOriginV1: { ...base.executionOriginV1, actionId },
+      preview: { fileEditorReview: { path: 'src/main.ts', baseHash: 'disk', draftDigest: 'a'.repeat(64), ...(resolution ? { resolution } : {}) } },
+    });
+    const settled = ApprovalRequestV2Schema.parse({ ...settleApprovalRequestReplayInputs({ ...asked,
+      decision: { kind: result ? 'approve' : 'reject', decidedAtMs: 2 } }, execution),
+      status: result ? 'executed' : 'rejected', updatedAtMs: 3, ...(execution ? { execution } : {}) });
+    expect(settled.preview).toBeUndefined();
+    currentArtifact = { ...artifact, header: buildApprovalRequestArtifactHeaderV1(settled), body: JSON.stringify(settled) };
+    const words = [...said(), result ? t('approvals.status.executed') : t('approvals.status.rejected')];
+
+    const { ApprovalDetailScreen } = await import('./ApprovalDetailScreen');
+    const page = await renderScreen(<ApprovalDetailScreen artifactId="artifact-1" />);
+    await vi.waitFor(() => { for (const word of [...words, 'src/main.ts']) expect(readRenderedText(page)).toContain(word); });
+    // The question's present tense would read as if the change were still to come.
+    expect(readRenderedText(page)).not.toContain(t('files.editing.approval.saveSummary'));
+    expect(readRenderedText(page)).not.toContain(t('files.editing.approval.useMineSummary'));
+
+    const { ApprovalReviewModal } = await import('./ApprovalReviewModal');
+    const setChrome = vi.fn();
+    const dialog = await renderScreen(<ApprovalReviewModal artifactId="artifact-1" serverId={account.serverId}
+      onClose={() => {}} onDismissed={() => {}} setChrome={setChrome} />);
+    await vi.waitFor(() => {
+      const chrome = setChrome.mock.lastCall?.[0];
+      for (const word of words) expect(`${chrome?.title} ${chrome?.subtitle}`).toContain(word);
+    });
+    expect(readRenderedText(dialog)).toContain('src/main.ts');
+  });
+
   it.each([
     { actionId: 'file.editor.save', resolution: undefined, before: 'disk text', after: 'draft text' },
     { actionId: 'file.editor.resolve', resolution: 'useMine', before: 'disk text', after: 'draft text' },

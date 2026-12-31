@@ -10,6 +10,7 @@ import type { DeclinedApprovalDisposition } from '@/components/tools/shell/prese
 import { resolveToolCallOutcome } from '@/components/tools/shell/presentation/resolveToolCallOutcome';
 import type { PermissionToolCallMessageLocation } from '@/utils/sessions/permissions/permissionToolCallLocationTypes';
 import { isHistoricalPublishApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { readHappierActionCallId } from '@/components/sessions/transcript/references/happierActionToolResult';
 import { inferToolHeaderName } from '@/components/tools/shell/presentation/resolveToolHeaderTextPresentation';
 
 function canonicalizeForJson(value: unknown, seen?: Set<object>): unknown {
@@ -255,7 +256,8 @@ type Requests = readonly OpenApprovalArtifactForSession[];
 const noRequests: Requests = Object.freeze([]);
 type ApprovalIndex = Readonly<{
     buckets: ReadonlyMap<string, Requests>;
-    uncorrelatedByArtifactId: ReadonlyMap<string, OpenApprovalArtifactForSession>;
+    /** Some request names no tool occurrence; only a result that names the request finds it. */
+    hasUncorrelated: boolean;
     fallbackNames: ReadonlyMap<string, InputContexts>;
     fallbackSessions: ReadonlyMap<string, InputContexts>;
     selections: Map<string, Requests>;
@@ -264,6 +266,8 @@ type ApprovalIndex = Readonly<{
 const approvalIndexes = new WeakMap<Requests, ApprovalIndex>();
 const keyPart = (value: string) => `${value.length}:${value}`;
 const matchKey = (sessionId: string, kind: string, value: string) => `${keyPart(sessionId)}${kind}${keyPart(value)}`;
+/** A request without an originating tool occurrence, under the id that a result carries. */
+const uncorrelatedKey = (artifactId: string) => matchKey('', 'a', artifactId);
 const sameRequests = (a: Requests | undefined, b: Requests) => a?.length === b.length && b.every((request, i) => a[i] === request);
 
 /** One immutable association projection per transcript approval publication, shared by all its rows. */
@@ -271,7 +275,7 @@ function prepareToolApprovalRequests(requests: Requests, prior?: ApprovalIndex):
     const existing = approvalIndexes.get(requests);
     if (existing) return existing;
     const buckets = new Map<string, OpenApprovalArtifactForSession[]>();
-    const uncorrelatedByArtifactId = new Map<string, OpenApprovalArtifactForSession>();
+    let hasUncorrelated = false;
     const fallbackNames = new Map<string, InputContexts>();
     const fallbackSessions = new Map<string, InputContexts>();
     const addContext = (index: Map<string, InputContexts>, key: string, context: InputContext, boundExpected: unknown) => {
@@ -302,7 +306,8 @@ function prepareToolApprovalRequests(requests: Requests, prior?: ApprovalIndex):
     for (const request of requests) {
         const origin = request.approval.origin;
         if (origin?.kind !== 'transcript_tool_call') {
-            uncorrelatedByArtifactId.set(request.artifact.id, request);
+            hasUncorrelated = true;
+            add(uncorrelatedKey(request.artifact.id), request);
             continue;
         }
         if (origin.messageId) add(matchKey(origin.sessionId, 'm', origin.messageId), request);
@@ -337,7 +342,7 @@ function prepareToolApprovalRequests(requests: Requests, prior?: ApprovalIndex):
     // Keep only selections whose requests still belong to this publication; revoked/withdrawn rows
     // cannot survive in the projection. Each mounted transcript owns only its current associations.
     for (const [key, value] of prior?.selections ?? []) if (value.every(request => order.has(request))) selections.set(key, value);
-    const result: ApprovalIndex = { buckets: projectedBuckets, uncorrelatedByArtifactId, fallbackNames, fallbackSessions, selections, order };
+    const result: ApprovalIndex = { buckets: projectedBuckets, hasUncorrelated, fallbackNames, fallbackSessions, selections, order };
     approvalIndexes.set(requests, result);
     return result;
 }
@@ -353,7 +358,23 @@ export function selectDeliveredTranscriptApprovalRequest(
     requests: Requests | undefined,
     artifactId: string,
 ): OpenApprovalArtifactForSession | undefined {
-    return requests?.length ? prepareToolApprovalRequests(requests).uncorrelatedByArtifactId.get(artifactId) : undefined;
+    return requests?.length ? prepareToolApprovalRequests(requests).buckets.get(uncorrelatedKey(artifactId))?.[0] : undefined;
+}
+
+/**
+ * The requests a call's result line reads: those at the call, else the one its own result names. An Agent that
+ * reports no tool-call id leaves its request without an origin, so the result is the only link. It draws no
+ * approval card at the call, because that request keeps its own place in the transcript.
+ */
+export function selectToolResultApprovalRequests(params: Readonly<{
+    matching: Requests;
+    requests: Requests | undefined;
+    tool: ToolCall;
+}>): Requests {
+    if (params.matching.length > 0 || !params.requests?.length) return params.matching;
+    const index = prepareToolApprovalRequests(params.requests);
+    const artifactId = index.hasUncorrelated ? readFallbackApprovalArtifactId(params.tool) : null;
+    return artifactId === null ? noRequests : index.buckets.get(uncorrelatedKey(artifactId)) ?? noRequests;
 }
 
 /** A child approval keeps its own association even while the Script's sidechain is unhydrated. */
@@ -521,14 +542,16 @@ export function selectToolApprovalRequestsForMessages(params: Readonly<{
         }
         // Header inference may name an old tool differently. This parent projection narrows by the
         // reviewed input and receipt; the leaf still enforces its exact raw/normalized name.
-        if (sessionFallbacks && !canRawToolSkipFallbackNormalization(message.tool, sessionFallbacks)) {
+        const fallbacks = sessionFallbacks && !canRawToolSkipFallbackNormalization(message.tool, sessionFallbacks) ? sessionFallbacks : undefined;
+        if (fallbacks || (index.hasUncorrelated && message.tool.state === 'completed' && readHappierActionCallId(message.tool.name, message.tool.input))) {
             const tool = normalizeToolCallCached(message.tool);
             const artifactId = readFallbackApprovalArtifactId(tool);
             if (artifactId !== null) {
                 addBucket(matchKey(params.sessionId, 'a', artifactId));
-            } else {
+                addBucket(uncorrelatedKey(artifactId));
+            } else if (fallbacks) {
                 const payload = readHappierActionToolPayload(tool.input);
-                for (const entry of sessionFallbacks.values()) {
+                for (const entry of fallbacks.values()) {
                     if (!canPayloadMatchFallbackEntry(payload, entry)) continue;
                     const input = toolInput(tool, entry.context, payload);
                     if (input !== null) addBucket(matchKey(params.sessionId, 'i', input));

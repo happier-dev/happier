@@ -6,7 +6,8 @@ import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/appr
 import { listTranscriptApprovalArtifactsForSession, type OpenApprovalArtifactForSession } from '@/sync/domains/artifacts/approvalArtifacts';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { TRANSCRIPT_SETTLED_APPROVAL_PRESENTATIONS } from '@/components/tools/shell/approvals/transcriptSettledApprovalPresentations';
-import { selectMatchingToolApprovalRequests } from '@/components/tools/shell/views/toolApprovalPromptMatching';
+import { createToolCallMessageFixture } from '@/dev/testkit/fixtures/transcriptFixtures';
+import { selectMatchingToolApprovalRequests, selectToolApprovalRequestsForMessages, selectToolResultApprovalRequests } from '@/components/tools/shell/views/toolApprovalPromptMatching';
 
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
@@ -102,6 +103,36 @@ describe('credential entry line', () => {
             execution: { executedAtMs: 3, ok: false, errorCode: 'target_changed', error: 'target_changed' } }, line: 'approvals.confidential.targetChanged' },
     ] as const)('says the entry $name', ({ change, line }) => {
         expect(sayFill([fillReceipt(change as never)])).toBe(line);
+    });
+
+    // An Agent whose tool call carries no id of its own gets a request without an origin; the call's result names it.
+    it.each([
+        { name: 'waits', change: {}, line: 'approvals.waitingForYou' },
+        { name: 'was entered', change: { status: 'executed', decision: approve,
+            execution: { executedAtMs: 3, ok: true, result: { status: 'filled', code: 'filled' } } }, line: 'approvals.confidential.filled' },
+        { name: 'was declined', change: { status: 'rejected', decision: { kind: 'reject', decidedAtMs: 2 } }, line: 'approvals.status.rejected' },
+        { name: 'was withdrawn', change: { status: 'canceled' }, line: 'approvals.status.canceled' },
+    ] as const)('finds the entry that $name through the artifact its result names', ({ change, line }) => {
+        const { approval } = fillReceipt({ ...change, origin: undefined } as never);
+        const artifact: DecryptedArtifact = { id: 'approval_1', title: approval.summary, isDecrypted: true, headerVersion: 1, bodyVersion: 1,
+            header: buildApprovalRequestArtifactHeaderV1(approval, { legacyServerId: 'server_1' }),
+            body: JSON.stringify(approval), seq: 1, createdAt: 1, updatedAt: 3 };
+        const published = listTranscriptApprovalArtifactsForSession([artifact], { sessionId: 'session_1', serverId: 'server_1' },
+            { settledPresentations: TRANSCRIPT_SETTLED_APPROVAL_PRESENTATIONS });
+        const receipt = { kind: 'approval_request_created', artifactId: 'approval_1', actionId: 'browser.automation.secret.fill' };
+        for (const result of [receipt, { content: [{ type: 'text', text: JSON.stringify(receipt) }] }]) {
+            const tool: ToolCall = { ...fillTool, id: 'native_1', result };
+            const requests = selectToolApprovalRequestsForMessages({ requests: published, sessionId: 'session_1', rowId: 'row_1',
+                messages: [createToolCallMessageFixture({ id: 'message_1', tool })] });
+            const matching = selectMatchingToolApprovalRequests({ requests, sessionId: 'session_1', messageId: 'message_1',
+                tool, normalizedToolName: tool.name });
+            // Its card stays where the request itself stands in the transcript.
+            expect(matching).toEqual([]);
+            expect(sayFill(selectToolResultApprovalRequests({ matching, requests, tool }), tool)).toBe(line);
+            // Another call's result names another request.
+            const other: ToolCall = { ...tool, result: { ...receipt, artifactId: 'approval_2' } };
+            expect(selectToolResultApprovalRequests({ matching, requests, tool: other })).toEqual([]);
+        }
     });
 
     it('says nothing of the entry while its request is not readable here, and that nothing was entered when the call failed', () => {

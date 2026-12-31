@@ -67,6 +67,8 @@ const PENDING_FACT_HIDDEN = { accessibilityElementsHidden: true, importantForAcc
 
 /** A phone's large header gives its facts up to two lines; the band keeps one. */
 const LARGE_FACTS_LINES = 2;
+/** Where a folder path takes the first line, what ends the facts (who changed the file) keeps a line of its own to wrap to. */
+const LARGE_PATH_FACTS_LINES = LARGE_FACTS_LINES + 1;
 
 /**
  * The height of one line of facts as the facts' own text lays out. The row clips to whole lines of
@@ -80,7 +82,7 @@ function useFactsLine(large: boolean, probeStyle: StyleProp<TextStyle>): Readonl
     const { metricScale } = useHappierTextPresentation({ textScale: uiFontScale });
     const fontScale = capHostFontScale(usePresentationWindowFontScale(), React.useContext(TextGrowthCapContext));
     const hostScale = Platform.OS === 'web' ? 1 : fontScale;
-    const estimate = (large ? happierPageTextMetrics('pageDescription').lineHeight : HEADER_BAND_SUBTITLE_TEXT.lineHeight) * metricScale * hostScale;
+    const estimate = (large ? happierPageTextMetrics('meta').lineHeight : HEADER_BAND_SUBTITLE_TEXT.lineHeight) * metricScale * hostScale;
     const [measured, setMeasured] = React.useState<number | null>(null);
     // A hidden pane reads 0; keep the last laid-out line.
     const onLayout = React.useCallback((event: LayoutChangeEvent) => {
@@ -232,6 +234,7 @@ export const PaneHeaderLineView = React.memo(function PaneHeaderLineView(props: 
         // With no fact to join, it wraps on its own rather than being cut off beside the leading words (a folder path).
         if (props.lineEnd && line.segments.length === 0 && line.leadingSeparated === true) items.push([<React.Fragment key="lineEnd">{props.lineEnd}</React.Fragment>]);
         else if (props.lineEnd) items[items.length - 1]!.push(<View key="lineEnd" style={styles.largeLineEnd}>{props.lineEnd}</View>);
+        const visibleLines = leadingSeparated && props.lineEnd ? LARGE_PATH_FACTS_LINES : LARGE_FACTS_LINES;
         const firstVisibleItem = items.findIndex((_, index) => !pendingItems.has(index));
         return (
             <View style={[styles.line, styles.largeLine]}>
@@ -239,7 +242,7 @@ export const PaneHeaderLineView = React.memo(function PaneHeaderLineView(props: 
                     testID={`${testID}.subtitle`}
                     accessible={!hasLink && !line.leading && !attentionFact}
                     accessibilityLabel={hasLink || line.leading || attentionFact ? undefined : readSpokenLine(line.segments)}
-                    style={[styles.facts, styles.largeFacts, { maxHeight: factsLine.lineHeight * LARGE_FACTS_LINES }]}
+                    style={[styles.facts, styles.largeFacts, { maxHeight: factsLine.lineHeight * visibleLines }]}
                 >
                     <View style={styles.largeFlow}>
                         {items.map((nodes, index) => (
