@@ -1,3 +1,4 @@
+import { bindPlanWithAPanelSubjectV1 } from './builtins/planWithAPanel.js';
 import { buildImplementReviewFindingsWorkflowV1, groupReviewImplementationFindingsV1 } from './builtins/implementReviewFindings.js';
 import { buildSessionSpawnNewArgs } from '../actions/executor/sessionSpawn.js';
 import { roleInstructionsFromTextV1 } from '../prompts/roles/roleInstructionsV1.js';
@@ -51,6 +52,34 @@ function materialize(overrides: Partial<MaterializeWorkflowAcceptedSnapshotV1Inp
 }
 
 describe('accepted Workflow selection bindings', () => {
+  it('freezes the same portable subject on each explicitly selected panel participant and synthesis', async () => {
+    const subjectAttachment = { v: 1 as const, instanceId: 'ticket', attachment: { pluginId: 'happier.triage', localId: 'entry' },
+      key: 'ticket-42', value: { opaqueReference: 'ticket-42' }, presentation: { label: 'Ticket 42', typeLabel: 'Issue' } };
+    const placement = { executionTarget: { serverId: 'home', machineId: 'machine' },
+      directory: { kind: 'path', path: '/project' } };
+    const agentTargetKey = buildBackendTargetKeyV2(agentTarget);
+    const roles = Object.fromEntries(['first-reviewer', 'second-reviewer'].map(roleId => [roleId, RoleArtifactV1Schema.parse({
+      name: roleId, instructions: roleInstructionsFromTextV1('Plan the reviewed issue.'),
+      engine: { agentTargetKey }, runsAs: { kind: 'background_run', intent: 'review' },
+      workspaceWrites: 'deny', secondOpinion: 'off', enabled: true,
+    })]));
+    const participants = Object.keys(roles).map(roleId => ({ kind: 'agent', choice: { kind: 'role', roleId }, placement }));
+    const accepted = await materialize({
+      definition: bindPlanWithAPanelSubjectV1(subjectAttachment),
+      context: { ...context, inputs: { request: 'The person wrote this.', participants } },
+      effects: { resolveTargetAvailability: available,
+        readRoleSelection: async () => ({ settingsRoles: roles, defaultEngine: { agentTargetKey } }) },
+    });
+    if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+    const saved = WorkflowAcceptedSnapshotV1Schema.parse(JSON.parse(JSON.stringify(accepted.snapshot)));
+    const participant = saved.materializedLeaves.find(leaf => leaf.blockId === 'participant-plan');
+    expect(participant?.participantBindings?.selections).toHaveLength(2);
+    const documents = walkWorkflowBlocks(saved.authoredDefinition.blocks)
+      .filter(block => block.kind === 'step');
+    expect(documents.filter(block => ['participant-plan', 'synthesis'].includes(block.id))
+      .map(block => block.document?.attachments)).toEqual([[subjectAttachment], [subjectAttachment]]);
+  });
+
   it.each(['step', 'team', 'policy', 'broken', 'unreadable', 'unreadable-step', 'unreadable-fixed'] as const)('freezes the quiet report decision at admission (%s)', async source => {
     const teamFailure = {
       ok: false as const, effectAttempted: false, errorCode: 'permission_denied', error: 'Team defaults access denied',

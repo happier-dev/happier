@@ -9076,6 +9076,16 @@ export const zhHans: TranslationStructure = {
       setup: "设置",
       youCanSend: "现在就可以发送。",
     },
+    issueReviewers: {
+      title: '评审者',
+      none: ({ issue }: { issue: string }) => `还没有人。你添加的每个代理都会根据“${issue}”同时各拟一份计划。`,
+      choose: '选择',
+      remove: '移除评审者',
+      changed: '选择期间议题已更改，因此没有添加任何人。请重新选择。',
+      missingTitle: '评审者没有可依据的内容',
+      missing: ({ issue }: { issue: string }) => `他们根据“${issue}”制定计划，但它已不在你的消息中。`,
+      addIssue: '重新添加',
+    },
     crewStart: {
       search: "搜索预设、角色和小队",
       leadStarts: ({ lead, names }: { lead: string; names: string }) => `${lead} 启动 ${names}`,

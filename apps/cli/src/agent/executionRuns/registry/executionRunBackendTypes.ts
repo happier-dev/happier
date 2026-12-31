@@ -4,6 +4,8 @@ export type ExecutionRunBackendStartContext = Readonly<{
   reopeningRetainedRun?: true;
   /** Requester material opened by the admitted installation and held by this runtime. */
   broughtContent?: import('@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1').RestrictedRunStartContentV1;
+  /** Requester custody for the existing plugin attachment reader at provider dispatch. */
+  withComposerAttachmentRequester?: import('@/plugins/runtime/lifecycle/contributions/targetComposerAttachments').WithAttachmentRequesterAccount;
   broughtMcpOperation?: import('@/settings/secrets/savedSecretOperationContext').SavedSecretOperationContextV1;
   cwd?: string;
   capabilitySelection?: import('@happier-dev/protocol').SessionCapabilitySelectionV1;

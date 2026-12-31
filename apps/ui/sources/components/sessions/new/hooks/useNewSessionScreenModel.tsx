@@ -2,6 +2,7 @@ import { useBotDraftComputerChoices } from '@/components/sessions/bots/draft/use
 import { useBotTemplateDraft } from '@/components/sessions/bots/templates/useBotTemplateDraft';
 import { crewHomeFolderNotice } from '@/components/sessions/new/startAs/crewHomeFolderNotice';
 import { putWayRequest } from '@/components/sessions/new/starters/composerStarters';
+import { confirmIssueReviewers, readIssueReviewers, readMissingReviewerIssue, withoutIssueReviewers, type IssueReviewerControls } from '@/components/sessions/new/starters/issueReviewers';
 import { SelectedCrewMark } from '@/components/sessions/new/startAs/SelectedCrewMark';
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
 import { resolveAutomationAuthoringAvailability } from '@/components/sessions/new/modules/automationFeatureGate';
@@ -5348,6 +5349,22 @@ export function useNewSessionScreenModel(input?: Readonly<{
             if (receipt.start && !receipt.start.resendRequired && submittedComposer) setRetargetedBot({ ...next, composer: submittedComposer });
         }).catch(error => captureExceptionIfEnabled(error, { tags: { area: 'new_session', action: 'replace_prepared_bot_computer' } }));
     };
+    const issueReviewers = React.useMemo<IssueReviewerControls>(() => ({
+        read: () => readIssueReviewers(newSessionComposerDocument.attachments, initialTriggers),
+        confirm: (subject, participants, project) => {
+            const next = confirmIssueReviewers(initialTriggers, newSessionComposerDocument.attachments, subject, participants, project);
+            if (!next) return 'subjectChanged';
+            setInitialTriggers(next);
+            return 'confirmed';
+        },
+        requiresProject: cloudHomeSelected,
+        missingIssue: () => readMissingReviewerIssue(newSessionComposerDocument.attachments, initialTriggers),
+        addIssueAgain: () => {
+            const issue = readMissingReviewerIssue(newSessionComposerDocument.attachments, initialTriggers);
+            if (issue) newSessionComposerDocument.onExpressionAttachment(issue, 'draft');
+        },
+        remove: () => setInitialTriggers(withoutIssueReviewers),
+    }), [newSessionComposerDocument.attachments, newSessionComposerDocument.onExpressionAttachment, initialTriggers, setInitialTriggers, cloudHomeSelected]);
     const {
         handleCreateSession,
         launchPreparationFailure,
@@ -5394,6 +5411,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         spaceMembership: organizationPlacementState.spaceMembership,
         targetAccountScope: temporaryComputerTargetScope,
         flushComposerInput: newSessionComposerDocument.flushComposerInput,
+        issueReviewers,
         flushAuthoringDraft,
         draftId,
         router,
@@ -6373,6 +6391,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             roleSelection,
             crewSelection,
             onUseRequest: useWayRequest,
+            issueReviewers,
             useOwnAccountForThisStart,
             openStartAs,
             closeStartAs,

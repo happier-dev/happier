@@ -661,6 +661,135 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
     await hook.unmount();
   });
 
+  it('stops Send when the chosen reviewers lost their issue, and offers both ways back', async () => {
+    const { useCreateNewSession, sessionSpawnNewRpcSpy } = await setupHarness();
+    const { TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1 } = await import('@happier-dev/triage-protocol/v1');
+    const { PortableComposerAttachmentV1Schema } = await import('@happier-dev/protocol/runtime/input/composerAttachmentV1');
+    const { confirmIssueReviewers, readMissingReviewerIssue } = await import('../starters/issueReviewers');
+    const source = { pluginId: 'acme.ledger', localId: 'ledger' };
+    const issue = PortableComposerAttachmentV1Schema.parse({
+      v: 1, instanceId: 'issue-42', attachment: TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1, key: '42',
+      value: { v: 1, entryRef: { source, kindId: 'ticket', collisionScope: 'acme/ledger', entryId: '42' },
+        sourceInstance: { source, sourceInstanceId: 'b6226e41-f641-4c38-9af0-f08551555070' } },
+      presentation: { label: 'Issue #42', typeLabel: 'Issue' },
+    });
+    const initialTriggers = confirmIssueReviewers([], [issue], issue, [{
+      kind: 'agent', choice: { kind: 'role', roleId: 'reviewer' },
+      placement: { executionTarget: { serverId: 'server-a', machineId: 'm1' }, directory: { kind: 'path', path: '/tmp' } },
+    }])!;
+    const addIssueAgain = vi.fn();
+    const remove = vi.fn();
+    const params = buildCreateSessionHookParams({ targetServerId: 'server-a' });
+    const hook = await renderHook(() => useCreateNewSession({
+      ...params,
+      authoringDraft: { ...params.authoringDraft, initialTriggers },
+      issueReviewers: { requiresProject: false, read: () => null, confirm: () => 'subjectChanged',
+        missingIssue: () => readMissingReviewerIssue([], initialTriggers), addIssueAgain, remove },
+    } as never));
+    await act(async () => { await hook.getCurrent().handleCreateSession(); });
+    expect(sessionSpawnNewRpcSpy).not.toHaveBeenCalled();
+    const buttons = modalAlertSpy.mock.lastCall?.[2] as ReadonlyArray<{ text: string; style?: string; onPress?: () => void }>;
+    expect(modalAlertSpy).toHaveBeenCalledOnce();
+    expect(buttons).toHaveLength(3);
+    buttons[0]!.onPress?.();
+    expect(addIssueAgain).toHaveBeenCalledOnce();
+    buttons[1]!.onPress?.();
+    expect(remove).toHaveBeenCalledOnce();
+    await hook.unmount();
+  });
+
+  it('sends an attached issue only once when its first message needs the Session', async () => {
+    const { useCreateNewSession, sessionSpawnNewRpcSpy } = await setupHarness({ taskPendingInput: true });
+    const { useNewSessionAttachmentsController } = await import('../attachments/useNewSessionAttachmentsController');
+    const { TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1 } = await import('@happier-dev/triage-protocol/v1');
+    const { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1 } = await import('@happier-dev/protocol/runtime/input/structuredInputV1');
+    const { apiSocket } = await import('@/sync/api/session/apiSocket');
+    const { SESSION_RPC_METHODS } = await import('@happier-dev/protocol/rpc');
+    const {
+      SessionPendingMessageComposerAdmissionPrepareRequestV1Schema,
+      SessionPendingMessageComposerAdmissionPrepareResponseV1Schema,
+    } = await import('@happier-dev/protocol/sessions/userMessageRpc');
+    const request = 'Compare the old and new search results after a rename.';
+    const promptStore = createNewSessionPromptStore(request);
+    const source = { pluginId: 'acme.ledger', localId: 'ledger' };
+    const issue = {
+      v: 1,
+      entryRef: { source, kindId: 'ticket', collisionScope: 'acme/ledger', entryId: '42' },
+      sourceInstance: { source, sourceInstanceId: 'b6226e41-f641-4c38-9af0-f08551555070' },
+    };
+    // The Session daemon admits the typed issue. Exercise the real UI Pending write against Home.
+    const daemon = vi.spyOn(apiSocket, 'sessionRPC').mockImplementation(async (sessionId, method, input) => {
+      expect(sessionId).toBe('sess_new');
+      if (method === SESSION_RPC_METHODS.SESSION_PENDING_MESSAGE_COMPOSER_ADMISSION_ACCEPTED_V1) {
+        return { ok: true } as never;
+      }
+      expect(method).toBe(SESSION_RPC_METHODS.SESSION_PENDING_MESSAGE_COMPOSER_ADMISSION_PREPARE_V1);
+      const { text, structuredInput } = SessionPendingMessageComposerAdmissionPrepareRequestV1Schema.parse(input);
+      return SessionPendingMessageComposerAdmissionPrepareResponseV1Schema.parse({
+        ok: true, text, structuredInput, stagedMediaHandles: [],
+      }) as never;
+    });
+    const creationSettled = createDeferred<void>();
+    const pendingInputs: unknown[] = [];
+    taskPendingWrite.handle = body => { pendingInputs.push(body); return undefined; };
+    const hook = await renderHook(() => {
+      const creation = useCreateNewSession(buildCreateSessionHookParams({
+        targetServerId: 'server-a',
+        promptStore,
+      }) as never);
+      return useNewSessionAttachmentsController({
+        firstMessageRequiresSession: true,
+        isCreating: false,
+        promptStore,
+        handleCreateSession: async opts => {
+          try {
+            await creation.handleCreateSession(opts);
+          } finally {
+            creationSettled.resolve(undefined);
+          }
+        },
+        selectedProfileId: null,
+        selectedMachineId: 'm1',
+        targetServerId: 'server-a',
+      });
+    });
+    try {
+      await act(async () => {
+        hook.getCurrent().handleSend({
+          structuredInputMetaOverrides: {
+            [HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]: {
+              v: 1,
+              composerAttachments: [{
+                v: 1,
+                instanceId: 'issue-42',
+                attachment: TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1,
+                key: '42',
+                value: issue,
+                presentation: { label: 'Issue #42', typeLabel: 'Issue' },
+              }],
+            },
+          },
+        });
+      });
+      await vi.waitFor(() => expect(sessionSpawnNewRpcSpy).toHaveBeenCalledOnce());
+      expect(sessionSpawnNewRpcSpy.mock.calls[0]?.[0].initialInput).toBeUndefined();
+      await act(async () => { await creationSettled.promise; });
+      expect(pendingInputs, JSON.stringify(modalAlertSpy.mock.calls)).toEqual([expect.objectContaining({
+        content: { t: 'plain', v: expect.objectContaining({
+          content: expect.objectContaining({ text: request }),
+          meta: expect.objectContaining({
+            [HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]: expect.objectContaining({
+              composerAttachments: [expect.objectContaining({ value: issue })],
+            }),
+          }),
+        }) },
+      })]);
+    } finally {
+      daemon.mockRestore();
+      await hook.unmount();
+    }
+  });
+
   it('keeps a Temporary computer Composer submission pending until its real first input is admitted', async () => {
     const { useCreateNewSession, sessionSpawnNewRpcSpy, seedTemporaryDestination, sessionReadRequests } = await setupHarness();
     const creatorSettlements: Array<Readonly<{

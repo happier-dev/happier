@@ -462,8 +462,19 @@ describe('the admitted attachment runtime relation owner', () => {
             await triage.invokeAction('test/dispatch-attachment', { ...request,
                 scope: { kind: 'execution_run', executionRunId: 'run-without-session' },
             }, { surface: 'plugin', services });
+            expect(resolved?.attachments[0]).toMatchObject({ status: 'ready', context: expect.stringContaining(
+                'title: Stream terminal frames without a full re-render') });
             expect(await triage.invokeAction(TRIAGE_READ_SOURCE_SESSION_LINKS_ACTION_LOCAL_ID_V1,
                 { v: 1, entryRef, sourceInstanceId: INSTANCE_A }, { surface: 'plugin', services })).toEqual(relation);
+            const otherCorpus = createTestkitCorpusCollections();
+            await expect(triage.invokeAction('test/dispatch-attachment', { ...request,
+                scope: { kind: 'execution_run', executionRunId: 'other-requester-run' },
+            }, { surface: 'plugin', requesterAccount: { accountId: 'other-requester' }, services: {
+                ...services,
+                storage: { account: { collection: (definition: { id: string }) => definition.id === CORPUS_SOURCE_INSTANCES_COLLECTION_ID
+                    ? otherCorpus.collections.sourceInstances : definition.id === CORPUS_SESSION_LINKS_COLLECTION_ID
+                        ? otherCorpus.collections.sessionLinks : otherCorpus.collections.userMarks } } as unknown as PluginServices['storage'],
+            } })).rejects.toMatchObject({ code: 'triage_entry_connection_unavailable', retryable: false });
         } finally { await triage.dispose(); await journey.dispose(); }
     });
 
@@ -744,6 +755,7 @@ describe('resolving an attached Triage entry for dispatch', () => {
             status: 'unavailable',
             retryable: false,
             message: 'Its connection is no longer configured.',
+            sourceFailureCode: 'triage_entry_connection_unavailable',
         }]);
         expect(harness.calls).toEqual([]);
     });
@@ -821,7 +833,8 @@ describe('resolving an attached Triage entry for dispatch', () => {
             failure: { class: 'permission', code: 'forbidden', detail: 'PRIVATE_PROVIDER_BODY' },
         }) });
         const failure = await resolveTriageEntryForDispatch({ attachments: [attachment()] }, harness.deps);
-        expect(failure.attachments).toMatchObject([{ status: 'unavailable', retryable: false, message: expect.stringMatching(/access/i) }]);
+        expect(failure.attachments).toMatchObject([{ status: 'unavailable', retryable: false, message: expect.stringMatching(/access/i),
+            sourceFailureCode: 'forbidden' }]);
         expect(JSON.stringify(failure)).not.toContain('PRIVATE_');
     });
 

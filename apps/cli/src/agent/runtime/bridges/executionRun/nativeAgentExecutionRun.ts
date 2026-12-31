@@ -828,6 +828,8 @@ export function createNativeAgentExecutionRunContextLeaseFactory(params: Readonl
                     text: renderSessionInputContextPromptV1({ transformedUserText: input.input.text }),
                 };
             }
+            const composerAttachments = params.runtimeRegistry?.composerAttachments;
+            const withRequesterAccount = params.start.withComposerAttachmentRequester;
             const resolved = await resolveStructuredInputProviderDispatchContext({
                 structuredInput,
                 ...(params.runtimeRegistry?.composerReferences
@@ -838,12 +840,15 @@ export function createNativeAgentExecutionRunContextLeaseFactory(params: Readonl
                         },
                     }
                     : {}),
-                ...(params.runtimeRegistry?.composerAttachments
+                ...(composerAttachments
                     ? {
                         composerAttachments: {
                             scope: { kind: 'execution_run', executionRunId: runId },
                             localId: input.localId,
-                            resolve: params.runtimeRegistry.composerAttachments.resolveForDispatch,
+                            resolve: (request) => composerAttachments.resolveForDispatch({
+                                ...request,
+                                ...(withRequesterAccount ? { withRequesterAccount } : {}),
+                            }),
                             signal: input.signal,
                         },
                     }
@@ -1052,9 +1057,7 @@ function rejectStructuredInputBeforeProviderEffect(error: unknown) {
         status: 'rejected' as const,
         inputResolutionFailed: true as const,
         diagnostic: Object.freeze({
-            code: typeof candidate?.code === 'string'
-                ? candidate.code
-                : 'session_structured_input_resolution_unavailable',
+            code: readExecutionRunErrorCode(error) ?? 'session_structured_input_resolution_unavailable',
             ...(typeof candidate?.message === 'string' ? { message: candidate.message } : {}),
             severity: 'error' as const,
         }),

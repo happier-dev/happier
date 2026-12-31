@@ -9095,6 +9095,16 @@ export const ru: TranslationStructure = {
       setup: "Настройка",
       youCanSend: "Можно отправить уже сейчас.",
     },
+    issueReviewers: {
+      title: 'Рецензенты',
+      none: ({ issue }: { issue: string }) => `Пока никого. Каждый добавленный агент параллельно составит план по «${issue}».`,
+      choose: 'Выбрать',
+      remove: 'Убрать рецензентов',
+      changed: 'Задача изменилась, пока вы выбирали, поэтому никто не добавлен. Выберите ещё раз.',
+      missingTitle: 'Рецензентам не на чем строить план',
+      missing: ({ issue }: { issue: string }) => `Они составляют план по «${issue}», но этого больше нет в сообщении.`,
+      addIssue: 'Добавить снова',
+    },
     crewStart: {
       search: "Поиск настроек, ролей и команд",
       leadStarts: ({ lead, names }: { lead: string; names: string }) => `${lead} запускает: ${names}`,

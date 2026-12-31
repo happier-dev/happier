@@ -43,7 +43,7 @@ export type TargetComposerAttachmentPhase =
     | 'resolveForDispatch'
     | 'afterMessageAccepted';
 
-type WithAttachmentRequesterAccount = <T>(
+export type WithAttachmentRequesterAccount = <T>(
     run: (requesterAccount: SavedSecretOperationContextV1) => Promise<T>,
 ) => Promise<T>;
 

@@ -25,12 +25,15 @@ export type ExecutableParticipantPickerInput = Readonly<{
   selected?: ExecutableParticipantChoice;
   /** The step works in a folder of its own: existing Sessions and Bots aren't offered, and a new agent may change files. */
   needsNewAgent?: boolean;
+  /** Only saved Roles and Presets: the host resolves each at its start. */
+  savedAgentsOnly?: boolean;
 }>;
 
 const WORKFLOW_PARTICIPANTS = {
   who: ['role', 'preset', 'newAgent', 'session', 'bot'], machine: 'fixed', folder: 'fixed',
 } as const satisfies ContextualStartAdmissibleSet;
 const NEW_WORKFLOW_PARTICIPANTS = { ...WORKFLOW_PARTICIPANTS, who: ['role', 'preset', 'newAgent'] } as const satisfies ContextualStartAdmissibleSet;
+const SAVED_WORKFLOW_PARTICIPANTS = { ...WORKFLOW_PARTICIPANTS, who: ['role', 'preset'] } as const satisfies ContextualStartAdmissibleSet;
 const WORKFLOW_START_AS = { kinds: ['role', 'preset'], includePresetEngineFallback: true } as const;
 const noChange = () => undefined;
 
@@ -64,7 +67,7 @@ export function ExecutableParticipantPickerBody(props: ExecutableParticipantPick
     selected: chosen, onChoose, onReplace, startAs: WORKFLOW_START_AS, question: '', onQuestionChange: noChange,
     showWhere: false, onProject: noChange, newAgentChangesFiles: props.needsNewAgent });
   const model = useContextualStartComposer({ ...source, question: undefined },
-    props.needsNewAgent ? NEW_WORKFLOW_PARTICIPANTS : WORKFLOW_PARTICIPANTS);
+    props.savedAgentsOnly ? SAVED_WORKFLOW_PARTICIPANTS : props.needsNewAgent ? NEW_WORKFLOW_PARTICIPANTS : WORKFLOW_PARTICIPANTS);
   return <View testID="executable-participant-picker">
     {props.inPlace ? null : <TextLinkButton testID="executable-participant-picker-back" label={t('common.back')} onPress={() => onResolve(null)} controlRef={props.backRef} />}
     <ContextualStartComposerBody model={model} />

@@ -704,15 +704,21 @@ describe('useNewSessionAttachmentsController (attachments.uploads)', () => {
         await hook.unmount();
     });
 
-    it('reuses the incumbent first-turn local id when a generic Composer attachment follow-up retries on the created session', async () => {
+    it('carries the submitted issue into the deferred start and retries the same first turn', async () => {
         const { useNewSessionAttachmentsController } = await import('./useNewSessionAttachmentsController');
+        const { TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1 } = await import('@happier-dev/triage-protocol/v1');
         const handleCreateSession = vi.fn();
+        const source = { pluginId: 'acme.ledger', localId: 'ledger' };
         const composerAttachment = {
             v: 1,
             instanceId: 'issue-42',
-            attachment: { pluginId: 'acme.issues', localId: 'issue' },
+            attachment: TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1,
             key: '42',
-            value: { issueId: 42 },
+            value: {
+                v: 1,
+                entryRef: { source, kindId: 'ticket', collisionScope: 'acme/ledger', entryId: '42' },
+                sourceInstance: { source, sourceInstanceId: 'b6226e41-f641-4c38-9af0-f08551555070' },
+            },
             presentation: { label: 'Issue #42', typeLabel: 'Issue' },
         } satisfies ComposerAttachmentDraftV1;
         const { composerDocument, clearAcceptedSnapshot } = createComposerDocument({
@@ -739,6 +745,10 @@ describe('useNewSessionAttachmentsController (attachments.uploads)', () => {
             await flushHookEffects({ cycles: 1, turns: 1 });
         });
         const createOptions = handleCreateSession.mock.calls[0]?.[0] as HandleCreateSessionOptions | undefined;
+        expect(createOptions).toMatchObject({
+            initialMessage: 'skip',
+            deferredIssueReviewerAttachments: [composerAttachment],
+        });
         const afterCreated = createOptions?.afterCreated;
         const onAfterCreatedSettled = createOptions?.onAfterCreatedSettled;
         if (!afterCreated || !onAfterCreatedSettled) {

@@ -397,7 +397,7 @@ function prepareOne(
         || instance.instance.source.pluginId !== entryRef.source.pluginId
         || instance.instance.source.localId !== entryRef.source.localId
     ) {
-        return { kind: 'blocked', outcome: blocked(attachment.instanceId, 'unavailable', false, 'Its connection is no longer configured.') };
+        return { kind: 'blocked', outcome: blocked(attachment.instanceId, 'unavailable', false, 'Its connection is no longer configured.', 'triage_entry_connection_unavailable') };
     }
     return { kind: 'read', entryRef, lastKnownLocator, contribution, instance };
 }
@@ -505,7 +505,7 @@ async function executeOneRead(
                 kind: 'outcome',
                 outcome: blocked(attachment.instanceId, status, isRetryableTriageSourceFailureV1(failure),
                     describeTriageSourceFailureV1(failure, 'Its source could not confirm this entry.', undefined, 'en'),
-                    status === 'failed' ? failure.code : undefined),
+                    failure.code),
             };
         }
     }

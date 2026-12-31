@@ -242,6 +242,7 @@ import {
 } from '@/components/sessions/new/modules/newSessionDraftLifecycle';
 import { actionOperationSelectors } from '@/sync/domains/actionOperations/actionOperationSelectors';
 import { readRecoverableAttachmentDrafts } from '@/components/sessions/attachments/recoverableAttachmentDrafts';
+import { prepareIssueReviewerTriggers, type IssueReviewerControls } from '../starters/issueReviewers';
 import type { IssuedUploadedAttachment } from '@/components/sessions/attachments/uploadAttachmentDraftsToSession';
 import type { ExactSessionMachineTargetIdentity } from '@/sync/ops/sessionMachineTarget';
 import type { NewSessionDraft } from '@/sync/domains/state/persistence';
@@ -331,6 +332,8 @@ export type HandleCreateSessionOptions = Readonly<{
     botTemplatePreparedFirstInput?: true;
     inputTextOverride?: string;
     initialInputStructuredInput?: RawIngressStructuredInputV1;
+    /** Attachments submitted in a first message that follows Session creation. Only used for reviewer admission. */
+    deferredIssueReviewerAttachments?: RawIngressStructuredInputV1['composerAttachments'];
     initialInputReviewComments?: SessionSpawnNewInitialInputV1['reviewComments'];
     homePictureDrafts?: HomeSessionPictureSubmission['drafts'];
     submittedComposerCurrentness?: import('@/sync/ops/sessionDrafts/sessionDraftRepository').SessionDraftCurrentness;
@@ -698,6 +701,7 @@ export function useCreateNewSession(params: Readonly<{
     getInstructionsPromptStack?: () => SessionPromptStackV1 | undefined;
     /** Flushes the mounted input into its canonical draft before an asynchronous handoff. */
     flushComposerInput?: () => void;
+    issueReviewers?: IssueReviewerControls;
     /** Commits the submitted selections before capturing revision-safe launch custody. */
     flushAuthoringDraft?: () => void;
     setSessionPrompt?: (prompt: string) => void;
@@ -1141,6 +1145,26 @@ export function useCreateNewSession(params: Readonly<{
             } else if (earlyComposerResolution.kind === 'send' && planCandidate !== submittedComposerText) {
                 earlyComposerResolution = { kind: 'send', text: submittedComposerText };
             }
+        }
+        if (launchesSession && current.authoringDraft?.initialTriggers?.length) {
+            const reviewers = prepareIssueReviewerTriggers(
+                current.authoringDraft.initialTriggers,
+                opts?.deferredIssueReviewerAttachments ?? opts?.initialInputStructuredInput?.composerAttachments ?? [],
+                opts?.inputTextOverride ?? opts?.firstTurnComposerInput?.text ?? submittedComposerText,
+            );
+            if (reviewers.status === 'issue_unavailable') {
+                const issue = current.issueReviewers?.missingIssue();
+                if (issue) {
+                    tell(t('newSession.issueReviewers.missingTitle'), t('newSession.issueReviewers.missing', { issue: issue.presentation.label }), [
+                        { text: t('newSession.issueReviewers.addIssue'), onPress: () => latestParamsRef.current.issueReviewers?.addIssueAgain() },
+                        { text: t('newSession.issueReviewers.remove'), onPress: () => latestParamsRef.current.issueReviewers?.remove() },
+                        { text: t('common.cancel'), style: 'cancel' },
+                    ]);
+                } else tell(t('common.error'), t('session.runtimeFailure.composerAttachmentUnreadable'));
+                reportAfterCreatedSettlement({ status: 'rejected', errorCode: 'composer_attachment_resolution_failed' });
+                return;
+            }
+            current = { ...current, authoringDraft: { ...current.authoringDraft, initialTriggers: reviewers.triggers } };
         }
         // An admitted acquire (including a prewarm or replay) keeps its exact selection and carrier.
         if (current.managedMachineSelection?.selection.kind === 'preset' && !managedAcquisitionRef.current

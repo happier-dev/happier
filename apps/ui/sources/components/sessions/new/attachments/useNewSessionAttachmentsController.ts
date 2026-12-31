@@ -451,12 +451,12 @@ export function useNewSessionAttachmentsController(params: Readonly<{
                 },
                 maxFileBytes: attachmentsUploadConfig.maxFileBytes,
             } : undefined;
+            const rawStructuredInput = input.structuredInputMetaOverrides?.happierStructuredInputV1;
+            const structuredInput = rawStructuredInput === undefined
+                ? undefined
+                : RawIngressStructuredInputV1Schema.parse(rawStructuredInput);
             // Text travels with the start: a computer still to be made outlives this page. Files need the page to upload them.
             if (!hostCreatesSession && !params.firstMessageRequiresSession && !params.isTemporaryComputer && (!hasAttachments || homePicturesAvailable)) {
-                const rawStructuredInput = input.structuredInputMetaOverrides?.happierStructuredInputV1;
-                const structuredInput = rawStructuredInput === undefined
-                    ? undefined
-                    : RawIngressStructuredInputV1Schema.parse(rawStructuredInput);
                 const resolvedReviewCommentDrafts = frozenReviewComments
                     ? await resolveReviewCommentDraftAnchorsForPrompt({
                         drafts: frozenReviewComments.comments,
@@ -510,6 +510,7 @@ export function useNewSessionAttachmentsController(params: Readonly<{
             submit({
                 initialMessage: 'skip',
                 firstTurnComposerInput: { text: submission.initialPrompt, prepareText: prepareAttachmentText },
+                ...(structuredInput?.composerAttachments ? { deferredIssueReviewerAttachments: structuredInput.composerAttachments } : {}),
                 ...initialTitle,
                 ...(input.submittedComposerCurrentness ? { submittedComposerCurrentness: input.submittedComposerCurrentness } : {}),
                 ...(retryComposer ? {

@@ -9673,6 +9673,16 @@ localTailscale: {
       setup: "セットアップ",
       youCanSend: "今すぐ送信できます。",
     },
+    issueReviewers: {
+      title: 'レビュー担当',
+      none: ({ issue }: { issue: string }) => `まだ誰もいません。追加したエージェントが、それぞれ「${issue}」をもとに並行して計画を作成します。`,
+      choose: '選択',
+      remove: 'レビュー担当を外す',
+      changed: '選択中に課題が変わったため、誰も追加されていません。もう一度選んでください。',
+      missingTitle: 'レビュー担当の計画のもとになるものがありません',
+      missing: ({ issue }: { issue: string }) => `計画のもとになる「${issue}」が、メッセージからなくなっています。`,
+      addIssue: 'もう一度追加',
+    },
     crewStart: {
       search: "プリセット、ロール、クルーを検索",
       leadStarts: ({ lead, names }: { lead: string; names: string }) => `${lead} が ${names} を開始`,

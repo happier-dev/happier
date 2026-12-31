@@ -2815,6 +2815,16 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     const broughtContent = run?.broughtStartContent;
     const broughtMcpOperation = broughtContent?.mcp
       ? workflow?.savedSecretOperationContext ?? starter?.savedSecretOperationContext : undefined;
+    const withComposerAttachmentRequester: import('@/agent/executionRuns/registry/executionRunBackendTypes')
+      .ExecutionRunBackendStartContext['withComposerAttachmentRequester'] = launchAuthority === 'requester'
+        ? async (consume) => {
+            const operation = workflow?.savedSecretOperationContext ?? starter?.savedSecretOperationContext;
+            if (!operation) {
+              throw createExecutionRunCodedError('plugin_action_caller_unavailable', 'The admitted Run requester Account is unavailable');
+            }
+            return await consume(operation);
+          }
+        : undefined;
     // The pinned Session service opens the selected Provider for this admitted Account.
     const attachedReviewBinding = attachedRequester?.binding;
     const attachedReviewProviderScope = opts.providerLaunch && opts.modelSelection && isSessionModelRefSourceBound(opts.modelSelection)
@@ -3027,6 +3037,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       start: start ? { ...start,
         ...(broughtContent ? { broughtContent } : {}),
         ...(broughtMcpOperation ? { broughtMcpOperation } : {}),
+        ...(withComposerAttachmentRequester ? { withComposerAttachmentRequester } : {}),
         ...(admittedReviewRequesterId ? { admittedRequesterAccountId: admittedReviewRequesterId } : {}),
         ...(finiteAccountUsage ? { finiteAccountUsage } : {}),
         ...(workflowUsageBound ? { workflowUsageBound: true as const } : {}),

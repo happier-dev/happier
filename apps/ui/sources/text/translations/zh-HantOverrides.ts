@@ -8111,6 +8111,16 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
       setup: "設定",
       youCanSend: "現在就可以傳送。",
     },
+    issueReviewers: {
+      title: '審查者',
+      none: ({ issue }: { issue: string }) => `還沒有人。你加入的每個代理都會根據「${issue}」同時各擬一份計畫。`,
+      choose: '選擇',
+      remove: '移除審查者',
+      changed: '選擇期間議題已變更，因此沒有加入任何人。請重新選擇。',
+      missingTitle: '審查者沒有可依據的內容',
+      missing: ({ issue }: { issue: string }) => `他們根據「${issue}」制定計畫，但它已不在你的訊息中。`,
+      addIssue: '重新加入',
+    },
     crewStart: {
       search: "搜尋預設、角色和小隊",
       leadStarts: ({ lead, names }: { lead: string; names: string }) => `${lead} 啟動 ${names}`,

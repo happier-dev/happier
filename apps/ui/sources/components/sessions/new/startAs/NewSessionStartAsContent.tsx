@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { View } from 'react-native';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { DEFAULT_SESSION_PRESET_ID } from '@happier-dev/protocol/profiles/visibilityV1';
 
@@ -6,6 +7,7 @@ import type { ProfilesListProps } from '@/components/profiles/ProfilesList';
 import { useDescribePresetTeam } from '@/components/profiles/usePresetOwnerGroups';
 import { CREWS_COLLECTION_ROOT, crewSettingsHref, newCrewRoute } from '@/components/settings/crews/crewCollectionRoutes';
 import { PROFILES_COLLECTION_ROOT } from '@/components/settings/profiles/profileCollectionRoutes';
+import type { IssueReviewerControls } from '@/components/sessions/new/starters/issueReviewers';
 import { Switch } from '@/components/ui/forms/Switch';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
@@ -20,6 +22,7 @@ import { StartAsPicker } from './StartAsPicker';
 import { readLastUsedCrewId } from './readLastUsedCrewId';
 import { buildSessionStartFacts } from './sessionStartFacts';
 import { startAsChoiceKey, type NewSessionCrewSelection, type NewSessionRoleSelection, type NewSessionStartSetup, type StartAsChoice, type StartAsFact, type StartAsFolder, type StartAsListRow, type StartAsRow, type StartAsSection } from './startAsPickerTypes';
+import { useIssueReviewersQuestion } from './useIssueReviewersQuestion';
 import { useStartAsCrewSource } from './useStartAsCrewSource';
 import { useStartAsPresetSource } from './useStartAsPresetSource';
 import { useStartAsRoleSource } from './useStartAsRoleSource';
@@ -47,6 +50,8 @@ type Props = Readonly<{
   crewSelection?: NewSessionCrewSelection;
   /** Puts a way of working's request into the message; absent where there is no message, and no ways are listed. */
   onUseRequest?: (request: string) => void;
+  /** Who plans from the attached issue; absent where this start takes none. */
+  issueReviewers?: IssueReviewerControls;
   useOwnAccount?: () => void;
 }>;
 
@@ -157,7 +162,27 @@ export function NewSessionStartAsContent(props: Props) {
     else router.push(PROFILES_COLLECTION_ROOT);
   });
 
-  return (
+  const reviewers = useIssueReviewersQuestion({
+    controls: props.issueReviewers, accountLifetime: roleSelection?.accountLifetime, serverId: props.serverId,
+    machineId: profilesListProps.machineId, directory: props.folder?.path, maxHeight: props.maxHeight,
+  });
+  const crewRow = crewSelection?.value ? (
+    <Item
+      title={t('newSession.crewStart.keepRunningAsBot')}
+      subtitle={t('newSession.crewStart.botDescription')}
+      showChevron={false}
+      rightElement={(
+        <Switch
+          testID="new-session-crew-bot"
+          value={crewSelection.keepRunningAsBot}
+          accessibilityLabel={t('newSession.crewStart.keepRunningAsBot')}
+          onValueChange={crewSelection.onKeepRunningAsBotChange}
+        />
+      )}
+    />
+  ) : null;
+
+  const picker = (
     <StartAsPicker
       sections={sections}
       recent={recent}
@@ -169,28 +194,23 @@ export function NewSessionStartAsContent(props: Props) {
       editAllLabel={crewSelection?.value ? t('newSession.crewStart.editCrews') : undefined}
       pagination={crews.pagination}
       useOwnAccount={props.useOwnAccount}
-      pinnedRow={crewSelection?.value ? (
-        <Item
-          title={t('newSession.crewStart.keepRunningAsBot')}
-          subtitle={t('newSession.crewStart.botDescription')}
-          showChevron={false}
-          rightElement={(
-            <Switch
-              testID="new-session-crew-bot"
-              value={crewSelection.keepRunningAsBot}
-              accessibilityLabel={t('newSession.crewStart.keepRunningAsBot')}
-              onValueChange={crewSelection.onKeepRunningAsBotChange}
-            />
-          )}
-        />
-      ) : undefined}
+      pinnedRow={crewRow || reviewers.row ? <>{crewRow}{reviewers.row}</> : undefined}
       maxHeight={props.maxHeight}
       presentation={props.presentation}
       inline={props.inline}
       onRequestClose={requestClose}
     />
   );
+  // The list stays mounted under the reviewers' step, so its search and place are there on Back.
+  return props.issueReviewers ? (
+    <View>
+      <View style={reviewers.step ? HIDDEN_UNDER_STEP : undefined}>{picker}</View>
+      {reviewers.step}
+    </View>
+  ) : picker;
 }
+
+const HIDDEN_UNDER_STEP = Object.freeze({ display: 'none' as const });
 
 /** The Project's winning default Preset, tagged; one this person can't open stays listed and says why. */
 function projectPresetRows(

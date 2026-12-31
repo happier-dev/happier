@@ -9931,6 +9931,16 @@ const enNewSession = {
     setup: "Setup",
     youCanSend: "You can send it now.",
   },
+  issueReviewers: {
+    title: 'Reviewers',
+    none: ({ issue }: { issue: string }) => `Nobody yet. Agents you add each draft a plan from “${issue}”, in parallel.`,
+    choose: 'Choose',
+    remove: 'Take the reviewers off',
+    changed: 'The issue changed while you were choosing, so nobody was added. Choose again.',
+    missingTitle: 'The reviewers have nothing to plan from',
+    missing: ({ issue }: { issue: string }) => `They plan from “${issue}”, which is no longer in your message.`,
+    addIssue: 'Add it again',
+  },
   crewStart: {
     search: "Search presets, roles and crews",
     leadStarts: ({ lead, names }: { lead: string; names: string }) => `${lead} starts ${names}`,

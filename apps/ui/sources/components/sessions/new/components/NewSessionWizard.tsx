@@ -23,6 +23,7 @@ import { ContainedPageScopeProvider } from '@/components/ui/lists/listPresentati
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import type { DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { PathSelectionList } from '@/components/sessions/new/components/PathSelectionList';
+import type { IssueReviewerControls } from '@/components/sessions/new/starters/issueReviewers';
 import type { NewSessionSimplePanelProps } from '@/components/sessions/new/components/NewSessionSimplePanel';
 import { NewSessionModelSelectionContent } from '@/components/sessions/new/components/NewSessionModelSelectionContent';
 import { AdaptiveSelectionSection } from '@/components/ui/selection/AdaptiveSelectionSection';
@@ -138,6 +139,7 @@ export interface NewSessionWizardProfilesProps {
     roleSelection?: import('../startAs/startAsPickerTypes').NewSessionRoleSelection;
     crewSelection?: import('../startAs/startAsPickerTypes').NewSessionCrewSelection;
     /** Puts a way of working's request into the message being written. */
+    issueReviewers?: IssueReviewerControls;
     onUseRequest?: (request: string) => void;
     useOwnAccountForThisStart?: () => void;
     openStartAs?: () => void;
