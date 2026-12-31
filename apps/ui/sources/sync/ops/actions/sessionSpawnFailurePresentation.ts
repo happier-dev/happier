@@ -175,9 +175,13 @@ export function isCrewMemberFolderMissing(result: Readonly<{ errorCode: string; 
     return result.errorCode === 'invalid_parameters' && isRecord(result.details) && result.details.missing === 'directory';
 }
 
-/** A start refused after its Session was made says so. A lost answer doesn't tell whether it started. */
+/** The Session was made, but its start was refused for good. A lost answer doesn't tell whether it started. */
+export function isStartRefusedAfterCreation(errorCode: string, cause: ActionFailureCauseV1 | undefined): boolean {
+    return cause !== undefined && !('kind' in cause) && cause.phase === 'external_action.session_birth.publish' && !isActionOutcomeUnknownErrorCodeV1(errorCode);
+}
+
 function presentUnnamedStartFailure(errorCode: string, cause: ActionFailureCauseV1 | undefined): string {
-    return cause && !('kind' in cause) && cause.phase === 'external_action.session_birth.publish' && !isActionOutcomeUnknownErrorCodeV1(errorCode)
+    return isStartRefusedAfterCreation(errorCode, cause)
         ? t('session.startFailure.sessionCreated') : t('newSession.failedToStart');
 }
 

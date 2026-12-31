@@ -429,7 +429,7 @@ it('lets a reviewer who could not join be exchanged, and still makes one Discuss
     expect(thread.messages).toHaveLength(2);
 });
 
-it.each(['is answered', 'is cut off'] as const)('asks a new reviewer on a colleague\'s computer as soon as it accepted the start, and starts it once (the first answer %s)', async first => {
+it.each(['is answered', 'is cut off', 'is followed by a refusal'] as const)('asks a new reviewer on a colleague\'s computer as soon as it accepted the start, and starts it once (the first answer %s)', async first => {
     const homeId = 'srv_review';
     await loadSyncSingletonForTests();
     const { serverId, source, preview } = await sourceHome(false, homeId);
@@ -474,7 +474,8 @@ it.each(['is answered', 'is cut off'] as const)('asks a new reviewer on a collea
         }, installationRecipient: { ...installationRecipientAnswerFixture(installation, installationId), accessClass: 'restricted' } }) };
     } });
     homes.answer(serverId, `POST /v1/access-keys/${reviewerSessionId}/${machineId}`, { body: { success: true } });
-    homes.answer(serverId, `POST /v1/sessions/${reviewerSessionId}/machine-secret-grants`, { body: { ok: true, grants: [] } });
+    homes.answer(serverId, `POST /v1/sessions/${reviewerSessionId}/machine-secret-grants`, first === 'is followed by a refusal'
+        ? { status: 409, body: { ok: false, error: 'grant_invalid' } } : { body: { ok: true, grants: [] } });
     const starts: unknown[] = [];
     homes.answer(serverId, '/v1/actions/session.spawn_new', { select: raw => {
         const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(raw);
@@ -493,6 +494,19 @@ it.each(['is answered', 'is cut off'] as const)('asks a new reviewer on a collea
         agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } }, permissionMode: 'read-only' } }, 'What changes?');
     await controller.preview();
     await controller.ask();
+    if (first === 'is followed by a refusal') {
+        const refused = { outcome: { value: { status: 'pending', stage: 'invite', errorCode: 'grant_invalid' } } };
+        expect(controller.getSnapshot(), JSON.stringify(controller.getSnapshot().result)).toMatchObject({ stopped: true, submitted: false, result: refused });
+        // The Session can't start any more. Pressed again, also with another question, it says so again and asks nobody.
+        await controller.ask();
+        expect(controller.getSnapshot()).toMatchObject({ stopped: true, submitted: false, result: refused });
+        expect(controller.updateDraft({ ...controller.getSnapshot().draft, question: 'What else changes?' })).toBe(true);
+        await controller.ask();
+        expect(controller.getSnapshot()).toMatchObject({ stopped: true, submitted: false, result: refused });
+        expect(starts).toEqual([reserved]);
+        expect(thread.messages).toHaveLength(1);
+        return;
+    }
     if (first === 'is cut off') {
         expect(controller.getSnapshot().result).toMatchObject({ outcome: { value: { status: 'pending', stage: 'invite' } } });
         await controller.ask();

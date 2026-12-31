@@ -12,6 +12,7 @@ import type { AuthoredExecutableParticipantSelectionV1 } from '@happier-dev/prot
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import type { ActionApprovalContinuation } from '@/components/approvals/actionApprovalContinuation';
+import { isStartRefusedAfterCreation } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
 import { buildAskSelectionQuote } from '@/components/ui/code/selection/askSelectionModel';
 
 type Draft = Pick<DiscussionSecondOpinionStartInputV1, 'title' | 'question' | 'reviewers' | 'participants'>;
@@ -65,6 +66,8 @@ export function createDiscussionSecondOpinionController(options: Readonly<{
     };
     let retainedAsk: DiscussionSecondOpinionStartInputV1 | null = null;
     let retainedDiscuss: Parameters<typeof client.create>[0] | null = null;
+    /** A reviewer whose Session could not start keeps its place, and that place can't start again. The same choice gets the same reason. */
+    let refusedStart: Readonly<{ reviewers: Draft['reviewers']; outcome: DiscussionClientOutcome<DiscussionSecondOpinionStartResultV1> }> | null = null;
     const settleApproval = (outcome: DiscussionClientOutcome<unknown>) => {
         if (outcome.kind === 'approval_request_created') return {};
         const rejected = outcome.kind === 'failed' && (isActionApprovalDeclinedErrorCode(outcome.errorCode));
@@ -85,6 +88,9 @@ export function createDiscussionSecondOpinionController(options: Readonly<{
         applyPreview(outcome);
         const value = outcome.kind === 'succeeded' ? outcome.value : null;
         const pending = value?.status === 'pending' ? value : null;
+        if (pending?.failure && isStartRefusedAfterCreation(pending.failure.errorCode, pending.failure.failureCause)) {
+            refusedStart = { reviewers: snapshot.draft.reviewers, outcome };
+        }
         // The question comes after everybody has joined. Until then nothing was asked, so another choice can be.
         const mayStand = pending?.stage === 'ask' || pending?.stage === 'workflow';
         if (pending || value?.status === 'preview_changed' || (outcome.kind === 'failed' && retainedAsk)) {
@@ -94,6 +100,7 @@ export function createDiscussionSecondOpinionController(options: Readonly<{
         return outcome;
     };
     const runAsk = async (input: DiscussionSecondOpinionStartInputV1, signal?: AbortSignal) => {
+        if (refusedStart && sameStrictJsonValue(refusedStart.reviewers, input.reviewers)) return applyAsk(refusedStart.outcome);
         publish({ working: true, stopped: false });
         return applyAsk(await client.secondOpinion(input, signal, {
             onPending: approval => publish({ approval }), onSettled: applyAsk,
