@@ -208,6 +208,7 @@ const workflowRunListSelect = {
 } satisfies Prisma.AutomationRunSelect;
 const workflowRunTransitionRowSelect = {
     ...workflowRunProjectionSelect,
+    observationReservationKey: true,
     workflowCheckpointEnvelope: true,
     workflowCheckpointEnvelopeBytes: true,
     resultEnvelope: true,
@@ -4884,13 +4885,14 @@ export async function recordWorkflowRunOriginInputWithdrawn(params: Readonly<{
     });
 }
 
-export async function transitionWorkflowRun(params: Readonly<{ accountId: string; runId: string; machineId: string; parentAttempt: number; expectedRevision: number; state: WorkflowRunState; errorCode?: string | null; checkpointEnvelope: string; revisionRecord?: WorkflowRunRevisionRecordV1; resultEnvelope?: string | null; custodyState?: WorkflowCustodyState; settleCustodyWhenClear?: true; discussionRound?: WorkflowDiscussionRoundProgressV1; invocationTransitions?: readonly Readonly<{ id: string; expectedLifecycle: WorkflowInvocationLifecycleV1; lifecycle: WorkflowInvocationLifecycleV1; expectedContentRevision: bigint }>[]; accountCurrentness: AutomationAccountCurrentnessWitnessV1 }> & WorkflowLifecyclePoolInput) {
+export async function transitionWorkflowRun(params: Readonly<{ accountId: string; runId: string; machineId: string; parentAttempt: number; expectedRevision: number; state: WorkflowRunState; errorCode?: string | null; checkpointEnvelope: string; revisionRecord?: WorkflowRunRevisionRecordV1; resultEnvelope?: string | null; custodyState?: WorkflowCustodyState; settleCustodyWhenClear?: true; releaseObservationReservation?: true; discussionRound?: WorkflowDiscussionRoundProgressV1; invocationTransitions?: readonly Readonly<{ id: string; expectedLifecycle: WorkflowInvocationLifecycleV1; lifecycle: WorkflowInvocationLifecycleV1; expectedContentRevision: bigint }>[]; accountCurrentness: AutomationAccountCurrentnessWitnessV1 }> & WorkflowLifecyclePoolInput) {
     return await inTx(async (tx) => {
         if (!Number.isSafeInteger(params.parentAttempt) || params.parentAttempt < 0) throw new WorkflowRunServiceError("invalid_input");
         const transitionsToTerminal = AUTOMATION_RUN_TERMINAL_STATES.some(
             (candidate) => candidate === params.state,
         );
-        if (params.settleCustodyWhenClear && (params.custodyState !== undefined || !transitionsToTerminal)) {
+        if ((params.settleCustodyWhenClear && (params.custodyState !== undefined || !transitionsToTerminal))
+            || (params.releaseObservationReservation && !transitionsToTerminal)) {
             throw new WorkflowRunServiceError("invalid_input");
         }
         const requestedTransitions = params.invocationTransitions ?? [];
@@ -5073,6 +5075,11 @@ export async function transitionWorkflowRun(params: Readonly<{ accountId: string
                 : {
                     state: params.state,
                     ...(errorCode !== undefined ? { errorCode } : {}),
+                    ...(params.releaseObservationReservation ? {
+                        // Retain the manual admission choice without retaining its reading.
+                        observationReservationKey: isManualObservationComparison(previous.observationReservationKey)
+                            ? MANUAL_OBSERVATION_COMPARISON_PENDING : null,
+                    } : {}),
                     workflowCheckpointEnvelope: storedCheckpoint.value,
                     workflowCheckpointEnvelopeBytes: storedCheckpoint.bytes,
                     ...(storedResult !== undefined ? { resultEnvelope: storedResult.value, resultEnvelopeBytes: storedResult.bytes } : {}),

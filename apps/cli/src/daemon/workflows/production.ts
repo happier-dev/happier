@@ -6024,7 +6024,8 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         ? await durableStore.readFinalReviewFingerprint(new Set(accepted.materializedLeaves
           ?.filter((leaf) => leaf.kind === 'action' && leaf.actionId === 'review.start').map((leaf) => leaf.blockId)))
         : undefined;
-      const committedObservationFingerprint = result.state === 'succeeded'
+      const releaseObservationReservation = result.state === 'succeeded' && result.completedWithFailures === true;
+      const committedObservationFingerprint = (result.state === 'succeeded' && !releaseObservationReservation)
         || (result.state === 'skipped' && result.skippedReason === 'no_work')
         ? result.observationFingerprint : undefined;
       const resultEnvelope = result.finalResult
@@ -6088,6 +6089,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           discussionRound,
           ...(resultEnvelope ? { resultEnvelope } : {}),
           ...(settleCustodyWhenClear ? { settleCustodyWhenClear: true } : {}),
+          ...(releaseObservationReservation ? { releaseObservationReservation: true } : {}),
           ...(rootTerminal === rootBeforeSettlement.lifecycle ? {} : {
             invocationTransitions: [{ id: rootBeforeSettlement.id, expectedLifecycle: rootBeforeSettlement.lifecycle, expectedContentRevision: rootBeforeSettlement.contentRevision, lifecycle: rootTerminal }],
           }),

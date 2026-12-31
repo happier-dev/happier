@@ -3051,8 +3051,8 @@ individual receipt by ID.
 
 ## Workflow observation checkpoints (unreleased 0.3)
 
-A successful check-first Run records its observation fingerprint with the
-accepted Workflow artifact revision, `{ headerVersion, bodyVersion }`, when
+A check-first Run that finishes successfully with no failed steps records its
+observation fingerprint with the accepted Workflow artifact revision, `{ headerVersion, bodyVersion }`, when
 the source supplies one. A scheduled Run on a saved Workflow uses the accepted
 revision frozen during admission. A changed revision or an older checkpoint
 without a revision leaves a versioned observation eligible to run again.
@@ -3063,8 +3063,12 @@ Existing text observations remain readable and keep their reservation keys.
 
 For observation reservations, Home uses the trigger's most recently created Run
 that reserved a reading and succeeded or finished with `no_work`. An older Run
-can finish later, and a failed or unavailable check leaves the last confirmed
-reading in place. If an optional Workflow input or an explicitly optional
+can finish later. A failed or unavailable check leaves the last confirmed
+reading in place. If a Run continues after a failed step, the daemon tells
+Home to release its reservation in the terminal write. Later scheduled and
+manual checks can work on that reading again. Repeating the original
+occurrence still rejoins its Run. This settlement field requires matching
+0.3 daemon and Home builds. If an optional Workflow input or an explicitly optional
 result field is absent, the
 daemon continues the Run without reserving or recording a reading. Saved
 definitions using an optional result for the observation need a matching 0.3

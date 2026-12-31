@@ -3716,7 +3716,7 @@ describe("workflowRunService (integration)", () => {
         }
     });
 
-    it.each(["plain", "e2ee"] as const)("runs each accepted repository revision once for an unchanged Schedule reading (%s)", async mode => {
+    it.each([["plain", false], ["e2ee", false], ["plain", true], ["e2ee", true]] as const)("retries continued failures and settles clean repository readings once (%s, manual=%s)", async (mode, manual) => {
         const [{ createProductionWorkflowRunCoordinator }, { createActionExecutor }, { createUnavailableActionTransportDeps },
             { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 }, { getActionSpec },
             { sealAccountScopedBlobCiphertext }] = await Promise.all([
@@ -3777,8 +3777,10 @@ describe("workflowRunService (integration)", () => {
             },
         };
         let calls = 0;
+        let repairUnavailable = true;
         const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), machinesList: async () => {
             calls++;
+            if (repairUnavailable) throw new Error("repair unavailable");
             return { items: [] };
         } });
         const token = "unused";
@@ -3793,26 +3795,27 @@ describe("workflowRunService (integration)", () => {
                 action: { executor, buildContext: async () => ({ surface: "cli", authority: "account_automation" }),
                     observeRun: async () => { throw new Error("Unexpected native Run"); } } },
         });
-        const scheduledFrom = Date.now() - 3 * 60_000;
-        const start = async (version: "a" | "b", tick: number) => {
+        const scheduledFrom = Date.now() - 5 * 60_000;
+        const start = async (version: "a" | "b", tick: number, manual = false) => {
             const at = scheduledFrom + tick * 60_000;
             const cause = AutomationRunCauseSchema.parse({ kind: "trigger", triggerId,
                 triggerRevision: scheduled.triggers[0]!.revision, triggerKind: "schedule",
                 occurrenceKey: Buffer.alloc(32, tick).toString("base64url"), occurredAt: at, evidence: { scheduledFor: at } });
-            const admitted = await inTx(tx => admitAutomationRunTx({ tx, accountId, automationId: scheduled.id, now: new Date(at), cause }));
-            if (admitted.kind !== "admitted") throw new Error("Expected an admitted Schedule occurrence");
-            const runId = admitted.run.id;
-            const claimed = toAutomationV3WorkerClaimResponse(await claimAutomationRun({
-                accountId, machineId, scope: "workflow", leaseDurationMs: 60_000,
-                claimRequest: { machineInstallationId: installationId, nonce: randomUUID(), expiresAt: new Date(Date.now() + 60_000) },
-            }));
-            const { run, accountCurrentness: claimWitness } = claimed;
-            if (run?.id !== runId || !claimWitness) throw new Error("Expected the admitted Schedule claim");
+
+            const pending = manual ? undefined : await inTx(tx => admitAutomationRunTx({ tx, accountId, automationId: scheduled.id, now: new Date(at), cause }));
+            if (pending && pending.kind !== "admitted") throw new Error("Expected an admitted Schedule occurrence");
+            const runId = pending?.run.id ?? randomUUID();
+            if (pending) {
+                await expect(inTx(tx => admitAutomationRunTx({ tx, accountId, automationId: scheduled.id, now: new Date(at), cause })))
+                    .resolves.toMatchObject({ kind: "rejoined", run: { id: runId } });
+            }
             const action = { kind: "action" as const, id: `work-${version}`, actionId: "machines.list", input: {} };
             const workspace = { machineId, directory: "/repo", checkoutRootPath: "/repo" };
             const snapshot = await materializeWorkflowAcceptedSnapshotFixture({
-                definition: { version: 1, inputs: [], defaults: {}, blocks: [action],
-                    observationFingerprint: { kind: "literal", value: "same-reading" } },
+                definition: { version: 1, inputs: [], defaults: {}, blocks: [
+                    { kind: "parallel", id: "attempt-repair", failurePolicy: "collect_outcomes",
+                        branches: [{ id: "repair", blocks: [action] }] },
+                ], observationFingerprint: { kind: "literal", value: "same-reading" } },
                 context: { source: { kind: "repo", workflow: "repo:.happier/workflows/observe.yaml", digest: version.repeat(64) },
                     inputs: {}, machineId, executionTarget: { kind: "session" }, workspaceTarget: { project: workspace },
                     authorization: { principal: { kind: "host" } }, origin: { kind: "direct" } },
@@ -3822,29 +3825,45 @@ describe("workflowRunService (integration)", () => {
             const runDataKey = privateAccount ? tweetnacl.randomBytes(32) : undefined;
             const sealed = sealWorkflowRunAcceptedEnvelopesV1({ accountId, runId, acceptedSnapshot: snapshot,
                 ...(runDataKey ? { mode: "e2ee", runDataKey, randomBytes: tweetnacl.randomBytes } : { mode: "plain" }) });
-            const accepted = await resolveAutomationWorkflowAcceptedSnapshotOwner({ accountId, machineId, runId, automationId: scheduled.id,
-                accountCurrentness: claimWitness, expectedAttempt: run.attempt, expectedRevision: run.revision,
-                definitionEnvelope: run.executionInputEnvelope, ...sealed,
-                ...(privateAccount && recipient && runDataKey ? { recipientKeyEnvelopes: [{
-                    recipientAccountId: accountId, recipientContentPublicKeyFingerprint: recipient.bindingFingerprint,
-                    encryptedDataKey: privacyKit.encodeBase64(sealEncryptedDataKeyEnvelopeV1({
-                        suite: "self", purpose: "workflow-run", contentRoot: privateAccount.cliEncryption.contentRoot,
-                        dataKey: runDataKey, randomBytes: tweetnacl.randomBytes,
-                    })),
-                }] } : {}) });
-            return await coordinate({ runId, attempt: run.attempt, expectedRevision: accepted.run.revision,
+            const recipientKeyEnvelopes = privateAccount && recipient && runDataKey ? [{
+                recipientAccountId: accountId, recipientContentPublicKeyFingerprint: recipient.bindingFingerprint,
+                encryptedDataKey: privacyKit.encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+                    suite: "self", purpose: "workflow-run", contentRoot: privateAccount.cliEncryption.contentRoot,
+                    dataKey: runDataKey, randomBytes: tweetnacl.randomBytes,
+                })),
+            }] : undefined;
+            const pressed = { accountId, machineId, runId, origin: { kind: "direct" as const },
+                observationComparison: "compare" as const, accountCurrentness: witness, ...sealed, recipientKeyEnvelopes };
+            if (manual) await expect(admitWorkflowRun(pressed)).resolves.toMatchObject({ kind: "created" });
+            const claimed = toAutomationV3WorkerClaimResponse(await claimAutomationRun({
+                accountId, machineId, scope: "workflow", leaseDurationMs: 60_000,
+                claimRequest: { machineInstallationId: installationId, nonce: randomUUID(), expiresAt: new Date(Date.now() + 60_000) },
+            }));
+            const { run, accountCurrentness: claimWitness } = claimed;
+            if (run?.id !== runId || !claimWitness) throw new Error("Expected the admitted Workflow claim");
+            const accepted = manual ? { run, acceptedEnvelope: sealed.acceptedEnvelope }
+                : await resolveAutomationWorkflowAcceptedSnapshotOwner({ accountId, machineId, runId, automationId: scheduled.id,
+                    accountCurrentness: claimWitness, expectedAttempt: run.attempt, expectedRevision: run.revision,
+                    definitionEnvelope: run.executionInputEnvelope, ...sealed, recipientKeyEnvelopes });
+            const result = await coordinate({ runId, attempt: run.attempt, expectedRevision: accepted.run.revision,
                 acceptedEnvelope: accepted.acceptedEnvelope, accountCurrentness: claimWitness,
                 automationCause: run.cause, lastSucceededRun: run.lastSucceededRun });
+            if (manual) await expect(admitWorkflowRun(pressed)).resolves.toMatchObject({ kind: "existing", run: { id: runId } });
+            return result;
         };
         try {
-            await expect(start("a", 0)).resolves.toMatchObject({ state: "succeeded" });
+            await expect(start("a", 0, manual)).resolves.toMatchObject({ state: "succeeded" });
             expect(calls).toBe(1);
-            await expect(start("a", 1)).resolves.toMatchObject({ state: "skipped", reason: "unchanged" });
-            expect(calls).toBe(1);
-            await expect(start("b", 2)).resolves.toMatchObject({ state: "succeeded" });
+            repairUnavailable = false;
+            await expect(start("a", 1, manual)).resolves.toMatchObject({ state: "succeeded" });
             expect(calls).toBe(2);
-            await expect(start("b", 3)).resolves.toMatchObject({ state: "skipped", reason: "unchanged" });
+            await expect(start("a", 2, manual)).resolves.toMatchObject({ state: "skipped", reason: "unchanged" });
             expect(calls).toBe(2);
+            if (manual) return;
+            await expect(start("b", 3)).resolves.toMatchObject({ state: "succeeded" });
+            expect(calls).toBe(3);
+            await expect(start("b", 4)).resolves.toMatchObject({ state: "skipped", reason: "unchanged" });
+            expect(calls).toBe(3);
         } finally { await app.close(); }
     });
 
