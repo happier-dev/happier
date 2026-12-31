@@ -414,7 +414,7 @@ it.each([false, true])('applies the late Happier tasks default only while the ch
   const targetedContributions = { ...own, points: [{ ...own.points[0]!, protocols: [{ ...own.points[0]!.protocols[0]!,
     contributions: [...other.points[0]!.protocols[0]!.contributions, ...own.points[0]!.protocols[0]!.contributions] }] }] };
   const saved: ReturnType<typeof TriageCreateTaskActionInputV1Schema.parse>[] = [];
-  let setSourceSnapshot!: React.Dispatch<React.SetStateAction<TriageListWindowSnapshotV1>>;
+  let setSourceSnapshot!: React.Dispatch<React.SetStateAction<TriageListWindowSnapshotV1 | undefined>>;
   const sourceSnapshot: TriageListWindowSnapshotV1 = {
     configuredSources: [], freshness: 'fresh', pending: 'idle', passes: 1,
     window: foldTriageListWindow({ observations: [], configuredSourcesStatus: 'complete',
@@ -428,7 +428,7 @@ it.each([false, true])('applies the late Happier tasks default only while the ch
     mounted.push(await createPluginUiTestkit({ identity: { instanceId: 'task-default', mountNonce: 'default' },
       authorPlugin: { id: 'happier.triage', version: '0.0.0' },
       surface: defineUiSurface(() => {
-        const [snapshot, setSnapshot] = React.useState(sourceSnapshot);
+        const [snapshot, setSnapshot] = React.useState<TriageListWindowSnapshotV1 | undefined>(undefined);
         setSourceSnapshot = setSnapshot;
         return <TriageCreateTaskFields sourceSnapshot={snapshot} sources={[external, internal].map(configured => ({
         configured, sourceInstanceId: configured.instance.sourceInstanceId, displayLabel: configured.locator!.displayLabel!,
@@ -458,10 +458,7 @@ it.each([false, true])('applies the late Happier tasks default only while the ch
     expect(search.value).toBe('Issue');
   }
   await act(async () => {
-    setSourceSnapshot({ ...sourceSnapshot, unreadableSources: [], window: { ...sourceSnapshot.window!,
-      lanes: [{ source: INTERNAL_TASK_SOURCE_V1, sourceInstanceId: internal.instance.sourceInstanceId,
-        exhausted: true, health: { kind: 'walkFinished' } }],
-    } });
+    setSourceSnapshot(sourceSnapshot);
   });
   if (searching) {
     const search = document.querySelector<HTMLInputElement>('input[aria-label="Search places"]');
@@ -477,6 +474,8 @@ it.each([false, true])('applies the late Happier tasks default only while the ch
     });
     return;
   }
+  expect(document.querySelector('[data-testid="triage-task-draft-title"]')).not.toBeNull();
+  expect(document.querySelector<HTMLElement>('[aria-label^="Where: "]')?.getAttribute('aria-label')).toContain('Happier tasks');
   // Arriving at a task draft puts typing in its title, rather than the pane heading.
   expect(document.activeElement).toBe(document.querySelector('[data-testid="triage-task-draft-title"]'));
   await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Create task' })); });

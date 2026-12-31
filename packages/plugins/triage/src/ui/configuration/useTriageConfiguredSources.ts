@@ -1,7 +1,7 @@
 import { CORPUS_SOURCE_INSTANCES_COLLECTION } from '../../corpus/collections/definitions.js';
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import { isPluginError } from '@happier-dev/plugin-sdk';
-import { usePluginHostApi, usePluginTranslation, usePluginSurfaceActivity, usePluginUiDataClientOrNull, useSurfaceContext } from '@happier-dev/plugin-ui';
+import { usePluginHostApi, usePluginHostReadiness, usePluginTranslation, usePluginSurfaceActivity, usePluginUiDataClientOrNull, useSurfaceContext } from '@happier-dev/plugin-ui';
 
 import {
   projectActiveConfiguredSourceRows,
@@ -10,6 +10,7 @@ import {
 import { addConfiguredSourceInstance, removeConfiguredSourceInstance } from '../../corpus/configuration/administerConfiguredSourceInstance.js';
 import { mintTriageOpaqueIdV1 } from '../../opaqueId.js';
 import { useTriageDurableAccount, type TriageDurableAccountV1 } from '../durable/accountDurableState.js';
+import { TRIAGE_DATA_ACTION_EXECUTION_V1 } from '../../accountExecution.js';
 import { TRIAGE_SOURCES_ADMINISTER_ACTION_LOCAL_ID_V1, type TriageConfiguredSourceInstanceV1, type TriageSourceInstanceDraftV1 } from '@happier-dev/triage-protocol/v1';
 import { readInternalTaskSourceNameV1 } from '../../internalTasks/identity.js';
 import { readTargetedContributionAccountDataSourcesV1 } from '../../corpus/configuration/accountDataSources.js';
@@ -87,6 +88,8 @@ export function useTriageConfiguredSources(
   );
   const dataClient = usePluginUiDataClientOrNull();
   const durable = useTriageDurableAccount();
+  const readiness = usePluginHostReadiness(active && durable.collections === null
+    && Object.is(TRIAGE_DATA_ACTION_EXECUTION_V1.target, 'daemon'));
   const text = usePluginTranslation();
   const [acceptedRead, setAcceptedRead] = useState<ConfiguredSourceRead | null>(null);
   const [busySourceInstanceId, setBusySourceInstanceId] = useState<string | null>(null);
@@ -113,9 +116,9 @@ export function useTriageConfiguredSources(
         : { displayPath: record.value.configured.locator.displayPath }),
     })));
   }, [accountDataSources, currentRead, text]);
-  const unavailableReason = durable.collections === null
-    ? text('plugins.triage.surface.sources.unavailable', UNAVAILABLE_REASON)
-    : currentRead?.unavailableReason ?? null;
+  const unavailableReason = currentRead?.unavailableReason ?? (readiness.pending || readiness.ready === false
+    ? null : durable.collections === null
+      ? text('plugins.triage.surface.sources.unavailable', UNAVAILABLE_REASON) : null);
   const generation = useRef(0);
   const setUnavailableReason = useCallback((reason: string) => {
     setAcceptedRead(current => ({
@@ -130,6 +133,7 @@ export function useTriageConfiguredSources(
     signal: AbortSignal,
     observedRead?: ReturnType<typeof readStoredActiveConfiguredSourceRows>,
   ): Promise<boolean> => {
+    if (readiness.pending || readiness.ready === false || signal.aborted) return false;
     generation.current += 1;
     const current = generation.current;
     if (durable.collections === null) {
@@ -149,7 +153,7 @@ export function useTriageConfiguredSources(
       await presentTriageMountedUiActionFailure(host, error, text);
       return false;
     }
-  }, [durable.collections, host, setUnavailableReason, text]);
+  }, [durable.collections, host, readiness.pending, readiness.ready, setUnavailableReason, text]);
 
   const readConfiguredSources = useEffectEvent(read);
   const reportWatchFailure = useEffectEvent(async (error: unknown) => {
@@ -157,7 +161,7 @@ export function useTriageConfiguredSources(
     await presentTriageMountedUiActionFailure(host, error, text);
   });
   useEffect(() => {
-    if (!active) return;
+    if (!active || readiness.pending || readiness.ready === false) return;
     const controller = new AbortController();
     let watch: Readonly<{ dispose(): void }> | undefined;
     let deliveredFromSubscription = false;
@@ -179,7 +183,7 @@ export function useTriageConfiguredSources(
         });
     }
     return () => { controller.abort(); unsubscribe?.(); watch?.dispose(); };
-  }, [active, dataClient, durable.collections, subscribeToReads]);
+  }, [active, dataClient, durable.collections, readiness.pending, readiness.ready, readiness.revision, subscribeToReads]);
 
   const remove = useCallback(async (sourceInstanceId: string): Promise<boolean> => {
     if (!loaded || durable.collections === null || busySourceInstanceId !== null || unavailableReason !== null) {
@@ -250,7 +254,10 @@ export function useTriageConfiguredSources(
     }
   }, [durable.collections, host, read, text]);
 
-  const retry = useCallback(() => { void read(new AbortController().signal); }, [read]);
+  const retry = useCallback(() => {
+    if (readiness.pending || readiness.ready === false) return;
+    void read(new AbortController().signal);
+  }, [read, readiness.pending, readiness.ready]);
 
   return useMemo(() => Object.freeze({
     sources,

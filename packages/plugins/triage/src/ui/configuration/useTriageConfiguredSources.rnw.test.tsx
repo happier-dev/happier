@@ -80,6 +80,87 @@ function createCountingDataClient() {
 }
 
 describe('useTriageConfiguredSources query economy', () => {
+  it('waits for Account requester admission before reading configured sources', async () => {
+    const { dataClient, getQueryCount } = createCountingDataClient();
+    let latest!: TriageMountedConfiguredSourcesV1;
+    const Probe = defineUiSurface(() => {
+      latest = useTriageConfiguredSources();
+      return null;
+    });
+    let fixture!: PluginUiTestkit;
+    await act(async () => {
+      fixture = await createPluginUiTestkit({
+        identity: { instanceId: 'configured-sources-readiness', mountNonce: 'configured-sources-readiness-1' },
+        authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+        surface: (context) => React.cloneElement(
+          Probe({ ...context, activity: { active: true } }) as unknown as React.ReactElement<{ dataClient?: PluginUiDataClient }>,
+          { dataClient },
+        ),
+        surfaceContext: createSurfaceContextFixture({ requesterExecutionReady: false }),
+        adapter: createPluginUiRnwSemanticSurfaceAdapter({ ephemeralSharedScope: createTriageEphemeralSharedScopeFixture() }),
+      });
+    });
+    mounted.push(fixture);
+    await act(async () => { await Promise.resolve(); });
+
+    expect(latest.loaded).toBe(false);
+    expect(latest.unavailableReason).toBeNull();
+    expect(getQueryCount()).toBe(0);
+
+    await act(async () => {
+      await fixture.updateSurface(createSurfaceContextFixture({ requesterExecutionReady: true }));
+      await Promise.resolve();
+    });
+    expect(latest.loaded).toBe(true);
+    expect(getQueryCount()).toBe(1);
+  });
+
+  it('does not publish an unavailable reason while Account data access is still being prepared', async () => {
+    let latest!: TriageMountedConfiguredSourcesV1;
+    const Probe = defineUiSurface(() => {
+      latest = useTriageConfiguredSources();
+      return null;
+    });
+    let fixture!: PluginUiTestkit;
+    await act(async () => {
+      fixture = await createPluginUiTestkit({
+        identity: { instanceId: 'configured-sources-unavailable', mountNonce: 'configured-sources-unavailable-1' },
+        authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+        surface: (context) => Probe({ ...context, activity: { active: true } }),
+        surfaceContext: createSurfaceContextFixture({ requesterExecutionReady: false }),
+        adapter: createPluginUiRnwSemanticSurfaceAdapter({ ephemeralSharedScope: createTriageEphemeralSharedScopeFixture() }),
+      });
+    });
+    mounted.push(fixture);
+    await act(async () => { await Promise.resolve(); });
+
+    expect(latest.loaded).toBe(false);
+    expect(latest.unavailableReason).toBeNull();
+  });
+
+  it('shows the unavailable reason when the requester is ready but the Account data client is absent', async () => {
+    let latest!: TriageMountedConfiguredSourcesV1;
+    const Probe = defineUiSurface(() => {
+      latest = useTriageConfiguredSources();
+      return null;
+    });
+    let fixture!: PluginUiTestkit;
+    await act(async () => {
+      fixture = await createPluginUiTestkit({
+        identity: { instanceId: 'configured-sources-null-client', mountNonce: 'configured-sources-null-client-1' },
+        authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+        surface: (context) => Probe({ ...context, activity: { active: true } }),
+        surfaceContext: createSurfaceContextFixture({ requesterExecutionReady: true }),
+        adapter: createPluginUiRnwSemanticSurfaceAdapter({ ephemeralSharedScope: createTriageEphemeralSharedScopeFixture() }),
+      });
+    });
+    mounted.push(fixture);
+    await act(async () => { await Promise.resolve(); });
+
+    expect(latest.loaded).toBe(false);
+    expect(latest.unavailableReason).toContain('cannot reach');
+  });
+
   it('does not re-query source-instances when targetedContributions account-data sources change after the initial read', async () => {
     const { dataClient, getQueryCount } = createCountingDataClient();
     let latest!: TriageMountedConfiguredSourcesV1;

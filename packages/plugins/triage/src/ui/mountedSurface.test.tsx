@@ -1776,8 +1776,11 @@ describe('the mounted PRs & Issues surface', () => {
         } finally { await client.dispose(); }
     });
     it('opens New task as a draft in the detail\'s place without a second list mount or a provider write', async () => {
-        const harness = createHarness();
-        const shell = await mountSurface(renderShellSurface, harness, 'tasks-create-entry', {}, { subPath: 'tasks,everyone' });
+        const harness = createHarness({ noExternalSources: true, readInternalTasks: async () => ({
+            status: 'ok', scope: { serverId: 'home-a', accountId: 'account-a' }, todos: [], undoneOrder: [], completedOrder: [],
+        }) });
+        const shell = await mountSurface(renderShellSurface, harness, 'tasks-create-entry',
+            sourceContextFixture(harness, { createInternalTasks: true }), { subPath: 'tasks,everyone' });
         await settleWindow('view', shell);
         await act(async () => { await shell.press(await shell.getByRole('button', { name: 'New task' })); });
         // The detail frame names the draft; where it goes comes first.
