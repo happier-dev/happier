@@ -24,6 +24,8 @@ const NO_PRESENCE_SUBSCRIPTION = () => () => {};
 
 /** `works`: this Session holds the Task or brought it back, itself and not through a background Run. */
 export type SessionTaskLink = Readonly<{ key: string; title: string; href: string; works?: true }>;
+/** The Session is shown on its own Task's page, which already names the Task. */
+export const OnTaskPageContext = React.createContext(false);
 export const NO_SESSION_TASK_LINKS: readonly SessionTaskLink[] = Object.freeze([]);
 
 export type PresentedSessionTaskItems = Readonly<{

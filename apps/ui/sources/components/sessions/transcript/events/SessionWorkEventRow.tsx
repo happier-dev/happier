@@ -67,24 +67,17 @@ export function SessionWorkEventRow(props: Readonly<{ event: SessionWorkEventV1;
         if (!helper) return part;
         const href = helper.sessionId ? buildScopedSessionRouteHref({ sessionId: helper.sessionId, serverId }) : null;
         const open = href && navigate ? () => navigate(href) : undefined;
-        return <TranscriptWorkName key={index} testID={open ? `transcript-event-work-helper:${helper.sessionId}` : undefined} onPress={open}>{helper.name}</TranscriptWorkName>;
+        return <Text key={index} testID={open ? `transcript-event-work-helper:${helper.sessionId}` : undefined}
+            style={open ? [styles.name, styles.link] : styles.name} onPress={open} accessibilityRole={open ? 'link' : undefined}>{helper.name}</Text>;
     });
     const icon = ICONS[event.kind] ?? 'check-circle';
-    return <TranscriptWorkLine testID="transcript-event-work" glyph={silent.length > 0 ? <View testID="transcript-event-work-unconfirmed" style={styles.dot} />
-        : <Icon name={icon} size={icon === 'check-circle' ? 16 : 14} color={theme.colors.text.secondary} />}>{parts}</TranscriptWorkLine>;
-}
-
-/** One line about the work in a Session's own chat; what it names may be opened. */
-export function TranscriptWorkLine(props: React.PropsWithChildren<Readonly<{ testID: string; glyph: React.ReactNode }>>) {
-    return <View testID={props.testID} style={styles.row}>
-        <View style={styles.glyph}>{props.glyph}</View>
-        <Text style={styles.text}>{props.children}</Text>
+    return <View testID="transcript-event-work" style={styles.row}>
+        <View style={styles.glyph}>
+            {silent.length > 0 ? <View testID="transcript-event-work-unconfirmed" style={styles.dot} />
+                : <Icon name={icon} size={icon === 'check-circle' ? 16 : 14} color={theme.colors.text.secondary} />}
+        </View>
+        <Text style={styles.text}>{parts}</Text>
     </View>;
-}
-
-export function TranscriptWorkName(props: React.PropsWithChildren<Readonly<{ testID?: string; onPress?: () => void }>>) {
-    return <Text testID={props.testID} style={props.onPress ? [styles.name, styles.link] : styles.name} onPress={props.onPress}
-        accessibilityRole={props.onPress ? 'link' : undefined}>{props.children}</Text>;
 }
 
 const styles = StyleSheet.create((theme) => ({

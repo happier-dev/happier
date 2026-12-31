@@ -40,13 +40,13 @@ export function TaskAgentWork({ scope, claim }: Readonly<{ scope: ServerAccountS
     const worker = useTaskWorker({ scope, claim });
     const navigateToSession = useNavigateToSession();
     const session = useSession(worker.kind === 'open' ? worker.session.sessionId : '', scope.serverId);
-    const height = useDeviceType() === 'phone' ? 226 : 262;
+    const phone = useDeviceType() === 'phone', height = phone ? 226 : 262, room = phone ? styles.overNotes : styles.overProperties;
     if (worker.kind === 'unread') return null;
-    if (worker.kind === 'closed' || worker.kind === 'locked') return <ClosedWork height={height} title={t('sessionWork.cameBack.person.agentOnIt')}
-        quiet={t('sessionWork.cameBack.person.onlyResult')} locked={worker.kind === 'locked' ? worker.session : undefined} />;
-    if (worker.kind === 'reading') return <OpenScreen height={height}><View style={styles.reading}><ActivitySpinner accessibilityLabel={t('common.loading')} /></View></OpenScreen>;
+    if (worker.kind === 'closed' || worker.kind === 'locked') return <View style={room}><ClosedWork height={height} title={t('sessionWork.cameBack.person.agentOnIt')}
+        quiet={t('sessionWork.cameBack.person.onlyResult')} locked={worker.kind === 'locked' ? worker.session : undefined} /></View>;
+    if (worker.kind === 'reading') return <View style={room}><OpenScreen height={height}><View style={styles.reading}><ActivitySpinner accessibilityLabel={t('common.loading')} /></View></OpenScreen></View>;
     const mine = session?.ownerAccountId === scope.accountId;
-    return <View testID="task-agent-work">
+    return <View testID="task-agent-work" style={room}>
         <TaskLiveScreen session={worker.session} height={height} title={session ? readSessionAgentLabel(session) ?? undefined : undefined}
             label={mine ? t('sessionWork.cameBack.person.openYourSession') : t('runs.openSession')}
             onOpen={() => void navigateToSession(worker.session.sessionId, { serverId: worker.session.serverId })} />
@@ -96,6 +96,8 @@ function useOwnAccount(session: Session, mine: boolean): string | null {
 }
 
 const styles = StyleSheet.create(theme => ({
+    overNotes: { paddingBottom: theme.space.s20 },
+    overProperties: { paddingBottom: theme.space.s8 },
     reading: { flexGrow: 1, alignItems: 'center', justifyContent: 'center' },
     place: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, marginTop: 13 },
     words: { color: theme.colors.text.secondary, flexShrink: 1 },

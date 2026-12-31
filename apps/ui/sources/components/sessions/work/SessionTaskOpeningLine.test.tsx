@@ -12,7 +12,7 @@ vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNati
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 
 const { ListHeader } = await import('@/components/sessions/transcript/ChatListFrameSlots');
-const { PresentedSessionTaskItemsContext, projectSessionTaskLinks } = await import('./sessionWorkTaskItems');
+const { OnTaskPageContext, PresentedSessionTaskItemsContext, projectSessionTaskLinks } = await import('./sessionWorkTaskItems');
 
 afterEach(standardCleanup);
 
@@ -22,11 +22,16 @@ const linked = (itemId: string, facts: object = {}) => {
     return { ref, item: { title: `Task ${itemId}`, linkedSessions: [{ serverId: 'home', sessionId: 'worker' }], page: { pageId: 'triage', subPath: `task/${itemId}` }, task: facts } };
 };
 
+const itemsOf = (tasks: readonly ReturnType<typeof linked>[]) => ({ linkedRefs: tasks.map(({ ref }) => ref), items: new Map(tasks.map(({ ref, item }) => [buildWorkBoardItemKeyV1(ref as never), item])) }) as unknown as BoardTaskItems;
+
 async function open(...tasks: ReturnType<typeof linked>[]) {
-    const items = { linkedRefs: tasks.map(({ ref }) => ref), items: new Map(tasks.map(({ ref, item }) => [buildWorkBoardItemKeyV1(ref as never), item])) } as unknown as BoardTaskItems;
-    return renderScreen(<PresentedSessionTaskItemsContext.Provider value={{ sessionId: 'worker', scope: SCOPE, items, links: projectSessionTaskLinks(items, 'worker', 'home') }}>
+    return renderScreen(start(itemsOf(tasks)));
+}
+
+function start(items: BoardTaskItems) {
+    return <PresentedSessionTaskItemsContext.Provider value={{ sessionId: 'worker', scope: SCOPE, items, links: projectSessionTaskLinks(items, 'worker', 'home') }}>
         <ListHeader startOf={{ sessionId: 'worker', serverId: 'home' }} />
-    </PresentedSessionTaskItemsContext.Provider>);
+    </PresentedSessionTaskItemsContext.Provider>;
 }
 
 it.each([
@@ -46,4 +51,9 @@ it('names no Task that is only linked, that a background Run or another Session 
         expect(screen.findByTestId('transcript-session-task')).toBeNull();
         await screen.unmount();
     }
+});
+
+it('stays away inside the small screen on the Task\'s own page, which already names it', async () => {
+    const screen = await renderScreen(<OnTaskPageContext.Provider value>{start(itemsOf([linked('7', { claim: { sessionId: 'worker' } })]))}</OnTaskPageContext.Provider>);
+    expect(screen.findByTestId('transcript-session-task')).toBeNull();
 });

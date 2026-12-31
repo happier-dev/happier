@@ -6,6 +6,7 @@ import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
 import { AgentIcon } from '@/agents/registry/AgentIcon';
 import { projectSessionBlockedSurfacePresentation } from '@/components/sessions/shell/sessionBlockedSurfaceState';
+import { OnTaskPageContext } from '@/components/sessions/work/sessionWorkTaskItems';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
@@ -118,7 +119,7 @@ function Face({ follower }: Readonly<{ follower: TaskFollower }>) {
 function ScreenBar({ agentId, title, working }: Readonly<{ agentId: string | null; title: string; working?: React.ReactNode }>) {
     return <View style={styles.bar}>
         {agentId ? <AgentIcon agentId={agentId} size={16} /> : null}
-        <Text variant="label" emphasis="semiBold" numberOfLines={1} style={styles.barTitle}>{title}</Text>
+        <Text variant="meta" emphasis="semiBold" numberOfLines={1} style={styles.barTitle}>{title}</Text>
         {working}
     </View>;
 }
@@ -147,7 +148,9 @@ export function TaskLiveScreen(props: Readonly<{ session: SessionAddress; label:
             <ScreenBar agentId={session ? readSessionPresentationAgentId(session) : null} title={props.title ?? sessionDisplayTitle(session ?? null, serverId) ?? t('common.loading')}
                 working={state === 'thinking' || state === 'background_active' ? <ActivitySpinner size="small" animationEnabled={awareness?.freshness === 'live'} /> : undefined} />
             <View style={styles.live} pointerEvents="none" aria-hidden>
-                <React.Suspense fallback={null}><SessionInPane sessionId={sessionId} serverId={serverId} active focused={false} composer={false} /></React.Suspense>
+                <OnTaskPageContext.Provider value>
+                    <React.Suspense fallback={null}><SessionInPane sessionId={sessionId} serverId={serverId} active focused={false} composer={false} /></React.Suspense>
+                </OnTaskPageContext.Provider>
             </View>
         </OpenScreen>
         <HappierPressable testID="task-person:open-session" accessibilityRole="link" accessibilityLabel={props.label} onPress={props.onOpen} style={styles.hit} />
