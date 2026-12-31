@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Platform, ScrollView, View, type LayoutChangeEvent } from 'react-native';
+import { Platform, ScrollView, View, type LayoutChangeEvent, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useShallow } from 'zustand/react/shallow';
 import {
@@ -28,6 +28,7 @@ import { ScrollEdgeFades } from '@/components/ui/scroll/ScrollEdgeFades';
 import { Text } from '@/components/ui/text/Text';
 import { isWorkStatusFailure, isWorkStatusNeedsYou } from '@/components/work/status/resolveWorkStatusTone';
 import { WorkStatusRowMark } from '@/components/work/status/WorkStatusRowMark';
+import { resolveWorkStatusRowMark } from '@/components/work/status/workStatusRowMarkModel';
 import { describeWorkStatusBucket } from '@/components/work/status/workStatusBuckets';
 import { useWorkTheme, WORK_HOST } from '@/components/work/workTheme';
 import { readSessionPresentationRecord } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
@@ -96,9 +97,17 @@ function describeEvent(event: Exclude<Extract<TimelineItem, { kind: 'event' }>['
     }
 }
 
-/** How one ended, in the state's own word. That nobody has read it yet is a dot beside it, not its ending. */
+/** How one ended, in the state's own word; still at work is the turning mark alone, so the sentence keeps the line.
+ *  That nobody has read it yet is a dot beside it, not its ending. */
 function WorkTimelineEnd({ item, theme }: Readonly<{ item: WorkItem; theme: ReturnType<typeof useWorkTheme> }>) {
     const { unread } = presentWorkItem(item);
+    if (resolveWorkStatusRowMark(item.status) === 'working' && !item.status.informativeWord) {
+        return (
+            <View accessible accessibilityLabel={item.status.word} style={styles.end}>
+                <WorkStatusRowMark status={item.status} testIDSuffix={`session-work-timeline:${item.key}`} />
+            </View>
+        );
+    }
     return (
         <View style={styles.end}>
             {unread ? <WorkStatusRowMark status={item.status} testIDSuffix={`session-work-timeline:${item.key}`} /> : null}
@@ -296,7 +305,14 @@ export const SessionWorkTimelineContent = React.memo(function SessionWorkTimelin
     const readOffstage = React.useCallback((key: string) => branchByKey.get(key) ?? null, [branchByKey]);
     const marks = React.useMemo(() => input ? readMarks(input) : [], [input]);
     const scrollRef = React.useRef<ScrollView>(null);
-    const atEnd = React.useRef(false);
+    // While it goes on, now is what one came to see: the end stays in view as helpers arrive, until the reader looks back.
+    const looksBack = React.useRef(false);
+    const scrolled = React.useRef({ y: 0, height: 0 });
+    const onScroll = React.useCallback(({ nativeEvent }: NativeSyntheticEvent<NativeScrollEvent>) => {
+        const next = { y: nativeEvent.contentOffset.y, height: nativeEvent.contentSize.height };
+        if (next.y < scrolled.current.y && next.height >= scrolled.current.height) looksBack.current = true;
+        scrolled.current = next;
+    }, []);
     if (history?.kind === 'unavailable') {
         return <SurfaceStateCard testID="session-work-timeline-error" kind="error" size="line" title={t('sessionWork.timeline.loadFailed')}
             action={{ label: t('common.retry'), onPress: props.onRetry }} />;
@@ -341,13 +357,12 @@ export const SessionWorkTimelineContent = React.memo(function SessionWorkTimelin
     return (
         <View style={styles.fills}>
             <View style={styles.inset}>{bar}</View>
-            <View style={styles.fills}>
+            {/* A press may open something in place: what one reads must not move away. */}
+            <View style={styles.fills} onStartShouldSetResponderCapture={() => { looksBack.current = true; return false; }}>
                 <ScrollView ref={scrollRef} style={styles.fills} contentContainerStyle={[styles.inset, { paddingBottom: props.endSpace ?? 24 }]} testID="session-work-timeline-scroll"
-                    // While it goes on, now is what one came to see.
+                    onScroll={onScroll} scrollEventThrottle={32}
                     onContentSizeChange={() => {
-                        if (atEnd.current || width === 0) return;
-                        atEnd.current = true;
-                        if (props.live) scrollRef.current?.scrollToEnd({ animated: false });
+                        if (props.live && width > 0 && !looksBack.current) scrollRef.current?.scrollToEnd({ animated: false });
                     }}>
                     {lines}
                 </ScrollView>

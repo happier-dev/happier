@@ -145,4 +145,38 @@ describe('the Timeline of a Session’s work', () => {
         expect(row('event:exchange:a')).toBeNull();
         await screen.unmount();
     }, 180_000);
+
+    it('keeps now in view while helpers still arrive, until the reader looks back', async () => {
+        const { projectWork } = await import('./workProjection');
+        const { SessionWorkTimelineContent } = await import('./SessionWorkTimeline');
+        const projection = projectWork({
+            sessionId: 'lead', workflowHeadlineRuns: [], managedRuns: [], ownTriggerRunIds: new Set(), agentEntries: [],
+            reportSessions: [{ sessionId: 'page', managerSessionId: 'lead', title: 'Page', agentId: null, facts: [], stalled: false, archived: false,
+                statusFacts: readSessionWorkStatusFacts(createSessionListRenderableSessionFixture({ active: true }), 100) }],
+            describeAgentStatus: entry => entry.status, describeProgress: () => '',
+        });
+        const history: SessionWorkTimelineHistory = { kind: 'ready', pages: [{ nextCursor: null, exchanges: [], personInputs: [],
+            members: ['lead', 'page'].map((sessionId, at) => ({ sessionId, starterSessionId: at ? 'lead' : null, startedAt: at, endedAt: null, turns: [], models: [] })) }] };
+        let [height, y] = [600, 0];
+        const timeline = (live: boolean) => <SessionWorkTimelineContent fills serverId="home" onRetry={() => {}} live={live} size="phone" projection={projection}
+            lead={{ key: 'session:lead', title: 'Gift cards', agentId: 'claude', startedAtMs: 0 }} onOpenItem={() => {}} history={history} />;
+        const screen = await renderScreen(timeline(false), { createNodeMock: () => ({ scrollToEnd: () => { y = height; } }) });
+        await React.act(async () => screen.findHostByTestId('session-work-timeline-scope')!.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 600 } } }));
+        const scroll = () => screen.findHostByTestId('session-work-timeline-scroll')!.props;
+        const grow = (to: number) => { height = to; scroll().onContentSizeChange(390, to); };
+        const moved = (to: number) => { y = to; scroll().onScroll({ nativeEvent: { contentOffset: { x: 0, y }, contentSize: { width: 390, height } } }); };
+        grow(878);
+        expect(y).toBe(0);
+        await screen.update(timeline(true));
+        grow(1123);
+        expect(y).toBe(1123);
+        moved(y);
+        grow(1235);
+        expect(y).toBe(1235);
+        moved(y);
+        moved(400);
+        grow(1300);
+        expect(y).toBe(400);
+        await screen.unmount();
+    }, 180_000);
 });
