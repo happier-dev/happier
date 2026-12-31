@@ -160,7 +160,9 @@ export const ReviewListItemV1Schema = z.strictObject({
   createdAt: timestamp,
   updatedAt: timestamp,
   counts: z.strictObject({
-    total: timestamp, needsDecision: timestamp,
+    total: timestamp,
+    // Includes findings marked fixed before the latest round found them again.
+    needsDecision: timestamp,
     findingsBySeverity: z.optional(ReviewFindingSeverityCountsSchema),
     blockingCount: z.optional(timestamp),
   }),

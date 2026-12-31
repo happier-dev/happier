@@ -1,33 +1,25 @@
 import type { ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import { projectReviewFindingRoundStatusV1, readReviewFindingFoundAgainReasonV1, reviewCommentFindingScopeV1, reviewFindingFoundAgainReasonV1, type ReviewFindingRoundStatusV1 } from '@happier-dev/protocol/reviews/comments/findingIdentity';
-import { isReviewFindingFixedV1, readReviewFindingDecisionV1, reviewTriageNeedsDecisionV1, type ReviewFindingDecisionV1, type ReviewTriageStatus } from '@happier-dev/protocol/reviews/reviewTriageStatus';
+import { isReviewFindingFixedV1, readReviewFindingDecisionV1, reviewTriageNeedsDecisionV1, wasFixedReviewFindingFoundAgainV1, type ReviewFindingDecisionV1, type ReviewTriageStatus } from '@happier-dev/protocol/reviews/reviewTriageStatus';
 import { sortReviewFindingRows } from '@/components/sessions/reviews/findings/reviewFindingsMerge';
 
 export function isOpenReviewFinding(finding: Readonly<{
     appearance?: ReviewFindingRoundStatusV1 | null;
     decision: ReviewFindingDecisionV1 | 'undecided';
     fixed?: boolean;
-    /** `wasFixedFindingFoundAgain`: what is marked fixed isn't, so it is open. */
+    /** `wasFixedReviewFindingFoundAgainV1`: what is marked fixed isn't, so it is open. */
     foundAgain?: boolean;
 }>): boolean {
     return finding.appearance !== 'looks_addressed' && finding.decision !== 'reject' && (!finding.fixed || finding.foundAgain === true);
 }
 
-/** The shared rule for a finding on the page: put off until later, or with an open question, it still needs a person. */
-export function reviewFindingNeedsDecision(finding: Readonly<{ decision: ReviewFindingDecisionV1 | 'undecided'; fixed?: boolean }>): boolean {
-    return reviewTriageNeedsDecisionV1(finding.decision === 'undecided' ? undefined : finding.decision, finding.fixed ? 'resolved' : undefined);
-}
-
-/**
- * The finding stood as Fixed when the round began, and that round found it again. Marked fixed later, the round read
- * the code before that fix and says nothing about it.
- */
-export function wasFixedFindingFoundAgain(comment: Pick<ReviewCommentV1, 'state' | 'transitions'>,
-    appearance: ReviewFindingRoundStatusV1 | null, round: Readonly<{ startedAt: number }>): boolean {
-    if (appearance !== 'still_there') return false;
-    const changes = comment.transitions.filter(change => change.fromState !== change.toState);
-    const atStart = changes.filter(change => change.transitionedAt <= round.startedAt).at(-1);
-    return atStart?.toState === 'resolved' && (comment.state !== 'resolved' || changes.at(-1) === atStart);
+export function reviewFindingNeedsDecision(finding: Readonly<{
+    decision: ReviewFindingDecisionV1 | 'undecided';
+    fixed?: boolean;
+    foundAgain?: boolean;
+}>): boolean {
+    return reviewTriageNeedsDecisionV1(finding.decision === 'undecided' ? undefined : finding.decision,
+        finding.fixed ? 'resolved' : undefined, false, finding.foundAgain);
 }
 
 /** How many findings are open, and how many of those a round found again although they were marked fixed. */
@@ -45,7 +37,7 @@ export function readReviewFindingStanding(comment: ReviewCommentV1,
     rounds: Parameters<typeof projectReviewFindingRoundStatusV1>[2], pendingDecision?: ReviewTriageStatus) {
     const appearance = projectReviewFindingRoundStatusV1(comment, round, rounds);
     return { appearance, decision: readReviewFindingDecisionV1(comment.reviewTriageStatus, comment.state, pendingDecision),
-        fixed: isReviewFindingFixedV1(comment.state, pendingDecision), foundAgain: wasFixedFindingFoundAgain(comment, appearance, round) };
+        fixed: isReviewFindingFixedV1(comment.state, pendingDecision), foundAgain: wasFixedReviewFindingFoundAgainV1(comment, appearance === 'still_there', round.startedAt) };
 }
 
 export function buildReviewFindingTaskDraft(rows: readonly Readonly<{

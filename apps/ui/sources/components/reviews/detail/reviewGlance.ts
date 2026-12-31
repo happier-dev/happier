@@ -100,7 +100,7 @@ export function projectReviewGlance(round: ReviewArtifactV1['rounds'][number] | 
   const settled = round?.state === 'completed' || round?.state === 'partial';
   const factual = projected && options?.headFacts?.length && settled ? { ...projected, facts: options.headFacts } : projected;
   // What was marked fixed and found again isn't decided for good; other findings to decide still come first.
-  const glance = factual && options?.foundAgainCount && settled && counts?.needsDecision === 0
+  const glance = factual && options?.foundAgainCount && settled && counts?.needsDecision === options.foundAgainCount
     ? { ...factual, sentence: t('reviewImprove.fixedFoundAgain', { count: options.foundAgainCount }), tone: 'attention' as const } : factual;
   if (glance?.live && options?.progress?.length) return { ...glance, facts: options.progress };
   const fixed = options?.fixedCount ?? 0;

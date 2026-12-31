@@ -12,7 +12,7 @@ import { isExecutionRunActive } from '@happier-dev/protocol/execution/runs/respo
 import type { ReviewFindingsV2 } from '@happier-dev/protocol/messages/structured/reviewFindingsV2';
 import type { ReviewQuestion } from '@happier-dev/protocol/reviews/ReviewQuestion';
 import type { PluginUiNewSessionSeedV1 } from '@happier-dev/protocol/plugins/ui';
-import { isReviewFindingFixedV1, readReviewFindingFixCommitV1, REVIEW_COMMENT_TERMINAL_DECISION_STATES_V1, type ReviewTriageStatus } from '@happier-dev/protocol/reviews/reviewTriageStatus';
+import { isReviewFindingFixedV1, wasFixedReviewFindingFoundAgainV1, readReviewFindingFixCommitV1, REVIEW_COMMENT_TERMINAL_DECISION_STATES_V1, type ReviewTriageStatus } from '@happier-dev/protocol/reviews/reviewTriageStatus';
 import { ReviewCommentListResponseV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
 import { readReviewFindingFixCheckV1, type ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import { REVIEW_APPLY_FINDINGS_CHANGED_V1, ReviewApplyFindingsChangedDetailsV1Schema,
@@ -60,7 +60,7 @@ import { getStorage } from '@/sync/domains/state/storageStore';
 import { openSessionAuthoringAction } from '@/sync/ops/actions/sessionAuthoringActions';
 import { openSessionAuthoringSeed } from '@/sync/ops/actions/openSessionAuthoringSeed';
 import { reserveClipboardTextFromUi } from '@/utils/ui/clipboard';
-import { buildReviewFindingTaskDraft, isOpenReviewFinding, projectReviewFindingRoots, projectReviewFindingThreadComments, readReviewFindingStanding, wasFixedFindingFoundAgain } from './reviewFindingRoots';
+import { buildReviewFindingTaskDraft, isOpenReviewFinding, projectReviewFindingRoots, projectReviewFindingThreadComments, readReviewFindingStanding } from './reviewFindingRoots';
 import type { FindingReviewers } from '../detail/useFindingReviewers';
 import { useReviewQuestionRuns } from '../detail/useReviewQuestionRuns';
 import { reviewRosterOf, reviewRoundReviewerIdentity, reviewRoundReviewerName } from '../reviewRoundReviewers';
@@ -1060,7 +1060,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
             threadEntries: threadEntriesByRowId.get(row.rowId) ?? EMPTY_THREAD,
             askContext: askContextOf(rowMembers, row.rowId),
             appearance,
-            foundAgain: wasFixedFindingFoundAgain(row.comment, appearance, record.round),
+            foundAgain: wasFixedReviewFindingFoundAgainV1(row.comment, appearance === 'still_there', record.round.startedAt),
             reworded: (threadEntriesByRowId.get(row.rowId) ?? EMPTY_THREAD).some(entry => entry.kind === 'comment'
                 && isReviewFindingFoundAgainReplyV1(entry.comment, record.round.roundOrdinal)),
             // The round that opens a fixed finding again names itself as the reason.

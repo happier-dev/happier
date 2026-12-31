@@ -3,7 +3,7 @@ import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { readArtifactHeadersForCallerInTx, readBodiesForAdmittedArtifactHeadersInTx, receivedArtifactOwnerSqlPredicate, resolveArtifactAccessBatchInTx } from '@/app/artifacts/artifactAccessService';
 import { projectArtifactHttpRead } from '@/app/artifacts/artifactHttpRead';
 import { artifactFolderAccessSqlPredicate } from '@/app/artifacts/artifactSharedFolderStorage';
-import { sqlTextSetSubquery, storageSql } from '@/storage/storageSql';
+import { sqliteDateTimeMilliseconds, sqlTextSetSubquery, storageSql } from '@/storage/storageSql';
 import { artifactVisibleWhere } from '@/app/artifacts/artifactClassification';
 import { resourceGrantReceivedIdsSql } from '@/app/teams/resourceGrantAccess';
 import { resolveTeamArtifactScopeInTx } from '@/app/artifacts/artifactTeamResourceQuery';
@@ -41,8 +41,37 @@ function needsDecision(alias: string) {
     const status = dialect().col(alias, 'review_triage_status');
     return sql`(${status} IS NULL OR ${status} IN (${prismaRuntime.join([...REVIEW_TRIAGE_NEEDS_DECISION_STATUSES_V1])}))`;
 }
-function actionable(alias: string) {
-    return sql`${unsettled(alias)} AND ${needsDecision(alias)}`;
+/** SQL projection of reviewTriageNeedsDecisionV1 and wasFixedReviewFindingFoundAgainV1, before paging or grouping. */
+function actionable(roundOrdinal: ReturnType<typeof sql>, roundStartedAt: ReturnType<typeof sql>) {
+    const { dialect: provider } = storageSql();
+    const startedAt = provider === 'postgres' ? sql`EXTRACT(EPOCH FROM ${roundStartedAt}) * 1000`
+        : provider === 'mysql' ? sql`TIMESTAMPDIFF(MICROSECOND, '1970-01-01 00:00:00', ${roundStartedAt}) DIV 1000`
+        : sql`(CASE WHEN typeof(${roundStartedAt}) = 'text' THEN ${sqliteDateTimeMilliseconds(roundStartedAt)} ELSE ${roundStartedAt} END)`;
+    // Both account modes persist these transition fields outside the content envelope, in history order.
+    const transition = provider === 'postgres' ? {
+        rows: sql`jsonb_array_elements(CAST(c.transitions_json AS jsonb)) WITH ORDINALITY AS t(value, entry_order)`,
+        position: sql`t.entry_order`, from: sql`t.value->>'fromState'`, to: sql`t.value->>'toState'`,
+        at: sql`CAST(t.value->>'transitionedAt' AS bigint)`,
+    } : provider === 'mysql' ? {
+        rows: sql`JSON_TABLE(c.transitions_json, '$[*]' COLUMNS (entry_order FOR ORDINALITY,
+            from_state VARCHAR(32) PATH '$.fromState', to_state VARCHAR(32) PATH '$.toState',
+            at_ms BIGINT PATH '$.transitionedAt')) AS t`,
+        position: sql`t.entry_order`, from: sql`t.from_state`, to: sql`t.to_state`, at: sql`t.at_ms`,
+    } : {
+        rows: sql`json_each(c.transitions_json) AS t`, position: sql`t.key`,
+        from: sql`json_extract(t.value, '$.fromState')`, to: sql`json_extract(t.value, '$.toState')`,
+        at: sql`json_extract(t.value, '$.transitionedAt')`,
+    };
+    return sql`((${unsettled('c')} AND ${needsDecision('c')}) OR CASE
+        WHEN c.state <> 'dismissed' AND COALESCE(c.review_triage_status, '') <> 'reject'
+            AND EXISTS (SELECT 1 FROM review_comment_appearances p WHERE p.comment_id = c.id AND p.round_ordinal < ${roundOrdinal})
+            AND EXISTS (SELECT 1 FROM review_comment_appearances p WHERE p.comment_id = c.id AND p.round_ordinal = ${roundOrdinal})
+        THEN COALESCE((SELECT CASE WHEN ${transition.to} = 'resolved' AND ${transition.at} <= ${startedAt} THEN 1 ELSE 0 END
+            FROM ${transition.rows}
+            WHERE COALESCE(${transition.from}, '') <> ${transition.to}
+                AND (c.state = 'resolved' OR ${transition.at} <= ${startedAt})
+            ORDER BY ${transition.position} DESC LIMIT 1), 0)
+        ELSE 0 END = 1)`;
 }
 function roots(alias: string) {
     const { col } = dialect();
@@ -137,7 +166,7 @@ async function readReviewCandidatesInTx(tx: Tx, input: ReviewListRequestV1 & { a
     else if (updated?.op === 'before') smart.push(sql`${updatedAt} < ${new Date(updated.atMs)}`);
     else if (updated?.op === 'after') smart.push(sql`${updatedAt} > ${new Date(updated.atMs)}`);
     const finding = needsDecision !== undefined || scope === 'needsYou'
-        ? sql`EXISTS (SELECT 1 FROM review_comments c WHERE c.review_id = ${artifactId} AND ${roots('c')} AND ${actionable('c')})`
+        ? sql`EXISTS (SELECT 1 FROM review_comments c WHERE c.review_id = ${artifactId} AND ${roots('c')} AND ${actionable(col('m', 'currentRoundOrdinal'), col('m', 'startedAt'))})`
         : undefined;
     if (needsDecision !== undefined && finding) {
         smart.push(needsDecision ? finding : sql`NOT ${finding}`);
@@ -433,7 +462,8 @@ export async function readAdmittedReviewCountsInTx(tx: Tx, reviewIds: readonly s
     for (const chunk of portableQueryChunks({ values: [...new Set(reviewIds)], bindingsPerValue: 1, fixedBindings: REVIEW_TRIAGE_NEEDS_DECISION_STATUSES_V1.length + REVIEW_COMMENT_TERMINAL_DECISION_STATES_V1.length })) {
         rows.push(...await tx.$queryRaw<CountRow[]>(sql`SELECT ${col('c', 'review_id')} AS ${identifier('reviewId')},
             ${col('c', 'finding_severity')} AS ${identifier('findingSeverity')}, COUNT(*) AS ${identifier('total')},
-            SUM(CASE WHEN ${actionable('c')} THEN 1 ELSE 0 END) AS ${identifier('needsDecision')} FROM review_comments c
+            SUM(CASE WHEN ${actionable(col('m', 'currentRoundOrdinal'), col('m', 'startedAt'))} THEN 1 ELSE 0 END) AS ${identifier('needsDecision')}
+            FROM review_comments c LEFT JOIN ${identifier('ReviewMetadata')} m ON ${col('m', 'artifactId')} = ${col('c', 'review_id')}
             WHERE ${col('c', 'review_id')} IN (${prismaRuntime.join(chunk)}) AND ${roots('c')}
             GROUP BY ${col('c', 'review_id')}, ${col('c', 'finding_severity')}`));
     }
@@ -518,7 +548,8 @@ export async function readReviewHistoryInTx(tx: Tx, input: ReviewHistoryRequestV
         authentication: input.authentication, artifactIds: shared });
     const withheld = shared.filter(id => !opened.has(id));
     const rows = await tx.$queryRaw<Row[]>(sql`WITH authorized_reviews AS (
-        SELECT ${col('a', 'id')} AS id, ${col('a', 'createdAt')} AS observed ${inWorkflow}
+        SELECT ${col('a', 'id')} AS id, ${col('a', 'createdAt')} AS observed, ${col('m', 'currentRoundOrdinal')} AS round_ordinal,
+            ${col('m', 'startedAt')} AS round_started_at ${inWorkflow}
         ${withheld.length === 0 ? prismaRuntime.empty : sql`AND ${col('a', 'id')} NOT IN (${sqlTextSetSubquery(storageSql().dialect, withheld, 'utf8mb4_unicode_ci')})`}
     ), current_review AS (SELECT * FROM authorized_reviews WHERE id = ${input.reviewId}),
     earlier_reviews AS (SELECT r.* FROM authorized_reviews r JOIN current_review n ON r.observed < n.observed OR (r.observed = n.observed AND r.id < n.id)),
@@ -528,7 +559,7 @@ export async function readReviewHistoryInTx(tx: Tx, input: ReviewHistoryRequestV
         COUNT(DISTINCT CASE WHEN r.id <> ${input.reviewId} THEN r.id END) AS ${identifier('priorReviewCount')}, MIN(r.observed) AS ${identifier('firstObservedAt')},
         MAX(CASE WHEN r.id = ${input.reviewId} THEN 1 ELSE 0 END) AS ${identifier('inCurrentReview')},
         MAX(CASE WHEN r.id = (SELECT id FROM previous_review) THEN 1 ELSE 0 END) AS ${identifier('inPreviousReview')},
-        COUNT(DISTINCT CASE WHEN r.id <> ${input.reviewId} AND ${actionable('c')} THEN r.id END) AS ${identifier('openReviewCount')}
+        COUNT(DISTINCT CASE WHEN r.id <> ${input.reviewId} AND ${actionable(sql`r.round_ordinal`, sql`r.round_started_at`)} THEN r.id END) AS ${identifier('openReviewCount')}
         FROM relevant r JOIN review_comments c ON ${col('c', 'review_id')} = r.id WHERE ${roots('c')} GROUP BY ${col('c', 'finding_identity')}),
     appearance_facts AS (SELECT ${col('c', 'finding_identity')} AS ${identifier('findingIdentity')},
         ${col('p', 'review_id')}, ${col('p', 'round_ordinal')}, ${col('p', 'run_id')}, ${col('p', 'reviewer_id')}, ${col('p', 'machine_id')}, ${col('p', 'session_id')}
@@ -539,7 +570,7 @@ export async function readReviewHistoryInTx(tx: Tx, input: ReviewHistoryRequestV
         WHERE review_id <> ${input.reviewId}) qualified_runs GROUP BY ${identifier('findingIdentity')}),
     earlier_open AS (SELECT ${col('c', 'finding_identity')} AS ${identifier('findingIdentity')}, r.id AS review_id, ${col('c', 'id')} AS comment_id, r.observed,
         ROW_NUMBER() OVER (PARTITION BY ${col('c', 'finding_identity')} ORDER BY r.observed DESC, r.id DESC, ${col('c', 'id')}) AS recency
-        FROM earlier_reviews r JOIN review_comments c ON ${col('c', 'review_id')} = r.id WHERE ${roots('c')} AND ${actionable('c')})
+        FROM earlier_reviews r JOIN review_comments c ON ${col('c', 'review_id')} = r.id WHERE ${roots('c')} AND ${actionable(sql`r.round_ordinal`, sql`r.round_started_at`)})
     SELECT (SELECT id FROM previous_review) AS ${identifier('previousReviewId')}, g.*, rc.${identifier('priorRunCount')},
         p.review_id AS ${identifier('appearanceReviewId')}, p.round_ordinal AS ${identifier('roundOrdinal')},
         p.run_id AS ${identifier('runId')}, p.reviewer_id AS ${identifier('reviewerId')}, p.machine_id AS ${identifier('machineId')}, p.session_id AS ${identifier('sessionId')},

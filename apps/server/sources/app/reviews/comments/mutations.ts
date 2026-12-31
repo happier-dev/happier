@@ -162,9 +162,12 @@ export function createReviewCommentCanonicalMutations(store: ReviewCommentStore,
 
     function writePreparationReceipt(principal: ReviewCommentPrincipal, mode: "plain" | "e2ee", prepared: Prepared): ReviewCommentPrepareMutationResponseV1 {
         const { request } = prepared;
+        const access = principal.reviewAccess;
+        // Persist only the admitted Review facts the Comment commit replays.
         const receipt: ReviewCommentPreparationReceipt = { v: 1, accountId: principal.accountId, actor: principal.actor,
             mode, accountVersion: principal.accountVersion,
-            ...(principal.reviewAccess ? { reviewAccess: principal.reviewAccess } : {}),
+            ...(access ? { reviewAccess: { reviewId: access.reviewId, ownerAccountId: access.ownerAccountId,
+                level: access.level, encryptionMode: access.encryptionMode, currentRoundOrdinal: access.currentRoundOrdinal } } : {}),
             contentPublicKeyFingerprint: principal.accountEncryptionCurrentness?.contentPublicKeyFingerprint ?? null,
             request, prepared };
         return { ...prepared,

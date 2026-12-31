@@ -55,7 +55,30 @@ export const REVIEW_TRIAGE_NEEDS_DECISION_STATUSES_V1 = ['defer', 'needs_refinem
 
 export const REVIEW_COMMENT_TERMINAL_DECISION_STATES_V1 = ['resolved', 'dismissed'] as const satisfies readonly ReviewCommentStateV1[];
 
-export function reviewTriageNeedsDecisionV1(status: ReviewTriageStatus | undefined, state?: ReviewCommentStateV1, redacted = false): boolean {
-  return !redacted && !REVIEW_COMMENT_TERMINAL_DECISION_STATES_V1.some(candidate => candidate === state)
+/** A later round found a fix that had already landed when that round began. */
+export function wasFixedReviewFindingFoundAgainV1(
+  comment: Pick<ReviewCommentV1, 'state' | 'transitions'>,
+  appearedAgain: boolean,
+  roundStartedAt: number,
+): boolean {
+  if (!appearedAgain) return false;
+  for (let index = comment.transitions.length - 1; index >= 0; index -= 1) {
+    const change = comment.transitions[index]!;
+    if (change.fromState === change.toState) continue;
+    if (change.transitionedAt <= roundStartedAt) return change.toState === 'resolved';
+    if (comment.state === 'resolved') return false;
+  }
+  return false;
+}
+
+export function reviewTriageNeedsDecisionV1(
+  status: ReviewTriageStatus | undefined,
+  state?: ReviewCommentStateV1,
+  redacted = false,
+  foundAgain = false,
+): boolean {
+  if (redacted) return false;
+  if (foundAgain && state !== 'dismissed' && status !== 'reject') return true;
+  return !REVIEW_COMMENT_TERMINAL_DECISION_STATES_V1.some(candidate => candidate === state)
     && (status === undefined || REVIEW_TRIAGE_NEEDS_DECISION_STATUSES_V1.some(candidate => candidate === status));
 }

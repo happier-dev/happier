@@ -1555,7 +1555,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     ? offerImplementation(allImplementable) : null;
   // A finding marked fixed that the latest round found again leads to its repair: open it again, or go to the first of several.
   const fixedAgainIds = canEdit && !homeUnreachable && round?.ordinal === lastOrdinal && improve !== 'working' && openCounts?.stillFixed
-    && (improve !== null || roundCounts?.needsDecision === 0) ? findings.rows.flatMap(row => row.fixed && isOpenReviewFinding(row) ? [row.rowId] : []) : [];
+    && (improve !== null || roundCounts?.needsDecision === openCounts.foundAgain) ? findings.rows.flatMap(row => row.fixed && isOpenReviewFinding(row) ? [row.rowId] : []) : [];
   const reopenAction = fixedAgainIds.length === 0 ? null : { testID: 'review-detail:reopen-primary',
     ...(fixedAgainIds.length === 1 ? { title: t('files.reviewComments.durable.reopen'), onPress: () => findings.onReopen(fixedAgainIds[0]!) }
       : { title: t('reviewWalkthrough.detail.tryIt.openFinding'), onPress: () => openTryItFinding(fixedAgainIds[0]!) }) };
