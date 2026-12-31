@@ -43109,20 +43109,6 @@ export type ActionDtoShape_9f51e8dbe3724680 = [
         browserProfileId?: string | undefined;
     }
 ][0];
-export type ActionDtoShape_9f58d8e1d71ab165 = [
-    ActionDtoShape_c3979122c0d98337 | {
-        status: 'failed';
-        reason: string;
-    } | {
-        status: 'refused';
-        reason: string;
-    } | {
-        status: 'unavailable';
-    } | {
-        status: 'uncertain';
-        reason: string;
-    }
-][0];
 export type ActionDtoShape_9f5997fce354ce61 = [
     {
         monthKey: string;
@@ -46482,6 +46468,18 @@ export type ActionDtoShape_abc59d3f915626d4 = [
 ][0];
 export type ActionDtoShape_abca10d15b8a8601 = [
     undefined | ActionDtoShape_d72b408fa9c94ef6
+][0];
+export type ActionDtoShape_abcd340d43acaf47 = [
+    {
+        status: 'access';
+        ownerAccountId: string;
+        taskId: string;
+        access: 'admin' | 'comment' | 'edit' | 'owner' | 'view' | null;
+        grants: ActionDtoShape_4dddab874a8118f1[];
+        ownerDisplayName?: null | string | undefined;
+        pieceRemoval?: ActionDtoShape_7be2ea3f8a453cd1;
+        keptPieceIds?: string[] | undefined;
+    }
 ][0];
 export type ActionDtoShape_abd177d26c3e92b1 = [
     {
@@ -53170,17 +53168,6 @@ export type ActionDtoShape_c38e81ef9bcfc313 = [
 export type ActionDtoShape_c38f9a9a93c457c9 = [
     undefined | ActionDtoShape_224fd6cbbcaf8888 | {
         status: 'complete';
-    }
-][0];
-export type ActionDtoShape_c3979122c0d98337 = [
-    {
-        status: 'access';
-        ownerAccountId: string;
-        taskId: string;
-        access: 'admin' | 'comment' | 'edit' | 'owner' | 'view' | null;
-        grants: ActionDtoShape_4dddab874a8118f1[];
-        ownerDisplayName?: null | string | undefined;
-        pieceRemoval?: ActionDtoShape_7be2ea3f8a453cd1;
     }
 ][0];
 export type ActionDtoShape_c399bd5ca7f4e111 = [
@@ -66233,6 +66220,20 @@ export type ActionDtoShape_f64aa0a68395c653 = [
 ][0];
 export type ActionDtoShape_f64d01550e7de2ea = [
     undefined | ActionDtoShape_8b5639efcb008446
+][0];
+export type ActionDtoShape_f653e8e88ef0034e = [
+    ActionDtoShape_abcd340d43acaf47 | {
+        status: 'failed';
+        reason: string;
+    } | {
+        status: 'refused';
+        reason: string;
+    } | {
+        status: 'unavailable';
+    } | {
+        status: 'uncertain';
+        reason: string;
+    }
 ][0];
 export type ActionDtoShape_f65d9b07f0fa8e4d = [
     {
