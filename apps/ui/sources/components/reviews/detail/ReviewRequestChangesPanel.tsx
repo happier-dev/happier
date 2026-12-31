@@ -25,16 +25,17 @@ type Finding = Readonly<{ title: string; summary: string }>;
  * Request changes on the Review of a Task: the same box as Submit your review (lab `10`, `detail-submit`), sent to
  * the responsible person in the Task's discussion with the findings chosen in the list below.
  */
-export function ReviewRequestChangesPanel({ lifetime, reviewId, task, selection, findings, onClose }: Readonly<{
+export function ReviewRequestChangesPanel({ lifetime, reviewId, roundOrdinal, task, selection, findings, onClose }: Readonly<{
     lifetime: ServerAccountScopeLifetime;
     reviewId: string;
+    roundOrdinal: number;
     task: TaskResourceAddressV1;
     selection: ListMultiSelectionStore;
     findings: ReadonlyMap<string, Readonly<{ finding: Finding }>>;
     onClose: () => void;
 }>): React.ReactElement {
     const { serverId, accountId } = lifetime.scope;
-    const correction = useTaskDiscussionCorrection({ lifetime, task, onPosted: onClose, reviewId });
+    const correction = useTaskDiscussionCorrection({ lifetime, task, onPosted: onClose, reviewId, roundOrdinal });
     const copy = useClipboardWriteResult(lifetime.scope);
     const { openResource } = useOpenResource({ serverId, expectedAccountId: accountId });
     const { selectedKeys } = React.useSyncExternalStore(selection.subscribe, selection.getSnapshot);

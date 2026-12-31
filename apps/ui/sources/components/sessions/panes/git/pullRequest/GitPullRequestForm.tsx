@@ -97,8 +97,8 @@ function GitPullRequestCheckoutForm(props: GitPullRequestFormProps & Readonly<{ 
     const sameRepository = props.snapshot.pullRequestStatus?.openPullRequest?.isCrossRepository !== true
         && (!sourceRemote || !baseRemote || sourceRemote === baseRemote
             || sameRemoteRepository(
-                props.snapshot.repo.remotes.find(({ name }) => name === baseRemote)?.fetchUrl,
-                props.snapshot.repo.remotes.find(({ name }) => name === sourceRemote)?.fetchUrl,
+                props.snapshot.repo.remotes?.find(({ name }) => name === baseRemote)?.fetchUrl,
+                props.snapshot.repo.remotes?.find(({ name }) => name === sourceRemote)?.fetchUrl,
             ));
     const branches = useBaseBranchNames(props.sessionId, props.serverId, baseRemote);
     const baseItems = React.useMemo(() => {
@@ -365,9 +365,9 @@ function describeFailure(failure: NonNullable<GitPullRequestFormAfterCreate['fai
 
 function resolveBaseBranchRemote(snapshot: ScmWorkingSnapshot): string | undefined {
     const provider = snapshot.pullRequestStatus?.provider ?? snapshot.hostingProvider;
-    const configured = snapshot.repo.remotes.find(({ name }) => name === provider?.remoteName);
+    const configured = snapshot.repo.remotes?.find(({ name }) => name === provider?.remoteName);
     if (!configured?.fetchUrl || !configured.pushUrl || configured.fetchUrl === configured.pushUrl) return provider?.remoteName;
-    return snapshot.repo.remotes.find(({ fetchUrl }) => sameRemoteRepository(configured.pushUrl, fetchUrl))?.name;
+    return snapshot.repo.remotes?.find(({ fetchUrl }) => sameRemoteRepository(configured.pushUrl, fetchUrl))?.name;
 }
 
 function sameRemoteRepository(left: string | null | undefined, right: string | null | undefined): boolean {
@@ -375,7 +375,9 @@ function sameRemoteRepository(left: string | null | undefined, right: string | n
     if (left === right) return true;
     const a = parseScmRemoteUrl(left);
     const b = parseScmRemoteUrl(right);
-    return a !== null && b !== null && a.host === b.host && a.port === b.port && a.path === b.path;
+    if (!a || !b) return false;
+    const port = (remote: typeof a) => 'port' in remote ? remote.port : null;
+    return a.host === b.host && port(a) === port(b) && a.path === b.path;
 }
 
 /** Local and target-repository tracking branches from the same branch-list request. */

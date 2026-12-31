@@ -1838,7 +1838,7 @@ it('retains the selected Task correction and its delivery ID after a lost respon
         });
         const { captureActionAccountTransport } = await import('@/sync/ops/actions/actionAccountContext');
         const account = await captureActionAccountTransport({ serverId: home.id, accountId: home.accountId });
-        const mount = () => renderHook(() => useTaskDiscussionCorrection({ task, reviewId: 'linked-review', lifetime: account.accountLifetime, onPosted: posted }));
+        const mount = (roundOrdinal = 1) => renderHook(() => useTaskDiscussionCorrection({ task, reviewId: 'linked-review', roundOrdinal, lifetime: account.accountLifetime, onPosted: posted }));
         try {
             const first = await mount();
             try {
@@ -1862,6 +1862,11 @@ it('retains the selected Task correction and its delivery ID after a lost respon
                 expect(posted).not.toHaveBeenCalled();
             } finally { await first.unmount(); }
             resetSessionDraftRepositoryForTests();
+            const nextRound = await mount(2);
+            try {
+                await vi.waitFor(() => expect(nextRound.getCurrent()).toMatchObject({ canPost: true }));
+                expect(nextRound.getCurrent()).toMatchObject({ text: '', hasPendingDelivery: false, pendingText: null });
+            } finally { await nextRound.unmount(); }
             const reopened = await mount();
             try {
                 await vi.waitFor(() => expect(reopened.getCurrent()).toMatchObject({ text: draftText, hasPendingDelivery: true, pendingText: chosen }));
@@ -1922,7 +1927,7 @@ it.each(['view', 'edit'] as const)('keeps the Discussion correction local for a 
         });
         const { captureActionAccountTransport } = await import('@/sync/ops/actions/actionAccountContext');
         const account = await captureActionAccountTransport({ serverId: home.id, accountId: home.accountId });
-        const opened = await renderHook(() => useTaskDiscussionCorrection({ task, reviewId: 'linked-review', lifetime: account.accountLifetime }));
+        const opened = await renderHook(() => useTaskDiscussionCorrection({ task, reviewId: 'linked-review', roundOrdinal: 1, lifetime: account.accountLifetime }));
         try {
             await vi.waitFor(() => expect(opened.getCurrent()).toMatchObject({
                 sender: { accountId: task.ownerAccountId, name: 'Task Owner' }, canPost: access === 'edit',

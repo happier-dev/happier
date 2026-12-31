@@ -2004,7 +2004,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
       selectedRound={selectedRound}
       onSelectRound={ordinal => { void viewCommands.invoke('review.detail.round', { ordinal }); }}
       submit={correctionOpen && detail.lifetime && props.task ? (
-        <React.Suspense fallback={<ReviewFindingsLoading />}><ReviewRequestChangesPanel key={correctionKey} reviewId={artifact.id}
+        <React.Suspense fallback={<ReviewFindingsLoading />}><ReviewRequestChangesPanel key={correctionKey} reviewId={artifact.id} roundOrdinal={selectedRound}
           lifetime={detail.lifetime} task={props.task} selection={selectionStore} findings={findingById}
           onClose={() => setOpenedSubmit(null)} /></React.Suspense>
       ) : submitDraft ? (

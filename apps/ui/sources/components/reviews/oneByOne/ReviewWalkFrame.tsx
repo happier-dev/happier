@@ -114,7 +114,8 @@ function WalkBars(props: Readonly<{ bars: readonly ReviewWalkBar[]; narrow: bool
 /** The answers side by side and each always in sight. */
 function WalkAnswers(props: Readonly<{ answers: readonly ReviewWalkAnswer[]; narrow: boolean }>) {
     const { theme } = useUnistyles();
-    const hasKeyboard = useHardwareKeyboard();
+    // A narrow page needs the room for the words; the keys work there all the same.
+    const showsLetters = useHardwareKeyboard() && !props.narrow;
     const four = props.answers.length === 4;
     // Two on a phone share the width by their words, so the longer one is read whole.
     const byWords = props.narrow && props.answers.length === 2;
@@ -124,7 +125,7 @@ function WalkAnswers(props: Readonly<{ answers: readonly ReviewWalkAnswer[]; nar
             return <View key={answer.id} style={[styles.answer, byWords ? styles.answerByWords : null, { flexGrow: four ? FOUR_ANSWERS[index] : 1 }]}>
                 <RoundButton testID={`review-one:${answer.id}`} display={filled ? 'default' : 'secondary'} title={answer.label}
                     selected={answer.selected} disabled={answer.disabled} loading={answer.busy} onPress={() => { void answer.onPress(); }}
-                    trailing={answer.letter && hasKeyboard ? <Text variant="micro" style={[styles.letter, filled ? { color: theme.colors.button.primary.tint } : null]}>{answer.letter.toUpperCase()}</Text> : undefined} />
+                    trailing={answer.letter && showsLetters ? <Text variant="micro" style={[styles.letter, filled ? { color: theme.colors.button.primary.tint } : null]}>{answer.letter.toUpperCase()}</Text> : undefined} />
             </View>;
         })}</View>
     </RoundButtonSizeScope>;

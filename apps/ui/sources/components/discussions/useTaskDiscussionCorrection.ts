@@ -41,10 +41,12 @@ export type TaskDiscussionCorrection = Readonly<{
     retry(): Promise<void>;
 }>;
 
-export function useTaskDiscussionCorrection({ lifetime, task, onPosted, reviewId }: Readonly<{
+export function useTaskDiscussionCorrection({ lifetime, task, onPosted, reviewId, roundOrdinal }: Readonly<{
     lifetime: ServerAccountScopeLifetime;
     task: TaskResourceAddressV1;
     reviewId: string;
+    /** Each round keeps its own words and its own message on the way. */
+    roundOrdinal: number;
     onPosted?: () => void;
 }>): TaskDiscussionCorrection {
     const { scope } = lifetime;
@@ -52,7 +54,7 @@ export function useTaskDiscussionCorrection({ lifetime, task, onPosted, reviewId
     const { ownerAccountId, taskId } = task;
     const target = React.useMemo(() => ({ ownerAccountId, taskId }), [ownerAccountId, taskId]);
     const taskKey = buildTaskAddressKeyV1(target);
-    const subject = serverAccountScopedResourceKey(scope, JSON.stringify([reviewId, taskKey]));
+    const subject = serverAccountScopedResourceKey(scope, JSON.stringify([reviewId, roundOrdinal, taskKey]));
     const anchorTask = React.useMemo(() => ({
         source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(taskId, ownerAccountId),
     }), [ownerAccountId, taskId]);
