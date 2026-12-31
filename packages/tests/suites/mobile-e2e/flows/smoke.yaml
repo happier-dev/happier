@@ -10,3 +10,6 @@ appId: ${HAPPIER_E2E_MOBILE_APP_ID}
     file: F2.connectTerminalSmoke.yaml
 - runFlow:
     file: F3.newSessionGuidanceNoMachineSmoke.yaml
+# The key and content opening of the native module, on this device.
+- runFlow:
+    file: F10.nativeCryptoWorkerProbe.yaml

@@ -18,6 +18,7 @@ The default `smoke.yaml` lane intentionally exercises the **real, reachable surf
 - create-account flow
 - settings terminal-connect entrypoints
 - the real **Start New Session** getting-started guidance when no machine is connected
+- the native module that opens keys and content on the phone, against fixed test values (`/dev/native-crypto-worker`)
 
 It does **not** currently include composer-dependent flows (`new-session-composer`, mode chip, agent chip, markdown transcript smoke, keyboard-on-composer smoke), because the ephemeral `server-light` harness does not yet provision a connected Happier machine/daemon for the mobile account created inside the app.
 
