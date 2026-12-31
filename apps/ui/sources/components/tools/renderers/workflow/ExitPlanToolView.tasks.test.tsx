@@ -15,6 +15,7 @@ import { PENDING_INPUT_PROTOCOL_VERSION_V5 } from '@happier-dev/protocol/clientC
 import { createServerRequestForExplicitServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { createTodoAccountKvTransport } from '@/sync/domains/todos/todoAccountKvTransport';
 import { installSessionActionFixture } from '@/dev/testkit/harness/sessionActionRpcBoundary';
+import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { createSessionPendingHttpBoundary } from '@/dev/testkit/harness/sessionPendingHttpBoundary';
 import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
@@ -24,7 +25,7 @@ import { TodoItemV1StoredSchema } from '@happier-dev/protocol/todos/todoSessionL
 import { deriveTranscriptInteractionFromSession } from '@/utils/sessions/deriveTranscriptInteraction';
 import { collectHostText, createSessionFixture, createTestSessionTranscriptSource, makeToolCall, makeToolViewProps, renderScreen, renderWithSessionTranscriptSource, standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createAccountKvHttpFixture } from '@/dev/testkit/fixtures/accountKvHttpFixture';
 import type { KvItem } from '@/sync/api/account/apiKv';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
@@ -45,7 +46,17 @@ vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async importOrigina
 
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
-installDisconnectedServerSocketBoundary();
+/** What the Session's process answers about the planning Run. Without it the App has no live connection to a Home. */
+let runAnswer: unknown;
+installDisconnectedServerSocketBoundary(socket => {
+    if (runAnswer === undefined) return;
+    configureConnectedServerSocketBoundary(socket);
+    socket.timeout = vi.fn<typeof socket.timeout>(() => socket);
+    socket.emitWithAck = vi.fn<typeof socket.emitWithAck>(async (event, payload: unknown) =>
+        event === SOCKET_RPC_EVENTS.CALL && payload && typeof payload === 'object'
+            && 'method' in payload && typeof payload.method === 'string' && payload.method.endsWith(':execution.run.get')
+            ? { ok: true, result: runAnswer } : { v: 1, ok: true, admittedSessionIds: [] });
+});
 const { renderExecutionRunStructuredMeta } = await import('@/components/sessions/runs/renderExecutionRunStructuredMeta');
 const { ToolTimelineRow } = await import('@/components/tools/shell/views/ToolTimelineRow');
 const { resolvePermissionToolCallLocations } = await import('@/utils/sessions/permissions/resolvePermissionToolCallLocations');
@@ -209,7 +220,7 @@ const coldApproval = {
 const coldOwnerAgentState = AgentStateSchema.parse(coldApproval.owner);
 
 beforeEach(async () => { await homes.reset(); await loadSyncSingletonForTests(); });
-afterEach(async () => { await standardCleanup(); await homes.reset(); clearPendingNavigationState(); });
+afterEach(async () => { await standardCleanup(); await homes.reset(); clearPendingNavigationState(); runAnswer = undefined; });
 
 function readPlainInputText(content: unknown): string {
     return z.object({ t: z.literal('plain'), v: z.object({ content: z.object({ type: z.literal('text'), text: z.string() }) }) })
@@ -217,6 +228,14 @@ function readPlainInputText(content: unknown): string {
 }
 
 async function renderPlan(options: { graph?: unknown; hostFacts?: Readonly<Record<string, unknown>>; receiveReferences?: boolean; runTasks?: PlanOutputTaskV1[]; incomplete?: boolean; offered?: boolean; revisesPlanRequestId?: string; colleague?: boolean; reader?: boolean; publicLink?: boolean; prompt?: boolean; refused?: boolean; milestones?: readonly unknown[]; watchOut?: readonly string[] } = {}) {
+    const runPlan = options.runTasks ? { runRef: { runId: 'planning-run', callId: 'plan-call', backendId: 'codex' },
+        generatedAtMs: 1, summary: 'Prepare the project, then verify the result.', sections: [], tasks: options.runTasks } : null;
+    if (runPlan) runAnswer = {
+        run: { runId: 'planning-run', callId: 'plan-call', sidechainId: 'plan-call', intent: 'plan',
+            backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, permissionMode: 'read_only', retentionPolicy: 'resumable',
+            runClass: 'bounded', ioMode: 'request_response', status: 'succeeded', startedAtMs: 0, finishedAtMs: 1 },
+        structuredMeta: { kind: 'plan_output.v1', payload: runPlan },
+    };
     const serverUrl = 'https://native-plan-tasks.test';
     const serverIdentityId = 'srv_native_plan_tasks';
     const acrossHomes = Boolean(options.runTasks || options.receiveReferences);
@@ -384,13 +403,10 @@ async function renderPlan(options: { graph?: unknown; hostFacts?: Readonly<Recor
         return <PermissionPromptCard sessionId={source.sessionId} location={location} metadata={null} canApprovePermissions
             request={pending} />;
     }
-    const mount = () => options.runTasks
+    const mount = () => runPlan
         ? renderScreen(renderExecutionRunStructuredMeta({
             sessionId: source.sessionId, serverId, interaction: { canSendMessages: true, canApprovePermissions: true },
-            presentation: 'page', meta: { kind: 'plan_output.v1', payload: {
-                runRef: { runId: 'planning-run', callId: 'plan-call', backendId: 'codex' },
-                generatedAtMs: 1, summary: input.plan, sections: [], tasks: options.runTasks,
-            } },
+            presentation: 'page', meta: { kind: 'plan_output.v1', payload: runPlan },
         })!)
         : renderWithSessionTranscriptSource(<ModalProvider>
             <Landing />
