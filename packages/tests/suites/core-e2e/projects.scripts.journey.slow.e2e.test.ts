@@ -62,7 +62,7 @@ it('runs a Script an encrypted guest starts on a shared computer after being gra
   await addFriend(fixture.server.baseUrl, guest.credentials.token, ownerId);
   expect(await owner.executeAsPerson('machines.access.grant.set', {
     ...machine.target, principal: { kind: 'account', accountId: guestId }, level: 'admin', accessClass: 'full',
-  })).toMatchObject({ ok: true });
+  })).toMatchObject({ ok: true, result: { kind: 'saved' } });
   expect(await owner.executeAsPerson('machines.access.prepareKeys', machine.target))
     .toMatchObject({ ok: true, result: { kind: 'prepared' } });
   const workspace = await open(guest);

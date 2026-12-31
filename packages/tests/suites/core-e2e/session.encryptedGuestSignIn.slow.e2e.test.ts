@@ -216,8 +216,8 @@ syncBuiltinESMExports();
     : owner;
   const machine = await fixture.enrollDaemon(approver, { ...(workspaceDir ? { workspaceDir } : {}), env: { HAPPIER_CLAUDE_PATH: agent.executablePath, ...policyEnv } });
   if (guest !== owner) {
-    await accept(owner, 'machines.access.grant.set', { ...machine.target, level: 'view', accessClass: 'full',
-      principal: { kind: 'account', accountId: accountIdOf(guest) } });
+    expect(await accept(owner, 'machines.access.grant.set', { ...machine.target, level: 'view', accessClass: 'full',
+      principal: { kind: 'account', accountId: accountIdOf(guest) } })).toMatchObject({ kind: 'saved' });
     if (!mixedModeGuest) await accept(owner, 'machines.access.prepareKeys', machine.target);
   }
   const connectedServices: Awaited<ReturnType<typeof connectEncryptedClaudeAccount>> = plainGuest || mixedModeGuest
@@ -336,7 +336,7 @@ it.each(['e2ee', 'plain', 'access changes'] as const)('queues a completed Follow
         });
         expect(await fetchJson(new URL(grant.path, baseUrl).href, { method: grant.method,
           headers: { Authorization: `Bearer ${owner.auth.token}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify(grant.body) })).toMatchObject({ status: 200 });
+          body: JSON.stringify(grant.body) })).toMatchObject({ status: 200, data: { kind: 'saved' } });
       };
       await setAccess('restricted');
       await waitFor(async () => !await keepsReceiverWorkSignIn(),
@@ -408,9 +408,9 @@ it.each(['e2ee', 'plain'] as const)('reopens the guest’s retained Run from the
   await waitFor(async () => !(await fetchSessionV2(fixture.server.baseUrl, guest.auth.token, sessionId)).active,
     { context: 'the Run owner reopens the stopped Session' });
 
-  const setMachineAccess = (person: Person, accessClass: 'full' | 'restricted') => accept(owner, 'machines.access.grant.set', {
+  const setMachineAccess = async (person: Person, accessClass: 'full' | 'restricted') => expect(await accept(owner, 'machines.access.grant.set', {
     ...machine.target, level: 'view', accessClass, principal: { kind: 'account', accountId: accountIdOf(person) },
-  });
+  })).toMatchObject({ kind: 'saved' });
   const read = async (accessClass: 'full' | 'restricted') => {
     const checks = [
       { verb: 'get', action: 'execution.run.get', input: { sessionId, runId }, result: { run: { runId } } },
@@ -515,9 +515,9 @@ it.each(['full', 'restricted'] as const)('sends an encrypted guest message from 
   const holdsGuestSignIn = async () => (await readdir(join(machine.homeDir, 'requester-session-credentials'), { recursive: true }).catch(() => []))
     .some(name => name.endsWith(`session-${encodeURIComponent(sessionId)}.json`));
   if (accessClass === 'restricted') {
-    await accept(owner, 'machines.access.grant.set', {
+    expect(await accept(owner, 'machines.access.grant.set', {
       ...machine.target, level: 'view', accessClass, principal: { kind: 'account', accountId: accountIdOf(guest) },
-    });
+    })).toMatchObject({ kind: 'saved' });
     await waitFor(async () => !(await holdsGuestSignIn()), { context: 'the guest sign-in leaves the restricted computer' });
   }
   const receive = (message: string) => waitForFakeClaudeUserText(agent.logPath, seen => seen.includes(message));
@@ -554,10 +554,10 @@ it.each(['shared', 'own'] as const)('keeps the message available for resend when
   const ownComputer = computer === 'own';
   const shared = await shareComputer('auth-refused-while-stale-key', undefined, { mode: 'e2ee', ...(ownComputer ? { ownComputer: true } : {}) });
   const { fixture, owner, guest, agent, machine } = shared;
-  if (!ownComputer) await accept(owner, 'machines.access.grant.set', {
+  if (!ownComputer) expect(await accept(owner, 'machines.access.grant.set', {
     ...machine.target, level: 'view', accessClass: 'restricted',
     principal: { kind: 'account', accountId: accountIdOf(guest) },
-  });
+  })).toMatchObject({ kind: 'saved' });
   const oldKey = `sk-ant-synthetic-stale-${randomUUID()}`;
   const newKey = `sk-ant-synthetic-renewed-${randomUUID()}`;
   const { connectedServices, reconnect } = await connectClaudeAccountForReconnect(fixture.server.baseUrl, guest, oldKey);
@@ -895,8 +895,8 @@ it("answers an encrypted guest after their Session's process ended on somebody e
 it("lets an encrypted guest go on with a background Agent in a Session from before their access was Restricted for a while", async () => {
   const shared = await shareComputer('echo-user-text');
   const { fixture, owner, guest, agent, machine } = shared;
-  const setAccess = (accessClass: 'full' | 'restricted') => accept(owner, 'machines.access.grant.set', { ...machine.target, level: 'view', accessClass,
-    principal: { kind: 'account', accountId: accountIdOf(guest) } });
+  const setAccess = async (accessClass: 'full' | 'restricted') => expect(await accept(owner, 'machines.access.grant.set', { ...machine.target, level: 'view', accessClass,
+    principal: { kind: 'account', accountId: accountIdOf(guest) } })).toMatchObject({ kind: 'saved' });
   const keepsSignIn = async (sessionId: string) => (await readdir(join(machine.homeDir, 'requester-session-credentials'), { recursive: true }).catch(() => []))
     .some(name => name.endsWith(`session-${encodeURIComponent(sessionId)}.json`));
   type Calls = Readonly<{ act: ReturnType<typeof guestCalls>['act']; start: ReturnType<typeof guestCalls>['start'];
@@ -1026,7 +1026,7 @@ async function exerciseGuestSecretQuestion(mode: 'plain' | 'e2ee', restoresAcces
     });
     expect(await fetchJson(new URL(grant.path, baseUrl).href, { method: grant.method,
       headers: { Authorization: `Bearer ${owner.auth.token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify(grant.body) })).toMatchObject({ status: 200 });
+      body: JSON.stringify(grant.body) })).toMatchObject({ status: 200, data: { kind: 'saved' } });
   };
   let completeWaiting: ((execute: Execute) => Promise<void>) | undefined;
   await guest.withPersonActionClient(async (execute, _compose, openSession) => {
@@ -1225,10 +1225,10 @@ describe('Guest sign-in and secret restoration', () => {
 it.each(['own', 'restricted'] as const)('uses the one-start Collect interval on a %s computer', async computer => {
   const shared = await shareComputer('echo-user-text', undefined, computer === 'own' ? { ownComputer: true } : undefined);
   const { owner, guest, machine } = shared;
-  if (computer === 'restricted') await accept(owner, 'machines.access.grant.set', {
+  if (computer === 'restricted') expect(await accept(owner, 'machines.access.grant.set', {
     ...machine.target, level: 'view', accessClass: 'restricted',
     principal: { kind: 'account', accountId: accountIdOf(guest) },
-  });
+  })).toMatchObject({ kind: 'saved' });
   await guest.withPersonActionClient(async execute => {
     const { start } = guestCalls(execute, shared);
     const value = { afterMinutes: 5 };
@@ -1591,10 +1591,10 @@ it.each(['e2ee', 'plain'] as const)('captures the workspace before Workflow admi
   const connectedServices = mode === 'plain'
     ? await connectEncryptedClaudeAccount(shared.fixture.server.baseUrl, guest, undefined, mode)
     : shared.connectedServices;
-  await accept(owner, 'machines.access.grant.set', {
+  expect(await accept(owner, 'machines.access.grant.set', {
     ...machine.target, level: 'view', accessClass: 'restricted',
     principal: { kind: 'account', accountId: accountIdOf(guest) },
-  });
+  })).toMatchObject({ kind: 'saved' });
 
   const sessionId = await guest.withPersonActionClient(execute => guestCalls(execute, { ...shared, connectedServices }).start({ creationKey: randomUUID() }, true));
   const signInDirectory = join(machine.homeDir, 'requester-session-credentials');
@@ -1657,8 +1657,8 @@ it.each([
     ? await shared.fixture.createAccount('other') : undefined;
   if (other) {
     expect(new Set([accountIdOf(owner), accountIdOf(guest), accountIdOf(other)]).size).toBe(3);
-    await accept(owner, 'machines.access.grant.set', { ...machine.target, level: 'view', accessClass: 'full',
-      principal: { kind: 'account', accountId: accountIdOf(other) } });
+    expect(await accept(owner, 'machines.access.grant.set', { ...machine.target, level: 'view', accessClass: 'full',
+      principal: { kind: 'account', accountId: accountIdOf(other) } })).toMatchObject({ kind: 'saved' });
   }
   onTestFailed(async () => {
     const observations = shared.fixture.requestProxy?.entries() ?? [];

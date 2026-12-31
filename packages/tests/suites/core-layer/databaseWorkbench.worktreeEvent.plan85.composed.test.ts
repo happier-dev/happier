@@ -407,7 +407,7 @@ it('runs each Worktree finding under the Account that started its Service', asyn
       }
       async function grantPublisher(account: Account, accountId: string) {
         expect(await fixture.owner.executeAsPerson('machines.access.grant.set', { ...fixture.machine.target,
-          principal: { kind: 'account', accountId }, level: 'admin', accessClass: 'full' })).toMatchObject({ ok: true });
+          principal: { kind: 'account', accountId }, level: 'admin', accessClass: 'full' })).toMatchObject({ ok: true, result: { kind: 'saved' } });
         const grant = await account.execute('machines.access.grants.list', fixture.machine.target);
         if (!grant.ok) throw new Error(`Machine access read refused (${grant.errorCode})`);
         if (MachineAccessGrantsListResponseV1Schema.parse(grant.result).access?.accessState === 'key_pending') {

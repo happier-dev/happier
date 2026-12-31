@@ -122,8 +122,8 @@ it.skipIf(!realUid)('MACH-J3 separate users: member install and Git cross the re
       initialOwnerAccountId: readAccountIdFromToken(owner.credentials.token), requestKey: randomUUID() }));
     await action(owner, 'teams.members.add', { v: 1, teamId: team.id,
       accountId: readAccountIdFromToken(member.credentials.token), role: 'member', historyAccess: 'all_existing' });
-    await action(owner, 'machines.access.grant.set', { ...machine.target,
-      principal: { kind: 'team', teamId: team.id }, level: 'view' });
+    expect(await action(owner, 'machines.access.grant.set', { ...machine.target,
+      principal: { kind: 'team', teamId: team.id }, level: 'view' })).toMatchObject({ kind: 'saved' });
     expect(await action(owner, 'machines.access.prepareKeys', machine.target)).toMatchObject({ kind: 'prepared' });
     expect(await action(member, 'machines.access.grants.list', machine.target)).toMatchObject({ access: { accessState: 'ready' } });
 

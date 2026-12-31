@@ -195,9 +195,9 @@ it.each(modes.flatMap(mode => (['full', 'restricted', 'own'] as const).map(acces
     const machine = await fixture.enrollDaemon(pairingIdentity,
       { env: { ...runnerSignIns, ...FEATURES, HAPPIER_CLAUDE_PATH: fake.executablePath } });
     if (access !== 'own') {
-      await accept(owner, 'machines.access.grant.set', {
+      expect(await accept(owner, 'machines.access.grant.set', {
         ...machine.target, level: 'view', accessClass: access, principal: { kind: 'account', accountId: accountIdOf(guest) },
-      });
+      })).toMatchObject({ kind: 'saved' });
       if (mode === 'encrypted') {
         expect(await accept(owner, 'machines.access.prepareKeys', machine.target)).toEqual({ kind: 'prepared' });
       }
@@ -322,8 +322,8 @@ it.each(['restricted', 'full'] as const)('finishes a pressed encrypted guest Wor
   const pairingOwner = { ...owner, uiCredentials: buildTestAccountCliAuthCredentials({ auth: owner.auth, mode: 'legacy' }) };
   const machine = await fixture.enrollDaemon(pairingOwner, { env: { ...FEATURES, HAPPIER_OPENCODE_BACKEND_MODE: 'server',
     HAPPIER_OPENCODE_PATH: join(agentDir, process.platform === 'win32' ? 'opencode.cmd' : 'opencode') } });
-  await accept(owner, 'machines.access.grant.set', { ...machine.target, level: 'view', accessClass,
-    principal: { kind: 'account', accountId: accountIdOf(guest) } });
+  expect(await accept(owner, 'machines.access.grant.set', { ...machine.target, level: 'view', accessClass,
+    principal: { kind: 'account', accountId: accountIdOf(guest) } })).toMatchObject({ kind: 'saved' });
   if (accessClass === 'full') expect(await accept(owner, 'machines.access.prepareKeys', machine.target)).toEqual({ kind: 'prepared' });
 
   const { machineId } = machine.target;
@@ -549,7 +549,7 @@ it('finishes a three-Account Workflow with its accepted Preset after the author 
     account: computerOwnerSignIn.ref, agentId: 'claude', makeDefault: true, machineId: machine.target.machineId,
   });
   const principal = { kind: 'account', accountId: accountIdOf(guest) } as const;
-  await accept(computerOwner, 'machines.access.grant.set', { ...machine.target, level: 'view', accessClass: 'full', principal });
+  expect(await accept(computerOwner, 'machines.access.grant.set', { ...machine.target, level: 'view', accessClass: 'full', principal })).toMatchObject({ kind: 'saved' });
   expect(await accept(computerOwner, 'machines.access.prepareKeys', machine.target)).toEqual({ kind: 'prepared' });
 
   const share = async (artifactId: string) => {
@@ -673,8 +673,8 @@ it.each(modes)("WAITDATE lets a Full guest retry a later interrupted step withou
     captureEnvironmentKeys: [], logFullStdin: true, scenario: 'echo-user-text', keepLaunchConfigDir: true });
   const runnerSignIns = Object.fromEntries(Object.keys(process.env).filter(name => /^(?:ANTHROPIC|CLAUDE)/u.test(name)).map(name => [name, undefined]));
   const machine = await fixture.enrollDaemon(owner, { env: { ...runnerSignIns, ...FEATURES, HAPPIER_CLAUDE_PATH: agent.executablePath } });
-  await accept(owner, 'machines.access.grant.set', { ...machine.target, level: 'view', accessClass: 'full',
-    principal: { kind: 'account', accountId: accountIdOf(guest) } });
+  expect(await accept(owner, 'machines.access.grant.set', { ...machine.target, level: 'view', accessClass: 'full',
+    principal: { kind: 'account', accountId: accountIdOf(guest) } })).toMatchObject({ kind: 'saved' });
   if (mode === 'encrypted') expect(await accept(owner, 'machines.access.prepareKeys', machine.target)).toEqual({ kind: 'prepared' });
 
   const { machineId } = machine.target;
@@ -812,8 +812,8 @@ it.each(modes)("runs a guest's Workflow on a computer shared with them, across a
   // The sign-ins of whoever runs this test must not reach the fake Agent.
   const runnerSignIns = Object.fromEntries(Object.keys(process.env).filter(name => /^(?:ANTHROPIC|CLAUDE)/u.test(name)).map(name => [name, undefined]));
   const machine = await fixture.enrollDaemon(owner, { env: { ...runnerSignIns, ...FEATURES, HAPPIER_CLAUDE_PATH: agent.executablePath } });
-  await accept(owner, 'machines.access.grant.set', { ...machine.target, level: 'view', accessClass: 'full',
-    principal: { kind: 'account', accountId: accountIdOf(guest) } });
+  expect(await accept(owner, 'machines.access.grant.set', { ...machine.target, level: 'view', accessClass: 'full',
+    principal: { kind: 'account', accountId: accountIdOf(guest) } })).toMatchObject({ kind: 'saved' });
   if (mode === 'encrypted') expect(await accept(owner, 'machines.access.prepareKeys', machine.target)).toEqual({ kind: 'prepared' });
   const taskTitle = `Guest Task ${randomUUID()}`;
   const createGuestTaskSubject = async () => {
@@ -1060,8 +1060,8 @@ async function guestSchedules(label: string, mode: Mode = 'encrypted', accessCla
     : owner;
   const machine = await fixture.enrollDaemon(pairingOwner, { env: { ...runnerSignIns, ...FEATURES, HAPPIER_CLAUDE_PATH: agent.executablePath,
     ...(accessClass === 'restricted' ? { HAPPIER_LOG_LEVEL: 'debug' } : {}) } });
-  await accept(owner, 'machines.access.grant.set', { ...machine.target, level: 'view', accessClass,
-    principal: { kind: 'account', accountId: accountIdOf(guest) } });
+  expect(await accept(owner, 'machines.access.grant.set', { ...machine.target, level: 'view', accessClass,
+    principal: { kind: 'account', accountId: accountIdOf(guest) } })).toMatchObject({ kind: 'saved' });
   if (mode === 'encrypted') expect(await accept(owner, 'machines.access.prepareKeys', machine.target)).toEqual({ kind: 'prepared' });
   const { machineId } = machine.target;
   const onMachine = { executionRunTargetMachineId: machineId,
@@ -1654,8 +1654,8 @@ it("runs an encrypted guest's schedule with their own Agent and its saved key on
   const { owner, guest } = people.encrypted;
   const own = await createOwnAcpAgent(join(testDir, 'own-agent'));
   const machine = await fixture.enrollDaemon(owner, { env: FEATURES });
-  await accept(owner, 'machines.access.grant.set', { ...machine.target, level: 'view', accessClass: 'full',
-    principal: { kind: 'account', accountId: accountIdOf(guest) } });
+  expect(await accept(owner, 'machines.access.grant.set', { ...machine.target, level: 'view', accessClass: 'full',
+    principal: { kind: 'account', accountId: accountIdOf(guest) } })).toMatchObject({ kind: 'saved' });
   expect(await accept(owner, 'machines.access.prepareKeys', machine.target)).toEqual({ kind: 'prepared' });
   const { machineId } = machine.target;
   const project = { machineId, directory: machine.workspaceDir };
@@ -1736,7 +1736,7 @@ it("runs an encrypted guest's schedule with a shared Preset on its owner's Full 
   await addFriend(fixture.server.baseUrl, owner.credentials.token, accountIdOf(guest));
   await addFriend(fixture.server.baseUrl, guest.credentials.token, accountIdOf(owner));
   const principal = { kind: 'account', accountId: accountIdOf(guest) } as const;
-  await accept(owner, 'machines.access.grant.set', { ...machine.target, level: 'view', accessClass: 'full', principal });
+  expect(await accept(owner, 'machines.access.grant.set', { ...machine.target, level: 'view', accessClass: 'full', principal })).toMatchObject({ kind: 'saved' });
   expect(await accept(owner, 'machines.access.prepareKeys', machine.target)).toEqual({ kind: 'prepared' });
   await accept(owner, 'agents.acp.backends.upsert', backend('owner'));
   const profile = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: randomUUID(), name: 'Shared schedule Preset',
@@ -1799,7 +1799,7 @@ it("explains a withdrawn Preset when the recipient reopens a shared Workflow on 
   await addFriend(fixture.server.baseUrl, owner.credentials.token, accountIdOf(guest));
   await addFriend(fixture.server.baseUrl, guest.credentials.token, accountIdOf(owner));
   const principal = { kind: 'account', accountId: accountIdOf(guest) } as const;
-  await accept(computerOwner, 'machines.access.grant.set', { ...machine.target, level: 'view', accessClass: 'full', principal });
+  expect(await accept(computerOwner, 'machines.access.grant.set', { ...machine.target, level: 'view', accessClass: 'full', principal })).toMatchObject({ kind: 'saved' });
   expect(await accept(computerOwner, 'machines.access.prepareKeys', machine.target)).toEqual({ kind: 'prepared' });
 
   const profile = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: randomUUID(), name: 'Shared Workflow Preset',
@@ -2004,9 +2004,9 @@ it.each(accountCliGuestJourneys)('starts and reopens a Full guest Workflow and R
   const machine = await fixture.enrollDaemon(owner, { env: { ...FEATURES, HAPPIER_CLAUDE_PATH: fake.executablePath } });
   const { initGitRepo } = await import('../../src/testkit/uiE2e/gitRepoFixtures');
   await initGitRepo({ repoDir: machine.workspaceDir });
-  await accept(owner, 'machines.access.grant.set', {
+  expect(await accept(owner, 'machines.access.grant.set', {
     ...machine.target, level: 'view', accessClass: 'full', principal: { kind: 'account', accountId: accountIdOf(guest) },
-  });
+  })).toMatchObject({ kind: 'saved' });
   if (mode === 'encrypted') expect(await accept(owner, 'machines.access.prepareKeys', machine.target)).toEqual({ kind: 'prepared' });
   const { machineId } = machine.target;
   const onMachine = {
@@ -2086,9 +2086,9 @@ it('starts and reopens encrypted Reviews on a computer shared with Full access f
   });
   const machine = await fixture.enrollDaemon(owner, { env: { ...FEATURES, HAPPIER_CLAUDE_PATH: fake.executablePath } });
   await initGitRepo({ repoDir: machine.workspaceDir });
-  await accept(owner, 'machines.access.grant.set', {
+  expect(await accept(owner, 'machines.access.grant.set', {
     ...machine.target, level: 'view', accessClass: 'full', principal: { kind: 'account', accountId: accountIdOf(guest) },
-  });
+  })).toMatchObject({ kind: 'saved' });
   expect(await accept(owner, 'machines.access.prepareKeys', machine.target)).toEqual({ kind: 'prepared' });
   const { machineId } = machine.target;
   const placement = {

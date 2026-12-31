@@ -45,8 +45,8 @@ it("starts an encrypted guest's Workflow file on somebody else's computer once t
     initialOwnerAccountId: accountIdOf(owner), requestKey: randomUUID() }));
   await accept('teams.members.add', { v: 1, teamId: team.id, accountId: accountIdOf(guest), role: 'member', historyAccess: 'all_existing' });
   const machine = await fixture.enrollDaemon(owner, { env: FEATURES });
-  await accept('machines.access.grant.set', { ...machine.target, level: 'view', accessClass: 'full',
-    principal: { kind: 'account', accountId: accountIdOf(guest) } });
+  expect(await accept('machines.access.grant.set', { ...machine.target, level: 'view', accessClass: 'full',
+    principal: { kind: 'account', accountId: accountIdOf(guest) } })).toMatchObject({ kind: 'saved' });
   await accept('machines.access.prepareKeys', machine.target);
   const save = async (path: string, yaml: string) => {
     await mkdir(dirname(join(machine.workspaceDir, path)), { recursive: true });

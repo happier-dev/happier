@@ -290,7 +290,7 @@ it('a late Team joiner opens existing encrypted shares; departed members and out
   // Team preset visibility alone does not grant access to its controller's
   // retained resources. Share that existing authority through its real Action.
   expect(await owner.executeAsPerson('machines.access.grant.set', { ...machine.target,
-    principal: { kind: 'team', teamId }, level: 'admin' })).toMatchObject({ ok: true });
+    principal: { kind: 'team', teamId }, level: 'admin' })).toMatchObject({ ok: true, result: { kind: 'saved' } });
   const presetOwner = { kind: 'team' as const, teamId };
   const presetId = randomUUID();
   const censusResponse = await request(owner, '/v1/machines/presets/recipient-census', {

@@ -355,14 +355,14 @@ describe('AE.P02.F8-shared-consent', () => {
     // belongs to B and uses the invoking Session's Machine when B allows it.
     expect(await actor.executeAsPerson('machines.access.grant.set', { ...machine.target,
       principal: { kind: 'account', accountId: readAccountIdFromToken(author.credentials.token) }, level: 'admin' }))
-      .toMatchObject({ ok: true });
+      .toMatchObject({ ok: true, result: { kind: 'saved' } });
     const otherMachine = await fixture.enrollDaemon({ ...actor, name: 'actor-other-machine' },
       { env: { HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1' } });
     expect(otherMachine.target.machineId).not.toBe(machine.target.machineId);
     const otherSession = await fixture.assertKnownGoodSessionControl(actor, otherMachine);
     expect(await actor.executeAsPerson('machines.access.grant.set', { ...otherMachine.target,
       principal: { kind: 'account', accountId: readAccountIdFromToken(author.credentials.token) }, level: 'view' }))
-      .toMatchObject({ ok: true });
+      .toMatchObject({ ok: true, result: { kind: 'saved' } });
     // An encrypted author keeps only schedules on another person's computer, so their own holds these checks.
     const authorMachine = await fixture.enrollDaemon(author, { env: { HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1' } });
     const authorProject = { machineId: authorMachine.target.machineId, directory: authorMachine.workspaceDir };

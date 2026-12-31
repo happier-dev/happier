@@ -330,7 +330,7 @@ describe('AE.P03 profile-scoped After Deploy triggers', () => {
         principal: { kind: 'team', teamId },
         level: 'admin',
       });
-      expect(teamMachineGrant, JSON.stringify(teamMachineGrant)).toMatchObject({ ok: true });
+      expect(teamMachineGrant, JSON.stringify(teamMachineGrant)).toMatchObject({ ok: true, result: { kind: 'saved' } });
 
       const preparedDeployInput = await prepareAutomationsEverywhereDeployment({
         serverId: fixture!.serverId,

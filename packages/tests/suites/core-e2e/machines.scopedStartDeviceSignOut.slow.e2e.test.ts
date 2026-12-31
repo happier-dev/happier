@@ -97,7 +97,7 @@ it('accepts a scoped Session worker request after the device that started the Se
     workspaceDir: workspace.path,
     env: { HAPPIER_CLAUDE_PATH: vendor.executablePath },
   });
-  await accept(
+  expect(await accept(
     owner.executeAsPerson('machines.access.grant.set', {
       ...machine.target,
       principal: { kind: 'account', accountId: accountIdOf(member) },
@@ -105,7 +105,7 @@ it('accepts a scoped Session worker request after the device that started the Se
       accessClass: 'full',
     }),
     'Full share',
-  );
+  )).toMatchObject({ kind: 'saved' });
   await accept(
     owner.executeAsPerson('machines.access.prepareKeys', machine.target),
     'Machine key delivery',

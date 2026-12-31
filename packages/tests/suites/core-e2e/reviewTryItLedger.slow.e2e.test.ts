@@ -419,9 +419,9 @@ it.each(['plain', 'e2ee'] as const)('keeps Ledger checks, recording and finding 
     });
   }
   await owner.withPersonActionClient(async execute => {
-    requireResult(await execute('machines.access.grant.set', {
+    expect(requireResult(await execute('machines.access.grant.set', {
       ...machine.target, principal: { kind: 'account', accountId: guestId }, level: 'view', accessClass: 'full',
-    }), 'grant access to the installed Account’s Machine');
+    }), 'grant access to the installed Account’s Machine')).toMatchObject({ kind: 'saved' });
     if (encryptionMode === 'e2ee') expect(requireResult(await execute('machines.access.prepareKeys', machine.target),
       'prepare Machine keys for the requester')).toEqual({ kind: 'prepared' });
   });

@@ -100,9 +100,9 @@ it.each(['plain', 'e2ee'] as const)('uses the guest’s own Providers in a share
     }));
   }
   const machine = await fixture.enrollDaemon(owner, { workspaceDir: testDir, env: { PI_CODING_AGENT_DIR: machineHome } });
-  await settle(owner.executeAsPerson('machines.access.grant.set', {
+  expect(await settle(owner.executeAsPerson('machines.access.grant.set', {
     ...machine.target, level: 'view', accessClass: 'full', principal: { kind: 'account', accountId: guestId },
-  }));
+  }))).toMatchObject({ kind: 'saved' });
   if (mode === 'e2ee') await settle(owner.executeAsPerson('machines.access.prepareKeys', machine.target));
   const cli = await guest.actionsFromAccountCli();
 

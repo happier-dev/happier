@@ -53,9 +53,9 @@ it('finds Project peers as a guest, asks one, and lists the same peers after reo
   const env = { HAPPIER_CLAUDE_PATH: vendor.executablePath };
   const first = await home.enrollDaemon(installed, { env });
   const second = await home.enrollDaemon(requester, { env });
-  await accept(installed.executeAsPerson, 'machines.access.grant.set', {
+  expect(await accept(installed.executeAsPerson, 'machines.access.grant.set', {
     ...first.target, level: 'view', accessClass: 'full', principal: { kind: 'account', accountId: accountId(requester) },
-  });
+  })).toMatchObject({ kind: 'saved' });
 
   const linked = join(checkoutRoot.path, 'linked');
   const clone = join(checkoutRoot.path, 'clone');

@@ -60,7 +60,7 @@ it.each(['plain', 'e2ee'] as const)("shows a %s guest their own Direct Session o
   const machine = await fixture.enrollDaemon(owner, { env: { CODEX_HOME: join(agentDir, 'codex'), HAPPIER_CODEX_APP_SERVER_BIN: script,
     HAPPIER_CODEX_PATH: script, HAPPIER_CODEX_APP_SERVER_RPC_TIMEOUT_MS: '60000' } });
   const access = { ...machine.target, principal: { kind: 'account', accountId: accountIdOf(guest) } };
-  await accept(owner, 'machines.access.grant.set', { ...access, level: 'view', accessClass: 'full' });
+  expect(await accept(owner, 'machines.access.grant.set', { ...access, level: 'view', accessClass: 'full' })).toMatchObject({ kind: 'saved' });
   // An encrypted guest's Agent signs in with the guest's own key.
   if (!plain) await accept(owner, 'machines.access.prepareKeys', machine.target);
   const ownKey = plain ? {} : await selectOwnAgentKey(guest, `${SYNTHETIC_CREDENTIAL_MARKER}guest-${randomUUID()}`, 'OPENAI_API_KEY');
@@ -146,7 +146,7 @@ it('shows a guest a slow answer on the open page, with the work and Stop before 
   const team = TeamSummaryV1Schema.parse(await accept(owner, 'teams.create', { v: 1, name: 'Shared computer',
     initialOwnerAccountId: accountIdOf(owner), requestKey: randomUUID() }));
   await accept(owner, 'teams.members.add', { v: 1, teamId: team.id, accountId: accountIdOf(guest), role: 'member', historyAccess: 'all_existing' });
-  await accept(owner, 'machines.access.grant.set', { ...machine.target, principal: { kind: 'account', accountId: accountIdOf(guest) },
-    level: 'view', accessClass: 'full' });
+  expect(await accept(owner, 'machines.access.grant.set', { ...machine.target, principal: { kind: 'account', accountId: accountIdOf(guest) },
+    level: 'view', accessClass: 'full' })).toMatchObject({ kind: 'saved' });
   await expectSlowAnswerOnOpenPage(guest, machine);
 }, 900_000);

@@ -102,8 +102,8 @@ async function exerciseGuestProvider(mode: 'plain' | 'encrypted', journey: 'star
     accountId: accountIdOf(person), role: 'member', historyAccess: 'all_existing' }), 'Team join');
   const machine = await fixture.enrollDaemon(owner, { workspaceDir: workspace.path, preserveRuntimeOnRestart: plain, env: { HAPPIER_CLAUDE_PATH: vendor.executablePath } });
   const { machineId } = machine.target;
-  await settle(owner.executeAsPerson('machines.access.grant.set', { ...machine.target,
-    principal: { kind: 'account', accountId: accountIdOf(guest) }, level: 'view', accessClass: 'full' }), 'Full share');
+  expect(await settle(owner.executeAsPerson('machines.access.grant.set', { ...machine.target,
+    principal: { kind: 'account', accountId: accountIdOf(guest) }, level: 'view', accessClass: 'full' }), 'Full share')).toMatchObject({ kind: 'saved' });
   if (!plain) await settle(owner.executeAsPerson('machines.access.prepareKeys', machine.target), 'Machine key delivery');
   expect(MachineAccessGrantsListResponseV1Schema.parse(await settle(guest.executeAsPerson('machines.access.grants.list',
     { ...machine.target, includeAccessClass: true }), 'Guest access')).access).toMatchObject({ accessState: 'ready', effectiveAccessClass: 'full' });

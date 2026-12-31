@@ -165,7 +165,7 @@ it('journey 1 exact replica commits All files through real Home', async () => {
       principal: { kind: 'account', accountId: memberId },
       level: 'admin' } satisfies MachineAccessGrantSetInputV1;
     const grant = await owner.executeAsPerson('machines.access.grant.set', grantInput);
-    expect(grant.ok, `Manage grant code=${grant.ok ? 'none' : grant.errorCode}`).toBe(true);
+    expect(grant).toMatchObject({ ok: true, result: { kind: 'saved' } });
     expect(await owner.executeAsPerson('machines.access.prepareKeys', source.target))
       .toMatchObject({ ok: true, result: { kind: 'prepared' } });
     await member.withPersonActionClient(async executePersonAction => {

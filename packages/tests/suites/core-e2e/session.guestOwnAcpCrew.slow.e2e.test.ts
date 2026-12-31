@@ -68,9 +68,9 @@ it("runs an encrypted guest's Crew with their own Agents and saved secret on a s
     v: 1, teamId: team.id, accountId: guestId, role: 'member', historyAccess: 'all_existing',
   }), 'add the guest');
   const machine = await fixture.enrollDaemon(owner);
-  succeeded(await owner.executeAsPerson('machines.access.grant.set', {
+  expect(succeeded(await owner.executeAsPerson('machines.access.grant.set', {
     ...machine.target, level: 'view', accessClass: 'full', principal: { kind: 'account', accountId: guestId },
-  }), 'share the computer');
+  }), 'share the computer')).toMatchObject({ kind: 'saved' });
   succeeded(await owner.executeAsPerson('machines.access.prepareKeys', machine.target), 'prepare the Machine access keys');
 
   const targetFor = (definitionId: string) => ({
