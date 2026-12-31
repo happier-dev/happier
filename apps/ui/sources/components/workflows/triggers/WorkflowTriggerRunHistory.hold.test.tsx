@@ -762,10 +762,23 @@ it.each([
   await waitForHomeGovernance(() => expect(screen.findByTestId(observation)).toBeNull());
 });
 
-it('shows which Machine must return and when its webhook grant expires', async () => {
-  const { createWorkflowAutomationDetailFixture, createWorkflowAutomationTriggerDetailFixture, selectWorkflowAutomationListFixture } =
+it('shows which Machine must return and opens it on the addressed Home', async () => {
+  const { createWorkflowAutomationDetailFixture, createWorkflowAutomationTriggerDetailFixture } =
     await import('@/dev/testkit/harness/workflowAutomationHttpBoundary');
-  const { createAutomationDefinitionSummary } = await import('@/sync/domains/automations/automationDefinitionProjection');
+  const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+  const { machinePageHref } = await import('@/components/machines/page/machinePageHref');
+  const watcherHomeId = await home.addHome({ name: 'Webhook Home', serverUrl: 'https://trigger-webhook.test',
+    accountId: 'account-b', active: false, currentAccount: true });
+  const account = await captureLazyActionAccountContext(watcherHomeId);
+  onTestFinished(() => account.dispose());
+  home.answer(watcherHomeId, '/v1/account/encryption/currentness', {
+    body: createPlainAccountEncryptionCurrentnessFixture(),
+  });
+  home.answer(watcherHomeId, route, {
+    body: { runs: [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {}, triggerDispositions: [] },
+  });
+  home.answer(watcherHomeId, '/v1/account/entity-rows/mcp', { body: { status: 'present', revision: 1,
+    content: { t: 'plain', v: { v: 1, servers: [], bindings: [] } } } });
   const { createMachineFixture, createMachineMetadataFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
   const { buildMcpEventContributionLocalId, SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } = await import('@happier-dev/protocol/mcp/protocol2026V1');
   const eventRef = { pluginId: SEP3415_MCP_EVENTS_PLUGIN_ID_V1, localId: buildMcpEventContributionLocalId('shop', 'orders.created') };
@@ -783,21 +796,25 @@ it('shows which Machine must return and when its webhook grant expires', async (
     webhookRenewalWarning: 'mcp_webhook_subscription_expiring_machine_required' as const,
     webhookSubscriptionExpiresAt: expiry,
   }] };
-  const page = selectWorkflowAutomationListFixture([fixture], {});
-  home.answer(serverId, '/v3/automations', { body: page });
+  home.answer(watcherHomeId, '/v3/automations/hourly', { body: fixture });
   storage.getState().applyMachines([
     createMachineFixture({ id: target.machineId, active: false, metadata: createMachineMetadataFixture({ displayName: 'Shop computer' }) }),
     createMachineFixture({ id: 'other-machine', metadata: createMachineMetadataFixture({ displayName: 'Other computer' }) }),
-  ], true, { sourceServerId: serverId, sourceAccountId: 'account-a' });
-  storage.getState().applyAutomations(page.automations.map(createAutomationDefinitionSummary), null);
+  ], true, { sourceServerId: watcherHomeId, sourceAccountId: 'account-b' });
 
-  const screen = await renderScreen(<WorkflowTriggerRunHistory automationId="hourly" triggerId={triggerId} />);
-  await waitForHomeGovernance(() => expect(screen.findByTestId('session-work-trigger-history:hourly-observation')).not.toBeNull());
+  const screen = await renderScreen(<WorkflowTriggerRunHistory automationId="hourly" triggerId={triggerId}
+    accountLifetime={account.accountLifetime} />);
+  const warningId = 'session-work-trigger-history:hourly-observation';
+  await waitForHomeGovernance(() => expect(screen.findByTestId(warningId)).not.toBeNull());
   const warning = screen.getTextContent();
   expect(warning).toContain(t('automations.detail.event.webhookRenewalMachineNeeded'));
   expect(warning).toContain(t('connect.expiresAtLabel'));
   expect(warning).toContain('Shop computer');
   expect(warning).not.toContain('Other computer');
+  expect(getActiveServerSnapshot().serverId).toBe(serverId);
+  await screen.pressByTestIdAsync(`${warningId}-action`);
+  expect(routerPush).toHaveBeenCalledExactlyOnceWith(
+    machinePageHref({ door: 'rail', target: { machineId: target.machineId, serverId: watcherHomeId } }));
 });
 
 it('keeps Test with sample through the first unmatched Folder arrival until a Run exists', async () => {

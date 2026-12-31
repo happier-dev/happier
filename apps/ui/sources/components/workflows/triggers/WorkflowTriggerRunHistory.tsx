@@ -4,6 +4,7 @@ import { Pressable, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { MACHINE_RESTRICTED_TRIGGER_REASON_V1, type AutomationTriggerDispositionEntryV1 } from '@happier-dev/protocol/automations/automationTriggerDispositionV1';
 import type { AutomationEventAdmitUnresolvedStatusV1 } from '@happier-dev/protocol/automations/automationEventAdmitStatusV1';
+import { AUTOMATION_SOURCE_STATUS_CHANGE_ENTITY_ID } from '@happier-dev/protocol/changes';
 import { findWorkflowBlock } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import type { WorkflowRunGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
@@ -29,6 +30,7 @@ import { AutomationHistoryGapRecoveryAction } from '@/components/automations/scr
 import { useActiveServerAccountScope, useAutomation, useMachineDisplayNamesById } from '@/sync/domains/state/storage';
 import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { sync } from '@/sync/sync';
+import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { formatMoment } from '@/utils/datetime/formatMoment';
 import { formatAutomationSourceStatusCode, formatAutomationTriggerObservationWarning } from '@/components/automations/list/automationListFormatting';
@@ -692,12 +694,32 @@ export const WorkflowTriggerRunHistoryContent = React.memo(function WorkflowTrig
     }, [props.automationId]);
     React.useEffect(() => {
         if (!addressedEventLifetime?.isCurrent()) return;
-        const controller = new AbortController();
-        void readAddressedDefinition(addressedEventLifetime, controller.signal).catch(() => {
-            // The addressed History can still show its Runs if the definition cannot be read.
-        });
-        return () => controller.abort();
-    }, [addressedEventLifetime, readAddressedDefinition]);
+        let controller: AbortController | undefined;
+        const refresh = () => {
+            if (!addressedEventLifetime.isCurrent()) return;
+            controller?.abort();
+            controller = new AbortController();
+            void readAddressedDefinition(addressedEventLifetime, controller.signal).catch(() => {
+                // The addressed History can still show its Runs if the definition cannot be read.
+            });
+        };
+        const release = subscribeHomeAccountChange(event => {
+            if (event.changeKinds?.includes('automation') === false) return;
+            if (event.entityIds?.length && !event.entityIds.some(id =>
+                id === props.automationId || id === AUTOMATION_SOURCE_STATUS_CHANGE_ENTITY_ID)) return;
+            refresh();
+        }, { serverIds: [addressedEventLifetime.scope.serverId] });
+        const stop = () => {
+            release();
+            controller?.abort();
+        };
+        const retirement = addressedEventLifetime.onRetire(stop);
+        refresh();
+        return () => {
+            retirement.dispose();
+            stop();
+        };
+    }, [addressedEventLifetime, props.automationId, readAddressedDefinition]);
     // The one definition this History speaks about: its warning, its sample check and Catch up all read it.
     const automation = addressedLifetime
         ? (addressedDefinition && addressedDefinition.lifetime === addressedEventLifetime && addressedDefinition.definition.id === props.automationId
@@ -721,6 +743,7 @@ export const WorkflowTriggerRunHistoryContent = React.memo(function WorkflowTrig
     const observingMachineId = observation?.kind === 'checkpointedPull' || observation?.kind === 'socket'
         ? observation.watcher?.machineId
         : undefined;
+    const sourceMachineId = renewalMachineId ?? observingMachineId;
     const isMcpEvent = eventTrigger?.eventRef.pluginId === SEP3415_MCP_EVENTS_PLUGIN_ID_V1;
     const observingMachine = useMachinePresenceSummary(sourceHomeId,
         eventTrigger?.enabled && automation?.enabled ? observingMachineId : null, read.accountLifetime ?? props.accountLifetime);
@@ -798,14 +821,14 @@ export const WorkflowTriggerRunHistoryContent = React.memo(function WorkflowTrig
             tone="warning" reason={observationWarning} action={offersMcpSettings && mcpSource && otherMcpHomeId ? {
                 label: t('capabilities.notice.openMcp'),
                 onPress: () => { if (isCurrentRoute()) router.push(mcpServerRoute(mcpSource.serverId, { homeId: otherMcpHomeId }) as never); },
-            } : offersMcpSettings && mcpSettingsAvailable && mcpSource !== undefined ? {
+            } : offersMcpSettings && mcpSettingsAvailable && mcpSource !== undefined && (mcpSource !== null || !renewalMachineId) ? {
                 label: t('capabilities.notice.openMcp'),
                 onPress: () => { if (isCurrentRoute()) router.push((mcpSource ? mcpServerRoute(mcpSource.serverId) : MCP_COLLECTION_ROUTE) as never); },
-            } : observingMachineId && sourceHomeId ? {
+            } : sourceMachineId && sourceHomeId ? {
                 label: t('workflows.triggers.activity.history.openSourceMachine'),
                 onPress: () => {
                     if (isCurrentRoute()) router.push(machinePageHref({ door: 'rail',
-                        target: { machineId: observingMachineId, serverId: sourceHomeId } }) as never);
+                        target: { machineId: sourceMachineId, serverId: sourceHomeId } }) as never);
                 },
             } : undefined} /> : null}
         {props.pause}
