@@ -1,6 +1,6 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { AgentQuestionAnswerRefusalV1Schema, readAgentQuestionAnswerRefusalV1 } from '../sessions/permissions/questionV1.js';
+import { AgentQuestionAnswerRefusalV1Schema, readAgentQuestionAnswerRefusalV1, SessionQuestionKindV1Schema } from '../sessions/permissions/questionV1.js';
 import { type ApprovalProfileActionRowV1, type ApprovalProfileV1 } from './approvalProfileActionRowV1.js';
 export { ApprovalProfileV1Schema, type ApprovalProfileV1, ApprovalProfileActionRowV1Schema, ApprovalProfileSessionAttentionBoundsV1Schema,
   type ApprovalProfileActionRowV1, type ApprovalProfileSessionAttentionBoundsV1 } from './approvalProfileActionRowV1.js';
@@ -188,7 +188,7 @@ export function workflowApprovalProfileReachesStepV1(
 export type ApprovalProfileSessionAttentionActionIdV1 = 'session.permission.respond' | 'session.user_action.answer';
 
 export const ApprovalProfileSessionAttentionDecisionV1Schema = lazyZodSchema(() => z.discriminatedUnion('allowed', [
-  z.strictObject({ allowed: z.literal(true) }),
+  z.strictObject({ allowed: z.literal(true), questionKind: z.optional(SessionQuestionKindV1Schema) }),
   z.strictObject({
     allowed: z.literal(false),
     reason: z.union([AgentQuestionAnswerRefusalV1Schema, z.enum([

@@ -967,16 +967,20 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
     ) {
       effectiveRequiredByPolicy = true;
     } else {
-      const decision = triggeringQuestionDecision ?? evaluateApprovalProfileSessionAttentionAutoDecisionV1({
-        profile: boundProfile,
-        actionId: sessionAttentionActionId,
-        attentionKind,
-        safety: effectiveSafety,
-        ...(args.context?.sessionAttentionProjectId !== undefined
-          ? { projectId: args.context.sessionAttentionProjectId }
-          : {}),
-      });
-      // The status check admits a safe answer, including when a Workflow edits its later Action input.
+      const decision = triggeringQuestionDecision?.allowed === false ? triggeringQuestionDecision
+        : evaluateApprovalProfileSessionAttentionAutoDecisionV1({
+          profile: boundProfile,
+          actionId: sessionAttentionActionId,
+          attentionKind,
+          safety: effectiveSafety,
+          ...(args.context?.sessionAttentionProjectId !== undefined
+            ? { projectId: args.context.sessionAttentionProjectId }
+            : {}),
+          ...(triggeringQuestionDecision?.questionKind !== undefined
+            ? { question: { kind: 'user_action', questionKind: triggeringQuestionDecision.questionKind, questionV1: { lasting: false } } }
+            : {}),
+        });
+      // The scout only classifies safe answers. First admission uses the bound answer profile.
       if (!decision.allowed || (triggeringQuestionDecision && effectiveSafety !== 'safe')) {
         effectiveRequiredByPolicy = true;
       } else if (!credentialRequiresApproval && !args.context?.approvalProfileTeamOrGroupDerived && !isExternalRestricted

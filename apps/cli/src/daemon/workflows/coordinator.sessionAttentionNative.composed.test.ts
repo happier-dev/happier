@@ -419,6 +419,31 @@ describe('D3 native request producer → Workflow → registered permission owne
       } finally { await native.close(); }
     });
 
+  it('uses the narrowed scope of the same profile when first submitting a classified answer', async () => {
+    const native = await createPendingNativeRequest('user_action', mode, { kind: 'wording' }, undefined, 'shop');
+    try {
+      const profile = (projectId: string) => ApprovalProfileV1Schema.parse({
+        id: 'answer-profile', name: 'Answer', actions: {
+          'session.user_action.answer': {
+            sessionAttention: { allowedAttentionKinds: ['decision'], allowedQuestionKinds: ['wording'], allowedProjectIds: [projectId] },
+          },
+        },
+      });
+      const savedProfiles = [profile('shop')];
+      const definition = { ...questionDefinition, defaults: { ...questionDefinition.defaults, approvalProfileId: 'answer-profile' } };
+      const classifier = createClassifierTransport('answer', 'Revised wording', savedProfiles);
+      const workflow = createCoordinator(native, async args => {
+        const result = await classifier.executeStep(args);
+        savedProfiles[0] = profile('studio');
+        return result;
+      }, false, true, undefined, undefined, savedProfiles);
+
+      await expect(workflow.run(definition)).resolves.toMatchObject({ state: 'paused', reason: 'approval_required' });
+      expect(classifier.started).toHaveBeenCalledOnce();
+      expect(native.session.getAgentStateSnapshot()?.requests?.['native-request']).toBeDefined();
+    } finally { await native.close(); }
+  });
+
   it.each([
     { name: 'answers when two linked answer steps share one profile', kinds: ['wording'], shared: true, gate: true, answered: true },
     { name: 'keeps the question with the person when two linked answer steps differ and nothing reads the refusal',

@@ -108,7 +108,12 @@ export async function dispatchSessionWork(
             profile, actionId: SESSION_USER_ACTION_ANSWER_ACTION_ID_V1,
             attentionKind: evidence.attentionKind, safety: 'safe', projectId: ctx.sessionAttentionProjectId, question,
           }) : { allowed: false, reason: 'no_triggering_question' };
-          return completeActionResult({ ...status, triggeringQuestionDecision: decision });
+          return completeActionResult({
+            ...status,
+            triggeringQuestionDecision: decision.allowed && question.questionKind !== undefined
+              ? { ...decision, questionKind: question.questionKind }
+              : decision,
+          });
         }
 
         if (actionId === 'session.work_state.get') {
