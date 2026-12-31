@@ -19,6 +19,7 @@ import { admitReviewRequestedReviewersInTx, reviewRequestedReviewerAdmissionOrde
 import { publishReviewChangeInTx } from './comments/store';
 import { isPrismaUniqueConstraintError, prismaRuntime } from '@/storage/prisma';
 import { storageSql } from '@/storage/storageSql';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
 type HumanRows = Readonly<{
     requests: readonly ReviewRequestedReviewerV1[];
@@ -422,25 +423,28 @@ export async function submitAdmittedReviewVerdictInTx(tx: Tx, input: Readonly<{
     const counts = await readAdmittedReviewCountsInTx(tx, [input.request.reviewId]);
     const previous = verdictRows.find(row => row.roundOrdinal === input.request.roundOrdinal && row.accountId === input.actorAccountId);
     const revision = previous?.revision ?? 0;
-    if (input.request.expectedRevision !== undefined && input.request.expectedRevision !== revision) throw Object.assign(new Error('review_verdict_revision_mismatch'), { code: 'review_verdict_revision_mismatch' });
-    const content = input.request.content;
+    const { content, expectedRevision, verdict } = input.request;
+    // An exact retry is tied to the revision that produced this saved verdict.
+    const exactReplay = previous !== undefined && expectedRevision === revision - 1
+        && previous.verdict === verdict && sameStrictJsonValue(previous.content, content ?? null);
+    if (expectedRevision !== undefined && expectedRevision !== revision && !exactReplay) throw Object.assign(new Error('review_verdict_revision_mismatch'), { code: 'review_verdict_revision_mismatch' });
     if (content && (content.t === 'encrypted' ? 'e2ee' : 'plain') !== input.access.encryptionMode) throw Object.assign(new Error('review_verdict_encryption_mode_mismatch'), { code: 'review_verdict_encryption_mode_mismatch' });
     if (content?.t === 'plain') {
         const opened = ReviewVerdictContentV1Schema.safeParse(content.v);
         if (!opened.success || opened.data.reviewId !== input.request.reviewId || opened.data.roundOrdinal !== input.request.roundOrdinal
-            || opened.data.accountId !== input.actorAccountId || opened.data.revision !== revision + 1) {
+            || opened.data.accountId !== input.actorAccountId || opened.data.revision !== (exactReplay ? revision : revision + 1)) {
             throw Object.assign(new Error('review_verdict_content_mismatch'), { code: 'review_verdict_content_mismatch' });
         }
     }
-    const added = isRequested ? [] : await admitReviewRequestedReviewersInTx(tx, { reviewId: input.request.reviewId,
+    const added = isRequested || exactReplay ? [] : await admitReviewRequestedReviewersInTx(tx, { reviewId: input.request.reviewId,
         roundOrdinal: input.request.roundOrdinal, reviewers: [{ principal: { kind: 'account', accountId: input.actorAccountId }, required: false }] });
     let nextVerdictRows = verdictRows;
     // An identical prose-free retry preserves the existing prose and its revision binding.
     // A different verdict without prose replaces it; old ciphertext cannot bind to the new revision.
-    const verdictChanged = previous?.verdict !== input.request.verdict || content !== undefined;
+    const verdictChanged = !exactReplay && (previous?.verdict !== verdict || content !== undefined);
     if (verdictChanged) {
         const key = { reviewId: input.request.reviewId, roundOrdinal: input.request.roundOrdinal, accountId: input.actorAccountId };
-        const next = { verdict: input.request.verdict, revision: revision + 1 };
+        const next = { verdict, revision: revision + 1 };
         // Another write since the read above: the replay reads it, and the revision check there answers.
         const changed = () => new TransactionReplayRequiredError('review-verdict-changed');
         let saved = previous;

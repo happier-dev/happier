@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { buildDiscussionMutationRequestBodyV1, DiscussionCreateResponseV1Schema, DiscussionPostResponseV1Schema, DISCUSSION_HTTP_PATHS_V1 } from '@happier-dev/protocol/discussions/api';
+import { buildDiscussionMutationRequestBodyV1, DiscussionCreateResponseV1Schema, DiscussionMessagesResponseV1Schema, DiscussionPostResponseV1Schema, DISCUSSION_HTTP_PATHS_V1 } from '@happier-dev/protocol/discussions/api';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/artifactStoredContent';
@@ -14,7 +14,7 @@ import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { kvRoutes } from '@/app/api/routes/kv/kvRoutes';
 import { taskRoutes } from '@/app/api/routes/todos/taskRoutes';
 import { executeInternalTaskAction } from '@happier-dev/protocol/todos/todoActionOperationsV1';
-import { createTodoItemV1, type TodoItemV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
+import { createTodoItemV1, readTodoResponsibleAccountIdV1, type TodoItemV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { admitTeamMemberInTx } from '@/app/teams/memberships/membershipService';
 import { deleteTaskResource } from '@/app/todos/taskResourceService';
@@ -106,9 +106,10 @@ describe('Task Discussion first comment', () => {
         await db.account.update({ where: { id: owner.id }, data: { name: 'Task owner' } });
         await db.account.update({ where: { id: reader.id }, data: { name: 'Task reader' } });
         const taskId = crypto.randomUUID();
+        const todo = createTodoItemV1({ id: taskId, title: 'Reviewed Task', owner: reader.id }, 1);
         const task = await db.userKVStore.create({ data: { accountId: owner.id, key: `todo.${taskId}`,
             value: new TextEncoder().encode(JSON.stringify(mode === 'plain'
-                ? { t: 'plain', v: createTodoItemV1({ id: taskId, title: 'Reviewed Task' }, 1) }
+                ? { t: 'plain', v: todo }
                 : { t: 'encrypted', k: 'task', c: 'opaque-task' })) } });
         const taskKey = mode === 'e2ee' ? tweetnacl.randomBytes(32) : undefined;
         const grant = async (accountId: string, accessLevel: 'edit' | 'view') => {
@@ -123,7 +124,7 @@ describe('Task Discussion first comment', () => {
         await grant(editor.id, 'edit');
         const anchor = { kind: 'task' as const, entry: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(taskId, owner.id) } };
         const evidence = () => ({ kind: 'e2eeTag' as const, tag: createHash('sha256').update(crypto.randomUUID()).digest('base64url') });
-        const body = mode === 'plain' ? requestFor(anchor) : buildDiscussionMutationRequestBodyV1({
+        const body = mode === 'plain' ? requestFor(anchor, readTodoResponsibleAccountIdV1(todo)) : buildDiscussionMutationRequestBodyV1({
             kind: 'create', creationLocalId: crypto.randomUUID(), anchor,
             titleContent: { t: 'encrypted', c: 'opaque-title' },
             taskKey: { wrappedDiscussionKey: encodeBase64(tweetnacl.randomBytes(72)) },
@@ -183,6 +184,20 @@ describe('Task Discussion first comment', () => {
             expect(result.discussion.id).toBe(discussion.id);
             expect(result.firstMessage.id).toBe(firstMessage.id);
             expect(await db.discussionMessage.count({ where: { discussionId: discussion.id } })).toBe(1);
+            if (mode === 'plain') {
+                const readerHeaders = { 'x-test-user-id': reader.id };
+                const refused = await app.inject({ method: 'POST', url: DISCUSSION_HTTP_PATHS_V1.collection,
+                    headers: readerHeaders, payload: { ...body, firstMessage: { ...body.firstMessage, reviewedAudience: current.reviewedAudience } } });
+                expect(refused.json()).toEqual({ error: 'discussion_publication_read_only' });
+                const received = await app.inject({ method: 'GET', headers: readerHeaders,
+                    url: DISCUSSION_HTTP_PATHS_V1.messages.replace(':discussionId', discussion.id) });
+                expect(received.statusCode, received.body).toBe(200);
+                expect(DiscussionMessagesResponseV1Schema.parse(received.json())).toMatchObject({
+                    messageSeq: 1,
+                    messages: [{ id: firstMessage.id, authorAccountId: editor.id,
+                        mentionedAccountIds: [reader.id], content: body.firstMessage.content }],
+                });
+            }
 
             const localId = crypto.randomUUID();
             const authoredContent = { v: 1 as const, parts: [{ t: 'text' as const, text: 'Follow-up comment' }] };

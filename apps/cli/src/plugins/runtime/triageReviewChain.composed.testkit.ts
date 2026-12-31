@@ -80,6 +80,9 @@ import { buildGithubEntryLocator } from '../../../../../packages/plugins/scm-git
 import { toTriageLocator } from '../../../../../packages/plugins/scm-github/src/triage/mapping/protocol';
 import {
   GITHUB_FIXTURE_OWNER,
+  GITHUB_FIXTURE_OTHER_REPOSITORY,
+  GITHUB_FIXTURE_OTHER_REPOSITORY_ID,
+  GITHUB_OTHER_REPOSITORY_RESPONSE,
   GITHUB_FIXTURE_REPOSITORY,
   GITHUB_FIXTURE_REPOSITORY_ID,
   GITHUB_AUTHENTICATED_USER_RESPONSE,
@@ -87,6 +90,8 @@ import {
   GITHUB_REPOSITORY_RESPONSE,
   githubChangedFile,
 } from '../../../../../packages/plugins/scm-github/src/triage/__fixtures__/githubResponses';
+
+export const TRIAGE_CHAIN_PULL_REQUEST_NUMBER = 42;
 
 type RuntimeOptions = NonNullable<
   Parameters<
@@ -340,9 +345,12 @@ export async function createTriageGithubChainSource(
     },
   );
   const http = await nativeHttp.loadUndici();
-  const githubRequests: string[] = [];
+  const githubWrites: string[] = [];
   const pullRequest = {
     ...GITHUB_PULL_REQUEST_RESPONSE,
+    number: TRIAGE_CHAIN_PULL_REQUEST_NUMBER,
+    url: `https://api.github.com/repos/${GITHUB_FIXTURE_OWNER}/${GITHUB_FIXTURE_REPOSITORY}/pulls/${TRIAGE_CHAIN_PULL_REQUEST_NUMBER}`,
+    html_url: `https://github.com/${GITHUB_FIXTURE_OWNER}/${GITHUB_FIXTURE_REPOSITORY}/pull/${TRIAGE_CHAIN_PULL_REQUEST_NUMBER}`,
     head: {
       ...GITHUB_PULL_REQUEST_RESPONSE.head,
       sha: options.headSha,
@@ -354,6 +362,24 @@ export async function createTriageGithubChainSource(
     base: { ...GITHUB_PULL_REQUEST_RESPONSE.base, sha: options.baseSha },
     changed_files: 1,
   };
+  const makeDecoy = (name: string, repositoryId: string, number: number, id: number, head: string) => {
+    const repo = name === GITHUB_FIXTURE_REPOSITORY ? GITHUB_REPOSITORY_RESPONSE : GITHUB_OTHER_REPOSITORY_RESPONSE;
+    return {
+      name, repositoryId, response: {
+        ...pullRequest, id, number, title: `Other comparison in ${name} #${number}`,
+        node_id: `PR_decoy_${id}`, updated_at: '2026-08-13T21:30:00Z',
+        url: `https://api.github.com/repos/${GITHUB_FIXTURE_OWNER}/${name}/pulls/${number}`,
+        html_url: `https://github.com/${GITHUB_FIXTURE_OWNER}/${name}/pull/${number}`,
+        head: { ...pullRequest.head, repo, sha: head },
+        base: { ...pullRequest.base, repo },
+      },
+    };
+  };
+  const decoys = [
+    makeDecoy(GITHUB_FIXTURE_REPOSITORY, GITHUB_FIXTURE_REPOSITORY_ID, 43, pullRequest.id + 1, 'a'.repeat(40)),
+    makeDecoy(GITHUB_FIXTURE_OTHER_REPOSITORY, GITHUB_FIXTURE_OTHER_REPOSITORY_ID, pullRequest.number, pullRequest.id + 2, 'b'.repeat(40)),
+  ];
+  const entries = [{ name: GITHUB_FIXTURE_REPOSITORY, repositoryId: GITHUB_FIXTURE_REPOSITORY_ID, response: pullRequest }, ...decoys];
   const readChangedFiles = () => {
     const patch = options.readPullRequestPatch(pullRequest.head.sha);
     return [{
@@ -372,13 +398,19 @@ export async function createTriageGithubChainSource(
         typeof input === 'object' && 'url' in input ? input.url : String(input),
       );
       if (url.hostname !== 'api.github.com') return http.fetch(input, init);
-      githubRequests.push(url.pathname);
+      const method = init?.method ?? (typeof input === 'object' && 'method' in input ? input.method : 'GET');
+      if (method !== 'GET' && url.pathname !== '/graphql') githubWrites.push(`${method} ${url.pathname}`);
       if (
         url.pathname === `/repositories/${GITHUB_FIXTURE_REPOSITORY_ID}` ||
         url.pathname ===
           `/repos/${GITHUB_FIXTURE_OWNER}/${GITHUB_FIXTURE_REPOSITORY}`
       )
         return http.Response.json(GITHUB_REPOSITORY_RESPONSE);
+      if (
+        url.pathname === `/repositories/${GITHUB_FIXTURE_OTHER_REPOSITORY_ID}` ||
+        url.pathname === `/repos/${GITHUB_FIXTURE_OWNER}/${GITHUB_FIXTURE_OTHER_REPOSITORY}`
+      )
+        return http.Response.json(GITHUB_OTHER_REPOSITORY_RESPONSE);
       if (url.pathname === '/user')
         return http.Response.json(GITHUB_AUTHENTICATED_USER_RESPONSE);
       if (url.pathname === '/search/users')
@@ -390,29 +422,30 @@ export async function createTriageGithubChainSource(
         `${githubRepositoryApiPath(GITHUB_FIXTURE_REPOSITORY_ID)}/issues/comments`
       )
         return http.Response.json([]);
-      if (
-        url.pathname ===
-        `${githubRepositoryApiPath(GITHUB_FIXTURE_REPOSITORY_ID)}/issues/${pullRequest.number}`
-      )
-        return http.Response.json({ ...pullRequest, pull_request: {} });
-      if (
-        url.pathname ===
-          `/repositories/${GITHUB_FIXTURE_REPOSITORY_ID}/pulls/${pullRequest.number}` ||
-        url.pathname ===
-          `/repos/${GITHUB_FIXTURE_OWNER}/${GITHUB_FIXTURE_REPOSITORY}/pulls/${pullRequest.number}`
-      ) {
-        return http.Response.json(pullRequest);
+      for (const { repositoryId, name, response } of entries) {
+        const repositoryPath = githubRepositoryApiPath(repositoryId);
+        const namedPath = `/repos/${GITHUB_FIXTURE_OWNER}/${name}`;
+        if ([repositoryPath, namedPath].some(path => url.pathname === `${path}/issues/${response.number}`))
+          return http.Response.json({ ...response, pull_request: {} });
+        if ([repositoryPath, namedPath].some(path => url.pathname === `${path}/pulls/${response.number}`))
+          return http.Response.json(response);
+        if ([repositoryPath, namedPath].some(path => url.pathname === `${path}/pulls/${response.number}/files`))
+          return http.Response.json(response === pullRequest ? readChangedFiles() : []);
       }
-      if (url.pathname.endsWith(`/pulls/${pullRequest.number}/files`))
-        return http.Response.json(readChangedFiles());
       if (url.pathname.endsWith(`/compare/${options.baseSha}...${pullRequest.head.sha}`))
         return http.Response.json({
           base_commit: { sha: options.baseSha },
           merge_base_commit: { sha: options.baseSha },
           files: readChangedFiles(),
         });
-      if (url.pathname === '/graphql')
+      if (url.pathname === '/graphql') {
+        const rawBody = init?.body;
+        if (typeof rawBody === 'string') {
+          const payload = JSON.parse(rawBody) as { query?: string };
+          if (payload.query?.trimStart().startsWith('mutation')) githubWrites.push(`${method} ${url.pathname}`);
+        }
         return http.Response.json({ data: { nodes: [] } });
+      }
       throw new Error(`Unexpected GitHub fixture URL ${url.pathname}`);
     },
   });
@@ -482,8 +515,18 @@ export async function createTriageGithubChainSource(
     },
     accountStorageDependencies,
     collectionBoundaries,
-    githubRequests,
+    githubWrites,
     pullRequest,
+    competingEntries: decoys.map(({ repositoryId, name, response }) => {
+      const entryId = String(response.number);
+      const locator = buildGithubEntryLocator({ owner: GITHUB_FIXTURE_OWNER, name, entryNumber: entryId, webUrl: response.html_url });
+      if (!locator) throw new Error('Expected a routable competing GitHub PR');
+      return {
+        entryRef: { source, kindId: 'pull-request', collisionScope: `github:${repositoryId}`, entryId },
+        locator: toTriageLocator(locator),
+        headSha: response.head.sha,
+      };
+    }),
     artifacts: accountRelease.artifacts,
     async configureSource(
       executor: Pick<ReturnType<typeof createActionExecutor>, 'execute'>,

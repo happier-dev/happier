@@ -13,9 +13,10 @@ import { db } from '@/storage/db';
 import { createAccountTokenForTests } from '@/testkit/lightSqliteHarness';
 import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
 import { registerReviewCommentRoutes } from './routes';
+import { readGithubFeedbackConnection } from '../../../../../../packages/plugins/scm-github/src/triage/feedback';
 import { publishGithubIssueComment } from '../../../../../../packages/plugins/scm-github/src/triage/mutations/issue';
 import { createStubGithubTransport, createTestGithubApiClient, readRecordedJsonBody } from '../../../../../../packages/plugins/scm-github/src/triage/testkit/githubTriage.test-support';
-import { GITHUB_FIXTURE_OWNER, GITHUB_FIXTURE_OTHER_REPOSITORY, GITHUB_FIXTURE_OTHER_REPOSITORY_ID, GITHUB_ISSUE_RESPONSE, GITHUB_OTHER_REPOSITORY_RESPONSE, GITHUB_REPOSITORY_RESPONSE } from '../../../../../../packages/plugins/scm-github/src/triage/__fixtures__/githubResponses';
+import { GITHUB_FIXTURE_OWNER, GITHUB_FIXTURE_REPOSITORY, GITHUB_FIXTURE_OTHER_REPOSITORY, GITHUB_FIXTURE_OTHER_REPOSITORY_ID, GITHUB_ISSUE_RESPONSE, GITHUB_OTHER_REPOSITORY_RESPONSE, GITHUB_REPOSITORY_RESPONSE } from '../../../../../../packages/plugins/scm-github/src/triage/__fixtures__/githubResponses';
 
 import { buildReviewCommentTextSnapshotHashes } from '@happier-dev/protocol/reviews/comments/snapshots';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
@@ -205,12 +206,12 @@ describe('GitHub publication through registered Reviews routes and the SQL claim
         }, { authentication: 'real' });
     });
 
-    it('requires Edit and real Action consent before publishing only the selected findings through the selected forge account', async () =>
+    it.each([2, 20])('requires Edit and real Action consent before publishing one of %i private findings through the selected forge account', async (proposalCount) =>
         withConfiguredDaemonTestHome({ prefix: 'review-publication-authority-', env: {
             HAPPIER_ACCOUNT_SETTINGS_MODE: 'auto', HAPPIER_ACTIONS_SETTINGS_V1: undefined,
         } }, async () => {
             const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
-            const recipient = await db.account.create({ data: { id: '5e3a0581-6f3d-4e73-bf40-383db0be6c3e', encryptionMode: 'plain' } });
+            const recipient = await db.account.create({ data: { encryptionMode: 'plain' } });
             await makeShareEligibleForTest(owner.id, [recipient.id]);
             const reviewId = randomUUID();
             await db.artifact.create({ data: { id: reviewId, accountId: owner.id, kind: 'v1:other:review.v1',
@@ -234,7 +235,7 @@ describe('GitHub publication through registered Reviews routes and the SQL claim
             await updateMachineRegistration(() => ({ machineId: machine.id }));
             const credentials = { token: await createAccountTokenForTests(recipient.id, { kind: 'account', authority: 'present_user' }),
                 encryption: null, credentialProvenance: 'stored_session' as const };
-            const sessionId = 'cmwygn62d039i1bmc2l8o2h8u';
+            const sessionId = proposalCount === 2 ? 'cmwygn62d039i1bmc2l8o2h8u' : 'cmwygn62d039i1bmc2l8o2h8v';
             const sessionMetadata = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain',
                 storedContentMode: 'plain', agentState: null, metadata: {
                     machineId: machine.id, path: '/publication-fixture', permissionMode: 'default',
@@ -295,7 +296,10 @@ describe('GitHub publication through registered Reviews routes and the SQL claim
                     return ReviewCommentCreateResponseV1Schema.parse(response.json()).comment;
                 };
                 const selected = await createFinding('Selected finding: check the caller before dispatch.', 'selected.ts');
-                const excluded = await createFinding('Unselected private finding must stay in Happier.', 'unselected.ts');
+                const excluded = [];
+                for (let index = 1; index < proposalCount; index += 1) {
+                    excluded.push(await createFinding(`Unselected private finding ${index} must stay in Happier.`, `unselected-${index}.ts`));
+                }
                 const ignored = await createFinding('Ignored finding must never enter this publication.', 'ignored.ts');
                 const commentAction = createCliReviewCommentActionExecutorFromCredentials({ credentials });
                 const ignoredTransition = ReviewCommentTransitionResponseV1Schema.parse(await runWithServerHttpBaseUrl(base,
@@ -307,7 +311,7 @@ describe('GitHub publication through registered Reviews routes and the SQL claim
                 const candidates = ReviewCommentListResponseV1Schema.parse(await runWithServerHttpBaseUrl(base,
                     () => commentAction('reviews.comments.list', { reviewId, states: ['proposed'], taxonomyIds: [],
                         includeHistory: false, limit: 200 })));
-                expect(candidates.items.map(comment => comment.id).sort()).toEqual([selected.id, excluded.id].sort());
+                expect(candidates.items.map(comment => comment.id).sort()).toEqual([selected.id, ...excluded.map(comment => comment.id)].sort());
                 expect(candidates.items.every(comment => comment.linkedRefs?.some(ref => ref.kind === 'pullRequest'
                     && ref.url === pullRequestUrl))).toBe(true);
                 const selectedIds = [selected.id];
@@ -384,6 +388,31 @@ describe('GitHub publication through registered Reviews routes and the SQL claim
                     }, executeAction: async (action, input) => {
                         throw new Error(`Unexpected boundary Action ${String(action)}: ${String(input)}`);
                     } });
+                    const reopenFeedback = async () => {
+                        // A freshly mounted forge view reads GitHub's stored comments, independently of Home.
+                        const reader = createStubGithubTransport({ respond: request => {
+                            if (request.method !== 'POST' || new URL(request.url).pathname !== '/graphql') return undefined;
+                            const payload = readRecordedJsonBody(request);
+                            expect(payload).toMatchObject({
+                                query: expect.stringContaining('GithubFeedbackThreads'),
+                                variables: { owner: GITHUB_FIXTURE_OWNER, name: GITHUB_FIXTURE_REPOSITORY, number: Number(PULL_REQUEST_REF.entryId) },
+                            });
+                            const pageInfo = { hasPreviousPage: false, startCursor: null };
+                            return { status: 200, body: { data: { repository: {
+                                databaseId: GITHUB_REPOSITORY_RESPONSE.id, name: GITHUB_FIXTURE_REPOSITORY, owner: { login: GITHUB_FIXTURE_OWNER },
+                                pullRequest: { reviewThreads: { pageInfo, nodes: comments.map(comment => {
+                                    const root = { id: `PRRC_${comment.id}`, body: comment.body, author: { login: 'forge-reviewer' } };
+                                    return { id: `PRRT_${comment.id}`, path: comment.path, line: comment.line, isResolved: false,
+                                        firstComment: { totalCount: 1, nodes: [root] }, comments: { pageInfo, nodes: [root] } };
+                                }) } },
+                            } } } };
+                        } });
+                        return readGithubFeedbackConnection({
+                            route: { owner: GITHUB_FIXTURE_OWNER, name: GITHUB_FIXTURE_REPOSITORY },
+                            repositoryId: String(GITHUB_REPOSITORY_RESPONSE.id), number: PULL_REQUEST_REF.entryId,
+                            kindId: PULL_REQUEST_REF.kindId, connection: 'threads', cursor: null,
+                        }, { client: await createTestGithubApiClient(reader), now: () => 1234, signal: reader.context.signal });
+                    };
                     const writes = () => transport.requests.filter(request => request.method === 'POST');
                     const onApprovalRequested: NonNullable<Parameters<typeof createCliActionExecutorFromCredentials>[0]['onApprovalRequested']> = async (artifactId, _signal, decide) => {
                         approvalCount += 1;
@@ -471,18 +500,18 @@ describe('GitHub publication through registered Reviews routes and the SQL claim
                     } }, { surface: sessionReply ? 'agent' : 'cli', authority: sessionReply ? 'account_automation' : 'present_user', runtimeAccountId: recipient.id,
                         serverId: 'publication-profile', serverIdentityId: 'srv_publication', signal: controller.signal,
                         ...(sessionReply ? { defaultSessionId: sessionId, defaultSessionMachineId: machine.id,
-                            reviewCommentPrincipal: { actor: { kind: 'agent' as const, agentId: 'muse', sessionId: 'cmwygn62d039i1bmc2l8o2h8u' } },
+                            reviewCommentPrincipal: { actor: { kind: 'agent' as const, agentId: 'muse', sessionId } },
                             callerPermissionMode: 'default',
                             causalPermissionAuthority: { kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'default' },
                             sessionInputSource: { sourceSessionId: sessionId, sourceInputId: 'native-input', sourceTurnId: 'native-turn', via: 'action' as const } } : {}),
                         externalActionTarget: { kind: 'machine', machineId: machine.id }, actionCaller: sessionReply
-                            ? { kind: 'session', sessionId: 'cmwygn62d039i1bmc2l8o2h8u', starterDepth: 0, turnDepth: 0 }
+                            ? { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 }
                             : { kind: 'host' } })).then(
                         result => result.ok ? { kind: 'completed' as const, result: result.result }
                             : { kind: 'refused' as const, error: result }, error => ({ kind: 'refused' as const, error }));
                     const approval = approvalArtifactId ? await runWithServerHttpBaseUrl(base, () =>
                         createCliApprovalsArtifactStore({ credentials }).targetActionApprovalsGet({ artifactId: approvalArtifactId! })) : null;
-                    return { outcome, transport, approvalCount, approval, writes: writes() };
+                    return { outcome, transport, approvalCount, approval, writes: writes(), reopenFeedback };
                 };
                 const approved = await attempt('approve');
                 expect(approved.outcome).toMatchObject({ kind: 'completed', result: { kind: 'settled', publication: {
@@ -496,15 +525,18 @@ describe('GitHub publication through registered Reviews routes and the SQL claim
                     body: expect.stringContaining(plan.verdict!.body),
                     comments: [{ path: 'selected.ts', line: 7, side: 'RIGHT', body: expect.stringContaining(selected.body) }] });
                 const sent = JSON.stringify(readRecordedJsonBody(approved.writes[0]!));
-                expect(sent).not.toContain(excluded.body);
-                expect(sent).not.toContain('unselected.ts');
+                for (const comment of excluded) expect(sent).not.toContain(comment.body);
+                expect(sent).not.toContain('unselected-');
+                expect(await approved.reopenFeedback()).toMatchObject({ kind: 'threads', rows: [
+                    { path: 'selected.ts', line: 7, firstReply: { author: 'forge-reviewer', body: expect.stringContaining(selected.body) } },
+                ] });
                 expect(sent).not.toContain(ignored.body);
                 expect(sent).not.toContain('ignored.ts');
                 const correlations = await db.reviewCommentPublicationCorrelation.findMany({ where: { accountId: recipient.id },
                     select: { commentId: true } });
                 expect(correlations).toHaveLength(2);
                 expect(correlations).toEqual(expect.arrayContaining([{ commentId: null }, { commentId: selected.id }]));
-                expect(await db.reviewComment.count({ where: { reviewId } })).toBe(3);
+                expect(await db.reviewComment.count({ where: { reviewId } })).toBe(proposalCount + 1);
                 const reply = await attempt('approve', false, true);
                 expect(reply.outcome, JSON.stringify({ outcome: reply.outcome, claimResponses, claimStatuses })).toMatchObject({
                     kind: 'completed', result: { kind: 'settled', publication: { verdict: { outcome: { kind: 'published' } } } },
@@ -533,6 +565,7 @@ describe('GitHub publication through registered Reviews routes and the SQL claim
                 expect(declined.approvalCount).toBe(1);
                 expect(claimStatuses).toEqual([...successfulClaims, 400]);
                 expect(declined.writes).toHaveLength(0);
+                expect(await declined.reopenFeedback()).toMatchObject({ kind: 'threads', rows: [] });
                 const forge = await attempt('approve', true);
                 expect(forge.outcome).toMatchObject({ kind: 'completed', result: { kind: 'rejected', reason: 'admission_failed',
                     failure: { class: 'permission' } } });

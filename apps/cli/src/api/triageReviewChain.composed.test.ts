@@ -104,7 +104,7 @@ import {
 } from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
 import { executeContributedAction } from '@/plugins/runtime/invocation/actions/executeContributedAction';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
-import { createTriageGithubChainSource } from '@/plugins/runtime/triageReviewChain.composed.testkit';
+import { createTriageGithubChainSource, TRIAGE_CHAIN_PULL_REQUEST_NUMBER } from '@/plugins/runtime/triageReviewChain.composed.testkit';
 import {
   createChainReviewerPluginRecipe,
   createChainParentSessionClient,
@@ -317,7 +317,7 @@ it(
           'origin',
           `${baseSha}:refs/heads/main`,
           `${headSha}:refs/heads/frame-pump`,
-          `${headSha}:refs/pull/1284/head`,
+          `${headSha}:refs/pull/${TRIAGE_CHAIN_PULL_REQUEST_NUMBER}/head`,
         );
         // Fetch uses the local bare transport; Git's publish URL remains
         // recognizable to the real hosting-provider detector.
@@ -1588,6 +1588,16 @@ it(
                 ]),
               );
               // The page reads the pull request's comparison before it offers the review.
+              for (const other of source!.competingEntries) {
+                const alternative = TriageReobserveEntryResultV1Schema.parse(await executeAction(
+                  TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1,
+                  { v: 1, entryRef: other.entryRef, sourceInstanceId, lastKnownLocator: other.locator },
+                ));
+                expect(alternative).toMatchObject({
+                  kind: 'observed', entryRef: other.entryRef,
+                  observation: { outcome: { kind: 'present', snapshot: { reviewRevision: { headSha: other.headSha } } } },
+                });
+              }
               const observed = TriageReobserveEntryResultV1Schema.parse(await executeAction(
                 TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1,
                 { v: 1, entryRef: input.entryRef, sourceInstanceId,
@@ -1595,6 +1605,10 @@ it(
               ));
               if (observed.kind !== 'observed' || !observed.comparisonSource)
                 throw new Error(`The pull request has no comparison: ${JSON.stringify(observed)}`);
+              expect(observed).toMatchObject({
+                entryRef: input.entryRef,
+                observation: { outcome: { kind: 'present', snapshot: { reviewRevision: { baseSha, headSha } } } },
+              });
               // The mounted chooser uses the canonical Review composition;
               // this is the person's explicit selection at that UI boundary.
               const prepared =
@@ -1707,6 +1721,7 @@ it(
               const review = continuation.result.review;
               expect(review.reviewId).toEqual(expect.any(String));
               expect(reviewCommentAccounts).toEqual([accountId, accountId]);
+              expect(source!.githubWrites).toEqual([]);
               const reviewRecordAccounts = artifactRequests
                 .filter(request => request.path === `/v1/artifacts/${review.reviewId}`)
                 .map(request => request.account);
@@ -1738,7 +1753,7 @@ it(
               await writeFile(join(repository.rootPath, repository.trackedPath), 'base\nreviewable change\nsecond change\n');
               git('commit', '-am', 'pull request follow-up');
               const nextHeadSha = git('rev-parse', 'HEAD');
-              git('push', remote.remotePath, `${nextHeadSha}:refs/heads/frame-pump`, `${nextHeadSha}:refs/pull/1284/head`);
+              git('push', remote.remotePath, `${nextHeadSha}:refs/heads/frame-pump`, `${nextHeadSha}:refs/pull/${TRIAGE_CHAIN_PULL_REQUEST_NUMBER}/head`);
               git('checkout', '--detach', baseSha);
               source!.pullRequest.head.sha = nextHeadSha;
               const nextRound = await callMachineAsRequester(
