@@ -1,5 +1,5 @@
 import { CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED } from '../../connect/pluginConnectedAccountAuthenticationV2.js';
-import { WORKFLOW_RUN_EDIT_ACTION_ID_V1 } from '../actionIds.js';
+import { WORKFLOW_RUN_EDIT_ACTION_ID_V1, WORKFLOW_RUN_HANDOVER_ACTION_ID_V1 } from '../actionIds.js';
 import { WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1 } from '../actionIds.js';
 import { WORKFLOW_SUBJECTS_LIST_ACTION_ID_V1 } from '../actionIds.js';
 import { WorkflowActionInputSchemasV1, WorkflowActionOutputSchemasV1, WorkflowDefinitionGetRequestV1Schema,
@@ -496,6 +496,7 @@ export function createWorkflowActionExecutor(deps: Readonly<{
         case 'workflow.run.resume':
         case 'workflow.run.update':
         case 'workflow.run.cancel':
+        case WORKFLOW_RUN_HANDOVER_ACTION_ID_V1:
         case 'workflow.run.invocations.list':
         case 'workflow.run.invocations.get':
         case 'workflow.run.invocations.retry':

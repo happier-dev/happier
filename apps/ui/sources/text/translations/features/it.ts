@@ -28003,6 +28003,7 @@ const it = translated(workflowValueReferenceTranslations.it, {
         databaseFindingFiltered: "Il rilevamento del database non corrispondeva al filtro salvato.",
         borrowedDatabaseServiceDisclosure: "Chi possiede questo computer può leggere i dati che usano il servizio e i suoi avvisi.",
         requesterCustodyUnavailable: 'Questo computer non aveva il tuo accesso all’account, quindi non è partito nulla. Una pianificazione indica che cosa le serve. Ciò che hai avviato tu, avvialo di nuovo.',
+        resultRecipientEncryptionRequired: 'Questo risultato è cifrato end-to-end. Scegli una delle tue sessioni che sia anch’essa cifrata end-to-end.',
         recipientKeyUnavailable: 'Ripristina la crittografia dell’account sulla macchina che esegue questa automazione, poi avvia una nuova esecuzione.',
         recipientChanged: 'La tua chiave di recupero è cambiata dopo l’avvio di questa esecuzione. Avvia una nuova esecuzione dal tuo dispositivo.',
         notFound: 'Questa esecuzione non esiste più oppure non hai accesso.',

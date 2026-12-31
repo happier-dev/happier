@@ -15,6 +15,7 @@ import {
     WORKFLOW_RUN_MACHINE_ENDED_V1,
     WORKFLOW_RUN_REQUESTER_MACHINE_ACCESS_REDUCED_V1,
     WORKFLOW_OPERATION_PROBLEM_COPY_V1,
+    WORKFLOW_RESULT_RECIPIENT_ENCRYPTION_REQUIRED_V1,
     WORKFLOW_TEST_EVENT_VALUE_MISSING,
     WORKFLOW_TESTS_FAILED,
     isWorkflowNotSetUpCodeV1,
@@ -701,6 +702,10 @@ function resolveWorkflowProblemCopy(
         return present(code, { ...workflowProblemShape('recipient_key_unavailable'), messageKey: 'workflows.problem.encryptedWorkflowPlainAccount' });
     }
     if (failure?.errorCode === 'content_unavailable' && failure.details !== undefined) {
+        if (failure.details.reason === WORKFLOW_RESULT_RECIPIENT_ENCRYPTION_REQUIRED_V1) {
+            return present(code, { ...workflowProblemShape('content_unavailable'), repair: 'none',
+                messageKey: readWorkflowOperationProblemCopyV1(failure.errorCode, failure.details).key });
+        }
         if (failure.details.reason === 'not_found') {
             return { ...present(code, { ...workflowProblemShape('content_unavailable'),
                 messageKey: WORKFLOW_CONTENT_REASON_KEYS.not_found }), missingDefinition: true };

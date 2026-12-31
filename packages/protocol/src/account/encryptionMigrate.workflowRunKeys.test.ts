@@ -15,6 +15,7 @@ import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowCheckpointSto
   openWorkflowAcceptedSnapshotStoredEnvelopeV1, openWorkflowCheckpointStoredEnvelopeV1,
   openWorkflowProgressStoredEnvelopeV1, openWorkflowFinalResultStoredEnvelopeV1,
   openWorkflowRunRevisionStoredEnvelopeV1, sealWorkflowRunRevisionStoredEnvelopeV1,
+  sealWorkflowResultRecipientStoredEnvelopeV1, openWorkflowResultRecipientStoredEnvelopeV1,
   parseWorkflowStoredContentEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '../workflows/workflowStoredContentV1.js';
 import type { AccountEncryptionMigrateAutomationsInventoryResponse } from './encryptionMigrate.js';
 
@@ -48,11 +49,16 @@ describe('active Account transition Workflow participant', () => {
     expect(parse(run).error?.issues).toMatchObject([{ code: 'too_big', path: ['runs', 0, 'resultEnvelope'] }]);
   });
 
-  it('reseals all four current purposes with one transferable Run key and returns to keyless plain', async () => {
+  it('reseals current content and the result recipient with one transferable Run key and returns to keyless plain', async () => {
     const runId = '11111111-1111-4111-8111-111111111111';
     const id = '22222222-2222-4222-8222-222222222222';
     const accountId = 'owner';
     const binding = { v: 1 as const, accountId, runId };
+    const recipientBinding = { ...binding, purpose: 'result_recipient' as const };
+    const recipientSessionId = 'successor';
+    const resultRecipientEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowResultRecipientStoredEnvelopeV1({
+      mode: 'plain', binding: recipientBinding, recipientSessionId,
+    }));
     const materialized = await materializeWorkflowAcceptedSnapshotV1({ definition: { version: 1,
       defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } }, blocks: ['Work'] },
       admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true },
@@ -85,6 +91,7 @@ describe('active Account transition Workflow participant', () => {
         mode: 'plain', binding: { ...binding, purpose: 'accepted_snapshot' }, acceptedSnapshot: materialized.snapshot })),
         checkpointEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({ mode: 'plain',
           binding: { ...binding, purpose: 'checkpoint' }, checkpoint })),
+        resultRecipientEnvelope,
         keyCensus: { runId, ownerAccountId: accountId, access: 'owner', encryptionMode: 'plain', visibleTeamId: 'team-a',
           ownerAccountCurrentness: plain.witness, dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [] },
         invocations: [{ index: editIndex, contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowRunRevisionStoredEnvelopeV1({
@@ -111,6 +118,10 @@ describe('active Account transition Workflow participant', () => {
     const resolved = await resolveWorkflowRunDataKeyV1({ encryption: target, census, accountMadeOnly: true });
     if (resolved.kind !== 'available') throw new Error('target_key_unavailable');
     const crypto = resolved.encryption.runCrypto;
+    const encryptedRecipient = encrypted.workflow.resultRecipient?.envelope;
+    expect(parseWorkflowStoredContentEnvelopeV1(encryptedRecipient)?.t).toBe('encrypted');
+    expect(openWorkflowResultRecipientStoredEnvelopeV1({ ...crypto, binding: recipientBinding,
+      envelope: parseWorkflowStoredContentEnvelopeV1(encryptedRecipient) })).toEqual({ kind: 'available', recipientSessionId });
     expect(openWorkflowAcceptedSnapshotStoredEnvelopeV1({ ...crypto, binding: { ...binding, purpose: 'accepted_snapshot' },
       envelope: parseWorkflowStoredContentEnvelopeV1(encrypted.workflow.acceptedSnapshotEnvelope) }))
       .toEqual({ kind: 'available', content: { ...materialized.snapshot, visibleTeamId: 'team-a' } });
@@ -136,6 +147,7 @@ describe('active Account transition Workflow participant', () => {
         targetAccountRecipient: projectVerifiedOtherResourceRecipientV1(nextBinding), targetContentRoot: deriveAccountContentRootV2(nextSecret),
         run: { ...run, resultEnvelope: encrypted.resultEnvelope, workflow: { ...run.workflow!,
           acceptedSnapshotEnvelope: encrypted.workflow.acceptedSnapshotEnvelope, checkpointEnvelope: encrypted.workflow.checkpointEnvelope,
+          resultRecipientEnvelope: encryptedRecipient,
           invocations: [{ index, contentEnvelope: encrypted.workflow.invocations[1].contentEnvelope }],
           keyCensus: { ...census, visibleTeamId, recipients: [{ recipientAccountId: 'member',
             contentKey: { status: 'unavailable', reason: 'encryption_setup_required' }, signedXWingRecipient: member,
@@ -155,12 +167,14 @@ describe('active Account transition Workflow participant', () => {
     const decrypted = await convertWorkflowRunAccountEncryptionV1({ accountId, sourceEncryption: target, targetEncryption: plain,
       run: { ...run, resultEnvelope: encrypted.resultEnvelope, workflow: { ...run.workflow!, keyCensus: census,
         acceptedSnapshotEnvelope: encrypted.workflow.acceptedSnapshotEnvelope, checkpointEnvelope: encrypted.workflow.checkpointEnvelope,
+        resultRecipientEnvelope: encryptedRecipient,
         invocations: [{ index: editIndex, contentEnvelope: encrypted.workflow.invocations[0].contentEnvelope },
           { index, contentEnvelope: encrypted.workflow.invocations[1].contentEnvelope }] } },
       randomBytes: () => { throw new Error('Plain target must not generate keys'); },
     });
     expect(decrypted.workflow.recipientKeyEnvelopes).toEqual([]);
     expect(decrypted.workflow.invocations.map(row => row.id)).toEqual([editId, id]);
+    expect(decrypted.workflow.resultRecipient).toEqual({ sourceEnvelope: encryptedRecipient, envelope: resultRecipientEnvelope });
     expect(JSON.parse(decrypted.resultEnvelope!).t).toBe('plain');
     expect(JSON.parse(decrypted.resultEnvelope!).v.content.result.value).toBe('Kept answer');
   });

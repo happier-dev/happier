@@ -27942,6 +27942,7 @@ const es = translated(workflowValueReferenceTranslations.es, {
         databaseFindingFiltered: "El hallazgo de la base de datos no coincidió con el filtro guardado.",
         borrowedDatabaseServiceDisclosure: "Quien posea este ordenador puede leer los datos que usan el servicio y sus alertas.",
         requesterCustodyUnavailable: 'Este ordenador no tenía tu inicio de sesión, así que no se inició nada. Una programación indica qué necesita. Lo que iniciaste tú, vuelve a iniciarlo.',
+        resultRecipientEncryptionRequired: 'Este resultado está cifrado de extremo a extremo. Elige una de tus sesiones que también esté cifrada de extremo a extremo.',
         recipientKeyUnavailable: 'Restaura el cifrado de la cuenta en la máquina que ejecuta esta automatización y luego inicia una nueva ejecución.',
         recipientChanged: 'Tu clave de recuperación cambió después de iniciar esta ejecución. Inicia una nueva ejecución desde tu propio dispositivo.',
         notFound: 'Esta ejecución ya no existe o no tienes acceso a ella.',

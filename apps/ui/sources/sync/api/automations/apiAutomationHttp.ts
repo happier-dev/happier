@@ -2,7 +2,7 @@ import { ActionFailureCauseV1Schema, type ActionFailureCauseV1 } from '@happier-
 import { HAPPIER_CLOUD_TERMS_REQUIRED_MESSAGE, HOSTED_TERMS_OPT_IN_CONTEXTS_HEADER,
     parseHostedTermsOptInContextsHeader } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
-import { WorkflowRecipientKeyUnavailableDetailsV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { WorkflowRecipientKeyUnavailableDetailsV1Schema, WorkflowResultRecipientEncryptionRequiredDetailsV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { AutomationApiError } from './automationApiError';
 import { createServerFetchForActiveServer, StaleServerGenerationError, type ServerFetch, type ServerFetchOptions } from '@/sync/http/client';
@@ -103,6 +103,9 @@ export async function readAutomationJsonOrThrow(response: Response): Promise<unk
             }
             if (code === 'recipient_key_unavailable') {
                 details = WorkflowRecipientKeyUnavailableDetailsV1Schema.safeParse({ reason: record?.reason }).data;
+            }
+            if (code === 'content_unavailable') {
+                details = WorkflowResultRecipientEncryptionRequiredDetailsV1Schema.safeParse(record?.details).data;
             }
             const checkoutDetails = record?.details;
             if (code === 'target_unavailable' && checkoutDetails && typeof checkoutDetails === 'object'

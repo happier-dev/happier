@@ -3,10 +3,11 @@ import fastify from 'fastify';
 import { describe, expect, it } from 'vitest';
 import {
   sealWorkflowAcceptedSnapshotStoredEnvelopeV1,
+  sealWorkflowCheckpointStoredEnvelopeV1,
   renderWorkerUpdatePromptBlockV1,
   openWorkflowAcceptedSnapshotStoredEnvelopeV1,
   parseWorkflowStoredContentEnvelopeV1,
-  sealWorkflowFinalResultStoredEnvelopeV1,
+  sealWorkflowFinalResultStoredEnvelopeV1, sealWorkflowResultRecipientStoredEnvelopeV1,
   serializeWorkflowStoredContentEnvelopeV1,
   sealWorkflowProgressStoredEnvelopeV1,
   deriveWorkflowSessionInputLocalIdV2,
@@ -83,13 +84,16 @@ describe('origin workflow current-state pull', () => {
   it.each([
     { startedBy: 'agent', reportPolicy: { preset: 'important' }, state: 'succeeded', wakes: true },
     // Follow only controls observation: the Agent that started the Workflow gets its result.
-    { startedBy: 'agent', reportPolicy: { preset: 'quiet' }, state: 'succeeded', wakes: true },
-    { startedBy: 'agent', reportPolicy: { preset: 'custom', events: {} }, state: 'succeeded', wakes: true },
-    { startedBy: 'trigger', reportPolicy: { preset: 'quiet' }, state: 'succeeded', wakes: false },
-    { startedBy: 'trigger', reportPolicy: { preset: 'important' }, state: 'succeeded', wakes: false },
-    { startedBy: 'agent', reportPolicy: { preset: 'important' }, state: 'cancelled', wakes: true },
-    { startedBy: 'agent', reportPolicy: { preset: 'quiet' }, state: 'cancelled', wakes: false },
-  ] as const)('reports a Workflow outcome after reopen and remembers acceptance ($state, $startedBy, $reportPolicy.preset)', async ({ startedBy, reportPolicy, state, wakes }) => {
+    { startedBy: 'agent', reportPolicy: { preset: 'quiet' }, state: 'succeeded', wakes: true, handedOver: false, childCancelled: false },
+    { startedBy: 'agent', reportPolicy: { preset: 'custom', events: {} }, state: 'succeeded', wakes: true, handedOver: false, childCancelled: false },
+    { startedBy: 'trigger', reportPolicy: { preset: 'quiet' }, state: 'succeeded', wakes: false, handedOver: false, childCancelled: false },
+    { startedBy: 'trigger', reportPolicy: { preset: 'important' }, state: 'succeeded', wakes: false, handedOver: false, childCancelled: false },
+    { startedBy: 'agent', reportPolicy: { preset: 'important' }, state: 'cancelled', wakes: true, handedOver: false, childCancelled: false },
+    { startedBy: 'agent', reportPolicy: { preset: 'quiet' }, state: 'cancelled', wakes: false, handedOver: false, childCancelled: false },
+    { startedBy: 'user', reportPolicy: { preset: 'quiet' }, state: 'cancelled', wakes: false, handedOver: true, childCancelled: false },
+    { startedBy: 'agent', reportPolicy: { preset: 'quiet' }, state: 'cancelled', wakes: false, handedOver: true, childCancelled: false },
+    { startedBy: 'agent', reportPolicy: { preset: 'quiet' }, state: 'cancelled', wakes: true, handedOver: true, childCancelled: true },
+  ] as const)('reports a Workflow outcome after reopen and remembers acceptance ($state, $startedBy, $reportPolicy.preset, handed over $handedOver, child cancelled $childCancelled)', async ({ startedBy, reportPolicy, state, wakes, handedOver, childCancelled }) => {
     const opened = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
       binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, envelope: parseWorkflowStoredContentEnvelopeV1(acceptedEnvelope) });
     if (opened.kind !== 'available') throw new Error('expected accepted snapshot');
@@ -99,11 +103,20 @@ describe('origin workflow current-state pull', () => {
     let current: WorkflowRunSummaryV1 = { ...run, state };
     let acknowledged = 0;
     const acknowledgements: number[] = [];
-    const openPort = () => createWorkflowOriginContextInputPort({ ...dispatchBoundary, accountId, originSessionId: 'origin', machineId: 'machine',
+    const recipientSessionId = handedOver ? 'successor' : 'origin';
+    const recipientEnvelope = handedOver ? serializeWorkflowStoredContentEnvelopeV1(sealWorkflowResultRecipientStoredEnvelopeV1({
+      mode: 'plain', binding: { v: 1, purpose: 'result_recipient', accountId, runId }, recipientSessionId,
+    })) : null;
+    const checkpointEnvelope = childCancelled ? serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({
+      mode: 'plain', binding: { v: 1, purpose: 'checkpoint', accountId, runId },
+      checkpoint: { kind: 'happier.workflow-checkpoint.v1', terminalCancellation: 'child_cancelled',
+        rootRecordId: 'root', nextSequence: '1', frontier: { nextBlockOrdinal: 1, paused: false } },
+    })) : null;
+    const openPort = () => createWorkflowOriginContextInputPort({ ...dispatchBoundary, accountId, originSessionId: recipientSessionId, machineId: 'machine',
       resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
       storage: { execute: async operation => {
         if (operation.operation === 'run-key.census') return plainCensus;
-        if (operation.operation === 'delivery.pull') return { runs: [{ run: { ...current, originDeliveryAckRevision: acknowledged }, acceptedEnvelope: startedEnvelope }] };
+        if (operation.operation === 'delivery.pull') return { runs: [{ run: { ...current, originDeliveryAckRevision: acknowledged }, acceptedEnvelope: startedEnvelope, checkpointEnvelope, ...(handedOver ? { recipientSessionId, recipientEnvelope } : {}) }] };
         if (operation.operation === 'get') return { run: { ...current, originDeliveryAckRevision: acknowledged }, acceptedEnvelope: startedEnvelope };
         if (operation.operation === 'invocations.list') return { invocations: [], progressEnvelopesByInvocationId: {} };
         if (operation.operation === 'delivery.ack') {
@@ -137,7 +150,7 @@ describe('origin workflow current-state pull', () => {
     expect(acknowledgements).toEqual([run.revision]);
     current = { ...current, state: 'failed', revision: current.revision + 1 };
     const failed = await openPort().take(signal);
-    if (startedBy === 'trigger' && reportPolicy.preset === 'quiet') expect(failed).toBeNull();
+    if (startedBy !== 'agent' && reportPolicy.preset === 'quiet') expect(failed).toBeNull();
     else expect(failed).toMatchObject({ kind: 'worker_update', update: { ownerState: 'failed' } });
     expect(await report!.recheckAdmission(signal)).toBe(false);
   });
@@ -513,7 +526,7 @@ describe('origin workflow current-state pull', () => {
     expect(await port.prepareWorkerUpdates!({ signal, maxUtf8Bytes: 65536 })).toEqual([]);
     expect(counts()).toEqual({ 'delivery.ack': 1, 'delivery.pull': 1, 'run-key.census': 1 });
     expect(operations.filter((operation) => operation.operation === 'delivery.ack')).toEqual([
-      { operation: 'delivery.ack', runId, revision: 5 },
+      { operation: 'delivery.ack', runId, recipientSessionId: 'origin', revision: 5 },
     ]);
     operations.length = 0;
     expect(await port.take(signal)).toBeNull();
@@ -675,7 +688,7 @@ describe('origin workflow current-state pull', () => {
     }
   });
 
-  it.each(['available', 'protected-host', 'wrong-account', 'missing', 'wrong-run', 'made-from-public-key'] as const)('opens only the census-bound Run key for an E2EE origin (%s)', async (keyState) => {
+  it.each(['available', 'protected-host', 'successor', 'successor-plain-session', 'successor-missing-envelope', 'successor-wrong-envelope', 'successor-for-wrong-origin', 'wrong-account', 'missing', 'wrong-run', 'made-from-public-key'] as const)('opens only the census-bound Run key for an E2EE origin (%s)', async (keyState) => {
     const contentRoot = randomBytes(32);
     const publicKey = await deriveAccountXWingDraft11PublicKey(contentRoot);
     const material = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
@@ -696,14 +709,17 @@ describe('origin workflow current-state pull', () => {
       runId: keyState === 'wrong-run' ? 'another-run' : runId,
       encryptionMode: 'e2ee', ownerAccountCurrentness: encryption.witness,
       dataEncryptionKey: ownerEnvelope, callerDataEncryptionKey: keyState === 'missing' ? null : ownerEnvelope };
-    const accepted = sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ ...prepared.runCrypto, randomBytes,
-      binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId },
+    const sealAccepted = (id: string, originSessionId: string) => sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+      ...prepared.runCrypto, randomBytes,
+      binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId: id },
       acceptedSnapshot: { ...frozen, definition, source: { kind: 'inline' },
         inputs: {}, machineId: 'machine', executionTarget: { kind: 'session' },
         workspaceTarget: { project: { machineId: 'machine', directory: '/repo', checkoutRootPath: '/repo' } },
-        origin: { kind: 'direct', originSessionId: 'origin' },
+        origin: { kind: 'direct', originSessionId },
         authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' }, workDepth: 1,
-        resultDelivery: { kind: 'originating_session', originSessionId: 'origin' } } });
+        resultDelivery: { kind: 'originating_session', originSessionId } } });
+    const accepted = sealAccepted(runId, 'origin');
+    const locallyOriginatedId = 'locally-originated';
     const final = sealWorkflowFinalResultStoredEnvelopeV1({ ...prepared.runCrypto, randomBytes,
       binding: { v: 1, purpose: 'final_result', accountId, runId },
       finalResult: { kind: 'happier.workflow-final-result.v1', result: { kind: 'text', value: 'Run-key protected result' },
@@ -731,25 +747,48 @@ describe('origin workflow current-state pull', () => {
     }));
     let stepPending = keyState === 'protected-host' || keyState === 'wrong-account';
     let acknowledgedRevision = 0;
-    let reportedOriginSessionId = 'origin';
+    const successor = keyState.startsWith('successor');
+    const recipientEnvelope = successor && keyState !== 'successor-missing-envelope'
+      ? serializeWorkflowStoredContentEnvelopeV1(sealWorkflowResultRecipientStoredEnvelopeV1({
+        ...prepared.runCrypto, randomBytes,
+        binding: { v: 1, purpose: 'result_recipient', accountId, runId },
+        recipientSessionId: keyState === 'successor-wrong-envelope' ? 'other-successor' : 'successor',
+      }))
+      : undefined;
+    let reportedOriginSessionId = keyState === 'successor-for-wrong-origin' ? 'different-origin' : 'origin';
     const finishedAt = '2026-09-30T00:01:00.000Z';
+    const plainSession = keyState === 'successor-plain-session';
+    let corruptAccepted = false;
     const ownerOptions = { accountId: keyState === 'wrong-account' ? 'another-account' : accountId,
-      originSessionId: 'origin', machineId: 'machine',
+      originSessionId: successor ? 'successor' : 'origin', machineId: successor ? 'successor-machine' : 'machine',
+      sessionEncryptionMode: plainSession ? 'plain' as const : 'e2ee' as const,
       ...(keyState === 'protected-host' ? { isCurrent: async () => true } : {}),
       resolveEncryption: async () => encryption,
       // Only the storage network boundary is replaced; recipient-key opening and all codecs are real.
       storage: { execute: async (operation: import('@/daemon/workflows/workflowRunStorageClient').WorkflowRunStorageOperation) => {
         operations.push(operation.operation);
-        if (operation.operation === 'run-key.census') return census;
+        if (operation.operation === 'run-key.census') {
+          return operation.runId === locallyOriginatedId ? { ...census, runId: locallyOriginatedId } : census;
+        }
         if (operation.operation === 'delivery.pull' || operation.operation === 'get') {
           const snapshot = {
             run: stepPending ? { ...run, state: 'running', originDeliveryAckRevision: null }
               : { ...run, finishedAt, origin: { kind: 'direct', originSessionId: reportedOriginSessionId }, originDeliveryAckRevision: acknowledgedRevision },
-            acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(accepted),
+            acceptedEnvelope: corruptAccepted ? null : serializeWorkflowStoredContentEnvelopeV1(accepted),
             resultEnvelope: stepPending ? null : serializeWorkflowStoredContentEnvelopeV1(final),
             hasOriginInputCandidates: stepPending,
+            ...(successor && operation.operation === 'delivery.pull' ? { recipientSessionId: 'successor', recipientEnvelope } : {}),
           };
-          return operation.operation === 'get' ? snapshot : { runs: [snapshot] };
+          if (operation.operation === 'get') return snapshot;
+          if (!plainSession) return { runs: [snapshot] };
+          return { runs: [snapshot, {
+            run: { ...run, id: locallyOriginatedId, state: 'failed', finishedAt,
+              origin: { kind: 'direct', originSessionId: 'successor' }, originDeliveryAckRevision: 0 },
+            acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealAccepted(locallyOriginatedId, 'successor')),
+          }] };
+        }
+        if (operation.operation === 'invocations.list' && operation.runId === locallyOriginatedId) {
+          return { invocations: [], progressEnvelopesByInvocationId: {} };
         }
         if (operation.operation === 'invocations.list') return { invocations: [stepIndex],
           progressEnvelopesByInvocationId: { [stepIndex.id]: stepEnvelope } };
@@ -789,6 +828,19 @@ describe('origin workflow current-state pull', () => {
       } : {}),
     });
     const signal = new AbortController().signal;
+    if (plainSession) {
+      for (const invalidSnapshot of [false, true]) {
+        corruptAccepted = invalidSnapshot;
+        errors.length = 0;
+        const page = await owner.readPage(undefined, signal);
+        expect(page.incomplete).toBe(true);
+        expect(page.workers.map(worker => worker.update.transcriptPointer)).toEqual([
+          { kind: 'workflow_run', runId: locallyOriginatedId },
+        ]);
+        expect(errors).toEqual([expect.objectContaining({ message: 'workflow_delivery_binding_mismatch' })]);
+      }
+      return;
+    }
     if (keyState === 'wrong-account') {
       expect(await port.take(signal)).toBeNull();
       expect(errors).toEqual([expect.objectContaining({ message: 'workflow_delivery_binding_mismatch' })]);
@@ -808,15 +860,17 @@ describe('origin workflow current-state pull', () => {
       stepPending = false;
     }
     const input = (await port.prepareWorkerUpdates!({ signal, maxUtf8Bytes: 65536 }))[0] ?? null;
-    if (keyState === 'available' || keyState === 'protected-host') {
-      expect(input).toMatchObject({ update: { result: 'Run-key protected result' } });
+    if (keyState === 'available' || keyState === 'protected-host' || keyState === 'successor') {
+      expect(input).toMatchObject({ update: { result: 'Run-key protected result',
+        ...(successor ? { meantFor: { kind: 'session', sessionId: 'origin' } } : {}),
+      } });
       expect(hostAccountReads).toEqual([]);
       if (!input) throw new Error('expected current encrypted result');
       expect(await input.recheckAdmission(signal)).toBe(true);
       if (keyState === 'protected-host') {
         expect(input.finishedAtMs).toBe(Date.parse(finishedAt));
         reportedOriginSessionId = 'another-session-owned-by-the-same-account';
-        await expect(owner.acknowledgeWorker(runId, run.revision, signal)).rejects.toThrow('workflow_delivery_binding_mismatch');
+        await expect(input.recheckAdmission(signal)).rejects.toThrow('workflow_delivery_binding_mismatch');
         expect(acknowledgedRevision).toBe(0);
         reportedOriginSessionId = 'origin';
         input.acknowledgeAccepted();
@@ -828,6 +882,9 @@ describe('origin workflow current-state pull', () => {
     } else {
       expect(input).toBeNull();
       expect(errors).toHaveLength(1);
+      if (successor) {
+        expect(errors).toEqual([expect.objectContaining({ message: 'workflow_delivery_binding_mismatch' })]);
+      }
       expect(operations).not.toContain('invocations.get');
     }
     expect(operations.filter(operation => operation === 'delivery.ack')).toHaveLength(keyState === 'protected-host' ? 1 : 0);

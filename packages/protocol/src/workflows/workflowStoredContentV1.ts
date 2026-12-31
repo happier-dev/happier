@@ -81,6 +81,12 @@ const WorkflowRunRevisionStoredBindingV1Schema = lazyZodSchema(() => z.strictObj
 }));
 type WorkflowRunRevisionStoredBindingV1 = z.infer<typeof WorkflowRunRevisionStoredBindingV1Schema>;
 
+const WorkflowResultRecipientStoredBindingV1Schema = lazyZodSchema(() => z.strictObject({
+  ...WorkflowStoredBindingBaseV1Schema.shape,
+  purpose: z.literal('result_recipient'),
+}));
+type WorkflowResultRecipientStoredBindingV1 = z.infer<typeof WorkflowResultRecipientStoredBindingV1Schema>;
+
 export const WorkflowStoredContentBindingV1Schema = lazyZodSchema(() => z.discriminatedUnion('purpose', [
   WorkflowAcceptedSnapshotStoredBindingV1Schema,
   WorkflowDisplaySummaryStoredBindingV1Schema,
@@ -90,6 +96,7 @@ export const WorkflowStoredContentBindingV1Schema = lazyZodSchema(() => z.discri
   WorkflowDestinationStoredBindingV1Schema,
   WorkflowRunRevisionStoredBindingV1Schema,
   WorkflowFinalResultStoredBindingV1Schema,
+  WorkflowResultRecipientStoredBindingV1Schema,
 ]));
 export type WorkflowStoredContentBindingV1 = z.infer<typeof WorkflowStoredContentBindingV1Schema>;
 export type WorkflowAcceptedSnapshotStoredBindingV1 = z.infer<typeof WorkflowAcceptedSnapshotStoredBindingV1Schema>;
@@ -162,6 +169,12 @@ const WorkflowFinalResultStoredPayloadV1Schema = lazyZodSchema(() => z.strictObj
   content: WorkflowFinalResultV1Schema,
 }));
 
+const WorkflowResultRecipientStoredPayloadV1Schema = lazyZodSchema(() => z.strictObject({
+  v: z.literal(2),
+  binding: WorkflowResultRecipientStoredBindingV1Schema,
+  content: z.strictObject({ runId: WorkflowRunIdV1Schema, recipientSessionId: z.string().check(z.minLength(1)) }),
+}));
+
 // Accepted Runs freeze complete Action contracts and can exceed Automation's
 // per-field budget. Their complete requests use the HTTP transport's body limit.
 export const WorkflowStoredContentEnvelopeV1Schema = lazyZodSchema(() => StoredContentEnvelopeV1Schema);
@@ -215,7 +228,8 @@ type ParsedWorkflowStoredPayloadV1 =
   | Readonly<{ purpose: 'run_destination'; payload: z.infer<typeof WorkflowDestinationStoredPayloadV1Schema> }>
   | Readonly<{ purpose: 'checkpoint'; payload: z.infer<typeof WorkflowCheckpointStoredPayloadV1Schema> }>
   | Readonly<{ purpose: 'run_revision'; payload: z.infer<typeof WorkflowRunRevisionStoredPayloadV1Schema> }>
-  | Readonly<{ purpose: 'final_result'; payload: z.infer<typeof WorkflowFinalResultStoredPayloadV1Schema> }>;
+  | Readonly<{ purpose: 'final_result'; payload: z.infer<typeof WorkflowFinalResultStoredPayloadV1Schema> }>
+  | Readonly<{ purpose: 'result_recipient'; payload: z.infer<typeof WorkflowResultRecipientStoredPayloadV1Schema> }>;
 
 function parsePayloadForBinding(
   binding: WorkflowStoredContentBindingV1,
@@ -263,6 +277,11 @@ function parsePayloadForBinding(
     case 'run_revision': {
       const parsed = (storedRead ? createStoredReadSchema(WorkflowRunRevisionStoredPayloadV1Schema) : WorkflowRunRevisionStoredPayloadV1Schema).safeParse(value, parseContext);
       return parsed.success ? { purpose: binding.purpose, payload: parsed.data } : null;
+    }
+    case 'result_recipient': {
+      const parsed = WorkflowResultRecipientStoredPayloadV1Schema.safeParse(value, parseContext);
+      return parsed.success && parsed.data.content.runId === parsed.data.binding.runId
+        ? { purpose: binding.purpose, payload: parsed.data } : null;
     }
     case 'final_result': {
       const parsed = (storedRead ? createStoredReadSchema(WorkflowFinalResultStoredPayloadV1Schema) : WorkflowFinalResultStoredPayloadV1Schema).safeParse(value, parseContext);
@@ -718,6 +737,24 @@ export function openWorkflowRunRevisionRangeV1(params: Readonly<{
     contents.push(opened.content);
   }
   return { kind: 'available', contents };
+}
+
+export function sealWorkflowResultRecipientStoredEnvelopeV1(params: Readonly<{
+  binding: WorkflowResultRecipientStoredBindingV1; recipientSessionId: string;
+}> & WorkflowStoredEnvelopeSealModeV1): WorkflowStoredContentEnvelopeV1 {
+  return sealWorkflowStoredEnvelopeV1({ ...params, payload: { v: 2, binding: params.binding,
+    content: { runId: params.binding.runId, recipientSessionId: params.recipientSessionId } } });
+}
+
+export function openWorkflowResultRecipientStoredEnvelopeV1(params: Readonly<{
+  mode: 'plain' | 'e2ee'; binding: WorkflowResultRecipientStoredBindingV1;
+  envelope: unknown; runDataKey?: Uint8Array;
+}>): Readonly<{ kind: 'available'; recipientSessionId: string }> | WorkflowStoredContentOpenFailureV1 {
+  const opened = openWorkflowStoredEnvelopeV1(params);
+  if (opened.kind !== 'available') return opened;
+  return opened.payload.purpose === 'result_recipient'
+    ? { kind: 'available', recipientSessionId: opened.payload.payload.content.recipientSessionId }
+    : { kind: 'contentInvalid' };
 }
 
 export function sealWorkflowFinalResultStoredEnvelopeV1(params: Readonly<{

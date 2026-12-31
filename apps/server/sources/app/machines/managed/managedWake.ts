@@ -1114,13 +1114,12 @@ async function readManagedContextWakeInputsInTx(tx: Tx, scope: ContextWakePlacem
     isNewWork: (machineId: string, at: Date) => boolean): Promise<ManagedWakeTargetInput[]> {
     const originSessionIds = await readManagedWakeSessionIdsForGuestsInTx(tx, [...scope.managedIdByGuest.keys()], accountIds);
     const runs = await readWorkflowRunOriginWakeCandidatesInTx(tx, { accountIds, originSessionIds });
-    const sessions = await readManagedWakeSessionsInTx(tx, runs.flatMap(run => run.originSessionId ? [run.originSessionId] : []));
+    const sessions = await readManagedWakeSessionsInTx(tx, runs.map(run => run.wakeSessionId));
     const placements = await readSessionContextWakePlacementsInTx(tx, sessions, scope);
     return runs.flatMap(run => {
-        if (!run.originSessionId) return [];
-        const placement = placements.get(run.originSessionId);
+        const placement = placements.get(run.wakeSessionId);
         return placement?.accountId === run.accountId && isNewWork(placement.machineId, run.finishedAt ?? run.updatedAt)
-            ? [contextDeliveryWakeInput(placement, run.originSessionId, run.id, run.revision)] : [];
+            ? [contextDeliveryWakeInput(placement, run.wakeSessionId, run.id, run.revision)] : [];
     });
 }
 

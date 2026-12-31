@@ -1,3 +1,4 @@
+import { WorkflowRunHandoverRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { WorkSpendingLimitDateRangeSchema } from '@happier-dev/protocol/usage/workSpendingLimitV1';
 import { WorkflowRunReadingsRequestV1Schema } from '@happier-dev/protocol/workflows/workflowRunReadingsV1';
 import { WorkflowWaitEndsAtV1Schema } from '@happier-dev/protocol/workflows/workflowV1';
@@ -112,7 +113,8 @@ export const WorkflowRunStorageHttpOperationSchema = lazyZodSchema(() => z.discr
     WorkflowRunReadingsRequestV1Schema,
     z.strictObject({ operation: z.literal("summaries"), publisherMachineId: z.optional(z.string().check(z.minLength(1))), request: WorkflowRunSummariesRequestV1Schema, pageByteLimit: PageByteLimitSchema }),
     z.strictObject({ operation: z.literal("delivery.pull"), publisherMachineId: z.optional(z.string().check(z.minLength(1))), originSessionId: z.string().check(z.minLength(1)), cursor: z.optional(z.string()), limit: z.optional(z.number().check(z.int(), z.positive(), z.int())), pageByteLimit: PageByteLimitSchema }),
-    z.strictObject({ operation: z.literal("delivery.ack"), publisherMachineId: z.optional(z.string().check(z.minLength(1))), runId: z.string().check(z.minLength(1)), revision: z.number().check(z.int(), z.nonnegative(), z.int()) }),
+    z.strictObject({ operation: z.literal("delivery.handover"), publisherMachineId: z.optional(z.string().check(z.minLength(1))), ...WorkflowRunHandoverRequestV1Schema.shape, recipientEnvelope: z.nullable(WorkflowRunStoredEnvelopeStringSchema) }),
+    z.strictObject({ operation: z.literal("delivery.ack"), recipientSessionId: z.string().check(z.minLength(1)), publisherMachineId: z.optional(z.string().check(z.minLength(1))), runId: z.string().check(z.minLength(1)), revision: z.number().check(z.int(), z.nonnegative(), z.int()) }),
     z.strictObject({ operation: z.literal("origin-input.home"), publisherMachineId: z.string().check(z.minLength(1)),
         runId: WorkflowRunIdV1Schema, input: z.optional(WorkflowRunHomeOriginInputV1Schema),
         cancel: z.optional(WorkflowRunHomeOriginCancelV1Schema) })

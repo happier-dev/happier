@@ -23,7 +23,7 @@ import { WORKFLOW_ACTION_IDS_V1, WORKFLOW_ACTIVITY_LIST_ACTION_ID_V1, WORKFLOW_D
   WORKFLOW_RUN_SUMMARY_ACTION_ID_V1,
   WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1,
   WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1,
-  WORKFLOW_RUN_START_ACTION_ID_V1, WORKFLOW_RUN_EDIT_ACTION_ID_V1, WORKFLOW_RUN_UPDATE_ACTION_ID_V1,
+  WORKFLOW_RUN_START_ACTION_ID_V1, WORKFLOW_RUN_EDIT_ACTION_ID_V1, WORKFLOW_RUN_UPDATE_ACTION_ID_V1, WORKFLOW_RUN_HANDOVER_ACTION_ID_V1,
   WORKFLOW_VALIDATE_ACTION_ID_V1, WORKFLOW_STORE_ACTION_IDS_V1 } from '../actionIds.js';
 import { isPrivateSearchConsoleEnrollmentInputV1 } from '../presentUserApprovalAuthority.js';
 import { getWorkflowInputHints, getWorkflowRunStartToolInputHints, WORKFLOW_AUTOMATION_REMOVAL_WARNING, WORKFLOW_MAY_STILL_START_REMOVAL_WARNING } from './workflowInputHints.js';
@@ -74,6 +74,7 @@ export const WORKFLOW_ACTION_TITLES: Readonly<Record<WorkflowActionIdV1, string>
   'workflow.run.resume': 'Resume workflow Run',
   [WORKFLOW_RUN_UPDATE_ACTION_ID_V1]: 'Change steps in this Run',
   'workflow.run.cancel': 'Cancel workflow Run',
+  [WORKFLOW_RUN_HANDOVER_ACTION_ID_V1]: 'Hand over a Workflow result',
   'workflow.run.invocations.list': 'List workflow invocations',
   'workflow.run.invocations.get': 'Get workflow invocation',
   'workflow.run.invocations.retry': 'Retry workflow invocation',
@@ -117,6 +118,7 @@ const workflowPersonDescriptions = {
   'workflow.run.resume': 'Resume the selected paused Workflow Run.',
   [WORKFLOW_RUN_UPDATE_ACTION_ID_V1]: 'Change settings for pieces that have yet to begin a step in the selected Run.',
   'workflow.run.cancel': 'Request cancellation of the selected Workflow Run.',
+  [WORKFLOW_RUN_HANDOVER_ACTION_ID_V1]: 'Send the result of this Workflow to another Session of yours.',
   'workflow.run.invocations.list': 'See step invocations recorded for the selected Workflow Run.',
   'workflow.run.invocations.get': 'Read the state and results of one Workflow step invocation.',
   'workflow.run.invocations.retry': 'Retry the selected Workflow step using its original or newly supplied input.',
@@ -151,6 +153,7 @@ export const WORKFLOW_TRIGGER_VOICE_ARGS_EXAMPLES: Readonly<Partial<Record<Workf
 };
 
 export const WORKFLOW_ACTION_DESCRIPTIONS: Readonly<Partial<Record<WorkflowActionIdV1, string>>> = {
+  [WORKFLOW_RUN_HANDOVER_ACTION_ID_V1]: 'Send the result of this Workflow to another Session of yours. A Workflow started by a Run cannot be handed over because it reports to that Run.',
   [WORKFLOW_STORE_ACTION_IDS_V1.adopt]: 'Copy a pinned Store Workflow publication into the requester Account. With setup, save the caller’s edited draft as the root and copy bundled Workflows and Prompts from the pinned publication. Automation recipes stay inert.',
   [WORKFLOW_STORE_ACTION_IDS_V1.apply]: 'Apply an exact Store version. The saved Workflow owns its definition, metadata and Store lineage. replace_unedited compares that saved definition with its accepted Store base and returns needs_choice for local edits; expectedRevision rejects a concurrently changed copy; replace_confirmed explicitly replaces them; copy_separate keeps the existing copy and creates a separate updated Workflow. Automation recipes stay inert.',
   [WORKFLOW_DEFINITION_CAPTURE_ACTION_ID_V1]: 'Set kind to session with an exact Session address to list recorded work. Send itemIds, name, and any choices with the same address for an unsaved draft and its open inputs. For a Discussion, select authorized message ids and use choices for unlinked messages. Workflow-backed exchanges reuse their authored definition and provenance. For Review evidence, set kind to review and select the Review, round, reviewer, and exact scenario attempts. Capture returns unsaved drafts for the ordinary editor.',
@@ -296,7 +299,8 @@ export const WORKFLOW_ACTION_SPECS_V1: readonly PreNormalizedActionSpec[] = lazy
         const request = readRecord(input);
         return request.healthSource !== undefined || request.fixedReadReview !== undefined;
       },
-    } : actionId === WORKFLOW_DEFINITION_CREATE_ACTION_ID_V1 || actionId === WORKFLOW_TRIGGER_UPDATE_ACTION_ID ? {
+    } : actionId === WORKFLOW_DEFINITION_CREATE_ACTION_ID_V1 || actionId === WORKFLOW_TRIGGER_UPDATE_ACTION_ID
+      || actionId === WORKFLOW_RUN_HANDOVER_ACTION_ID_V1 ? {
       requesterAccountContentDemandForInput: () => true,
     } : actionId === 'workflow.run.list' ? {
       requesterAccountContentDemandForInput: (input: unknown) => readRecord(input).projection === undefined
@@ -322,6 +326,7 @@ export const WORKFLOW_ACTION_SPECS_V1: readonly PreNormalizedActionSpec[] = lazy
       } : {}),
     ...(actionId === WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID ? { agentMachineReach: 'drive' as const } : {}),
     ...(actionId === 'workflow.run.cancel' ? { allowsUnreadSettings: true as const } : {}),
+    ...(actionId === WORKFLOW_RUN_HANDOVER_ACTION_ID_V1 ? { requiredAuthority: 'account_automation' as const } : {}),
     executionPlacement: actionId === 'workflow.run.start' || actionId === WORKFLOW_RUN_EDIT_ACTION_ID_V1 ? 'machine' : 'account',
     ...(actionId === WORKFLOW_DEFINITION_CAPTURE_ACTION_ID_V1 ? {
       sessionTarget: { field: 'session.sessionId', cardinality: 'one' },
@@ -474,14 +479,18 @@ export const WORKFLOW_ACTION_SPECS_V1: readonly PreNormalizedActionSpec[] = lazy
       : sideEffectClass !== 'read' && actionId.startsWith('workflow.definition.') || isTriggerWrite || actionId === 'workflow.trigger.remove'
         || actionId === WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID
         || actionId === WORKFLOW_STORE_ACTION_IDS_V1.apply || actionId === WORKFLOW_STORE_ACTION_IDS_V1.adopt
-        || actionId === WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1 || actionId === 'workflow.run.delete' || actionId === 'workflow.run.read_state.set',
+        || actionId === WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1 || actionId === 'workflow.run.delete' || actionId === 'workflow.run.read_state.set'
+        || actionId === WORKFLOW_RUN_HANDOVER_ACTION_ID_V1,
     inputSchema: WorkflowActionInputSchemasV1[actionId],
     outputSchema: WorkflowActionOutputSchemasV1[actionId],
     ...(actionId === 'workflow.run.start' ? { surfaceBindings: (() => {
       const tool = { inputSchema: WorkflowRunStartToolInputV1Schema, bindInput: bindWorkflowRunStartToolInputV1,
         inputHints: { ...getWorkflowRunStartToolInputHints(WORKFLOW_ACTION_TITLES[actionId]), description: workflowPersonDescriptions[actionId] } };
       return { agent: tool, mcp: tool, voice: tool };
-    })() } : {}),
+    })() } : actionId === WORKFLOW_RUN_HANDOVER_ACTION_ID_V1 ? {
+      surfaceBindings: { agent: { inputSchema: WorkflowActionInputSchemasV1[actionId],
+        inputHints: { ...inputHints, description: WORKFLOW_ACTION_DESCRIPTIONS[actionId] } } },
+    } : {}),
     ...(actionId === 'workflow.definition.import' ? { outputFailures: [{ discriminant: 'ok', value: false, codeField: 'code' }] as const } : {}),
     ...(voiceArgsExample ? { examples: { voice: { argsExample: voiceArgsExample } } } : {}),
     inputHints,

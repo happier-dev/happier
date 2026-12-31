@@ -1,7 +1,7 @@
 import { LOCAL_SERVICE_STOP_MANAGED_ACTION_ID_V1 } from '../local/services/actionIdsV1.js';
 import { readActionWorkflowOriginRunIdV1 } from './actionRequestAttributionV1.js';
 import { ARTIFACT_PUBLISH_FROM_FILE_ACTION_ID_V1 } from '../artifacts/artifactActionIdsV1.js';
-import { WORKFLOW_RUN_UPDATE_ACTION_ID_V1, WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1, WORKFLOW_RUN_EDIT_ACTION_ID_V1 } from './actionIds.js';
+import { WORKFLOW_RUN_UPDATE_ACTION_ID_V1, WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1, WORKFLOW_RUN_EDIT_ACTION_ID_V1, WORKFLOW_RUN_HANDOVER_ACTION_ID_V1 } from './actionIds.js';
 import { ProjectStarterCreateInputV1Schema } from '../projects/starters/createV1.js';
 import { SESSION_COMPOSER_OPTIONS_SOURCE_ID_V1, isSessionComposerOptionsRequestV1, projectComposerOptionsInputV1 } from '../embed/embedSessionOptionsV1.js';
 import { PROMPT_DOC_ARTIFACT_KIND_V2 } from '../artifacts/artifactKindV1.js';
@@ -8374,6 +8374,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             case 'workflow.run.resume':
               return workflowAction({ actionId: workflowId, input: (parsed.data as z.infer<(typeof WorkflowActionInputSchemasV1)[typeof workflowId]>), ...common });
             case 'workflow.run.cancel':
+              return workflowAction({ actionId: workflowId, input: (parsed.data as z.infer<(typeof WorkflowActionInputSchemasV1)[typeof workflowId]>), ...common });
+            case WORKFLOW_RUN_HANDOVER_ACTION_ID_V1:
               return workflowAction({ actionId: workflowId, input: (parsed.data as z.infer<(typeof WorkflowActionInputSchemasV1)[typeof workflowId]>), ...common });
             case 'workflow.run.invocations.list':
               return workflowAction({ actionId: workflowId, input: (parsed.data as z.infer<(typeof WorkflowActionInputSchemasV1)[typeof workflowId]>), ...common });

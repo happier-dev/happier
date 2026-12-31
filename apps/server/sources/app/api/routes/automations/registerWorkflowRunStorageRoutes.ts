@@ -48,6 +48,7 @@ import {
     resolveAutomationWorkflowAcceptedSnapshot,
     pullWorkflowRunOriginDelivery,
     ackWorkflowRunOriginDelivery,
+    handoverWorkflowRunResult,
     recordWorkflowRunOriginInputWithdrawn,
     transitionWorkflowRun,
     WorkflowRunServiceError,
@@ -313,7 +314,14 @@ export function registerWorkflowRunStorageRoutes(
                 case "summaries": return await readStoredWorkflowRunSummaries(request.userId, body.request, body.pageByteLimit, readArtifactAuthentication());
                 case "readings": return await readWorkflowRunReadings({ ...body, accountId: request.userId, authentication: readArtifactAuthentication() });
                 case "delivery.pull": return await pullWorkflowRunOriginDelivery({ accountId: request.userId, originSessionId: body.originSessionId, ...(body.cursor ? { cursor: body.cursor } : {}), ...(body.limit ? { limit: body.limit } : {}), pageByteLimit: body.pageByteLimit });
-                case "delivery.ack": return await ackWorkflowRunOriginDelivery({ accountId: request.userId, runId: body.runId, revision: body.revision });
+                case "delivery.ack": return await ackWorkflowRunOriginDelivery({ ...body, accountId: request.userId });
+                case "delivery.handover": {
+                    const sessionAuthentication = readSessionAccessAuthenticationFromRequest(request);
+                    if (sessionAuthentication.sentByEmbedVisitor || (signedRoot?.sessionActionOrigin && !sessionAuthentication.contentDisclosureForOwnAccount)) {
+                        return reply.code(403).send({ error: "run_access_denied" });
+                    }
+                    return await handoverWorkflowRunResult({ ...body, accountId: request.userId, authentication: sessionAuthentication });
+                }
                 case "read_state.set": return await setWorkflowRunReadState({ accountId: request.userId, runId: body.runId, revision: body.revision, failedAt: body.failedAt, authentication: readArtifactAuthentication() });
                 case "origin-input.withdrawn": return await recordWorkflowRunOriginInputWithdrawn({ accountId: request.userId, originSessionId: body.originSessionId, runId: body.runId, invocationRecordId: body.invocationRecordId, expectedRevision: body.expectedRevision, accountCurrentness: body.accountCurrentness, lifecyclePoolSelections });
                 case "recovery.list": return await listWorkflowRunsForRecovery({ accountId: request.userId, machineId: body.publisherMachineId, ...(body.runId ? { runId: body.runId } : {}), ...(body.cursor ? { cursor: body.cursor } : {}), ...(body.limit ? { limit: body.limit } : {}), pageByteLimit: body.pageByteLimit });
@@ -421,7 +429,8 @@ export function registerWorkflowRunStorageRoutes(
             const status = error.code === "run_not_found" ? 404 : error.code === "run_access_denied" ? 403 : (error.code === "currentness_conflict" || error.code === "approval_stale" || error.code === "workflow_requester_confirmation_required" || error.code === "feature_disabled") ? 409 : 422;
             return reply.code(status).send({ error: error.code,
                 ...(error.code === 'recipient_key_unavailable' ? { nextStep: WORKFLOW_RUN_RECIPIENT_KEY_NEXT_STEP_V1 } : {}),
-                ...(error.preExecutionFailure === undefined ? {} : { preExecutionFailure: error.preExecutionFailure }) });
+                ...(error.preExecutionFailure === undefined ? {} : { preExecutionFailure: error.preExecutionFailure }),
+                ...(error.details === undefined ? {} : { details: error.details }) });
         }
     });
 }

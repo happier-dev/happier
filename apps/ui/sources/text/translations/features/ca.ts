@@ -28020,6 +28020,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         databaseFindingFiltered: "La troballa de la base de dades no coincidia amb el filtre desat.",
         borrowedDatabaseServiceDisclosure: "La persona propietària d’aquest ordinador pot llegir les dades que utilitzen el servei i les seves alertes.",
         requesterCustodyUnavailable: 'Aquest ordinador no tenia el teu inici de sessió i no s’ha iniciat res. Una programació indica què li cal. Allò que has iniciat tu, torna-ho a iniciar.',
+        resultRecipientEncryptionRequired: 'Aquest resultat està xifrat d’extrem a extrem. Tria una de les teves sessions que també estigui xifrada d’extrem a extrem.',
         recipientKeyUnavailable: 'Restaura l’encriptació del compte a la màquina que executa aquesta automatització i inicia una execució nova.',
         recipientChanged: 'La teva clau de recuperació ha canviat després de començar aquesta execució. Inicia una execució nova des del teu dispositiu.',
         notFound: 'Aquesta execució ja no existeix o no hi tens accés.',

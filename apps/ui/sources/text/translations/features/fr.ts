@@ -28080,6 +28080,7 @@ const fr = translated(workflowValueReferenceTranslations.fr, {
         databaseFindingFiltered: "Le constat de la base de données ne correspondait pas au filtre enregistré.",
         borrowedDatabaseServiceDisclosure: "La personne propriétaire de cet ordinateur peut lire les données utilisées par le service et ses alertes.",
         requesterCustodyUnavailable: 'Cet ordinateur n’avait pas votre connexion, donc rien n’a démarré. Une planification indique ce qu’il lui faut. Relancez ce que vous avez lancé vous-même.',
+        resultRecipientEncryptionRequired: 'Ce résultat est chiffré de bout en bout. Choisis l’une de tes sessions qui est elle aussi chiffrée de bout en bout.',
         recipientKeyUnavailable: 'Rétablis le chiffrement du compte sur la machine qui exécute cette automatisation, puis lance une nouvelle exécution.',
         recipientChanged: 'Ta clé de récupération a changé après le début de cette exécution. Lance une nouvelle exécution depuis ton propre appareil.',
         notFound: 'Cette exécution n’existe plus, ou tu n’y as pas accès.',

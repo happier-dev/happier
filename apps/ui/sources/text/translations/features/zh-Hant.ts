@@ -27900,6 +27900,7 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
         databaseFindingFiltered: "資料庫偵測結果不符合已儲存的篩選條件。",
         borrowedDatabaseServiceDisclosure: "這部電腦的擁有者可以讀取服務及其提醒使用的資料。",
         requesterCustodyUnavailable: '這台電腦沒有你的登入，因此沒有啟動任何內容。排程會說明它需要什麼。你自己啟動的內容，請重新啟動。',
+        resultRecipientEncryptionRequired: '此結果採用端對端加密。請選擇一個同樣採用端對端加密的您自己的工作階段。',
         recipientKeyUnavailable: '請在執行此自動化的機器上還原帳戶加密，然後開始新的執行。',
         recipientChanged: '您的復原金鑰在此執行開始後已變更。請從您自己的裝置開始新的執行。',
         notFound: '該執行已不存在，或者你沒有存取權限。',

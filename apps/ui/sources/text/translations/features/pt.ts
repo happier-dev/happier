@@ -27988,6 +27988,7 @@ const pt = translated(workflowValueReferenceTranslations.pt, {
         databaseFindingFiltered: "A constatação da base de dados não correspondeu ao filtro guardado.",
         borrowedDatabaseServiceDisclosure: "O proprietário deste computador pode ler os dados utilizados pelo serviço e pelos seus alertas.",
         requesterCustodyUnavailable: 'Este computador não tinha a sua sessão, por isso nada foi iniciado. Uma programação indica do que precisa. O que iniciou por si, inicie de novo.',
+        resultRecipientEncryptionRequired: 'Este resultado tem encriptação de ponta a ponta. Escolha uma das suas sessões que também tenha encriptação de ponta a ponta.',
         recipientKeyUnavailable: 'Restaure a encriptação da conta na máquina que executa esta automação e depois inicie uma nova execução.',
         recipientChanged: 'A sua chave de recuperação mudou depois do início desta execução. Inicie uma nova execução no seu próprio dispositivo.',
         notFound: 'Esta execução já não existe ou não tens acesso a ela.',

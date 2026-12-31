@@ -1438,6 +1438,11 @@ export function readWorkflowProjectFilesCopyProblemCopyV1(code: string | undefin
 export const AUTOMATION_ASSIGNMENT_REQUIRED = 'automation_assignment_required';
 export const SESSION_TRIGGER_PROJECT_MISMATCH = 'session_trigger_project_mismatch';
 
+export const WORKFLOW_RESULT_RECIPIENT_ENCRYPTION_REQUIRED_V1 = 'recipient_session_not_encrypted' as const;
+
+export const WorkflowResultRecipientEncryptionRequiredDetailsV1Schema = lazyZodSchema(() =>
+  z.strictObject({ reason: z.literal(WORKFLOW_RESULT_RECIPIENT_ENCRYPTION_REQUIRED_V1) }));
+
 const workflowProblemCopy = {
   installationKeyRefused: { key: 'deploymentRecovery.remedy.installation_key_unbound', text: installationKeyRefusedMessage('that computer') },
   approvalWantedBody: { key: 'workflows.run.approvalWantedBody', text: "This Action needs approval before it can continue." },
@@ -1482,6 +1487,8 @@ const workflowProblemCopy = {
   recipientKeyUnavailable: { key: 'workflows.problem.recipientKeyUnavailable', text: "Restore Account encryption on the Machine that runs this Automation, then start a new Run." },
   recipientChanged: { key: 'workflows.problem.recipientChanged', text: "Your recovery key changed after this Run started. Start a new Run from your own device." },
   contentUnavailable: { key: 'workflows.contentUnavailable', text: "The saved Workflow content is unavailable." },
+  resultRecipientEncryptionRequired: { key: 'workflows.problem.resultRecipientEncryptionRequired',
+    text: 'This result is end-to-end encrypted. Choose one of your own end-to-end encrypted Sessions.' },
   historyBody: { key: 'workflows.readState.historyBody', text: "The Workflow history cannot be read on this device." },
   encryptionBody: { key: 'workflows.readState.encryptionBody', text: "Set up Account encryption before reading this Workflow." },
   keysBody: { key: 'workflows.readState.keysBody', text: "This device is waiting for the keys to open this Workflow." },
@@ -1652,6 +1659,9 @@ export function readWorkflowOperationProblemCopyV1(
   code: WorkflowOperationErrorCodeV1 | typeof PQ_ACCOUNT_FOREIGN_MACHINE | 'saved_secret_unavailable' | 'plugin_host_access_resource_not_selected',
   details?: unknown,
 ) {
+  if (code === 'content_unavailable' && WorkflowResultRecipientEncryptionRequiredDetailsV1Schema.safeParse(details).success) {
+    return workflowProblemCopy.resultRecipientEncryptionRequired;
+  }
   if (code === 'saved_secret_unavailable') return workflowSelectionProblemCopy.savedSecretUnavailable;
   if (code === 'plugin_host_access_resource_not_selected') return workflowSelectionProblemCopy.selection_unavailable;
   if (code === 'target_unavailable' && details && typeof details === 'object' && 'reason' in details) {
@@ -1854,6 +1864,7 @@ export const WorkflowActionFailureV1Schema = lazyZodSchema(() => {
   z.extend(envelope, {
     errorCode: z.literal('content_unavailable'),
     details: z.optional(z.union([
+      WorkflowResultRecipientEncryptionRequiredDetailsV1Schema,
       z.strictObject({ reason: z.union([WorkflowDefinitionContentUnavailableReasonV1Schema,
         z.literal('account_role_overrides_unavailable')]) }),
       // Nothing was ever sealed for this Run: its listed row is all there is to read.

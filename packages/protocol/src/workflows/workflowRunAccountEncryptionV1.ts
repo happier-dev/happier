@@ -11,6 +11,7 @@ import {
   openWorkflowCheckpointStoredEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1,
   openWorkflowProgressSnapshotV1, sealWorkflowProgressStoredEnvelopeV1, sealWorkflowDestinationProgressV1,
   openWorkflowFinalResultStoredEnvelopeV1, sealWorkflowFinalResultStoredEnvelopeV1,
+  openWorkflowResultRecipientStoredEnvelopeV1, sealWorkflowResultRecipientStoredEnvelopeV1,
   openWorkflowInvocationFilmStoredEnvelopeV1, sealWorkflowInvocationFilmStoredEnvelopeV1,
   openWorkflowRunRevisionStoredEnvelopeV1, sealWorkflowRunRevisionStoredEnvelopeV1,
 } from './workflowStoredContentV1.js';
@@ -80,6 +81,18 @@ export async function convertWorkflowRunAccountEncryptionV1(params: Readonly<{
       ...sealMode, binding: { ...binding, purpose: 'final_result' }, finalResult: finalResult.content,
     }));
   }
+  const sourceRecipient = source.resultRecipientEnvelope;
+  let resultRecipient: AccountEncryptionMigrateWorkflowRunDirective['resultRecipient'];
+  if (sourceRecipient !== undefined) {
+    const recipientBinding = { ...binding, purpose: 'result_recipient' } as const;
+    const opened = openWorkflowResultRecipientStoredEnvelopeV1({ ...openMode,
+      binding: recipientBinding, envelope: parseWorkflowStoredContentEnvelopeV1(sourceRecipient) });
+    if (opened.kind !== 'available') throw unavailable();
+    resultRecipient = { sourceEnvelope: sourceRecipient,
+      envelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowResultRecipientStoredEnvelopeV1({
+        ...sealMode, binding: recipientBinding, recipientSessionId: opened.recipientSessionId,
+      })) };
+  }
   const invocations: AccountEncryptionMigrateWorkflowRunDirective['invocations'] = [];
   for (const row of source.invocations) {
     const { index } = row;
@@ -144,6 +157,7 @@ export async function convertWorkflowRunAccountEncryptionV1(params: Readonly<{
   return { resultEnvelope, workflow: AccountEncryptionMigrateWorkflowRunDirectiveSchema.parse({
     sourceAcceptedSnapshotEnvelope: source.acceptedSnapshotEnvelope, acceptedSnapshotEnvelope,
     sourceCheckpointEnvelope: source.checkpointEnvelope, checkpointEnvelope,
+    ...(resultRecipient ? { resultRecipient } : {}),
     expectedDataEncryptionKey: source.keyCensus.dataEncryptionKey,
     recipientKeyEnvelopes: prepared.recipientKeyEnvelopes, invocations,
   }) };

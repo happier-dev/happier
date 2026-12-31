@@ -654,6 +654,7 @@ export const WORKFLOW_SUBJECTS_LIST_ACTION_ID_V1 = 'workflow.subjects.list';
 export const WORKFLOW_VALIDATE_ACTION_ID_V1 = 'workflow.validate' as const;
 export const WORKFLOW_RUN_SUMMARY_ACTION_ID_V1 = 'workflow.run.summaries';
 export const WORKFLOW_RUN_CANCEL_ACTION_ID_V1 = 'workflow.run.cancel' as const;
+export const WORKFLOW_RUN_HANDOVER_ACTION_ID_V1 = 'workflow.run.handover' as const;
 export const WORKFLOW_DEFINITION_LIST_ACTION_ID_V1 = 'workflow.definition.list' as const;
 export const WORKFLOW_DEFINITION_GET_ACTION_ID_V1 = 'workflow.definition.get' as const;
 export const WORKFLOW_DEFINITION_CAPTURE_ACTION_ID_V1 = 'workflow.definition.capture' as const;
@@ -668,7 +669,7 @@ export const WORKFLOW_ACTION_IDS_V1 = [
   WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1,
   WORKFLOW_VALIDATE_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WORKFLOW_ACTIVITY_LIST_ACTION_ID_V1, 'workflow.run.list', WORKFLOW_RUN_SUMMARY_ACTION_ID_V1, WORKFLOW_RUN_GET_ACTION_ID_V1, 'workflow.run.wait',
   'workflow.run.read_state.set',
-  WORKFLOW_RUN_EDIT_ACTION_ID_V1, 'workflow.run.pause', WORKFLOW_RUN_RESUME_ACTION_ID_V1, WORKFLOW_RUN_UPDATE_ACTION_ID_V1, WORKFLOW_RUN_CANCEL_ACTION_ID_V1, 'workflow.run.invocations.list',
+  WORKFLOW_RUN_EDIT_ACTION_ID_V1, 'workflow.run.pause', WORKFLOW_RUN_RESUME_ACTION_ID_V1, WORKFLOW_RUN_UPDATE_ACTION_ID_V1, WORKFLOW_RUN_CANCEL_ACTION_ID_V1, WORKFLOW_RUN_HANDOVER_ACTION_ID_V1, 'workflow.run.invocations.list',
   'workflow.run.invocations.get', WORKFLOW_RUN_INVOCATIONS_RETRY_ACTION_ID_V1, 'workflow.run.delete',
   'workflow.run.invocations.publish_draft', 'workflow.run.invocations.complete_review',
   WORKFLOW_DEFINITION_LIST_ACTION_ID_V1, WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_DEFINITION_CREATE_ACTION_ID_V1,
@@ -707,6 +708,7 @@ export function isWorkflowExistingRunAccessActionIdV1(actionId: string, input: u
 export const WORKFLOW_DANGER_ACTION_IDS: ReadonlySet<WorkflowActionIdV1> = new Set([
   WORKFLOW_STORE_ACTION_IDS_V1.apply, WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1,
   'workflow.run.delete', 'workflow.definition.delete', WORKFLOW_RUN_INVOCATIONS_RETRY_ACTION_ID_V1,
+  WORKFLOW_RUN_HANDOVER_ACTION_ID_V1,
   'workflow.trigger.add', 'workflow.trigger.update', 'workflow.trigger.remove',
   'workflow.trigger.run_now',
 ]);

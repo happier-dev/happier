@@ -27879,6 +27879,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         databaseFindingFiltered: "数据库检测结果不符合已保存的筛选条件。",
         borrowedDatabaseServiceDisclosure: "这台电脑的所有者可以读取服务及其提醒使用的数据。",
         requesterCustodyUnavailable: '这台电脑没有你的登录，因此没有启动任何内容。计划会说明它需要什么。你自己启动的内容，请重新启动。',
+        resultRecipientEncryptionRequired: '此结果采用端到端加密。请选择一个同样采用端到端加密的您自己的会话。',
         recipientKeyUnavailable: '请在运行此自动化的机器上恢复账户加密，然后开始新的运行。',
         recipientChanged: '您的恢复密钥在此运行开始后已更改。请从您自己的设备开始新的运行。',
         notFound: '该运行已不存在，或者你没有访问权限。',

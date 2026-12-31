@@ -17,7 +17,7 @@ import { WorkflowAcceptedTestSelectionV1Schema, WorkflowTestSelectionRequestV1Sc
 export type { WorkflowStoreUpdateCheckResultV1 } from './workflowStoreActionsV1.js';
 import { WorkflowStoreAdoptInputV1Schema, WorkflowStoreAdoptResultV1Schema, WorkflowStoreVersionInputV1Schema, WorkflowStoreVersionResultV1Schema, WorkflowStoreCheckInputV1Schema, WorkflowStoreCheckResultV1Schema, WorkflowStoreUpdateCheckResultV1Schema, WorkflowStoreApplyInputV1Schema, WorkflowStoreSetupV1Schema } from './workflowStoreActionsV1.js';
 import { computeActionInputApprovalDigestV1 } from '../actions/decisionAuthority.js';
-import { WORKFLOW_RUN_START_ACTION_ID_V1, WORKFLOW_RUN_EDIT_ACTION_ID_V1 } from '../actions/actionIds.js';
+import { WORKFLOW_RUN_HANDOVER_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WORKFLOW_RUN_EDIT_ACTION_ID_V1 } from '../actions/actionIds.js';
 import { isMachineSetupCombinedActionIdV1 } from '../machines/managed/actionIdsV1.js';
 import { readWorkflowStartRunIdV1 } from './workflowInvocationIdentityV1.js';
 import { ActionApprovalRequestCreatedResultSchema, ActionExecuteFailureSchema } from '../actions/actionExecutionResult.js';
@@ -1137,6 +1137,14 @@ export const WorkflowRunUpdateResultV1Schema = lazyZodSchema(() => z.discriminat
 export type WorkflowRunUpdateRequestV1 = z.infer<typeof WorkflowRunUpdateRequestV1Schema>;
 export type WorkflowRunUpdateResultV1 = z.infer<typeof WorkflowRunUpdateResultV1Schema>;
 
+export const WorkflowRunHandoverResultV1Schema = lazyZodSchema(() => z.strictObject({
+  runId: WorkflowRunIdV1Schema,
+  recipientSessionId: z.string().check(z.minLength(1)),
+}));
+export const WorkflowRunHandoverRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  ...WorkflowRunHandoverResultV1Schema.shape,
+  expectedRecipientSessionId: z.string().check(z.minLength(1)),
+}));
 export const WorkflowRunPauseRequestV1Schema = lazyZodSchema(() => z.strictObject({ runId: WorkflowRunIdV1Schema, expectedRevision: RevisionSchema }));
 export const WorkflowRunCancelRequestV1Schema = lazyZodSchema(() => z.strictObject({
   ...WorkflowRunPauseRequestV1Schema.shape,
@@ -1447,6 +1455,7 @@ export const WorkflowActionInputSchemasV1: {
   readonly 'workflow.run.resume': typeof WorkflowResumeInputV1Schema;
   readonly 'workflow.run.update': typeof WorkflowRunUpdateRequestV1Schema;
   readonly 'workflow.run.cancel': typeof WorkflowRunCancelRequestV1Schema;
+  readonly [WORKFLOW_RUN_HANDOVER_ACTION_ID_V1]: typeof WorkflowRunHandoverRequestV1Schema;
   readonly 'workflow.run.invocations.list': typeof WorkflowInvocationListRequestV1Schema;
   readonly 'workflow.run.invocations.get': typeof WorkflowInvocationGetRequestV1Schema;
   readonly 'workflow.run.invocations.retry': typeof WorkflowInvocationRetryInputV1Schema;
@@ -1488,6 +1497,7 @@ export const WorkflowActionInputSchemasV1: {
   'workflow.run.resume': WorkflowResumeInputV1Schema,
   'workflow.run.update': WorkflowRunUpdateRequestV1Schema,
   'workflow.run.cancel': WorkflowRunCancelRequestV1Schema,
+  [WORKFLOW_RUN_HANDOVER_ACTION_ID_V1]: WorkflowRunHandoverRequestV1Schema,
   'workflow.run.invocations.list': WorkflowInvocationListRequestV1Schema,
   'workflow.run.invocations.get': WorkflowInvocationGetRequestV1Schema,
   'workflow.run.invocations.retry': WorkflowInvocationRetryInputV1Schema,
@@ -1531,6 +1541,7 @@ export const WorkflowActionOutputSchemasV1: {
   readonly 'workflow.run.resume': typeof WorkflowRunControlResultV1Schema;
   readonly 'workflow.run.update': typeof WorkflowRunUpdateResultV1Schema;
   readonly 'workflow.run.cancel': typeof WorkflowRunCancelResultV1Schema;
+  readonly [WORKFLOW_RUN_HANDOVER_ACTION_ID_V1]: typeof WorkflowRunHandoverResultV1Schema;
   readonly 'workflow.run.invocations.list': typeof WorkflowInvocationListResultV1Schema;
   readonly 'workflow.run.invocations.get': typeof WorkflowInvocationGetResultV1Schema;
   readonly 'workflow.run.invocations.retry': typeof WorkflowInvocationRetryResultV1Schema;
@@ -1572,6 +1583,7 @@ export const WorkflowActionOutputSchemasV1: {
   'workflow.run.resume': WorkflowRunControlResultV1Schema,
   'workflow.run.update': WorkflowRunUpdateResultV1Schema,
   'workflow.run.cancel': WorkflowRunCancelResultV1Schema,
+  [WORKFLOW_RUN_HANDOVER_ACTION_ID_V1]: WorkflowRunHandoverResultV1Schema,
   'workflow.run.invocations.list': WorkflowInvocationListResultV1Schema,
   'workflow.run.invocations.get': WorkflowInvocationGetResultV1Schema,
   'workflow.run.invocations.retry': WorkflowInvocationRetryResultV1Schema,

@@ -28031,6 +28031,7 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
         databaseFindingFiltered: "Wynik analizy bazy danych nie pasował do zapisanego filtra.",
         borrowedDatabaseServiceDisclosure: "Właściciel tego komputera może odczytywać dane używane przez usługę i jej alerty.",
         requesterCustodyUnavailable: 'Ten komputer nie miał Twojego logowania, więc nic się nie uruchomiło. Harmonogram pokazuje, czego potrzebuje. To, co uruchomiono samodzielnie, uruchom ponownie.',
+        resultRecipientEncryptionRequired: 'Ten wynik jest szyfrowany end-to-end. Wybierz jedną ze swoich sesji, która też jest szyfrowana end-to-end.',
         recipientKeyUnavailable: 'Przywróć szyfrowanie konta na maszynie, która uruchamia tę automatyzację, a następnie rozpocznij nowe uruchomienie.',
         recipientChanged: 'Twój klucz odzyskiwania zmienił się po rozpoczęciu tego uruchomienia. Rozpocznij nowe uruchomienie z własnego urządzenia.',
         notFound: 'To uruchomienie już nie istnieje albo nie masz do niego dostępu.',

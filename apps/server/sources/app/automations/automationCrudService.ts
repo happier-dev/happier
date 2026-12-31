@@ -68,7 +68,7 @@ import { AccountEncryptionMigrateAutomationsDirectiveSchema } from '@happier-dev
 import { AUTOMATION_TEMPLATE_ENCRYPTED_V1_KIND, normalizeAutomationTemplateEnvelopeStoredRead } from '@happier-dev/protocol/automations/automationTemplateEnvelope';
 import { automationAssignmentsMatch, automationCreateHeaderMatches, AutomationCloudGscTargetSchema, AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS, AUTOMATION_V3_RUN_LIST_MAX_ITEMS, type AutomationDefinitionReconcileRequest, type AutomationTriggerCreateRequest, type AutomationTriggerPatchRequest } from '@happier-dev/protocol/automations/automationApiV3';
 import { AUTOMATION_EVENT_WATCHER_NOT_OWNED, SESSION_TRIGGER_PROJECT_MISMATCH, WORKFLOW_UNSETTLED_INVOCATION_LIFECYCLES_V1, type WorkflowRunDestinationWriteV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import { parseWorkflowStoredContentEnvelopeV1, WORKFLOW_RUN_CIPHERTEXT_PREFIX } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+import { openWorkflowResultRecipientStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1, WORKFLOW_RUN_CIPHERTEXT_PREFIX } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { isAccountScopedBlobCiphertextForKind } from '@happier-dev/protocol/crypto/accountScopedCipherEnvelope';
 import { AutomationEventTriggerDefinitionStoredPayloadV1Schema, validateAutomationEventFilterAgainstPayloadSchemaV1, validateAutomationReplyHandoffStoredEnvelopeOuterForModeV1 } from '@happier-dev/protocol/automations/event';
 import { projectAutomationPullRequestTriggerDefinitionV1 } from '@happier-dev/protocol/automations/pullRequestTrigger';
@@ -1761,6 +1761,8 @@ function automationRunMigrationParticipantSelect() {
         workflowAcceptedSnapshotEnvelope: true,
         workflowCheckpointEnvelope: true,
         workflowCheckpointEnvelopeBytes: true,
+        resultRecipientSessionId: true,
+        resultRecipientEnvelope: true,
         resultEnvelope: true,
         resultEnvelopeBytes: true,
         replyContextEnvelope: true,
@@ -2226,6 +2228,7 @@ export async function readAutomationAccountEncryptionMigrationInventoryInTx(para
                 workflow: {
                     acceptedSnapshotEnvelope: row.workflowAcceptedSnapshotEnvelope,
                     checkpointEnvelope: row.workflowCheckpointEnvelope,
+                    ...(row.resultRecipientEnvelope === null ? {} : { resultRecipientEnvelope: row.resultRecipientEnvelope }),
                     keyCensus: keyCensusByRunId.get(row.id)!,
                     invocations: invocations.map((invocation) => ({
                         index: projectInvocation(invocation), contentEnvelope: invocation.contentEnvelope,
@@ -2421,6 +2424,7 @@ type AutomationAccountEncryptionMigrationRunStoredContent = Pick<
     | "executionInputEnvelope"
     | "workflowAcceptedSnapshotEnvelope"
     | "workflowCheckpointEnvelope"
+    | "resultRecipientEnvelope"
     | "resultEnvelope"
     | "replyContextEnvelope"
 > & Readonly<{ failureDetailEnvelope: string | null; triggerDefinitionEnvelope?: string }>;
@@ -2440,6 +2444,7 @@ function automationRunMigrationStoredContent(
         executionInputEnvelope: row.executionInputEnvelope,
         workflowAcceptedSnapshotEnvelope: row.workflowAcceptedSnapshotEnvelope,
         workflowCheckpointEnvelope: row.workflowCheckpointEnvelope,
+        resultRecipientEnvelope: row.resultRecipientEnvelope,
         resultEnvelope: row.resultEnvelope,
         replyContextEnvelope: row.replyContextEnvelope,
         failureDetailEnvelope: currentAutomationRunFailureDetailEnvelope(row),
@@ -2464,6 +2469,7 @@ function automationRunMigrationDirectiveTargetContent(
             ?? row.workflowAcceptedSnapshotEnvelope,
         workflowCheckpointEnvelope: item.workflow
             ? item.workflow.checkpointEnvelope : row.workflowCheckpointEnvelope,
+        resultRecipientEnvelope: item.workflow?.resultRecipient?.envelope ?? null,
         resultEnvelope: item.resultEnvelope,
         replyContextEnvelope: item.replyContextEnvelope,
         failureDetailEnvelope: item.failureDetailEnvelope,
@@ -2481,6 +2487,7 @@ function assertAutomationRunOptionalContentNullnessPreserved(params: Readonly<{
         "executionInputEnvelope",
         "workflowAcceptedSnapshotEnvelope",
         "workflowCheckpointEnvelope",
+        "resultRecipientEnvelope",
         "resultEnvelope",
         "replyContextEnvelope",
         "failureDetailEnvelope",
@@ -2560,6 +2567,24 @@ function assertAutomationRunStoredContentForAccountMode(params: Readonly<{
 }>): void {
     const assertWorkflowEnvelope = params.assertWorkflowEnvelope ?? assertWorkflowStoredEnvelopeOuterForMode;
     const isWorkflowRun = params.row.workflowCustodyState !== null;
+    const { resultRecipientEnvelope } = params.content;
+    const { resultRecipientSessionId } = params.row;
+    if ((resultRecipientEnvelope === null) !== (resultRecipientSessionId === null)) {
+        throw new AutomationValidationError("Workflow Run result recipient must retain its envelope");
+    }
+    if (resultRecipientEnvelope !== null) {
+        if (!isWorkflowRun) throw new AutomationValidationError("Result recipient requires a Workflow Run");
+        const binding = { v: 1, purpose: "result_recipient", accountId: params.row.accountId, runId: params.row.id } as const;
+        if (params.mode === "plain") {
+            const opened = openWorkflowResultRecipientStoredEnvelopeV1({ mode: "plain", binding,
+                envelope: parseWorkflowStoredContentEnvelopeV1(resultRecipientEnvelope) });
+            if (opened.kind !== "available" || opened.recipientSessionId !== resultRecipientSessionId) {
+                throw new AutomationValidationError("Workflow Run result recipient does not match the stored Session");
+            }
+        } else {
+            assertWorkflowEnvelope({ raw: resultRecipientEnvelope, mode: params.mode, binding });
+        }
+    }
     if (
         !isWorkflowRun
         && params.allowLegacyResultSource === true
@@ -3530,8 +3555,12 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
         if (hasCurrentWorkflow && !workflow) return { status: "migration_incomplete" };
         if (!workflow) continue;
         if (!hasCurrentWorkflow) return { status: "invalid_content", check: "Run holds no Workflow content" };
+        if (row.resultRecipientEnvelope !== null && workflow.resultRecipient === undefined) {
+            return { status: "migration_incomplete" };
+        }
         if (workflow.sourceAcceptedSnapshotEnvelope !== row.workflowAcceptedSnapshotEnvelope
-            || workflow.sourceCheckpointEnvelope !== row.workflowCheckpointEnvelope) {
+            || workflow.sourceCheckpointEnvelope !== row.workflowCheckpointEnvelope
+            || (workflow.resultRecipient?.sourceEnvelope ?? null) !== row.resultRecipientEnvelope) {
             throw new AutomationAccountEncryptionMigrationConflictError();
         }
         const invocations = loadedWorkflowInvocationsByRunId.get(row.id) ?? [];
@@ -3748,6 +3777,7 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
                 ...(preserveAcknowledgement ? { originDeliveryAckRevision: row.revision } : {}),
                 ...(item.workflow ? {
                     workflowAcceptedSnapshotEnvelope: item.workflow.sourceAcceptedSnapshotEnvelope,
+                    resultRecipientEnvelope: item.workflow.resultRecipient?.sourceEnvelope ?? null,
                     workflowCheckpointEnvelope: row.workflowCheckpointEnvelopeBytes != null
                         ? sourceStoredCheckpoint!.value : item.workflow.sourceCheckpointEnvelope,
                     workflowCheckpointEnvelopeBytes: row.workflowCheckpointEnvelopeBytes != null ? sourceStoredCheckpoint!.bytes : null,
@@ -3765,6 +3795,7 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
                 ...(placement === undefined ? {} : { admittedPresetPlacement: JSON.stringify(placement) }),
                 ...(item.workflow ? {
                     workflowAcceptedSnapshotEnvelope: item.workflow.acceptedSnapshotEnvelope,
+                    resultRecipientEnvelope: item.workflow.resultRecipient?.envelope ?? null,
                     workflowCheckpointEnvelope: storedCheckpoint!.value,
                     workflowCheckpointEnvelopeBytes: storedCheckpoint!.bytes,
                     // The display summary was sealed under the replaced Run key;
@@ -4063,7 +4094,8 @@ export async function matchAutomationAccountEncryptionMigrationPostStateInTx(
             if (item.workflow) {
                 const workflow = item.workflow;
                 if (row.workflowAcceptedSnapshotEnvelope !== workflow.acceptedSnapshotEnvelope
-                    || row.workflowCheckpointEnvelope !== workflow.checkpointEnvelope) {
+                    || row.workflowCheckpointEnvelope !== workflow.checkpointEnvelope
+                    || row.resultRecipientEnvelope !== (workflow.resultRecipient?.envelope ?? null)) {
                     return { status: "mismatch" };
                 }
                 const invocations = invocationsByRunId.get(row.id) ?? [];

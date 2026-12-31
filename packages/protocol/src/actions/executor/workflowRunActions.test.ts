@@ -2,7 +2,7 @@ import { IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN } from '../../workflows/work
 import { ReviewStartInputSchema } from '../../reviews/reviewStart.js';
 import {
   WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1,
-  WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1,
+  WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1, WORKFLOW_RUN_HANDOVER_ACTION_ID_V1,
 } from '../actionIds.js';
 import { BROWSER_REQUEST_RULES_ACTION_IDS_V1, BROWSER_VIEW_OPEN_ACTION_ID_V1 } from '../actionIdsBrowser.js';
 import { ExternalActionTargetV1Schema } from '../externalActionTargetV1.js';
@@ -63,7 +63,7 @@ import { bindWorkflowLeafInputsV1, materializeWorkflowAcceptedSnapshotV1 } from 
 import { WorkflowActionInputSchemasV1, WorkflowActionOutputSchemasV1, WorkflowRunGetRequestV1Schema, WorkflowRunGetResultV1Schema, WorkflowRunStartRequestV1Schema, WorkflowRunWaitRequestV1Schema, WorkflowRunListRequestV1Schema, WorkflowRunListResultV1Schema, WorkflowRunSummariesRequestV1Schema, projectWorkflowRunMembershipV1 } from '../../workflows/actionsV1.js';
 import { sealWorkflowRunAcceptedEnvelopesV1, projectWorkflowRunDisplaySummaryV1, sealWorkflowRunDisplaySummaryStoredEnvelopeV1, sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, sealWorkflowFinalResultStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '../../workflows/workflowStoredContentV1.js';
 import { WorkflowRunSummaryV1Schema, WorkflowRunInvocationIndexV1Schema, WorkflowProgressEnvelopeV1Schema, WorkflowInvocationFilmV1Schema, type WorkflowRunInvocationIndexV1 } from '../../workflows/workflowProgressV1.js';
-import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowInvocationFilmStoredEnvelopeV1 } from '../../workflows/workflowStoredContentV1.js';
+import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, openWorkflowResultRecipientStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowInvocationFilmStoredEnvelopeV1 } from '../../workflows/workflowStoredContentV1.js';
 import { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, SessionAgentSpawnPolicyV1StrictSchema } from '../../account/settings/sessionAgentSpawnPolicyV1.js';
 import { DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } from '../../account/settings/sessionAgentStartAllowListsV1.js';
 import { createWorkflowAccountRunActionOwner, prepareWorkflowReplaySourceV1, prepareWorkflowApprovedOperation, prepareWorkflowApprovedOperationSnapshot, type WorkflowAccountRunActionDeps, type WorkflowCombinedRunStartV1 } from './workflowRunActions.js';
@@ -1343,6 +1343,70 @@ function ownerDeps(storage: WorkflowAccountRunActionDeps['storage']): WorkflowAc
     randomBytes: () => { throw new Error('plain_account_does_not_need_keys'); },
   };
 }
+
+it.each(['person', 'own Agent', 'another person', 'Run-started', 'archived recipient'] as const)(
+  'hands over an encrypted Workflow result only for the owner and outside a Run (%s)', async caller => {
+    if (!acceptedSnapshotResult.ok) throw new Error('snapshot_fixture_failed');
+    const snapshot = runSnapshot();
+    const { encryption, census } = await currentE2eeRunAccountFixture();
+    const key = await prepareWorkflowRunDataKeyV1({ accountId: census.ownerAccountId, encryption, census, randomBytes });
+    const dataEncryptionKey = key.recipientKeyEnvelopes[0]!.encryptedDataKey;
+    snapshot.keyCensus = WorkflowRunRecipientCensusResponseV1Schema.parse({
+      ...census, dataEncryptionKey, callerDataEncryptionKey: dataEncryptionKey,
+    });
+    const origin = { kind: 'direct' as const, originSessionId: 'session-a',
+      ...(caller === 'Run-started' ? { executionRunStarter: { kind: 'execution_run' as const, runId, sessionId: 'session-a' } } : {}) };
+    snapshot.run.origin = { kind: 'direct', originSessionId: origin.originSessionId };
+    snapshot.acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+      ...key.runCrypto, randomBytes, binding: { v: 1, purpose: 'accepted_snapshot', accountId: census.ownerAccountId, runId },
+      acceptedSnapshot: { ...acceptedSnapshotResult.snapshot, origin },
+    }));
+    let recipientSessionId = 'session-a';
+    const owner = createWorkflowAccountRunActionOwner({ ...ownerDeps({ execute: async operation => {
+      if (operation.operation === 'get') return snapshot;
+      if (operation.operation === 'delivery.handover') {
+        if (caller === 'archived recipient') throw Object.assign(new Error('ineligible_state'), { code: 'ineligible_state' });
+        if (operation.recipientSessionId === 'legacy-session') {
+          const reason = { reason: 'recipient_session_not_encrypted' };
+          if (caller === 'person') throw Object.assign(new Error('content_unavailable'), { code: 'content_unavailable', details: reason });
+          throw Object.assign(new Error('Home refused the recipient'), { response: { status: 422, data: {
+            error: 'content_unavailable', details: reason,
+          } } });
+        }
+        expect(openWorkflowResultRecipientStoredEnvelopeV1({
+          ...key.runCrypto, binding: { v: 1, purpose: 'result_recipient', accountId: census.ownerAccountId, runId },
+          envelope: parseWorkflowStoredContentEnvelopeV1(operation.recipientEnvelope),
+        })).toEqual({ kind: 'available', recipientSessionId: 'session-b' });
+        recipientSessionId = operation.recipientSessionId;
+        return { runId: operation.runId, recipientSessionId };
+      }
+      throw new Error(`unexpected_storage_operation:${operation.operation}`);
+    } }), resolveEncryption: async () => encryption, randomBytes });
+    const context: ActionExecutorContext = caller === 'person' || caller === 'Run-started' || caller === 'archived recipient' ? { authority: 'present_user' } : {
+      surface: 'cli', authority: 'account_automation', serverId: 'home', runtimeAccountId: 'account-1',
+      actionCaller: { kind: 'session', sessionId: 'session-a', starterDepth: 0, turnDepth: 0 },
+      actionRequestAttributionV1: { requestRef: 'turn', requester: {
+        serverId: 'home', accountId: caller === 'own Agent' ? 'account-1' : 'account-2',
+      }, persona: { serverId: 'home', sessionId: 'session-a' }, origin: null },
+    };
+    const effect = owner.execute({ actionId: WORKFLOW_RUN_HANDOVER_ACTION_ID_V1,
+      input: { runId, expectedRecipientSessionId: 'session-a', recipientSessionId: 'session-b' }, context });
+    if (caller === 'Run-started' || caller === 'another person' || caller === 'archived recipient') {
+      await expect(effect.catch(readActionErrorCodeV1)).resolves.toBe(caller === 'another person' ? 'permission_denied' : 'ineligible_state');
+      expect(recipientSessionId).toBe('session-a');
+    } else {
+      await expect(effect).resolves.toEqual({ runId, recipientSessionId: 'session-b' });
+      expect(recipientSessionId).toBe('session-b');
+      const refusal = owner.execute({ actionId: WORKFLOW_RUN_HANDOVER_ACTION_ID_V1,
+        input: { runId, expectedRecipientSessionId: 'session-b', recipientSessionId: 'legacy-session' }, context });
+      await expect(refusal.catch(error => normalizeWorkflowActionThrownError(error))).resolves.toMatchObject({
+        errorCode: 'content_unavailable', details: { reason: 'recipient_session_not_encrypted' },
+        error: 'This result is end-to-end encrypted. Choose one of your own end-to-end encrypted Sessions.',
+      });
+      expect(recipientSessionId).toBe('session-b');
+    }
+  },
+);
 
 it.each(['scheduled', 'manual'] as const)('opens a retained %s number with its own grant review in batch history and the number page', async kind => {
   const accountId = 'account-1';

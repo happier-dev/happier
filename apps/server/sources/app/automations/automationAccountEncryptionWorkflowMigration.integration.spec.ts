@@ -1,3 +1,7 @@
+import { createAccountScopedCryptoMaterialSnapshotV1 } from "@happier-dev/protocol/crypto/accountScopedCipher";
+import { convertWorkflowRunAccountEncryptionV1 } from "@happier-dev/protocol/workflows/workflowRunAccountEncryptionV1";
+import { resolveWorkflowRunDataKeyV1 } from "@happier-dev/protocol/workflows/workflowRunDataKeyV1";
+import { handoverWorkflowRunResult, pullWorkflowRunOriginDelivery } from "@/app/workflows/workflowRunService";
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import tweetnacl from "tweetnacl";
@@ -13,6 +17,8 @@ import {
     type AutomationStoredWorkflowDefinitionRecipeV2,
 } from "@happier-dev/protocol";
 import {
+    openWorkflowFinalResultStoredEnvelopeV1, openWorkflowResultRecipientStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1,
+    sealWorkflowFinalResultStoredEnvelopeV1, sealWorkflowResultRecipientStoredEnvelopeV1,
     materializeWorkflowAcceptedSnapshotV1,
     sealWorkflowAcceptedSnapshotStoredEnvelopeV1,
     sealWorkflowProgressStoredEnvelopeV1,
@@ -171,7 +177,7 @@ describe("active Account migration of current Workflow content (real SQLite)", (
         }
     });
 
-    async function fixture() {
+    async function fixture(forDelivery = false) {
         const keyPair = tweetnacl.box.keyPair();
         const recoverySecret = tweetnacl.randomBytes(32);
         const binding = createSignedAccountContentBinding(keyPair.publicKey, tweetnacl.sign.keyPair.fromSeed(recoverySecret));
@@ -183,6 +189,9 @@ describe("active Account migration of current Workflow content (real SQLite)", (
         if (!verifiedBinding) throw new Error("Expected a verified target content binding");
         const account = await db.account.create({ data: { encryptionMode: "plain", ...binding } });
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId: account.id, metadata: "{}" } });
+        const originSessionId = forDelivery ? (await db.session.create({ data: {
+            accountId: account.id, tag: randomUUID(), encryptionMode: "plain", metadata: "{}",
+        } })).id : undefined;
         const runId = randomUUID();
         const recordId = randomUUID();
         const runDataKey = tweetnacl.randomBytes(32);
@@ -198,7 +207,9 @@ describe("active Account migration of current Workflow content (real SQLite)", (
                 source: { kind: "inline" }, inputs: {}, machineId: machine.id,
                 executionTarget: { kind: "session" },
                 workspaceTarget: { project: { machineId: machine.id, directory: "/repo", checkoutRootPath: "/repo" } },
-                origin: { kind: "direct" }, authorization: { principal: { kind: "host" } },
+                origin: { kind: "direct", ...(originSessionId ? { originSessionId } : {}) },
+                ...(originSessionId ? { resultDelivery: { kind: "originating_session", originSessionId } } : {}),
+                authorization: { principal: { kind: "host" } },
             },
             admission: { kind: "user" },
             // Installed-target availability is the Machine boundary; materialization stays real.
@@ -226,6 +237,7 @@ describe("active Account migration of current Workflow content (real SQLite)", (
         await db.automationRun.create({ data: { id: runId, accountId: account.id, linkedAccountId: account.id,
             originKind: "direct", causeKind: null, state: "running", scheduledAt: new Date(), dueAt: new Date(),
             workflowCustodyState: "pending", workflowAcceptedSnapshotEnvelope: sourceAccepted,
+            ...(originSessionId ? { originSessionId, originDeliveryAckRevision: 0 } : {}),
             executionInputEnvelope: sourceAccepted,
             workflowInvocations: { create: { id: recordId, sequence: 0n, memberOrdinal: 0n,
                 attempt: 0n, lifecycle: "running", contentEnvelope: sourceProgress } },
@@ -247,7 +259,7 @@ describe("active Account migration of current Workflow content (real SQLite)", (
                 recipientKeyEnvelopes: [recipientKeyEnvelope], invocations: [{ id: recordId,
                     expectedContentRevision: "0", sourceContentEnvelope: sourceProgress, contentEnvelope: targetProgress }] },
         }] };
-        return { account, runId, recordId, directive, targetAccepted, targetProgress, recipientKeyEnvelope, verifiedBinding, recoverySecret };
+        return { account, runId, recordId, originSessionId, directive, targetAccepted, targetProgress, recipientKeyEnvelope, verifiedBinding, recoverySecret };
     }
 
     it.each(["prComment", "ciFailed", "action"] as const)("transitions a bound scoped %s definition through the migration writer", async triggerKind => {
@@ -406,6 +418,96 @@ describe("active Account migration of current Workflow content (real SQLite)", (
         const stored = await db.workflowRunDataKeyEnvelope.findUniqueOrThrow({
             where: { runId_recipientAccountId: { runId: f.runId, recipientAccountId: f.account.id } } });
         expect(privacyKit.encodeBase64(stored.encryptedDataKey)).toBe(encryptedDataKey);
+    });
+
+    it("delivers the same handed-over result after both Account mode changes", async () => {
+        const { account, runId, recordId, originSessionId, recoverySecret } = await fixture(true);
+        if (!originSessionId) throw new Error("Missing originating Session");
+        const accountId = account.id;
+        const { id: recipientSessionId } = await db.session.create({ data: {
+            accountId, tag: randomUUID(), encryptionMode: "plain", metadata: "{}",
+        } });
+        const binding = { v: 1, accountId, runId } as const;
+        const recipientBinding = { ...binding, purpose: "result_recipient" } as const;
+        const resultBinding = { ...binding, purpose: "final_result" } as const;
+        await handoverWorkflowRunResult({ accountId, runId, recipientSessionId, expectedRecipientSessionId: originSessionId,
+            authentication: { env: process.env, authority: "present_user", authenticationEvidence: undefined },
+            recipientEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowResultRecipientStoredEnvelopeV1({
+                mode: "plain", binding: recipientBinding, recipientSessionId,
+            })),
+        });
+        const finalResult = { kind: "happier.workflow-final-result.v1", result: { kind: "text", value: "kept answer" },
+            producerInvocation: { recordId } } as const;
+        await db.automationRun.update({ where: { id: runId }, data: {
+            state: "succeeded", revision: 1, finishedAt: new Date(), workflowCustodyState: "settled",
+            executionInputEnvelope: null,
+            resultEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowFinalResultStoredEnvelopeV1({
+                mode: "plain", binding: resultBinding, finalResult,
+            })),
+        } });
+        await db.workflowRunInvocation.update({ where: { id: recordId }, data: { lifecycle: "completed" } });
+        const { recipient, enrollment } = await createConversionRecipientFixture(accountId, recoverySecret);
+        await storeAccountPqEnrollmentFixture(accountId, enrollment);
+        const contentRoot = deriveAccountContentRootV2(recoverySecret);
+        const material = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: "e2ee",
+            material: { type: "legacy", secret: recoverySecret, contentRoot } });
+        const inventoryRun = async () => {
+            const inventory = await inTx(tx => readAutomationAccountEncryptionMigrationInventoryInTx({ tx, accountId }));
+            const run = inventory.runs.find(row => row.runId === runId);
+            if (!run?.workflow) throw new Error("Missing pending delivery from the Account conversion inventory");
+            return { ...run, workflow: run.workflow };
+        };
+        for (const toMode of ["e2ee", "plain"] as const) {
+            const run = await inventoryRun();
+            const witness = run.workflow.keyCensus.ownerAccountCurrentness;
+            const sourceEncryption = witness.mode === "plain"
+                ? { kind: "available" as const, witness: { ...witness, mode: "plain" as const, contentKeyFingerprint: null } }
+                : { kind: "available" as const, witness: { ...witness, mode: "e2ee" as const, contentKeyFingerprint: witness.contentKeyFingerprint! }, material };
+            const conversion = { accountId, run, sourceEncryption, randomBytes: tweetnacl.randomBytes };
+            const converted = toMode === "e2ee"
+                ? await convertWorkflowRunAccountEncryptionV1({ ...conversion, homeId: enrollment.binding.homeId,
+                    targetAccountRecipient: recipient, targetContentRoot: contentRoot })
+                : await convertWorkflowRunAccountEncryptionV1({ ...conversion, targetEncryption: { kind: "available",
+                    witness: { mode: "plain", version: witness.version + 1, contentKeyFingerprint: null } } });
+            const item = { runId, expectedRunRevision: run.expectedRunRevision, triggerEvidenceEnvelope: null,
+                occurrenceEvidenceEqualityTag: null, executionInputEnvelope: null, replyContextEnvelope: null,
+                failureDetailEnvelope: null, ...converted };
+            const target = toMode === "e2ee" ? {
+                ownerContentPublicKeyFingerprint: recipient.bindingFingerprint, targetAccountRecipient: recipient,
+            } : {};
+            const directive = { action: "migrate" as const, templates: [], runs: [item] };
+            if (toMode === "e2ee") {
+                const { resultRecipient: _omitted, ...oldWorkflow } = item.workflow;
+                await expect(inTx(tx => migrateAutomationAccountEncryptionInTx({ tx, accountId, toMode, ...target,
+                    directive: { ...directive, runs: [{ ...item, workflow: oldWorkflow }] },
+                }))).resolves.toEqual({ status: "migration_incomplete" });
+            }
+            await inTx(async tx => {
+                expect(await migrateAutomationAccountEncryptionInTx({ tx, accountId, toMode, directive, ...target }))
+                    .toEqual({ status: "applied" });
+                await tx.account.update({ where: { id: accountId }, data: { encryptionMode: toMode } });
+            });
+            expect(await inTx(tx => matchAutomationAccountEncryptionMigrationPostStateInTx({ tx, accountId, toMode, directive })))
+                .toEqual({ status: "matched" });
+            const pull = (sessionId: string) => pullWorkflowRunOriginDelivery({ accountId, originSessionId: sessionId, pageByteLimit: 65536 });
+            expect((await pull(originSessionId)).runs).toEqual([]);
+            const { runs } = await pull(recipientSessionId);
+            expect(runs.map(snapshot => snapshot.recipientSessionId)).toEqual([recipientSessionId]);
+            const census = (await inventoryRun()).workflow.keyCensus;
+            const targetWitness = census.ownerAccountCurrentness;
+            const encryption = targetWitness.mode === "plain"
+                ? { witness: { ...targetWitness, mode: "plain" as const, contentKeyFingerprint: null } }
+                : { witness: { ...targetWitness, mode: "e2ee" as const, contentKeyFingerprint: targetWitness.contentKeyFingerprint! }, material };
+            const resolved = await resolveWorkflowRunDataKeyV1({ encryption, census, accountMadeOnly: true });
+            if (resolved.kind !== "available") throw new Error("Cannot open the converted Run key");
+            const crypto = resolved.encryption.runCrypto;
+            expect(openWorkflowResultRecipientStoredEnvelopeV1({ ...crypto, binding: recipientBinding,
+                envelope: parseWorkflowStoredContentEnvelopeV1(runs[0]?.recipientEnvelope),
+            })).toEqual({ kind: "available", recipientSessionId });
+            expect(openWorkflowFinalResultStoredEnvelopeV1({ ...crypto, binding: resultBinding,
+                envelope: parseWorkflowStoredContentEnvelopeV1(runs[0]?.resultEnvelope),
+            })).toEqual({ kind: "available", content: finalResult });
+        }
     });
 
     it("refuses stale invocation source bytes without committing any run or key replacement", async () => {

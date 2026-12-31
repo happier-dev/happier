@@ -16,7 +16,10 @@ const revision = z.int().check(z.nonnegative());
 const workerUpdate = asHostProtocolZod(WorkerUpdateV1Schema).check(z.refine(update => update.workerKind === 'workflow_run'));
 
 export const WorkflowOriginDaemonDemandSchema = z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('page'), cursor: z.optional(z.string()) }),
+  z.strictObject({
+    kind: z.literal('page'), cursor: z.optional(z.string()),
+    sessionEncryptionMode: z.optional(z.enum(['plain', 'e2ee'])),
+  }),
   z.strictObject({ kind: z.literal('step_current'), localInputId: z.string(), offer }),
   z.strictObject({ kind: z.literal('step_withdrawn'), localInputId: z.string(), offer }),
   z.strictObject({ kind: z.literal('worker_acknowledged'), runId: asHostProtocolZod(WorkflowRunIdV1Schema), revision }),

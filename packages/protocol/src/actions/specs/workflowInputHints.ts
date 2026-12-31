@@ -1,4 +1,4 @@
-import { WORKFLOW_DEFINITION_CAPTURE_ACTION_ID_V1, type WorkflowActionIdV1 } from '../actionIds.js';
+import { WORKFLOW_DEFINITION_CAPTURE_ACTION_ID_V1, WORKFLOW_RUN_HANDOVER_ACTION_ID_V1, type WorkflowActionIdV1 } from '../actionIds.js';
 import type { PreNormalizedActionSpec } from './definition.js';
 import { ARTIFACT_OWNER_INPUT_HINT } from './artifactOwnerInputHint.js';
 
@@ -51,6 +51,12 @@ const administrativeFields: Readonly<Partial<Record<WorkflowActionIdV1, readonly
   'workflow.validate': [{ ...definition, required: false }, repositoryWorkflow, { path: 'inputs', title: 'Declared Workflow inputs', widget: 'json',
     description: 'Values keyed by declared input names; validation does not save a definition or start a Run.' }],
   'workflow.activity.list': RUN_FILTER_FIELDS,
+  [WORKFLOW_RUN_HANDOVER_ACTION_ID_V1]: [
+    { path: 'recipientSessionId', title: 'Recipient Session', widget: 'text', required: true,
+      description: 'The Session that receives the result' },
+    { path: 'expectedRecipientSessionId', title: 'Current recipient Session', widget: 'text', required: true,
+      description: 'The Session that receives it now. At first that is the Session that started the Workflow.' },
+  ],
   'workflow.run.list': [
     { path: 'sourceArtifactId', title: 'Saved definition source', widget: 'text', description: 'Filter by the accepted saved definition identity; use workflow.definition.list to discover it.' },
     { path: 'targetSessionId', title: 'Destination Session', widget: 'text', description: 'Filter Runs that write into this Session; this does not change their execution placement.' },

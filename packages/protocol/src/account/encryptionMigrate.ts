@@ -397,6 +397,10 @@ export const AccountEncryptionMigrateWorkflowRunDirectiveSchema = lazyZodSchema(
   acceptedSnapshotEnvelope: WorkflowRunStoredEnvelopeStringSchema,
   sourceCheckpointEnvelope: z.nullable(WorkflowRunStoredEnvelopeStringSchema),
   checkpointEnvelope: z.nullable(WorkflowRunStoredEnvelopeStringSchema),
+  resultRecipient: z.optional(z.strictObject({
+    sourceEnvelope: WorkflowRunStoredEnvelopeStringSchema,
+    envelope: WorkflowRunStoredEnvelopeStringSchema,
+  })),
   expectedDataEncryptionKey: zMini.nullable(SessionDataKeyEnvelopeBytesV1Schema),
   recipientKeyEnvelopes: WorkflowRunRecipientKeyEnvelopesV1Schema,
   invocations: z.array(z.strictObject({
@@ -488,6 +492,7 @@ const AutomationRunMigrationInventoryItemSchema = lazyZodSchema(() =>
     workflow: z.optional(z.strictObject({
       acceptedSnapshotEnvelope: WorkflowRunStoredEnvelopeStringSchema,
       checkpointEnvelope: z.nullable(WorkflowRunStoredEnvelopeStringSchema),
+      resultRecipientEnvelope: z.optional(WorkflowRunStoredEnvelopeStringSchema),
       keyCensus: WorkflowRunRecipientCensusResponseV1Schema,
       invocations: z.array(z.strictObject({
         index: WorkflowRunInvocationIndexV1Schema,

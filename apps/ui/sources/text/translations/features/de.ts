@@ -27511,6 +27511,7 @@ const de = translated(workflowValueReferenceTranslations.de, {
         databaseFindingFiltered: "Der Datenbankbefund entsprach nicht dem gespeicherten Filter.",
         borrowedDatabaseServiceDisclosure: "Wer diesen Computer besitzt, kann die Daten lesen, die der Dienst und seine Warnmeldungen verwenden.",
         requesterCustodyUnavailable: 'Dieser Computer hatte deine Anmeldung nicht, deshalb wurde nichts gestartet. Ein Zeitplan sagt, was er braucht. Was du selbst gestartet hast, starte noch einmal.',
+        resultRecipientEncryptionRequired: 'Dieses Ergebnis ist Ende-zu-Ende-verschlüsselt. Wähle eine deiner eigenen Sitzungen, die auch Ende-zu-Ende-verschlüsselt ist.',
         recipientKeyUnavailable: 'Stelle die Konto-Verschlüsselung auf dem Rechner wieder her, der diese Automatisierung ausführt, und starte dann einen neuen Lauf.',
         recipientChanged: 'Dein Wiederherstellungsschlüssel hat sich nach dem Start dieses Laufs geändert. Starte einen neuen Lauf auf deinem eigenen Gerät.',
         notFound: 'Diesen Lauf gibt es nicht mehr, oder du hast keinen Zugriff darauf.',

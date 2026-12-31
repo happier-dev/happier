@@ -1,5 +1,6 @@
 import {
     readWorkflowOperationProblemCopyV1,
+    WORKFLOW_RESULT_RECIPIENT_ENCRYPTION_REQUIRED_V1,
     WORKFLOW_OPERATION_PROBLEM_COPY_V1,
     WORKFLOW_PROJECT_FILES_COPY_UNAVAILABLE_PROBLEM_COPY_V1,
     WORKFLOW_PROJECT_FILES_COPY_SOURCE_OFFLINE_PROBLEM_COPY_V1,
@@ -1485,6 +1486,9 @@ export const en = {
         requesterCustodyUnavailable: 'This computer didn’t have your sign-in, so nothing started. A schedule says what it needs. Work you started yourself, start again.',
         recipientKeyUnavailable: 'Restore Account encryption on the Machine that runs this Automation, then start a new Run.',
         recipientChanged: 'Your recovery key changed after this Run started. Start a new Run from your own device.',
+        resultRecipientEncryptionRequired: readWorkflowOperationProblemCopyV1('content_unavailable', {
+            reason: WORKFLOW_RESULT_RECIPIENT_ENCRYPTION_REQUIRED_V1,
+        }).text as string,
         encryptedWorkflowPlainAccount: 'The author’s Workflow is end-to-end encrypted and cannot be opened by a Plain Account.',
         notFoundTitle: 'Run not found',
         notFound: 'This run no longer exists, or you don’t have access to it.',

@@ -2395,7 +2395,11 @@ async function runHostedSessionRuntime(
       };
       const admittedOwner: WorkflowOriginDeliveryReader = {
         async readPage(cursor, signal) {
-          const page = await deliverWorkflowOrigin({ kind: 'page', ...(cursor === undefined ? {} : { cursor }) }, signal);
+          const page = await deliverWorkflowOrigin({
+            kind: 'page',
+            sessionEncryptionMode: currentLifecycleSession.getStoredContentEncryptionContext().mode,
+            ...(cursor === undefined ? {} : { cursor }),
+          }, signal);
           if (page.kind !== 'page') throw new Error('workflow_origin_delivery_unavailable');
           const workers = page.workers.map(worker => {
             if (worker.update.workerKind !== 'workflow_run') throw new Error('workflow_origin_delivery_unavailable');
@@ -2422,6 +2426,7 @@ async function runHostedSessionRuntime(
       if (!token) return undefined;
       const owner = protectedOrigin ? { admittedOwner } : accountCredentials && workflowAccountId ? {
         accountId: workflowAccountId, originSessionId, machineId,
+        sessionEncryptionMode: currentLifecycleSession.getStoredContentEncryptionContext().mode,
         storage: createWorkflowRunStorageClient({ token, machineId }),
         resolveEncryption: async (signal: AbortSignal) => await resolveAutomationWorkerAccountEncryption({
           token, credentials: accountCredentials, signal,

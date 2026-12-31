@@ -224,6 +224,7 @@ export function isWorkflowRunExecutorStorageOperationV1(operation: unknown): boo
     case 'readings':
     case 'delivery.pull':
     case 'delivery.ack':
+    case 'delivery.handover':
     case 'origin-input.withdrawn':
     case 'invocations.list':
     case 'invocations.get':
@@ -275,7 +276,7 @@ export type WorkflowRunStorageOperation = Readonly<Record<string, unknown> & {
     | 'admit' | 'accepted-snapshot.resolve' | 'initialize' | 'get' | 'wait' | 'pause' | 'resume' | 'cancel' | 'delete' | 'read_state.set' | 'list' | 'recovery.list'
     | 'observation.reserve' | 'invocations.list' | 'invocations.admit' | 'invocations.record_admission' | 'invocations.read_admission' | 'invocations.get' | 'invocations.current' | 'invocations.fact'
     | 'invocations.publish_draft' | 'invocations.complete_review' | 'transition' | 'invocations.recover'
-    | 'run-revisions.read' | 'run-revisions.submit' | 'delivery.pull' | 'delivery.ack' | 'origin-input.withdrawn' | 'origin-input.home' | 'run-key.census' | 'run-key.commit';
+    | 'run-revisions.read' | 'run-revisions.submit' | 'delivery.pull' | 'delivery.ack' | 'delivery.handover' | 'origin-input.withdrawn' | 'origin-input.home' | 'run-key.census' | 'run-key.commit';
 }> | Readonly<Record<string, unknown> & {
   operation: 'summaries';
   request: WorkflowRunSummariesRequestV1;

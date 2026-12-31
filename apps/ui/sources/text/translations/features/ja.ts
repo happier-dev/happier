@@ -27939,6 +27939,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         databaseFindingFiltered: "データベースの検出結果が保存済みのフィルターと一致しませんでした。",
         borrowedDatabaseServiceDisclosure: "このコンピューターの所有者は、サービスとそのアラートが使うデータを読むことができます。",
         requesterCustodyUnavailable: 'このコンピューターにあなたのサインインがなかったため、何も開始されませんでした。スケジュールには必要なことが表示されます。自分で開始したものは、もう一度開始してください。',
+        resultRecipientEncryptionRequired: 'この結果はエンドツーエンドで暗号化されています。同じくエンドツーエンドで暗号化されている自分のセッションを選んでください。',
         recipientKeyUnavailable: 'このオートメーションを実行するマシンでアカウントの暗号化を復元してから、新しい実行を開始してください。',
         recipientChanged: 'この実行の開始後に復元キーが変更されました。自分のデバイスから新しい実行を開始してください。',
         notFound: 'この実行はもう存在しないか、アクセス権がありません。',

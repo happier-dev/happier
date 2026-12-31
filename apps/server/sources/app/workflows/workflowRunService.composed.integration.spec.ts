@@ -40,6 +40,7 @@ import {
     sealWorkflowAcceptedSnapshotStoredEnvelopeV1,
     sealWorkflowCheckpointStoredEnvelopeV1,
     sealWorkflowFinalResultStoredEnvelopeV1,
+    sealWorkflowResultRecipientStoredEnvelopeV1,
     sealWorkflowProgressStoredEnvelopeV1,
     sealWorkflowRunAcceptedEnvelopesV1,
     openWorkflowProgressSnapshotV1,
@@ -230,6 +231,14 @@ function progressEnvelope(params: { accountId: string; runId: string; id: string
         },
     }));
 }
+function resultRecipientEnvelope(accountId: string, runId: string, recipientSessionId: string, mode: "plain" | "e2ee" = "plain") {
+    return serializeWorkflowStoredContentEnvelopeV1(sealWorkflowResultRecipientStoredEnvelopeV1({
+        ...(mode === "plain" ? { mode } : { ...e2eeWorkflowContent, randomBytes: tweetnacl.randomBytes }),
+        binding: { v: 1, purpose: "result_recipient", accountId, runId },
+        recipientSessionId,
+    }));
+}
+
 function finalResultEnvelope(accountId: string, runId: string, value = "done") {
     return serializeWorkflowStoredContentEnvelopeV1(sealWorkflowFinalResultStoredEnvelopeV1({
         mode: "plain",
@@ -1229,21 +1238,21 @@ describe("workflowRunService (integration)", () => {
         const page = await workflowRunService.pullWorkflowRunOriginDelivery(request);
         expect(page.runs).toHaveLength(1);
         expect(page.runs[0]).toMatchObject({ run: { id: runId, revision: 5, originDeliveryAckRevision: 0, workflowCustodyState: "settled" } });
-        await expect(workflowRunService.ackWorkflowRunOriginDelivery({ accountId: stranger.accountId, runId, revision: 5 })).rejects.toMatchObject({ code: "run_not_found" });
-        await expect(workflowRunService.ackWorkflowRunOriginDelivery({ accountId: seeded.accountId, runId, revision: 6 })).rejects.toMatchObject({ code: "invalid_input" });
+        await expect(workflowRunService.ackWorkflowRunOriginDelivery({ recipientSessionId: stranger.sessionId, accountId: stranger.accountId, runId, revision: 5 })).rejects.toMatchObject({ code: "run_not_found" });
+        await expect(workflowRunService.ackWorkflowRunOriginDelivery({ recipientSessionId: seeded.sessionId, accountId: seeded.accountId, runId, revision: 6 })).rejects.toMatchObject({ code: "invalid_input" });
         const runChange = () => db.accountChange.findFirstOrThrow({
             where: { accountId: seeded.accountId, kind: "account", entityId: `workflow-run:${runId}` },
         });
         const beforeAck = await runChange();
-        await workflowRunService.ackWorkflowRunOriginDelivery({ accountId: seeded.accountId, runId, revision: 5 });
+        await workflowRunService.ackWorkflowRunOriginDelivery({ recipientSessionId: seeded.sessionId, accountId: seeded.accountId, runId, revision: 5 });
         const delivered = await runChange();
         expect(delivered.cursor).toBeGreaterThan(beforeAck.cursor);
         expect(delivered.hint).toMatchObject({ workflowRun: {
             summary: { sourceArtifactId: null, automationId: null },
             attentionChanged: false, originDeliveryAckOnly: true, previousCursor: Number(beforeAck.cursor),
         } });
-        await workflowRunService.ackWorkflowRunOriginDelivery({ accountId: seeded.accountId, runId, revision: 3 });
-        await workflowRunService.ackWorkflowRunOriginDelivery({ accountId: seeded.accountId, runId, revision: 5 });
+        await workflowRunService.ackWorkflowRunOriginDelivery({ recipientSessionId: seeded.sessionId, accountId: seeded.accountId, runId, revision: 3 });
+        await workflowRunService.ackWorkflowRunOriginDelivery({ recipientSessionId: seeded.sessionId, accountId: seeded.accountId, runId, revision: 5 });
         expect((await runChange()).cursor).toBe(delivered.cursor);
         expect(await db.automationRun.findUniqueOrThrow({ where: { id: runId }, select: { revision: true, originDeliveryAckRevision: true } }))
             .toEqual({ revision: 5, originDeliveryAckRevision: 5 });
@@ -1337,7 +1346,7 @@ describe("workflowRunService (integration)", () => {
             .finally(stopObserving);
         expect(first.runs.map(({ run }) => run.id)).toEqual(ids.slice(0, 1));
         expect(first.nextCursor).toBeTypeOf("string");
-        expect(findMany).toHaveLength(1);
+        expect(findMany).toHaveLength(2); // One bounded batch from each recipient index.
         const next = await workflowRunService.pullWorkflowRunOriginDelivery({ ...request, cursor: first.nextCursor! });
         expect(next.runs.map(({ run }) => run.id)).toEqual(ids.slice(1));
         expect(next.nextCursor).toBeNull();
@@ -1444,7 +1453,11 @@ describe("workflowRunService (integration)", () => {
         }
     });
 
-    it.each([false, true])("delivers the first attention hold from revision zero and re-entry after ack (origin offline: %s)", async (offline) => {
+    it.each([
+        { offline: false, handedOver: false },
+        { offline: true, handedOver: false },
+        { offline: false, handedOver: true },
+    ])("delivers attention from revision zero and after ack (origin offline: $offline, handed over: $handedOver)", async ({ offline, handedOver }) => {
         const seeded = await seedPendingAdmission();
         // Exercise the zero ack boundary independently of unrelated allocation revisions.
         await db.automationRun.update({ where: { id: seeded.runId }, data: {
@@ -1496,12 +1509,19 @@ describe("workflowRunService (integration)", () => {
         }>("../../../../cli/src/agent/runtime/session/contextOnly/workflowOriginInput");
         const connectOrigin = () => createWorkflowOriginContextInputPort(originOptions);
         try {
+            const successor = handedOver ? await db.session.create({ data: {
+                id: randomUUID(), tag: randomUUID(), accountId: seeded.accountId, metadata: "{}", encryptionMode: "plain",
+            } }) : null;
+            if (successor) await originOptions.storage.execute({ operation: "delivery.handover", runId: seeded.runId,
+                expectedRecipientSessionId: seeded.sessionId, recipientSessionId: successor.id,
+                recipientEnvelope: resultRecipientEnvelope(seeded.accountId, seeded.runId, successor.id) });
             const onlineOrigin = offline ? null : connectOrigin();
             if (onlineOrigin) expect(await onlineOrigin.prepareWorkerUpdates!({ signal, maxUtf8Bytes: 65536 })).toEqual([]);
             await commitWorkflowInvocationFact({ ...seeded.fact, expectedLifecycle: "running", lifecycle: "waiting_for_review" });
             expect((await workflowRunService.pullWorkflowRunOriginDelivery(request)).runs).toMatchObject([
                 { run: { id: seeded.runId, revision: 1, originDeliveryAckRevision: 0, attentionRequired: true } },
             ]);
+            if (successor) expect((await workflowRunService.pullWorkflowRunOriginDelivery({ ...request, originSessionId: successor.id })).runs).toEqual([]);
             // Deliver the Session invalidation at the transport boundary. An offline
             // origin connects after the hold is durable and reads it on first pull.
             publishSessionFollowWakeInvalidation(seeded.sessionId);
@@ -1539,7 +1559,7 @@ describe("workflowRunService (integration)", () => {
             expect(await origin.prepareWorkerUpdates!({ signal, maxUtf8Bytes: 65536 })).toEqual([]);
             if (offline) origin = connectOrigin();
             expect(await origin.prepareWorkerUpdates!({ signal, maxUtf8Bytes: 65536 })).toEqual([]);
-            await expect(workflowRunService.ackWorkflowRunOriginDelivery({ accountId: seeded.accountId, runId: seeded.runId, revision: 1 }))
+            await expect(workflowRunService.ackWorkflowRunOriginDelivery({ recipientSessionId: seeded.sessionId, accountId: seeded.accountId, runId: seeded.runId, revision: 1 }))
                 .resolves.toEqual({ acknowledgedRevision: 3 });
             await commitWorkflowInvocationFact({ ...seeded.fact, expectedLifecycle: "waiting_for_approval", lifecycle: "completed" });
             expect(await second[0]!.recheckAdmission(signal)).toBe(false);
@@ -1556,13 +1576,16 @@ describe("workflowRunService (integration)", () => {
             // Finished is quiet under Important: retain its result for context
             // without starting another origin turn.
             expect(await origin.take(signal)).toBeNull();
-            const terminalUpdates = await origin.prepareWorkerUpdates({ signal, maxUtf8Bytes: 65536 });
+            if (successor) expect(await origin.prepareWorkerUpdates!({ signal, maxUtf8Bytes: 65536 })).toEqual([]);
+            const recipient = successor ? createWorkflowOriginContextInputPort({ ...originOptions,
+                originSessionId: successor.id }) : origin;
+            const terminalUpdates = await recipient.prepareWorkerUpdates!({ signal, maxUtf8Bytes: 65536 });
             expect(terminalUpdates).toHaveLength(1);
             const terminal = terminalUpdates[0]!;
             expect(terminal.update).toMatchObject({ wake: "finished", result: "done" });
             expect(await terminal.recheckAdmission(signal)).toBe(true);
             terminal.acknowledgeAccepted();
-            expect(await origin.take(signal)).toBeNull();
+            expect(await recipient.take(signal)).toBeNull();
             expect((await getWorkflowRun(seeded)).run).toMatchObject({ revision: 5, originDeliveryAckRevision: 5, workflowCustodyState: "settled" });
         } finally {
             followWake.dispose();
@@ -1761,7 +1784,7 @@ describe("workflowRunService (integration)", () => {
             run: { automationId: automation.id, recipeKind: "workflow-v2", cause: { kind: "manual" } },
             automation: { id: automation.id },
         });
-        if (deliver) await workflowRunService.ackWorkflowRunOriginDelivery({ accountId: seeded.accountId, runId, revision: 1 });
+        if (deliver) await workflowRunService.ackWorkflowRunOriginDelivery({ recipientSessionId: seeded.sessionId, accountId: seeded.accountId, runId, revision: 1 });
         // Lost-response rejoin uses frozen facts, not a subsequently edited Automation scope.
         await db.automation.update({ where: { id: automation.id }, data: { scopeSessionId: null } });
         await expect(resolveAutomationWorkflowAcceptedSnapshotOwner(request)).resolves.toMatchObject({
@@ -3426,7 +3449,7 @@ describe("workflowRunService (integration)", () => {
                 .toContainEqual(expect.objectContaining({ origin: expect.objectContaining({
                     kind: "context-delivery", delivery: { runId: seeded.runId, revision: 5 },
                 }) }));
-            await workflowRunService.ackWorkflowRunOriginDelivery({ accountId: seeded.accountId, runId: seeded.runId, revision: 5 });
+            await workflowRunService.ackWorkflowRunOriginDelivery({ recipientSessionId: seeded.sessionId, accountId: seeded.accountId, runId: seeded.runId, revision: 5 });
             expect((await readManagedWakeTargets({ actorAccountId: seeded.accountId, request })).targets
                 .some(target => target.origin.kind === 'context-delivery')).toBe(false);
             const settled = await measureReconnect();
@@ -4622,6 +4645,270 @@ describe("workflowRunService (integration)", () => {
         expect(settledObservation).toMatchObject({ observation: "terminal", run: { id: settledRunId } });
     });
 
+    it.each(["plain", "e2ee"] as const)("delivers a handed-over Workflow to the successor without an origin publisher (%s)", async mode => {
+        const owner = await seed();
+        const privateAccount = mode === "e2ee" ? await createEnrolledE2eeFixtureAccount() : null;
+        if (privateAccount) {
+            owner.accountId = privateAccount.id;
+            await db.machine.update({ where: { id: owner.machineId }, data: {
+                accountId: owner.accountId, metadata: 'encrypted-machine-metadata', dataEncryptionKey: null,
+            } });
+            await db.session.update({ where: { id: owner.sessionId }, data: { accountId: owner.accountId, encryptionMode: mode } });
+        }
+        const witness = await accountCurrentness(owner.accountId);
+        const foreign = await seed();
+        const successors = await Promise.all([0, 1].map(() => db.session.create({ data: {
+            id: randomUUID(), tag: randomUUID(), accountId: owner.accountId, metadata: "{}", encryptionMode: mode,
+        }, select: { id: true } })));
+        const recipient = privateAccount
+            ? (await inTx(tx => readCurrentAccountResourceRecipientsInTx(tx, [owner.accountId]))).get(owner.accountId)?.recipient
+            : null;
+        if (privateAccount && !recipient) throw new Error("expected enrolled Workflow owner recipient");
+        const runId = randomUUID();
+        const unselectedId = randomUUID();
+        const admit = async (id: string) => await admitWorkflowRun({ ...owner, runId: id,
+            origin: { kind: "direct", originSessionId: owner.sessionId },
+            acceptedEnvelope: await acceptedEnvelope({ ...owner, runId: id, originSessionId: owner.sessionId, mode, deliver: true }),
+            resultDelivery: { kind: "originating_session" },
+            ...(privateAccount && recipient ? { recipientKeyEnvelopes: [{
+                recipientAccountId: owner.accountId, recipientContentPublicKeyFingerprint: recipient.bindingFingerprint,
+                encryptedDataKey: privacyKit.encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+                    suite: 'self', purpose: 'workflow-run', contentRoot: privateAccount.cliEncryption.contentRoot,
+                    dataKey: e2eeWorkflowContent.runDataKey, randomBytes: tweetnacl.randomBytes,
+                })),
+            }] } : {}) });
+        await admit(runId);
+        const { app, headers } = await createReviewStorageApp(owner.accountId);
+        const request = (payload: Record<string, unknown>) => app.inject({ method: "POST",
+            url: "/v3/automations/runs/workflow-storage", headers, payload });
+        const move = (id: string, recipientSessionId: string, expectedRecipientSessionId = owner.sessionId) =>
+            request({ operation: "delivery.handover", runId: id, expectedRecipientSessionId, recipientSessionId,
+                recipientEnvelope: recipientSessionId === owner.sessionId ? null : resultRecipientEnvelope(owner.accountId, id, recipientSessionId, mode) });
+        const pull = (originSessionId: string) => request({ operation: "delivery.pull", originSessionId,
+            pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES });
+        const installationId = await readMachineInstallationId(owner.machineId);
+        const complete = async (id: string) => {
+            if (!privateAccount) {
+                await workflowRunService.recordWorkflowRequesterCustodyUnavailable({ runId: id, machineId: owner.machineId, installationId });
+                return;
+            }
+            const claim = await claimAutomationRun({ accountId: owner.accountId, machineId: owner.machineId, scope: "workflow",
+                leaseDurationMs: 30_000, claimRequest: { machineInstallationId: installationId,
+                    nonce: randomUUID(), expiresAt: new Date(Date.now() + 60_000) } });
+            expect(claim?.run?.id).toBe(id);
+            if (!claim?.run) throw new Error("expected claimed Workflow");
+            await expect(workflowRunService.failUninitializedWorkflowRunForPrivateRefusal({ accountId: owner.accountId,
+                runId: id, machineId: owner.machineId, installationId, attempt: claim.run.attempt,
+                accountCurrentness: witness, errorCode: "waiting_for_keys" })).resolves.toBe(true);
+        };
+        try {
+            expect((await move(runId, foreign.sessionId)).json()).toMatchObject({ error: "run_access_denied" });
+            if (mode === "e2ee") {
+                const legacyDestination = await db.session.create({ data: {
+                    id: randomUUID(), tag: randomUUID(), accountId: owner.accountId, metadata: "{}", encryptionMode: "plain",
+                }, select: { id: true } });
+                const refusal = await move(runId, legacyDestination.id);
+                expect(refusal.statusCode).toBe(422);
+                expect(refusal.json()).toMatchObject({ error: "content_unavailable", details: { reason: "recipient_session_not_encrypted" } });
+            }
+            const moves = await Promise.all(successors.map(({ id }) => move(runId, id)));
+            expect(moves.map(response => response.statusCode).sort()).toEqual([200, 409]);
+            expect(moves.find(response => response.statusCode === 409)?.json()).toMatchObject({ error: "currentness_conflict" });
+            const successorId = moves.findIndex(response => response.statusCode === 200) === 0 ? successors[0]!.id : successors[1]!.id;
+            expect(moves.find(response => response.statusCode === 200)?.json()).toEqual({ runId, recipientSessionId: successorId });
+            if (mode === "e2ee") {
+                await db.session.update({ where: { id: owner.sessionId }, data: { encryptionMode: "plain" } });
+                expect((await move(runId, owner.sessionId, successorId)).json()).toEqual({ runId, recipientSessionId: owner.sessionId });
+                expect((await move(runId, successorId)).json()).toEqual({ runId, recipientSessionId: successorId });
+            }
+            await complete(runId);
+            const successorChange = await db.accountChange.findFirstOrThrow({ where: {
+                accountId: owner.accountId, kind: "session", entityId: successorId,
+            } });
+            expect(readSessionWorkflowOriginChangedV1(successorChange, 0)).toBe(true);
+            await admit(unselectedId);
+            await complete(unselectedId);
+            expect((await pull(owner.sessionId)).json()).toMatchObject({ runs: [{ run: { id: unselectedId } }] });
+            const ackRevision = (await getWorkflowRun({ accountId: owner.accountId, runId })).run.revision;
+            expect((await request({ operation: "delivery.ack", runId, recipientSessionId: owner.sessionId, revision: ackRevision })).json())
+                .toMatchObject({ error: "currentness_conflict" });
+            const successorOptions = {
+                accountId: owner.accountId, machineId: randomUUID(), originSessionId: successorId, sessionEncryptionMode: mode,
+                resolveEncryption: async (): Promise<ValidatedAutomationAccountEncryptionV1> => {
+                    if (witness.mode === "plain") return { kind: "available", witness };
+                    if (!privateAccount) throw new Error("expected E2EE fixture Account");
+                    return { kind: "available", witness,
+                        writePolicy: admitAccountWritePolicy({ mode: "e2ee", accountScopedWriteV2At: Date.now() }),
+                        material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: "e2ee",
+                            material: privateAccount.cliEncryption, dataKeyPublicKey: privateAccount.content.publicKey }) };
+                },
+                readDispatchFact: async () => "not_dispatched", onDispatchedInput: () => undefined,
+                storage: { execute: async (operation: Readonly<Record<string, unknown>>) => {
+                    const response = await request(operation);
+                    expect(response.statusCode, response.body).toBe(200);
+                    return response.json();
+                } }, onError: (error: unknown) => { throw error; },
+            };
+            const { createWorkflowOriginContextInputPort } = await vi.importActual<{
+                createWorkflowOriginContextInputPort: (options: typeof successorOptions) => {
+                    prepareWorkerUpdates: (input: { signal: AbortSignal; maxUtf8Bytes: number }) => Promise<readonly {
+                        update: WorkerUpdateV1; recheckAdmission: (signal: AbortSignal) => Promise<boolean>; acknowledgeAccepted: () => void;
+                    }[]>;
+                };
+            }>("../../../../cli/src/agent/runtime/session/contextOnly/workflowOriginInput");
+            const signal = new AbortController().signal;
+            if (mode === "e2ee") {
+                const rightEnvelope = resultRecipientEnvelope(owner.accountId, runId, successorId, mode);
+                const wrongEnvelope = resultRecipientEnvelope(owner.accountId, runId, owner.sessionId, mode);
+                for (const resultRecipientEnvelope of [null, wrongEnvelope]) {
+                    await db.automationRun.update({ where: { id: runId }, data: { resultRecipientEnvelope } });
+                    const errors: unknown[] = [];
+                    const rejected = createWorkflowOriginContextInputPort({ ...successorOptions, onError: error => { errors.push(error); } });
+                    expect(await rejected.prepareWorkerUpdates({ signal, maxUtf8Bytes: 65536 })).toEqual([]);
+                    expect(errors).toEqual([expect.objectContaining({ message: "workflow_delivery_binding_mismatch" })]);
+                }
+                await db.automationRun.update({ where: { id: runId }, data: { resultRecipientEnvelope: rightEnvelope } });
+            }
+            const successor = createWorkflowOriginContextInputPort(successorOptions);
+            const read = () => successor.prepareWorkerUpdates({ signal, maxUtf8Bytes: 65536 });
+            const updates = await read();
+            expect(updates).toHaveLength(1);
+            expect(updates[0]!.update).toMatchObject({ ownerState: "failed", transcriptPointer: { kind: "workflow_run", runId },
+                meantFor: { kind: "session", sessionId: owner.sessionId } });
+            await expect(updates[0]!.recheckAdmission(signal)).resolves.toBe(true);
+            updates[0]!.acknowledgeAccepted();
+            expect(await read()).toEqual([]);
+            expect((await move(runId, owner.sessionId, successorId)).json()).toMatchObject({ error: "ineligible_state" });
+        } finally {
+            await app.close();
+        }
+    });
+
+    it.each(["archive", "delete before completion", "delete after completion"] as const)("recovers the result after successor %s", async change => {
+        const owner = await seed();
+        const runId = randomUUID();
+        const createSession = (archivedAt: Date | null) => db.session.create({ data: {
+            id: randomUUID(), tag: randomUUID(), accountId: owner.accountId, metadata: "{}", encryptionMode: "plain", active: false, archivedAt,
+        } });
+        const archived = await createSession(new Date());
+        const successor = await createSession(null);
+        const replacement = await createSession(null);
+        await admitWorkflowRun({ ...owner, runId, origin: { kind: "direct", originSessionId: owner.sessionId },
+            acceptedEnvelope: await acceptedEnvelope({ ...owner, runId, originSessionId: owner.sessionId, deliver: true }),
+            resultDelivery: { kind: "originating_session" } });
+        const { app, headers } = await createReviewStorageApp(owner.accountId);
+        const request = (payload: Record<string, unknown>) => app.inject({ method: "POST",
+            url: "/v3/automations/runs/workflow-storage", headers, payload });
+        const move = (recipientSessionId: string, expectedRecipientSessionId: string) => request({ operation: "delivery.handover",
+            runId, expectedRecipientSessionId, recipientSessionId, recipientEnvelope: recipientSessionId === owner.sessionId
+                ? null : resultRecipientEnvelope(owner.accountId, runId, recipientSessionId) });
+        const pull = (originSessionId: string) => request({ operation: "delivery.pull", originSessionId,
+            pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES });
+        try {
+            expect((await move(archived.id, owner.sessionId)).json()).toMatchObject({ error: "ineligible_state" });
+            expect((await move(successor.id, owner.sessionId)).statusCode).toBe(200);
+            const finish = async () => await workflowRunService.recordWorkflowRequesterCustodyUnavailable({ runId, machineId: owner.machineId,
+                installationId: await readMachineInstallationId(owner.machineId) });
+            if (change === "archive") {
+                await finish();
+                const { transitionSessionArchiveStateInTx } = await import("@/app/session/archive/transitionSessionArchiveStateInTx");
+                await inTx(tx => transitionSessionArchiveStateInTx({ tx, sessionId: successor.id, accountId: owner.accountId,
+                    wasArchived: false, archivedAt: new Date() }));
+            } else {
+                const { deleteOwnedSession } = await import("@/app/session/delete/deleteOwnedSession");
+                if (change === "delete after completion") await finish();
+                await expect(deleteOwnedSession({ sessionId: successor.id, ownerAccountId: owner.accountId, reason: "user_request" }))
+                    .resolves.toMatchObject({ ok: true });
+                expect(await db.automationRun.findUniqueOrThrow({ where: { id: runId },
+                    select: { resultRecipientSessionId: true, resultRecipientEnvelope: true },
+                })).toEqual({ resultRecipientSessionId: null, resultRecipientEnvelope: null });
+                if (change === "delete before completion") await finish();
+                expect((await pull(successor.id)).json()).toMatchObject({ error: "run_not_found" });
+                expect((await pull(owner.sessionId)).json()).toMatchObject({ runs: [{ run: { id: runId, state: "failed" } }] });
+                expect((await move(replacement.id, successor.id)).json()).toMatchObject({ error: "currentness_conflict" });
+                return;
+            }
+            expect((await pull(successor.id)).json()).toMatchObject({ error: "run_not_found" });
+            expect((await pull(owner.sessionId)).json()).toMatchObject({ runs: [] });
+            expect((await move(replacement.id, owner.sessionId)).json()).toMatchObject({ error: "currentness_conflict" });
+            expect((await move(replacement.id, successor.id)).json()).toEqual({ runId, recipientSessionId: replacement.id });
+            expect((await pull(replacement.id)).json()).toMatchObject({ runs: [{ run: { id: runId, state: "failed" } }] });
+            expect((await move(owner.sessionId, replacement.id)).json()).toEqual({ runId, recipientSessionId: owner.sessionId });
+            expect(await db.automationRun.findUniqueOrThrow({ where: { id: runId },
+                select: { resultRecipientSessionId: true, resultRecipientEnvelope: true } })).toEqual({
+                resultRecipientSessionId: null, resultRecipientEnvelope: null,
+            });
+            expect((await pull(owner.sessionId)).json()).toMatchObject({ runs: [{ run: { id: runId, state: "failed" } }] });
+        } finally {
+            await app.close();
+        }
+    });
+
+    it("keeps handed-over Workflow pull query count constant from 2 to 20 results", async () => {
+        const owner = await seed();
+        const successor = await db.session.create({ data: {
+            id: randomUUID(), tag: randomUUID(), accountId: owner.accountId, metadata: "{}", encryptionMode: "plain",
+        }, select: { id: true } });
+        const installationId = await readMachineInstallationId(owner.machineId);
+        const { app, headers } = await createReviewStorageApp(owner.accountId);
+        const request = (payload: Record<string, unknown>) => app.inject({ method: "POST",
+            url: "/v3/automations/runs/workflow-storage", headers, payload });
+        const addResults = async (count: number, mixRecipients = false) => {
+            const runIds = Array.from({ length: count }, () => randomUUID()).sort();
+            for (const [index, runId] of runIds.entries()) {
+                const startedByRecipient = mixRecipients && index === 0;
+                const originSessionId = startedByRecipient ? successor.id : owner.sessionId;
+                await admitWorkflowRun({ ...owner, runId,
+                    origin: { kind: "direct", originSessionId },
+                    acceptedEnvelope: await acceptedEnvelope({ ...owner, runId, originSessionId, deliver: true }),
+                    resultDelivery: { kind: "originating_session" } });
+                if (!startedByRecipient) {
+                    const move = await request({ operation: "delivery.handover", runId,
+                        expectedRecipientSessionId: owner.sessionId, recipientSessionId: successor.id,
+                        recipientEnvelope: resultRecipientEnvelope(owner.accountId, runId, successor.id) });
+                    expect(move.statusCode, move.body).toBe(200);
+                }
+                await workflowRunService.recordWorkflowRequesterCustodyUnavailable({ runId, machineId: owner.machineId, installationId });
+            }
+            return runIds;
+        };
+        const measurePull = async (count: number) => {
+            let queries = 0;
+            const stop = observeSqliteRequests({ before: () => { queries += 1; } });
+            try {
+                const response = await request({ operation: "delivery.pull", originSessionId: successor.id,
+                    pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES });
+                expect(response.statusCode, response.body).toBe(200);
+                expect(response.json().runs).toHaveLength(count);
+                return queries;
+            } finally {
+                stop();
+            }
+        };
+        try {
+            const mixedRunIds = await addResults(2, true);
+            const originRunId = mixedRunIds[0]!;
+            const successorRunId = mixedRunIds[1]!;
+            await db.automationRun.updateMany({ where: { id: { in: [originRunId, successorRunId] } }, data: { createdAt: new Date() } });
+            const pullOne = (cursor?: string) => request({ operation: "delivery.pull", originSessionId: successor.id,
+                pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES, limit: 1, ...(cursor ? { cursor } : {}) });
+            const first = await pullOne();
+            expect(first.statusCode, first.body).toBe(200);
+            expect(first.json()).toMatchObject({ runs: [{ run: { id: successorRunId } }], nextCursor: expect.any(String) });
+            const second = await pullOne(first.json().nextCursor);
+            expect(second.statusCode, second.body).toBe(200);
+            expect(second.json()).toMatchObject({ runs: [{ run: { id: originRunId } }], nextCursor: null });
+            const two = await measurePull(2);
+            await addResults(18);
+            const twenty = await measurePull(20);
+            console.info("handed-over Workflow pull queries", { two, twenty });
+            expect(two).toBeGreaterThan(0);
+            expect(twenty).toBe(two);
+        } finally {
+            await app.close();
+        }
+    });
+
     it.each(["account", "terminal"] as const)("reads, cancels, pulls and acks retained runs with ordinary %s credentials without a publisher", async (authTokenKind) => {
         const [{ auth }, { enableAuthentication }, { registerWorkflowRunStorageRoutes }] = await Promise.all([
             import("@/app/auth/auth"),
@@ -4650,7 +4937,7 @@ describe("workflowRunService (integration)", () => {
             const pull = await app.inject({ method: "POST", url: "/v3/automations/runs/workflow-storage", headers: { authorization: `Bearer ${token}` }, payload: pullInput });
             expect(pull.statusCode).toBe(200);
             expect(pull.json()).toMatchObject({ runs: [{ run: { id: runId, originDeliveryAckRevision: 0 } }] });
-            const ack = await app.inject({ method: "POST", url: "/v3/automations/runs/workflow-storage", headers: { authorization: `Bearer ${token}` }, payload: { operation: "delivery.ack", runId, revision: 1 } });
+            const ack = await app.inject({ method: "POST", url: "/v3/automations/runs/workflow-storage", headers: { authorization: `Bearer ${token}` }, payload: { operation: "delivery.ack", runId, recipientSessionId: seeded.sessionId, revision: 1 } });
             expect(ack.statusCode).toBe(200);
             const afterAck = await app.inject({ method: "POST", url: "/v3/automations/runs/workflow-storage", headers: { authorization: `Bearer ${token}` }, payload: pullInput });
             expect(afterAck.json()).toMatchObject({ runs: [] });

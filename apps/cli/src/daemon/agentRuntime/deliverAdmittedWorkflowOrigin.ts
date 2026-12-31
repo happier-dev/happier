@@ -23,6 +23,7 @@ export async function deliverAdmittedWorkflowOrigin(params: Readonly<{
   if (!await isCurrent()) return unavailable;
   const reader = createWorkflowOriginDeliveryReader({
     accountId: bootstrap.attribution.accountId, originSessionId: sessionId, machineId,
+    ...(demand.kind === 'page' ? { sessionEncryptionMode: demand.sessionEncryptionMode } : {}),
     storage: createWorkflowRunStorageClient({ token: bootstrap.credentials.token, machineId }),
     resolveEncryption: async signal => await resolveAutomationWorkerAccountEncryption({
       token: bootstrap.credentials.token, credentials: bootstrap.credentials, serverBaseUrl: serverHttpBaseUrl, signal,

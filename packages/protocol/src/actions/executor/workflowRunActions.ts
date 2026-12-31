@@ -82,7 +82,7 @@ import { WorkflowRunAddressedSummariesResultV1Schema, WorkflowRunRepositorySumma
   type WorkflowSuiteMemberResultV1 } from '../../workflows/actionsV1.js';
 import { AutomationRunPreExecutionFailureV1Schema, isAutomationRunPreExecutionFailureDetailCodeV1, openAutomationRunFailureDetailStoredEnvelopeV1,
   parseAutomationRunFailureDetailStoredEnvelopeV1 } from '../../automations/automationRunFailureDetailStoredContent.js';
-import { createWorkflowRunUsageAccumulatorV1, isWorkflowCodeFailureSettledV1, WORKFLOW_INVOCATION_LIFECYCLES_V1, WorkflowAuthoredInputV1Schema, WorkflowCheckpointEnvelopeV1Schema, WorkflowProgressEnvelopeV1Schema, WorkflowRunInvocationIndexV1Schema, WorkflowRunSummaryV1Schema, type WorkflowAuthoredInputV1, type WorkflowInvocationLifecycleV1, type WorkflowProgressEnvelopeV1, type WorkflowTargetUnavailableDetailsV1, type WorkflowUsageV1, type WorkflowInvocationRecoveryAvailabilityV1, type WorkflowRunInvocationIndexV1, type WorkflowRunSummaryV1, classifyWorkflowHoldV1, readWorkflowOperationProblemCopyV1, isWorkflowDraftPublicationLifecycleV1, applyWorkflowInvocationFactV1 } from '../../workflows/workflowProgressV1.js';
+import { createWorkflowRunUsageAccumulatorV1, isWorkflowCodeFailureSettledV1, WORKFLOW_INVOCATION_LIFECYCLES_V1, WorkflowAuthoredInputV1Schema, WorkflowCheckpointEnvelopeV1Schema, WorkflowProgressEnvelopeV1Schema, WorkflowRunInvocationIndexV1Schema, WorkflowRunSummaryV1Schema, WorkflowResultRecipientEncryptionRequiredDetailsV1Schema, type WorkflowAuthoredInputV1, type WorkflowInvocationLifecycleV1, type WorkflowProgressEnvelopeV1, type WorkflowTargetUnavailableDetailsV1, type WorkflowUsageV1, type WorkflowInvocationRecoveryAvailabilityV1, type WorkflowRunInvocationIndexV1, type WorkflowRunSummaryV1, classifyWorkflowHoldV1, readWorkflowOperationProblemCopyV1, isWorkflowDraftPublicationLifecycleV1, applyWorkflowInvocationFactV1 } from '../../workflows/workflowProgressV1.js';
 import { WorkflowActionInputSchemasV1, WorkflowActionOutputSchemasV1, WorkflowRunWaitSnapshotV1Schema, WorkflowRunListResultV1Schema,
   WorkflowRunAcceptedContextV1Schema, WorkflowRepositoryRunReviewCustodyV1Schema, WorkflowRunStartRequestV1Schema,
   type WorkflowRepositoryRunReviewCustodyV1, type WorkflowRepositoryTrustSnapshotV1,
@@ -93,14 +93,14 @@ import { resolveMachineRpcRoutePolicy } from '../../machines/peer/mediation/rpc/
 import { RPC_METHODS } from '../../rpc/methods.js';
 import { WorkflowRunReadingsRequestV1Schema, WorkflowRunReadingsResultV1Schema } from '../../workflows/workflowRunReadingsV1.js';
 import type { WorkflowCheckReadingV1 } from '../../workflows/workflowReadingV1.js';
-import { workflowStoredContentReadErrorCodeV1, openWorkflowAcceptedSnapshotListingStoredEnvelopeV1, openWorkflowRunSealedTeamIdV1, openWorkflowRunAcceptedContentStoredEnvelopeV1, openWorkflowCheckpointStoredEnvelopeV1, openWorkflowFinalResultStoredEnvelopeV1, openWorkflowInvocationFilmStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1, openWorkflowProgressSnapshotV1, openWorkflowRunDisplaySummaryStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowRunAcceptedEnvelopesV1, sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1, openWorkflowRunRevisionRangeV1, openWorkflowRunRevisionRecordV1, sealWorkflowRunRevisionStoredEnvelopeV1 } from '../../workflows/workflowStoredContentV1.js';
+import { workflowStoredContentReadErrorCodeV1, openWorkflowAcceptedSnapshotListingStoredEnvelopeV1, openWorkflowRunSealedTeamIdV1, openWorkflowRunAcceptedContentStoredEnvelopeV1, openWorkflowCheckpointStoredEnvelopeV1, openWorkflowFinalResultStoredEnvelopeV1, openWorkflowInvocationFilmStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1, openWorkflowProgressSnapshotV1, openWorkflowRunDisplaySummaryStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowRunAcceptedEnvelopesV1, sealWorkflowResultRecipientStoredEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1, openWorkflowRunRevisionRangeV1, openWorkflowRunRevisionRecordV1, sealWorkflowRunRevisionStoredEnvelopeV1 } from '../../workflows/workflowStoredContentV1.js';
 import { validateWorkflowDefinition, matchesWorkflowAcceptedDefinitionV1, normalizeWorkflowIngress } from '../../workflows/workflowValidationV1.js';
 import { readNamedSessionIdsV1 } from '../../workflows/workflowRunSourcesV1.js';
 import { projectRecordedWorkflowTriggerEventValuesV1 } from '../../workflows/workflowTriggerEventReferenceV1.js';
 import { ReviewRoundBindingV1Schema } from '../../reviews/reviewRoundAddressV1.js';
 import { ReviewStartInputSchema, reviewReviewerIdsForStartV1, reviewTryItReviewerIdsForStartV1 } from '../../reviews/reviewStart.js';
 import type { ReviewDocumentEditionRequestV1 } from '../../reviews/reviewKindsV1.js';
-import { ActionIdSchema, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_PREPARE_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, WORKFLOW_RUN_CANCEL_ACTION_ID_V1, type ActionId, type WorkflowActionIdV1 } from '../actionIds.js';
+import { ActionIdSchema, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_PREPARE_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, WORKFLOW_RUN_CANCEL_ACTION_ID_V1, WORKFLOW_RUN_HANDOVER_ACTION_ID_V1, type ActionId, type WorkflowActionIdV1 } from '../actionIds.js';
 import { workflowReadsPreviousRoundField } from './workflowRoundContext.js';
 import { requiresLiveApprovalInput } from '../specs/definition.js';
 import { getActionSpec } from '../actionSpecs.js';
@@ -914,7 +914,7 @@ function translateStorageError(error: unknown, options: Readonly<{
   }
   const code = (error as { code?: unknown })?.code;
   if (code === 'ERR_CANCELED' || (error instanceof Error && error.name === 'AbortError')) throw error;
-  const response = (error as { response?: { status?: unknown; data?: { error?: unknown } } })?.response;
+  const response = (error as { response?: { status?: unknown; data?: { error?: unknown; details?: unknown } } })?.response;
   const status = (error as { status?: unknown })?.status;
   const responseError = response?.data?.error;
   if (response?.status === 422 && responseError === SAVED_CONTENT_AUTHORSHIP_REQUIRED) {
@@ -922,9 +922,13 @@ function translateStorageError(error: unknown, options: Readonly<{
       { cause: error, response });
   }
   const typedCode = WorkflowOperationErrorCodeV1Schema.safeParse(responseError ?? code);
+  const ownDetails = error && typeof error === 'object' && 'details' in error ? error.details : undefined;
+  const responseDetails = typedCode.success && typedCode.data === 'content_unavailable'
+    ? WorkflowResultRecipientEncryptionRequiredDetailsV1Schema.safeParse(response?.data?.details).data : undefined;
+  const details = ownDetails ?? responseDetails;
   if (typedCode.success && code === typedCode.data) {
     if (parseActionExecuteFailure(error)) throw error;
-    throw Object.assign(workflowError(typedCode.data, error && typeof error === 'object' && 'details' in error ? error.details : undefined),
+    throw Object.assign(workflowError(typedCode.data, details),
       { cause: error }, response === undefined ? {} : { response }, typeof status === 'number' ? { status } : {});
   }
   const httpStatus = response?.status ?? status;
@@ -939,7 +943,7 @@ function translateStorageError(error: unknown, options: Readonly<{
   // response; review/recovery use that fact to decide whether to rejoin.
   const unconfirmed = options.unconfirmedWrite !== undefined && !typedCode.success && isIndeterminateWrite(error);
   throw Object.assign(workflowError(typedCode.success ? typedCode.data : accessDenied ? 'run_access_denied'
-    : unconfirmed ? options.unconfirmedWrite! : 'storage_unavailable'),
+    : unconfirmed ? options.unconfirmedWrite! : 'storage_unavailable', responseDetails),
     { cause: error }, response === undefined ? {} : { response }, typeof status === 'number' ? { status } : {});
 }
 
@@ -5787,6 +5791,10 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     automaticCheck?: Parameters<ActionAutomationWaitV1>[0]['run']): Promise<Awaited<ReturnType<WorkflowRunActionOwner['execute']>> | ReturnType<typeof WorkflowRunWaitSnapshotV1Schema.parse> | ActionAutomationRunObservationV1> {
     let preopenedSnapshot: ReturnType<typeof parseSnapshot> | undefined;
     const caller = args.context.actionCaller;
+    if (args.actionId === WORKFLOW_RUN_HANDOVER_ACTION_ID_V1) {
+      const refusal = readAccountChangeRefusalV1(args.context);
+      if (refusal) throw createActionExecuteFailureError({ ...refusal, effectAttempted: false });
+    }
     if ('runId' in args.input && args.input.runId && args.actionId !== 'workflow.run.start' && args.actionId !== 'workflow.run.list' && !combined && !automaticCheck
       && !(caller?.kind === 'workflowRun' && caller.runId === args.input.runId) && readAccountChangeRefusalV1(args.context)) {
       // Only the Run's own record names the Session it was started in. Other work never pays this read.
@@ -6247,6 +6255,23 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
             || page.runs.length > 0 || !page.nextCursor) return page;
           cursor = page.nextCursor;
         }
+      } catch (error) {
+        translateStorageError(error);
+      }
+    }
+    if (args.actionId === WORKFLOW_RUN_HANDOVER_ACTION_ID_V1) {
+      try {
+        const { accountId, enc, accepted } = preopenedAccepted ?? await readAccepted(args.input.runId, args.context.signal, undefined, preopenedSnapshot);
+        if (accepted.origin?.executionRunStarter) throw workflowError('ineligible_state');
+        const { runId, recipientSessionId } = args.input;
+        const recipientEnvelope = recipientSessionId === accepted.origin?.originSessionId ? null
+          : serializeWorkflowStoredContentEnvelopeV1(sealWorkflowResultRecipientStoredEnvelopeV1({
+            ...sealMode(enc, deps.randomBytes), binding: { v: 1, purpose: 'result_recipient', accountId, runId },
+            recipientSessionId,
+          }));
+        const result = await deps.storage.execute({ operation: 'delivery.handover', ...args.input, recipientEnvelope },
+          args.context.signal ? { signal: args.context.signal } : {});
+        return WorkflowActionOutputSchemasV1[WORKFLOW_RUN_HANDOVER_ACTION_ID_V1].parse(result);
       } catch (error) {
         translateStorageError(error);
       }

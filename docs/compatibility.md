@@ -13286,6 +13286,15 @@ Automation reply handoff. Updated Session readers
 accept both V1 and V2 request, provenance and settled-authority records, while
 Automation and other incumbent V1 writers retain their existing shape.
 
+The unreleased 0.3 Workflow result handover stores a nullable recipient Session
+ID and a Workflow Run stored-content envelope with purpose `result_recipient`.
+The envelope carries the Run and recipient IDs and binds to the Account and Run.
+Encrypted Accounts use the existing Workflow Run data key. Plain Accounts use
+the plain envelope. The successor opens the envelope from the delivery pull and
+checks its Session ID. Handing the result back to its origin clears both fields.
+Active Workflow attention and input continue to go to the origin Session.
+Deploy the Home schema and matching App and caller sources together.
+
 Automation workflow definitions use the strict stored recipe epoch `v: 2` in
 the existing private Automation definition body. They have no synthetic legacy
 target projection (`targetType` is `null`). At occurrence admission, the
