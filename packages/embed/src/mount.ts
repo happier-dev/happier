@@ -138,6 +138,9 @@ export function mountHappierSession(container: HTMLElement, options: EmbedOption
     const dark = style?.mode === 'dark' || (style?.mode !== 'light' && realm?.matchMedia?.('(prefers-color-scheme: dark)').matches);
     const canvas = style?.colors?.[dark ? 'dark' : 'light']?.['background.canvas'];
     root.style.backgroundColor = canvas ?? EMBED_PLACEHOLDER_THEME[dark ? 'dark' : 'light'].canvas;
+    // The page around the chat may use the other mode, so its text colour can't be inherited.
+    failure.style.colorScheme = dark ? 'dark' : 'light';
+    failure.style.color = style?.colors?.[dark ? 'dark' : 'light']?.['text.primary'] ?? 'CanvasText';
     skeleton.style.backgroundColor = style?.colors?.[dark ? 'dark' : 'light']?.['surface.inset'] ?? EMBED_PLACEHOLDER_THEME[dark ? 'dark' : 'light'].skeleton;
     const radius = style?.radius ?? 'soft';
     const step = style?.parts?.composer?.radius;

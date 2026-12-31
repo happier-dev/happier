@@ -408,6 +408,24 @@ describe('embed host', () => {
     expect(m.container.querySelector('button')).toBeNull();
     m.handle.destroy();
   });
+  it("keeps the waiting words readable when the page around the chat uses the other mode", async () => {
+    document.documentElement.style.colorScheme = 'dark';
+    const m = mount('A');
+    try {
+      m.getCredential.mockRejectedValueOnce(Object.assign(new Error('Credential unavailable'), { code: 'session_key_pending' }));
+      m.handle.update({ style: { mode: 'light' } });
+      m.ready();
+      await flush();
+      const words = m.container.querySelector<HTMLElement>('[role="alert"]')!.parentElement!;
+      expect(words.style.colorScheme).toBe('light');
+      m.handle.update({ style: { mode: 'dark', colors: { dark: { 'text.primary': '#eeeeee' } } } });
+      expect(words.style.colorScheme).toBe('dark');
+      expect(words.style.color).toBe('rgb(238, 238, 238)');
+    } finally {
+      m.handle.destroy();
+      document.documentElement.style.colorScheme = '';
+    }
+  });
   it('projects the exact backend-issued credential without exposing its attribution id to the frame', async () => {
     const m = mount('A');
     m.getCredential.mockResolvedValueOnce({ ...credential, tokenId: '00000000-0000-4000-8000-000000000001' });
