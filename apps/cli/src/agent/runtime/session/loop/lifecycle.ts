@@ -367,6 +367,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
     turnId: string | null;
     snapshotScope: AssistantTextSnapshotTurnScope | null;
     context?: ReadyNotificationTurnContext;
+    questionReply?: Readonly<{ inputId: string; continuesTurnId: string }>;
   };
   let hostReadyCapture: HostReadyCapture | null = null;
   const buildSendReady = () => params.config.createSendReady
@@ -638,6 +639,16 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
     mutation: RuntimeSessionTurnMutationV1,
     transcriptPreview?: string,
   ): void | Promise<void | Readonly<{ terminalStatusOverride: 'failed' }>> => {
+    if (mutation.action === 'begin' && hostReadyCapture?.questionReply) {
+      const { inputId, continuesTurnId } = hostReadyCapture.questionReply;
+      const startingInputId = runtimeForPromptLoop.readTurnStartingInputId?.(mutation.turnId);
+      const handedOver = runtimeForPromptLoop.readActiveTurnAdmissionWitness?.();
+      if (startingInputId === inputId || (handedOver?.turnId === mutation.turnId && handedOver.inputId === inputId)) {
+        return params.session.enqueueSessionTurnMutation?.({
+          ...mutation, transcriptAnchors: { ...mutation.transcriptAnchors, continuesTurnId },
+        });
+      }
+    }
     if (!isTerminalSessionTurnMutationAction(mutation.action)) {
       return params.session.enqueueSessionTurnMutation?.(mutation);
     }
@@ -2494,7 +2505,12 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       prepareAcceptedTitleInput: params.prepareAcceptedTitleInput,
       onBeforeTurnBegin: (input, snapshotScope) => {
         releaseFinishedObservation?.();
-        const capture: HostReadyCapture = { turnId: null, snapshotScope };
+        const capture: HostReadyCapture = {
+          turnId: null, snapshotScope,
+          ...(input.localId && input.continuesTurnId ? {
+            questionReply: { inputId: input.localId, continuesTurnId: input.continuesTurnId },
+          } : {}),
+        };
         hostReadyCapture = capture;
         const contextOnly = input.hostContextOnly;
         describeAnswer = createSessionReviewAnswerDescriber({ review: input.reviewInput, provenance: input.inputProvenance,

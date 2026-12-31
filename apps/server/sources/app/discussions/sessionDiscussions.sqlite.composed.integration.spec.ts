@@ -1147,7 +1147,11 @@ describe('First-class Discussions service (SQLite)', () => {
         await removeDiscussionParticipant({ authentication, actorAccountId: owner.id, discussionId, request: { participant: { kind: 'session', sessionId: session.id } } });
         expect(await postDiscussionMessage({ ...input, request: { ...input.request, localId: crypto.randomUUID() } })).toMatchObject({ ok: false });
     });
-    it.each(['Ask', 'Discussion'] as const)('retains one exact partial when Stop withdraws a native question after an addressed %s', async kind => {
+    it.each([
+        { kind: 'Ask', afterAnswer: false },
+        { kind: 'Discussion', afterAnswer: false },
+        { kind: 'Discussion', afterAnswer: true },
+    ] as const)('returns one exact stopped partial for $kind (after answer: $afterAnswer)', async ({ kind, afterAnswer }) => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         const session = await db.session.create({ data: { accountId: account.id, tag: crypto.randomUUID(), encryptionMode: 'plain', metadata: '{}' } });
         const richText = (text: string) => ({ v: 1 as const, parts: [{ t: 'text' as const, text }] });
@@ -1213,30 +1217,48 @@ describe('First-class Discussions service (SQLite)', () => {
             } })).toMatchObject({ ok: true });
         }
         expect(await mutate({ action: 'wait', observedAt: 3 })).toMatchObject({ ok: true });
-        expect(await mutate({ action: 'cancel', observedAt: 4, reason: 'explicit_stop' })).toMatchObject({ ok: true });
+        const resultTurnId = afterAnswer ? crypto.randomUUID() : turnId;
+        let resultId = partial.id;
+        let resultText = partialText;
+        if (afterAnswer) {
+            expect(await mutate({ turnId: resultTurnId, action: 'begin', observedAt: 4,
+                transcriptAnchors: { continuesTurnId: turnId } })).toMatchObject({ ok: true });
+            resultText = 'Partial answer from the continuation';
+            const continuedPartial = await db.sessionMessage.create({ data: {
+                sessionId: session.id, seq: 3, messageRole: 'agent', localId: crypto.randomUUID(),
+                content: { t: 'plain', v: { role: 'agent', content: { type: 'acp', agentId: 'opencode',
+                    data: { type: 'text', text: resultText } } } },
+            } });
+            resultId = continuedPartial.id;
+            expect(await mutate({ turnId: resultTurnId, action: 'append_transcript_anchors', observedAt: 5,
+                transcriptAnchors: { startSeqInclusive: 3, endSeqInclusive: 3, finalAssistantMessageSeq: 3 },
+            })).toMatchObject({ ok: true });
+        }
+        expect(await mutate({ turnId: resultTurnId, action: 'cancel', observedAt: 6, reason: 'explicit_stop' })).toMatchObject({ ok: true });
         await withAuthenticatedTestApp(registerSessionMessageRoutes, async app => {
             const read = () => app.inject({ method: 'GET', url: `/v2/sessions/${session.id}/messages/by-local-id/${inputId}/reply`,
                 headers: { 'x-test-user-id': account.id } });
-            const stopped = { status: 'available', progress: { acceptedTurnId: turnId,
-                outcome: { kind: 'cancelled', result: { sessionId: session.id, messageId: partial.id } } } };
+            const stopped = { status: 'available', progress: { acceptedTurnId: resultTurnId,
+                outcome: { kind: 'cancelled', result: { sessionId: session.id, messageId: resultId } } } };
             expect((await read()).json()).toMatchObject(stopped);
             expect((await read()).json()).toMatchObject(stopped);
         });
         if (discussion) {
-            const localId = deriveSessionMessageReplyReturnLocalIdV1({ sessionId: session.id, localId: inputId, acceptedTurnId: turnId });
+            const localId = deriveSessionMessageReplyReturnLocalIdV1({ sessionId: session.id, localId: inputId, acceptedTurnId: resultTurnId });
             const publication = { authentication, actorAccountId: account.id, discussionId: discussion.discussionId, terminalReturn: true as const,
                 producer: { v: 1 as const, kind: 'agent' as const, sessionId: session.id },
-                replyReturn: { serverId: 'home', requestLocalId: inputId, acceptedTurnId: turnId },
-                request: buildDiscussionMutationRequestBodyV1({ kind: 'post', localId, content: { t: 'plain', v: richText(partialText) },
-                    authoredContent: richText(partialText), replyTarget: { kind: 'message', messageId: discussion.messageId }, mentionedAccountIds: [] }) };
+                replyReturn: { serverId: 'home', requestLocalId: inputId, acceptedTurnId: resultTurnId },
+                request: buildDiscussionMutationRequestBodyV1({ kind: 'post', localId, content: { t: 'plain', v: richText(resultText) },
+                    authoredContent: richText(resultText), replyTarget: { kind: 'message', messageId: discussion.messageId }, mentionedAccountIds: [] }) };
             const first = await postDiscussionMessage(publication);
             expect(first).toMatchObject({ ok: true, value: { message: { producerV1: { kind: 'agent', sessionId: session.id,
-                replyReturn: { outcome: 'cancelled' } }, content: { t: 'plain', v: richText(text) } } } });
+                replyReturn: { outcome: 'cancelled' } }, content: { t: 'plain', v: richText(resultText) } } } });
             if (!first.ok) throw new Error(first.error);
             expect(await postDiscussionMessage(publication)).toMatchObject({ ok: true, value: { message: { id: first.value.message.id } } });
             expect(await db.discussionMessage.count({ where: { discussionId: discussion.discussionId, localId } })).toBe(1);
         }
-        expect(await db.sessionMessage.count({ where: { sessionId: session.id, messageRole: 'agent' } })).toBe(1);
+        expect(await db.sessionMessage.count({ where: { sessionId: session.id, messageRole: 'agent' } }))
+            .toBe(afterAnswer ? 2 : 1);
     });
 
     it('keeps the withdrawn original cancelled when the same Session is invited again', async () => {

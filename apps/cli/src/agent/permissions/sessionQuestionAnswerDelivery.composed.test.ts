@@ -20,7 +20,11 @@ import { serializeTranscript } from '../../../../ui/sources/sync/api/session/ser
 import { resolveForkFromMessageSemantics } from '../../../../ui/sources/sync/domains/sessionFork/forkFromMessageSemantics';
 import { storage } from '../../../../ui/sources/sync/domains/state/storage';
 import { fetchAndApplyPendingMessagesV2 } from '../../../../ui/sources/sync/engine/pending/pendingQueueV2';
-import type { AgentState } from '@/api/types';
+import type { AgentState, UserMessage } from '@/api/types';
+import type { SessionProviderInputConsumer } from '@/api/session/sessionClientPort';
+import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
+import { registerPermissionModeMessageQueueBinding } from '@/agent/runtime/permissions/bindModeQueue';
+import { combinePermissionModeQueuedPrompts, type PermissionModeQueuedPrompt, type PermissionModeQueuedPromptMode } from '@/agent/runtime/permissions/queuedPrompt';
 import { AgentStateRequestStore } from './agentStateRequestStore';
 import { registerSessionQuestionAnswerDelivery } from './sessionQuestionAnswerDelivery';
 import { BasePermissionHandler } from './BasePermissionHandler';
@@ -49,6 +53,36 @@ const question = { title: 'Failing test', questions: [
         options: [{ id: 'unit', label: 'Unit tests' }, { id: 'lint', label: 'Lint' }] },
 ] };
 const context = { mode: 'wait', lasting: false } as const;
+
+async function enqueueOpenedQuestionResponse(params: {
+    message: Pick<UserMessage, 'content' | 'meta'>;
+    localId: string;
+    sessionId: string;
+    state?: AgentState;
+}) {
+    const { message, localId, sessionId, state } = params;
+    const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>(() => 'mode', {
+        batcher: combinePermissionModeQueuedPrompts,
+    });
+    let consume: SessionProviderInputConsumer | undefined;
+    registerPermissionModeMessageQueueBinding({
+        session: {
+            sessionId, onUserMessage: handler => { consume = handler; }, updateMetadata() {},
+            getAgentStateSnapshot: () => state ?? { requests: {}, completedRequests: {} },
+        },
+        queue, getCurrentPermissionMode: () => 'default', setCurrentPermissionMode() {},
+    });
+    const request = readSessionInputRequest(message.meta, 'stored')!;
+    const inputAdmissionReceipt = { v: 1, issuer: 'authenticatedMachine' } as const;
+    const authority = settleSessionInputRequest({ request, currentSessionPermissionCeiling: 'default', inputAdmissionReceipt });
+    const meta = projectSettledSessionInputMeta({ meta: message.meta, request, authority, inputAdmissionReceipt });
+    if (!consume) throw new Error('The host did not register its input consumer');
+    consume({ role: 'user', localId, content: message.content, pendingRequestedAction: { v: 1, kind: 'enqueue' },
+        inputAdmissionReceipt, meta });
+    const ordinary = 'ordinary-input';
+    consume({ role: 'user', localId: ordinary, content: { type: 'text', text: 'Start a separate task' } });
+    return (await queue.waitForMessagesAndGetAsString())?.message;
+}
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -352,13 +386,23 @@ it.each(['plain', 'e2ee'] as const)('puts one Bot question away until explicitly
         expect(JSON.parse(opened.content.text)).toMatchObject({ requestId: deferred.id, disposition: 'later' });
         expect(readSessionInputRequest(opened.meta, 'stored')).toMatchObject({ caller: { kind: 'host' } });
         expect(readSessionInputRequest(opened.meta, 'stored')?.returnedAnswer).toBeUndefined();
+        const restoredState = AgentStateSchema.parse(JSON.parse(JSON.stringify(state)));
+        expect(await enqueueOpenedQuestionResponse({
+            message: opened, localId: notification!.localId, sessionId, state: restoredState,
+        })).toMatchObject({ localId: notification!.localId, continuesTurnId: 'waiting-turn' });
 
         await expect(respond({ id: deferred.id, turnId: deferred.turnId, requestCreatedAt: deferred.createdAt,
             approved: true, answers: { revision: ['Revision 4'] } }, actor('owner'))).resolves.toBeUndefined();
         await vi.waitFor(() => expect(admitted.size).toBe(2));
         const [notice, answer] = [...admitted.values()];
         expect(answer!.localId).not.toBe(notice!.localId);
-        expect(JSON.parse(open(answer!.content).content.text)).toMatchObject({ requestId: deferred.id, answers: { revision: ['Revision 4'] } });
+        const openedAnswer = open(answer!.content);
+        expect(JSON.parse(openedAnswer.content.text)).toMatchObject({ requestId: deferred.id, answers: { revision: ['Revision 4'] } });
+        const readResumedHost = (target: string) => enqueueOpenedQuestionResponse({
+            sessionId: target, message: openedAnswer, localId: answer!.localId,
+        });
+        expect(await readResumedHost(sessionId)).toMatchObject({ localId: answer!.localId, continuesTurnId: 'waiting-turn' });
+        expect((await readResumedHost('another-session'))?.continuesTurnId).toBeUndefined();
         expect(items(true).map(request => request.id)).toEqual(['still-asking']);
         expect(runtimeYields).toEqual(['waiting-turn']);
     } finally {

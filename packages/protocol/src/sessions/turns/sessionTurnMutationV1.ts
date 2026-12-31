@@ -65,8 +65,10 @@ const SessionTurnTranscriptAnchorFieldsV1Schema = lazyZodSchema(() => z.object({
     toolsRan: z.optional(z.boolean()),
     providerCheckpoint: z.optional(SessionTurnProviderCheckpointV1Schema),
     cloudTranscript: z.optional(z.literal(true)),
+    continuesTurnId: z.optional(TurnIdSchema),
   }));
-const SessionTurnTranscriptAnchorWriteV1Schema = lazyZodSchema(() => z.readonly(SessionTurnTranscriptAnchorFieldsV1Schema));
+const SessionTurnTranscriptAnchorWriteV1Schema = lazyZodSchema(() =>
+  z.readonly(z.omit(SessionTurnTranscriptAnchorFieldsV1Schema, { continuesTurnId: true })));
 export const SessionTurnTranscriptAnchorsV1Schema = lazyZodSchema(() =>
   z.readonly(z.looseObject(SessionTurnTranscriptAnchorFieldsV1Schema.shape)));
 export type SessionTurnTranscriptAnchorsV1 = z.infer<typeof SessionTurnTranscriptAnchorsV1Schema>;
@@ -181,7 +183,7 @@ const CanonicalSessionTurnMutationV1Schema = lazyZodSchema(() => z.discriminated
     initiator: z.optional(SessionTurnInitiatorV1Schema),
     workDepth: z.optional(SessionWorkDepthV1Schema),
     workflowInvocation: z.optional(SessionTurnWorkflowInvocationV1Schema),
-    transcriptAnchors: z.optional(SessionTurnTranscriptAnchorWriteV1Schema),
+    transcriptAnchors: z.optional(z.readonly(SessionTurnTranscriptAnchorFieldsV1Schema)),
   }),
   z.extend(TurnScopedMutationBaseV1Schema, {
     action: z.literal('touch_active'),

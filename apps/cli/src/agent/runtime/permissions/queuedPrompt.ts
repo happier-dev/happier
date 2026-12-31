@@ -101,6 +101,8 @@ export type PermissionModeQueuedPrompt = Readonly<{
   /** The Review this input asks the Session to answer; its own Workflow invocation keeps it unbatched. */
   reviewInput?: SessionReviewInput;
   returnedAnswer?: SessionInputReturnedAnswerV1;
+  /** Waiting turn named by the Session's own queued question response. */
+  continuesTurnId?: string;
   /** Retained information joins this real input without adopting its authority. */
   returnedAnswerContext?: readonly Readonly<{
     reply: SessionInputReturnedAnswerV1; text: string;
@@ -223,6 +225,7 @@ export function combinePermissionModeQueuedPrompts(
     ...(first?.inputProvenance ? { inputProvenance: first.inputProvenance } : {}),
     ...(first?.reviewInput ? { reviewInput: first.reviewInput } : {}),
     ...(first?.returnedAnswer ? { returnedAnswer: first.returnedAnswer } : {}),
+    ...(first?.continuesTurnId ? { continuesTurnId: first.continuesTurnId } : {}),
     ...(first?.fileReviewNote ? { fileReviewNote: first.fileReviewNote } : {}),
     ...(prompts.some(prompt => prompt.fileReviewNoteContext?.length)
       ? { fileReviewNoteContext: prompts.flatMap(prompt => prompt.fileReviewNoteContext ?? []) } : {}),
@@ -289,7 +292,7 @@ export function canRetainCollectedSessionMessage(
     && (current.mode.causalPermissionAuthority?.admittedPermissionCeiling ?? current.mode.permissionMode)
       === (next.mode.causalPermissionAuthority?.admittedPermissionCeiling ?? next.mode.permissionMode)
     && !original.structuredInput && !original.forgeEvidence && !original.attachments?.length
-    && !original.reviewInput && !original.returnedAnswer && !original.discussionAddressing
+    && !original.reviewInput && !original.returnedAnswer && !original.continuesTurnId && !original.discussionAddressing
     && !opener.discussionAddressing && !current.mode.causalPermissionAuthority?.reviewVerification
     && (current.mode.appendSystemPrompt === undefined || current.mode.appendSystemPrompt === next.mode.appendSystemPrompt)
     && (current.mode.modelSelection === undefined || sameStrictJsonValue(current.mode.modelSelection, next.mode.modelSelection ?? null))

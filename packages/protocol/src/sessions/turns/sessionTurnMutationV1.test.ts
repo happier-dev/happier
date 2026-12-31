@@ -4,6 +4,7 @@ import {
   ExactSessionTurnEndMutationV1Schema,
   SessionTurnMutationV1Schema,
   isExactSessionTurnMutationPositiveReceiptV1,
+  SessionTurnTranscriptAnchorsV1Schema,
 } from './sessionTurnMutationV1.js';
 
 const exactEnd = {
@@ -33,6 +34,17 @@ describe('host-stamped begin turn facts', () => {
       .toMatchObject({ startingInputId: 'local-input' });
     expect(SessionTurnMutationV1Schema.safeParse({ ...begin, startingInputId: ' ' }).success).toBe(false);
     expect(SessionTurnMutationV1Schema.safeParse({ ...begin, action: 'complete', startingInputId: 'local-input' }).success).toBe(false);
+  });
+
+  it('round-trips the waiting turn link on begin and ignores terminal write attempts', () => {
+    const transcriptAnchors = { continuesTurnId: 'waiting-turn', userMessageSeqs: [7] };
+    const begun = SessionTurnMutationV1Schema.parse({ ...begin, transcriptAnchors });
+    expect(SessionTurnTranscriptAnchorsV1Schema.parse('transcriptAnchors' in begun ? begun.transcriptAnchors : undefined))
+      .toEqual(transcriptAnchors);
+    expect(SessionTurnMutationV1Schema.parse({ ...begin, action: 'complete', transcriptAnchors }))
+      .toMatchObject({ transcriptAnchors: { userMessageSeqs: [7] } });
+    expect(SessionTurnMutationV1Schema.parse({ ...begin, action: 'complete', transcriptAnchors }))
+      .not.toHaveProperty('transcriptAnchors.continuesTurnId');
   });
 
   it('rejects malformed facts and unknown nested authority', () => {

@@ -5752,6 +5752,14 @@ installed Machine under the existing `action.invoke` policy, and the daemon
 passes that admission to the plugin as the requester Account and chosen Machine.
 Plugin input can select a domain resource within that admission.
 
+When a Session host starts a turn from an answer or pass to its own waiting
+question, its begin mutation records the asking turn in
+`transcriptAnchors.continuesTurnId`. Home stores the link with the anchors.
+A completed, failed, or cancelled continuation settles the still-open replies
+of its waiting predecessors in the same Session using the continuation's
+outcome and final output. Further questions can form a chain of waiting turns.
+The link carries only turn identity, including on encrypted Accounts.
+
 The native turn retains its original daemon admission identity and Session caller
 throughout steering. Provider acceptance selects the steer as the current
 causal input for Action provenance. The runner compares its permission ceiling

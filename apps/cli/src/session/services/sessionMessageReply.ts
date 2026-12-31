@@ -216,6 +216,17 @@ export function settleDiscussionReplyReturnPublication(input: Readonly<{
       publication: input.publication } });
 }
 
+export function deriveQuestionReplyLocalId(input: Readonly<{
+  requestKind?: 'question' | 'question_deferred' | 'session_input';
+  requestSessionId: string; requestLocalId: string; sessionId: string; questionOccurrenceKey?: string;
+}>): string {
+  return `question-reply-v1:${createHash('sha256').update(JSON.stringify([
+    input.requestKind === 'question_deferred' ? 'happier.question-deferred.v1' : 'happier.question-answer.v1',
+    input.requestSessionId, input.requestLocalId, input.sessionId,
+    ...(input.questionOccurrenceKey === undefined ? [] : [input.questionOccurrenceKey]),
+  ])).digest('base64url')}`;
+}
+
 /**
  * One host-only delivery entry point for original Session inputs and C1 questions.
  * Their respective owners supply the original destination and correlation; authored
@@ -251,11 +262,7 @@ export async function deliverSessionMessageReply(input: Readonly<{
   machineResumeTransport?: Parameters<typeof sendSessionMessage>[0]['machineResumeTransport'];
 }>) {
   const localId = input.requestKind !== 'session_input' && input.acceptedTurnId === undefined
-    ? `question-reply-v1:${createHash('sha256').update(JSON.stringify([
-        input.requestKind === 'question_deferred' ? 'happier.question-deferred.v1' : 'happier.question-answer.v1',
-        input.requestSessionId, input.requestLocalId, input.sessionId,
-        ...(input.questionOccurrenceKey === undefined ? [] : [input.questionOccurrenceKey]),
-      ])).digest('base64url')}`
+    ? deriveQuestionReplyLocalId(input)
     : deriveSessionMessageReplyReturnLocalIdV1({ sessionId: input.requestSessionId,
         localId: input.requestLocalId, acceptedTurnId: input.acceptedTurnId });
   const admission = buildTrustedHostSessionInputAdmissionV1('agent');

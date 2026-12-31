@@ -1397,42 +1397,73 @@ export async function projectSessionInputRepliesFromTurnInTx(tx: Tx, turn: Reado
     const terminal = ['completed', 'failed', 'cancelled'].includes(turn.status);
     if (!terminal && lateAcceptedLocalId !== undefined) return;
     const anchors = parseStoredSessionTurnTranscriptAnchors(turn.transcriptAnchorsJson);
-    const anchoredInputs = anchors?.userMessageSeqs ?? [];
-    // The accepted Turn and start witness identify an unanchored starter.
-    // A provider-accepted steer can be committed after the final answer and
-    // uses the incumbent Turn's accepted ID without starting a Turn itself.
-    const inputs = terminal || anchoredInputs.length > 0 ? await tx.sessionMessage.findMany({
-        where: { ...sessionTurnUserMessagesWhere(turn.sessionId, turn.turnId, anchoredInputs, terminal),
-            replyDisposition: { not: null }, ...(lateAcceptedLocalId === undefined ? {} : { localId: lateAcceptedLocalId }) },
-        select: { localId: true },
-    }) : [];
-    // An accepted input without a message row keeps its custody on its Pending entry; only one still waited for matters.
-    const retained = terminal ? (await tx.sessionPendingMessage.findMany({
-        where: { sessionId: turn.sessionId, messageRole: 'user', targetExecutionRunId: null, replyDisposition: { in: ['observing', 'return_pending'] },
-            ...(lateAcceptedLocalId === undefined ? { status: 'discarded', discardedReason: 'provider_accepted' } : { localId: lateAcceptedLocalId }) },
-        select: { localId: true, replyProgress: true },
-    })).filter(entry => parseProgress(entry.replyProgress)?.acceptedTurnId === turn.turnId) : [];
-    const final = inputs.length > 0 && terminal && typeof anchors?.finalAssistantMessageSeq === 'number'
+    const sourceTurns = new Map<string, readonly number[]>([[turn.turnId, anchors?.userMessageSeqs ?? []]]);
+    // Only the final turn settles the reply. A waiting continuation carries the link forward.
+    let previousTurnId = terminal ? anchors?.continuesTurnId : undefined;
+    while (previousTurnId !== undefined && !sourceTurns.has(previousTurnId)) {
+        const previous = await tx.sessionTurn.findUnique({
+            where: { sessionId_turnId: { sessionId: turn.sessionId, turnId: previousTurnId } },
+            select: { status: true, transcriptAnchorsJson: true },
+        });
+        if (previous?.status !== 'waiting') break;
+        const previousAnchors = parseStoredSessionTurnTranscriptAnchors(previous.transcriptAnchorsJson);
+        sourceTurns.set(previousTurnId, previousAnchors?.userMessageSeqs ?? []);
+        previousTurnId = previousAnchors?.continuesTurnId;
+    }
+
+    const inputSources = new Map<string, Set<string>>();
+    const rememberInput = (localId: string, turnId: string) => {
+        const sources = inputSources.get(localId);
+        if (sources) sources.add(turnId);
+        else inputSources.set(localId, new Set([turnId]));
+    };
+    for (const [sourceTurnId, anchoredInputs] of sourceTurns) {
+        if (!terminal && anchoredInputs.length === 0) continue;
+        // An unanchored starter uses the accepted Turn and start witness. A steer
+        // can commit after the final answer and uses its incumbent Turn's accepted ID.
+        const inputs = await tx.sessionMessage.findMany({
+            where: { ...sessionTurnUserMessagesWhere(turn.sessionId, sourceTurnId, anchoredInputs, terminal),
+                replyDisposition: { not: null }, ...(lateAcceptedLocalId === undefined ? {} : { localId: lateAcceptedLocalId }) },
+            select: { localId: true },
+        });
+        for (const input of inputs) if (input.localId) rememberInput(input.localId, sourceTurnId);
+    }
+    const final = inputSources.size > 0 && terminal && typeof anchors?.finalAssistantMessageSeq === 'number'
         ? await tx.sessionMessage.findFirst({ where: { sessionId: turn.sessionId, seq: anchors.finalAssistantMessageSeq,
             sidechainId: null, messageRole: { in: ['agent', 'assistant'] } }, select: { id: true } }) : null;
-    const inputKeys: ReplyKey[] = [];
-    const seenInputs = new Set<string>();
-    for (const input of [...inputs, ...retained]) {
-        if (!input.localId) continue;
-        const identity = { sessionId: turn.sessionId, localId: input.localId };
-        const key = replyKey(identity);
-        if (seenInputs.has(key)) continue;
-        seenInputs.add(key);
-        inputKeys.push(identity);
+    // An accepted input without a message row keeps its custody on its Pending entry.
+    if (terminal) {
+        const retained = await tx.sessionPendingMessage.findMany({
+            where: { sessionId: turn.sessionId, messageRole: 'user', targetExecutionRunId: null, replyDisposition: { in: ['observing', 'return_pending'] },
+                ...(lateAcceptedLocalId === undefined ? { status: 'discarded', discardedReason: 'provider_accepted' } : { localId: lateAcceptedLocalId }) },
+            select: { localId: true, replyProgress: true },
+        });
+        for (const entry of retained) {
+            const acceptedTurnId = parseProgress(entry.replyProgress)?.acceptedTurnId;
+            if (acceptedTurnId && sourceTurns.has(acceptedTurnId)) rememberInput(entry.localId, acceptedTurnId);
+        }
     }
+    const inputKeys = [...inputSources.keys()].map(localId => ({ sessionId: turn.sessionId, localId }));
     const originals = inputKeys.length > 0 ? await readOriginals(tx, inputKeys) : new Map<string, Original>();
+    const eligible: { original: Original; progress: SessionMessageReplyProgressV1 }[] = [];
+    for (const original of originals.values()) {
+        const progress = original.progress;
+        if (!progress) continue;
+        const sources = inputSources.get(original.localId);
+        const acceptsHere = sources?.has(turn.turnId) && (!progress.acceptedTurnId || progress.acceptedTurnId === turn.turnId);
+        const followsWaitingTurn = !progress.outcome && progress.acceptedTurnId !== undefined
+            && sources?.has(progress.acceptedTurnId);
+        // An exact partial can arrive after this continuation cancelled.
+        const enrichesCancellation = progress.acceptedTurnId === turn.turnId && turn.status === 'cancelled'
+            && final !== null && progress.outcome?.kind === 'cancelled' && !('result' in progress.outcome)
+            && progress.disposition !== 'returned';
+        if (acceptsHere || followsWaitingTurn || enrichesCancellation) eligible.push({ original, progress });
+    }
     const watchParticipantPolicies = new Map<string, string>();
-    if (terminal && originals.size > 0) {
+    if (terminal && eligible.length > 0) {
         const watchTargets = [...new Map(
-            [...originals.values()].flatMap(original => {
-                const progress = original.progress;
-                if (!progress || (progress.acceptedTurnId && progress.acceptedTurnId !== turn.turnId)
-                    || !progress.discussion || progress.disposition !== 'return_pending') return [];
+            eligible.flatMap(({ progress }) => {
+                if (!progress.discussion || progress.disposition !== 'return_pending') return [];
                 const target = { discussionId: progress.discussion.discussionId, sessionId: progress.discussion.participantSessionId };
                 return [[JSON.stringify([target.discussionId, target.sessionId]), target] as const];
             }),
@@ -1454,10 +1485,8 @@ export async function projectSessionInputRepliesFromTurnInTx(tx: Tx, turn: Reado
     }
     // Why the turn failed, in the recovery facts custody may keep; the Agent's own words stay in its transcript.
     const issue = turn.status === 'failed' ? parseStoredSessionRuntimeIssue(turn.lastRuntimeIssueJson) : null;
-    for (const identity of inputKeys) {
-        const original = originals.get(replyKey(identity));
-        if (!original?.progress || original.progress.acceptedTurnId && original.progress.acceptedTurnId !== turn.turnId) continue;
-        let progress: SessionMessageReplyProgressV1 = { ...original.progress, acceptedTurnId: turn.turnId };
+    for (const { original, progress: prior } of eligible) {
+        let progress: SessionMessageReplyProgressV1 = { ...prior, acceptedTurnId: turn.turnId };
         // Cancellation can precede durable partial-answer custody. Enrich the
         // same unreturned outcome when its exact anchor arrives; never replay
         // a returned reply or replace an explicit answer/pass.

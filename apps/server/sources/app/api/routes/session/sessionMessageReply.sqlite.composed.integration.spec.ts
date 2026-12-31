@@ -10,17 +10,19 @@ import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { registerSessionMessageRoutes } from './registerSessionMessageRoutes';
+import { registerSessionTurnMutationRoute } from './registerSessionTurnMutationRoute';
 import { registerSessionListingRoutes } from './registerSessionListingRoutes';
 import { registerSessionFollowRoutes } from './registerSessionFollowRoutes';
 import { registerAccountEncryptionRoutes } from '../account/registerAccountEncryptionRoutes';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import tweetnacl from 'tweetnacl';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { sessionPendingRoutes } from './pendingRoutes';
 import { inTx } from '@/storage/inTx';
 import { createSessionMessageFromPending } from '@/app/session/pending/pendingMessageTranscriptCommit';
-import { applySessionTurnMutation, createSessionMessage } from '@/app/session/sessionWriteService';
+import { applySessionTurnMutation, createSessionMessage, updateSessionAgentState } from '@/app/session/sessionWriteService';
+import type { SessionTurnMutationV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherPresence';
 import { publishSessionOnline } from '@/app/presence/publishSessionPublisherReachability';
@@ -1100,6 +1102,163 @@ describe('original Session input reply custody', () => {
             where: { sessionId_localId: { sessionId: session.id, localId: unrelated.localId } },
         })).replyProgress).not.toHaveProperty('outcome');
         expect(await db.sessionTurn.count({ where: { sessionId: session.id } })).toBe(0);
+    });
+
+    it.each(['a native question answer', 'pass', 'a second question', 'Stop', 'failure', 'an unknown link', 'a foreign link', 'an ordinary message'] as const)('projects the original waiting reply after %s', async kind => {
+        const keys = tweetnacl.box.keyPair();
+        const account = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding(keys.publicKey) } });
+        const session = await db.session.create({ data: {
+            accountId: account.id, tag: randomUUID(), encryptionMode: 'e2ee', metadata: '{}', active: true, lastActiveAt: new Date(),
+        } });
+        const machine = await db.machine.create({ data: {
+            id: randomUUID(), installationId: randomUUID(), accountId: account.id, metadata: 'encrypted-metadata',
+            dataEncryptionKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({
+                purpose: 'session', suite: 'legacy', dataKey: tweetnacl.randomBytes(32),
+                recipientPublicKey: keys.publicKey, randomBytes: tweetnacl.randomBytes,
+            })),
+            operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1] } },
+            operationProtocolCapabilitiesRevision: 1,
+        } });
+        await db.accessKey.create({ data: { accountId: account.id, sessionId: session.id, machineId: machine.id, data: 'encrypted' } });
+        const publisherAuthority = { accountId: account.id, sessionId: session.id, machineId: machine.id, committedFence: session.lastActiveAt };
+        const actor = { actorUserId: account.id, sessionId: session.id };
+        const reply = { mode: 'wait' as const };
+        const originalId = randomUUID();
+        const askingTurn = randomUUID();
+        const acceptingTurn = randomUUID();
+        const questionId = randomUUID();
+        const observedAt = Date.now();
+        const content = (name: string) => ({ t: 'encrypted' as const, c: name });
+
+        await withAuthenticatedTestApp(app => {
+            registerSessionMessageRoutes(app);
+            registerSessionTurnMutationRoute(app);
+            sessionPendingRoutes(app);
+        }, async app => {
+            const headers = { 'x-test-user-id': account.id };
+            type TurnAction = Extract<SessionTurnMutationV1, { action: 'begin' | 'wait' | 'complete' | 'fail' | 'cancel' | 'append_transcript_anchors' }> extends infer M
+                ? M extends SessionTurnMutationV1 ? Omit<M, 'v' | 'sessionId' | 'turnId' | 'mutationId' | 'observedAt'> : never : never;
+            const mutate = async (turnId: string, mutation: TurnAction, elapsedMs: number) => {
+                const response = await app.inject({ method: 'POST', url: `/v1/sessions/${session.id}/turns/mutations`, headers,
+                    payload: { v: 1, sessionId: session.id, turnId, mutationId: randomUUID(), observedAt: observedAt + elapsedMs, ...mutation } });
+                expect(response.statusCode, response.body).toBe(200);
+                expect(response.json()).toMatchObject({ success: true, applied: true });
+            };
+            const admitPersonInput = async (localId: string, replyIntent?: typeof reply) => {
+                const response = await app.inject({ method: 'POST', url: `/v2/sessions/${session.id}/pending`, headers,
+                    payload: { localId, targetMachineId: machine.id, content: content(localId), ...(replyIntent ? { reply: replyIntent } : {}) } });
+                expect(response.statusCode, response.body).toBe(200);
+            };
+            const admitToTurn = async (localId: string, turnId: string, validation: SessionInputSettlementValidationV1, elapsedMs: number, continuesTurnId?: string) => {
+                const input = { ...actor, localId, publisherAuthority };
+                expect(await materializeNextPendingMessage({ ...input, deliveryState: 'provider',
+                    deliveryTiming: 'after_foreground_ready', foregroundState: 'ready' })).toMatchObject({ ok: true, didMaterialize: true });
+                expect(await settlePendingInputAdmission({ ...input, decision: { kind: 'admit',
+                    finalContent: content(`settled-${localId}`), validation } })).toMatchObject({ ok: true, result: { status: 'accepted' } });
+                const message = await db.sessionMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: session.id, localId } } });
+                await mutate(turnId, { action: 'begin', startingInputId: localId, transcriptAnchors: {
+                    userMessageSeqs: [message.seq], ...(continuesTurnId ? { continuesTurnId } : {}),
+                } }, elapsedMs);
+                expect(await resolveAcceptedPendingDelivery({ ...input, acceptedDelivery: content('native-provider-input'),
+                    acceptedTurn: { kind: 'newTurn', turnId } })).toMatchObject({ ok: true, didResolve: true });
+                return message;
+            };
+            const readOriginal = async () => {
+                const response = await app.inject({ method: 'GET', headers,
+                    url: `/v2/sessions/${session.id}/messages/by-local-id/${originalId}/reply` });
+                expect(response.statusCode, response.body).toBe(200);
+                return response.json();
+            };
+
+            await admitPersonInput(originalId, reply);
+            await admitToTurn(originalId, askingTurn, { reply }, 0);
+            expect(await updateSessionAgentState({ ...actor, expectedVersion: session.agentStateVersion,
+                agentStateCiphertext: 'opaque-agent-state-with-question', userActionRequiredOccurrences: [{
+                    requestId: questionId, sourceTurnId: askingTurn, occurredAt: observedAt + 1, requestKind: 'user_action',
+                }] })).toMatchObject({ ok: true });
+            await mutate(askingTurn, { action: 'wait' }, 2);
+            const waiting = { status: 'available', progress: { acceptedTurnId: askingTurn } };
+            const beforeAnswer = await readOriginal();
+            expect(beforeAnswer).toMatchObject(waiting);
+            expect(beforeAnswer.progress).not.toHaveProperty('outcome');
+
+            const settlesOriginal = kind !== 'an ordinary message' && kind !== 'an unknown link' && kind !== 'a foreign link';
+            const namedTurn = settlesOriginal ? askingTurn : kind === 'an ordinary message' ? undefined : randomUUID();
+            if (kind === 'a foreign link') {
+                const foreign = await db.session.create({ data: {
+                    accountId: account.id, tag: randomUUID(), encryptionMode: 'e2ee', metadata: '{}',
+                } });
+                await db.sessionTurn.create({ data: {
+                    sessionId: foreign.id, turnId: namedTurn!, status: 'waiting', startedAt: 1, updatedAt: 2,
+                    transcriptAnchorsJson: JSON.stringify({ continuesTurnId: askingTurn }),
+                } });
+            }
+            const admitQuestionResponse = async (turnId: string, previous: string, requestId: string, at: number, pass = false) => {
+                const address = createHash('sha256').update(JSON.stringify([
+                    pass ? 'happier.question-deferred.v1' : 'happier.question-answer.v1', session.id, requestId, session.id,
+                ])).digest('base64url');
+                const localId = `question-reply-v1:${address}`;
+                expect(await enqueuePendingMessageByAuthenticatedMachine({ accountId: account.id, sourceMachineId: machine.id,
+                    targetMachineId: machine.id, sessionId: session.id, localId, content: content('opaque-question-response'),
+                    requestedAction: { v: 1, kind: 'enqueue' } })).toMatchObject({ status: 'accepted' });
+                return admitToTurn(localId, turnId, pass ? {} : { returnedAnswer: {
+                    requestSessionId: session.id, requestLocalId: requestId, outcome: 'answer', delivery: 'wake',
+                    answeredBy: { v: 1, kind: 'happierApp', actor: { kind: 'person', accountId: account.id } },
+                } }, at, previous);
+            };
+
+            let input: Awaited<ReturnType<typeof admitToTurn>>;
+            if (settlesOriginal && namedTurn) {
+                input = await admitQuestionResponse(acceptingTurn, namedTurn, questionId, 3, kind === 'pass');
+            } else {
+                const localId = randomUUID();
+                await admitPersonInput(localId);
+                input = await admitToTurn(localId, acceptingTurn, {}, 3, namedTurn);
+            }
+            expect(await readOriginal()).toEqual(beforeAnswer);
+
+            let finalTurn = acceptingTurn;
+            let previousTurn = namedTurn;
+            if (kind === 'a second question') {
+                await mutate(acceptingTurn, { action: 'wait' }, 4);
+                expect(await readOriginal()).toEqual(beforeAnswer);
+                finalTurn = randomUUID();
+                previousTurn = acceptingTurn;
+                const secondInputId = randomUUID();
+                await admitPersonInput(secondInputId);
+                input = await admitToTurn(secondInputId, finalTurn, {}, 5, previousTurn);
+            }
+            const answer = await db.sessionMessage.create({ data: { sessionId: session.id, seq: input.seq + 1,
+                localId: randomUUID(), messageRole: 'agent', content: content('opaque-final-response') } });
+            const transcriptAnchors = { startSeqInclusive: input.seq, endSeqInclusive: answer.seq, finalAssistantMessageSeq: answer.seq };
+            if (kind === 'Stop' || kind === 'failure') {
+                await mutate(finalTurn, { action: 'append_transcript_anchors', transcriptAnchors }, 6);
+            }
+            if (kind === 'Stop') {
+                await mutate(finalTurn, { action: 'cancel', reason: 'explicit_stop' }, 7);
+            } else if (kind === 'failure') {
+                await mutate(finalTurn, { action: 'fail', issue: { v: 1, scope: 'primary_session',
+                    status: 'failed', code: 'native_task_failed', source: 'agent_session_error', occurredAt: observedAt + 7 },
+                }, 7);
+            } else {
+                await mutate(finalTurn, { action: 'complete', transcriptAnchors }, 7);
+            }
+            const turnRow = await db.sessionTurn.findUniqueOrThrow({ where: { sessionId_turnId: { sessionId: session.id, turnId: finalTurn } } });
+            expect(JSON.parse(turnRow.transcriptAnchorsJson!)).toMatchObject({
+                ...transcriptAnchors, ...(previousTurn ? { continuesTurnId: previousTurn } : {}),
+            });
+
+            const result = await readOriginal();
+            if (settlesOriginal) {
+                const outcome = kind === 'Stop' ? 'cancelled' : kind === 'failure' ? 'failed' : 'answer';
+                expect(result).toMatchObject({ status: 'available', progress: { acceptedTurnId: finalTurn,
+                    outcome: { kind: outcome, ...((outcome === 'answer' || outcome === 'cancelled')
+                        ? { result: { sessionId: session.id, messageId: answer.id } } : {}) } } });
+                expect(await readOriginal()).toEqual(result);
+            } else {
+                expect(result).toEqual(beforeAnswer);
+            }
+        });
     });
 
     it('keeps a sent unread return at its original lead after a move and preserves its Ask root', async () => {

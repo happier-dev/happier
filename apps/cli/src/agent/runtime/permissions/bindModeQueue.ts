@@ -41,6 +41,7 @@ import { isNonSteerablePromptPayload, parseSpecialCommand } from '@/cli/parsers/
 import { formatParticipantTeamPrompt, readParticipantTeamMessage, readParticipantTeamMessageTool } from '@/session/services/participantTeamMessage';
 import { readAdmittedSessionMediaInputForDispatchV1 } from '@/session/services/admitSessionStructuredInputV1';
 
+import { readWaitingTurnFromQuestionReply } from '@/agent/permissions/sessionQuestionAnswerDelivery';
 import { readSessionReviewInput } from '@/agent/reviews/normalize/sessionReviewAnswer';
 import { resolveSenderPermissionMode } from '@happier-dev/agent-session-host/sessionInputPermission';
 import { normalizePermissionModeToIntent } from './modeCanonical';
@@ -356,6 +357,13 @@ export function registerPermissionModeMessageQueueBinding(opts: {
       const source = admittedAnswer.senderSessionId ?? message.localId;
       if (source) opts.onReturnedAnswerHeld?.(source);
     }
+    const continuesTurnId = localId?.startsWith('question-reply-v1:') && requestedAction?.kind === 'enqueue'
+      && receipt.success && receipt.data.issuer === 'authenticatedMachine'
+      && authority?.producer === 'sessionAction' && authority.caller?.kind === 'host'
+      ? readWaitingTurnFromQuestionReply({
+        sessionId: session.sessionId, localId, text: message.content.text, returnedAnswer,
+        readOutstanding: requestId => session.getAgentStateSnapshot?.()?.requests?.[requestId],
+      }) : undefined;
     const followsSessionPolicy = message[nativePendingVerifiedPresentWriter] === 'owner'
       && receipt.success && authority?.v === 1 && isTypedByPerson(authority, receipt.data)
       && !nobodyTyped && !authority.sourceSession && !authority.followDeliveryV1 && !authority.returnedAnswer
@@ -550,6 +558,7 @@ export function registerPermissionModeMessageQueueBinding(opts: {
       ...(inputProvenance ? { inputProvenance } : {}),
       ...(reviewInput ? { reviewInput } : {}),
       ...(returnedAnswer ? { returnedAnswer } : {}),
+      ...(continuesTurnId ? { continuesTurnId } : {}),
       ...(queuedFollow ? { followDeliveries: [{ ...queuedFollow, ...(quietFollowReport ? { quietFollowReport: true } : {}) }] } : {}),
     };
 
@@ -567,11 +576,11 @@ export function registerPermissionModeMessageQueueBinding(opts: {
       return true;
     }
 
-    if (returnedAnswer) {
+    if (returnedAnswer || continuesTurnId) {
       // Information is never a slash command, in-flight steer, or queue-clear.
       // Continue answers remain retained context until a real input arrives.
       opts.queue.pushIsolate(queuedPrompt, queueMode);
-      if (returnedAnswer.delivery === 'wake' && opts.inFlightSteer?.isTurnInFlight()) notifyPromptQueuedDuringTurnBestEffort();
+      if ((returnedAnswer?.delivery === 'wake' || continuesTurnId) && opts.inFlightSteer?.isTurnInFlight()) notifyPromptQueuedDuringTurnBestEffort();
       return true;
     }
 
@@ -1087,6 +1096,7 @@ type PermissionModeQueueSessionBinding = {
   onUserMessage: (handler: SessionProviderInputConsumer) => void;
   updateMetadata: (updater: (current: Metadata) => Metadata) => Promise<void> | void;
   getMetadataSnapshot?: () => Metadata | null | undefined;
+  getAgentStateSnapshot?: ApiSessionClient['getAgentStateSnapshot'];
   getLatestTurnObservedAtMs?: ApiSessionClient['getLatestTurnObservedAtMs'];
   hasSessionManager?: () => boolean;
   refreshSessionSnapshotFromServerBestEffort?: (opts?: { reason: 'connect' | 'waitForMetadataUpdate' }) => Promise<void>;

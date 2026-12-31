@@ -249,7 +249,9 @@ describe('runSessionLoopLifecycle presence renewal', () => {
     const base = createLifecycleParams({ runPermissionModePromptLoopFn: runPermissionModePromptLoop });
     const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>(
       mode => JSON.stringify(mode), { batcher: combinePermissionModeQueuedPrompts });
-    queue.push({ text: 'Continue the first turn', localId: 'retry-composed-first', userMessageSeq: 1 }, { permissionMode: 'default' });
+    queue.pushIsolate({
+      text: 'Answer the question', localId: 'retry-composed-first', userMessageSeq: 1, continuesTurnId: 'question-before-host-restart',
+    }, { permissionMode: 'default' });
     const fixture = createMutableApiSessionClientFixture({ sessionId: 'session-1', metadata: createMetadata() });
     const registeredMutations: RegisteredSessionStateFieldMutationV1[] = [];
     const session = Object.assign(fixture, {
@@ -257,7 +259,7 @@ describe('runSessionLoopLifecycle presence renewal', () => {
         registeredMutations.push(mutation);
         fixture.updateMetadata(current => applyRegisteredSessionStateFieldMutationToMetadata(current!, mutation));
       },
-      async enqueueSessionTurnMutation() {},
+      enqueueSessionTurnMutation: vi.fn<NonNullable<SessionLoopLifecycleParams['session']['enqueueSessionTurnMutation']>>(async () => {}),
       async enqueueSessionEventCommitted() { return { persisted: true as const, delivered: false as const }; },
     });
     let listener: ((event: AgentSessionRuntimeEvent) => void) | undefined;
@@ -302,6 +304,9 @@ describe('runSessionLoopLifecycle presence renewal', () => {
     try {
       await vi.waitFor(() => { expect(listener).toBeTypeOf('function'); expect(stop).toBeTypeOf('function'); });
       await vi.waitFor(() => expect(turnId, JSON.stringify(base.messageBuffer.getMessages())).not.toBe(''));
+      await vi.waitFor(() => expect(session.enqueueSessionTurnMutation).toHaveBeenCalledWith(expect.objectContaining({
+        action: 'begin', turnId, transcriptAnchors: expect.objectContaining({ continuesTurnId: 'question-before-host-restart' }),
+      })));
       emit({ kind: 'turn-progress', turnId });
       await new Promise<void>(resolve => setImmediate(resolve));
       expect(readSharedProgress()).toBeUndefined();
@@ -334,6 +339,12 @@ describe('runSessionLoopLifecycle presence renewal', () => {
       const completedTurnId = turnId;
       queue.push({ text: 'Continue the second turn', localId: 'retry-composed-second', userMessageSeq: 2 }, { permissionMode: 'default' });
       await vi.waitFor(() => expect(turnId).not.toBe(completedTurnId));
+      await vi.waitFor(() => {
+        const begin = session.enqueueSessionTurnMutation.mock.calls.map(([mutation]) => mutation)
+          .find(mutation => mutation.action === 'begin' && mutation.turnId === turnId);
+        expect(begin).toBeDefined();
+        expect(begin?.transcriptAnchors?.continuesTurnId).toBeUndefined();
+      });
       emit({ kind: 'turn-progress', turnId, retry: { attempt: 1, reason: 'rate_limited' } });
       await vi.waitFor(() => expect(readSharedProgress()).toMatchObject({ turnId, attempt: 1 }));
       fixture.updateMetadata(current => writeSessionExplicitStopV1ToMetadata(current!, {

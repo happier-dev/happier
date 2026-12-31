@@ -3586,6 +3586,7 @@ function mergeTranscriptAnchorsJson(
         turnId: mutation.turnId, localId: authorityInputId, observedAt: mutation.observedAt,
     };
     const merged: Record<string, unknown> = { ...existing, ...incoming };
+    if (existing.continuesTurnId !== undefined) merged.continuesTurnId = existing.continuesTurnId;
     const existingSeqs = Array.isArray(existing.userMessageSeqs) ? existing.userMessageSeqs : [];
     const incomingSeqs = Array.isArray(incoming.userMessageSeqs) ? incoming.userMessageSeqs : [];
     const userMessageSeqs = [...existingSeqs, ...incomingSeqs]
