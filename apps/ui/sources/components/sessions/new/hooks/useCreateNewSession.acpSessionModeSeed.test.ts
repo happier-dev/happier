@@ -2038,20 +2038,36 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
         }
         if (homeId) {
           expect(homeStarts, JSON.stringify(modalAlertSpy.mock.calls)).toHaveLength(1);
-          if (unknownHomeInput || refusedHomeRelease) {
+          if (unknownHomeInput) {
+            expect(taskRows.get('todo.task-1')).toMatchObject({
+              version: 5, value: { attemptBinding: { sessionId: homeStarts[0] } },
+            });
+            expect(refusedRelease).toBe(false);
+            const alerts = modalAlertSpy.mock.calls.map(args => args.join(' '));
+            expect(alerts.join(' ')).not.toContain('newSession.initialInputNotConfirmed');
+            const { getSessionComposerDraftSnapshot } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+            const retainedSessionDraft = getSessionComposerDraftSnapshot(scope, { kind: 'session', sessionId: homeStarts[0] });
+            expect(retainedSessionDraft?.composer?.text?.value).toBe(editedRequest);
+            expect(retainedSessionDraft?.localSupplement.undeliveredFirstMessage).toMatchObject({
+              localId: 'home-first-input', taskFirstTurn: expect.any(Object),
+            });
+            await vi.waitFor(() => expect(router.replace.mock.calls[0]?.[0]).toBe(
+              `/session/${homeStarts[0]}?serverId=${encodeURIComponent(scope.serverId)}`,
+            ));
+            expect(router.replace).toHaveBeenCalledTimes(1);
+            expect(promptStore.getPrompt()).toBe(editedRequest);
+            return;
+          }
+          if (refusedHomeRelease) {
             expect(taskRows.get('todo.task-1')).toMatchObject({
               version: 5, value: { attemptBinding: { sessionId: homeStarts[0] } },
             });
             expect(refusedRelease).toBe(refusedHomeRelease);
             const alerts = modalAlertSpy.mock.calls.map(args => args.join(' '));
-            if (refusedHomeRelease) {
-              expect(alerts).toEqual(expect.arrayContaining([
-                expect.stringContaining('inbox.actionOperations.followUpNeedsAttention'),
-                expect.stringContaining('session_input_muted'),
-              ]));
-            } else {
-              expect(alerts.join(' ')).toContain('newSession.initialInputNotConfirmed');
-            }
+            expect(alerts).toEqual(expect.arrayContaining([
+              expect.stringContaining('inbox.actionOperations.followUpNeedsAttention'),
+              expect.stringContaining('session_input_muted'),
+            ]));
             expect(promptStore.getPrompt()).toBe(editedRequest);
             expect(router.replace).not.toHaveBeenCalled();
             return;
