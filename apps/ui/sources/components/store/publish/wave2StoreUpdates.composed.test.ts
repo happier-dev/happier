@@ -8,7 +8,7 @@ import { buildWorkBoardItemKeyV1, WorkBoardV1Schema } from '@happier-dev/protoco
 import { buildWidgetDefinitionArtifactHeaderV1 } from '@happier-dev/protocol/widgets/widgetDefinitionArtifactV1';
 import { WidgetDefinitionV1Schema } from '@happier-dev/protocol/widgets/widgetDefinitionV1';
 import { RegistryCopyLineageV1Schema, CommunityIndexPublishInputV1Schema,
-    COMMUNITY_INDEX_HTTP_PATH_V1, HAPPIER_COMMUNITY_SOURCE_ID,
+    COMMUNITY_INDEX_HTTP_PATH_V1, COMMUNITY_INDEX_LISTING_UPDATES_HTTP_PATH_V1, HAPPIER_COMMUNITY_SOURCE_ID,
     communityIndexListingUrlV1, evaluateStoreCopyUpdateV1,
     type CommunityIndexPublishInputV1, type Wave2CommunityArtifactKindV1 } from '@happier-dev/protocol/registries';
 import { buildRoleArtifactHeaderV1, type RoleArtifactV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
@@ -20,12 +20,15 @@ import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/
 import { hashWave2StoreCopyContentV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { standardCleanup } from '@/dev/testkit';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createCommunityIndexUpdatesFixtureResponse } from '@/dev/testkit/fixtures/communityIndexUpdates';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { installRealActionExecutorModuleLoader, serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { APP_HAPPIER_COMMUNITY_SOURCE } from '@/registries/appRegistrySources';
 
-const catalogUrl = 'https://api.happier.dev/v1/community-index/catalog.json';
+const catalogUrl = APP_HAPPIER_COMMUNITY_SOURCE.url;
+const updatesUrl = new URL(COMMUNITY_INDEX_LISTING_UPDATES_HTTP_PATH_V1, catalogUrl).href;
 
 installDisconnectedServerSocketBoundary();
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
@@ -84,6 +87,11 @@ async function roundTrip(kind: Wave2CommunityArtifactKindV1, document: Readonly<
     disposals.push(served.dispose);
     setRuntimeFetch(async (input, init) => {
         const url = typeof input === 'string' || input instanceof URL ? String(input) : input.url;
+        if (url === updatesUrl && init?.method === 'POST') {
+            const latest = publication;
+            return createCommunityIndexUpdatesFixtureResponse(JSON.parse(String(init.body)), slug =>
+                latest && slug === latest.slug ? { slug, status: 'live', kind, version: latest.version } : undefined);
+        }
         if (publication && url === communityIndexListingUrlV1(catalogUrl, publication.slug)) {
             return Response.json({ status: 'live',
                 summary: { sourceId: HAPPIER_COMMUNITY_SOURCE_ID, kind, itemId: publication.slug,
