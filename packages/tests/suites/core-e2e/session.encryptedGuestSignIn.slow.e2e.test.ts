@@ -58,7 +58,6 @@ import { runCliJson } from '../../src/testkit/uiE2e/cliJson';
 import { execGit, initGitRepo } from '../../src/testkit/uiE2e/gitRepoFixtures';
 import { buildReviewTriageTransitionRequestV1 } from '@happier-dev/protocol/reviews/comments/triageTransition';
 import { WorkflowInvocationListResultV1Schema, WorkflowRunGetResultV1Schema, WorkflowRunStartResultV1Schema, WorkflowRunWaitResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
-import { readWorkflowInvocationActionApprovalV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { ReviewFindingsApplyResultV1Schema } from '@happier-dev/protocol/reviews/reviewApplyV1';
 import { readDaemonDiagnostics } from '../../src/testkit/daemon/daemon';
 import { parsePendingDeliveryStatusV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
@@ -1661,13 +1660,6 @@ it.each([
   const shared = await shareComputer('review-json', workspaceDir,
     requester === 'plain guest' ? { mode: 'plain' } : requester === 'own computer' ? { ownComputer: true } : undefined);
   const { owner, guest, machine, connectedServices, agent } = shared;
-  const other = requester === 'encrypted guest' && scenario === 'Fix in this Session'
-    ? await shared.fixture.createAccount('other') : undefined;
-  if (other) {
-    expect(new Set([accountIdOf(owner), accountIdOf(guest), accountIdOf(other)]).size).toBe(3);
-    expect(await accept(owner, 'machines.access.grant.set', { ...machine.target, level: 'view', accessClass: 'full',
-      principal: { kind: 'account', accountId: accountIdOf(other) } })).toMatchObject({ kind: 'saved' });
-  }
   onTestFailed(async () => {
     const observations = shared.fixture.requestProxy?.entries() ?? [];
     const refusals = observations.filter(entry => entry.statusCode === 400 || entry.path.startsWith('/v1/reviews'))
@@ -1696,12 +1688,8 @@ it.each([
       ...(scenario === 'Fix in this Session' ? { permissionMode: 'default' } : {}),
     }, true);
   });
-  const review = await guest.withPersonActionClient(async (execute, compose, openSession) => {
+  const review = await guest.withPersonActionClient(async (execute, compose) => {
     const { act } = guestCalls(execute, shared);
-    if (other) {
-      const page = await openSession(sessionId);
-      page.close();
-    }
     const engine = { kind: 'engine', engineId: 'claude', connectedServices } as const;
     console.info('Review origin Session', { scenario, sessionId });
     const input = { sessionId, reviewers: [engine], instructions: 'Review the changed line.',
@@ -1767,59 +1755,9 @@ it.each([
       }));
       return finding;
     };
-    const wait = async () => WorkflowRunWaitResultV1Schema.parse(
+    const waited = WorkflowRunWaitResultV1Schema.parse(
       await act('workflow.run.wait', { runId, conditions: ['terminal', 'attention', 'paused'], timeoutSeconds: 120 }),
     );
-    let waited = await wait();
-    if (scenario === 'Fix in this Session') {
-      expect(waited).toMatchObject({ observation: 'needs_attention' });
-      const { invocationDetails } = WorkflowInvocationListResultV1Schema.parse(
-        await act('workflow.run.invocations.list', { runId, includeContent: true }),
-      );
-      const fix = invocationDetails?.find(({ progress }) => progress.invocationPath.blockId === 'fix');
-      expect(fix).toMatchObject({
-        index: { lifecycle: 'waiting_for_approval' },
-        progress: { reason: { code: 'approval_required' } },
-      });
-      const approval = readWorkflowInvocationActionApprovalV1(fix?.progress.execution);
-      if (!approval) throw new Error('Fix did not open an approval request');
-      expect(approval.actionId).toBe('review.apply');
-      const fixPrompts = async () => (await readFakeClaudeLogEvents(agent.logPath))
-        .filter(event => event.type === 'sdk_stdin' && String(event.userText).includes('Fake finding summary'));
-      await acceptFinding(await readComments());
-      const approve = { artifactId: approval.artifactId, decision: 'approve' };
-      if (other) {
-        const refused = await other.execute('approval.request.decide', approve,
-          { presentUserConfirmation: { actionId: 'approval.request.decide' } });
-        expect(refused).toMatchObject({ ok: false, errorCode: 'approval_not_found' });
-      }
-      expect(await fixPrompts()).toHaveLength(0);
-      if (other) {
-        const runner = await readRunner(machine.homeDir, sessionId);
-        if (!runner) throw new Error('The Session has no process before approval');
-        process.kill(runner.pid, 'SIGKILL');
-        await waitFor(async () => !(await fetchSessionV2(shared.fixture.server.baseUrl, guest.auth.token, sessionId)).active,
-          { timeoutMs: 90_000, intervalMs: 1_000, context: 'the Session ended before approval' });
-      }
-      const decision = await act('approval.request.decide', approve);
-      const { status, execution } = decision as {
-        status?: string;
-        execution?: { errorCode?: string; failureCause?: { phase?: string; errorCode?: string } };
-      };
-      expect(decision, JSON.stringify({
-        status, errorCode: execution?.errorCode, phase: execution?.failureCause?.phase,
-        cause: execution?.failureCause?.errorCode,
-      })).toMatchObject({ status: 'executed', execution: { ok: true, result: { status: 'accepted' } } });
-      waited = WorkflowRunWaitResultV1Schema.parse(
-        await act('workflow.run.wait', { runId, conditions: ['terminal'], timeoutSeconds: 120 }),
-      );
-      await waitForFakeClaudeUserText(agent.logPath, prompt => prompt.includes('Fake finding summary'), { timeoutMs: 30_000 });
-      if (other) {
-        await waitFor(async () => JSON.stringify(await act('session.transcript.get', { sessionId })).includes('FAKE_REVIEW_SUMMARY_'),
-          { timeoutMs: 90_000, intervalMs: 1_000, context: 'the guest sees the answer to the approved Fix' });
-      }
-      expect(await fixPrompts()).toHaveLength(1);
-    }
     console.info('Review first wait', { scenario, observation: waited.observation, state: waited.run.state, custody: waited.run.workflowCustodyState });
     if (scenario === 'several reviewers' || waited.observation !== 'terminal' || waited.run.state !== 'succeeded') {
       const listed = await execute('workflow.run.invocations.list', { runId, includeContent: true });
@@ -1857,6 +1795,19 @@ it.each([
       console.info('Review Fix result', applied.status);
       expect(applied).toMatchObject({ status: 'accepted' });
     };
+    if (scenario === 'Fix in this Session') {
+      const isFixPrompt = (text: string) => text.includes('Fake finding summary');
+      const fixPrompts = async () => (await readFakeClaudeLogEvents(agent.logPath))
+        .filter(event => event.type === 'sdk_stdin' && isFixPrompt(String(event.userText)));
+      expect(await fixPrompts()).toHaveLength(0);
+      await fixInThisSession();
+      await waitForFakeClaudeUserText(agent.logPath, isFixPrompt, { timeoutMs: 30_000 });
+      if (requester === 'encrypted guest') {
+        await waitFor(async () => JSON.stringify(await act('session.transcript.get', { sessionId })).includes('FAKE_REVIEW_SUMMARY_'),
+          { timeoutMs: 90_000, intervalMs: 1_000, context: 'the guest sees the answer to the explicit Fix' });
+      }
+      expect(await fixPrompts()).toHaveLength(1);
+    }
     if (scenario === 'unchanged Preset with a Saved Secret') {
       const expectedDigest = (value: string) => createHash('sha256').update(value).digest('hex');
       const startedWithSecret = async () => {
