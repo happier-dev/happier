@@ -826,6 +826,27 @@ describe('accepted Workflow selection bindings', () => {
     } });
   });
 
+  it('names the step with an unavailable Agent selection on a detached Start run', async () => {
+    const authored = WorkflowDefinitionV1Schema.parse({ version: 1, defaults: {}, blocks: [{
+      kind: 'action', id: 'check', actionId: EXECUTION_RUN_START_ACTION_ID_V1, input: {
+        sessionId: { kind: 'literal', value: null }, intent: { kind: 'literal', value: 'agent' },
+        presetId: { kind: 'literal', value: 'run-preset' },
+        backendTarget: { kind: 'literal', value: buildBackendTargetKeyV2(agentTarget) },
+        instructions: { kind: 'literal', value: 'Check the docs.' },
+        retentionPolicy: { kind: 'literal', value: 'resumable' }, runClass: { kind: 'literal', value: 'bounded' },
+        ioMode: { kind: 'literal', value: 'request_response' },
+      },
+    }] });
+    const admitted = await materialize({ definition: authored, effects: {
+      resolveTargetAvailability: available,
+      readLaunchProfile: async id => emptyProfile(id),
+      readActionContract: async id => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))),
+    } });
+    expect(admitted).toMatchObject({ ok: false, error: {
+      code: 'target_unavailable', reason: 'selection_unavailable', blockId: 'check',
+    } });
+  });
+
   it('opens only the Preset a detached Run Action names, not the Workflow default', async () => {
     const authored = WorkflowDefinitionV1Schema.parse({ version: 1, defaults: { profileId: 'workflow-preset' }, blocks: [{
       kind: 'action', id: 'check', actionId: EXECUTION_RUN_START_ACTION_ID_V1, input: {

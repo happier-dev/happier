@@ -55,7 +55,7 @@ import { createWorkflowAuthoredOccurrenceLocatorV1, resolveWorkflowExecutionSeed
 import { listWorkflowActionFieldReferencesV1, listWorkflowActionTextInputIndexesV1, readWorkflowActionFieldTextEncodingV1,
   renderWorkflowActionTextV1, type WorkflowActionTextEncodingV1 } from './workflowActionTextV1.js';
 import { collectWorkflowLeavesV1 as leavesOf, deriveWorkflowDestinationsV1, isExactSelectedSessionWorkflowV1, isReportOnlyWorkflowV1, readWorkflowLeafTargetSessionIdsV1 } from './workflowDestinationsV1.js';
-import type { WorkflowReviewFixRequiresWorkspaceWritesV1, WorkflowSessionContentPlacementRefusalV1, WorkflowTargetUnavailableDetailsV1 } from './workflowProgressV1.js';
+import { readActionStartTargetUnavailableDetailsV1, type WorkflowReviewFixRequiresWorkspaceWritesV1, type WorkflowSessionContentPlacementRefusalV1, type WorkflowTargetUnavailableDetailsV1 } from './workflowProgressV1.js';
 import type { ArmedWorkflowCopyV1 } from './armedWorkflowCopyV1.js';
 import type { WorkflowArtifactRevisionV1 } from './workflowIdsV1.js';
 import { readWorkflowContextConsumerV1, readWorkflowSessionContentPlacementRefusalV1, type WorkflowSessionContentPlacementV1 } from './workflowSessionContentPlacementV1.js';
@@ -493,7 +493,8 @@ function projectActionStart(snapshot: Pick<WorkflowAcceptedSnapshotV1, 'machineI
         facts: { ...requested.knownFacts, permissionMode: requested.knownFacts?.permissionMode ?? 'default', agentTarget: { kind: 'unresolved' } },
       },
     ] };
-    throw new WorkflowMaterializationFailureV1({
+    const refusal = readActionStartTargetUnavailableDetailsV1(requested.details);
+    throw new WorkflowMaterializationFailureV1(refusal ? { ...refusal, blockId: leaf.blockId } : {
       code: requested.errorCode === 'invalid_parameters' ? 'invalid_input' : requested.errorCode, blockId: leaf.blockId,
     });
   }

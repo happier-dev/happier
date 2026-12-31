@@ -1156,7 +1156,7 @@ export function resolveActionAgentStartRequestsV1(params: Readonly<{
         });
     }
     if (!roleSuppliesRunTarget && !presetSuppliesRunTarget && targets.some(target => !target))
-        return { ok: false, errorCode: 'target_unavailable', knownRequests: requests,
+        return { ...actionStartTargetUnavailableV1(context, 'agent_start_context', 'selection_unavailable'), knownRequests: requests,
             knownFacts: selectedFacts(executionRunStartFactsV1(startInput, unresolved, context, baseline)),
         };
     if (!runOptions.ok)
