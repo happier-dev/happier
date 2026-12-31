@@ -717,7 +717,7 @@ describe('a Broker-made computer\'s first start', () => {
                     await inTx(tx => recordSandboxCreditEntryInTx(tx, {
                         accountId, kind: 'purchased', credits: 10_000, key: 'broker-manual-start-credit',
                     }));
-                    const { restoreServerAccountForTest } = await import(
+                    const { restoreServerAccountForTest, settleInitialHomeReadsForTest } = await import(
                         '../../../../../ui/sources/dev/testkit/harness/serverAccountConnectionHarness');
                     const { captureLazyActionAccountContext } = await import('../../../../../ui/sources/sync/ops/actions/actionAccountContext');
                     const { executeUiManagedAccountAcquire } = await import('../../../../../ui/sources/sync/api/machines/managedMachineAccountAcquire');
@@ -740,6 +740,7 @@ describe('a Broker-made computer\'s first start', () => {
                             return response;
                         } });
                     const first = await restore();
+                    await settleInitialHomeReadsForTest();
                     const firstAccount = await captureLazyActionAccountContext(first.serverId);
                     const requestId = randomUUID();
                     const hearingSince = Date.now();
@@ -935,6 +936,7 @@ describe('a Broker-made computer\'s first start', () => {
                         advance(enrollment.expiresAt + 1);
                     }
                     const second = await restore();
+                    await settleInitialHomeReadsForTest();
                     const secondAccount = await captureLazyActionAccountContext(second.serverId);
                     try {
                         const { rows: proof } = await store.database.query(
