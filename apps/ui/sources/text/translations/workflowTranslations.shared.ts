@@ -986,6 +986,7 @@ export const en = {
             gone: 'This date isn’t there any more. Nothing is left to do.',
         },
         undoRefused: {
+            laterTaken: 'This date stays skipped because a computer already took a later one.',
             taken: 'A computer has already taken this one.',
             changed: 'This one changed somewhere else. You see it as it is now.',
             setUpAgain: 'Its schedule has to be set up again first.',

@@ -27322,6 +27322,7 @@ const fr = translated(workflowValueReferenceTranslations.fr, {
             gone: 'Cette date n’existe plus. Il n’y a plus rien à faire.',
         },
         undoRefused: {
+            laterTaken: 'Cette date reste ignorée, car un ordinateur a déjà pris en charge une date ultérieure.',
             taken: 'Une machine a déjà pris cette date.',
             changed: 'Cette date a changé ailleurs. Vous la voyez telle qu’elle est maintenant.',
             setUpAgain: 'Il faut d’abord reconfigurer sa planification.',

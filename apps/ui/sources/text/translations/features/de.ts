@@ -26753,6 +26753,7 @@ const de = translated(workflowValueReferenceTranslations.de, {
             gone: 'Diesen Termin gibt es nicht mehr. Es ist nichts mehr zu tun.',
         },
         undoRefused: {
+            laterTaken: 'Dieser Termin bleibt übersprungen, weil ein Rechner schon einen späteren übernommen hat.',
             taken: 'Ein Rechner hat diesen Termin schon übernommen.',
             changed: 'Dieser Termin wurde woanders geändert. Du siehst ihn, wie er jetzt ist.',
             setUpAgain: 'Zuerst muss sein Zeitplan neu eingerichtet werden.',

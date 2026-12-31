@@ -27245,6 +27245,7 @@ const it = translated(workflowValueReferenceTranslations.it, {
             gone: 'Questa data non c’è più. Non resta nulla da fare.',
         },
         undoRefused: {
+            laterTaken: 'Questa data rimane saltata perché un computer ha già preso in carico una data successiva.',
             taken: 'Una macchina ha già preso questa data.',
             changed: 'Questa data è cambiata altrove. La vedi com’è ora.',
             setUpAgain: 'Prima bisogna configurare di nuovo la sua pianificazione.',

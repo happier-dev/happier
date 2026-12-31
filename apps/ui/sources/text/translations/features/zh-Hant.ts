@@ -27142,6 +27142,7 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
             gone: '本次已不存在。不需要再做任何事。',
         },
         undoRefused: {
+            laterTaken: '有一台電腦已經接手了之後的一次安排，因此這次仍會跳過。',
             taken: '已有機器接手了本次。',
             changed: '本次已在別處變更。現在顯示的是最新狀態。',
             setUpAgain: '需要先重新設定它的排程。',

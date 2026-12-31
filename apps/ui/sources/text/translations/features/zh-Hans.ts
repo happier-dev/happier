@@ -27121,6 +27121,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
             gone: '本次已不存在。无需再做任何事。',
         },
         undoRefused: {
+            laterTaken: '有一台电脑已经接手了之后的一次安排，因此这次仍会跳过。',
             taken: '已有机器接手了本次。',
             changed: '本次已在别处更改。现在显示的是最新状态。',
             setUpAgain: '需要先重新设置它的计划。',

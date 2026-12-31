@@ -27273,6 +27273,7 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
             gone: 'Tego terminu już nie ma. Nie trzeba nic robić.',
         },
         undoRefused: {
+            laterTaken: 'Ten termin pozostaje pominięty, ponieważ maszyna przejęła już późniejszy termin.',
             taken: 'Maszyna już przejęła ten termin.',
             changed: 'Ten termin zmieniono gdzie indziej. Widzisz go w obecnym stanie.',
             setUpAgain: 'Najpierw trzeba ponownie ustawić jego harmonogram.',

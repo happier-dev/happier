@@ -27262,6 +27262,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
             gone: 'Aquesta data ja no hi és. No queda res per fer.',
         },
         undoRefused: {
+            laterTaken: 'Aquesta data continua omesa perquè un ordinador ja s’ha fet càrrec d’una data posterior.',
             taken: 'Una màquina ja s’ha fet càrrec d’aquesta data.',
             changed: 'Aquesta data ha canviat en un altre lloc. La veus tal com és ara.',
             setUpAgain: 'Primer cal tornar a configurar-ne la programació.',

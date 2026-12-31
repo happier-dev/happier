@@ -926,6 +926,80 @@ describe("automationClaimService (integration)", () => {
         });
     });
 
+    it("refuses Undo after the same schedule's later date was taken and leaves the skipped date closed", async () => {
+        const machineId = randomUUID();
+        const { accountId } = await createAccountWithMachine(machineId, "plain");
+        await publishInstalledTestMachine(machineId);
+        const automation = await createAutomationWithAssignments({ accountId, machineIds: [machineId], name: "Repeating dates" });
+        await db.automation.update({ where: { id: automation.id }, data: {
+            targetType: null, workflowDefinitionId: "builtin:keep-going",
+            templateCiphertext: JSON.stringify(createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: "/repo", prompt: "Work" })),
+        } });
+        const otherTrigger = await db.automationTrigger.create({ data: {
+            automationId: automation.id, kind: "schedule", scheduleKind: "interval", everyMs: 60_000,
+        } });
+        const firstDate = Date.now() - 5 * 60_000;
+        const admitDate = async (trigger: string, minutesAfterFirst: number) => {
+            const triggerId = AutomationTriggerIdSchema.parse(trigger);
+            const scheduledFor = firstDate + minutesAfterFirst * 60_000;
+            const cause = AutomationRunCauseSchema.parse({
+                kind: "trigger", triggerId, triggerRevision: 0, triggerKind: "schedule",
+                occurredAt: scheduledFor, evidence: { scheduledFor },
+                occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: { v: 1, kind: "schedule", scheduledFor } }),
+            });
+            const outcome = await inTx(tx => admitAutomationRunTx({
+                tx, accountId, automationId: automation.id, now: new Date(scheduledFor), cause,
+            }));
+            if (outcome.kind !== "admitted") throw new Error(`Fixture admission returned ${outcome.kind}`);
+            return outcome.run;
+        };
+
+        await withAuthenticatedTestApp(app => {
+            registerAutomationV3Routes(app);
+            registerWorkflowRunStorageRoutes(app);
+        }, async app => {
+            const headers = { "x-test-user-id": accountId };
+            const storage = (payload: object) => app.inject({ method: "POST", url: "/v3/automations/runs/workflow-storage", headers, payload });
+            const stop = async (run: { id: string; revision: number }) => {
+                const response = await storage({ operation: "cancel", runId: run.id, expectedRevision: run.revision });
+                expect(response.statusCode, response.body).toBe(200);
+                const stored = await storage({ operation: "list", request: { runId: run.id }, pageByteLimit: 64_000 });
+                expect(stored.statusCode, stored.body).toBe(200);
+                return WorkflowRunSummaryV1Schema.parse(stored.json().runs[0]);
+            };
+            const undo = (run: { id: string; revision: number }) => app.inject({
+                method: "POST", url: `/v3/automations/runs/${run.id}/undo-skip`,
+                headers, payload: { expectedRevision: run.revision },
+            });
+            const takeThenStop = async (runId: string) => {
+                const claimed = await claimAutomationRun({ accountId, machineId, leaseDurationMs: 30_000, scope: "workflow" });
+                expect(claimed).toMatchObject({ run: { id: runId, state: "claimed", attempt: 1 } });
+                expect(await stop(claimed.run!)).toMatchObject({ id: runId, state: "cancelled", wasTaken: true });
+            };
+
+            const earlier = await stop(await admitDate(automation.triggerId, 0));
+            const differentSchedule = await admitDate(otherTrigger.id, 1);
+            await takeThenStop(differentSchedule.id);
+            const restored = await undo(earlier);
+            expect(restored.statusCode, restored.body).toBe(200);
+            await takeThenStop(earlier.id);
+
+            const skipped = await stop(await admitDate(automation.triggerId, 2));
+            const later = await admitDate(automation.triggerId, 3);
+            await takeThenStop(later.id);
+            const refused = await undo(skipped);
+            expect(refused.statusCode, refused.body).toBe(409);
+            expect(refused.json()).toEqual({ error: "automation_later_occurrence_taken" });
+            const stored = await storage({ operation: "list", request: { runId: skipped.id }, pageByteLimit: 64_000 });
+            expect(stored.statusCode, stored.body).toBe(200);
+            expect(WorkflowRunSummaryV1Schema.parse(stored.json().runs[0])).toMatchObject({
+                id: skipped.id, state: "cancelled", revision: skipped.revision, wasTaken: false,
+            });
+            await expect(claimAutomationRun({ accountId, machineId, leaseDurationMs: 30_000, scope: "workflow" }))
+                .resolves.toMatchObject({ run: null });
+        });
+    });
+
     it("returns the current Run when a Move is repeated after the chosen computer starts", async () => {
         const original = randomUUID();
         const destination = randomUUID();

@@ -27230,6 +27230,7 @@ const pt = translated(workflowValueReferenceTranslations.pt, {
             gone: 'Esta data já não existe. Não há mais nada a fazer.',
         },
         undoRefused: {
+            laterTaken: 'Esta data continua ignorada porque um computador já assumiu uma data posterior.',
             taken: 'Uma máquina já ficou com esta data.',
             changed: 'Esta data mudou noutro lugar. Está a vê-la como está agora.',
             setUpAgain: 'Primeiro é preciso configurar de novo o seu agendamento.',

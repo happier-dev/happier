@@ -405,6 +405,7 @@ export function resolveSkipUndoProblem(error: unknown, current: WorkflowRunSumma
         case 'ineligible_state': return current === null || current === 'cancelled'
             ? t('workflows.waiting.undoRefused.setUpAgain') : t('workflows.waiting.undoRefused.taken');
         case 'automation_rearm_required': return t('workflows.waiting.undoRefused.setUpAgain');
+        case 'automation_later_occurrence_taken': return t('workflows.waiting.undoRefused.laterTaken');
         default: return resolveWaitingOccurrenceProblem(error);
     }
 }

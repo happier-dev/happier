@@ -50,7 +50,7 @@ import {
 } from './automationRunClaimEligibility';
 import { endUnbegunArmedWorkflowRunInTx, readArmedWorkflowStartForRunInTx, readHostedRestrictedWorkflowClaimGrantInTx, verifyRestrictedWorkflowClaimGrantInTx,
     type HostedRestrictedWorkflowClaimTarget } from "./automationArmingGrant";
-import { expectedRunTriggerCauseWhere, hasAutomationRunBeenTaken, tryClaimAutomationRunInTx } from './automationRunClaim';
+import { automationRunTakenWhere, expectedRunTriggerCauseWhere, hasAutomationRunBeenTaken, tryClaimAutomationRunInTx } from './automationRunClaim';
 import {
     fetchAutomationAccountCurrentnessWitnessTx,
     projectAutomationAccountCurrentnessWitnessFromFence,
@@ -552,7 +552,8 @@ function mutateScheduledAutomationRun(params: (MoveQueuedAutomationRun & { kind:
     | (ScheduledAutomationRunRevision & { kind: "undo_skip" })) {
     return inTx(async tx => {
         const { accountId, runId, expectedRevision } = params;
-        const scope = { id: runId, accountId, originKind: "automation", causeKind: "trigger", causeTriggerKind: "schedule" } as const;
+        const scheduleScope = { accountId, originKind: "automation", causeKind: "trigger", causeTriggerKind: "schedule" } as const;
+        const scope = { id: runId, ...scheduleScope };
         await acquireWorkflowPublicationLocksInTx(tx, {
             accountId, runIds: [runId], includeWatchers: "if_schedule_cause",
             ...(params.kind === "move" ? { machineTargets: [{ accountId, machineId: params.machineId }] } : {}),
@@ -583,9 +584,22 @@ function mutateScheduledAutomationRun(params: (MoveQueuedAutomationRun & { kind:
                 return { error: "ineligible_state" } as const;
             }
             if (requiresRearm) return { error: "automation_rearm_required" } as const;
-            if (candidate.executionInputEnvelope === null || candidate.assignments.length === 0) {
+            if (candidate.executionInputEnvelope === null || candidate.assignments.length === 0
+                || candidate.triggerId === null || candidate.causeScheduledFor === null) {
                 return { error: "ineligible_state" } as const;
             }
+            const laterTaken = await tx.automationRun.findFirst({
+                where: {
+                    ...scheduleScope,
+                    automationId: run.automationId,
+                    triggerId: candidate.triggerId,
+                    causeScheduledFor: { gt: candidate.causeScheduledFor },
+                    ...automationRunTakenWhere,
+                },
+                select: { id: true },
+            });
+            if (laterTaken) return { error: "automation_later_occurrence_taken" } as const;
+
             const restoreFields = {
                 state: "queued", finishedAt: null, updatedAt: new Date(),
                 workflowCustodyState: candidate.workflowCustodyState === null ? null : "pending",

@@ -27181,6 +27181,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
             gone: 'この回はもうありません。何もする必要はありません。',
         },
         undoRefused: {
+            laterTaken: 'コンピューターがすでに後の予定を引き受けたため、この予定はスキップされたままです。',
             taken: 'この回はすでにマシンが引き受けました。',
             changed: 'この回は別の場所で変更されました。今の状態を表示しています。',
             setUpAgain: '先にスケジュールを設定し直す必要があります。',

@@ -27184,6 +27184,7 @@ const es = translated(workflowValueReferenceTranslations.es, {
             gone: 'Esta fecha ya no existe. No queda nada por hacer.',
         },
         undoRefused: {
+            laterTaken: 'Esta fecha sigue omitida porque un ordenador ya se hizo cargo de una posterior.',
             taken: 'Una máquina ya se ha hecho cargo de esta fecha.',
             changed: 'Esta fecha cambió en otro lugar. La ves tal como está ahora.',
             setUpAgain: 'Primero hay que volver a configurar su programación.',

@@ -337,6 +337,7 @@ it.each([
     { error: 'currentness_conflict', now: { state: 'running', revision: 8 }, says: 'A computer has already taken this one.', row: 'Running' },
     { error: 'currentness_conflict', now: { state: 'queued', revision: 7 }, says: 'This one changed somewhere else.', row: 'Waiting for Shop computer' },
     { error: 'automation_rearm_required', now: null, says: 'Its schedule has to be set up again first.', row: 'Skipped' },
+    { error: 'automation_later_occurrence_taken', now: null, says: 'This date stays skipped because a computer already took a later one.', row: 'Skipped' },
 ] as const)('an Undo refused with $error says why and shows the date as it is now ($row)', async ({ error, now, says, row: word }) => {
     const monday = Date.now() - 2 * DAY;
     const screen = await skipInHistory(monday);
