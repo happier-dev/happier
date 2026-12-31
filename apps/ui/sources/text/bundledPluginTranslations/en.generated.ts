@@ -12345,6 +12345,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.reopen.missing": "What’s missing?",
   "plugins.triage.tasks.reopen.notOpened": "It wasn’t opened again. Try again.",
   "plugins.triage.tasks.reopen.notOpenedReason": "It wasn’t opened again. {reason}",
+  "plugins.triage.tasks.reopen.notSent": "It’s open again, but your words weren’t sent. Try again.",
+  "plugins.triage.tasks.reopen.notSentReason": "It’s open again, but your words weren’t sent. {reason}",
   "plugins.triage.tasks.reopen.noteMissing": "It’s open again. Only your words in Activity are missing.",
   "plugins.triage.tasks.reopen.phase": "{phase} is open again too.",
   "plugins.triage.tasks.reopen.plain": "Open it again",

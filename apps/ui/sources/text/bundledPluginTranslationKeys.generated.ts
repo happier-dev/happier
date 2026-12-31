@@ -12345,6 +12345,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.reopen.missing'
     | 'plugins.triage.tasks.reopen.notOpened'
     | 'plugins.triage.tasks.reopen.notOpenedReason'
+    | 'plugins.triage.tasks.reopen.notSent'
+    | 'plugins.triage.tasks.reopen.notSentReason'
     | 'plugins.triage.tasks.reopen.noteMissing'
     | 'plugins.triage.tasks.reopen.phase'
     | 'plugins.triage.tasks.reopen.plain'
@@ -25085,6 +25087,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.reopen.missing",
   "plugins.triage.tasks.reopen.notOpened",
   "plugins.triage.tasks.reopen.notOpenedReason",
+  "plugins.triage.tasks.reopen.notSent",
+  "plugins.triage.tasks.reopen.notSentReason",
   "plugins.triage.tasks.reopen.noteMissing",
   "plugins.triage.tasks.reopen.phase",
   "plugins.triage.tasks.reopen.plain",
