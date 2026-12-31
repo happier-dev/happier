@@ -1325,6 +1325,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/dataViews/brokerDataViewDeliveryPinV1',
     '@happier-dev/protocol/dataViews/brokerDataViewDeliveryReadingV1',
     '@happier-dev/protocol/dataViews/brokerDataViewDeliveryV1',
+    '@happier-dev/protocol/dataViews/homeViewCheckV1',
     '@happier-dev/protocol/dataViews/hostedDataViewActionIdsV1',
     '@happier-dev/protocol/dataViews/hostedDataViewActionsV1',
     '@happier-dev/protocol/dataViews/privateBrokerDataViewV1',
