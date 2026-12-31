@@ -17,6 +17,7 @@ import { NewSessionWebDismissal } from '@/components/sessions/new/components/New
 import { NewBotDraftHeader } from '@/components/sessions/bots/NewBotDraftHeader';
 import { AllBotsAction } from '@/components/sessions/bots/draft/AllBotsAction';
 import { BotDraftFootLine } from '@/components/sessions/bots/draft/BotDraftFootLine';
+import { useNewSessionMissing } from '@/components/sessions/new/missing/useNewSessionMissing';
 import { botDraftCardNotice } from '@/components/sessions/bots/draft/BotDraftNeedsStrip';
 import type { NewSessionBotCreationModel } from '@/components/sessions/new/hooks/newSessionScreenModelTypes';
 import { NewSessionLaunchSurface } from '@/components/sessions/new/components/NewSessionLaunchSurface';
@@ -108,6 +109,7 @@ const NewSessionScreenInner = React.memo(function NewSessionScreenInner(props: R
     composerControlPreset?: 'full' | 'compact';
 }>) {
     const model = useNewSessionScreenModel(props);
+    const missing = useNewSessionMissing(model);
     // A host that fixes part of the creation (the embed's new chat) narrows this same composer.
     const creationProfile = useNewSessionHostCreationProfile();
     const simpleProps = model.variant === 'simple' ? model.simpleProps : null;
@@ -117,14 +119,18 @@ const NewSessionScreenInner = React.memo(function NewSessionScreenInner(props: R
     const botCreation = model.botCreation;
     const isEmbeddedPresentation = props.presentation === 'embedded';
     const intro = props.intro;
+    const composerAdditions = React.useMemo(() => inputPlaceholder || missing ? {
+        ...(inputPlaceholder ? { inputPlaceholder } : {}),
+        ...(missing ? { composerCardNotice: missing } : {}),
+    } : null, [inputPlaceholder, missing]);
     const resolvedSimplePanelProps = React.useMemo(
         () => {
             if (!simpleProps) return null;
-            const panelProps = inputPlaceholder ? { ...simpleProps, inputPlaceholder } : simpleProps;
+            const panelProps = composerAdditions ? { ...simpleProps, ...composerAdditions } : simpleProps;
             const presentedProps = withBotDraftPresentation(panelProps, botCreation);
             return isEmbeddedPresentation ? withDraftIntroPresentation(presentedProps, intro) : presentedProps;
         },
-        [botCreation, inputPlaceholder, intro, isEmbeddedPresentation, simpleProps],
+        [botCreation, composerAdditions, intro, isEmbeddedPresentation, simpleProps],
     );
 
     if (model.variant === 'simple') {
@@ -169,7 +175,7 @@ const NewSessionScreenInner = React.memo(function NewSessionScreenInner(props: R
                         agent={agent}
                         machine={machine}
                         footer={withDraftIntroPresentation(
-                            inputPlaceholder ? { ...footer, inputPlaceholder } : footer,
+                            composerAdditions ? { ...footer, ...composerAdditions } : footer,
                             intro,
                         )}
                     />,

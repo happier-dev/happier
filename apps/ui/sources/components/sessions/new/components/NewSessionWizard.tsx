@@ -302,6 +302,8 @@ export interface NewSessionWizardFooterProps {
     statusBadges?: React.ComponentProps<typeof AgentInput>['statusBadges'];
     composerTopContent?: React.ReactNode;
     inputPlaceholder?: string;
+    /** What this start still misses, along the top of the message field. */
+    composerCardNotice?: React.ReactNode;
     /** The one-off machine this draft is creating, drawn directly above the composer. */
     managedRun?: import('@/components/sessions/pending/ManagedRunTranscriptSurface').ManagedRunPresentation | null;
     composerPickerRequest?: NewSessionSimplePanelProps['composerPickerRequest'];
@@ -826,6 +828,7 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
                                         /> : null}
                                         <NewSessionWizardComposerInput
                                         statusCard={props.footer.managedRun ? <NewSessionManagedRunSlot presentation={props.footer.managedRun} onSend={() => handleSend()} /> : undefined}
+                                        cardNotice={props.footer.composerCardNotice}
                                         composerReservedHeight={12 + newSessionBottomPadding}
                                         promptStore={promptStore}
                                         onChangeText={setSessionPrompt}

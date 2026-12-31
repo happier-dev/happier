@@ -222,6 +222,7 @@ import { resolveProjectRoutePathForSurface } from '@/components/workspaceCockpit
 import { useProjectAccountRows } from '@/sync/domains/workspaces/projectAccountRows';
 import { selectMostRecentSourceCheckout } from '@/sync/domains/workspaces/workspaceRefs';
 import { useNewSessionProjectContext } from './useNewSessionProjectContext';
+import { useNewSessionProjectSetup } from './useNewSessionProjectSetup';
 import { buildManagedSessionDefaultsContext, resolveManagedSessionDefaults } from '@happier-dev/protocol/teams/managedDefaults';
 import { useNewSessionCapabilitiesChip } from '@/components/sessions/capabilities/useSessionCapabilitiesChip';
 import { resolveEffectiveWindowsRemoteSessionLaunchMode } from '@/sync/domains/session/spawn/windowsRemoteSessionLaunchMode';
@@ -5508,6 +5509,14 @@ export function useNewSessionScreenModel(input?: Readonly<{
     // canonical state. Picker eligibility deliberately permits signed-out executables.
     const requiresLocalAgent = !cloudSelected || cloudUi?.readiness.kind === 'native';
     const composerMachineName = selectedMachineSentenceName ?? getMachineSentenceName(selectedMachine);
+    const projectSetup = useNewSessionProjectSetup({
+        binding: modelSurfacePresented && selectedMachineOnline && !cloudSelected && launchDirectoryKind !== 'managed'
+            && !managedMachineSelection && selectedMachineId && selectedPath.trim() ? temporaryComputerTargetBinding : null,
+        machineId: selectedMachineId || null,
+        path: selectedPath,
+        homeDir: selectedMachineHomeDir,
+        machineName: composerMachineName ?? null,
+    });
     const startsPresetProgram = selectedBackendEntry
         ? getBackendEntryPlacementAvailability(selectedBackendEntry).hasPresetProgram === true : false;
     // A connected account's refusal is independent of the program that will use that credential.
@@ -6616,7 +6625,17 @@ export function useNewSessionScreenModel(input?: Readonly<{
 
     const taskInputPlaceholder = typeof embeddedHost?.pageOwned === 'object' && embeddedHost.pageOwned.placeholder !== undefined
         ? embeddedHost.pageOwned.placeholder : taskComposer ? t('newSession.taskInputPlaceholder', { agent: agentLabel }) : undefined;
-    return { sessionStartComposerSources, taskInputPlaceholder, ...buildNewSessionScreenVariantModel({
+    const startingAgentId = agentStartBlock || agentLaunchRefusal || awaitsDefaultAgent ? null : simplePanelProps.agentType ?? null;
+    const startingAgentName = simplePanelProps.agentLabel ?? agentLabel;
+    const startNeeds = React.useMemo(() => modelSurfacePresented ? {
+        agent: startingAgentId ? { agentId: startingAgentId, name: startingAgentName } : null,
+        crew: previewCrewId && previewCrew?.needs ? { crewId: previewCrewId, needs: previewCrew.needs } : null,
+        scope: temporaryComputerTargetScope,
+        machineId: cloudSelected || managedMachineSelection ? null : selectedMachineId || null,
+        machineOnline: selectedMachineOnline,
+    } : null, [cloudSelected, managedMachineSelection, modelSurfacePresented, previewCrew?.needs, previewCrewId, selectedMachineId,
+        selectedMachineOnline, startingAgentId, startingAgentName, temporaryComputerTargetScope]);
+    return { sessionStartComposerSources, taskInputPlaceholder, projectSetup, startNeeds, ...buildNewSessionScreenVariantModel({
         creationReview: { draft: effectiveCurrentAuthoringDraft, serverId: targetServerId ?? null, teamCredentialPresentation,
             inheritedConsequence: inheritedTeamVisibility?.notice },
         spaceMembership: organizationPlacementState.spaceMembership,

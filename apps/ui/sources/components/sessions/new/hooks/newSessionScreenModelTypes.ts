@@ -112,6 +112,17 @@ export type NewSessionScreenModel =
             projectRead: ReturnType<typeof import('@/hooks/projects/useProjectSessionDefaults').useProjectSessionDefaults>;
             unavailableDefaults?: import('@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1').ProjectSessionDefaultsGetOutputV1['unavailableDefaults'];
         }>;
+        /** Readiness of the exact accepted Project checkout selected in the composer. */
+        projectSetup?: ReturnType<typeof import('./useNewSessionProjectSetup').useNewSessionProjectSetup>;
+        /** Who starts, and what the chosen Crew needs from this person and Machine; null while the composer isn't shown. */
+        startNeeds?: Readonly<{
+            /** The Agent that starts, while nothing keeps it from starting. */
+            agent: Readonly<{ agentId: string; name: string }> | null;
+            crew: Readonly<{ crewId: string; needs: import('@happier-dev/protocol/sessions/creation/setupNeedsV1').SetupNeedsV1 }> | null;
+            scope: import('@/sync/domains/scope/serverAccountScope').ServerAccountScope | null;
+            machineId: string | null;
+            machineOnline: boolean;
+        }> | null;
         /** Agent-specific placeholder for a Task's editable message. */
         taskInputPlaceholder?: string;
         /** Sources for the setup shown in the plain New Session composer. */

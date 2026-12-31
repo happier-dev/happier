@@ -27,7 +27,7 @@ export type CrewSoftwareInstall = Readonly<{
     lifetime: AcceptedActionOperationRead['lifetime'];
 }>;
 
-function CrewSoftwareInstallRow({ receipt, renderRow }: Readonly<{
+export function CrewSoftwareInstallRow({ receipt, renderRow }: Readonly<{
     receipt: CrewSoftwareInstall;
     renderRow: (installing: boolean) => React.ReactNode;
 }>) {

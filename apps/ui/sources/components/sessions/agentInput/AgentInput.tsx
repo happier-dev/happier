@@ -1563,7 +1563,8 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     const { cardMaxHeight: hostPanelMaxHeight, outsidePanelMaxHeight } = resolveAgentInputHostPanelHeights({
         platform: Platform.OS,
         maxPanelHeight: props.maxPanelHeight,
-        maxCardHeight: props.maxCardHeight,
+        // The cap holds a long draft; the card's own notice comes on top of it, inside the composer's room.
+        maxCardHeight: props.maxCardHeight === undefined ? undefined : props.maxCardHeight + composerAttentionHeightPx,
         mode: props.panelMaxHeightMode,
         outsidePanelHeight: composerBlockHeightPx !== null && panelHeightPx !== null ? composerBlockHeightPx - panelHeightPx : null,
         minimumCardHeight: landscapeMinimumCardHeight,

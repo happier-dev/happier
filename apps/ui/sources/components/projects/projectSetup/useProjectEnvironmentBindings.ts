@@ -12,13 +12,13 @@ import type { ProjectManifestActionClient } from './projectManifestActionClient'
 
 /** One Project organization row supplies every named task's reference settings and recovery picker. */
 export function useProjectEnvironmentBindings(
-  workspace: WorkspaceAddressV1,
+  workspace: WorkspaceAddressV1 | null,
   binding: ServerCredentialAccountScopeBinding | null,
   client: ProjectManifestActionClient | null,
   signal: AbortSignal,
   enabled = true,
 ) {
-  const ref = useProjectAccountWorkspaceRef(enabled ? workspace.workspaceId : null, workspace.serverId);
+  const ref = useProjectAccountWorkspaceRef(enabled && workspace ? workspace.workspaceId : null, workspace?.serverId);
   const project = React.useMemo(() => ref ? projectWorkspaceRefV1(ref) : null, [ref]);
   const row = useProjectAccountRows(rows => project && binding
     && areServerAccountScopesEqual(rows?.scope, binding.scope)
@@ -32,28 +32,31 @@ export function useProjectEnvironmentBindings(
   const currentMutation = mutation?.scopeKey === scopeKey && mutation.signal === signal ? mutation : null;
   const available = enabled && status === 'ready' && project !== null && client !== null && binding?.isCurrent() === true;
 
-  const update = React.useCallback(async (name: string, reference: SavedSecretReferenceV1 | null) => {
-    if (!available || !project || !client || !binding || signal.aborted) return;
+  /** Whether it was saved: only then is there something new to read. */
+  const update = React.useCallback(async (name: string, reference: SavedSecretReferenceV1 | null): Promise<boolean> => {
+    if (!available || !project || !client || !binding || signal.aborted) return false;
     setMutation({ scopeKey, signal, name, error: null, pending: true });
     try {
       const result = await client.updateEnvironmentBinding({
         projectRef: project, expectedRevision: row?.revision ?? 'absent', environmentBinding: { name, reference },
       });
       if (!signal.aborted) setMutation({ scopeKey, signal, name, pending: false, error: result.ok ? null : result.errorCode });
+      return result.ok;
     } catch (error) {
       if (!signal.aborted) setMutation({ scopeKey, signal, name, pending: false,
         error: error && typeof error === 'object' && 'code' in error && typeof error.code === 'string' ? error.code : 'request_failed' });
+      return false;
     }
   }, [available, binding, client, signal, project, row?.revision, scopeKey]);
 
-  const choose = React.useCallback(async (name: string) => {
-    if (!available || !binding || signal.aborted) return;
+  const choose = React.useCallback(async (name: string): Promise<boolean> => {
+    if (!available || !binding || signal.aborted) return false;
     const selected = row?.value.environmentBindings?.bindings[name];
     const selection = await presentSavedSecretReferencePicker({
-      accountLifetime: binding, signal, isCurrent: binding.isCurrent,
+      accountLifetime: binding, signal, isCurrent: binding.isCurrent, title: name,
       ...(selected?.revision ? { selected: { ref: selected.ref, resourceRevision: selected.revision } } : {}),
     });
-    if (selection) await update(name, { ref: selection.ref, revision: selection.resourceRevision });
+    return selection ? await update(name, { ref: selection.ref, revision: selection.resourceRevision }) : false;
   }, [available, binding, signal, row?.value.environmentBindings, update]);
 
   return {
