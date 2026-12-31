@@ -1,7 +1,13 @@
 import * as React from 'react';
-import { readSessionStateFieldFromMetadata } from '@happier-dev/agents';
+import { readSessionStateFieldFromMetadata, writeSessionStateFieldToMetadata } from '@happier-dev/agents/session/state/bindings/publishField';
 import { CHANNELS_PLUGIN_ID, CHANNELS_SESSION_CONVERSATIONS_RESOURCE_ID } from '@happier-dev/channels-protocol/v1';
-import type { BotTemplateInstance } from '@happier-dev/protocol/bots/templates/botTemplateV1';
+import type {
+    BotTemplateAccountNeedV1, BotTemplateChannelNeedV1, BotTemplateInstance, BotTemplateMcpNeedV1,
+    BotTemplatePausedWorkflowV1, BotTemplateSoftwareNeedV1, BotTemplateSourceWorkflowV1,
+} from '@happier-dev/protocol/bots/templates/botTemplateV1';
+import { projectBotTemplateInitialTriggerV1, readBotTemplateSavedStarterTriggerV1, type BotTemplateSoftwareFactV1 } from '@happier-dev/protocol/bots/templates/templateSetupV1';
+import type { SessionTriggerPullRequestLinksV1, WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import type { PluginUiResourceSnapshot } from '@happier-dev/plugin-ui/hostApi';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { bindBotTemplateMcpDefinitionV1 } from '@happier-dev/protocol/mcp/servers/portableMcpDefinitionV1';
 import { readMcpServerConnectionV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
@@ -22,21 +28,108 @@ import { WorkSection } from '@/components/sessions/work/WorkSection';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Item } from '@/components/ui/lists/Item';
 import { useWorkflowTriggerSets } from '@/components/workflows/triggers/useWorkflowTriggerSets';
+import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
+import { writeAccountTriggerEnabled, type WorkflowTriggerWriteResult } from '@/sync/domains/workflows/workflowTriggerActions';
 import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { resolveQualifiedConnectedAccountServiceKey } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 import { readSessionConnectedServiceBindings } from '@/sync/domains/connectedServices/readSessionConnectedServiceBindings';
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
-import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { resolveSessionOwnerMetadataViewRead } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { readSessionContentAvailability, type BlockedSessionContentAvailability } from '@/sync/domains/session/encryptedContentAvailability';
 import { readPluginUiResourceProjection } from '@/sync/domains/plugins/ui/projection';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
-import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
+import type { ServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { pendingRequestOccurrenceFacts, pendingRequestOccurrenceKey, type SessionPendingRequest } from '@happier-dev/session-core/pending';
+import type { OpenApprovalAttentionArtifactForSession } from '@/sync/domains/artifacts/approvalArtifactAdmission';
+import { useOpenApprovalArtifactsForSession, useSessionApprovalArtifactDiscovery } from '@/sync/store/hooks';
+import { SessionPendingPromptCards } from '@/components/tools/shell/permissions/SessionPendingPromptCards';
+import { ApprovalPromptCard } from '@/components/tools/shell/approvals/ApprovalPromptCard';
+import { useSessionPendingPrompts } from '@/components/voice/presence/VoiceNeedsYouPrompts';
 import type { Session } from '@/sync/domains/state/storageTypes';
+import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
+import { whenSyncRuntimeReady } from '@/sync/sync';
 import { useMcpServerCatalogForServer } from '@/components/settings/mcpServers/useMcpServersSettings';
 import { t } from '@/text';
 import { useBotTemplateRecipient } from './useBotTemplateRecipient';
 import { useBotTemplateSoftwareSetup } from './useBotTemplateSoftwareSetup';
 import { readBoundChannelProviders } from './botTemplateChannelSetup';
-import { BotTemplateSourceWorkflowNeeds } from './SessionTemplateSection';
+import { BotTemplateSourceWorkflowRows, useBotTemplateSourceWorkflowSetup } from './SessionTemplateSection';
+import type { BotTemplateOpenRefusal } from './botTemplateOpenRefusal';
+
+type HomeFailure = Exclude<ServerCredentialAccountScopeResolution, { kind: 'bound' | 'resolving' }>;
+type ChannelFailure =
+    | Readonly<{ kind: 'channelProjection'; reason: ReturnType<typeof useSessionPluginRuntime>['unavailableReasonCode'] }>
+    | Readonly<{ kind: 'channelResource'; error: NonNullable<PluginUiResourceSnapshot['error']> }>;
+type SetupFailure = ChannelFailure
+    | Readonly<{ kind: 'mcpCatalog'; snapshot: ReturnType<typeof useMcpServerCatalogForServer> }>
+    | Readonly<{ kind: 'automationRead'; failure: ReturnType<typeof useWorkflowTriggerSets>['failure'] }>
+    | Readonly<{ kind: 'automationSource'; code: WorkflowTriggerSetV1['sourceUnavailableCode'] }>
+    | Readonly<{ kind: 'automationLinks'; links: Extract<SessionTriggerPullRequestLinksV1, { status: string }> }>
+    | Readonly<{ kind: 'home'; resolution: HomeFailure }>;
+
+type SetupStatus =
+    | Readonly<{ status: 'loading' | 'open' | 'complete' }>
+    | Readonly<{ status: 'unavailable'; failure?: SetupFailure; retry?: () => void | Promise<void> }>;
+
+type SetupStep<K, Need> = SetupStatus & Readonly<{
+    kind: K;
+    key: string;
+    need: Need;
+    open?: () => void;
+    later?: () => Promise<void>;
+    deferred?: true;
+}>;
+
+type ConnectionStep =
+    | (SetupStep<'software', BotTemplateSoftwareNeedV1> & Readonly<{ fact: BotTemplateSoftwareFactV1 | undefined }>)
+    | SetupStep<'account', BotTemplateAccountNeedV1>
+    | SetupStep<'mcp', BotTemplateMcpNeedV1>
+    | SetupStep<'channel', BotTemplateChannelNeedV1>;
+
+type Starter = Exclude<BotTemplatePausedWorkflowV1, { kind: 'sourceBound' }>;
+export type StarterTurnOnResult = Readonly<{ kind: 'written'; result: WorkflowTriggerWriteResult }>
+    | Readonly<{ kind: 'refused'; failure: WorkflowActionError }>;
+type SavedSchedule = Extract<WorkflowTriggerSetV1['triggers'][number], { kind: 'schedule' }>;
+type StarterStep = SetupStep<'starterAutomation', Starter> & Readonly<{
+    automation?: WorkflowTriggerSetV1;
+    schedule?: SavedSchedule['schedule'];
+    nextRunAt?: SavedSchedule['nextRunAt'];
+    turnOn?: () => Promise<StarterTurnOnResult>;
+}>;
+type SourceStep = SetupStep<'sourceAutomation', BotTemplateSourceWorkflowV1>;
+type TemplateStep = ConnectionStep | StarterStep | SourceStep;
+
+type MetadataRead = ReturnType<typeof resolveSessionOwnerMetadataViewRead>;
+type TemplateRead =
+    | Readonly<{ status: 'none' | 'loading' | 'ready' }>
+    | Readonly<{ status: 'unavailable'; refusal: BotTemplateOpenRefusal | null;
+        failure?: HomeFailure | Exclude<MetadataRead, { kind: 'available' }>;
+        retry?: ReturnType<typeof useBotTemplateRecipient>['reload'] }>;
+
+type WaitingRequest = Readonly<{
+    kind: 'request'; key: string; status: 'open'; request: SessionPendingRequest;
+    renderCard: () => React.ReactNode;
+}>;
+type ArtifactApproval = Readonly<{
+    kind: 'approval'; key: string; status: 'open'; entry: OpenApprovalAttentionArtifactForSession;
+    renderCard: () => React.ReactNode;
+}>;
+
+type NativeRequestRead = Readonly<{ status: 'loading' | 'ready' }>
+    | Readonly<{ status: 'unavailable'; failure?: BlockedSessionContentAvailability }>;
+
+export type BotFinishSetupItem = TemplateStep | WaitingRequest | ArtifactApproval;
+export type BotFinishSetupState = Readonly<{
+    address: SessionAddress;
+    template: TemplateRead;
+    /** Whether the exact Session for native permission and question reads is available. */
+    nativeRequests: NativeRequestRead;
+    /** Template cards include completed steps so that the conversation can fold them in place. */
+    steps: readonly TemplateStep[];
+    /** Unresolved setup and native requests (including deferred items), plus opened signed approvals. */
+    open: readonly BotFinishSetupItem[];
+}>;
 
 type Props = Readonly<{
     session: Session;
@@ -44,27 +137,90 @@ type Props = Readonly<{
     onRevealComposer?: () => void;
     onOpenConnections?: () => void;
     onOpenAutomations?: () => void;
+    /** Render cards under this Session's transcript provider to retain the surface's interaction. */
+    renderSetup?: (state: BotFinishSetupState) => React.ReactNode;
 }>;
+type TemplateSetupState = Readonly<{ template: TemplateRead; steps: readonly TemplateStep[] }>;
+
+const NO_TEMPLATE_STATE: TemplateSetupState = { template: { status: 'none' }, steps: [] };
+const OPEN: SetupStatus = { status: 'open' };
+const COMPLETE: SetupStatus = { status: 'complete' };
+const LOADING: SetupStatus = { status: 'loading' };
+const UNAVAILABLE: SetupStatus = { status: 'unavailable' };
+const INCLUDE_DEFERRED_QUESTIONS = { includeDeferredQuestions: true };
 const channelsResource = { pluginId: CHANNELS_PLUGIN_ID, localId: CHANNELS_SESSION_CONVERSATIONS_RESOURCE_ID };
 
 export function BotTemplateFinishSetup(props: Props) {
     if (readSessionBotV1(props.session.metadata?.bot)?.kind !== 'bot') return null;
-    const metadata = readSessionOwnerMetadataView(props.session);
+    const metadataRead = resolveSessionOwnerMetadataViewRead(props.session);
+    const metadata = metadataRead.kind === 'available' ? metadataRead.metadata : null;
     const instance = metadata ? readSessionStateFieldFromMetadata(metadata, 'intent.templateInstance') : null;
-    return instance ? <FinishSetupRows key={JSON.stringify([props.serverId, props.session.id, instance.acceptedBase, instance.acceptedVersion])}
-        {...props} instance={instance} metadata={metadata} /> : null;
+    const address = { serverId: props.serverId, sessionId: props.session.id };
+    const screen = props.renderSetup;
+    const renderTemplate = (state: TemplateSetupState) => screen
+        ? <BotSetupOpenItems address={address} state={state} render={screen} />
+        : <FinishSetupRows {...state} />;
+    const noInstance: TemplateSetupState = metadataRead.kind === 'available' ? NO_TEMPLATE_STATE : {
+        template: { status: 'unavailable', refusal: null, failure: metadataRead }, steps: [],
+    };
+    return instance ? <TemplateSetupRead key={JSON.stringify([props.serverId, props.session.id, instance.acceptedBase, instance.acceptedVersion])}
+        {...props} instance={instance} metadata={metadata} renderTemplate={renderTemplate} />
+        : screen ? renderTemplate(noInstance) : null;
 }
 
-function FinishSetupRows({ instance, session, serverId, metadata, onRevealComposer, onOpenConnections, onOpenAutomations }: Props & Readonly<{
+function BotSetupOpenItems({ address, state, render }: Readonly<{
+    address: SessionAddress;
+    state: TemplateSetupState;
+    render: NonNullable<Props['renderSetup']>;
+}>) {
+    const { session, unanswered } = useSessionPendingPrompts(address, undefined, INCLUDE_DEFERRED_QUESTIONS);
+    useSessionApprovalArtifactDiscovery(address.serverId, [address.sessionId]);
+    const approvals = useOpenApprovalArtifactsForSession(address, true);
+    const open: BotFinishSetupItem[] = state.steps.filter(step => step.status !== 'complete');
+    const availability = session ? readSessionContentAvailability(session) : null;
+    const nativeRequests: NativeRequestRead = !session ? { status: 'unavailable' }
+        : availability === null ? { status: 'loading' }
+        : availability === 'ready' ? { status: 'ready' } : { status: 'unavailable', failure: availability };
+    if (session && nativeRequests.status === 'ready' && unanswered) {
+        for (const request of [...unanswered.permissions, ...unanswered.userActions]) {
+            open.push({
+                kind: 'request', status: 'open',
+                key: pendingRequestOccurrenceKey({ ...address, requestId: request.id, ...pendingRequestOccurrenceFacts(request) }), request,
+                renderCard: () => <SessionPendingPromptCards {...address} session={session} testID="bot-setup-request" chrome="card"
+                    permissions={request.kind === 'permission' ? [request] : []}
+                    userActions={request.kind === 'user_action' ? [request] : []} />,
+            });
+        }
+    }
+    for (const entry of approvals) {
+        open.push({
+            kind: 'approval', status: 'open', key: JSON.stringify(['approval', entry.artifact.id]), entry,
+            renderCard: () => <ApprovalPromptCard sessionId={address.sessionId} {...entry} chrome="card" />,
+        });
+    }
+    return <>{render({ ...state, address, nativeRequests, open })}</>;
+}
+
+function TemplateSetupRead({ instance, session, serverId, metadata, onRevealComposer, onOpenConnections, onOpenAutomations, renderTemplate }: Props & Readonly<{
     instance: BotTemplateInstance;
-    metadata: ReturnType<typeof readSessionOwnerMetadataView>;
+    metadata: Extract<MetadataRead, { kind: 'available' }>['metadata'] | null;
+    renderTemplate: (state: TemplateSetupState) => React.ReactNode;
 }>) {
     const router = useRouter();
-    const [optionalDeferred, setOptionalDeferred] = React.useState(false);
-    const { preview, execution } = useBotTemplateRecipient({ kind: 'artifact', ...instance.acceptedBase }, serverId);
+    const { cockpitEnabled } = useMobileWorkspaceExperienceState();
+    const { preview, execution, failed, refusal, reload } = useBotTemplateRecipient({ kind: 'artifact', ...instance.acceptedBase }, serverId);
     const accepted = preview?.release.version === instance.acceptedVersion ? preview.release.content : null;
+    const { resolution } = execution;
+    const unavailableAccount = resolution.kind === 'bound' || resolution.kind === 'resolving' ? undefined : { failure: resolution };
+    const template: TemplateRead = unavailableAccount ? { status: 'unavailable', refusal: null, ...unavailableAccount }
+        : failed || (preview && !accepted) ? { status: 'unavailable', refusal, retry: refusal ? undefined : reload }
+        : accepted ? { status: 'ready' } : { status: 'loading' };
     const needs = accepted?.needs;
-    const hasStarterAutomations = accepted?.pausedWorkflows?.some(workflow => workflow.kind !== 'sourceBound') === true;
+    const starters = accepted?.pausedWorkflows?.filter(workflow => workflow.kind !== 'sourceBound') ?? [];
+    const workflows = instance.sourceWorkflowNeeds ?? [];
+    const needsPullRequests = workflows.some(workflow => workflow.source.trigger.kind !== 'pluginEvent');
+    const workflowRead = useWorkflowTriggerSets(starters.length > 0 || needsPullRequests ? { lifetimeSession: { sessionId: session.id } } : null,
+        execution.binding ?? null, { unavailableAccount });
     const address = { serverId, sessionId: session.id };
     const revealControl = (key: string) => {
         onRevealComposer?.();
@@ -74,91 +230,165 @@ function FinishSetupRows({ instance, session, serverId, metadata, onRevealCompos
     const openAccounts = canSubmit ? () => revealControl(CONNECTED_SERVICES_AUTH_CHIP_KEY) : undefined;
     const openMcp = canSubmit ? onOpenConnections ?? (() => revealControl(SESSION_CAPABILITIES_CHIP_KEY)) : undefined;
     const bindings = readSessionConnectedServiceBindings({ metadata, agentId: readSessionPresentationAgentId(session) ?? '' });
-    const accounts = needs?.connectedAccounts.filter(need => {
+    const accounts = needs?.connectedAccounts.map((need): ConnectionStep => {
         const service = resolveQualifiedConnectedAccountServiceKey(need.serviceId);
-        return !service || bindings?.bindingsByServiceId[service]?.source !== 'connected';
+        const state = service && bindings?.bindingsByServiceId[service]?.source === 'connected' ? COMPLETE : OPEN;
+        return { ...state, kind: 'account', key: need.key, need, open: openAccounts };
     }) ?? [];
     const applied = readAppliedSessionCapabilitySelectionFromMetadataV1(metadata);
     const needsCatalog = applied.mcp.forceIncludeServerIds.length > 0 && Boolean(needs?.mcpServers.some(need => !instance.mcpServerIds[need.key]));
     const catalog = useMcpServerCatalogForServer(serverId, needsCatalog, execution.binding?.scope ?? null);
-    const mcp = needs?.mcpServers.filter(need => {
+    const mcp = needs?.mcpServers.map((need): ConnectionStep => {
         const boundId = instance.mcpServerIds[need.key];
-        if (boundId) return readSessionCapabilityOverrideV1(applied, 'mcp_server', boundId) !== 'on';
+        const row = { kind: 'mcp' as const, key: need.key, need, open: openMcp };
+        if (boundId) {
+            const state = readSessionCapabilityOverrideV1(applied, 'mcp_server', boundId) === 'on' ? COMPLETE : OPEN;
+            return { ...row, ...state };
+        }
         // Send anyway leaves no binding. Connections can complete an input-free need with the same configuration.
-        if (catalog.stale || !catalog.value || need.definition.inputs.length > 0) return true;
+        if (!needsCatalog || need.definition.inputs.length > 0) return { ...row, ...OPEN };
+        if (catalog.status === 'loading') return { ...row, ...LOADING };
+        if (catalog.stale || !catalog.value) return { ...row, status: 'unavailable', failure: { kind: 'mcpCatalog', snapshot: catalog } };
         const expected = bindBotTemplateMcpDefinitionV1({ definition: need.definition, inputs: {}, id: need.key, nowMs: 0 });
         const connection = readMcpServerConnectionV1(expected);
-        return !catalog.value.servers.some(entry =>
+        const installed = catalog.value.servers.some(entry =>
             readSessionCapabilityOverrideV1(applied, 'mcp_server', entry.id) === 'on'
             && entry.name === expected.name
             && sameStrictJsonValue(entry.stdio, expected.stdio)
             && sameStrictJsonValue(readMcpServerConnectionV1(entry), connection));
+        const state: SetupStatus = installed ? COMPLETE : catalog.status === 'ready' ? OPEN
+            : { ...UNAVAILABLE, failure: { kind: 'mcpCatalog', snapshot: catalog } };
+        return { ...row, ...state };
     }) ?? [];
     // Only the computer itself knows what is installed: a tool it reports as missing is listed, one nobody could look up is not.
     const softwareNeeds = needs?.software ?? [];
     const machineId = softwareNeeds.length > 0 ? metadata?.machineId ?? null : null;
     const machineOnline = useMachinePresenceSummary(serverId, machineId, execution.binding).reachability === 'reachable';
-    const { facts: softwareFacts } = useBotTemplateSoftwareSetup({ needs: softwareNeeds, machineId, machineOnline, serverId, execution });
-    const software = softwareNeeds.filter((_need, index) => softwareFacts[index]?.status === 'missing');
+    const { facts: softwareFacts, catalogPending } = useBotTemplateSoftwareSetup({ needs: softwareNeeds, machineId, machineOnline, serverId, execution });
     const openMachine = machineId ? () => router.push(machinePageHref({ door: 'rail', target: { machineId, serverId }, tab: { id: 'setup', page: 'tools' } }) as never) : undefined;
+    const software = softwareNeeds.map((need, index): ConnectionStep => {
+        const fact = softwareFacts[index];
+        const state = fact?.status === 'found' ? COMPLETE : fact?.status === 'missing' ? OPEN : catalogPending ? LOADING : UNAVAILABLE;
+        return { ...state, kind: 'software', key: need.key, need, fact, open: openMachine };
+    });
     const channels = instance.channelNeeds ?? needs?.channels ?? [];
-    const workflows = instance.sourceWorkflowNeeds ?? [];
-    const render = (boundProviders: readonly string[]) => {
-        const unboundChannels = channels.filter(need => !need.providerKinds.some(kind =>
-            boundProviders.includes(kind) || boundProviders.includes(`happier.channel.${kind}`)));
-        const rows = [
-            ...software.map(need => ({ kind: 'software', need, open: openMachine })),
-            ...accounts.map(need => ({ kind: 'account', need, open: openAccounts })),
-            ...mcp.map(need => ({ kind: 'mcp', need, open: openMcp })),
-            ...unboundChannels.map(need => ({ kind: 'channel', need, open: onOpenConnections })),
-        ];
-        if (rows.length === 0 && workflows.length === 0 && !hasStarterAutomations) return null;
-        const hasOptional = hasStarterAutomations || workflows.length > 0 || rows.some(row => row.need.requirement === 'optional');
-        return <WorkSection testID="bot-template-finish-setup" title={t('botTemplates.finishSetup')} anatomy="page" count={0}
-            action={hasOptional ? <TextLinkButton testID={optionalDeferred ? 'bot-template-setup-show-optional' : 'bot-template-setup-later'}
-                label={t(optionalDeferred ? 'botTemplateRecipient.optional' : 'bots.guide.notNow')}
-                expanded={!optionalDeferred} onPress={() => setOptionalDeferred(deferred => !deferred)} /> : undefined}>
-            {rows.filter(({ need }) => !optionalDeferred || need.requirement === 'required').map(({ kind, need, open }) =>
-                <Item key={`${kind}:${need.key}`} testID={`bot-template-setup-${kind}:${need.key}`} title={need.name}
-                    subtitle={`${t(need.requirement === 'required' ? 'botTemplateRecipient.required' : 'botTemplateRecipient.optional')} · ${need.purpose}`}
-                    {...(open ? { onPress: open } : { mode: 'info' as const, showChevron: false })} />)}
-            {!optionalDeferred && hasStarterAutomations ? <StarterAutomationsRow {...address} onOpen={onOpenAutomations} /> : null}
-            {optionalDeferred || workflows.length === 0 ? null :
-                <FinishWorkflowSetup {...address} workflows={workflows} accountLifetime={execution.binding ?? null} />}
-        </WorkSection>;
+    const openAutomations = onOpenAutomations ?? (() => router.push(buildSessionAutomationsRouteHref({ ...address, cockpitEnabled }) as never));
+    const starterSteps = starters.map((need): StarterStep => {
+        const initial = projectBotTemplateInitialTriggerV1(need);
+        const attachment = readBotTemplateSavedStarterTriggerV1(initial, session.id, workflowRead.sets);
+        const automation = attachment?.automation;
+        const saved = attachment?.trigger;
+        const enabled = automation?.enabled && saved?.enabled;
+        const binding = execution.binding;
+        const state: SetupStatus = workflowRead.status === 'loading' ? LOADING
+            : workflowRead.status === 'failed' ? { ...UNAVAILABLE, failure: { kind: 'automationRead', failure: workflowRead.failure },
+                retry: workflowRead.retryable ? workflowRead.retry : undefined }
+            : automation?.health === 'source_unavailable' ? { ...UNAVAILABLE, failure: { kind: 'automationSource', code: automation.sourceUnavailableCode } }
+            : enabled ? COMPLETE : OPEN;
+        const turnOn = state.status === 'open' && automation && saved && binding
+            ? async (): Promise<StarterTurnOnResult> => {
+                let result: WorkflowTriggerWriteResult;
+                try {
+                    result = await writeAccountTriggerEnabled(automation, saved.id, true, binding);
+                } catch (failure) {
+                    if (failure instanceof WorkflowActionError) return { kind: 'refused', failure };
+                    throw failure;
+                }
+                workflowRead.acknowledge(result.set);
+                return { kind: 'written', result };
+            } : undefined;
+        return {
+            ...state, kind: 'starterAutomation', key: need.key, need, automation, open: openAutomations, turnOn,
+            schedule: saved?.kind === 'schedule' ? saved.schedule
+                : initial.trigger.kind === 'schedule' ? initial.trigger.schedule : undefined,
+            nextRunAt: saved?.kind === 'schedule' ? saved.nextRunAt : undefined,
+        };
+    });
+    const homeId = workflows.length > 0 ? resolvePortableServerIdentityForRoutingId(serverId) : null;
+    const sourceRows = useBotTemplateSourceWorkflowSetup({
+        subject: homeId ? { kind: 'session', serverId: homeId, sessionId: session.id } : null,
+        workflows, pullRequestLinks: workflowRead.pullRequestLinks, accountLifetime: execution.binding ?? null,
+    });
+    const sourceSteps = sourceRows.map(({ workflow, open }): SourceStep => {
+        const links = workflowRead.pullRequestLinks;
+        const state: SetupStatus = !homeId ? UNAVAILABLE
+            : workflow.source.trigger.kind === 'pluginEvent' ? open ? OPEN
+                : unavailableAccount ? { ...UNAVAILABLE, failure: { kind: 'home', resolution: unavailableAccount.failure } } : LOADING
+            : workflowRead.status === 'loading' ? LOADING
+            : workflowRead.status === 'failed' ? { ...UNAVAILABLE, failure: { kind: 'automationRead', failure: workflowRead.failure },
+                retry: workflowRead.retryable ? workflowRead.retry : undefined }
+            : links && 'status' in links ? { ...UNAVAILABLE, failure: { kind: 'automationLinks', links } } : OPEN;
+        return { ...state, kind: 'sourceAutomation', key: workflow.key, need: workflow, open };
+    });
+
+    const accountLifetime = execution.binding;
+    const canDefer = isSessionAccessOwner(session.access, session.accessLevel);
+    const withDeferral = (step: TemplateStep): TemplateStep => {
+        if (step.status !== 'open') return step;
+        type StepRef = NonNullable<BotTemplateInstance['deferredSetupSteps']>[number];
+        const matches = ([kind, key]: StepRef) => kind === step.kind && key === step.key;
+        if (instance.deferredSetupSteps?.some(matches)) return { ...step, deferred: true };
+        if (!accountLifetime || !canDefer) return step;
+        const later = async () => {
+            const { sync } = await whenSyncRuntimeReady();
+            await sync.patchSessionMetadataWithRetry(session.id, current => {
+                const latest = readSessionStateFieldFromMetadata(current, 'intent.templateInstance');
+                if (!latest || latest.acceptedVersion !== instance.acceptedVersion
+                    || !sameStrictJsonValue(latest.acceptedBase, instance.acceptedBase)
+                    || latest.deferredSetupSteps?.some(matches)) return current;
+                return { ...current, ...writeSessionStateFieldToMetadata(current, 'intent.templateInstance', {
+                    ...latest, deferredSetupSteps: [...latest.deferredSetupSteps ?? [], [step.kind, step.key]],
+                }) };
+            }, { serverId, accountLifetime });
+        };
+        return { ...step, later };
     };
+    const render = (read: ChannelRead) => renderTemplate({
+        template,
+        steps: [...software, ...accounts, ...mcp, ...channels.map((need): ConnectionStep => {
+            const state = read.status !== 'ready' ? read
+                : need.providerKinds.some(kind => read.providers.includes(kind) || read.providers.includes(`happier.channel.${kind}`))
+                    ? COMPLETE : OPEN;
+            return { ...state, kind: 'channel', key: need.key, need, open: onOpenConnections };
+        }), ...starterSteps, ...sourceSteps].map(withDeferral),
+    });
     return channels.length > 0 ? <TemplateBoundChannels serverId={serverId} sessionId={session.id}>
         {render}
-    </TemplateBoundChannels> : render([]);
+    </TemplateBoundChannels> : render({ status: 'ready', providers: [] });
 }
 
-function StarterAutomationsRow({ sessionId, serverId, onOpen }: Readonly<{
-    sessionId: string;
-    serverId: string;
-    onOpen?: () => void;
-}>) {
-    const router = useRouter();
-    const { cockpitEnabled } = useMobileWorkspaceExperienceState();
-    return <Item testID="bot-template-setup-automations" title={t('botTemplateRecipient.suggestedAutomations')}
-        onPress={onOpen ?? (() => router.push(buildSessionAutomationsRouteHref({ sessionId, serverId, cockpitEnabled }) as never))} />;
+function FinishSetupRows({ steps }: TemplateSetupState) {
+    const [optionalDeferred, setOptionalDeferred] = React.useState(false);
+    const rows = steps.filter((step): step is ConnectionStep => {
+        if (step.kind === 'starterAutomation' || step.kind === 'sourceAutomation') return false;
+        return step.kind === 'software' ? step.status === 'open' : step.status !== 'complete';
+    });
+    const starter = steps.find(step => step.kind === 'starterAutomation' && step.status !== 'complete');
+    const sourceRows = steps.flatMap(step => step.kind === 'sourceAutomation' ? [{ workflow: step.need, open: step.open }] : []);
+    if (rows.length === 0 && sourceRows.length === 0 && !starter) return null;
+    const hasOptional = starter || sourceRows.length > 0 || rows.some(row => row.need.requirement === 'optional');
+    return <WorkSection testID="bot-template-finish-setup" title={t('botTemplates.finishSetup')} anatomy="page" count={0}
+        action={hasOptional ? <TextLinkButton testID={optionalDeferred ? 'bot-template-setup-show-optional' : 'bot-template-setup-later'}
+            label={t(optionalDeferred ? 'botTemplateRecipient.optional' : 'bots.guide.notNow')}
+            expanded={!optionalDeferred} onPress={() => setOptionalDeferred(deferred => !deferred)} /> : undefined}>
+        {rows.filter(({ need }) => !optionalDeferred || need.requirement === 'required').map(({ kind, need, open }) =>
+            <Item key={`${kind}:${need.key}`} testID={`bot-template-setup-${kind}:${need.key}`} title={need.name}
+                subtitle={`${t(need.requirement === 'required' ? 'botTemplateRecipient.required' : 'botTemplateRecipient.optional')} · ${need.purpose}`}
+                {...(open ? { onPress: open } : { mode: 'info' as const, showChevron: false })} />)}
+        {!optionalDeferred && starter ? <Item testID="bot-template-setup-automations" title={t('botTemplateRecipient.suggestedAutomations')}
+            onPress={starter.open} /> : null}
+        {optionalDeferred || sourceRows.length === 0 ? null : <BotTemplateSourceWorkflowRows rows={sourceRows} />}
+    </WorkSection>;
 }
 
-function FinishWorkflowSetup({ sessionId, serverId, workflows, accountLifetime }: Readonly<{
-    sessionId: string; serverId: string; workflows: NonNullable<BotTemplateInstance['sourceWorkflowNeeds']>;
-    accountLifetime: ServerAccountScopeLifetime | null;
-}>) {
-    const homeId = resolvePortableServerIdentityForRoutingId(serverId);
-    const needsPullRequests = workflows.some(workflow => workflow.source.trigger.kind !== 'pluginEvent');
-    const { pullRequestLinks } = useWorkflowTriggerSets(needsPullRequests ? { lifetimeSession: { sessionId } } : null, accountLifetime);
-    if (!homeId) return null;
-    return <BotTemplateSourceWorkflowNeeds subject={{ kind: 'session', serverId: homeId, sessionId }} workflows={workflows}
-        pullRequestLinks={pullRequestLinks} accountLifetime={accountLifetime} />;
-}
+type ChannelRead = Readonly<{ status: 'ready'; providers: readonly string[] }>
+    | Readonly<{ status: 'loading' }>
+    | Readonly<{ status: 'unavailable'; failure?: ChannelFailure; retry?: () => Promise<void> }>;
 
 function TemplateBoundChannels({ serverId, sessionId, children }: Readonly<{
     serverId: string;
     sessionId: string;
-    children(providers: readonly string[]): React.ReactNode;
+    children(read: ChannelRead): React.ReactNode;
 }>) {
     const address = useSessionAddressForSessionId(sessionId, serverId);
     const runtime = useSessionPluginRuntime({ address });
@@ -169,19 +399,24 @@ function TemplateBoundChannels({ serverId, sessionId, children }: Readonly<{
             accountLifetime: runtime.accountLifetime, isCurrent: () => runtime.phase === 'current',
         }, declaration, { kind: 'session', sessionId })
         : null;
-    if (!binding) return <>{children([])}</>;
+    if (!binding) return <>{children(runtime.phase === 'establishing' ? { status: 'loading' }
+        : { status: 'unavailable', failure: { kind: 'channelProjection', reason: runtime.unavailableReasonCode } })}</>;
     return <PluginContextualResourceStoreProvider>
         <PluginContextualResourceState binding={binding} resource={channelsResource}>
-            {snapshot => <BoundChannelRows sessionId={sessionId} content={snapshot?.error ? undefined : snapshot?.value}>{children}</BoundChannelRows>}
+            {(snapshot, controls) => <BoundChannelRows sessionId={sessionId} snapshot={snapshot} retry={controls.refresh}>{children}</BoundChannelRows>}
         </PluginContextualResourceState>
     </PluginContextualResourceStoreProvider>;
 }
 
-function BoundChannelRows({ content, sessionId, children }: Readonly<{
-    content: Parameters<typeof readBoundChannelProviders>[0];
+function BoundChannelRows({ snapshot, sessionId, retry, children }: Readonly<{
+    snapshot: PluginUiResourceSnapshot | null;
+    retry: () => Promise<void>;
     sessionId: string;
-    children(providers: readonly string[]): React.ReactNode;
+    children(read: ChannelRead): React.ReactNode;
 }>) {
-    const providers = React.useMemo(() => readBoundChannelProviders(content, sessionId), [content, sessionId]);
-    return <>{children(providers)}</>;
+    const providers = React.useMemo(() => readBoundChannelProviders(snapshot?.value, sessionId), [snapshot?.value, sessionId]);
+    if (snapshot?.error) return <>{children({ status: 'unavailable', failure: { kind: 'channelResource', error: snapshot.error }, retry })}</>;
+    if (!snapshot || snapshot.pending === 'initial') return <>{children({ status: 'loading' })}</>;
+    return <>{children(providers && snapshot.freshness === 'fresh'
+        ? { status: 'ready', providers } : { status: 'unavailable', retry })}</>;
 }

@@ -65,17 +65,19 @@ export function SessionTemplateSection(props: Readonly<{ session: Session; serve
 }
 
 /** Project the existing Automations read into the regular Workflow editor's draft. */
-export function BotTemplateSourceWorkflowNeeds({ subject, workflows, pullRequestLinks, accountLifetime }: Readonly<{
-    subject: NonNullable<WorkflowTriggerStartContext['session']>['subject'];
+type SourceWorkflowSetupProps = Readonly<{
+    subject: NonNullable<WorkflowTriggerStartContext['session']>['subject'] | null;
     workflows: readonly BotTemplateSourceWorkflowV1[];
     pullRequestLinks: SessionWorkflowContextRead['pullRequestLinks'] | undefined;
     accountLifetime: ServerAccountScopeLifetime | null | undefined;
-}>) {
+}>;
+
+export function useBotTemplateSourceWorkflowSetup({ subject, workflows, pullRequestLinks, accountLifetime }: SourceWorkflowSetupProps) {
     const router = useRouter();
     const links = Array.isArray(pullRequestLinks) ? pullRequestLinks : [];
-    return <>{workflows.map(workflow => {
-        const { trigger, name } = workflow.source;
-        const open = accountLifetime && (trigger.kind === 'pluginEvent' || links.length > 0) ? () => {
+    return workflows.map(workflow => {
+        const { trigger } = workflow.source;
+        const open = subject && accountLifetime && (trigger.kind === 'pluginEvent' || links.length > 0) ? () => {
             const when = trigger.kind === 'pluginEvent'
                 ? { kind: 'pluginEvent' as const, value: null, eventRef: trigger.eventRef }
                 : createDefaultWhen(trigger.kind, links);
@@ -89,9 +91,20 @@ export function BotTemplateSourceWorkflowNeeds({ subject, workflows, pullRequest
             });
             if (route) router.push(route);
         } : undefined;
-        return <Item key={workflow.key} title={workflow.title}
+        return { workflow, open };
+    });
+}
+
+export function BotTemplateSourceWorkflowNeeds(props: SourceWorkflowSetupProps) {
+    const rows = useBotTemplateSourceWorkflowSetup(props);
+    return <BotTemplateSourceWorkflowRows rows={rows} />;
+}
+
+export function BotTemplateSourceWorkflowRows({ rows }: Readonly<{ rows: ReturnType<typeof useBotTemplateSourceWorkflowSetup> }>) {
+    return <>{rows.map(({ workflow, open }) =>
+        <Item key={workflow.key} title={workflow.title}
             testID={`bot-template-session-automation:${workflow.key}`}
-            subtitle={t(open ? 'botTemplateRecipient.reviewSuggestedAutomation' : 'botTemplateRecipient.automationNeedsSource', { source: name })}
-            {...(open ? { onPress: open } : { mode: 'info' as const, showChevron: false })} />;
-    })}</>;
+            subtitle={t(open ? 'botTemplateRecipient.reviewSuggestedAutomation' : 'botTemplateRecipient.automationNeedsSource', { source: workflow.source.name })}
+            {...(open ? { onPress: open } : { mode: 'info' as const, showChevron: false })} />
+    )}</>;
 }

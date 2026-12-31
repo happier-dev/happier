@@ -16,6 +16,10 @@ const instanceFields = () => ({
   mcpServerIds: z.record(z.string().check(z.minLength(1)), z.string().check(z.minLength(1))),
   channelNeeds: z.optional(z.array(BotTemplateChannelNeedV1Schema)),
   sourceWorkflowNeeds: z.optional(z.array(BotTemplateSourceWorkflowV1Schema)),
+  deferredSetupSteps: z.optional(z.array(z.tuple([
+    z.enum(['software', 'account', 'mcp', 'channel', 'starterAutomation', 'sourceAutomation']),
+    z.string().check(z.minLength(1)),
+  ]))),
   follow: z.boolean(),
   skippedVersion: z.optional(BotTemplateVersionV1Schema),
 });

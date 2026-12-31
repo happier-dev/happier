@@ -5,6 +5,8 @@ import 'fake-indexeddb/auto';
 import { describe, expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { createSessionAccessFixture, createSessionFixture, createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
+import { AppSessionTranscriptSourceProvider } from '@/components/sessions/transcript/source/appSessionTranscriptSource';
 import { WorkSectionPlacementProvider, WorkSectionSetupDisclosureProvider } from '@/components/sessions/work/WorkSection';
 import { BotTemplateSourceWorkflowNeeds, SessionTemplateSection } from './SessionTemplateSection';
 import { BotTemplateFinishSetup } from './BotTemplateFinishSetup';
@@ -64,6 +66,68 @@ describe('Template Info slot', () => {
             expect(screen.findByTestId('bot-template-review-updates') !== null).toBe(update);
             await screen.unmount();
         } finally { await home.dispose(); }
+    });
+    it('reopens the open items for a blank Bot from the exact Session owner', async () => {
+        const home = await createPlainArtifactHomeFixture('https://blank-bot-setup.test', { currentAccount: true });
+        const before = storage.getState();
+        try {
+            const original = createSessionFixture({ id: 'plain-bot', serverId: home.home.id });
+            const bot = createSessionFixture({
+                ...original, metadata: { ...original.metadata!, bot: { kind: 'bot' } }, active: true,
+                agentStateVersion: 1, pendingPermissionRequestCount: 1, pendingUserActionRequestCount: 0, pendingRequestObservedAt: 2,
+                agentState: { requests: {
+                    'choose-file': { tool: 'AskUserQuestion', kind: 'user_action', deferred: true, createdAt: 1, arguments: { questions: [{
+                        question: 'Which file should I use?', header: 'Source file', multiSelect: false,
+                        options: [{ label: 'project.md', description: '' }, { label: 'work.md', description: '' }],
+                    }] } },
+                    'approval': { tool: 'Bash', createdAt: 2, arguments: { command: 'git status' } },
+                } },
+            });
+            storage.getState().applySessions([bot]);
+            const observed: string[][] = [];
+            const view = (session: typeof bot, openedRequestId?: string, readOnly = false) => (
+                <AppPaneProvider>
+                    <AppSessionTranscriptSourceProvider sessionId={session.id} serverId={home.home.id} readOnly={readOnly}>
+                        <BotTemplateFinishSetup session={session} serverId={home.home.id} renderSetup={({ open }) => {
+                            observed.push(open.flatMap(item => item.kind === 'request' ? [item.request.id] : []));
+                            const item = open.find(row => row.kind === 'request' && row.request.id === openedRequestId);
+                            return item?.kind === 'request' ? item.renderCard() : null;
+                        }} />
+                    </AppSessionTranscriptSourceProvider>
+                </AppPaneProvider>
+            );
+            const first = await renderScreen(view(bot, 'approval'));
+            expect(observed.at(-1)).toEqual(['approval', 'choose-file']);
+            expect(first.findByTestId('permission-prompt-card')).not.toBeNull();
+            await first.unmount();
+
+            // The permission settled in another view while the conversation was closed.
+            const changed = createSessionFixture({ ...bot, seq: 2, agentStateVersion: 2, pendingPermissionRequestCount: 0,
+                agentState: { requests: { 'choose-file': bot.agentState!.requests!['choose-file']! } } });
+            storage.getState().applySessions([changed]);
+            await import('@/components/tools/shell/views/ToolInlineBody');
+            const readOnly = await renderScreen(view(bot, 'choose-file', true));
+            await act(async () => { await vi.dynamicImportSettled(); });
+            expect(observed.at(-1)).toEqual(['choose-file']);
+            await vi.waitFor(() => expect(readOnly.findByTestId('ask-user-question')).not.toBeNull());
+            expect(readOnly.findByTestId('ask-user-question.submit')).toBeNull();
+            await readOnly.unmount();
+
+            const reopened = await renderScreen(view(bot, 'choose-file'));
+            await act(async () => { await vi.dynamicImportSettled(); });
+            await vi.waitFor(() => expect(reopened.getTextContent()).toContain('project.md'));
+            expect(reopened.findByTestId('ask-user-question.submit')).not.toBeNull();
+            await reopened.unmount();
+
+            storage.getState().applySessions([createSessionFixture({ ...changed, seq: 3, agentStateVersion: 3,
+                pendingUserActionRequestCount: 0, agentState: { requests: {} } })]);
+            const settled = await renderScreen(view(bot));
+            expect(observed.at(-1)).toEqual([]);
+            await settled.unmount();
+        } finally {
+            storage.setState(before);
+            await home.dispose();
+        }
     });
     it('offers the Spec drafter automation setup even when the template needs no connections', async () => {
         const home = await createPlainArtifactHomeFixture('https://spec-drafter-setup.test', { currentAccount: true });
