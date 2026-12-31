@@ -300,6 +300,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/actions/executor/projects/starters': () => require('@happier-dev/protocol/actions/executor/projects/starters'),
     '@happier-dev/protocol/actions/executor/publicProfileActions': () => require('@happier-dev/protocol/actions/executor/publicProfileActions'),
     '@happier-dev/protocol/actions/executor/publicProfileLayout': () => require('@happier-dev/protocol/actions/executor/publicProfileLayout'),
+    '@happier-dev/protocol/actions/executor/readMachineActionAnswerV1': () => require('@happier-dev/protocol/actions/executor/readMachineActionAnswerV1'),
     '@happier-dev/protocol/actions/executor/resultProjection': () => require('@happier-dev/protocol/actions/executor/resultProjection'),
     '@happier-dev/protocol/actions/executor/review/dispatch': () => require('@happier-dev/protocol/actions/executor/review/dispatch'),
     '@happier-dev/protocol/actions/executor/review/engineAdmission': () => require('@happier-dev/protocol/actions/executor/review/engineAdmission'),

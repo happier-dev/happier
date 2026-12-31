@@ -1928,8 +1928,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 **Input guidance**
 
+- `folderId` (text, required): Folder
 - `principal` (json, required): Principal
-- `folderId` (text, required): Folder id
 
 ## `artifact.folders.shared.grants.set`
 
@@ -1943,9 +1943,9 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 **Input guidance**
 
+- `folderId` (text, required): Folder
 - `accessLevel` (select, required): Access level
 - `principal` (json, required): Principal
-- `folderId` (text, required): Folder id
 
 ## `artifact.folders.shared.list`
 
@@ -2018,8 +2018,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 **Input guidance**
 
+- `folderId` (text, required): Folder
 - `parentId` (json, required): Parent id
-- `folderId` (text, required): Folder id
 
 ## `artifact.get`
 
@@ -28038,7 +28038,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `subagents.delegate.start`
 
-**Hand off a task** — Start one helper Run with a task of its own. Put the task in instructions and choose the Agent in backendTargetKeys, or a member of this Session’s Crew in crewRowId. For several helpers, start it once for each.
+**Hand off a task** — Start one helper Run with a task of its own. Put the task in instructions and choose the Agent in backendTargetKeys, or a member of this Session’s Crew in crewRowId. For several helpers, start it once for each. Use workspaceChoice with shared_new_worktree for the first helper and reuse_shared_worktree with that Run’s ID as producerRunId for later helpers in this Session.
 
 - Safety: `safe`; side effect: `external`.
 - Approval: `optional` result; `deferred` flow.
