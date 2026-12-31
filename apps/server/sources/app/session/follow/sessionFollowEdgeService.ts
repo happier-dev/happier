@@ -100,7 +100,7 @@ import { observeDiscussionFollowSourcesInTx } from './discussionFollowSource';
 import { observeAccountDiscussionFollowOccurrenceInTx, type DiscussionFollowOccurrenceUnavailableCode } from './discussionFollowSource';
 import { SessionFollowRunOccurrenceRoutesRequestV1Schema, type SessionFollowSourceOccurrenceRoutesRequestV1,
     type SessionFollowSourceOccurrenceRoutesResponseV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
-import { withdrawUnroutedSessionFollowPendingInputsInTx } from '@/app/session/pending/pendingMessageService';
+import { retireCancelledTurnFollowPendingInputsInTx, withdrawUnroutedSessionFollowPendingInputsInTx } from '@/app/session/pending/pendingMessageService';
 import { readExactCurrentPublisherAuthorityInTx } from '@/app/session/pending/hasExactCurrentPublisherAuthorityInTx';
 import { readStalledSessionFollowRulesInTx, acknowledgeStalledSessionFollowRulesInTx } from './sessionFollowStalledRule';
 import { isSessionFollowStalledOccurrenceCurrentV1, type SessionFollowStalledOccurrenceV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceOccurrenceV1';
@@ -800,10 +800,20 @@ async function readSessionFollowCurrentAccountFactsInTx(tx: Tx, input: Readonly<
 /** Durable destination invalidation and socket hints share the commit boundary. */
 export async function invalidateSessionFollowDestinationsForSourceChangeInTx(
     tx: Tx,
-    input: Readonly<{ sourceSessionId: string; recipientsBySession?: ReadonlyMap<string, readonly string[]> }>,
+    input: Readonly<{
+        sourceSessionId: string;
+        recipientsBySession: ReadonlyMap<string, readonly string[]>;
+        startedTurn?: Readonly<{ id: string; accountId: string }>;
+    }>,
 ): Promise<void> {
-    const recipients = input.recipientsBySession ?? await resolveSessionFollowSourceChangeRecipientsInTx(tx, input);
-    await invalidateSessionFollowDestinationsInTx(tx, recipients.keys(), recipients);
+    const { sourceSessionId, recipientsBySession, startedTurn } = input;
+    await invalidateSessionFollowDestinationsInTx(tx, recipientsBySession.keys(), recipientsBySession);
+    if (startedTurn && recipientsBySession.size > 0) {
+        await retireCancelledTurnFollowPendingInputsInTx(tx, {
+            sourceSessionId, destinationSessionIds: [...recipientsBySession.keys()],
+            startedTurnId: startedTurn.id, changedByAccountId: startedTurn.accountId,
+        });
+    }
 }
 
 /** Run source changes invalidate configured receivers; their daemon reads the original owner. */

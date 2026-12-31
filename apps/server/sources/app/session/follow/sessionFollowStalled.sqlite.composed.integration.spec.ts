@@ -1,5 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import nacl from 'tweetnacl';
+import { admitAccountWritePolicy, deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { readSessionExplicitStopV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
+import { registerSessionPatchRoute } from '@/app/api/routes/session/registerSessionPatchRoute';
+import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
+import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { prepareSessionFollowGuestSourceKeyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceKeyPreparationV1';
 import { createGuestFollowPair, createSessionDataKeyCipher, openGuestFollowFixtureGrant } from './sessionFollowGuestSourceKey.testkit';
 import axios, { AxiosError } from 'axios';
@@ -73,7 +78,7 @@ describe('session → Follow WorkerUpdate acceptance', () => {
     let harness: LightSqliteHarness;
     const cleanups: (() => void | Promise<void>)[] = [];
     beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-follow-stalled-', initAuth: true,
-        env: { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_FEATURE_SESSIONS_FOLLOWING__ENABLED: 'true', HAPPIER_FEATURE_SESSIONS_CONVERSATIONS__ENABLED: 'true' } }); }, 180_000);
+        env: { HAPPIER_SQL_TELEMETRY: '1', HAPPIER_SQL_TELEMETRY_FINGERPRINTS: '1', HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_FEATURE_SESSIONS_FOLLOWING__ENABLED: 'true', HAPPIER_FEATURE_SESSIONS_CONVERSATIONS__ENABLED: 'true' } }); }, 180_000);
     afterAll(async () => { await harness?.close(); });
     afterEach(async () => {
         for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
@@ -384,7 +389,7 @@ describe('session → Follow WorkerUpdate acceptance', () => {
             return { homeId, machine };
         };
         const originals = async (usePublisherSocket = false, entry: 'receiver' | 'source' = 'receiver',
-            runnerSourceDataKey?: Uint8Array) => {
+            runnerSourceDataKey?: Uint8Array, encryption: { type: 'legacy'; secret: Uint8Array } | null = null) => {
             const { homeId, machine } = await placeDestination();
             if (entry === 'source') {
                 await db.accessKey.create({ data: { accountId: account.id, sessionId: source.id, machineId: machine.id, data: 'opaque' } });
@@ -485,6 +490,7 @@ describe('session → Follow WorkerUpdate acceptance', () => {
                     ...(original ? { followRequestId: original.requestId } : {}) });
             });
             sessionPendingRoutes(app);
+            registerSessionPatchRoute(app);
             registerSessionFollowRoutes(app);
             registerSessionFollowSourceRoutes(app);
             registerSessionListingRoutes(app);
@@ -520,6 +526,7 @@ describe('session → Follow WorkerUpdate acceptance', () => {
             const { runWithServerHttpBaseUrl } = await vi.importActual<{
                 runWithServerHttpBaseUrl: <T>(origin: string, run: () => Promise<T>) => Promise<T>;
             }>('../../../../../cli/src/api/client/serverHttpBaseUrl');
+            const credentials = { token, encryption };
             session.runSessionFollowSourceRequest = ({ request }) => runWithServerHttpBaseUrl('http://original-follow.test', request);
             // Original hydration uses the same real authenticated source reads
             // as the dispatcher. Only the HTTP carrier is adapted to Fastify.
@@ -555,7 +562,7 @@ describe('session → Follow WorkerUpdate acceptance', () => {
                         },
                     } });
             } else {
-                hydrateObservation = createSessionFollowSourceHydrator({ session, credentials: { token, encryption: null } });
+                hydrateObservation = createSessionFollowSourceHydrator({ session, credentials });
             }
             const { createSessionFollowOccurrenceDispatcher } = await vi.importActual<
                 typeof import('../../../../../cli/src/agent/runtime/session/follow/sessionFollowOccurrenceDispatcher')
@@ -571,12 +578,12 @@ describe('session → Follow WorkerUpdate acceptance', () => {
             const currentnessChannel = await createRequesterCurrentnessSocketHarness();
             cleanups.push(() => currentnessChannel.close());
             const lifetime = new AbortController();
-            const rulesCache = createAccountSessionFollowRuleCache({ accountId: account.id, credentials: { token, encryption: null },
+            const rulesCache = createAccountSessionFollowRuleCache({ accountId: account.id, credentials,
                 serverHttpBaseUrl: 'http://original-follow.test', signal: lifetime.signal,
                 isCurrent: async () => true, subscribeInvalidation: () => () => {} });
             cleanups.push(() => { lifetime.abort(); rulesCache.dispose(); });
             const dispatcher: ReturnType<typeof createSessionFollowOccurrenceDispatcher> = createSessionFollowOccurrenceDispatcher({
-                accountId: account.id, credentials: { token, encryption: null },
+                accountId: account.id, credentials,
                 serverId: homeId, serverHttpBaseUrl: 'http://original-follow.test', machineId: machine.id,
                 installationId: machine.installationId!, signal: new AbortController().signal, isCurrent: async () => true,
                 isPersonalCurrent: () => false,
@@ -739,7 +746,8 @@ describe('session → Follow WorkerUpdate acceptance', () => {
                 admissionBoundary,
                 sourceMaterialController,
                 requests, rulesCache, sourceChanged, recoveries, dispatchOccurrence: dispatcher.dispatch,
-                dispatchReceiverRange: dispatcher.dispatchReceiverRange, credentials: { token, encryption: null } };
+                dispatchReceiverRange: dispatcher.dispatchReceiverRange, credentials, presence,
+                atHome: <T>(run: () => Promise<T>) => runWithServerHttpBaseUrl('http://original-follow.test', run) };
         };
         const recordTerminalTurn = async (turnId: string, status: 'completed' | 'failed' | 'cancelled',
             anchors?: { startSeqInclusive?: number; endSeqInclusive?: number; finalAssistantMessageSeq?: number }) => {
@@ -776,6 +784,255 @@ describe('session → Follow WorkerUpdate acceptance', () => {
         return { account, authentication, hydrateOptions, hydrationReads, source, destination, observe, wake, makeReconciler, offline, acknowledgements, advanceTranscript, placeDestination,
             commitWorkerWake, ackTransport, follow, detachManager, originals, appendReply, appendReport, appendTurnInput, recordTerminalTurn, acceptedPrompts };
     }
+
+    async function stoppedFollowNotices(mode: 'plain' | 'e2ee') {
+        const f = await fixture();
+        const secret = nacl.randomBytes(32);
+        const home = await f.originals(true, 'receiver', undefined, mode === 'e2ee' ? { type: 'legacy', secret } : null);
+        const { credentials } = home;
+        const { buildSessionMetadataEnvelopeCreateFields } = await vi.importActual<
+            typeof import('../../../../../cli/src/session/metadata/buildSessionMetadataEnvelopeCreateFields')
+        >('../../../../../cli/src/session/metadata/buildSessionMetadataEnvelopeCreateFields');
+        const { createTestMetadata } = await vi.importActual<
+            typeof import('../../../../../cli/src/testkit/backends/sessionMetadata')
+        >('../../../../../cli/src/testkit/backends/sessionMetadata');
+        const { resolvePersistedConnectedServiceSwitchSessionState } = await vi.importActual<
+            typeof import('../../../../../cli/src/daemon/connectedServices/sessionAuthSwitch/persistedState')
+        >('../../../../../cli/src/daemon/connectedServices/sessionAuthSwitch/persistedState');
+        const { recordSessionStopIntent, clearSessionExplicitStopIntentAfterResume } = await vi.importActual<
+            typeof import('../../../../../cli/src/session/services/sessionExplicitStopIntent')
+        >('../../../../../cli/src/session/services/sessionExplicitStopIntent');
+        const { stageObservedExit } = await vi.importActual<
+            typeof import('../../../../../cli/src/daemon/sessions/stageObservedExit')
+        >('../../../../../cli/src/daemon/sessions/stageObservedExit');
+        const { encryptSessionPayload, sealSessionMessageContent } = await vi.importActual<
+            typeof import('../../../../../cli/src/session/transport/encryption/sessionStoredContentCodec')
+        >('../../../../../cli/src/session/transport/encryption/sessionStoredContentCodec');
+        const homeId = await getOrCreateServerIdentityId();
+        const placement = { homeId, accountId: f.account.id, machineId: home.machine.id, installationId: home.machine.installationId! };
+        const binding = (sessionId: string) => ({ accountId: f.account.id, sessionId, machineId: home.machine.id });
+        const ctx = { encryptionKey: secret, encryptionVariant: 'legacy' as const };
+        const layout = buildSessionMetadataEnvelopeCreateFields({
+            writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }),
+            credentials, accountEncryptionMode: mode,
+            ...(mode === 'plain' ? { storedContentMode: mode } : { storedContentMode: mode, ...ctx }),
+            metadata: createTestMetadata({ machineId: home.machine.id }), agentState: null,
+        });
+        const layoutData = {
+            encryptionMode: mode, metadataLayoutVersion: layout.metadataLayoutVersion,
+            metadata: layout.sharedMetadata.ciphertext, ownerMetadata: JSON.stringify(layout.ownerMetadata),
+            agentState: layout.agentState,
+        };
+        await db.account.update({ where: { id: f.account.id }, data: {
+            encryptionMode: mode,
+            ...(mode === 'e2ee' ? createSignedAccountContentBinding(
+                nacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(secret)).publicKey,
+                nacl.sign.keyPair.fromSeed(secret),
+            ) : {}),
+        } });
+        await db.session.update({ where: { id: f.destination.id }, data: layoutData });
+        await db.session.update({ where: { id: f.source.id }, data: {
+            ...layoutData, latestTurnId: null, latestTurnStatus: null,
+            runtimeMachineTarget: { ...placement, sessionId: f.source.id },
+        } });
+        if (mode === 'e2ee') {
+            await db.machine.update({ where: { id: home.machine.id }, data: {
+                metadata: encryptSessionPayload({ ctx, payload: {} }), dataEncryptionKey: null,
+            } });
+            await db.sessionMessage.updateMany({ where: { sessionId: f.source.id }, data: {
+                content: sealSessionMessageContent({ mode, ctx,
+                    payload: { role: 'user', content: { type: 'text', text: 'Investigate the source work' } } }),
+            } });
+        }
+
+        function apply(mutation: Parameters<typeof applySessionTurnMutation>[0]['mutation']) {
+            return applySessionTurnMutation({ actorUserId: f.account.id, authentication: f.authentication, mutation });
+        }
+        let observedAt = Date.now();
+        async function startPublisher(sessionId: string) {
+            const socket = createAuthenticatedFakeSocket({ id: randomUUID(),
+                nsp: { server: createSocketRoomDiscoveryHarness(async () => []) } });
+            const publisherBinding = binding(sessionId);
+            const registered = await home.presence.registerPublisher({ socket, binding: publisherBinding,
+                completeActivitySnapshot: { state: 'idle', activeCount: 0 } });
+            if (registered.status !== 'registered') throw new Error(`Fixture publisher registration failed: ${registered.reason}`);
+            cleanups.push(() => home.presence.forgetDisconnectedPublisher({ socket }));
+            sessionUpdateHandler(f.account.id, socket as never, { connectionType: 'session-scoped',
+                socket, userId: f.account.id, sessionId } as never, { presence: home.presence, binding: publisherBinding });
+            return async (action: 'begin' | 'complete', turnId: string) => {
+                let response: unknown;
+                await getSocketHandler(socket, 'session-turn-mutation')({
+                    v: 1, action, sessionId, turnId, mutationId: randomUUID(), observedAt: ++observedAt,
+                }, (value: unknown) => { response = value; });
+                expect(response).toMatchObject({ result: 'success', applied: true });
+            };
+        }
+        async function addWorker(manager: boolean) {
+            const worker = await db.session.create({ data: {
+                ...layoutData, accountId: f.account.id, tag: randomUUID(),
+            } });
+            await db.session.update({ where: { id: worker.id }, data: {
+                runtimeMachineTarget: { ...placement, sessionId: worker.id },
+            } });
+            if (manager) {
+                expect(await setSessionManager({
+                    accountId: f.account.id, sessionId: worker.id, managerSessionId: f.destination.id,
+                    expectedManagerSessionId: null, authentication: f.authentication,
+                })).toMatchObject({ ok: true });
+                await db.sessionFollowEdge.update({ where: { managerSourceSessionId: worker.id },
+                    data: { policyJson: serializeFollowPolicyV1({ preset: 'everything' }) } });
+            }
+            return worker.id;
+        }
+        async function publish(sessionId: string) {
+            await db.accessKey.create({ data: { ...binding(sessionId), data: 'opaque' } });
+            return startPublisher(sessionId);
+        }
+        async function addFollower() {
+            const id = await addWorker(false);
+            expect(await setSessionFollowSource({
+                accountId: f.account.id, sourceSessionId: f.source.id, destinationSessionId: id,
+                policy: { preset: 'everything' }, authentication: f.authentication,
+            })).toMatchObject({ ok: true });
+            await publish(id);
+            return id;
+        }
+        async function readSession(sessionId: string) {
+            const state = await home.atHome(() => resolvePersistedConnectedServiceSwitchSessionState({
+                token: credentials.token, credentials, sessionId,
+            }));
+            if (!state.rawSession || !state.metadata) throw new Error('Expected the Home Session and opened owner metadata');
+            return { rawSession: state.rawSession, metadata: state.metadata };
+        }
+        async function stop(sessionId: string) {
+            const { rawSession } = await readSession(sessionId);
+            await home.atHome(() => recordSessionStopIntent({ credentials, rawSession, sessionId, stopIntent: 'explicit_stop' }));
+            const capture = await home.presence.captureExplicitMachineStop({ binding: binding(sessionId) });
+            if (capture.status !== 'captured') throw new Error(`Stop capture failed: ${capture.status}`);
+            expect(await home.presence.finalizeExplicitMachineStop({ target: capture.target })).toMatchObject({ status: 'closed' });
+        }
+        async function goOn(sessionId: string) {
+            const { metadata } = await readSession(sessionId);
+            expect(readSessionExplicitStopV1FromMetadata(metadata)).toMatchObject({ cause: 'explicit_stop' });
+            const mutate = await startPublisher(sessionId);
+            await home.atHome(() => clearSessionExplicitStopIntentAfterResume({ credentials, sessionId, metadata }));
+            expect(readSessionExplicitStopV1FromMetadata((await readSession(sessionId)).metadata)).toBeNull();
+            return mutate;
+        }
+        async function dispatch(destinationSessionId: string, sourceSessionId: string) {
+            const { observations } = await inTx(tx => observePendingSessionFollowForDestinationInTx(tx, {
+                principal: { kind: 'destination_runtime', destinationRuntimeAccountId: f.account.id,
+                    authentication: f.authentication }, destinationSessionId, includeManager: true,
+            }));
+            await home.dispatchReceiverRange({ destinationSessionId, sourceSessionId,
+                observations: observations.filter(row => 'sourceSessionId' in row && row.sourceSessionId === sourceSessionId) });
+        }
+        async function fail(sessionId: string, turnId: string) {
+            await stageObservedExit({
+                trackedSession: { pid: 2835242, happySessionId: sessionId, activeTurnId: turnId },
+                hostLost: true, observedAt: ++observedAt,
+                enqueueExactTurnEnd: async mutation => {
+                    await expect(apply(mutation)).resolves.toMatchObject({ ok: true, didApply: true });
+                },
+                releaseMarkerEvidence: async () => {},
+            });
+        }
+        const queued = async (sessionId: string) => (await db.sessionPendingMessage.findMany({
+            where: { sessionId, status: 'queued' },
+        })).filter(row => row.deliveryState !== 'delivering').map(row => ({
+            localId: row.localId, original: readStoredSessionInputAdmissionReceipt(row.inputAdmissionReceipt)?.followDeliveryV1?.original,
+        }));
+        return { f, home, addFollower, addWorker, dispatch, fail, goOn, publish, queued, stop };
+    }
+
+    it.each(['plain', 'e2ee'] as const)('retires only the resumed worker’s waiting Stop notice on Go on (%s)', async mode => {
+        const { f, home, addFollower, addWorker, dispatch, fail, goOn, publish, queued, stop } = await stoppedFollowNotices(mode);
+        const source = f.source.id;
+        const lead = f.destination.id;
+        const stopped = await addWorker(true);
+        const failed = await addWorker(true);
+        const finished = await addWorker(true);
+        const waitingFollower = await addFollower();
+        const takingFollower = await addFollower();
+        const [startSource, startStopped, startFailed, startFinished] = await Promise.all(
+            [source, stopped, failed, finished].map(publish));
+        await stop(lead);
+        await startFinished!('begin', 'finished-turn');
+        await startFinished!('complete', 'finished-turn');
+        await dispatch(lead, finished);
+        await startFailed!('begin', 'failed-turn');
+        await fail(failed, 'failed-turn');
+        await dispatch(lead, failed);
+        await startSource!('begin', 'source-failed');
+        await fail(source, 'source-failed');
+        await dispatch(lead, source);
+        await startSource!('begin', 'source-completed');
+        await startSource!('complete', 'source-completed');
+        await dispatch(lead, source);
+        await startStopped!('begin', 'still-stopped');
+        await stop(stopped);
+        await dispatch(lead, stopped);
+        await startSource!('begin', 'stopped-turn');
+        await stop(source);
+        for (const destination of [lead, waitingFollower, takingFollower]) await dispatch(destination, source);
+
+        const cancelled = { sourceSessionId: source, sourceTurn: { id: 'stopped-turn', status: 'cancelled' } };
+        const kept = [
+            { sourceSessionId: finished, sourceTurn: { id: 'finished-turn', status: 'completed' } },
+            { sourceSessionId: failed, sourceTurn: { id: 'failed-turn', status: 'failed' } },
+            { sourceSessionId: source, sourceTurn: { id: 'source-failed', status: 'failed' } },
+            { sourceSessionId: source, sourceTurn: { id: 'source-completed', status: 'completed' } },
+            { sourceSessionId: stopped, sourceTurn: { id: 'still-stopped', status: 'cancelled' } },
+        ];
+        expect((await queued(lead)).map(row => row.original), JSON.stringify(home.requests))
+            .toEqual(expect.arrayContaining([...kept, cancelled]));
+        expect(await queued(waitingFollower)).toEqual([{ localId: expect.any(String), original: cancelled }]);
+        const [taking] = await queued(takingFollower);
+        expect(taking?.original).toEqual(cancelled);
+        const follower = await db.session.findUniqueOrThrow({ where: { id: takingFollower } });
+        expect(await materializeNextPendingMessage({ actorUserId: f.account.id, sessionId: takingFollower,
+            publisherAuthority: { accountId: f.account.id, sessionId: takingFollower,
+                machineId: home.machine.id, committedFence: follower.lastActiveAt },
+            deliveryState: 'provider', deliveryTiming: 'after_foreground_ready', foregroundState: 'ready',
+        })).toMatchObject({ ok: true, didMaterialize: true, message: { localId: taking!.localId } });
+        const claimKey = { sessionId_localId: { sessionId: takingFollower, localId: taking!.localId } };
+        const claimed = await db.sessionPendingMessage.findUniqueOrThrow({ where: claimKey });
+        const before = await db.session.findUniqueOrThrow({ where: { id: lead }, select: { pendingCount: true } });
+
+        const resumed = await goOn(source);
+        expect((await queued(lead)).map(row => row.original)).toContainEqual(cancelled);
+        await resumed('begin', 'resumed-turn');
+
+        expect(await db.sessionPendingMessage.findUniqueOrThrow({ where: claimKey })).toEqual(claimed);
+        const remaining = (await queued(lead)).map(row => row.original);
+        expect(remaining).toEqual(expect.arrayContaining(kept));
+        expect(remaining).not.toContainEqual(cancelled);
+        expect(await queued(waitingFollower)).toEqual([]);
+        expect(await db.session.findUniqueOrThrow({ where: { id: lead }, select: { pendingCount: true } }))
+            .toEqual({ pendingCount: before.pendingCount - 1 });
+    });
+
+    it.each([0, 1, 8])('counts new-turn SQL with %i Follow receivers', async count => {
+        const { f, addFollower, dispatch, goOn, publish, queued, stop } = await stoppedFollowNotices('plain');
+        const source = f.source.id;
+        await f.detachManager();
+        const followers = [];
+        for (let i = 0; i < count; i++) followers.push(await addFollower());
+        const mutate = await publish(source);
+        await mutate('begin', 'stopped-turn');
+        await stop(source);
+        for (const follower of followers) {
+            await dispatch(follower, source);
+            expect(await queued(follower)).toHaveLength(1);
+        }
+        const resumed = await goOn(source);
+        const { summary } = await captureSqlTelemetry(() => resumed('begin', 'resumed-turn'));
+        if (!summary?.sqlFingerprints?.length) throw new Error('Expected SQL fingerprints from Home');
+        const statements = summary.sqlFingerprints.reduce((total, row) => total + row.count, 0);
+        const reads = summary.sqlFingerprints.reduce((total, row) =>
+            total + (['SELECT', 'WITH'].includes(row.verb.toUpperCase()) ? row.count : 0), 0);
+        console.info(`Follow turn start, ${count} receivers: ${statements} SQL statements, ${reads} reads`);
+    });
 
     it.each([
         { disposition: 'answer', priorNotice: false, advanceCarrier: false, muted: false, move: 'live' },

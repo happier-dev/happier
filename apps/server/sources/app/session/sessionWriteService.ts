@@ -4541,6 +4541,9 @@ async function applySessionTurnMutationWithOwnerAccessInTx(params: {
                 recipientAccountIds: access.recipientAccountIds,
                 publication,
                 hint: params.turnMutation.action === "touch_active" ? {} : { latestTurnStatusObservedAt: statusObservedAtMs },
+                ...(shouldMaterialize && lifecycleEvent === "parentTurnStarted"
+                    ? { startedTurn: { id: targetTurnId, accountId: params.actorUserId } }
+                    : {}),
                 usageAccountingChanged: false,
                 // Turn rows and the latest-status projection: no transcript seq, metadata or archive change.
                 memoryInputsChanged: false,

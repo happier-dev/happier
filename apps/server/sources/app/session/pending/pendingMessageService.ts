@@ -3616,39 +3616,41 @@ async function rejectQueuedPendingInputInTx(params: Readonly<{
     });
 }
 
-/** Settle pre-dispatch custody after removal of a Session follower edge. */
-export async function withdrawUnroutedSessionFollowPendingInputsInTx(tx: Tx, input: Readonly<{
-    destinationSessionId: string;
-    destinationAccountId: string;
+type QueuedSessionFollowReceipt = NonNullable<ReturnType<typeof readStoredSessionInputAdmissionReceipt>>;
+type QueuedSessionFollowOriginal = NonNullable<QueuedSessionFollowReceipt['followDeliveryV1']>['original'];
+
+async function retireQueuedSessionFollowInputsInTx(tx: Tx, input: Readonly<{
+    destinationSessionIds: readonly string[];
     sourceSessionId: string;
     changedByAccountId: string;
+    shouldRetire: (candidate: Readonly<{
+        localId: string;
+        original: QueuedSessionFollowOriginal;
+        receipt: QueuedSessionFollowReceipt;
+    }>) => boolean | Promise<boolean>;
 }>) {
-    const sessionId = input.destinationSessionId;
-    const queued = await tx.sessionPendingMessage.findMany({
-        where: { sessionId, status: 'queued', AND: ordinaryPendingMessageWhere(), inputAdmissionReceipt: { not: getActivePrismaRuntime().DbNull } },
-        select: { localId: true, targetExecutionRunId: true, status: true, deliveryState: true, deliveryBlockedReason: true,
-            discardedReason: true, content: true, requestedAction: true, inputAdmissionReceipt: true, requestEqualityEvidenceV1: true },
-    });
-    let latestChange: Awaited<ReturnType<typeof rejectQueuedPendingInputInTx>> = null;
-    for (const row of queued) {
-        const receipt = readStoredSessionInputAdmissionReceipt(row.inputAdmissionReceipt);
-        const original = receipt?.followDeliveryV1?.original;
-        if (!original || !('sourceSessionId' in original) || original.sourceSessionId !== input.sourceSessionId
-            || !receipt?.followRelations?.some(relation => relation.relation === 'follower')
-            || isOrdinaryPendingMutationFenced(row)) continue;
-        const custody = await readAdmittedSessionFollowInputInTx(tx, {
-            accountId: input.destinationAccountId, destinationSessionId: sessionId, localInputId: row.localId,
-            sourceSessionId: input.sourceSessionId,
-            authority: { kind: 'account', authentication: backgroundDeliveryAuthentication() },
+    const latestChanges = new Map<string, NonNullable<Awaited<ReturnType<typeof rejectQueuedPendingInputInTx>>>>();
+    for (const chunk of portableQueryChunks({ values: input.destinationSessionIds, bindingsPerValue: 1, fixedBindings: 3 })) {
+        const queued = await tx.sessionPendingMessage.findMany({
+            where: { sessionId: { in: [...chunk] }, status: 'queued', AND: ordinaryPendingMessageWhere(),
+                inputAdmissionReceipt: { not: getActivePrismaRuntime().DbNull } },
+            select: { sessionId: true, localId: true, targetExecutionRunId: true, status: true, deliveryState: true,
+                deliveryBlockedReason: true, discardedReason: true, content: true, requestedAction: true,
+                inputAdmissionReceipt: true, requestEqualityEvidenceV1: true },
         });
-        if (custody?.effectiveDelivery) continue;
-        const change = await rejectQueuedPendingInputInTx({
-            tx, sessionId, localId: row.localId, existing: row, code: 'session_input_cancelled',
-        });
-        if (change) latestChange = change;
+        for (const row of queued) {
+            if (isOrdinaryPendingMutationFenced(row)) continue;
+            const receipt = readStoredSessionInputAdmissionReceipt(row.inputAdmissionReceipt);
+            const original = receipt?.followDeliveryV1?.original;
+            if (!receipt || !original || !('sourceSessionId' in original) || original.sourceSessionId !== input.sourceSessionId
+                || !await input.shouldRetire({ localId: row.localId, original, receipt })) continue;
+            const change = await rejectQueuedPendingInputInTx({
+                tx, sessionId: row.sessionId, localId: row.localId, existing: row, code: 'session_input_cancelled',
+            });
+            if (change) latestChanges.set(row.sessionId, change);
+        }
     }
-    if (latestChange) {
-        const state = latestChange;
+    for (const [sessionId, state] of latestChanges) {
         afterTx(tx, () => {
             void emitPendingChanged({
                 sessionId, changedByAccountId: input.changedByAccountId, pendingCount: state.pendingCount,
@@ -3660,6 +3662,43 @@ export async function withdrawUnroutedSessionFollowPendingInputsInTx(tx: Tx, inp
             });
         });
     }
+}
+
+/** Settle pre-dispatch custody after removal of a Session follower edge. */
+export async function withdrawUnroutedSessionFollowPendingInputsInTx(tx: Tx, input: Readonly<{
+    destinationSessionId: string;
+    destinationAccountId: string;
+    sourceSessionId: string;
+    changedByAccountId: string;
+}>) {
+    await retireQueuedSessionFollowInputsInTx(tx, {
+        destinationSessionIds: [input.destinationSessionId],
+        sourceSessionId: input.sourceSessionId,
+        changedByAccountId: input.changedByAccountId,
+        shouldRetire: async ({ localId, receipt }) => {
+            if (!receipt.followRelations?.some(relation => relation.relation === 'follower')) return false;
+            const custody = await readAdmittedSessionFollowInputInTx(tx, {
+                accountId: input.destinationAccountId, destinationSessionId: input.destinationSessionId, localInputId: localId,
+                sourceSessionId: input.sourceSessionId,
+                authority: { kind: 'account', authentication: backgroundDeliveryAuthentication() },
+            });
+            return !custody?.effectiveDelivery;
+        },
+    });
+}
+
+/** The admitted receipt identifies a cancelled turn without opening Session content. */
+export async function retireCancelledTurnFollowPendingInputsInTx(tx: Tx, input: Readonly<{
+    destinationSessionIds: readonly string[];
+    sourceSessionId: string;
+    startedTurnId: string;
+    changedByAccountId: string;
+}>): Promise<void> {
+    await retireQueuedSessionFollowInputsInTx(tx, {
+        ...input,
+        shouldRetire: ({ original }) => 'sourceTurn' in original && original.sourceTurn.status === 'cancelled'
+            && original.sourceTurn.id !== input.startedTurnId,
+    });
 }
 
 /** Retires the exact deterministic queued Session input owned by one Automation Run. */

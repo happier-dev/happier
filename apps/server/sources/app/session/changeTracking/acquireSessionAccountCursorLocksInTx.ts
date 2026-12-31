@@ -32,9 +32,10 @@ export type SessionAccountCursorLockOptions = Readonly<{
    * Pure census only: the write's one census repeats this read on replay. */
   readAdditionalAccountIdsInTx?: (tx: Tx) => Promise<readonly string[]>;
   /** The caller adds no audience of its own, so this attempt's held admission of the
-   * exact scope is enough; a grant committing later reaches the next write. A missing or
-   * different scope still runs the full census and fence. */
-  reuseHeldAudience?: boolean;
+   * exact scope is enough; a grant committing later reaches the next write. A caller
+   * writing only a Session projection can also reuse that Session's held projection
+   * scope. A missing scope still runs the full census and fence. */
+  reuseHeldAudience?: boolean | 'projection';
 }>;
 
 interface HeldSessionAudience {
@@ -938,7 +939,7 @@ export async function acquireSessionAccountCursorLocksInTx(
 ): Promise<readonly string[]> {
   if (!sessionAccountCursorLocksHoldSessionRows()) return [];
   if (
-    options?.reuseHeldAudience === true &&
+    options?.reuseHeldAudience &&
     sessionIds.length === 1 &&
     additionalAccountIds.length === 0 &&
     !options.publicationOnlyAccountIds?.length &&
@@ -953,11 +954,10 @@ export async function acquireSessionAccountCursorLocksInTx(
     if (scopes !== undefined) {
       for (let i = 0; i < scopes.length; i += 1) {
         const scope = scopes[i]!;
-        if (
-          scope.sessionIds.length === 1 &&
-          scope.sessionIds[0] === singleSessionId &&
-          admissionStrength[scope.intent] >= minStrength
-        ) {
+        const coversSession = options.reuseHeldAudience === 'projection'
+          ? scope.projectionSessionIds.has(singleSessionId)
+          : scope.sessionIds.length === 1 && scope.sessionIds[0] === singleSessionId;
+        if (coversSession && admissionStrength[scope.intent] >= minStrength) {
           return [...scope.accountIds];
         }
       }

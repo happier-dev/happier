@@ -605,7 +605,7 @@ export async function reconcilePendingActivationAuthorizationForRemovedRequestIn
     sessionId: string;
     requestId: string;
 }>): Promise<boolean> {
-    await acquireSessionAccountCursorLocksInTx(params.tx, [params.sessionId]);
+    await acquireSessionAccountCursorLocksInTx(params.tx, [params.sessionId], [], { reuseHeldAudience: 'projection' });
     const session = await params.tx.session.findUniqueOrThrow({
         where: { id: params.sessionId },
         select: withSessionContentSelect(AUTHORIZATION_SELECT),
