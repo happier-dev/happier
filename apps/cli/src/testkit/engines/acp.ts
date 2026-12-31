@@ -80,6 +80,7 @@ type AcpWire = Readonly<{
   configured?: true;
   recordLaunchArguments?: true;
   kimiVersion?: string;
+  agentVersion?: string;
   closeSession?: true;
   recordLaunchEnvironmentKeys?: readonly string[];
   recordPrompt?: (env: Readonly<Record<string, string | undefined>>, mode: string | undefined, text: string) => AcpPromptRecording;
@@ -310,6 +311,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
             supportsFormElicitation = params.clientCapabilities?.elicitation?.form != null;
             write(socket, { id, result: { protocolVersion: 1,
               ...(wire.journal === 'kimi' ? { agentInfo: { name: 'kimi', version: wire.kimiVersion ?? '2.4.1' } } : {}),
+              ...(wire.agentVersion ? { agentInfo: { name: agentId, version: wire.agentVersion } } : {}),
               agentCapabilities: { loadSession: true,
                 ...(wire.closeSession && { sessionCapabilities: { close: {} } }),
                 ...(wire.steering === 'kiro' ? { _meta: { kiro: { extensionMethods: ['_session/steer'] } } } : {}),
@@ -785,10 +787,12 @@ export const withKiroEngine = acpEngine('kiro', createKiroAgentRuntime, { steeri
 export const withAuggieEngine = acpEngine('auggie', createAuggieAgentRuntime);
 export const withCodeBuddyEngine = acpEngine('codebuddy', createCodeBuddyAgentRuntime);
 export const withFxEngine = acpEngine('fx', createFxAgentRuntime, { steering: 'fx' });
-export const withAntigravityEngine = acpEngine('antigravity', createAntigravityAgentRuntime, { effortOption: 'thought_level', steering: 'prompt' });
+const antigravityVersion = '1.5.30';
+const antigravityWire = { agentVersion: antigravityVersion, effortOption: 'thought_level', steering: 'prompt' } satisfies AcpWire;
+export const withAntigravityEngine = acpEngine('antigravity', createAntigravityAgentRuntime, antigravityWire);
 export const withRecordedAntigravityModelEngine = (recordedModelCatalog: AcpModelCatalog) =>
-  acpEngine('antigravity', createAntigravityAgentRuntime, { effortOption: 'thought_level', recordedModelCatalog });
-export const withQuietAntigravityEngine = acpEngine('antigravity', createAntigravityAgentRuntime, { effortOption: 'thought_level', steering: 'prompt', quietStart: true });
+  acpEngine('antigravity', createAntigravityAgentRuntime, { agentVersion: antigravityVersion, effortOption: 'thought_level', recordedModelCatalog });
+export const withQuietAntigravityEngine = acpEngine('antigravity', createAntigravityAgentRuntime, { ...antigravityWire, quietStart: true });
 export const withCustomAcpEngine = acpEngine('custom-acp', createCustomAcpAgentRuntime, { configured: true });
 export const withCustomAcpModeOptionEngine = acpEngine('custom-acp', createCustomAcpAgentRuntime, {
   configured: true, modes: ['auto', 'plan', 'default', 'auto-edit', 'yolo'], modeConfigOption: true,
@@ -805,7 +809,7 @@ export const withDevinEngine = acpEngine('devin', createHostDeclarativeAcpAgentR
 ), { models: 'suffix', effortOption: 'reasoning_effort' });
 
 export const withAntigravityProfileEngine = acpEngine('antigravity', createAntigravityAgentRuntime, {
-  effortOption: 'thought_level', steering: 'prompt', recordLaunchArguments: true,
+  ...antigravityWire, recordLaunchArguments: true,
 });
 
 export const withSystemCodexAcpEngine = acpEngine('codex', createCodexAgentRuntime, {
