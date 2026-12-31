@@ -3,12 +3,14 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
+import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { HAPPIER_APP_STORE_URL, HAPPIER_DESKTOP_DOWNLOAD_URL, HAPPIER_GOOGLE_PLAY_URL } from '@/constants/downloadUrls';
 
 installApprovalCommonModuleMocks({ text: async () => vi.importActual<typeof import('@/text')>('@/text') });
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
+const { Modal } = await import('@/modal');
+const { t } = await import('@/text');
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 const { storage } = await import('@/sync/domains/state/storage');
 const { HomePairingPanel } = await import('./HomePairingPanel');
@@ -25,6 +27,8 @@ it('admits explicit desktop and store listing presses before opening a platform 
     const { Linking } = await import('react-native');
     const nativeOpen = vi.spyOn(Linking, 'openURL').mockResolvedValue(undefined);
     const opened = vi.fn();
+    const alert = vi.mocked(Modal.alert);
+    alert.mockClear();
     vi.stubGlobal('open', opened);
     storage.setState(state => ({ settings: { ...state.settings, actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1,
         actions: { 'links.openExternal': { enabled: false } } }) } }));
@@ -36,7 +40,12 @@ it('admits explicit desktop and store listing presses before opening a platform 
     const controls = ['computer-desktop-download', 'phone-app-store', 'phone-google-play', 'onboarding-download-desktop'];
     try {
         for (const id of controls) await screen.pressByTestIdAsync(id);
-        await flushHookEffects();
+        await vi.waitFor(() => {
+            expect(alert).toHaveBeenCalledTimes(controls.length);
+            expect(alert).toHaveBeenLastCalledWith(
+                expect.any(String), t('actionConfirmations.turnedOffMessage'), expect.any(Array),
+            );
+        });
         expect(nativeOpen).not.toHaveBeenCalled();
         expect(opened).not.toHaveBeenCalled();
 
