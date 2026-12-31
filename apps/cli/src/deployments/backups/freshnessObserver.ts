@@ -9,20 +9,22 @@ import { publishBackupFreshnessNotices } from './freshness';
 
 /** Called by existing Automation assignment/change/reconnect wakes, never by a timer. */
 export function createBackupFreshnessObserver(
-    host: BackupNoticeHost & Readonly<{ onBackupTargetsObserved?: (hasBackupTargets: boolean) => void }>,
+    host: BackupNoticeHost & Readonly<{
+        homeServerIdentityId?: string;
+        onBackupTargetsObserved?: (hasBackupTargets: boolean) => void;
+    }>,
     executor: Pick<ReturnType<typeof createCliActionExecutorFromCredentials>, 'execute'>,
 ) {
     return async (automationId: string): Promise<void> => {
+        const homeId = host.homeServerIdentityId ?? host.serverId;
         const context = { surface: 'cli' as const, authority: 'account_automation' as const,
-            serverId: host.serverId, signal: host.signal };
+            serverId: host.serverId, serverIdentityId: host.homeServerIdentityId, signal: host.signal };
         const listed = await executor.execute('workflow.trigger.list', { backupFreshness: { automationId } }, context);
         if (!listed.ok) throw createActionExecuteFailureError({ ok: false, errorCode: listed.errorCode, error: listed.errorCode });
         const observation = WorkflowTriggerListResultV1Schema.parse(listed.result);
-        const hasBackupTargets = (observation.backupEnvironments ?? []).some(target => target.serverId === host.serverId);
-        host.onBackupTargetsObserved?.(hasBackupTargets);
-        await publishBackupFreshnessNotices({ ...host, async readEnvironment({ environmentId }) {
+        await publishBackupFreshnessNotices({ ...host, serverId: homeId, async readEnvironment({ environmentId }) {
             const result = await executor.execute(DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1,
-                { serverId: host.serverId, environmentId, includeBackupTarget: true }, context);
+                { serverId: homeId, environmentId, includeBackupTarget: true }, context);
             if (!result.ok) throw createActionExecuteFailureError({ ok: false, errorCode: result.errorCode, error: result.errorCode });
             const current = DeploymentEnvironmentGetResultV1Schema.parse(result.result);
             if (!current.ok) throw createActionExecuteFailureError({ ok: false, errorCode: current.error, error: current.error });

@@ -291,7 +291,11 @@ export function startAutomationWorker(params: {
     installedAccountActionSignal: workerCancellation.signal,
   });
   let maxActiveRunsPerMachine = DEFAULT_AUTOMATION_V3_MAX_ACTIVE_RUNS_PER_MACHINE;
-  const freshnessHome = { serverId: configuration.activeServerId, serverHttpBaseUrl: resolveServerHttpBaseUrl() };
+  const freshnessHome = {
+    serverId: configuration.activeServerId,
+    homeServerIdentityId: params.requesterHomeServerIdentityId,
+    serverHttpBaseUrl: resolveServerHttpBaseUrl(),
+  };
   const freshnessAccountScope = resolveAccountSettingsScopeKey(params.credentials);
   const backupFreshnessAutomationIds = new Set<string>();
   const knownFreshnessRecipeVersions = new Map<string, 2 | null | undefined>();
