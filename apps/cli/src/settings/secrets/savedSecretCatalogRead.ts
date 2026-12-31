@@ -90,6 +90,22 @@ function isHealthySavedSecretResourceMaterialV1(
   return 'resourceId' in row;
 }
 
+/** The catalog of the Account signed in here, held to the lifetime it is read in. */
+function readActiveSavedSecretCatalogOwner(
+  credentials: Parameters<typeof resolveAccountSettingsScopeKey>[0],
+): Pick<SavedSecretOperationContextV1, 'readSnapshot' | 'commitCatalog' | 'withdrawCatalog'> {
+  const scopeKey = getActiveAccountSettingsSnapshot()?.scopeKey;
+  if (!scopeKey || scopeKey !== resolveAccountSettingsScopeKey(credentials)) {
+    throw new Error('saved_secret_account_snapshot_unavailable');
+  }
+  const lifetimeToken = getActiveAccountSettingsSnapshotLifetimeToken();
+  return {
+    readSnapshot: getActiveAccountSettingsSnapshot,
+    commitCatalog: catalog => commitActiveSavedSecretCatalog({ scopeKey, lifetimeToken, ...catalog }),
+    withdrawCatalog: () => withdrawActiveSavedSecretCatalog({ scopeKey, lifetimeToken }),
+  };
+}
+
 /** Hydrates through the admitted Account publication owner, active or invocation-local. */
 export async function hydrateSavedSecretCatalog(input: Readonly<{
   token: string;
@@ -108,20 +124,16 @@ export async function hydrateSavedSecretCatalog(input: Readonly<{
   if (context && (context.credentials.token !== input.token || !await context.isCurrent(input.signal))) {
     throw new Error('saved_secret_account_lifetime_changed');
   }
-  const snapshot = context ? context.readSnapshot() : getActiveAccountSettingsSnapshot();
-  if (!snapshot || (!context && snapshot.scopeKey !== resolveAccountSettingsScopeKey(
+  const catalogOwner = context ?? readActiveSavedSecretCatalogOwner(
     input.credentials?.token === input.token ? input.credentials : { token: input.token },
-  ))) {
-    throw new Error('saved_secret_account_snapshot_unavailable');
-  }
-  const { scopeKey } = snapshot;
-  const lifetimeToken = context ? null : getActiveAccountSettingsSnapshotLifetimeToken();
+  );
+  if (!catalogOwner.readSnapshot()) throw new Error('saved_secret_account_snapshot_unavailable');
   const selected = input.resourceIds;
   const ownerRepair = input.ownerRepair;
   // Keep retained rows in place so an unchanged exact read does not wake catalog consumers.
   const withUnselectedRows = (resources: readonly SavedSecretCatalogResourceInputV1[]) => {
     if (!selected) return resources;
-    const previous = (context ? context.readSnapshot() : getActiveAccountSettingsSnapshot())?.savedSecretResources ?? [];
+    const previous = catalogOwner.readSnapshot()?.savedSecretResources ?? [];
     const merged = new Map(previous.map(resource => [resource.resourceId, resource]));
     const retiredIds = new Set(selected);
     for (const resource of resources) {
@@ -134,9 +146,7 @@ export async function hydrateSavedSecretCatalog(input: Readonly<{
   // Rows merge at the commit itself, so a sibling read that settled meanwhile keeps its rows.
   const commitResources = async (resources: readonly SavedSecretCatalogResourceInputV1[]) => {
     if (input.signal?.aborted || (context && !await context.isCurrent(input.signal))) return false;
-    const catalog = { resources: withUnselectedRows(resources), state: 'ready' as const };
-    return context ? context.commitCatalog(catalog)
-      : commitActiveSavedSecretCatalog({ scopeKey, lifetimeToken: lifetimeToken!, ...catalog });
+    return catalogOwner.commitCatalog({ resources: withUnselectedRows(resources), state: 'ready' });
   };
   // The Home's resource owner authorizes personal and granted material.
   // Teams availability controls Team audiences, not private resource access.
@@ -291,15 +301,12 @@ export async function hydrateSavedSecretCatalog(input: Readonly<{
       throw new Error('saved_secret_account_lifetime_changed');
     }
     settled = true;
-    const committed = (context ? context.readSnapshot() : getActiveAccountSettingsSnapshot())?.savedSecretResources ?? [];
+    const committed = catalogOwner.readSnapshot()?.savedSecretResources ?? [];
     return Object.freeze({ resources: Object.freeze([...committed]), state: 'ready' });
   } catch (error) {
     // Only the Home's own refusal says this Account may no longer read its keys. A read that got no
     // usable answer (network, timeout, restarting Home, cancelled) fails here and changes nothing.
-    if (refusedByHome) {
-      if (context) context.withdrawCatalog();
-      else withdrawActiveSavedSecretCatalog({ scopeKey, lifetimeToken: lifetimeToken! });
-    }
+    if (refusedByHome) catalogOwner.withdrawCatalog();
     throw error;
   } finally {
     if (!settled) for (const resource of resources) resource.resourceDataKey?.fill(0);
