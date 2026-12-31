@@ -223,14 +223,13 @@ test('stack daemon start in direct mode launches the checkout CLI instead of a s
   assert.equal(context.cliLaunchSpec.entrypoint, join(fixture.root, 'apps/cli/src/index.ts'));
   assert.equal(context.sourceRuntimeLaunchUpdate.launch.entrypoint, join(fixture.root, 'apps/cli/src/index.ts'));
   const loadedFiles = context.cliLaunchSpec.env.HAPPIER_SOURCE_RUNTIME_LOADED_FILES;
-  assert.ok(loadedFiles, 'a direct Stack computer must record the files it loads for seat refresh');
+  assert.ok(loadedFiles, 'a direct Stack computer must record the files it loads');
   assert.equal(loadedFiles, context.sourceRuntimeLaunchUpdate.launch.loadedSource.path);
 });
 
 test('direct daemon launch publishes screens, admits screen-only refreshes and survives a broken screen', async t => {
   const { renderIndexedBundledDeclaration } = await import(
     '../../../../cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs');
-  const { computerReloadFilter } = await import('../../qa/app-seat-computers.mjs');
   const fixture = await createCheckout(t, 'hstack-direct-daemon-screens-');
   const write = async (path, content) => {
     await mkdir(fixture.path(path, '..'), { recursive: true });
@@ -274,13 +273,16 @@ test('direct daemon launch publishes screens, admits screen-only refreshes and s
   const start = () => resolveStackRuntimeLaunchContext({ env, purpose: 'daemon-start' });
   const first = await start();
   assert.match(await readFile(fixture.path(output), 'utf8'), /screen-first/);
-  const loaded = first.sourceRuntimeLaunchUpdate.launch.loadedSource.path;
+  const { launch } = first.sourceRuntimeLaunchUpdate;
+  const loaded = launch.loadedSource.path;
   await writeFile(loaded, fixture.path('apps/cli/src/index.ts') + '\n');
   const stackBaseDir = fixture.path('stacks', 'direct-screens');
-  for (const changed of [current, neighbor]) {
-    assert.equal((await computerReloadFilter({ repoDir: fixture.root, stackBaseDir, changed: [changed] }))?.(), true, changed);
+  const reaches = changed => directSourceEditsReach(launch, async () => [fixture.path(changed)], fixture.root);
+  for (const changed of [current, neighbor, 'apps/cli/native/processcustody/main.go',
+    'packages/iroh-native/rust/happier-session-holder/src/main.rs']) {
+    assert.equal(await reaches(changed), true, changed);
   }
-  assert.equal(await computerReloadFilter({ repoDir: fixture.root, stackBaseDir, changed: ['docs/testing.md'] }), null);
+  assert.equal(await reaches('apps/server/sources/main.light.ts'), false);
 
   const inventory = fixture.path('.project/tmp/source-cli-plugin-ui/inventory.js');
   const firstInode = (await stat(fixture.path(output))).ino;

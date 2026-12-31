@@ -4,7 +4,6 @@ set -euo pipefail
 
 fail() { printf '%s\n' "$*" >&2; exit 1; }
 seat_slice=happier-qa.slice
-seat_refresh_ref=refs/worktree/happier-last-successful-refresh
 
 seat_unit() {
   local role=metro
@@ -535,24 +534,29 @@ launch() {
 
   flock 8
   [[ ! -e "$seat/stopped" ]] || fail "Seat $label was stopped"
-  git -C "$checkout" update-ref "$seat_refresh_ref" "$revision"
   printf '%s %s %s\n' "$home_url" "$app_url" "$peer_origin" > "$seat/urls"
   printf '%s\n%s\n%s\n' "$url" "$backend" "$warning"
   if [[ $mode == both ]]; then printf '%s\n%s\n%s\n' "$app_url" "$app_backend" "$public_url"; fi
 }
 
+step() { printf 'Refresh: %s after %ss\n' "$1" "$SECONDS" >&2; }
+
 # Move a seat to another revision. Its checkout moves in place, then its running
 # Stack takes the change: it restarts the Home and installs dependencies only when
 # that revision changed them. Metro follows its files. A seat whose service is
 # down, or whose launch predates this, starts again with its ports and routes.
+# Test computers beside the seat go on; their owners restart them.
 reload_seat() {
-  local wish="$HAPPIER_STACK_STORAGE_DIR/$stack/reload-now"
+  local wish="$HAPPIER_STACK_STORAGE_DIR/$stack/reload-now" since
+  since=$(date +%s)
   touch "$wish"
   while [[ -e "$wish" ]]; do
     systemctl --user is-active --quiet "$unit" ||
       fail "$unit exited. Run journalctl --user -u $unit -n 100 --no-pager on its worker."
     sleep 0.2
   done
+  journalctl --user -u "$unit" --since "@$since" --no-pager -o short 2>/dev/null |
+    sed -nE 's/^.{7}([0-9:]{8}).*(\[dependency-refresh\] refreshed|preflight_started|preflight_completed|replacement_ready|server restarted|skipping restart).*/  \1 \2/p' >&2 || :
   if [[ -e "${wish%now}failed" ]]; then fail "$(<"${wish%now}failed")"; fi
 }
 
@@ -584,7 +588,7 @@ refresh_seat() {
   local target_home=$1 owner=$2 mode=$3 label=$4 revision=$5
   local state="$1/app-seats" seat="$1/app-seats/$4" stack="app-seat-$4"
   local repo="$state/source.git" checkout="$seat/checkout" report="$seat/install.log"
-  local warning=none recorded_mode previous unit home_url app_url peer_origin dns
+  local warning=none recorded_mode unit home_url app_url peer_origin dns
   local home_ui=false public_url= hstack https_port backend app_https app_backend
   local -a service_args port_lines
   require_owner "$seat" "$owner"
@@ -594,6 +598,14 @@ refresh_seat() {
   if [[ $mode == home ]]; then
     [[ -f "$seat/home-ui" ]] || fail "Seat $label predates refresh. Start a new seat instead."
     read -r home_ui < "$seat/home-ui"
+  fi
+  umask 077
+  # Taken before "current" is resolved, so that a refresh that waited takes the newest commit.
+  exec 8>"$seat/operation.lock"
+  if ! flock -n 8; then
+    printf 'Another operation on seat %s is running; this refresh follows it\n' "$label" >&2
+    flock 8
+    step 'other operation over'
   fi
   if [[ $revision == current ]]; then
     # Resolve on the controller after the worker's startup grant, as start does.
@@ -620,27 +632,16 @@ refresh_seat() {
     [[ -n $public_url ]] || fail "Stack $stack has no public Home URL"
   fi
   unit=$(seat_unit "$label" "$mode")
-  umask 077
-  exec 8>"$seat/operation.lock"
-  flock 8
-  if ! previous=$(git -C "$checkout" rev-parse --verify "$seat_refresh_ref" 2>/dev/null); then
-    # Save the baseline of a pre-existing seat before its first attempted cut.
-    previous=$(git -C "$checkout" rev-parse HEAD)
-    git -C "$checkout" update-ref "$seat_refresh_ref" "$previous"
-  fi
+  step 'source fetched'
   if systemctl --user is-active --quiet "$unit" &&
       grep -qx 'HAPPIER_STACK_RUNTIME_MODE=direct' "$HAPPIER_STACK_STORAGE_DIR/$stack/env"; then
     git -C "$checkout" checkout --quiet --force --detach "$revision"
+    step 'checkout moved'
     reload_seat
   else
     restart_seat
   fi
-  if [[ $mode != app ]]; then (
-    cd "$checkout"
-    node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs \
-      apps/stack/scripts/qa/app-seat-computers.mjs "$stack" "$previous" >&2
-  ) fi
-  git -C "$checkout" update-ref "$seat_refresh_ref" "$revision"
+  step 'seat ready'
   printf '%s\nSOURCE %s\n' "${public_url:-$peer_origin}" "$revision"
 }
 

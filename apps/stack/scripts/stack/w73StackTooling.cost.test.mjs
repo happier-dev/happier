@@ -5,7 +5,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { readRunningStackIdentityDaemons, restartStackIdentityDaemons } from "./identity_daemon_reload.mjs";
 import { collectReservedStackPorts } from "./port_reservation.mjs";
 import { activateRuntimeForAuthority } from "../runtime_activate.mjs";
 import { collectWorkspacePackageJsonPaths } from "../utils/proc/workspace_package_manifests.mjs";
@@ -37,46 +36,6 @@ async function measureFsConcurrency(fn) {
     hook.disable();
   }
 }
-
-test("readRunningStackIdentityDaemons and restartStackIdentityDaemons overlap identity probes and restarts", async () => {
-  const identities = ["id-1", "id-2", "id-3", "id-4", "id-5", "id-6"];
-  const runtimeState = {
-    daemon: { desiredStateByIdentity: Object.fromEntries(identities.map((id) => [id, "running"])) },
-  };
-  let probeInFlight = 0;
-  let maxProbeInFlight = 0;
-  const running = await readRunningStackIdentityDaemons(
-    { runtimeState, cliHomeDir: "/tmp/w73-id/cli", stackName: "w73-test", serverUrl: "http://127.0.0.1:3010", env: {} },
-    {
-      checkDaemonStateImpl: async () => {
-        probeInFlight += 1;
-        if (probeInFlight > maxProbeInFlight) maxProbeInFlight = probeInFlight;
-        await new Promise((r) => setTimeout(r, 15));
-        probeInFlight -= 1;
-        return { status: "running" };
-      },
-    },
-  );
-  assert.deepEqual(running, identities);
-  assert.ok(maxProbeInFlight >= 4, `expected concurrent identity probes, observed maxProbeInFlight=${maxProbeInFlight}`);
-
-  let restartInFlight = 0;
-  let maxRestartInFlight = 0;
-  const restarted = await restartStackIdentityDaemons(
-    { stackName: "w73-test", identities },
-    {
-      startIdentityDaemonImpl: async () => {
-        restartInFlight += 1;
-        if (restartInFlight > maxRestartInFlight) maxRestartInFlight = restartInFlight;
-        await new Promise((r) => setTimeout(r, 15));
-        restartInFlight -= 1;
-        return { ok: true, started: true };
-      },
-    },
-  );
-  assert.deepEqual(restarted, { started: identities, failures: [] });
-  assert.ok(maxRestartInFlight >= 4, `expected concurrent identity restarts, observed maxRestartInFlight=${maxRestartInFlight}`);
-});
 
 test("collectReservedStackPorts overlaps stack env reads across directories", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "w73-ports-cost-"));
