@@ -11,7 +11,7 @@ apps/stack/bin/hstack-exec -- pnpm --dir apps/cli exec vitest run src/a.test.ts
 - Name the files. Write the test first, see it fail, repair the code, see it pass.
 - More than three named files go to another computer by themselves, with your open edits. `--local` keeps them here.
 - Submit independent runs together. Keep the handle of a queued run instead of submitting it again.
-- For ordinary CLI integration tests, use `--config vitest.source.integration.config.ts`. It builds only the packages the selected tests read, as listed in `apps/cli/src/test-setup.integration.ts`. Use `vitest.integration.config.ts` for tests that need the packaged CLI. It can trigger a full build.
+- CLI integration tests need `--config vitest.integration.config.ts`. They run from source; what a few of them read built is listed in `apps/cli/src/test-setup.integration.ts`.
 - If somebody else's unfinished edit breaks your test, tell them and test another part meanwhile.
 - `NOT RUN: <file>` or `NOT RUN: no test has a name that matches -t <text>`: the run is red, because Vitest left out something you named. The line says with which `--config` the file runs, where that is known.
 - `<command> | tail` hides a failure. Put `set -o pipefail;` before it.

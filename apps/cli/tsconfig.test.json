@@ -5766,7 +5766,6 @@
     "src/test-setup.builtFiles.test.ts",
     "src/test-setup.integration.ts",
     "src/test-setup.sharedDeps.test.ts",
-    "src/test-setup.slow.ts",
     "src/test-setup.test.ts",
     "src/test-setup.ts",
     "src/test-setup.unit.ts",

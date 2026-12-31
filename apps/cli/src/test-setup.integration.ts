@@ -5,7 +5,7 @@ import type { TestProject } from 'vitest/node'
 import { setup, type CliTestBuildMode } from './test-setup'
 
 /**
- * Unit and integration tests run from source. These few also read built files of the packages named here.
+ * Source tests that also read built files of the packages named here.
  */
 export const BUILT_FILES_READ_BY: Readonly<Record<string, readonly string[]>> = {
   'scripts/__tests__/artifactPublicationChain.test.ts': ['@happier-dev/cli-common'],
@@ -28,8 +28,22 @@ export const BUILT_FILES_READ_BY: Readonly<Record<string, readonly string[]>> = 
   'src/utils/protocolBugReportsRuntimeImport.integration.test.ts': ['@happier-dev/protocol'],
 }
 
+/** These start the packaged command line, or are run only where it is built. */
+export const PACKAGED_CLI_READ_BY: ReadonlySet<string> = new Set([
+  'scripts/buildOutputs.spawnHooks.integration.test.ts',
+  'src/cli/commands/plugins.sessionAgentCanary.real.integration.test.ts',
+  'src/cli/runtime/update/runtimeReexec.wiring.slow.test.ts',
+  'src/daemon/daemon.integration.test.ts',
+  'src/daemon/daemon.spawnStop.stress.slow.test.ts',
+  'src/daemon/peer/iroh/workspaceMachineCarrierLane08.real.integration.test.ts',
+  'src/daemon/peer/iroh/workspaceMachineCarrierMutagen.real.integration.test.ts',
+  'src/daemon/startup/createDaemonWorkspaceSyncRuntime.real.integration.test.ts',
+  'src/deployments/targets/ownServer/privateServiceReferenceRecovery.real.integration.test.ts',
+  'src/workspaces/sync/transport/workspaceSyncBroker.go.real.integration.test.ts',
+])
+
 export function resolveIntegrationBuild(files: readonly string[]): CliTestBuildMode {
-  if (files.includes('scripts/buildOutputs.spawnHooks.integration.test.ts')) return 'full'
+  if (files.some(file => PACKAGED_CLI_READ_BY.has(file))) return 'full'
   return [...new Set(files.flatMap(file => BUILT_FILES_READ_BY[file] ?? []))]
 }
 

@@ -545,10 +545,6 @@ test('a worker runs a patch on a commit, without the open edits of the checkout 
 test('a run that names its test files does not wait for a large one', { skip }, async t => {
   const { start, run, write, repo } = checkout(t);
   write('a.test.js', 'console.log(process.cwd())');
-  // The configuration of this name in the CLI builds every package first, which needs more memory.
-  write('apps/cli/file.txt', '');
-  const builds = run('--target=w', '--cwd=apps/cli', '--', 'node', '../../a.test.js', '--config', 'vitest.integration.config.ts');
-  assert.match(builds.stdout, /\/runs\/large-1\/apps\/cli\n/, builds.stderr);
   const plain = run('--target=w', '--cwd=packages/b', '--', 'node', '../../a.test.js', '--config', 'vitest.integration.config.ts');
   assert.match(plain.stdout, /\/runs\/small-1\//, plain.stderr);
   execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@localhost', 'commit', '-qm', 'all'], { cwd: repo });

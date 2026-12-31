@@ -114,7 +114,6 @@ CLI lane rule:
 - Use the lane-specific global setup files:
   - `src/test-setup.unit.ts`
   - `src/test-setup.integration.ts`
-  - `src/test-setup.slow.ts`
 
 ## Seam tests (required when a change crosses a seam)
 
