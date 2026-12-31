@@ -1315,7 +1315,7 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
                 const row = rows.get(index);
                 if (!words || lifetime.signal.aborted) return;
                 stopWords.set(reason.code, words);
-                if (outcomes.has(index) || row?.variant.status !== 'failed') return;
+                if (outcomes.has(index) || row?.variant.status !== 'building' || row.variant.error !== plain) return;
                 rows.set(index, { ...row, variant: { ...row.variant, error: words } });
                 render();
             });
@@ -1353,7 +1353,7 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
                     openings.push(observe({ index, status: 'failed', reason: progress.reason?.message ?? progress.reason?.code ?? say('plugins.design.ui.theVariantCouldNotBe', 'The variant could not be drawn.') }));
                 } else if ((blockId === 'draft' || blockId === 'variant') && ['needs_attention', 'outcome_uncertain'].includes(record.lifecycle)) {
                     // The Run still waits for the person: the design has stopped, and goes on if they resume that step.
-                    reached.set(index, { status: 'failed', error: readStop(index, progress.reason) });
+                    reached.set(index, { status: 'building', error: readStop(index, progress.reason) });
                 }
             }
             for (const [index, { status, awaitingApproval, error }] of reached) {

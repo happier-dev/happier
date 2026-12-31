@@ -62,7 +62,7 @@ export type DesignPanelVariant = Readonly<{
   status: 'queued' | 'building' | 'ready' | 'failed' | 'unopenable' | 'history-unavailable';
   /** The step waiting for the person's approval. */
   awaitingApproval?: 'start' | 'save';
-  /** Why a variant failed or couldn't be opened, as its owner said it. */
+  /** Why a variant paused, failed, or couldn't be opened, as its owner said it. */
   error?: string;
   /** A failed improve round that was drawn, but not reviewed. */
   reviewFailed?: true;
@@ -592,6 +592,8 @@ function VariantState({
     return <div className="dpc-state"><span role="status">{say('plugins.design.ui.approveTheNewDesignPanel', 'Approve the new Design panel to start it.')}</span></div>;
   if (variant.status === 'building' && variant.awaitingApproval === 'save')
     return <div className="dpc-state"><span role="status">{say('plugins.design.ui.thisDesignIsDrawnApprove', 'This design is drawn. Approve saving it to see it here.')}</span></div>;
+  if (variant.status === 'building' && variant.error)
+    return <div className="dpc-state"><span role="status">{variant.error}</span></div>;
   if (variant.status === 'building')
     return (
       <div className="dpc-state building" aria-busy="true">
@@ -804,7 +806,7 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
     const shape = drawnWork && drawnFrame ? designPreviewViewport(drawnWork, drawnFrame, true) : { width: 1280, height: 720 };
     const { rounds } = props;
     const tabName = (variant: DesignPanelVariant) =>
-      rounds ? variant.title : variant.status === 'queued' ? say('plugins.design.ui.next', 'Next') : variant.status === 'building' ? variant.awaitingApproval === 'save' ? say('plugins.design.ui.drawn', 'Drawn') : variant.awaitingApproval === 'start' ? say('plugins.design.ui.waitingForApproval', 'Waiting for approval') : say('plugins.design.ui.drawing', 'Drawing…') : variant.title;
+      rounds ? variant.title : variant.status === 'queued' ? say('plugins.design.ui.next', 'Next') : variant.status === 'building' ? variant.awaitingApproval === 'save' ? say('plugins.design.ui.drawn', 'Drawn') : variant.awaitingApproval === 'start' ? say('plugins.design.ui.waitingForApproval', 'Waiting for approval') : variant.error ? variant.title : say('plugins.design.ui.drawing', 'Drawing…') : variant.title;
     // "Variant 2" already carries its number; only a hypothesis name gets the `#N` beside it.
     const numbered = (variant: DesignPanelVariant) => !rounds && tabName(variant) !== say('plugins.design.ui.variant', 'Variant {index}', { index: variant.index });
     const pickTab = (variantId: string) => {
@@ -1119,7 +1121,7 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
                     className={`${on ? 'on' : ''}${variant.status === 'queued' ? ' next' : ''}`}
                     onClick={() => pickTab(variant.id)}
                   >
-                    {variant.status === 'building' && !variant.awaitingApproval ? (
+                    {variant.status === 'building' && !variant.awaitingApproval && !variant.error ? (
                       <i className="dce-spin" />
                     ) : variant.status === 'failed' || variant.status === 'unopenable' ? (
                       <DesignIcon name="alert" size={14} className="bad" />

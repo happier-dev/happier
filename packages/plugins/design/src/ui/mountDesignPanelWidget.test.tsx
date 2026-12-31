@@ -833,24 +833,31 @@ describe('mounted Design panel result', () => {
     });
 
     it('says why a design stopped while its Run waits for the person, and follows it when it goes on', async () => {
-        const execute = vi.fn(async (actionId: string) => actionId === WORKFLOW_RUN_GET_ACTION_ID_V1 ? get({ inputs: { engines: [{}] } }) : new Promise<unknown>(() => {}));
+        const execute = vi.fn(async (actionId: string) => actionId === WORKFLOW_RUN_GET_ACTION_ID_V1 ? get({ inputs: { engines: [{}], brief: 'A pricing page' } }) : new Promise<unknown>(() => {}));
         let deliver!: (result: unknown) => void;
         const presentFailure = vi.fn(async (error: unknown) => (error as { code?: string }).code === 'server_unreachable'
             ? 'Your Home did not answer. Check its connection, then try again.' : undefined);
         const panel = await fixture(execute, launchInput, undefined, async (_run, receive) => { deliver = receive; return { dispose() {} }; }, { presentFailure });
-        const show = (lifecycle: string, reason?: object) => act(async () => {
+        const show = (lifecycle: string, reason?: object, blockId = 'draft') => act(async () => {
             deliver(WorkflowInvocationListResultV1Schema.parse({ invocations: [], parentRevision: 1, invocationDetails: [{
-                index: { id: 'draft-0', runId, sequence: '1', parentRecordId: null, memberOrdinal: '0', attempt: '0',
+                index: { id: `${blockId}-0`, runId, sequence: '1', parentRecordId: null, memberOrdinal: '0', attempt: '0',
                     contentRevision: '1', lifecycle, createdAt: '2026-12-17T10:01:00Z', updatedAt: '2026-12-17T10:02:00Z' },
                 parentRevision: 1,
-                progress: { kind: 'happier.workflow-progress.v1', blockKind: 'step', attempt: '0', logicalInvocationRecordId: 'draft-0',
-                    invocationPath: { blockId: 'draft', scope: [{ kind: 'iteration', blockId: 'variants', index: 0 }] }, ...(reason ? { reason } : {}) },
+                progress: { kind: 'happier.workflow-progress.v1', blockKind: 'step', attempt: '0', logicalInvocationRecordId: `${blockId}-0`,
+                    invocationPath: { blockId, scope: [{ kind: 'iteration', blockId: 'variants', index: 0 }] }, ...(reason ? { reason } : {}) },
             }] }));
         });
         const live = () => panel.element.querySelector('.dpc-live')?.textContent;
         await show('needs_attention', { code: 'provider_session_error', message: 'Usage limit reached' });
         expect(live()).toContain('Usage limit reached');
-        expect(panel.button('Try Variant 1 again')).toBeTruthy();
+        for (const [step, lifecycle] of [['draft', 'needs_attention'], ['variant', 'outcome_uncertain']] as const) {
+            await show(lifecycle, { code: 'interrupted', message: 'Review the Run to continue' }, step);
+            expect(live()).toContain('Review the Run to continue');
+            const tryAgain = panel.button('Try Variant 1 again');
+            if (tryAgain) await act(async () => tryAgain.click());
+            expect(execute.mock.calls.map(([id]) => id)).not.toContain(DESIGN_ACTION_IDS.panelStart);
+            expect(tryAgain).toBeUndefined();
+        }
         await show('running');
         expect(live()).toBe('Drawing…');
         // A code is never shown: the host's words for it, else that the design couldn't be drawn.
