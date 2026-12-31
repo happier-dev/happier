@@ -61,6 +61,8 @@ export type PluginWebhookSignedVerifierV1 = Readonly<{
 }> & Readonly<{
     deliveryIdHeader?: string;
     readVerifiedBody?(rawBody: Uint8Array, now: Date): VerifiedWebhookBody | null;
+    /** The event time inside a signed body whose provider sends no signed time header. */
+    readSignedAt?(rawBody: Uint8Array): number | undefined;
     projectEvent?(rawBody: Uint8Array, occurrenceId: string, receivedAtMs: number): VerifiedPluginWebhookEventV1 | null;
 }>;
 
@@ -149,6 +151,9 @@ const LINEAR_VERIFIED_BODY = z.object({
     actor: z.object({ type: z.literal('user'), id: z.uuid() }),
     webhookTimestamp: z.number(),
 });
+
+/** Only a push carries `pushed_at` as a number: the time of that push in seconds. Other events carry the last push as text. */
+const GITHUB_PUSH_TIME = z.object({ repository: z.object({ pushed_at: z.number().int().nonnegative() }) });
 
 const SLACK_VERIFIED_BODY = z.discriminatedUnion('type', [
     z.object({ type: z.literal('url_verification'), challenge: z.string().min(1) }),
@@ -294,6 +299,10 @@ const SIGNED_VERIFIERS_V1: Readonly<Record<PluginWebhookSignedVerifierKindV1, Pl
         signatureHeader: "x-hub-signature-256",
         deliveryIdHeader: "x-github-delivery",
         eventHeader: "x-github-event",
+        readSignedAt(rawBody) {
+            const pushedAt = GITHUB_PUSH_TIME.safeParse(parseVerifiedJson(rawBody)).data?.repository.pushed_at;
+            return pushedAt === undefined ? undefined : pushedAt * 1000;
+        },
         projectEvent(rawBody, occurrenceId, receivedAtMs) {
             try {
                 const event = normalizeGithubWebhookDelivery({
@@ -467,7 +476,7 @@ export function verifyPluginWebhookEvidenceV1(
     const signedTimeHeader = evidence.signedTimeHeader;
     const signedAt = signedTimeHeader
         ? Number(request.headers[signedTimeHeader]) * 1000
-        : body && 'signedAt' in body ? body.signedAt : undefined;
+        : body && 'signedAt' in body ? body.signedAt : verifier.readSignedAt?.(rawBody);
     if (id !== undefined && (typeof id !== 'string' || !/^[A-Za-z0-9._:-]{1,128}$/u.test(id))) return null;
     const occurrenceId = id ?? createHash('sha256').update(rawBody).digest('hex');
     return { occurrenceId, ...(signedAt === undefined ? {} : { signedAt }) };

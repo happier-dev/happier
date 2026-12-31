@@ -69,6 +69,7 @@ const retainedHostedPushEffect = z.strictObject({
     admission: BrokerHostedPushAdmissionV1Schema,
     effect: brokerDeploymentEffectInputV1,
     entryDigest: brokerDigestSchemaV1,
+    permissionResourceId: z.string(),
     outcome: z.optional(hostedPushEffectOutcome),
 });
 
@@ -189,7 +190,7 @@ export function createPrivateDeploymentPress(store: Awaited<ReturnType<typeof co
             if (digests.length !== 1 || !entryDigest) return;
             const admission = { operationId, accountId: reference.accountId, environmentId, targetLinkId, claim,
                 source: { id: source.id }, branch: branch.data, commitSha, credential };
-            const initialResult = { kind: 'hostedDeploymentPush', admission, effect: effect.data, entryDigest } as const;
+            const initialResult = { kind: 'hostedDeploymentPush', admission, effect: effect.data, entryDigest, permissionResourceId } as const;
             // A push still signed for a replaced key gets a failed receipt. Execution
             // checks the exact signed key before opening it.
             const consumed = await store.consumeJobEntries(digests, operationId, digest, {
@@ -246,14 +247,15 @@ export function createPrivateDeploymentPress(store: Awaited<ReturnType<typeof co
         if (outcome) return reply.code(outcome.ok ? 200 : 409).send(outcome);
         const result = await runConsumedPrivateBrokerOperation({
             store, operationId, digest: row.digest, signal, success: brokerDeploymentEffectResultV1,
-            consume: () => store.claimAdmittedOperation(operationId, row.digest, retained),
+            consume: () => store.claimAdmittedOperation(operationId, row.digest, retained, retained.permissionResourceId),
             readOutcome: async () => {
                 const previous = await store.readOutcome(operationId);
                 const replay = retainedHostedPushEffect.safeParse(previous?.result).data?.outcome;
                 return previous && { ...previous, result: replay ?? null };
             },
             settle: settled => store.settle(operationId, { ...retained, outcome: settled }),
-            run: async () => {
+            run: async claimed => {
+                if (claimed.permission_withdrawn) return brokerFailure('broker_credential_withdrawn');
                 const [entry] = await store.readEntries([entryDigest]);
                 const { credential } = retained.admission;
                 if (!entry || entry.withdrawn || !matchesSavedSecretPin(entry, credential.resourceId)

@@ -846,10 +846,13 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
                 'SELECT o.digest, o.result, o.resource_id, o.cloud_start FROM broker_operation o WHERE o.operation_id = $1', [operationId]);
             return rows.at(0);
         },
-        async claimAdmittedOperation(operationId: string, digest: string, admission: object) {
-            const { rows } = await pool.query<{ resource_id: string }>(
-                'UPDATE broker_operation SET result = NULL WHERE operation_id = $1 AND digest = $2 AND result = $3 RETURNING resource_id',
-                [operationId, digest, admission],
+        async claimAdmittedOperation(operationId: string, digest: string, admission: object, permissionResourceId?: string) {
+            const { rows } = await pool.query<{ resource_id: string; permission_withdrawn: boolean }>(
+                `UPDATE broker_operation SET result = NULL WHERE operation_id = $1 AND digest = $2 AND result = $3
+                 RETURNING resource_id, $4::text IS NOT NULL AND NOT EXISTS (
+                     SELECT 1 FROM broker_credential_binding AS permission WHERE permission.resource_id = $4 AND NOT permission.withdrawn
+                 ) AS permission_withdrawn`,
+                [operationId, digest, admission, permissionResourceId ?? null],
             );
             return rows[0];
         },

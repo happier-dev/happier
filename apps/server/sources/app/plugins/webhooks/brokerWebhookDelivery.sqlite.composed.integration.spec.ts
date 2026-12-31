@@ -22,6 +22,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
 import {
     BROKER_ENTRIES_PATH_V1,
+    BROKER_JOBS_PATH_V1,
     BROKER_WITHDRAW_ENTRY_PATH_V1,
     HOME_BROKER_ENTRIES_PATH_V1,
     createBrokerEntrySealContextV1,
@@ -287,7 +288,7 @@ describe("Broker webhook delivery through the App and Home", () => {
                     headers: { 'content-type': 'application/json', 'x-github-delivery': deliveryId, 'x-github-event': event,
                         'x-hub-signature-256': `sha256=${createHmac('sha256', secret).update(body).digest('hex')}` } });
             };
-            const push = { repository: { id: 123, full_name: 'example/backend' }, ref: 'refs/heads/main', before: 'a'.repeat(40), after: sha };
+            const push = { repository: { id: 123, full_name: 'example/backend', pushed_at: Math.ceil(now / 1000) }, ref: 'refs/heads/main', before: 'a'.repeat(40), after: sha };
             if (variant === 'withdrawn') {
                 const automation = await db.automation.create({ data: {
                     accountId: account.id, enabled: true, name: 'Push workflow', templateCiphertext: '{}',
@@ -405,6 +406,28 @@ describe("Broker webhook delivery through the App and Home", () => {
                 ]);
                 expect((await storage.database.query('SELECT operation_id FROM broker_operation')).rows).toHaveLength(3);
                 expect(fetchProvider).not.toHaveBeenCalled();
+
+                const runPush = (operationId: string | undefined) => brokerPost(BROKER_JOBS_PATH_V1, { kind: 'deployment.push', operationId });
+                const startedOperationId = partialAdmissions[0]?.operationId;
+                const waitingOperationId = BrokerWebhookEventResultV1Schema.parse(nextPush.json()).hostedPush?.[0]?.operationId;
+                canComplete.resolve();
+                const deployed = await runPush(startedOperationId);
+                expect(deployed.statusCode, deployed.body).toBe(200);
+                const request = { ...permissionScope, ownerAccountId: account.id, permissionId: second.permission.permissionId,
+                    permissionDigest: computeBrokerPermissionDigestV1(second.permission), issuedAt: Date.now() };
+                const off = await brokerPost(BROKER_WITHDRAW_PERMISSION_PATH_V1, {
+                    request, signature: await sign(createBrokerPermissionWithdrawalSigningInputV1(request)),
+                });
+                expect(off.statusCode, off.body).toBe(200);
+                fetchProvider.mockClear();
+                // The accepted push that never started is refused, also when asked again. The finished one keeps its result.
+                for (let attempt = 0; attempt < 2; attempt += 1) {
+                    const refused = await runPush(waitingOperationId);
+                    expect(refused.statusCode, refused.body).toBe(409);
+                    expect(refused.json()).toMatchObject({ ok: false, errorCode: 'broker_credential_withdrawn' });
+                }
+                expect((await runPush(startedOperationId)).json()).toEqual(deployed.json());
+                expect(fetchProvider).not.toHaveBeenCalled();
                 return;
             }
             if (variant === 'transient') {
@@ -461,6 +484,12 @@ describe("Broker webhook delivery through the App and Home", () => {
             expect((await send({ ...push, repository: { id: 124, full_name: 'example/backend' } })).statusCode).toBe(202);
             expect((await send({ repository: push.repository, action: 'opened', issue: { id: 2, number: 2, title: 'Push?', created_at: new Date().toISOString() } }, randomUUID(), 'push')).statusCode).toBe(202);
             expect(fetchProvider.mock.calls.filter(([url, init]) => new URL(String(url)).pathname === '/v13/deployments' && init?.method === 'POST')).toHaveLength(1);
+
+            // GitHub signs a push with its time in whole seconds. One from before this permission stays outside it.
+            const beforePermission = await send({ ...push, after: 'd'.repeat(40),
+                repository: { ...push.repository, pushed_at: Math.floor(now / 1000) - 1 } }, randomUUID(), 'push');
+            expect(beforePermission.statusCode, beforePermission.body).toBe(202);
+            expect((await storage.database.query('SELECT operation_id FROM broker_operation')).rows).toHaveLength(1);
 
             const withdrawal = { ...permissionScope, ownerAccountId: account.id, permissionId: permission.permissionId,
                 permissionDigest: armed.json<{ permissionDigest: string }>().permissionDigest, issuedAt: Date.now() };

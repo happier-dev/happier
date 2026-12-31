@@ -512,6 +512,7 @@ reviewed Source and pinned repository to match the package.
 
 **Development.** Re-enroll event permissions after a restore to resume their
 follow-ups. For providers that sign a delivery timestamp, the Broker refuses
-events signed before the permission was re-enrolled. GitHub signs the request
-body without a delivery timestamp, so a first-seen copy from before
-re-enrollment can still trigger the enrolled follow-up.
+events signed before the permission was re-enrolled. GitHub signs no delivery
+timestamp, but a signed push carries the time of that push, so the Broker
+refuses an older push too. For GitHub's other events, a first-seen copy from
+before re-enrollment can still trigger the enrolled follow-up.
