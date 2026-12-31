@@ -671,7 +671,7 @@ it.each(['signed', 'legacy'] as const)('J6 uses the unattended Workflow Sandbox 
     const message = resolveWorkflowRunProblemPresentation(detail.run, cause)?.message;
     expect(message).toContain('Preset');
     console.info('J6 Run wording:', message);
-    console.info('J6 workflow run get:', cause.errorCode, cause.details);
+    console.info('J6 workflow run get:', cause.errorCode, 'details' in cause ? cause.details : undefined);
     expect(await resources(saved.preset.id)).toEqual([]);
     return;
   }
