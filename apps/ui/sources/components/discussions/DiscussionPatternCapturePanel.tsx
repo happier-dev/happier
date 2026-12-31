@@ -226,6 +226,8 @@ function DiscussionPatternCaptureEditor(
   }, [capture, name, props.discussionTitle]);
 
   const draft = state.draft;
+  // The captured text also carries facts for the Agent, such as an unverified guest; people read the message itself.
+  const messageTexts = new Map(props.messages.map((message) => [message.id, message.text]));
   const blocked = new Set(draft?.unresolved.map((item) => item.messageId)).size;
   const sourceCount =
     draft?.provenance.messages.length ?? state.request?.messageIds.length ?? 0;
@@ -261,7 +263,7 @@ function DiscussionPatternCaptureEditor(
           definition: draft.definition,
           inputs: draft.inputs,
           steps: draft.steps.map(({ messageId, dependsOnMessageIds, ...step }) => ({
-            ...step, id: messageId, usesIds: dependsOnMessageIds })),
+            ...step, text: messageTexts.get(messageId) ?? step.text, id: messageId, usesIds: dependsOnMessageIds })),
         } : null,
         openPoints: draft?.unresolved.map((item) => ({ stepId: item.messageId, blocks: true,
           text: t(`workflows.start.capture.reasons.${item.reason}`) })) ?? [],

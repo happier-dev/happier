@@ -171,6 +171,31 @@ describe('inline executable participant selection', () => {
     await screen.unmount();
   });
 
+  it('shows a passed-on guest message in a capture step as people read it', async () => {
+    const accountLifetime = await captureHome();
+    const { DiscussionPatternCapturePanel } = await import('@/components/discussions/DiscussionPatternCapturePanel');
+    const { captureWorkflowDiscussionV1 } = await import('@happier-dev/protocol/workflows');
+    const { DiscussionOpenedMessageV1Schema } = await import('@happier-dev/protocol/discussions/actions');
+    const discussion = { serverId: accountLifetime.scope.serverId, discussionId: 'captured-discussion' };
+    const message = DiscussionOpenedMessageV1Schema.parse({ id: 'guest-words', seq: 1,
+      discussionId: discussion.discussionId, localId: null, authorAccountId: accountLifetime.scope.accountId, accountActor: null,
+      producerV1: null, content: { v: 1, parts: [{ t: 'text', text: 'The dark ones look good' }], forwardedGuest: { name: 'Lea' } },
+      mentionedAccountIds: [], createdAt: 1, messageRef: { kind: 'discussion', discussion, messageId: 'guest-words' } });
+    const draft = captureWorkflowDiscussionV1({ discussion, messageIds: [message.id] }, [message]);
+    expect(draft.inputs.question).toContain('unverified');
+    const capture: React.ComponentProps<typeof DiscussionPatternCapturePanel>['capture'] = {
+      state: { status: 'review', request: { discussion, messageIds: [message.id] }, draft, error: null },
+      canOpenEditor: false, open: async () => undefined, close: () => undefined, review: async () => undefined,
+      setInputPerRun: () => undefined, openEditor: () => undefined,
+    };
+    const screen = await renderScreen(<DiscussionPatternCapturePanel capture={capture} accountLifetime={accountLifetime}
+      anchorRef={React.createRef()} discussionTitle="Review"
+      messages={[{ id: message.id, author: 'Lea', text: 'The dark ones look good' }]} />);
+    expect(screen.getTextContent()).toContain('The dark ones look good');
+    expect(screen.getTextContent()).not.toContain('unverified');
+    await screen.unmount();
+  });
+
   it.each([
     { needsNewAgent: true, permissionMode: undefined },
     { needsNewAgent: false, permissionMode: 'read-only' },
