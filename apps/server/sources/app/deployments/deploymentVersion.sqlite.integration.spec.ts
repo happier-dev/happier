@@ -250,8 +250,10 @@ describe('Deployment wording versions through the Home', () => {
             expect((await read(timed.id)).serving.test?.state).toBe('stopped');
             const visit = (visitorId: string) => ({ path: '/', consent: 'allowed' as const, visitorId, pins: [] });
             const sample = Array.from({ length: 10_000 }, (_, i) => visit(`checkout-${i}`));
-            const now = Date.now();
-            const draw = (row: Awaited<ReturnType<typeof read>>) => sample.map(visitor => decideDeploymentVersionV1(row, visitor, now)!);
+            const draw = (row: Awaited<ReturnType<typeof read>>) => {
+                const now = Date.now();
+                return sample.map(visitor => decideDeploymentVersionV1(row, visitor, now)!);
+            };
             const newSide = (answers: ReturnType<typeof draw>) => answers.flatMap((answer, i) => answer.versionId === 'new' ? [i] : []);
             const before = newSide(draw(await read()));
             expect(before.length).toBeGreaterThan(900);
@@ -285,7 +287,7 @@ describe('Deployment wording versions through the Home', () => {
                 expect(await httpAnswer({ ...enrolled, consent })).not.toHaveProperty('assignment');
             }
             for (const audience of [{ team: true, groups: [] }, { personId: 'p1', groups: [] }, { groups: [{ id: 'paid', name: 'Paid' }] }]) {
-                const answer = decideDeploymentVersionV1(atTen, enrolled, now, audience);
+                const answer = decideDeploymentVersionV1(atTen, enrolled, Date.now(), audience);
                 expect(answer?.versionId).toBe('side');
                 expect(answer?.assignment).toBeUndefined();
             }
@@ -341,7 +343,7 @@ describe('Deployment wording versions through the Home', () => {
             revision = await write(DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1, { expectedRevision: revision, rules });
             const grouped = await start(50, 'group');
             expect(newSide(draw(grouped))).toEqual(before);
-            expect(decideDeploymentVersionV1(grouped, enrolled, now, { groups: [{ id: 'paid', name: 'Paid' }] }))
+            expect(decideDeploymentVersionV1(grouped, enrolled, Date.now(), { groups: [{ id: 'paid', name: 'Paid' }] }))
                 .toMatchObject({ assignment: { visitorId: enrolled.visitorId }, groupName: 'Paid' });
             await stop();
             revision = await write(DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1, { expectedRevision: revision, rules });

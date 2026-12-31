@@ -56,13 +56,15 @@ export async function hasHostedDeploymentVersionOccurrenceInTx(tx: Tx, address: 
 
 /** Only an opted-in, active round has a morning occurrence. A finished check can arm the next morning. */
 export async function setHostedDeploymentVersionMorningInTx(tx: Tx, address: Address,
-    resultOnMs: number, nowMs: number, requested: boolean): Promise<void> {
+    { enrollmentStartsAt, evidenceEndsAt: resultOnMs }: Pick<VersionComparisonInputV1, 'enrollmentStartsAt' | 'evidenceEndsAt'>,
+    nowMs: number, requested: boolean): Promise<void> {
     const id = morningTriggerId(address);
-    const morning = new Date(nowMs);
+    const morning = new Date(Math.max(nowMs, enrollmentStartsAt));
     morning.setUTCHours(8, 0, 0, 0);
-    if (morning.getTime() <= nowMs) morning.setUTCDate(morning.getUTCDate() + 1);
+    if (morning.getTime() <= nowMs || morning.getTime() < enrollmentStartsAt) morning.setUTCDate(morning.getUTCDate() + 1);
     const waiting = await tx.automationTrigger.findUnique({ where: { id }, select: { nextRunAt: true } });
-    if (requested && waiting?.nextRunAt != null && waiting.nextRunAt.getTime() < resultOnMs) return;
+    const next = waiting?.nextRunAt?.getTime();
+    if (requested && next !== undefined && next >= enrollmentStartsAt && next < resultOnMs) return;
     if (!requested || morning.getTime() >= resultOnMs) {
         const { count } = await tx.automationTrigger.updateMany({
             where: { id, nextRunAt: { not: null } },

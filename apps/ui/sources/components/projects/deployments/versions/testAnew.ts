@@ -40,7 +40,8 @@ export function planTestAnew(version: Pick<DeploymentVersionView, 'test' | 'test
     const perWeek = (seen && visitorsPerWeek(seen)) || (needed === null ? 0 : needed / before);
     const weeks = total === null || perWeek === 0 ? before : Math.max(1, Math.ceil(total / perWeek));
     const after = test.resultOnMs - test.newVisitorsUntilMs;
-    const newVisitorsUntilMs = Math.min(nowMs + weeks * WEEK_MS, test.endsAtMs === undefined ? Infinity : test.endsAtMs - after);
-    if (newVisitorsUntilMs <= nowMs) return { dates: null, tooLate: true, counted };
+    const nextStart = Math.max(nowMs, test.startedAtMs);
+    const newVisitorsUntilMs = Math.min(nextStart + weeks * WEEK_MS, test.endsAtMs === undefined ? Infinity : test.endsAtMs - after);
+    if (newVisitorsUntilMs <= nextStart) return { dates: null, tooLate: true, counted };
     return { dates: { newVisitorsUntilMs, resultOnMs: newVisitorsUntilMs + after }, tooLate: false, counted };
 }

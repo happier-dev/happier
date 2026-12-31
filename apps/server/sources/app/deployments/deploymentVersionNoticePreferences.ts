@@ -97,18 +97,18 @@ export async function resolveDeploymentVersionNoticePreferences(
         const requested = wantsMorning(choices) || (await readPreferencesInTx(tx, comparison.testId,
             await resolveProjectSourceAudienceInTx(tx, [admission.source]))).some(({ preference }) => wantsMorning(preference.choices));
         await setHostedDeploymentVersionMorningInTx(tx, address,
-            comparison.evidenceEndsAt, Date.now(), requested);
+            comparison, Date.now(), requested);
         return { ok: true as const, choices };
     };
     return choices === undefined ? inReadSnapshot(resolve) : inTx(resolve, { isolationLevel: deploymentWriteIsolationLevel() });
 }
 
 export async function refreshDeploymentVersionMorningInTx(tx: Tx, address: { environmentId: string; key: string },
-    comparison: Pick<VersionComparisonInputV1, 'testId' | 'allocationRevision' | 'evidenceEndsAt'>,
+    comparison: Pick<VersionComparisonInputV1, 'testId' | 'allocationRevision' | 'enrollmentStartsAt' | 'evidenceEndsAt'>,
     accountIds: readonly string[], nowMs: number) {
     const requested = (await readPreferencesInTx(tx, comparison.testId, accountIds)).some(({ preference }) => wantsMorning(preference.choices));
     await setHostedDeploymentVersionMorningInTx(tx, { ...address, allocationRevision: comparison.allocationRevision },
-        comparison.evidenceEndsAt, nowMs, requested);
+        comparison, nowMs, requested);
 }
 
 type Choice = keyof Preference['choices'];

@@ -21,7 +21,7 @@ import {
 import type { DeploymentVisitorVersionCandidateV1, DeploymentVisitorVersionEvidenceV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { bindDeploymentVersionComparisonV1, deploymentVersionCountedMeasureIdV1, deploymentVersionCountedMeasureUnitV1,
     deploymentVersionStartAllocationRevisionV1, DeploymentVersionCountedResultsV1Schema, resolveDeploymentVersionContinuedShareV1, resolveDeploymentVersionTestFallbackV1, resolveDeploymentVersionTestRuleV1,
-    deploymentVersionEnrollmentClosedV1, deploymentVersionOuterEndIsValidV1, deploymentVersionReadingReachedV1,
+    deploymentVersionEnrollmentClosedV1, deploymentVersionOuterEndIsValidV1, deploymentVersionOuterEndReachedV1, deploymentVersionReadingReachedV1,
     DeploymentVersionHostedCountedPlanV1Schema as hostedCountedPlan,
     type DeploymentVersionCountedResultV1, type DeploymentVersionReadableItemV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import { AnalyticsBoundVersionComparisonV1Schema, type AnalyticsEventV1, type VersionComparisonInputV1 } from '@happier-dev/protocol/deployments/telemetryAnalyticsV1';
@@ -223,7 +223,7 @@ function sameGroupIds(a: readonly string[], b: readonly string[] | undefined): b
 
 function applyChange(change: Exclude<DeploymentVersionChange, { kind: 'save' | 'setAudience' }>,
     serving: DeploymentVersionServingV1, nowMs: number, lastRound: number,
-    running: VersionTest | undefined, reweights: boolean): DeploymentVersionServingV1 | null {
+    running: VersionTest | undefined, reweights: boolean, scheduledStart: number | undefined): DeploymentVersionServingV1 | null {
     const { test } = serving;
     switch (change.kind) {
         case 'start': {
@@ -251,7 +251,7 @@ function applyChange(change: Exclude<DeploymentVersionChange, { kind: 'save' | '
             const fallbackVersionId = resolveDeploymentVersionTestFallbackV1(serving, ruleId);
             return { ...serving, test: {
                 id: test?.id ?? randomUUID(), round: lastRound + 1,
-                allocationRevision: deploymentVersionStartAllocationRevisionV1(change.input.expectedRevision), ruleId, shares, startedAtMs: nowMs,
+                allocationRevision: deploymentVersionStartAllocationRevisionV1(change.input.expectedRevision), ruleId, shares, startedAtMs: scheduledStart ?? nowMs,
                 newVisitorsUntilMs, resultOnMs, state: 'running', endedAtMs: null, keptVersionId: null,
                 ...(endsAtMs === undefined ? {} : { endsAtMs }),
                 ...(participation === undefined ? {} : { participation }),
@@ -273,7 +273,7 @@ function applyChange(change: Exclude<DeploymentVersionChange, { kind: 'save' | '
         case 'stop': {
             const active = activeDeploymentVersionTest(test);
             if (!active) return null;
-            return active.participation !== undefined || active.groupIds !== undefined
+            return nowMs < active.startedAtMs || active.participation !== undefined || active.groupIds !== undefined
                 || active.fallbackVersionId !== undefined || active.continuedShareRuleId !== undefined
                 ? stopDeploymentVersionTest(serving, nowMs)
                 : turnOffDeploymentVersionServing(serving, nowMs, 'tested');
@@ -402,8 +402,15 @@ export async function changeDeploymentVersionInTx(tx: Tx, actor: string, authent
     const pastReading = previousTest?.endsAtMs !== undefined && deploymentVersionReadingReachedV1(previousTest, nowMs);
     const running = previousTest?.state === 'running' && !pastReading ? previousTest : undefined;
     const pendingReading = change.kind === 'start' && previousTest?.state === 'running' && pastReading ? active : undefined;
+    let scheduledStart: number | undefined;
     if (change.kind === 'start') {
-        const { ruleId, participation, groupIds } = change.input;
+        const { ruleId, participation, groupIds, startsAtMs, newVisitorsUntilMs, resultOnMs } = change.input;
+        if (startsAtMs !== undefined && (startsAtMs < nowMs || (running && startsAtMs !== running.startedAtMs))) {
+            return deploymentFailure('deployment_invalid');
+        }
+        scheduledStart = running && running.startedAtMs > nowMs ? running.startedAtMs : startsAtMs;
+        if (scheduledStart !== undefined && ((newVisitorsUntilMs !== null && scheduledStart > newVisitorsUntilMs)
+            || (resultOnMs !== null && scheduledStart > resultOnMs))) return deploymentFailure('deployment_invalid');
         if (running) {
             if ((ruleId !== undefined && ruleId !== running.ruleId)
                 || (participation !== undefined && participation !== running.participation)
@@ -484,7 +491,7 @@ export async function changeDeploymentVersionInTx(tx: Tx, actor: string, authent
                 restoredRuleId === undefined ? undefined : { ruleId: restoredRuleId, nowMs })
             : change.kind === 'start' && running && !reweights && (active || running.endsAtMs !== undefined)
                 ? moveVersionDates(change.input, retained.data, running, active, nowMs)
-                : stoppingStepsOnly ? retained.data : applyChange(change, retained.data, nowMs, lastRound, running, reweights);
+                : stoppingStepsOnly ? retained.data : applyChange(change, retained.data, nowMs, lastRound, running, reweights, scheduledStart);
         if (!updated) return deploymentFailure('deployment_invalid');
         if ('error' in updated) return updated;
         if (!deploymentVersionTargetsExistV1(updated)) return deploymentFailure('deployment_invalid');
@@ -591,11 +598,13 @@ export async function changeDeploymentVersionInTx(tx: Tx, actor: string, authent
         });
         if (!comparison.success) return deploymentFailure('deployment_invalid');
         if (reweights && active && previousTest) {
-            const prior = active.comparison;
-            const { cutoff, reading } = readPartialRound(prior);
-            if (reading.kind !== 'finished') return { ok: false as const, error: reading.cause };
-            countedResults = [...history, { choice: { kind: 'record' }, result: reading.result,
-                interruptedPeriod: { fromMs: prior.enrollmentStartsAt, toMs: cutoff } }];
+            if (nowMs >= previousTest.startedAtMs) {
+                const prior = active.comparison;
+                const { cutoff, reading } = readPartialRound(prior);
+                if (reading.kind !== 'finished') return { ok: false as const, error: reading.cause };
+                countedResults = [...history, { choice: { kind: 'record' }, result: reading.result,
+                    interruptedPeriod: { fromMs: prior.enrollmentStartsAt, toMs: cutoff } }];
+            }
             await cancelHostedDeploymentVersionCloseInTx(tx, { ...where, allocationRevision: previousTest.allocationRevision });
         }
         countedPlan = { decision: requested.decision, comparison: comparison.data };
@@ -612,7 +621,8 @@ export async function changeDeploymentVersionInTx(tx: Tx, actor: string, authent
     if (active && previousTest && !reweights && !pendingReading) {
         const schedule = { ...where, allocationRevision: previousTest.allocationRevision };
         if (!test || test.state !== 'running') {
-            if (previousTest.state === 'running' && (change.kind === 'stop' || change.kind === 'keep' || change.kind === 'turnOff' || restoredRuleId === previousTest.ruleId)) {
+            if (previousTest.state === 'running' && nowMs >= previousTest.startedAtMs
+                && (change.kind === 'stop' || change.kind === 'keep' || change.kind === 'turnOff' || restoredRuleId === previousTest.ruleId)) {
                 const { comparison, reading } = readPartialRound(active.comparison);
                 if (reading.kind === 'finished') {
                     // Stopping at enrollment start produces a zero-count result with no valid query window to reopen.
@@ -1019,14 +1029,14 @@ export async function prepareAdmittedDeploymentVersionCloseInTx(tx: Tx, address:
         return { accountIds, apply: async () => {
             const notices = noticeAddress && await prepareDeploymentVersionNoticesInTx(tx, noticeAddress, comparison, accountIds,
                 { kind: 'morning', result: effect.result });
-            await setHostedDeploymentVersionMorningInTx(tx, address, comparison.evidenceEndsAt, nowMs,
+            await setHostedDeploymentVersionMorningInTx(tx, address, comparison, nowMs,
                 notices ? notices.requestedMorning : false);
             if (notices) await notices.apply();
         } };
     }
 
-    const reading = effect.reading.choice.kind === 'keep' && test.endsAtMs !== undefined
-        && Math.max(nowMs, Date.now()) > test.endsAtMs
+    const reading = effect.reading.choice.kind === 'keep'
+        && deploymentVersionOuterEndReachedV1(test, Math.max(nowMs, Date.now()))
         ? { ...effect.reading, choice: { kind: 'record' as const } }
         : effect.reading;
     const { choice } = reading;

@@ -301,9 +301,10 @@ export const DeploymentVersionStartInputV1Schema = z.object({
     ...writeFields, shares, ...testTiming, ...DeploymentVersionTestScopeV1Schema.shape, ruleId: identifier.optional(), counted: startCountedPlan.optional(),
     publication: startPublication.optional(),
     content: contentRef.optional(),
+    startsAtMs: time.optional(),
     firstRoundDuration: firstRoundDuration.optional(),
-}).strict().refine(({ newVisitorsUntilMs, resultOnMs, endsAtMs, firstRoundDuration }) => firstRoundDuration
-    ? newVisitorsUntilMs === null && resultOnMs === null && endsAtMs === undefined
+}).strict().refine(({ newVisitorsUntilMs, resultOnMs, endsAtMs, startsAtMs, firstRoundDuration }) => firstRoundDuration
+    ? newVisitorsUntilMs === null && resultOnMs === null && endsAtMs === undefined && startsAtMs === undefined
     : deploymentVersionOuterEndIsValidV1(resultOnMs, endsAtMs))
     .refine(({ content, counted, publication }) => !content || (!counted && !!publication),
         'Use a private content reference with an uncounted publication');
@@ -508,6 +509,10 @@ export type DeploymentVersionDecisionAudienceV1 = DeploymentVersionAudienceFacts
 
 const rulePriority = { team: 0, person: 1, group: 2, share: 3, everyone: 4 } as const;
 
+export function deploymentVersionOuterEndReachedV1(test: Pick<NonNullable<DeploymentVersionServingV1['test']>, 'endsAtMs'>, nowMs: number): boolean {
+    return test.endsAtMs !== undefined && nowMs >= test.endsAtMs;
+}
+
 export function deploymentVersionReadingReachedV1(test: NonNullable<DeploymentVersionServingV1['test']>, nowMs: number): boolean {
     return test.state === 'finished' || (test.resultOnMs !== null && nowMs >= test.resultOnMs);
 }
@@ -526,7 +531,8 @@ export function decideDeploymentVersionV1(
     const { key, revision: rowRevision, serving } = row;
     const { test: storedTest, originalVersionId } = serving;
     const visitorId = !audience?.team && visitor.consent === 'allowed' ? visitor.visitorId : undefined;
-    let test = storedTest?.state === 'running' || storedTest?.state === 'finished' ? storedTest : undefined;
+    let test = storedTest && nowMs >= storedTest.startedAtMs
+        && (storedTest.state === 'running' || storedTest.state === 'finished') ? storedTest : undefined;
     const groupIds = test?.groupIds;
     // Whoever the test isn't for gets what they would without it, also after its end.
     if (test && ((groupIds && !audience?.groups.some(group => groupIds.includes(group.id)))
@@ -567,7 +573,7 @@ export function decideDeploymentVersionV1(
     if (!test || test.ruleId !== rule.id) return selected(ordinary, reason, groupName);
     const readingReached = deploymentVersionReadingReachedV1(test, nowMs);
     const untilMs = test.endsAtMs ?? test.resultOnMs;
-    if ((test.endsAtMs !== undefined && nowMs >= test.endsAtMs)
+    if (deploymentVersionOuterEndReachedV1(test, nowMs)
         || (readingReached && (test.endsAtMs === undefined || visitorId === undefined))) {
         return selected(test.fallbackVersionId ?? originalVersionId, 'test', groupName);
     }

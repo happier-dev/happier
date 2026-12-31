@@ -64,7 +64,7 @@ export type DeploymentVersionActions = Readonly<{
     /** Private words only; nothing visitors get changes. */
     saveDraft(input: Readonly<{ environmentId: string; key: string; expectedRevision: number; draft: Pick<DeploymentVersionDraftView, 'title' | 'sentence' | 'choices' | 'links'> }>): Promise<DeploymentVersionEffectResult>;
     start(input: Readonly<DeploymentVersionTestScopeV1 & { environmentId: string; key: string; expectedRevision: number;
-        shares: readonly Readonly<{ versionId: string; percent: number }>[]; newVisitorsUntilMs: number | null; resultOnMs: number | null; ruleId?: string;
+        shares: readonly Readonly<{ versionId: string; percent: number }>[]; newVisitorsUntilMs: number | null; resultOnMs: number | null; startsAtMs?: number; ruleId?: string;
         publication?: DeploymentVersionStartPublicationV1;
         privateDraft?: DeploymentVersionDraftV1;
         counted?: Readonly<{ kind: 'hosted'; plan: Pick<PreparedTestStart, 'decision' | 'comparison'> & Partial<Pick<PreparedTestStart, 'measures' | 'participation' | 'groupIds'>>;

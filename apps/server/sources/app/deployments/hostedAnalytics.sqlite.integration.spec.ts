@@ -876,10 +876,11 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         const write = (leaf: string, input: object, bearer = f.token) => app.inject({ method: 'POST', url: `${base}/${leaf}`,
             headers: { authorization: `Bearer ${bearer}` }, payload: { serverId, environmentId: f.environmentId, key, ...input } });
         const day = 86_400_000;
-        const startedAt = Date.now();
+        const now = Date.now();
+        const startedAt = now + 2 * day;
         vi.useFakeTimers({ toFake: ['Date'] });
         try {
-            vi.setSystemTime(startedAt);
+            vi.setSystemTime(now);
             const saved = await write('save', { expectedRevision: null, serving: {
                 versions: [{ id: 'a', value: { kind: 'text', text: 'Original' } },
                     { id: 'b', value: { kind: 'text', text: 'Alternative' } }],
@@ -889,7 +890,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
             expect(saved.statusCode, saved.body).toBe(200);
             const started = await write('start', { expectedRevision: 1, ruleId: 'rollout',
                 shares: [{ versionId: 'a', percent: 50 }, { versionId: 'b', percent: 50 }],
-                newVisitorsUntilMs: startedAt + 14 * day, resultOnMs: startedAt + 15 * day,
+                startsAtMs: startedAt, newVisitorsUntilMs: startedAt + 14 * day, resultOnMs: startedAt + 15 * day,
                 counted: { kind: 'hosted', decision: 'manual', comparison: {
                     versions: [{ version: 'a', share: 5000, needed: 1000 }, { version: 'b', share: 5000, needed: 1000 }],
                     goal: { id: 'goal', kind: 'rate', unit: 'rate', direction: 'higher', windowMs: 60_000, step: { event: 'purchase' } },
@@ -943,6 +944,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                     return decodePlainArtifactStoredContent(response.json().header);
                 }));
             };
+            expect(await check(-1)).toBe(false);
             expect(await check(2)).toBe(true);
             expect(await notices(f.ownerId)).toEqual([]);
             const comparisonRows = ['a', 'b'].map(version => ({
@@ -1482,16 +1484,98 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         }
     });
 
-    it.each(['finish after a worker restarts', 'stop during the read', 'recover after a failed read', 'stop before the retry', 'stop during the retry', 'refuse unconfigured reader', 'finish with sealed content', 'reject a private measure ID', 'reject a private unit', 'reject a private filter value', 'keep the winner', 'record a rollback gap', 'record repeated rollback gaps', 'record signed activation gaps', 'keep a winner before outer expiry', 'record a winner after outer expiry', 'save a private draft after claim', 'finish while enrollment is paused', 'reweight with prior visitors', 'read running without private content', 'stop early', 'keep early', 'turn off early', 'stop with store away', 'stop with writes pending', 'stop as enrollment starts'] as const)('closes counted versions: %s', async mode => {
+    it.each(['counted', 'uncounted'] as const)('starts serving a %s test on the chosen day', async mode => {
+        vi.stubEnv('HAPPIER_FEATURE_AUTOMATIONS__ENABLED', '1');
+        vi.stubEnv('HAPPIER_FEATURE_WORKFLOWS__ENABLED', '1');
+        const f = await fixture(true);
+        await start();
+        await registerDeploymentRoutes(app);
+        const headers = { authorization: `Bearer ${f.token}` };
+        const key = 'scheduled-pricing';
+        const base = `/v1/deployments/environments/${f.environmentId}/versions`;
+        const write = (leaf: string, input: object) => app.inject({ method: 'POST', url: `${base}/${leaf}`,
+            headers, payload: { serverId, environmentId: f.environmentId, key, ...input } });
+        const saved = await write('save', { expectedRevision: null, serving: {
+            versions: [{ id: 'a', value: { kind: 'text', text: 'Original' } },
+                { id: 'b', value: { kind: 'text', text: 'Alternative' } }],
+            originalVersionId: 'a', rules: [{ id: 'rollout', kind: 'everyone', versionId: 'b', off: false }],
+            allowedOrigins: [],
+        } });
+        expect(saved.statusCode, saved.body).toBe(200);
+        const now = Date.now();
+        const startsAtMs = now + 86_400_000;
+        const newVisitorsUntilMs = startsAtMs + 60_000;
+        const resultOnMs = newVisitorsUntilMs + 60_000;
+        const shares = [{ versionId: 'a', percent: 50 }, { versionId: 'b', percent: 50 }];
+        const operands = { ruleId: 'rollout', shares, newVisitorsUntilMs, resultOnMs };
+        const counted = mode === 'counted' ? { counted: { kind: 'hosted', decision: 'manual', comparison: {
+            versions: [{ version: 'b', share: 5000, needed: 50 }, { version: 'a', share: 5000, needed: 50 }],
+            goal: { id: 'goal', kind: 'rate', unit: 'rate', direction: 'higher', windowMs: 60_000, step: { event: 'purchase' } },
+            furtherGoals: [], limits: [],
+        } } } : {};
+        const request = { ...operands, ...counted, expectedRevision: 1 };
+        const where = { environmentId_key: { environmentId: f.environmentId, key } };
+        const stored = () => db.deploymentVersion.findUniqueOrThrow({ where });
+        const visitorId = 'same-visitor';
+        const answer = async () => {
+            const response = await app.inject({ method: 'POST', url: `${base}/answer`,
+                payload: { path: '/', consent: 'allowed', visitorId, pins: [] } });
+            expect(response.statusCode, response.body).toBe(200);
+            return response.json().versions[0];
+        };
+        vi.useFakeTimers({ toFake: ['Date'] });
+        try {
+            vi.setSystemTime(now);
+            for (const invalid of [now - 1, newVisitorsUntilMs + 1]) {
+                const refusal = await write('start', { ...request, startsAtMs: invalid });
+                expect(refusal.statusCode, refusal.body).toBe(400);
+                expect(refusal.json()).toMatchObject({ ok: false, error: 'deployment_invalid' });
+            }
+            const started = await write('start', { ...request, startsAtMs });
+            expect(started.statusCode, started.body).toBe(200);
+            const first = await stored();
+            expect(first.serving).toMatchObject({ test: { state: 'running', startedAtMs: startsAtMs, round: 1 } });
+            const reweighted = await write('start', { ...operands, expectedRevision: 2,
+                shares: [{ versionId: 'a', percent: 60 }, { versionId: 'b', percent: 40 }] });
+            expect(reweighted.statusCode, reweighted.body).toBe(200);
+            const row = await stored();
+            expect(row.serving).toMatchObject({ test: { state: 'running', startedAtMs: startsAtMs, round: 2 } });
+            expect(row.countedResults).toBeNull();
+            if (mode === 'counted') expect(row.countedPlan).toMatchObject({ comparison: { enrollmentStartsAt: startsAtMs } });
+            vi.setSystemTime(startsAtMs - 1);
+            const before = await answer();
+            expect(before).toMatchObject({ versionId: 'b' });
+            expect(before).not.toHaveProperty('assignment');
+            vi.setSystemTime(startsAtMs);
+            expect(await answer()).toMatchObject({ assignment: { visitorId, allocationRevision: 3 } });
+
+            const kept = await write('keep', { expectedRevision: 3, versionId: 'b' });
+            expect(kept.statusCode, kept.body).toBe(200);
+            const nextStart = startsAtMs + 60_000;
+            const planned = await write('start', { ...request, expectedRevision: 4, startsAtMs: nextStart,
+                newVisitorsUntilMs: nextStart + 60_000, resultOnMs: nextStart + 120_000 });
+            expect(planned.statusCode, planned.body).toBe(200);
+            const pending = await stored();
+            const ended = await write('stop', { expectedRevision: 5 });
+            expect(ended.statusCode, ended.body).toBe(200);
+            expect(await stored()).toMatchObject({ countedPlan: null, countedResults: pending.countedResults,
+                serving: { rules: DeploymentVersionServingV1Schema.parse(pending.serving).rules, test: { state: 'stopped' } } });
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it.each(['finish after a worker restarts', 'stop during the read', 'recover after a failed read', 'stop before the retry', 'stop during the retry', 'refuse unconfigured reader', 'finish with sealed content', 'reject a private measure ID', 'reject a private unit', 'reject a private filter value', 'keep the winner', 'record a rollback gap', 'record repeated rollback gaps', 'record signed activation gaps', 'keep a winner before outer expiry', 'record a winner at outer expiry', 'record a winner after outer expiry', 'save a private draft after claim', 'finish while enrollment is paused', 'reweight with prior visitors', 'read running without private content', 'stop early', 'keep early', 'turn off early', 'stop with store away', 'stop with writes pending', 'stop as enrollment starts'] as const)('closes counted versions: %s', async mode => {
         vi.stubEnv('HAPPIER_FEATURE_AUTOMATIONS__ENABLED', '1');
         vi.stubEnv('HAPPIER_FEATURE_WORKFLOWS__ENABLED', '1');
         const lateWinner = mode === 'record a winner after outer expiry';
         const extendedWinner = mode === 'keep a winner before outer expiry';
+        const exactWinner = mode === 'record a winner at outer expiry';
         const signedActivation = mode === 'record signed activation gaps';
         const rollback = mode === 'record a rollback gap' || mode === 'record repeated rollback gaps' || signedActivation;
         const retryClose = mode === 'recover after a failed read' || mode === 'stop before the retry' || mode === 'stop during the retry';
-        const autoKeep = mode === 'keep the winner' || extendedWinner || lateWinner || rollback || retryClose;
-        const keepsWinner = autoKeep && !lateWinner && !rollback;
+        const autoKeep = mode === 'keep the winner' || extendedWinner || exactWinner || lateWinner || rollback || retryClose;
+        const keepsWinner = autoKeep && !lateWinner && !exactWinner && !rollback;
         const emptyPeriod = mode === 'stop as enrollment starts';
         const early = emptyPeriod || mode === 'read running without private content' || mode === 'stop early' || mode === 'keep early' || mode === 'turn off early'
             || mode === 'stop with store away' || mode === 'stop with writes pending';
@@ -1545,7 +1629,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         const startRequest = { expectedRevision: 1, ruleId: 'rollout',
             shares: [{ versionId: 'a', percent: 50 }, { versionId: 'b', percent: 50 }],
             newVisitorsUntilMs: enrollmentEndsAt, resultOnMs: evidenceEndsAt,
-            ...(lateWinner ? { endsAtMs: evidenceEndsAt + 1 } : extendedWinner ? { endsAtMs: evidenceEndsAt + 3_600_000 } : {}),
+            ...(lateWinner ? { endsAtMs: evidenceEndsAt + 1 } : extendedWinner ? { endsAtMs: evidenceEndsAt + 1 } : exactWinner ? { endsAtMs: evidenceEndsAt } : {}),
             counted: { kind: 'hosted', decision: autoKeep ? 'automatic' : 'manual', comparison: {
                 versions: [{ version: 'a', share: 5000, needed: autoKeep ? visitorsPerVersion : 50 }, { version: 'b', share: 5000, needed: autoKeep ? visitorsPerVersion : 50 }],
                 goal: { id: 'goal', kind: 'rate', unit: 'rate', direction: 'higher', windowMs: 60_000,
@@ -2031,44 +2115,51 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                 });
                 return new Response(groups.join('\n'));
             };
-            if (retryClose || mode === 'refuse unconfigured reader') {
-                onAnalyticsRead = retryClose ? async () => new Response('', { status: 503 }) : readFromStore;
-                if (mode === 'refuse unconfigured reader') vi.stubEnv('HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL', undefined);
+            if (extendedWinner || exactWinner) {
+                onAnalyticsRead = readFromStore;
                 await executeHostedDeploymentVersionClose(deserted, {
                     workerId: 'counted-before-restart', signal: new AbortController().signal,
                 });
-                const run = await db.automationRun.findUniqueOrThrow({ where: runWhere });
-                expect(await db.deploymentVersion.findUniqueOrThrow({ where: versionWhere })).toMatchObject({ countedResults: null });
-                if (!retryClose) {
-                    const cause = 'hosted_analytics_not_configured';
-                    expect(run).toMatchObject({ state: 'failed', errorCode: cause });
-                    expect(await readItem()).toMatchObject({ countedCloseUnavailable: true, countedCloseRefusal: cause });
-                    expect(await claim('after-refusal')).toBeNull();
-                    return;
-                }
-                expect(run).toMatchObject({ state: 'queued', errorCode: 'analytics_store_unavailable', attempt: deserted.attempt });
-                expect(await readItem()).toMatchObject({ countedClosePending: true, countedCloseRefusal: 'analytics_store_unavailable' });
-                vi.setSystemTime(run.dueAt.getTime() - 1);
-                expect(await claim('before-retry')).toBeNull();
-                if (mode === 'stop before the retry') {
-                    const stopped = await write('stop', { expectedRevision: runningRevision });
-                    expect(stopped.statusCode, stopped.body).toBe(200);
-                }
-                vi.setSystemTime(run.dueAt);
             } else {
-                vi.setSystemTime(deserted.leaseExpiresAt.getTime() + 1);
-                await pass();
-            }
-            onAnalyticsRead = readFromStore;
-            const { startGrowthWorker } = await import('../workers/growthWorker');
-            const restarted = startGrowthWorker();
-            try {
-                await expect.poll(() => db.automationRun.findUnique({ where: { id: deserted.runId },
-                    select: { state: true, attempt: true, accountId: true } }), { timeout: 5000 }).toEqual({
-                    state: 'succeeded', attempt: deserted.attempt + 1, accountId: f.ownerId,
-                });
-            } finally {
-                await restarted.stop();
+                if (retryClose || mode === 'refuse unconfigured reader') {
+                    onAnalyticsRead = retryClose ? async () => new Response('', { status: 503 }) : readFromStore;
+                    if (mode === 'refuse unconfigured reader') vi.stubEnv('HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL', undefined);
+                    await executeHostedDeploymentVersionClose(deserted, {
+                        workerId: 'counted-before-restart', signal: new AbortController().signal,
+                    });
+                    const run = await db.automationRun.findUniqueOrThrow({ where: runWhere });
+                    expect(await db.deploymentVersion.findUniqueOrThrow({ where: versionWhere })).toMatchObject({ countedResults: null });
+                    if (!retryClose) {
+                        const cause = 'hosted_analytics_not_configured';
+                        expect(run).toMatchObject({ state: 'failed', errorCode: cause });
+                        expect(await readItem()).toMatchObject({ countedCloseUnavailable: true, countedCloseRefusal: cause });
+                        expect(await claim('after-refusal')).toBeNull();
+                        return;
+                    }
+                    expect(run).toMatchObject({ state: 'queued', errorCode: 'analytics_store_unavailable', attempt: deserted.attempt });
+                    expect(await readItem()).toMatchObject({ countedClosePending: true, countedCloseRefusal: 'analytics_store_unavailable' });
+                    vi.setSystemTime(run.dueAt.getTime() - 1);
+                    expect(await claim('before-retry')).toBeNull();
+                    if (mode === 'stop before the retry') {
+                        const stopped = await write('stop', { expectedRevision: runningRevision });
+                        expect(stopped.statusCode, stopped.body).toBe(200);
+                    }
+                    vi.setSystemTime(run.dueAt);
+                } else {
+                    vi.setSystemTime(deserted.leaseExpiresAt.getTime() + 1);
+                    await pass();
+                }
+                onAnalyticsRead = readFromStore;
+                const { startGrowthWorker } = await import('../workers/growthWorker');
+                const restarted = startGrowthWorker();
+                try {
+                    await expect.poll(() => db.automationRun.findUnique({ where: { id: deserted.runId },
+                        select: { state: true, attempt: true, accountId: true } }), { timeout: 5000 }).toEqual({
+                        state: 'succeeded', attempt: deserted.attempt + 1, accountId: f.ownerId,
+                    });
+                } finally {
+                    await restarted.stop();
+                }
             }
             expect(await claim('counted-after-result')).toBeNull();
 

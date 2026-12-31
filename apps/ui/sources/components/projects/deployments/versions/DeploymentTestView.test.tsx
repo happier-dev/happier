@@ -621,7 +621,7 @@ describe('a test with visitors', () => {
             shares: [{ versionId: 'original', percent: 50 }, { versionId: 'a', percent: 50 }], newVisitorsUntilMs: expect.any(Number), resultOnMs: expect.any(Number) });
     });
 
-    it('sends the chosen visitor scope to the Home and carries it into the by-hand Start', async () => {
+    it.each(['now', 'later'] as const)('sends the chosen visitor scope and start (%s) to the Home, including by hand', async when => {
         const { serverId: serverIdentityId, environmentId, shares } = scopedVisitorStartInput;
         const accountId = 'owner';
         const projectSourceId = 'project';
@@ -650,6 +650,15 @@ describe('a test with visitors', () => {
             loadTraffic: async () => ({ visitorsPerWeek: 7400, goalRate: 3, keepsDays: 180 }),
         };
         const sheet = await renderScreen(<modal.module.ModalProvider><></></modal.module.ModalProvider>);
+        const day = new Date(scopedVisitorStartNow);
+        day.setHours(0, 0, 0, 0);
+        day.setDate(day.getDate() + 1);
+        const startsAtMs = day.getTime();
+        const delay = startsAtMs - scopedVisitorStartNow;
+        const expected = when === 'later' ? { ...scopedVisitorStartInput, startsAtMs,
+            newVisitorsUntilMs: scopedVisitorStartInput.newVisitorsUntilMs + delay,
+            resultOnMs: scopedVisitorStartInput.resultOnMs + delay,
+        } : scopedVisitorStartInput;
         const clock = vi.spyOn(Date, 'now').mockReturnValue(scopedVisitorStartNow);
         try {
             await act(async () => { void openTestStart({ change, version: createVisitorVersion(), actions, counted: true, numbers, shares }); });
@@ -659,6 +668,7 @@ describe('a test with visitors', () => {
             await choose(sheet, 'visitor-start.group', 'dropdown-option-trade');
             await sheet.pressByTestIdAsync('visitor-start.length.open');
             await choose(sheet, 'visitor-start.weeks', 'dropdown-option-2');
+            if (when === 'later') await choose(sheet, 'visitor-start.when', `dropdown-option-${startsAtMs}`);
             // A filtered test can be retried by hand if the Home refuses to count it.
             await choose(sheet, 'visitor-start.condition', 'dropdown-option-tier_priority');
             await vi.waitFor(() => expect(sheet.findByTestId('visitor-start.start')?.props.disabled).toBe(false));
@@ -666,7 +676,8 @@ describe('a test with visitors', () => {
             const started = await actions.start.mock.results[0]?.value;
             const counted = home.execute.mock.calls.find(([id]) => id === 'deployment.version.start')?.[1];
             expect(started, JSON.stringify(started)).toMatchObject({ status: 'refused', reason: 'countedFilterRequiresPlaintext' });
-            expect(counted).toMatchObject(scopedVisitorStartInput);
+            expect(counted).toMatchObject(expected);
+            if (when === 'now') expect(counted).not.toHaveProperty('startsAtMs');
             const admitted = DeploymentVersionStartInputV1Schema.parse(counted).counted;
             if (admitted?.kind !== 'hosted') throw new Error('Expected a test the Home counts');
             expect(admitted.comparison.versions.map(row => row.needed)).toEqual([null, null]);
@@ -676,10 +687,10 @@ describe('a test with visitors', () => {
             // The line about who takes part is gone here, so a sentence says it.
             expect(sheet.getTextContent()).toContain(t('visitorVersions.takePartGroupOfHundred', { group: 'Trade customers', count: 10 }));
             await sheet.pressByTestIdAsync('visitor-start.start');
-            expect(home.execute.mock.lastCall?.slice(0, 2)).toEqual(['deployment.version.start', scopedVisitorStartInput]);
+            expect(home.execute.mock.lastCall?.slice(0, 2)).toEqual(['deployment.version.start', expected]);
         } finally {
             clock.mockRestore();
-            homes.reset();
+            await homes.reset();
             home.execute.mockReset();
             home.execute.mockImplementation(async () => ({ ok: true, result: { environmentId: 'env-production', key: 'basket-button', revision: 2 } }));
             await sheet.unmount();
@@ -989,17 +1000,28 @@ describe('other shares while a test runs', () => {
         const DAY = 86_400_000, after = two.test!.resultOnMs! - two.test!.newVisitorsUntilMs!;
         const shares = [{ versionId: 'original', percent: 90 }, { versionId: 'b', percent: 10 }];
         // 4,000 visitors in four weeks; a tenth needs 2.8 times as many.
-        expect(planTestAnew(two, null, shares, 0)).toMatchObject({ dates: { newVisitorsUntilMs: 12 * 7 * DAY, resultOnMs: 12 * 7 * DAY + after },
+        const start = two.test!.startedAtMs!;
+        expect(planTestAnew(two, null, shares, start)).toMatchObject({ dates: { newVisitorsUntilMs: start + 12 * 7 * DAY, resultOnMs: start + 12 * 7 * DAY + after },
             counted: { comparison: { versions: [{ version: 'original', share: 9000, needed: 10_000 }, { version: 'b', share: 1000, needed: 1112 }] } } });
-        expect(planTestAnew({ ...two, testReading: undefined }, null, shares, 0)).toEqual({ dates: { newVisitorsUntilMs: 4 * 7 * DAY, resultOnMs: 4 * 7 * DAY + after }, tooLate: false, counted: null });
+        expect(planTestAnew({ ...two, testReading: undefined }, null, shares, start)).toEqual({ dates: { newVisitorsUntilMs: start + 4 * 7 * DAY, resultOnMs: start + 4 * 7 * DAY + after }, tooLate: false, counted: null });
+    });
+
+    it('keeps the planned first day when the shares change before anyone enters', () => {
+        const DAY = 86_400_000;
+        const { startedAtMs, newVisitorsUntilMs, resultOnMs } = two.test!;
+        const shares = [{ versionId: 'original', percent: 90 }, { versionId: 'b', percent: 10 }];
+        expect(planTestAnew({ ...two, testReading: undefined }, null, shares, startedAtMs! - DAY).dates)
+            .toEqual({ newVisitorsUntilMs, resultOnMs });
     });
 
     it('never moves the result past the end of the whole experiment, and says when no time is left', async () => {
         const DAY = 86_400_000, after = two.test!.resultOnMs! - two.test!.newVisitorsUntilMs!;
         const shares = [{ versionId: 'original', percent: 90 }, { versionId: 'b', percent: 10 }];
         const until = (endsAtMs: number) => ({ ...two, test: { ...two.test!, endsAtMs } });
-        expect(planTestAnew(until(40 * DAY), null, shares, 0).dates).toEqual({ newVisitorsUntilMs: 40 * DAY - after, resultOnMs: 40 * DAY });
-        expect(planTestAnew(until(after), null, shares, 0)).toMatchObject({ dates: null, tooLate: true });
+        const start = two.test!.startedAtMs!;
+        const outerEnd = start + 40 * DAY;
+        expect(planTestAnew(until(outerEnd), null, shares, start).dates).toEqual({ newVisitorsUntilMs: outerEnd - after, resultOnMs: outerEnd });
+        expect(planTestAnew(until(start + after), null, shares, start)).toMatchObject({ dates: null, tooLate: true });
         const endsAtMs = Date.now() + after - DAY;
         const screen = await renderScreen(<modal.module.ModalProvider><></></modal.module.ModalProvider>);
         await act(async () => { openChangeShares({ change, version: until(endsAtMs), reading: null, actions: { start: async () => ({ status: 'done' }) }, onOpenApproval: () => {} }); });
