@@ -475,8 +475,8 @@ export async function readHostedDataViewReadingGrants({ account, checks, signal 
     for (const { automations } of await Promise.all(pages)) {
         for (const row of automations) {
             const { brokerDelivery, brokerDeliveryReview } = row.observationOnly ?? {};
-            if (!brokerDelivery || !brokerDeliveryReview || !row.hostedDataViewArtifactId
-                || !row.triggers.some(trigger => requestedTriggers.get(trigger.id) === row.id)) continue;
+            if (!brokerDelivery || !brokerDeliveryReview || !row.hostedDataViewArtifactId) continue;
+            // A settled result is addressed by its retained review even after the trigger is removed.
             // Plain Accounts expose the review material to the Home. The history reader uses it only to
             // authenticate a sealed answer for this exact Check. Arming and withdrawal still verify the signer.
             const opened = await openHostedDataViewBrokerReviewEnvelope(brokerDelivery, brokerDeliveryReview, readStorage, { kind: 'history' });

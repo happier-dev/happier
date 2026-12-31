@@ -44,7 +44,8 @@ import {
     BrokerDataViewDeliveryReadingAnswerV1Schema, BROKER_DATA_VIEW_RUN_ANSWER_KIND_V1, BrokerDataViewRunResultPayloadV1Schema,
     BrokerDataViewDeliveryResultV1Schema, BrokerDataViewSealedReadingV1Schema, createBrokerDataViewDeliveryOperandContextV1,
 } from '@happier-dev/protocol/dataViews/brokerDataViewDeliveryV1';
-import { HOSTED_DATA_VIEW_PUBLISH_PATH_V1, HOSTED_DATA_VIEW_RESULT_PATH_V1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { HOSTED_DATA_VIEW_PUBLISH_PATH_V1, HOSTED_DATA_VIEW_REMOVE_PATH_V1, HOSTED_DATA_VIEW_RESULT_PATH_V1, HostedDataViewReadResultV1Schema } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
 import { WorkflowRunReadingsResultV1Schema } from '@happier-dev/protocol/workflows/workflowRunReadingsV1';
 import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { HOSTED_DATA_VIEW_DELIVER_ACTION_ID_V1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionIdsV1';
@@ -136,6 +137,7 @@ it.each([
     ['shortens oversized tables and reports the retained row count in Telegram', 'plain', false, false, undefined],
     ['runs Show the result with a plain Account and no Channel', 'plain', false, false, undefined],
     ['runs Show the result with an E2EE Account and no Channel', 'e2ee', false, false, undefined],
+    ['runs Show the result and reopens it after deleting the schedule', 'e2ee', false, false, undefined],
     ['runs reviewed reports and private checks for an E2EE Account', 'e2ee', false, false, undefined],
     ['runs reviewed reports and private checks for a plain Account', 'plain', false, false, undefined],
     ['refuses cross-Account Analytics without an address (read)', 'e2ee', false, false, undefined],
@@ -554,7 +556,7 @@ it.each([
                 brokerDelivery: object,
                 name = 'Report',
                 chart?: ReturnType<typeof encodeAnalyticsViewArtifact>,
-                reviewForInvestigation = false,
+                review: boolean | ((artifactId: string) => string) = false,
             ) {
                 const schedule = { kind: 'interval', everyMs, scheduleExpr: null, timezone: null };
                 const viewArtifact = await db.artifact.create({ data: {
@@ -580,7 +582,7 @@ it.each([
                     automationId, name, enabled: true, assignments: [],
                     cloudDataView: { dataViewId: view.id, revision: view.revision },
                     observationOnly: { kind: 'observationOnly', templateVersion: 1,
-                        brokerDelivery, ...(reviewForInvestigation ? { brokerDeliveryReview: 'YQ' } : {}) },
+                        brokerDelivery, ...(review ? { brokerDeliveryReview: typeof review === 'function' ? review(viewArtifact.id) : 'YQ' } : {}) },
                     triggers: [{ triggerId, intervalStartsAt: startsAt, trigger: {
                         kind: 'schedule', enabled: true, schedule, ...(chartRef ? { chartRef } : {}),
                     } }],
@@ -724,7 +726,28 @@ it.each([
                 if (!permission) throw new Error('Expected the App to sign the report permission');
                 const enrolled = await post(HOME_BROKER_PERMISSIONS_PATH_V1, permission.enrollment);
                 expect(enrolled.statusCode, enrolled.body).toBe(201);
-                await armDelivery(view, automationId, triggerId, startsAt, hourMs, { brokerId, permission: permission.ref, input });
+                const reopensAfterRemoval = _title === 'runs Show the result and reopens it after deleting the schedule';
+                const { withdrawalSeed } = permission;
+                if (!withdrawalSeed) throw new Error('Expected the report permission to be withdrawable');
+                const sealReview = answerKey && reopensAfterRemoval ? (artifactId: string) => JSON.stringify({
+                    t: 'encrypted',
+                    c: sealAccountScopedBlobCiphertext({
+                        kind: 'plugin_collection_private_payload',
+                        material: { type: 'legacy', secret: recoverySecret, contentRoot: deriveAccountContentRootV2(recoverySecret) },
+                        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+                        randomBytes,
+                        payload: {
+                            automationId, triggerId, artifactId, permission: permission.ref,
+                            target: { dataViewId: view.id, revision: view.revision }, delivery: { kind: 'read' },
+                            receiptPublicKey: permission.receiptPublicKey, withdrawalSeed,
+                            readingGrants: { [permissionId]: {
+                                answerKey: encodeBase64(answerKey, 'base64url'), brokerId, homeId, triggerRevision: 0,
+                            } },
+                        },
+                    }),
+                }) : false;
+                const armed = await armDelivery(view, automationId, triggerId, startsAt, hourMs,
+                    { brokerId, permission: permission.ref, input }, 'Report', undefined, sealReview);
                 const encryptAtRest = vi.spyOn(KeyTree.prototype, 'symmetricEncrypt');
                 const run = await runDue(automationId, startsAt, 'succeeded').then(settled => {
                     expect(encryptAtRest.mock.calls.filter(([namespace]) =>
@@ -758,6 +781,87 @@ it.each([
                     headers: { authorization: `Bearer ${unrelatedToken}` },
                 });
                 expect(denied.statusCode, denied.body).toBe(404);
+
+                if (reopensAfterRemoval) {
+                    const { createHomeGovernanceHarness, installHomeGovernanceBoundaries } =
+                        await import('../../../../../ui/sources/dev/testkit/harness/homeGovernanceHarness');
+                    const homes = createHomeGovernanceHarness();
+                    installHomeGovernanceBoundaries(homes);
+                    const { loadSyncSingletonForTests } = await import('../../../../../ui/sources/dev/testkit/harness/syncSingletonLoader');
+                    const singleton = await loadSyncSingletonForTests();
+                    const { storage: appStorage } = await import('../../../../../ui/sources/sync/domains/state/storageStore');
+                    const { getActiveServerSnapshot } = await import('../../../../../ui/sources/sync/domains/server/serverRuntime');
+                    const { publishAppliedActiveServerSnapshot } = await import('../../../../../ui/sources/sync/runtime/orchestration/appliedActiveServerRuntime');
+                    const { addSealingAccountHomeForTests } = await import('../../../../../ui/sources/dev/testkit/harness/accountResourceRecipient');
+                    const { captureActiveServerAccountScopeLifetime } = await import('../../../../../ui/sources/sync/domains/scope/activeServerAccountScope');
+                    const { openHostedDataViewRunResult } = await import('../../../../../ui/sources/sync/domains/workflows/hostedDataViewDeliveryBroker');
+                    const previousStorage = appStorage.getState();
+                    const previousServer = getActiveServerSnapshot();
+                    const resultPath = HOSTED_DATA_VIEW_RESULT_PATH_V1.replace(':runId', run.id);
+
+                    async function openFromApp(name: string) {
+                        const appToken = await createAccountTokenForTests(accountId, { kind: 'account', authority: 'present_user', signIn: 'new' });
+                        const { serverId } = await addSealingAccountHomeForTests(homes, {
+                            name, serverUrl: `https://${name}.test`, hostedEscrowEnabled: false,
+                            serverIdentityId: homeId, accountId, credentials: { ...authority.credentials, token: appToken },
+                        });
+                        appStorage.getState().activateProfileScope({ serverId, accountId });
+                        publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+                        const accountLifetime = captureActiveServerAccountScopeLifetime();
+                        if (!accountLifetime) throw new Error('Expected the App to have an active Account');
+                        homes.answer(serverId, 'POST /v3/automations/query', { select: async (_payload, { url, init }) => {
+                            const { pathname, search } = new URL(url);
+                            const reply = await api.inject({ method: 'POST', url: pathname + search,
+                                headers: Object.fromEntries(new Headers(init?.headers)),
+                                ...(typeof init?.body === 'string' ? { payload: init.body } : {}) });
+                            return { status: reply.statusCode, body: reply.json() };
+                        } });
+                        const reply = await api.inject({ method: 'GET', url: resultPath,
+                            headers: { authorization: `Bearer ${appToken}` } });
+                        const opened = HostedDataViewReadResultV1Schema.parse(reply.json());
+                        return opened.ok && 'sealedProjection' in opened
+                            ? await openHostedDataViewRunResult(opened, { accountLifetime })
+                            : opened;
+                    }
+
+                    const expected = { ok: true, projection: { rows: [{ cells: [{ type: 'integer', value: '13' }] }] } };
+                    try {
+                        expect(await openFromApp('first-app'), 'before schedule deletion').toMatchObject(expected);
+                        const signed = await signInstalledBrokerPermissionWithdrawal({
+                            v: 1, homeId, brokerId, ownerAccountId: accountId, ...permission.ref,
+                        }, withdrawalSeed);
+                        const withdrawn = await post(HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1, signed);
+                        expect(withdrawn.statusCode, withdrawn.body).toBe(200);
+                        const removed = await api.inject({
+                            method: 'PUT', url: `/v3/automations/${automationId}`,
+                            headers: { authorization: `Bearer ${token}` },
+                            payload: { expectedTemplateVersion: armed.templateVersion, name: 'Report',
+                                description: null, enabled: true, assignments: [], triggers: [],
+                                removedTriggers: [{ triggerId, expectedRevision: armed.triggers[0]!.revision }] },
+                        });
+                        expect(removed.statusCode, removed.body).toBe(200);
+                        expect(removed.json()).toMatchObject({ triggers: [] });
+                        expect(await openFromApp('second-app'), 'after schedule deletion').toMatchObject(expected);
+
+                        const deniedAfterRemoval = await api.inject({ method: 'GET', url: resultPath,
+                            headers: { authorization: `Bearer ${unrelatedToken}` } });
+                        expect(deniedAfterRemoval.statusCode, deniedAfterRemoval.body).toBe(404);
+                        vi.setSystemTime(startsAt + hourMs);
+                        expect(await runAutomationScheduleWorkerPass({ now: new Date(startsAt + hourMs) }))
+                            .toMatchObject({ failed: false });
+                        expect(await db.automationRun.count({ where: { automationId } })).toBe(1);
+
+                        const removedView = await post(HOSTED_DATA_VIEW_REMOVE_PATH_V1, { viewArtifactId: armed.viewArtifactId });
+                        expect(removedView.statusCode, removedView.body).toBe(200);
+                        expect(await openFromApp('third-app')).toMatchObject({ ok: false, code: 'data_view_result_unavailable' });
+                    } finally {
+                        await homes.reset();
+                        singleton.dispose();
+                        appStorage.setState(previousStorage, true);
+                        publishAppliedActiveServerSnapshot(previousServer);
+                    }
+                    return;
+                }
 
                 const withdrawal = await prepareInstalledBrokerWithdrawal(authority, {
                     brokerId, proofLifetimeMs, wrappingKey, entry: database,
