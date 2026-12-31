@@ -130,6 +130,8 @@ export type AutomationEventsActionResultById = {
             kind: 'skipped';
             reason: 'beforeObservationStart' | 'bot_paused' | 'definitionRetired' | 'filtered' | 'occurrenceRejected' | 'outsideFreshness' | 'overlap_coalesced';
             checkpointSafe: true;
+            runId?: string | undefined;
+            rejoined?: true | undefined;
         })[];
     };
     readonly "automation.event.source.status.report": {
