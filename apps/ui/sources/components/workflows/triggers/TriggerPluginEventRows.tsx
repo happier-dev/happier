@@ -139,6 +139,7 @@ export function TriggerPluginEventRows(props: Readonly<{
                 automationId={automationId ?? 'trigger-draft'} clientId={triggerId ?? 'event-draft'}
                 value={props.when.value} seed={needsSeed ? props.initialEventEditSeed ?? matchingSeedRead?.seed ?? null : null} initialEventRef={eventRef ?? null}
                 authoringMachineId={props.initialEventSeed?.monitoringMachineId ?? props.machineId} serverId={props.serverId}
+                accountLifetime={props.accountLifetime}
                 initialSetupSeed={props.initialEventSeed}
                 onEditSeedApplied={props.onEditSeedApplied}
                 observationOnly={props.when.observationOnly}

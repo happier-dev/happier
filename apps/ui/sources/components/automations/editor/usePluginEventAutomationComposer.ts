@@ -26,6 +26,7 @@ import { INTERNAL_TASK_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/i
 import { LABELLED_TASK_EVENT_SEED_V1 } from '@happier-dev/protocol/workflows/builtins/taskWorkExamples';
 import { buildTriageLabelledTaskQueuePageV1 } from '@happier-dev/triage-protocol/v1';
 import { buildPluginAppPageRoutePath } from '@/components/plugins/pages/pluginPageRoute';
+import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { executeInternalTaskHostAction } from '@/sync/ops/actions/internalTaskAction';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
@@ -66,8 +67,8 @@ import {
 } from '@/sync/domains/machines/resolveServerScopedMachines';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import {
-    useActivePluginAccountAvailabilityReader,
-    useActivePluginAccountAvailabilityReleaseClassifier,
+    classifyUnavailablePluginRelease,
+    usePluginAccountAvailabilityReader,
 } from '@/sync/domains/plugins/availability/projection';
 import {
     arePluginContributionIdentitiesEqual,
@@ -365,6 +366,7 @@ export function canMoveSavedPluginEventWebhook(seed: PluginEventAutomationEditSe
 export function usePluginEventAutomationComposer(params: Readonly<{
     machineId: string | null;
     serverId: string | null;
+    accountLifetime?: ActiveServerAccountScopeLifetime | null;
     projectionPhase: DaemonMergedProjectionPhase;
     projectionInputs: DaemonMergedProjectionInputs | null;
     projectionFailureReason?: DaemonMergedProjectionInputsState['failureReason'];
@@ -388,10 +390,12 @@ export function usePluginEventAutomationComposer(params: Readonly<{
     defaultWatcherMachineId?: string | null;
 }>): PluginEventAutomationComposerModel {
     const commandBridge = useCurrentUiContextCommandBridge();
-    const accountLifetime = captureActiveServerAccountScopeLifetime();
-    const { executeValue: executeWebhookAction } = useMountedActionExecution(accountLifetime?.scope);
-    const availabilityReader = useActivePluginAccountAvailabilityReader();
-    const classifyRelease = useActivePluginAccountAvailabilityReleaseClassifier();
+    const addressedLifetime = params.accountLifetime;
+    const accountLifetime = addressedLifetime === undefined ? captureActiveServerAccountScopeLifetime() : addressedLifetime;
+    const { executeValue: executeWebhookAction } = useMountedActionExecution(accountLifetime?.scope, { accountLifetime: addressedLifetime });
+    const availabilityReader = usePluginAccountAvailabilityReader(addressedLifetime === undefined ? undefined : addressedLifetime?.scope ?? null,
+        undefined, { addressedCensus: addressedLifetime !== undefined });
+    const classifyRelease = availabilityReader?.classifyRelease ?? classifyUnavailablePluginRelease;
     const initialEditSeed = params.initialEditSeed ?? null;
     const isOrdinaryEdit = params.savedSourceSetup === undefined;
     const canMoveSavedWebhook = isOrdinaryEdit && canMoveSavedPluginEventWebhook(initialEditSeed);
@@ -805,11 +809,19 @@ export function usePluginEventAutomationComposer(params: Readonly<{
         const controller = new AbortController();
         const retirement = accountLifetime.onRetire(() => controller.abort());
         setQueueRead(null);
-        void executeInternalTaskHostAction({
+        const request = {
             actionId: INTERNAL_TASK_LIST_ACTION_ID_V1,
             input: { label: queueLabel, state: 'unstarted', ready: true },
             signal: controller.signal,
-        }).then((result) => {
+        } satisfies Parameters<typeof executeInternalTaskHostAction>[0];
+        const readQueue = async () => {
+            if (!addressedLifetime) return executeInternalTaskHostAction(request);
+            const { scope } = addressedLifetime;
+            const account = await captureLazyActionAccountContext(scope.serverId, controller.signal, undefined, scope);
+            try { return await executeInternalTaskHostAction(request, account); }
+            finally { account.dispose(); }
+        };
+        void readQueue().then((result) => {
             if (controller.signal.aborted || !accountLifetime.isCurrent()
                 || result.status !== 'ok' || !('undoneOrder' in result)
                 || result.scope.accountId !== accountLifetime.scope.accountId || result.scope.serverId !== accountLifetime.scope.serverId
@@ -820,7 +832,7 @@ export function usePluginEventAutomationComposer(params: Readonly<{
             retirement.dispose();
             controller.abort();
         };
-    }, [accountLifetime, queueLabel]);
+    }, [accountLifetime, addressedLifetime, queueLabel]);
     const queueCount = queueRead && queueRead.label === queueLabel && queueRead.lifetime === accountLifetime ? queueRead.count : 0;
     const includeExisting = labelledTaskSourceConfig?.includeExisting === true;
     const setIncludeExisting = React.useCallback((enabled: boolean) => {
@@ -1376,6 +1388,7 @@ export function usePluginEventAutomationComposer(params: Readonly<{
                     loadCurrentProjection: async (target) => await loadDaemonMergedProjectionInputs({
                         machineId: target.machineId,
                         serverId: target.serverId,
+                        accountLifetime: addressedLifetime,
                         staleMs: 0,
                         sections: PLUGIN_EVENT_AUTOMATION_SECTIONS,
                     }),

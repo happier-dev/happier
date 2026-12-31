@@ -141,6 +141,7 @@ export type PluginEventEditorPresentation = 'floating' | 'inFlow';
 
 export function InlinePluginEventEditor(props: Readonly<{
     model: PluginEventAutomationComposerModel;
+    accountLifetime?: ActiveServerAccountScopeLifetime | null;
     onComplete: PluginEventEditorCompletion;
     onCancel: () => void;
     maxHeight?: number;
@@ -182,7 +183,8 @@ export function InlinePluginEventEditor(props: Readonly<{
             <View style={styles.sectionContent}>
                 <PluginEventAutomationComposerContent model={model} folderSetup={props.folderSetup} movesSavedWebhook={props.movesSavedWebhook} />
                 {sampleTrigger && samplePayload !== null ? <TriggerEventDiagnostic testID="automation-plugin-event-test-sample"
-                    kind="sample" sample={samplePayload} trigger={sampleTrigger} serverId={model.catalogServerId ?? null} /> : null}
+                    kind="sample" sample={samplePayload} trigger={sampleTrigger} serverId={model.catalogServerId ?? null}
+                    accountLifetime={props.accountLifetime} /> : null}
             </View>
         </ListPresentationProvider>
     </ItemGroup></ListPresentationProvider>;
@@ -215,6 +217,7 @@ export function PluginEventAutomationEditor(props: Readonly<{
     allowsObservationOnly?: boolean;
     authoringMachineId: string | null;
     serverId: string | null;
+    accountLifetime?: ActiveServerAccountScopeLifetime | null;
     onComplete: PluginEventEditorCompletion;
     onCancel: () => void;
     maxHeight?: number;
@@ -232,7 +235,7 @@ export function PluginEventAutomationEditor(props: Readonly<{
             });
         return props.observationOnly ? { ...seed, source: { ...seed.source, observationOnly: props.observationOnly } } : seed;
     }, [props.automationId, props.clientId, props.observationOnly, props.seed, props.value]);
-    const accountLifetime = captureActiveServerAccountScopeLifetime();
+    const accountLifetime = props.accountLifetime === undefined ? captureActiveServerAccountScopeLifetime() : props.accountLifetime;
     const [endpointPlacement, setEndpointPlacement] = React.useState<Readonly<{
         seed: PluginEventAutomationEditSeed | null;
         lifetime: ActiveServerAccountScopeLifetime;
@@ -264,6 +267,7 @@ export function PluginEventAutomationEditor(props: Readonly<{
     const projection = useDaemonMergedProjectionInputs({
         machineId,
         serverId: props.serverId,
+        accountLifetime: props.accountLifetime,
         enabled: Boolean(machineId),
         sections: PLUGIN_EVENT_AUTOMATION_SECTIONS,
         refreshKey: catalogRefresh,
@@ -271,6 +275,7 @@ export function PluginEventAutomationEditor(props: Readonly<{
     const model = usePluginEventAutomationComposer({
         machineId,
         serverId: props.serverId,
+        accountLifetime: props.accountLifetime,
         projectionPhase: projection.phase,
         projectionInputs: projection.inputs,
         projectionFailureReason: projection.failureReason,
@@ -356,6 +361,7 @@ export function PluginEventAutomationEditor(props: Readonly<{
     }
     return (
         <InlinePluginEventEditor
+            accountLifetime={props.accountLifetime}
             model={model}
             onComplete={props.onComplete}
             onCancel={props.onCancel}

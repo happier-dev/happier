@@ -557,6 +557,95 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
         expect(harness.requests.slice(beforeTest).filter(request => request.method !== 'GET')).toEqual([]);
     });
 
+    it.each(['before', 'after'] as const)('tests a trigger sample on its addressed Home when switching active Home %s opening', async (switchWhen) => {
+        const { TriggerPluginEventRows } = await import('@/components/workflows/triggers/TriggerPluginEventRows');
+        const { captureServerCredentialAccountScopeLifetime, resolveServerCredentialAccountScope } = await import('@/sync/domains/scope/serverCredentialAccountScope');
+        const addressed = await resolveServerCredentialAccountScope(serverId);
+        if (addressed.kind !== 'bound') throw new Error('Expected the addressed Home to be signed in');
+        const addressedLifetime = captureServerCredentialAccountScopeLifetime(addressed);
+
+        const activeUrl = 'https://other-trigger-home.test';
+        const activeIdentityId = 'srv_other_trigger_home';
+        const activeAccountId = 'account-other';
+        const credentials = { token: createAccountTokenForTests(activeAccountId, { currentAccount: true }) };
+        const activeServerId = await harness.addHome({
+            name: 'Other Home', serverUrl: activeUrl, serverIdentityId: activeIdentityId, accountId: activeAccountId, credentials, active: false,
+        });
+        await harness.selectHomes([serverId, activeServerId]);
+        await harness.setActionPolicy(activeServerId, 'workflow.trigger.test', 'ui', 'off');
+        const restoreOtherHome = () => restoreServerAccountForTest({
+            serverUrl: activeUrl, serverIdentityId: activeIdentityId, accountId: activeAccountId, credentials,
+            activation: 'switch', additionalRequestOrigins: [SERVER_URL], configureSocket: configureConnectedServerSocketBoundary,
+            request: async (url, init) => {
+                const response = await harness.request(url, init);
+                return response.status === 404
+                    ? createEmptyAccountBootstrapHttpResponse(new URL(String(url)).pathname, init) ?? response
+                    : response;
+            },
+        });
+
+        const { startConcurrentSessionCacheSync, stopConcurrentSessionCacheSync } = await import('@/sync/runtime/orchestration/concurrentSessionCache');
+        const { resolveServerScopedMachine } = await import('@/sync/domains/machines/resolveServerScopedMachine');
+        const { storage } = await import('@/sync/domains/state/storage');
+        const waitForAddressedMachine = () => waitForHomeGovernance(() => {
+            expect(resolveServerScopedMachine(storage.getState(), serverId, WATCHER_MACHINE_ID)?.active).toBe(true);
+        });
+        const original = eligibleEvent();
+        const materializationRef = endpointReadResult().targetMaterialization;
+        const event = {
+            ...original,
+            setupAction: { ...original.setupAction, inputHints: { fields: [] } },
+            observationBinding: {
+                executionOrigin: { serverIdentityId: SERVER_IDENTITY_ID, sourceRef: {
+                    machineId: WATCHER_MACHINE_ID, pluginId: PLUGIN_ID, sourceCustody: original.event.sourceCustody,
+                } },
+                materializationRef,
+            },
+        };
+        setupEvent = event;
+        const { pluginUiProjection: projection } = projectionInputs(event);
+        const facts = readPluginUiExecutionOriginCandidates({ pluginId: PLUGIN_ID, projection,
+            members: [{ machineId: WATCHER_MACHINE_ID, serverId, serverIdentityId: SERVER_IDENTITY_ID, projection,
+                phase: 'current', interactionEnabled: true }] });
+        const dispose = publishCommittedAppShellPluginUiProjection(() => projection, id => id === PLUGIN_ID ? facts : null);
+        const seed: PluginEventAutomationEditSeed = {
+            ...editSeed(event), observation: { kind: 'checkpointedPull', watcherMaterializationRef: materializationRef },
+        };
+        let otherConnection: Awaited<ReturnType<typeof restoreOtherHome>> | undefined;
+        vi.stubEnv('EXPO_PUBLIC_HAPPY_MULTI_SERVER_CONCURRENT', '1');
+        startConcurrentSessionCacheSync();
+        try {
+            if (switchWhen === 'before') {
+                otherConnection = await restoreOtherHome();
+                await waitForAddressedMachine();
+            }
+            expect(captureActiveServerAccountScopeLifetime()?.scope)
+                .toEqual(switchWhen === 'before' ? { serverId: activeIdentityId, accountId: activeAccountId } : addressedLifetime.scope);
+            const screen = await renderScreen(<TriggerPluginEventRows testID="addressed-trigger"
+                when={{ kind: 'pluginEvent', value: null, eventRef: seed.eventRef }}
+                initialEventEditSeed={seed} machineId={WATCHER_MACHINE_ID} serverId={serverId}
+                accountLifetime={addressedLifetime} onChange={() => {}} editorPresentation="inFlow" />);
+            await screen.pressByTestIdAsync('addressed-trigger-configure-event');
+            const sample = 'automation-plugin-event-test-sample';
+            await waitForHomeGovernance(() => expect(screen.findByTestId(sample)).not.toBeNull());
+            if (switchWhen === 'after') await act(async () => {
+                otherConnection = await restoreOtherHome();
+                await waitForAddressedMachine();
+            });
+            expect(captureActiveServerAccountScopeLifetime()?.scope).toEqual({ serverId: activeIdentityId, accountId: activeAccountId });
+            expect(addressedLifetime.isCurrent()).toBe(true);
+            await screen.pressByTestIdAsync(sample);
+            await waitForHomeGovernance(() => {
+                expect(screen.findByTestId(`${sample}-result`)?.props.children).toBe(t('workflows.triggers.activity.matched'));
+            });
+        } finally {
+            await standardCleanup();
+            stopConcurrentSessionCacheSync();
+            await otherConnection?.dispose();
+            dispose();
+        }
+    });
+
     it('asks once how a trigger runs where strangers can write, and keeps the choice when reopened', async () => {
         const { InlinePluginEventEditor } = await import('./PluginEventAutomationEditor');
         const { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } = await import('@happier-dev/protocol/actions/approvalProfiles');

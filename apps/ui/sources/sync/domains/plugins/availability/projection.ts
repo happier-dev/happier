@@ -376,13 +376,13 @@ function createRevisionedPluginAvailabilityReader(
 
 /** Explicit readers retain native scope-mismatch admission instead of borrowing the focused Account. */
 export function usePluginAccountAvailabilityReader(requestedScope: ServerAccountScope | null | undefined, pluginId?: string,
-    options?: Readonly<{ enabled?: boolean; observeOnly?: boolean; exact?: boolean }>): PluginAccountAvailabilityReader | null {
+    options?: Readonly<{ enabled?: boolean; observeOnly?: boolean; exact?: boolean; addressedCensus?: boolean }>): PluginAccountAvailabilityReader | null {
     const activeScope = useActiveServerAccountScope();
     const scope = requestedScope === undefined ? activeScope : requestedScope;
+    const enabled = options?.enabled !== false;
+    usePluginAccountAvailabilityPresentation(scope, options, options?.exact ? pluginId : undefined);
     const reader = scope ? readPluginAccountAvailability(scope) : null;
     const readSnapshot = React.useCallback(() => reader?.getObservationSnapshot(pluginId) ?? null, [reader, pluginId]);
-    const enabled = options?.enabled !== false;
-    usePluginAccountAvailabilityDemand(scope, enabled && options?.observeOnly !== true, options?.exact ? pluginId : undefined);
     const subscribe = React.useCallback((listener: () => void) => {
         if (!enabled) return noAvailabilitySubscription();
         return reader?.subscribe(() => queueMicrotask(listener), pluginId) ?? noAvailabilitySubscription();
@@ -390,8 +390,6 @@ export function usePluginAccountAvailabilityReader(requestedScope: ServerAccount
     const snapshot = React.useSyncExternalStore(subscribe, readSnapshot, readSnapshot);
     const serverId = scope?.serverId ?? null;
     const accountId = scope?.accountId ?? null;
-
-    useAvailabilityScopeRetirement(accountId, serverId);
 
     return React.useMemo(() => {
         if (!scope) return null;
@@ -491,7 +489,8 @@ type PluginAccountAvailabilityPresentationOptions = Readonly<{
     addressedCensus?: boolean;
 }>;
 
-function usePluginAccountAvailabilityPresentation(scope: ServerAccountScope | null, options?: PluginAccountAvailabilityPresentationOptions) {
+function usePluginAccountAvailabilityPresentation(scope: ServerAccountScope | null,
+    options?: PluginAccountAvailabilityPresentationOptions, exactPluginId?: string) {
     const enabled = options?.enabled !== false;
     const pluginIds = options?.pluginIds;
     const needsAddressedRead = options?.addressedCensus === true || pluginIds !== undefined;
@@ -499,7 +498,7 @@ function usePluginAccountAvailabilityPresentation(scope: ServerAccountScope | nu
     const matchesActive = active && areServerAccountScopesEqual(active.scope, scope);
     const credential = enabled && scope && needsAddressedRead && !matchesActive ? readAddressedCredential(scope) : null;
     const addressed = credential && getAddressedAvailability(credential);
-    usePluginAccountAvailabilityDemand(scope, enabled && options?.observeOnly !== true && pluginIds === undefined);
+    usePluginAccountAvailabilityDemand(scope, enabled && options?.observeOnly !== true && pluginIds === undefined, exactPluginId);
     React.useEffect(() => {
         if (addressed && (pluginIds?.length || (options?.addressedCensus && options.observeOnly !== true))) {
             return addressed.present(pluginIds);

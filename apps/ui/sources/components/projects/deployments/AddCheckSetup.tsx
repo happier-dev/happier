@@ -303,6 +303,7 @@ export function AddCheckSetup(
           value={null}
           seed={null}
           serverId={props.lifetime.scope.serverId}
+          accountLifetime={props.lifetime}
           authoringMachineId={seed.monitoringMachineId ?? null}
           newSourceSetup={{
             seed,
