@@ -525,8 +525,6 @@ const SessionCockpitSurfaceScreenContent = React.memo((props: SessionCockpitSurf
     const revealChatSurface = React.useCallback(() => {
         switchSurface('chat');
     }, [switchSurface]);
-    const openConnections = React.useCallback(() => switchSurface('connections'), [switchSurface]);
-    const hasConnections = mobileCatalog.some(entry => entry.id === 'connections');
     const openAutomations = React.useCallback(() => switchSurface('automations'), [switchSurface]);
     const hasAutomations = mobileCatalog.some(entry => entry.id === 'automations');
     // Escape closes the full Companion back to Chat, where the person came from (owner ruling 2026-11-09).
@@ -904,7 +902,6 @@ const SessionCockpitSurfaceScreenContent = React.memo((props: SessionCockpitSurf
                             serverId={servicesServerId}
                             pluginRuntime={pluginProjection}
                             onOpenAutomations={hasAutomations ? openAutomations : undefined}
-                            onOpenConnections={hasConnections ? openConnections : undefined}
                             onRevealComposer={revealChatSurface}
                         />
                     </React.Suspense>

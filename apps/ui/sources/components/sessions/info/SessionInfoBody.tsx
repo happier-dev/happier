@@ -100,6 +100,7 @@ import { useAccountSessionFollowEditorHost } from '@/components/sessions/follow/
 import {
   SessionSetupSections,
 } from '@/components/sessions/work/SessionSetupSections';
+import { BotForLaterSection } from '@/components/sessions/bots/templates/BotForLaterSection';
 import { useSessionFollowDisplayPreset } from '@/components/sessions/follow/useSessionFollowDisplayPreset';
 import { sessionFollowPresetLabel } from '@/components/sessions/follow/sessionFollowHeaderPreset';
 import { executeSessionAction, executeSessionLifecycleAction } from '@/components/sessions/actions/sessionActionExecution';
@@ -1208,6 +1209,12 @@ function SessionInfoContent({
         />
       ) : null}
 
+      {/* What a Bot's owner said Later to comes before how it is set up (lab agents-at-work, story 5). */}
+      {!contentUnavailable ? (
+        <BotForLaterSection session={session} serverId={sessionServerId}
+          onRevealComposer={presentation === 'route' ? onRequestClose : undefined}
+          onOpenAutomations={showAutomations ? openAllAutomations : undefined} />
+      ) : null}
       {/* Setup: how the agent works here, closing on what starts from it and what writes into it. */}
       {!contentUnavailable ? (
         <SessionSetupSections session={session} serverId={sessionServerId}

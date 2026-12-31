@@ -18,7 +18,7 @@ import { HappierStatus } from '../presentation/status/Status.js';
 import { HappierSpinner } from '../presentation/feedback/Spinner.js';
 import { HAPPIER_TONE_COLOR_TOKEN, resolveHappierToneTextColor, type HappierTone } from '../presentation/semantics.js';
 import type { HappierUiAccessibility, HappierUiTheme } from '../environment/index.js';
-import type { PluginDeclarativeCountedGroupStateV1, RenderContext } from '@happier-dev/plugin-sdk/ui';
+import type { PluginDeclarativeCountedGroupStateV1, PluginDeclarativeCountedGroupsNodeV1, RenderContext } from '@happier-dev/plugin-sdk/ui';
 import type { PluginUiDeclarativeNodeV2 as PluginDeclarativeNodeV2, PluginUiDeclarativeToneV2 as PluginDeclarativeToneV2 } from '@happier-dev/plugin-sdk/ui';
 type PluginDeclarativeStateV2 = Extract<PluginDeclarativeNodeV2, { kind: 'state' }>['state'];
 
@@ -191,6 +191,8 @@ export type DeclarativeRenderingHost = Readonly<{
     toneAccessibilityLabel: (tone: unknown) => string | null;
     incompleteText: string;
     countedGroupsWords: HappierCountedGroupsWords;
+    /** A service's own mark beside its name. An author names the service; that grants nothing. */
+    renderServiceMark?: (service: NonNullable<PluginDeclarativeCountedGroupsNodeV1['sourceService']>) => React.ReactNode;
     readDataNode: (value: unknown) => PluginDeclarativeNodeV2 | null;
     readDataField: (value: unknown, field: Extract<PluginDeclarativeNodeV2, { kind: 'metric' }>['value']) => string | number | boolean;
     readDataRows: (value: unknown, field: readonly string[]) => readonly unknown[];
@@ -559,7 +561,7 @@ function renderParsedDeclarativeData(
         if (node.kind === 'countedGroups') {
             return <HappierCountedGroups key={key} testID={testID} theme={theme} label={context.localize(node.label)}
                 words={context.host.countedGroupsWords} width={context.widgetPresentation?.geometry?.width}
-                sourceName={node.sourceName} sourceService={node.sourceService} total={node.total} reading={node.reading}
+                sourceName={node.sourceName} sourceMark={node.sourceService ? context.host.renderServiceMark?.(node.sourceService) : undefined} total={node.total} reading={node.reading}
                 groups={rows.map((row) => {
                     const request = context.resolveCountedGroupRequest?.(node, row);
                     return {

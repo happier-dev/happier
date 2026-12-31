@@ -2,6 +2,7 @@ import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import * as React from 'react';
 import 'fake-indexeddb/auto';
+import { Pressable } from 'react-native';
 import { describe, expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { createSessionAccessFixture, createSessionFixture, createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -9,7 +10,7 @@ import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 import { AppSessionTranscriptSourceProvider } from '@/components/sessions/transcript/source/appSessionTranscriptSource';
 import { WorkSectionPlacementProvider, WorkSectionSetupDisclosureProvider } from '@/components/sessions/work/WorkSection';
 import { BotTemplateSourceWorkflowNeeds, SessionTemplateSection } from './SessionTemplateSection';
-import { BotTemplateFinishSetup } from './BotTemplateFinishSetup';
+import { BotTemplateFinishSetup, type BotFinishSetupState } from './BotTemplateFinishSetup';
 import { setSessionCapabilitySelectionItemV1 } from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
 import { MachineSetupObservationV1Schema } from '@happier-dev/protocol/machines/setup/machineSetupObservationV1';
 import { SessionMcpSelectionV1Schema } from '@happier-dev/protocol/mcp/servers/sessionSelectionV1';
@@ -47,6 +48,10 @@ vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).creat
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
+
+/** The open items as pressable rows, whichever place shows them. */
+const openRows = ({ open }: BotFinishSetupState) => open.map(item => item.kind === 'request' || item.kind === 'approval' || (item.kind === 'software' && item.status !== 'open') ? null
+    : <Pressable key={`${item.kind}:${item.key}`} testID={`open:${item.kind}:${item.key}`} onPress={item.open} />);
 
 describe('Template Info slot', () => {
     it.each([false, true])('opens an instantiated bundled copy in Info (update available: %s)', async update => {
@@ -146,14 +151,11 @@ describe('Template Info slot', () => {
                     acceptedBase, installedRole: { id: 'template-role', revision: { headerVersion: 1, bodyVersion: 1 } }, installedPreset: { id: 'template-preset', revision: 1 }, skillIds: {}, mcpServerIds: {}, follow: true } } } });
             const openAutomations = vi.fn();
             const screen = await renderScreen(<BotTemplateFinishSetup session={session} serverId={home.home.id}
-                onOpenAutomations={openAutomations} />);
-            await vi.waitFor(() => expect(screen.findByTestId('bot-template-finish-setup')).not.toBeNull());
-            await screen.pressByTestIdAsync('bot-template-setup-automations');
+                onOpenAutomations={openAutomations} renderSetup={openRows} />);
+            const starter = `open:starterAutomation:${release.content.pausedWorkflows!.find(row => row.kind !== 'sourceBound')!.key}`;
+            await vi.waitFor(() => expect(screen.findByTestId(starter)).not.toBeNull());
+            await screen.pressByTestIdAsync(starter);
             expect(openAutomations).toHaveBeenCalledOnce();
-            await screen.pressByTestIdAsync('bot-template-setup-later');
-            expect(screen.findByTestId('bot-template-setup-automations')).toBeNull();
-            await screen.pressByTestIdAsync('bot-template-setup-show-optional');
-            expect(screen.findByTestId('bot-template-setup-automations')).not.toBeNull();
             await screen.unmount();
         } finally { await home.dispose(); }
     });
@@ -237,11 +239,11 @@ describe('Template Info slot', () => {
                     skillIds: {}, mcpServerIds: {}, follow: true } } } });
             const credentials = await TokenStorage.getCredentialsForServerUrl(home.home.serverUrl);
             const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}>
-                <BotTemplateFinishSetup session={session} serverId={scope.serverId} />
+                <BotTemplateFinishSetup session={session} serverId={scope.serverId} renderSetup={openRows} />
             </InjectedAuthProvider>);
-            await waitForHomeGovernance(() => expect(screen.findByTestId('bot-template-setup-software:jq'),
+            await waitForHomeGovernance(() => expect(screen.findByTestId('open:software:jq'),
                 JSON.stringify({ text: screen.getTextContent(), paths: home.requests.map(request => request.path) })).not.toBeNull());
-            expect(screen.findByTestId('bot-template-setup-software:git')).toBeNull();
+            expect(screen.findByTestId('open:software:git')).toBeNull();
             expect(home.requests.filter(request => request.path === '/v1/actions/machines.setup.plan'))
                 .toHaveLength(via === 'plan' ? 1 : 0);
             await screen.unmount();
@@ -272,25 +274,17 @@ describe('Template Info slot', () => {
             const session = createSessionFixture({ ...original, metadata: { ...original.metadata!, bot: { kind: 'bot' },
                 work: { templateInstance: { v: 1, source: { kind: 'artifact', ...acceptedBase }, acceptedVersion: '1.0.0',
                     acceptedBase, installedRole: { id: 'template-role', revision: { headerVersion: 1, bodyVersion: 1 } }, installedPreset: { id: 'template-preset', revision: 1 }, skillIds: {}, mcpServerIds: boundByTemplate ? { tools: 'session-tools' } : {}, follow: false } } } });
-            const openConnections = vi.fn();
-            const view = (value: typeof session) => <BotTemplateFinishSetup session={value} serverId={home.home.id}
-                onOpenConnections={openConnections} />;
+            const view = (value: typeof session) => <BotTemplateFinishSetup session={value} serverId={home.home.id} renderSetup={openRows} />;
             const screen = await renderScreen(view(session));
-            await vi.waitFor(() => expect(screen.findByTestId('bot-template-setup-account:github')).not.toBeNull());
-            await screen.pressByTestIdAsync('bot-template-setup-later');
-            expect(screen.findByTestId('bot-template-setup-account:github')).toBeNull();
-            expect(screen.findByTestId('bot-template-setup-mcp:tools')).not.toBeNull();
-            await screen.pressByTestIdAsync('bot-template-setup-mcp:tools');
-            expect(openConnections).toHaveBeenCalledOnce();
-            await screen.pressByTestIdAsync('bot-template-setup-show-optional');
-            expect(screen.findByTestId('bot-template-setup-account:github')).not.toBeNull();
+            await vi.waitFor(() => expect(screen.findByTestId('open:account:github')).not.toBeNull());
+            expect(screen.findByTestId('open:mcp:tools')).not.toBeNull();
             const { readBuiltInLegacyConnectedAccountServiceKeyIngress } = await import('@happier-dev/protocol/connect/connected-service-bindings');
             const qualified = readBuiltInLegacyConnectedAccountServiceKeyIngress('github')!;
             const connected = { ...session, metadata: { ...session.metadata!, connectedServices: { v: 2 as const, bindingsByServiceId: {
                 [qualified]: { source: 'connected' as const, selection: 'profile' as const, profileId: 'work' },
             } } } };
             await screen.update(view(connected));
-            expect(screen.findByTestId('bot-template-setup-account:github')).toBeNull();
+            expect(screen.findByTestId('open:account:github')).toBeNull();
             const { applyAcknowledgedMcpServerCatalog } = await import('@/sync/store/settings/mcpServerCatalogSnapshot');
             const { bindBotTemplateMcpDefinitionV1 } = await import('@happier-dev/protocol/mcp/servers/portableMcpDefinitionV1');
             const { emptyMcpServerCatalogV1 } = await import('@happier-dev/protocol/mcp/servers/serverCatalogV1');
@@ -303,18 +297,18 @@ describe('Template Info slot', () => {
             await act(async () => applyAcknowledgedMcpServerCatalog(catalogScope, { ...emptyMcpServerCatalogV1(), servers: [other] }, 1, true));
             const unrelated = setSessionCapabilitySelectionItemV1({}, 'mcp_server', other.id, 'on').mcp!;
             await screen.update(view({ ...connected, metadata: { ...connected.metadata, mcpSelectionV1: unrelated } }));
-            expect(screen.findByTestId('bot-template-setup-mcp:tools')).not.toBeNull();
+            expect(screen.findByTestId('open:mcp:tools')).not.toBeNull();
             if (!boundByTemplate) {
                 await act(async () => applyAcknowledgedMcpServerCatalog(catalogScope, { ...emptyMcpServerCatalogV1(), servers: [entry] }, 2, true));
             }
             const desired = setSessionCapabilitySelectionItemV1({}, 'mcp_server', 'session-tools', 'on').mcp!;
             await screen.update(view({ ...connected, metadata: { ...connected.metadata, mcpSelectionV1: desired,
                 mcpSelectionRestartRequiredV1: { v: 1, appliedSelection: SessionMcpSelectionV1Schema.parse({}) } } }));
-            expect(screen.findByTestId('bot-template-setup-mcp:tools')).not.toBeNull();
+            expect(screen.findByTestId('open:mcp:tools')).not.toBeNull();
             await screen.update(view({ ...connected, metadata: { ...connected.metadata, mcpSelectionV1: desired } }));
-            await vi.waitFor(() => expect(screen.findByTestId('bot-template-finish-setup')).toBeNull());
+            await vi.waitFor(() => expect(screen.findByTestId('open:mcp:tools')).toBeNull());
             await screen.update(view({ ...session, metadata: { ...session.metadata!, mcpSelectionV1: desired } }));
-            expect(screen.findByTestId('bot-template-setup-account:github')).not.toBeNull();
+            expect(screen.findByTestId('open:account:github')).not.toBeNull();
             await screen.unmount();
         } finally { await home.dispose(); }
     });

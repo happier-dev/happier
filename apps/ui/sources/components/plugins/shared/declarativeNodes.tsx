@@ -13,6 +13,9 @@ import type { MarkdownRenderingProfile } from '@/components/markdown/rendering/M
 const LazyMarkdownView = retryableLazy(() =>
     import('@/components/markdown/MarkdownView').then((module) => ({ default: module.MarkdownView })),
 );
+const LazyServiceMark = retryableLazy(() =>
+    import('@/components/settings/connectedServices/ConnectedServiceMark').then((module) => ({ default: module.ConnectedServiceMark })),
+);
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { resolvePluginUiIconName } from '@/components/plugins/surfaces/iconToken/resolvePluginUiIconToken';
@@ -162,6 +165,7 @@ export function renderDeclarativeNode(node: unknown, context: DeclarativeNodeRen
             return resolver ? resolver() : null;
         },
         incompleteText: t('widgetDefinition.moreInSource'),
+        renderServiceMark: (service) => <React.Suspense fallback={null}><LazyServiceMark legacyServiceId={null} service={service} size="inline" /></React.Suspense>,
         countedGroupsWords: {
             states: { known: t('widgetDefinition.groupKnown'), needsYou: t('widgetDefinition.groupNeedsYou'), asks: t('widgetDefinition.groupAsks') },
             knownNow: t('widgetDefinition.groupKnownNow'),

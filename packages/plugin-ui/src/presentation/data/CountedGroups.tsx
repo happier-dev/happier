@@ -1,7 +1,6 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import { View } from 'react-native';
 import { Path } from 'react-native-svg';
-import type { PluginDeclarativeCountedGroupsNodeV1 } from '@happier-dev/plugin-sdk/ui';
 
 import { useOptionalHappierUiTypography } from '../../environment/context.js';
 import type { HappierUiTheme } from '../../environment/types.js';
@@ -54,8 +53,8 @@ export type HappierCountedGroupsProps = Readonly<{
   groups: readonly HappierCountedGroup[];
   /** A source the author reports having read. */
   sourceName?: string;
-  /** The service the author reports having read. This identifies a mark, without granting access. */
-  sourceService?: PluginDeclarativeCountedGroupsNodeV1['sourceService'];
+  /** The mark of the service the author reports having read, before its name. */
+  sourceMark?: ReactNode;
   /** The whole read. When omitted, the displayed group counts give the total. */
   total?: number;
   reading?: true;
@@ -168,6 +167,7 @@ export function HappierCountedGroups(props: HappierCountedGroupsProps) {
       if (visible !== null) setMeasured(visible);
     }}>
     <View style={{ flexDirection: 'row', alignItems: 'center', columnGap: theme.spacing.small, paddingBottom: theme.spacing.xsmall }}>
+      {props.sourceMark}
       <HappierText testID={props.testID ? `${props.testID}-total` : undefined} tabularNumbers style={{ ...text.caption, flexShrink: 1 }}>
         {props.sourceName ? `${props.sourceName} · ${sum}` : sum}
       </HappierText>

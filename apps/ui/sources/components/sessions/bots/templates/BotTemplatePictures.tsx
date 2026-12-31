@@ -79,14 +79,16 @@ const handEnd = (turn: number, length: number) => {
   return `${(20 + length * Math.cos(angle)).toFixed(1)} ${(20 + length * Math.sin(angle)).toFixed(1)}`;
 };
 
-function ClockFace({ time }: Readonly<{ time: ClockTime }>) {
+/** `size` 36 stands in a list; the large face of a Bot's own question draws its hands apart (lab `.clk`). */
+export function ClockFace({ time, size = 36 }: Readonly<{ time: ClockTime; size?: number }>) {
   const { theme } = useUnistyles();
   const ink = theme.colors.text.primary;
+  const large = size > 36;
   return (
-    <Svg width={36} height={36} viewBox="0 0 40 40">
+    <Svg width={size} height={size} viewBox="0 0 40 40">
       <Circle cx={20} cy={20} r={18.25} fill={theme.colors.edge.floatingFill} stroke={theme.colors.border.strong} strokeWidth={1.25} />
-      <Path d={`M20 20 ${handEnd((time.hour % 12) / 12 + time.minute / 720, 8.5)}`} stroke={ink} strokeWidth={2} strokeLinecap="round" />
-      <Path d={`M20 20 ${handEnd(time.minute / 60, 13)}`} stroke={ink} strokeWidth={2} strokeLinecap="round" />
+      <Path d={`M20 20 ${handEnd((time.hour % 12) / 12 + time.minute / 720, large ? 9.7 : 8.5)}`} stroke={ink} strokeWidth={large ? 2.2 : 2} strokeLinecap="round" />
+      <Path d={`M20 20 ${handEnd(time.minute / 60, 13)}`} stroke={ink} strokeWidth={large ? 1.4 : 2} strokeLinecap="round" />
       <Circle cx={20} cy={20} r={1.75} fill={ink} />
     </Svg>
   );

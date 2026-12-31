@@ -130,7 +130,6 @@ import {
     type WorkRoster,
 } from './WorkStateSection';
 import { SessionWorkComingUp } from './SessionWorkComingUp';
-import { BotTemplateFinishSetup } from '@/components/sessions/bots/templates/BotTemplateFinishSetup';
 import type { SessionPluginRuntimeState } from '@/components/sessions/plugins/useSessionPluginRuntime';
 import { SessionWorkPluginSections } from './SessionWorkPluginSections';
 import { SidePaneInspectorSections } from '@/components/ui/lists/SidePaneInspectorSections';
@@ -245,7 +244,6 @@ export const SessionWorkView = React.memo((props: Readonly<{
     serverId?: string | null;
     pluginRuntime?: SessionPluginRuntimeState;
     onOpenAutomations?: () => void;
-    onOpenConnections?: () => void;
     onRevealComposer?: () => void;
 }>) => {
     const styles = stylesheet;
@@ -936,9 +934,6 @@ export const SessionWorkView = React.memo((props: Readonly<{
                             </SessionStepWork>
                         </>
                     ) : (<>
-                    {presented && session && sessionServerId ? <BotTemplateFinishSetup session={session} serverId={sessionServerId}
-                        onOpenConnections={props.onOpenConnections} onRevealComposer={props.onRevealComposer}
-                        onOpenAutomations={props.onOpenAutomations} /> : null}
                     {/* The top value rows (Managed by, Goal; lab P1w) lie flat on the pane (INT r0.4 §6 I4):
                         page `Item` rows on the flat sheet, on the list's inset. */}
                     <WorkFlatSheet testID="session-work-top">

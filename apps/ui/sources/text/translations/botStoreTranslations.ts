@@ -33,6 +33,7 @@ const ASK_HAPPIER_WORDS_HINT: Record<SupportedLanguage, string> = {
 export function botStoreTranslations(language: SupportedLanguage) {
     const [fromTemplate, storeDescription, storeSearch, fromStore, sharedWithYou, sharedWithYouDescription, fromStoreDescription, sharedEmptyTitle, sharedEmptyBody,
         newBotSearch, blankBot, blankBotHint, askHappierHint, newBotIdle] = words[language];
+    const setup = SETUP[language];
     return { storeTitle: STORE_TITLE[language], fromHappier: FROM_HAPPIER[language] ?? 'From Happier', fromHappierDescription: FROM_HAPPIER_DESCRIPTION[language], automationOff: AUTOMATION_OFF[language],
         memoryUpdated: MEMORY_UPDATED[language][0], memoryChanges: memoryChanges(language),
         automationDraftTitle: AUTOMATION_DRAFT[language].title, automationDraftProposed: AUTOMATION_DRAFT[language].proposed,
@@ -42,6 +43,17 @@ export function botStoreTranslations(language: SupportedLanguage) {
         newGroup: 'New group with Bots…', roomWhenMentioned: 'When mentioned', roomEveryMessage: 'To every message',
         roomWhenMentionedBody: 'The Bot answers when you @-mention it.',
         roomEveryMessageBody: 'The Bot answers each message a person posts.',
+        setupCanUse: ({ name }: { name: string }) => setup.canUse.replace('{name}', () => name),
+        setupConnect: ({ name }: { name: string }) => setup.connect.replace('{name}', () => name),
+        setupInstall: ({ name }: { name: string }) => setup.install.replace('{name}', () => name),
+        setupCanUseNow: ({ name }: { name: string }) => setup.canUseNow.replace('{name}', () => name),
+        setupThingsForLater: ({ count }: { count: number }) => setup.thingsForLater.replace('{count}', () => String(count)),
+        setupFirstTime: ({ date }: { date: string }) => setup.firstTime.replace('{date}', () => date),
+        setupFirstTimeOff: ({ date }: { date: string }) => setup.firstTimeOff.replace('{date}', () => date),
+        setupTurnOn: setup.turnOn,
+        setupSeeThem: setup.seeThem,
+        setupOffUntilOn: setup.offUntilOn,
+        setupNotChecked: setup.notChecked,
         cancelAsk: 'Cancel ask', askAlreadyDelivered: 'The Bot has already received this ask.', finishSetup: 'Finish setting up' };
 }
 
@@ -88,6 +100,22 @@ const AUTOMATION_DRAFT: Record<SupportedLanguage, Readonly<{ title: string; prop
     pl: { title: 'Automatyzacja', proposed: 'proponowana', off: 'wyłączona', state: 'Stan', offUntilOn: 'Wyłączona, dopóki jej nie włączysz', nothingRuns: 'Nic nie uruchomi się, dopóki jej nie włączysz' },
     'zh-Hans': { title: '自动化', proposed: '建议', off: '关闭', state: '状态', offUntilOn: '在你开启前保持关闭', nothingRuns: '在你开启前不会运行任何内容' },
     'zh-Hant': { title: '自動化', proposed: '建議', off: '關閉', state: '狀態', offUntilOn: '在你開啟前保持關閉', nothingRuns: '在你開啟前不會執行任何內容' },
+};
+
+/** What a new Bot asks for in its conversation, one thing at a time, and what was put off (lab agents-at-work-1227, story 5). It speaks for itself. */
+const SETUP: Record<SupportedLanguage, Readonly<Record<'canUse' | 'connect' | 'install' | 'turnOn' | 'canUseNow' | 'thingsForLater' | 'seeThem' | 'firstTime' | 'firstTimeOff' | 'offUntilOn' | 'notChecked', string>>> = {
+    en: { canUse: 'Can I use {name}?', connect: 'Connect {name}', install: 'Install {name}', turnOn: 'Turn on', canUseNow: 'I can use {name}', thingsForLater: '{count} things for later', seeThem: 'See them', firstTime: 'First time {date}', firstTimeOff: 'First time {date}. It’s off until you turn it on.', offUntilOn: 'It’s off until you turn it on.', notChecked: 'This couldn’t be checked.' },
+    fr: { canUse: 'Puis-je utiliser {name} ?', connect: 'Connecter {name}', install: 'Installer {name}', turnOn: 'Activer', canUseNow: 'Je peux utiliser {name}', thingsForLater: '{count} choses pour plus tard', seeThem: 'Les voir', firstTime: 'Première fois : {date}', firstTimeOff: 'Première fois : {date}. C’est désactivé tant que vous ne l’activez pas.', offUntilOn: 'C’est désactivé tant que vous ne l’activez pas.', notChecked: 'Impossible de le vérifier.' },
+    de: { canUse: 'Darf ich {name} benutzen?', connect: '{name} verbinden', install: '{name} installieren', turnOn: 'Einschalten', canUseNow: 'Ich kann {name} benutzen', thingsForLater: '{count} Dinge für später', seeThem: 'Ansehen', firstTime: 'Zum ersten Mal am {date}', firstTimeOff: 'Zum ersten Mal am {date}. Es ist aus, bis du es einschaltest.', offUntilOn: 'Es ist aus, bis du es einschaltest.', notChecked: 'Das ließ sich nicht prüfen.' },
+    es: { canUse: '¿Puedo usar {name}?', connect: 'Conectar {name}', install: 'Instalar {name}', turnOn: 'Activar', canUseNow: 'Puedo usar {name}', thingsForLater: '{count} cosas para más tarde', seeThem: 'Verlas', firstTime: 'Primera vez: {date}', firstTimeOff: 'Primera vez: {date}. Está desactivado hasta que lo actives.', offUntilOn: 'Está desactivado hasta que lo actives.', notChecked: 'No se ha podido comprobar.' },
+    it: { canUse: 'Posso usare {name}?', connect: 'Collega {name}', install: 'Installa {name}', turnOn: 'Attiva', canUseNow: 'Posso usare {name}', thingsForLater: '{count} cose per dopo', seeThem: 'Vedile', firstTime: 'Prima volta: {date}', firstTimeOff: 'Prima volta: {date}. È disattivato finché non lo attivi.', offUntilOn: 'È disattivato finché non lo attivi.', notChecked: 'Non è stato possibile verificarlo.' },
+    pt: { canUse: 'Posso usar {name}?', connect: 'Ligar {name}', install: 'Instalar {name}', turnOn: 'Ativar', canUseNow: 'Posso usar {name}', thingsForLater: '{count} coisas para mais tarde', seeThem: 'Ver', firstTime: 'Primeira vez: {date}', firstTimeOff: 'Primeira vez: {date}. Está desativado até o ativares.', offUntilOn: 'Está desativado até o ativares.', notChecked: 'Não foi possível verificar.' },
+    ca: { canUse: 'Puc fer servir {name}?', connect: 'Connecta {name}', install: 'Instal·la {name}', turnOn: 'Activa', canUseNow: 'Puc fer servir {name}', thingsForLater: '{count} coses per a més tard', seeThem: 'Mostra-les', firstTime: 'Primera vegada: {date}', firstTimeOff: 'Primera vegada: {date}. Està desactivat fins que l’activis.', offUntilOn: 'Està desactivat fins que l’activis.', notChecked: 'No s’ha pogut comprovar.' },
+    ja: { canUse: '{name}を使ってもいいですか？', connect: '{name}を接続', install: '{name}をインストール', turnOn: 'オンにする', canUseNow: '{name}を使えます', thingsForLater: 'あとで行うこと {count} 件', seeThem: '見る', firstTime: '初回：{date}', firstTimeOff: '初回は{date}です。オンにするまでオフのままです。', offUntilOn: 'オンにするまでオフのままです。', notChecked: '確認できませんでした。' },
+    ru: { canUse: 'Можно мне использовать {name}?', connect: 'Подключить {name}', install: 'Установить {name}', turnOn: 'Включить', canUseNow: 'Я могу использовать {name}', thingsForLater: 'Отложено на потом: {count}', seeThem: 'Показать', firstTime: 'Первый раз: {date}', firstTimeOff: 'Первый раз: {date}. Выключено, пока вы не включите.', offUntilOn: 'Выключено, пока вы не включите.', notChecked: 'Не удалось проверить.' },
+    pl: { canUse: 'Czy mogę używać {name}?', connect: 'Połącz {name}', install: 'Zainstaluj {name}', turnOn: 'Włącz', canUseNow: 'Mogę używać {name}', thingsForLater: 'Rzeczy na później: {count}', seeThem: 'Pokaż', firstTime: 'Pierwszy raz: {date}', firstTimeOff: 'Pierwszy raz: {date}. Wyłączone, dopóki tego nie włączysz.', offUntilOn: 'Wyłączone, dopóki tego nie włączysz.', notChecked: 'Nie udało się tego sprawdzić.' },
+    'zh-Hans': { canUse: '我可以使用 {name} 吗？', connect: '连接 {name}', install: '安装 {name}', turnOn: '开启', canUseNow: '我可以使用 {name}', thingsForLater: '{count} 件稍后处理的事', seeThem: '查看', firstTime: '首次：{date}', firstTimeOff: '首次：{date}。在你开启前保持关闭。', offUntilOn: '在你开启前保持关闭。', notChecked: '无法检查。' },
+    'zh-Hant': { canUse: '我可以使用 {name} 嗎？', connect: '連接 {name}', install: '安裝 {name}', turnOn: '開啟', canUseNow: '我可以使用 {name}', thingsForLater: '{count} 件稍後處理的事', seeThem: '查看', firstTime: '首次：{date}', firstTimeOff: '首次：{date}。在你開啟前保持關閉。', offUntilOn: '在你開啟前保持關閉。', notChecked: '無法檢查。' },
 };
 
 /** A Bot's memory receipt in its transcript (lab session-orchestration M1): "Memory updated · 2 added, 1 changed". */

@@ -1143,7 +1143,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
             <ToolSectionView>
                 <QuestionLine testID="ask-user-question.for-later" icon="clock"
                     action={canApprovePermissions ? { testID: 'ask-user-question.take-up', label: t('tools.askUserQuestion.doItNow'), onPress: () => setTakenUp(true) } : undefined}>
-                    {`${t('tools.askUserQuestion.forLater')}: ${questions.map(question => question.question).join(' · ')}`}
+                    {`${t('tools.askUserQuestion.forLater')}: ${questions.map(question => question.header ?? question.question).join(' · ')}`}
                 </QuestionLine>
             </ToolSectionView>
         );

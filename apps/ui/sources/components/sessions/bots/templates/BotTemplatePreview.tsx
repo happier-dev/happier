@@ -145,7 +145,9 @@ export function BotTemplateSuggestedAutomationRows({ workflows, accounts, upkeep
 }
 
 /** What a suggested Automation is, when it runs, who starts it and what it is told, in the words its own data gives. */
-function automationWords(workflow: SuggestedAutomation): Readonly<{ title: string; when?: string; told?: string;
+export function automationWords(workflow: SuggestedAutomation,
+    /** The schedule it has now, where the person changed the template's. */
+    schedule?: Readonly<{ kind: string; scheduleExpr?: string | null }>): Readonly<{ title: string; when?: string; told?: string;
     starter?: Readonly<{ icon: 'clock' | 'lightning'; text: string }> }> {
     const byTheClock = { icon: 'clock', text: t('botTemplates.byTheClock') } as const;
     if (workflow.kind === 'memoryUpkeep') {
@@ -157,7 +159,8 @@ function automationWords(workflow: SuggestedAutomation): Readonly<{ title: strin
         return { title: workflow.title, told, when: t('botTemplateRecipient.automationNeedsSource', { source: workflow.source.name }),
             starter: { icon: 'lightning', text: t('botTemplates.sourceStarts', { source: workflow.source.name }) } };
     }
-    const cron = workflow.trigger.kind === 'schedule' && workflow.trigger.schedule.kind === 'cron' ? workflow.trigger.schedule.scheduleExpr : null;
+    const set = schedule ?? (workflow.trigger.kind === 'schedule' ? workflow.trigger.schedule : undefined);
+    const cron = set?.kind === 'cron' ? set.scheduleExpr ?? null : null;
     return { title: workflow.title, told, when: cron ? formatCronSentence(cron) ?? undefined : undefined,
         starter: workflow.trigger.kind === 'schedule' ? byTheClock : undefined };
 }
