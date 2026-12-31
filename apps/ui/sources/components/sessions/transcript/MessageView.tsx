@@ -1762,6 +1762,7 @@ function ToolCallBlock(props: {
           approvalRequests={props.approvalRequests}
           forcePermissionPromptsInTranscript={props.forcePermissionPromptsInTranscript}
           interaction={props.interaction}
+          hasResultMedia={hasToolMedia}
         >
           {structuredNode}
           {toolMedia}
@@ -1778,6 +1779,7 @@ function ToolCallBlock(props: {
           approvalRequests={props.approvalRequests}
           forcePermissionPromptsInTranscript={props.forcePermissionPromptsInTranscript}
           interaction={props.interaction}
+          hasResultMedia={hasToolMedia}
           embedded={props.layoutContext === 'tool_calls_group'}
         >
           {structuredNode}

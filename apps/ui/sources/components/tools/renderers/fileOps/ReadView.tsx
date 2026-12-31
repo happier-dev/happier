@@ -40,10 +40,12 @@ function truncateLines(text: string, maxLines: number): { text: string; truncate
     return { text: lines.slice(0, maxLines).join('\n'), truncated: true };
 }
 
-export const ReadView = React.memo<ToolViewProps>(({ tool, detailLevel }) => {
+export const ReadView = React.memo<ToolViewProps>(({ tool, detailLevel, hasResultMedia }) => {
     if (tool.state !== 'completed') return null;
     const extracted = extractReadContent(tool.result);
     if (!extracted) {
+        // Reading an image returns no text; the row already shows the image itself.
+        if (hasResultMedia) return null;
         return (
             <ToolSectionView>
                 <Text style={styles.unavailable}>{t('tools.workflowActivityView.unavailable')}</Text>

@@ -187,6 +187,16 @@ describe('ToolTimelineRow (tap action)', () => {
         expect(screen.findAllByType('SpecificToolView' as React.ElementType)).toHaveLength(1);
     });
 
+    it.each([true, false])('tells the tool renderer whether the row shows result media (%s)', async (hasResultMedia) => {
+        const screen = await renderToolTimelineRow({ sessionId: 's1', messageId: 'm1', hasResultMedia });
+
+        await act(async () => {
+            screen.pressByTestId('tool-timeline-row');
+        });
+
+        expect(screen.findAllByType('SpecificToolView' as React.ElementType)[0]?.props.hasResultMedia).toBe(hasResultMedia);
+    });
+
     it('keeps the header density stable when toggling expand', async () => {
         const screen = await renderToolTimelineRow({
             sessionId: 's1',

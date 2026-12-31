@@ -127,6 +127,16 @@ describe('ToolView (detail level: full)', () => {
         expect(renderedToolViewSpy).toHaveBeenCalledWith(expect.objectContaining({ detailLevel: 'full' }));
     });
 
+    it.each([true, false])('tells the tool renderer whether the card shows result media (%s)', async (hasResultMedia) => {
+        renderedToolViewSpy.mockReset();
+        const { ToolView } = await import('./ToolView');
+        const tool = makeToolCall({ name: 'Read', input: { file_path: '/tmp/a.jpg' }, result: {} });
+
+        await renderScreen(React.createElement(ToolView, { tool, metadata: null, hasResultMedia }));
+
+        expect(renderedToolViewSpy).toHaveBeenCalledWith(expect.objectContaining({ hasResultMedia }));
+    });
+
     it('keeps inline Task renderer in summary detail level', async () => {
         renderedToolViewSpy.mockReset();
 

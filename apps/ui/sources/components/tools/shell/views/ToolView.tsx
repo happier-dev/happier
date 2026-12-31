@@ -63,6 +63,8 @@ const TOOL_VIEW_STATUS_GLYPH_PX = 20;
 interface ToolViewProps {
     /** Result content mounted only while this tool's existing disclosure is expanded. */
     children?: React.ReactNode;
+    /** True when `children` include the result's media. */
+    hasResultMedia?: boolean;
     metadata: Metadata | null;
     tool: ToolCall;
     messages?: Message[];
@@ -487,6 +489,7 @@ export const ToolView = React.memo<ToolViewProps>((props) => {
                         messageId={messageId}
                         interaction={props.interaction}
                         detailLevel={renderBodyDetailLevel}
+                        hasResultMedia={props.hasResultMedia}
                         setHeaderActions={setHeaderActions}
                     />
                     {isExpanded ? props.children : null}

@@ -179,6 +179,7 @@ export const ToolInlineBody = React.memo(function ToolInlineBody(props: {
     sessionId?: string;
     messageId?: string;
     interaction?: TranscriptInteraction;
+    hasResultMedia?: boolean;
     detailLevel: 'summary' | 'full';
     sectionSpacing?: 'default' | 'compact';
     setHeaderActions: (node: React.ReactNode | null) => void;
@@ -271,6 +272,7 @@ export const ToolInlineBody = React.memo(function ToolInlineBody(props: {
                             sessionId={props.sessionId}
                             messageId={props.messageId}
                             detailLevel={props.detailLevel}
+                            hasResultMedia={props.hasResultMedia}
                             interaction={props.interaction}
                         />
                     </ToolHeaderActionsContext.Provider>
