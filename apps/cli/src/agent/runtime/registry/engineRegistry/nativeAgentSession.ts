@@ -3756,7 +3756,10 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 }>,
             ) => {
                 if (!openRequest) throw new Error('Native Session open request unavailable');
-                const { nativeArgs: _privateLaunchArgs, ...attestedRequest } = openRequest;
+                // Only the Agent reads these two; the service's closed request doesn't name them.
+                const { nativeArgs: _privateLaunchArgs, retainedNativeTranscriptSource: _privateTranscriptSource, ...attestedRequest } = {
+                    retainedNativeTranscriptSource: undefined, ...openRequest,
+                };
                 return await params.attestSessionOpen?.({
                     phase,
                     request: attestedRequest,

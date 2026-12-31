@@ -57,9 +57,16 @@ describe('native Agent Session skill delivery', () => {
             items: [{ name: 'review', skillId: 'library-review', digest: 'sha256:review', directory: '/skills/skills-reader/skills/review' }], nativeDisables: [] };
         const mcpServers = { docs: { command: '/tools/docs', enabledTools: ['read'] } };
         const mcpToolPolicy = { docs: { unlisted: 'ask', tools: { read: 'allow', write: 'off' } } } as const;
+        const retainedNativeTranscriptSource = { kind: 'claudeConfig' as const, configDir: '/home/person/.claude' };
+        const metadata = kind === 'resume' ? {
+            path: '/tmp/skills-reader', machineId: 'machine-1',
+            runtimeDescriptorV1: { v: 1, agentId, agent: {}, nativeExternalTranscriptSource: {
+                machineId: 'machine-1', remoteSessionId: 'vendor-session', source: retainedNativeTranscriptSource,
+            } },
+        } : {};
         if (!plan.config.createSessionRuntime) throw new Error('Missing native Session factory');
         const created = await plan.config.createSessionRuntime({
-            directory: '/tmp/skills-reader', metadata: {}, machineId: 'machine-1',
+            directory: '/tmp/skills-reader', metadata, machineId: 'machine-1',
             session: createNativeSessionClientTestPort('skills-reader'),
             transcriptSession: {}, messageBuffer: {}, mcpServers, mcpToolPolicy, skills,
             permissionHandler: { cancelByPluginTurn: async () => undefined },
@@ -68,6 +75,8 @@ describe('native Agent Session skill delivery', () => {
         try {
             expect(requests[0]?.kind).toBe(kind);
             expect(requests[0]?.skills).toEqual(skills);
+            // The Agent learns where its saved conversation lies; the attestation above stays closed to it.
+            if (requests[0]?.kind === 'resume') expect(requests[0].retainedNativeTranscriptSource).toEqual(retainedNativeTranscriptSource);
             expect(attestations.map(attestation => attestation.kind)).toEqual([kind, kind]);
             for (const attestation of attestations) {
                 expect(attestation.sessionId).toBe('skills-reader');
