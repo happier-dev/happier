@@ -6,7 +6,7 @@ import { readCurrentCatalogHook } from '@/agent/catalog/runtimeEntry';
 import { CatalogAgentNotInstalledError } from '@/agent/catalog/registry';
 import type { CatalogAgentId } from '@/agent/catalog/ids';
 import { listConnectedServiceSelectionAgentHomes, listExistingConnectedServiceHomeSelections, readConnectedServiceHomeDirectoryNames } from './inventory';
-import { CONNECTED_SERVICE_GROUPS_HOME_SEGMENT, resolveConnectedServiceAccountHomesDir } from './resolveConnectedServiceHomeDir';
+import { CONNECTED_SERVICE_GROUPS_HOME_SEGMENT, resolveConnectedServiceAccountHomesDir, resolveReleasedAntigravityNativeHome } from './resolveConnectedServiceHomeDir';
 import { readNativeHomeDirectoryName } from '../materialize/resolveConnectedServiceNativeHomeTarget';
 
 /** Old pool homes have no member provenance. Both selected and pool homes retain
@@ -39,7 +39,10 @@ export async function listNativeHomeCredentialTargets(input: Readonly<{
     homes: await listConnectedServiceSelectionAgentHomes(selection.directory),
   })));
 
-  const uniqueAgentIds = [...new Set(scannedSelections.flatMap(({ homes }) => homes.map((home) => home.agentId)))];
+  const releasedHome = input.account
+    ? resolveReleasedAntigravityNativeHome({ activeServerDir: input.activeServerDir, account: input.account }) : null;
+  const uniqueAgentIds = [...new Set([...scannedSelections.flatMap(({ homes }) => homes.map((home) => home.agentId)),
+    ...(releasedHome ? ['antigravity'] : [])])];
   const descriptorsByAgentId = new Map(await Promise.all(uniqueAgentIds.map(async (agentId) => [
     agentId,
     await readCurrentCatalogHook(agentId, entry => entry.getConnectedServiceStateSharingDescriptor?.()),
@@ -55,6 +58,11 @@ export async function listNativeHomeCredentialTargets(input: Readonly<{
       targets.push({ ...home, groupId: selection.groupId, path: join(home.path, directoryName),
         secretEntries: descriptor.authIsolation.secretEntries });
     }
+  }
+  if (releasedHome) {
+    const descriptor = descriptorsByAgentId.get('antigravity');
+    if (!descriptor) throw new CatalogAgentNotInstalledError('antigravity');
+    targets.push({ groupId: null, agentId: 'antigravity', path: releasedHome, secretEntries: descriptor.authIsolation.secretEntries });
   }
   return targets;
 }

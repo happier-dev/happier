@@ -99,6 +99,17 @@ describe('Session message collection metadata', () => {
 });
 
 describe('retained metadata projection', () => {
+  // Recorded producer: cli-v0.2.29 createVendorResumeIdMetadataPublisher with the agy manifest's `agySessionId`.
+  it.each(['input', 'stored'] as const)('keeps the conversation of a 0.2 Antigravity Session in its 0.3 field (%s)', purpose => {
+    const metadata = { path: '/work', flavor: 'agy', agySessionId: 'released-conversation' };
+    const converted = createSessionOwnerMetadataV1({ metadata }, purpose);
+    if (!converted.ok) throw new Error(`Refused: ${converted.unsupportedFields.join()}`);
+    expect(converted.ownerMetadata.nativeSession).toEqual({ antigravitySessionId: 'released-conversation' });
+    const current = createSessionOwnerMetadataV1({ metadata: { ...metadata, antigravitySessionId: 'current-conversation' } }, purpose);
+    if (!current.ok) throw new Error('Expected owner metadata');
+    expect(current.ownerMetadata.nativeSession).toEqual({ antigravitySessionId: 'current-conversation' });
+  });
+
   it('writes released configured ACP identity once and preserves it through the next owner write', () => {
     const metadata = {
       path: '/work',

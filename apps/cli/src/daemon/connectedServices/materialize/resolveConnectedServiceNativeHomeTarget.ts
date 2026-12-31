@@ -7,7 +7,7 @@ import type { AgentConnectedAccountNativeHomeV1 } from '@happier-dev/plugin-sdk/
 
 import type { CatalogAgentId } from '@/agent/catalog/ids';
 import type { AgentSpawnQualifiedPurposeBindingSnapshot } from '../requestAuth/prepareConnectedAccountRequestAuthForSpawn';
-import { resolveConnectedServiceHomeDir, resolveConnectedServiceGroupHomeDir } from '../homes/resolveConnectedServiceHomeDir';
+import { resolveConnectedServiceHomeDir, resolveConnectedServiceGroupHomeDir, resolveReleasedAntigravityNativeHome } from '../homes/resolveConnectedServiceHomeDir';
 
 /** Where an Agent's native home lies below its connected-service home; null when it has no durable one. */
 export function readNativeHomeDirectoryName(nativeHome: AgentConnectedAccountNativeHomeV1): string | null {
@@ -30,6 +30,9 @@ export function resolveConnectedServiceNativeHomeTargetRoot(input: Readonly<{
   const directoryName = readNativeHomeDirectoryName(input.nativeHome);
   if (!directoryName) return null;
   const target = input.target;
+  const releasedHome = target.kind === 'account' && input.agentId === 'antigravity'
+    ? resolveReleasedAntigravityNativeHome({ activeServerDir: input.activeServerDir, account: target.account }) : null;
+  if (releasedHome) return releasedHome;
   return join(target.kind === 'account' ? resolveConnectedServiceHomeDir({
       activeServerDir: input.activeServerDir,
       serviceId: buildQualifiedPluginContributionKey(target.account.service),

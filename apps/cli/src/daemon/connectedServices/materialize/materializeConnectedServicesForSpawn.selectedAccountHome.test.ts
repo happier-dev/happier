@@ -13,6 +13,8 @@ import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { createConnectedAccountPurposeBindingOwner } from '../purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn } from '../requestAuth/prepareConnectedAccountRequestAuthForSpawn';
+import { verifyResumeReachableThroughCatalog } from '../catalogHooks';
+import { listNativeHomeCredentialTargets } from '../homes/listNativeHomeCredentialTargets';
 import { resolveConnectedServiceHomeDir } from '../homes/resolveConnectedServiceHomeDir';
 import { materializeConnectedServicesForSpawn } from './materializeConnectedServicesForSpawn';
 import { resolveSpawnChildEnvironment } from '@/daemon/spawn/resolveSpawnChildEnvironment';
@@ -212,6 +214,59 @@ it('prepares selected Antigravity account homes and preserves copied config and 
     await native!.cleanupOnExit!();
   } finally {
     for (const lease of leases) lease.dispose();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it.each(['isolated', 'shared'] as const)('goes on with the 0.2 home of an Antigravity account (%s)', async stateMode => {
+  const root = await mkdtemp(join(tmpdir(), 'happier-released-antigravity-home-'));
+  const agentId = 'antigravity';
+  const sessionId = 'released-home-session';
+  const activeServerDir = join(root, 'server');
+  const declaration = resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn({ agentId, contributions: runtime.registry.contributes })!;
+  const scope = declaration.fileMaterializationPurposes[0]!;
+  const tokenFile = 'antigravity-cli/antigravity-oauth-token';
+  const account = createForegroundPurposeOwnerFixture({
+    consumer: scope.purpose.consumer, service: scope.serviceRefs[0]!, purpose: scope.purpose.purpose, accountId: 'google-work',
+    materializeAccount: async ({ request }) => request.kind === 'files'
+      ? { kind: 'files', files: { [tokenFile]: new TextEncoder().encode('renewed-token') } } : { kind: 'environment', env: {} },
+  });
+  const bindings = [account.binding];
+  const lease = account.owner.activateSessionPurposeBindings({ sessionId, purposes: declaration.purposes, bindings });
+  let materialized: Awaited<ReturnType<typeof materializeConnectedServicesForSpawn>> = null;
+  try {
+    // Recorded layout: cli-v0.2.29 createAgyConnectedServicesMaterializer; GEMINI_HOME was the Agent folder itself.
+    const releasedHome = join(activeServerDir, 'daemon', 'connected-services', 'homes', 'antigravity', 'google-work', 'agy');
+    await mkdir(join(releasedHome, 'antigravity-cli', 'conversations'), { recursive: true });
+    const conversation = join(releasedHome, 'antigravity-cli', 'conversations', 'released-conversation.db');
+    execFileSync(process.execPath, ['-e', `const { DatabaseSync } = require('node:sqlite');
+      const db = new DatabaseSync(process.argv[1]); db.exec('CREATE TABLE t (v TEXT)'); db.close();`, conversation]);
+    await writeFile(join(releasedHome, tokenFile), 'released-token');
+    materialized = await materializeConnectedServicesForSpawn({
+      agentId, materializationKey: sessionId, purposeBindingSessionId: sessionId, vendorResumeId: 'released-conversation',
+      activeServerDir, baseDir: join(root, 'materialized'), recordsByServiceId: new Map(),
+      connectedAccountsOwner: account.owner, processEnv: { GEMINI_HOME: join(root, 'machine') },
+      connectedAccountMaterializationAuthority: { kind: 'qualified', purposeBindings: bindings, requestAuthPurposeBindings: [] },
+      qualifiedPurposeBindingSnapshot: { ...declaration, bindings },
+      accountSettings: { connectedServicesProviderStateSharingSettingsV1: {
+        v: 1, defaults: { configMode: 'isolated', stateMode }, byAgentId: {}, acknowledgedRisksByAgentId: {},
+      } },
+    });
+    expect(materialized?.targetMaterializedRoot).toBe(releasedHome);
+    expect(materialized?.env.GEMINI_HOME).toBe(releasedHome);
+    expect(await readFile(join(releasedHome, tokenFile), 'utf8')).toBe('renewed-token');
+    expect(await verifyResumeReachableThroughCatalog(agentId, {
+      targetMaterializedRoot: releasedHome, vendorResumeId: 'released-conversation',
+    })).toMatchObject({ ok: true });
+    // Signing the account out must reach the token in this folder too.
+    const target = account.binding.target;
+    if (target.kind !== 'account') throw new Error('Expected an account binding');
+    expect(await listNativeHomeCredentialTargets({ activeServerDir, account: target.account }))
+      .toEqual([expect.objectContaining({ path: releasedHome, groupId: null, agentId, secretEntries: [tokenFile] })]);
+    expect(await listNativeHomeCredentialTargets({ activeServerDir, account: { ...target.account, accountId: 'other' } })).toEqual([]);
+  } finally {
+    lease.dispose();
+    await materialized?.cleanupOnExit?.();
     await rm(root, { recursive: true, force: true });
   }
 });

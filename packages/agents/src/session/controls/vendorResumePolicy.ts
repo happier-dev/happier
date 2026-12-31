@@ -1,5 +1,4 @@
-import { AgentNativeResumeIdentityV1Schema } from '@happier-dev/protocol/agents/nativeResumeIdentityV1';
-import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
+import { AgentNativeResumeIdentityV1Schema, readStoredVendorResumeIdV1 } from '@happier-dev/protocol/agents/nativeResumeIdentityV1';
 import { isBackendTargetDisabledByAccountSettings } from '@happier-dev/protocol/account/settings/accountSettings';
 import { readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
 import type { AgentNativeResumeIdentityV1 } from '@happier-dev/protocol';
@@ -120,7 +119,7 @@ export function resolveVendorResumeIdFromSessionMetadata(agentId: AgentId, metad
   if (field) {
     // The Agent minted this id and is its only reader: presence decides, the
     // bytes are returned exactly as persisted.
-    const raw = readNonBlankOpaqueIdentifier(record[field]);
+    const raw = readStoredVendorResumeIdV1(record, field);
     if (raw) return raw;
   }
 

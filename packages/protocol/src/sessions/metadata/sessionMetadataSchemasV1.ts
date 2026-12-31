@@ -62,7 +62,7 @@ import {
   SessionOwnerScalarValueV1Schema,
 } from './sessionModelCatalogV1.js';
 export { parseSessionModelCatalogV1, readSessionModelCatalogV1, type SessionOwnerModelCatalogV1 } from './sessionModelCatalogV1.js';
-import { AgentNativeResumeIdentityV1Schema } from '../../agents/nativeResumeIdentityV1.js';
+import { AgentNativeResumeIdentityV1Schema, RELEASED_VENDOR_RESUME_ID_FIELDS_V1, readStoredVendorResumeIdV1 } from '../../agents/nativeResumeIdentityV1.js';
 import { buildConfiguredAcpAgentSelectionV1 } from '../../agents/executionTargetV1.js';
 import { readBuiltInAcpRegistryDefinitionIdV1 } from '../../registries/registrySourceIdentityV1.js';
 import { readLegacyConfiguredAcpBackendId } from '../../backends/targets/compat/customAcp.js';
@@ -2214,6 +2214,7 @@ export const AGENT_OWNED_SESSION_METADATA_KEYS_V1: readonly string[] =
 const RELEASED_NATIVE_SESSION_COMPATIBILITY_KEYS = [
   'codexBackendMode',
   'customAcpSessionId',
+  ...Object.values(RELEASED_VENDOR_RESUME_ID_FIELDS_V1),
 ] as const;
 
 const RUNTIME_OWNER_KEYS = [
@@ -2624,6 +2625,10 @@ export function createSessionOwnerMetadataV1(params: Readonly<{
     ...(typeof metadata.customAcpSessionId === 'string' && metadata.customAcpSessionId.trim()
       ? { nativeResumeIdentityV1: { v: 1, vendorResumeId: metadata.customAcpSessionId } } : {}),
     ...copyPresentKeys(metadata, NATIVE_SESSION_SCALAR_OWNER_KEYS),
+    ...Object.fromEntries(Object.keys(RELEASED_VENDOR_RESUME_ID_FIELDS_V1).flatMap(field => {
+      const vendorResumeId = readStoredVendorResumeIdV1(metadata, field);
+      return vendorResumeId ? [[field, vendorResumeId]] : [];
+    })),
     ...(releasedAcp?.ok ? { nativeResumeIdentityV1: releasedAcp.nativeResumeIdentityV1 } : {}),
     ...(runtimeDescriptorV1 ? { runtimeDescriptorV1 } : {}),
     ...linkedSessionVariants,
