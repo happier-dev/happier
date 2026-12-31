@@ -266,24 +266,42 @@ describe('Copilot terminal provider notices', () => {
         } finally { await conversation.dispose(); }
       }));
 
-    it.each(surfaces)('keeps only the recovered answer in a $surface', ({ open }) =>
-      withRecordedCopilotEngine(() => [
-        ...attempts.slice(0, 2),
-        chunk('Walk29 whole ', 'recovered'), chunk('answer after recovery.', 'recovered'),
-        { stopReason: 'end_turn' },
-      ])(async engine => {
-        const conversation = await open(engine, 'Report what happened.');
-        try {
-          expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
-          const answer = 'Walk29 whole answer after recovery.';
-          expect(answerText(conversation)).toBe(answer);
-          if ('readAppRun' in conversation) {
-            expect(await conversation.readAppRun()).toMatchObject({ run: { inputTurns: { last: {
-              state: 'completed', result: { kind: 'text', value: answer },
-            } } } });
-          }
-        } finally { await conversation.dispose(); }
-      }));
+    const recoveryAnswer = 'Walk29 whole answer after recovery.';
+    const withRecoveredAnswer = withRecordedCopilotEngine(() => [
+      ...attempts.slice(0, 2),
+      chunk('Walk29 whole ', 'recovered'), chunk('answer after recovery.', 'recovered'),
+      { stopReason: 'end_turn' },
+    ]);
+
+    it('keeps only the recovered answer in a Session', () => withRecoveredAnswer(async engine => {
+      const session = await openSession(engine, 'Report what happened.');
+      try {
+        expect(await session.outcome()).toMatchObject({ status: 'completed' });
+        expect(answerText(session)).toBe(recoveryAnswer);
+      } finally { await session.dispose(); }
+    }));
+
+    it('keeps only the recovered answer in a kept Run', () => withRecoveredAnswer(async engine => {
+      const run = await startRun(engine, 'Report what happened.', { provedStarter: true });
+      try {
+        expect(await run.outcome()).toMatchObject({ status: 'completed' });
+        // A kept Run settles its result before its transcript row is stored.
+        const response = await vi.waitFor(async () => {
+          const read = await run.readAppTranscript();
+          expect(read.transcript?.messages).not.toHaveLength(0);
+          return read;
+        });
+        expect(response).toMatchObject({ run: { inputTurns: { last: {
+          state: 'completed', result: { kind: 'text', value: recoveryAnswer },
+        } } } });
+        expect(response.transcript?.messages).toHaveLength(1);
+        expect(response.transcript?.messages[0]).toMatchObject({
+          messageRole: 'agent', content: { t: 'plain', v: {
+            role: 'agent', content: { type: 'acp', data: { type: 'message', message: recoveryAnswer } },
+          } },
+        });
+      } finally { await run.dispose(); }
+    }));
 
     it('streams the draft and keeps it when stopped before the replacement arrives', () =>
       withRecordedCopilotEngine(() => attempts.slice(0, 2))(async engine => {
